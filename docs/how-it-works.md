@@ -1,0 +1,43 @@
+# How it works
+
+![Your machine on the left and the cluster on the right, with the traffic between them](../site/how-it-works.svg)
+
+All state is in the cluster, on the objects themselves. There is no database, and no agent on the nodes.
+
+## The wake queue
+
+A team that wakes everything at once overloads the nodes. So waking is a request, and the **waker** decides when a workload starts:
+
+- Infra first, then the services that use it.
+- At most four starts at a time in the whole cluster (`PLOCEUS_WAKE_SLOTS`). One that takes longer than ten minutes gives up its place.
+- Only when a node has room: below 80% CPU, and below 85% memory with the new workload and the starts in progress included.
+
+What waits says why, in the UI and in `ploceus status`.
+
+## Measured memory
+
+Requests are often missing or wrong. The waker looks every minute at what each container uses and remembers the highest value on the workload.
+
+- The queue counts with the owner's request or the measured value, whichever is higher.
+- A container without a request gets one at its next start.
+- A request that you wrote is never changed.
+
+`PLOCEUS_MEASURED_REQUESTS=off` on the waker stops the filling in.
+
+## Sleeping and deleting
+
+The **janitor** runs every ten minutes. It puts idle environments to sleep, which sets replicas to zero and keeps the volumes. Deletion takes two steps: it writes down a date three days ahead, and deletes only when that date passes without any use.
+
+## A service on your laptop
+
+`run --replace` puts a small **relay** where the service was, and starts your command only after the old pods are gone. Your machine then renews a lease every ten seconds. Without a renewal for 60 seconds, the waker brings the original back; before that, after 45 seconds, your machine stops its own copy.
+
+## Permissions
+
+| Who | May |
+|---|---|
+| Developer | manage their own namespaces, use the shared infra |
+| Waker, janitor | scale workloads and keep notes on them; the janitor also deletes expired environments. Neither can read pods or secrets |
+| Webhook | fill in Ingress hosts and the storage class of volumes |
+
+The exact rules are in [platform/](../platform). [SECURITY.md](../SECURITY.md) lists what to know before you use it.

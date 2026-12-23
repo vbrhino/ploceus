@@ -1,0 +1,104 @@
+# Guide
+
+- [Describe a repository](#describe-a-repository)
+- [The infra chart](#the-infra-chart)
+- [Work on your own machine](#work-on-your-own-machine)
+- [Sleep, wake and delete](#sleep-wake-and-delete)
+- [Settings](#settings)
+
+`ploceus` without arguments lists every command.
+
+## Describe a repository
+
+A `ploceus.yaml` in the root of the repository:
+
+```yaml
+name: shop
+infra:
+  needs: [postgres, redis]     # components of the infra chart
+  version: ~1.4                # optional; without it the latest release
+build:
+  service: {context: .}        # also: dockerfile, target, args
+deploy:
+  - name: Set the image
+    command: cd k8s && kustomize edit set image service=${PLOCEUS_BUILD_SERVICE_IMAGE}
+  - name: Apply
+    command: kubectl apply -k k8s
+```
+
+`ploceus check <dir>` tells whether it is valid.
+
+| In the deploy commands | |
+|---|---|
+| `PLOCEUS_BUILD_<NAME>_IMAGE` | the image that was built |
+| `PLOCEUS_NAMESPACE`, `PLOCEUS_NAME`, `PLOCEUS_DOMAIN` | where it goes |
+| `PLOCEUS_GIT_COMMIT` | the commit |
+| `PLOCEUS_ENV` | a file; `NAME=value` lines in it reach the next commands |
+
+An Ingress with the annotation `ploceus.dev/generate-host: "true"` gets the address `http://<name>-<namespace>.<domain>`.
+
+## The infra chart
+
+A normal Helm chart in which every component is a dependency with a `condition`, so it can be switched on by itself. [demo-infra](../local/infra/demo-infra) is an example. Two annotations in its `Chart.yaml` are optional:
+
+```yaml
+annotations:
+  ploceus.dev/requires: db-seed=postgres       # what a component needs itself
+  ploceus.dev/shared: keycloak=keycloak        # what environments can use together: component=service
+```
+
+A cluster admin runs the shareable parts once with `ploceus shared install`. Environments reach them under the same short name. A repository that wants its own copy lists the component under `infra.own` too.
+
+## Work on your own machine
+
+| Goal | Command |
+|---|---|
+| Deploy the last commit | `ploceus push -n demo` |
+| Do that for every new commit | `ploceus push --watch` |
+| All services on localhost | `ploceus connect -n demo` |
+| Run a service here, against the environment | `ploceus run demo-api -n demo -- <command>` |
+| The same, in place of the one in the cluster | `ploceus run demo-api --replace -n demo -- <command>` |
+| The variables in a file, for an IDE | `ploceus run demo-api -n demo --env-file .env` |
+
+`run` translates addresses in the variables and in the Spring configuration of the repository to `localhost`. On Java 18 and later, services are also found by their own name.
+
+### `--replace`
+
+- Traffic for the service comes to your machine and the service stops in the cluster, so messages aren't handled twice.
+- Your command must listen on the same port, or use `--port 8080:9090`.
+- The service comes back when your command ends. When your machine disappears, the cluster takes it back after about a minute.
+- When a sleeping laptop wakes up again, both can run for a fraction of a second.
+- It needs a command; it doesn't work with `--env-file` yet.
+
+## Sleep, wake and delete
+
+| Goal | Command |
+|---|---|
+| Sleep, wake | `ploceus sleep -n demo`, `ploceus wake -n demo` |
+| Never sleep or delete | `ploceus env persist demo` |
+| Call off a deletion | `ploceus env extend demo` |
+| Other times than the default | `ploceus env create demo --owner me --sleep-after 8h --delete-after 360h` |
+
+Deletion is announced three days ahead, in the UI and in `ploceus env list`. Any use of the environment calls it off.
+
+## Settings
+
+`~/.config/ploceus/config.yaml`, or the file in `PLOCEUS_CONFIG`:
+
+```yaml
+repos: ~/work                                  # folder with your checkouts
+catalogs: [~/work/catalog.yaml]                # files that list the repositories
+infraChart: oci://registry.example/infra/chart
+infraValues: ~/work/infra-values.yaml          # extra values for that chart
+secretStore: vault                             # ClusterSecretStore for the variables
+variables: {API_TOKEN: api-token}              # variable: key in that store
+loginRequired: [registry.example]              # registries that refuse anonymous pulls
+```
+
+A catalog lists repositories by address, or by a path relative to the catalog:
+
+```yaml
+repos:
+  - {name: shop, repository: https://git.example/team/shop}
+  - {name: demo-api, path: demo/demo-api}
+```
