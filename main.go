@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 const usage = `ploceus <command> [args] [flags]
@@ -31,6 +32,8 @@ const usage = `ploceus <command> [args] [flags]
   connect -n <ns>                       every service of the environment on localhost
   run <workload> -n <ns> -- <command>   run a service here, with its variables, against the environment
       [--env-file f]                    write those variables to a file for an IDE
+      [--replace]                       in its place: its traffic comes here and it stops in the cluster
+      [--port 8080:9090]                with --replace: the command listens on 9090 instead of 8080
   shared install [--version v]          for cluster admins: run the shareable infra once for everyone
   ui [--addr 127.0.0.1:18090]           catalog and environments in the browser
   status | sleep  -n <ns>
@@ -38,7 +41,7 @@ const usage = `ploceus <command> [args] [flags]
   logs | restart <workload>  -n <ns>
   destroy <repo>  -n <ns>               remove a repo and the infra only it needed; volumes stay
   mcp                                   MCP server on stdio
-  janitor | waker | webhook                     run inside the cluster`
+  janitor | waker | webhook | relay             run inside the cluster`
 
 var (
 	nsPattern    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
@@ -73,7 +76,10 @@ func home() string {
 func inCluster() bool { return os.Getenv("KUBERNETES_SERVICE_HOST") != "" }
 
 // kube talks to the API server with one identity: a developer (namespace) or the admin.
-type kube struct{ config, ns string }
+type kube struct {
+	config, ns string
+	steady     bool // calls end in time, and Ctrl-C doesn't interrupt them
+}
 
 func admin() (kube, error) { return open("admin", "") }
 
@@ -110,7 +116,13 @@ func (k kube) command(args ...string) *exec.Cmd {
 	if k.ns != "" {
 		args = append([]string{"-n", k.ns}, args...)
 	}
+	if k.steady {
+		args = append([]string{"--request-timeout=8s"}, args...)
+	}
 	cmd := exec.Command("kubectl", args...)
+	if k.steady {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
 	cmd.Env = k.environ()
 	return cmd
 }
@@ -172,6 +184,10 @@ func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 
 func main() {
 	if err := dispatch(os.Args[1:], os.Stdout); err != nil {
+		var exit *exec.ExitError
+		if len(os.Args) > 1 && os.Args[1] == "guard" && errors.As(err, &exit) { // ploceus itself reports it
+			os.Exit(max(exit.ExitCode(), 1))
+		}
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
@@ -193,6 +209,9 @@ func dispatch(args []string, out io.Writer) error {
 	addr := fs.String("addr", "127.0.0.1:18090", "")
 	watch := fs.Bool("watch", false, "")
 	envFile := fs.String("env-file", "", "")
+	replace := fs.Bool("replace", false, "")
+	ports := map[int]int{}
+	fs.Func("port", "", func(s string) error { return addPort(ports, s) })
 	var command []string
 	if i := slices.Index(args, "--"); i >= 0 {
 		args, command = args[:i], args[i+1:]
@@ -200,6 +219,12 @@ func dispatch(args []string, out io.Writer) error {
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
+	}
+	if len(pos) > 0 && pos[0] == "guard" {
+		return guardMain(command)
+	}
+	if len(pos) > 0 && pos[0] == "relay" {
+		return relayMain(pos[1:])
 	}
 	if err := loadConfig(); err != nil {
 		return err
@@ -246,7 +271,7 @@ func dispatch(args []string, out io.Writer) error {
 		if verb == "connect" {
 			return connect(out, *ns)
 		}
-		return runLocal(out, *ns, arg(1), *envFile, command)
+		return runLocal(out, *ns, arg(1), *envFile, command, *replace, ports)
 	case "status":
 		return status(out, *ns)
 	case "logs":

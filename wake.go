@@ -50,9 +50,11 @@ func (w workload) id() string { return w.Metadata.Namespace + "/" + w.Kind + "/"
 func (w workload) infra() bool {
 	return w.Metadata.Annotations["meta.helm.sh/release-name"] == infraRelease
 }
-func (w workload) queued() bool  { return w.Metadata.Annotations[queuedKey] != "" && w.asleep() }
-func (w workload) waking() bool  { return w.Metadata.Annotations[wakingKey] != "" }
-func (w workload) asleep() bool  { return w.Metadata.Annotations[replicasKey] != "" }
+func (w workload) queued() bool { return w.Metadata.Annotations[queuedKey] != "" && w.asleep() }
+func (w workload) waking() bool { return w.Metadata.Annotations[wakingKey] != "" }
+func (w workload) asleep() bool {
+	return w.Metadata.Annotations[replicasKey] != "" && w.replacedBy() == ""
+}
 func (w workload) isReady() bool { return w.replicas() == 0 || w.Status.ReadyReplicas >= w.replicas() }
 
 // memory is what a start of all replicas is expected to take, in MiB.
@@ -265,7 +267,7 @@ func (k kube) nodes() ([]node, error) {
 	return found, nil
 }
 
-func (k kube) wakeRound(slots int, now time.Time) error {
+func (k kube) wakeRound(slots int, now time.Time, seen sightings) error {
 	envs, err := environments(k)
 	if err != nil {
 		return err
@@ -278,16 +280,18 @@ func (k kube) wakeRound(slots int, now time.Time) error {
 	if err := k.get(&l, "deployments,statefulsets", "-A"); err != nil {
 		return err
 	}
-	all := slices.DeleteFunc(l.Items, func(w workload) bool { return !managed[w.Metadata.Namespace] || !w.queued() && !w.waking() })
+	all := slices.DeleteFunc(l.Items, func(w workload) bool { return !managed[w.Metadata.Namespace] })
+	leases := k.tendLeases(all, seen)
+	all = slices.DeleteFunc(all, func(w workload) bool { return !w.queued() && !w.waking() })
 	if len(all) == 0 {
-		return nil
+		return leases
 	}
 	nodes, err := k.nodes()
 	if err != nil {
-		return err
+		return errors.Join(leases, err)
 	}
 	p := planWake(all, nodes, slots, now)
-	var failures []error
+	failures := []error{leases}
 	for _, w := range p.settled {
 		failures = append(failures, k.annotate(w, map[string]any{wakingKey: nil}, nil))
 	}
@@ -319,8 +323,9 @@ func waker() error {
 		return errors.New("PLOCEUS_WAKE_SLOTS must be a positive number")
 	}
 	go k.keepMeasuring()
+	seen := sightings{}
 	for {
-		if err := k.wakeRound(slots, time.Now()); err != nil {
+		if err := k.wakeRound(slots, time.Now(), seen); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 		}
 		time.Sleep(wakeTick)
@@ -352,7 +357,13 @@ func (k kube) queue(repo string, mine []string, at string) (int, error) {
 	count := 0
 	var failures []error
 	for _, w := range all {
-		if repo != "" && !w.infra() && !slices.Contains(mine, resourceName(w.Kind, w.Metadata.Name)) {
+		if repo != "" && !w.infra() && !slices.Contains(mine, resourceName(w.Kind, w.Metadata.Name)) && !w.standsForOne(mine) {
+			continue
+		}
+		if w.Metadata.Annotations[stayKey] != "" {
+			if err := k.annotate(w, map[string]any{stayKey: nil}, nil); err != nil {
+				failures = append(failures, err)
+			}
 			continue
 		}
 		if !w.asleep() || w.queued() {

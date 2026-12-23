@@ -60,6 +60,11 @@ func (k kube) sleepOnce(guard func() bool) (int, error) {
 		cancel := map[string]any{queuedKey: nil, messageKey: nil, wakingKey: nil}
 		var zero *int
 		switch {
+		case w.replacedBy() != "": // it sleeps already, but has to go on sleeping when the laptop lets go
+			if w.Metadata.Annotations[stayKey] != "" || w.Metadata.Labels[awakeLabel] == "true" {
+				continue
+			}
+			cancel = map[string]any{stayKey: "true"}
 		case w.queued():
 		case w.replicas() == 0 || w.Metadata.Labels[awakeLabel] == "true":
 			continue
@@ -73,7 +78,9 @@ func (k kube) sleepOnce(guard func() bool) (int, error) {
 			failures = append(failures, err)
 			continue
 		}
-		changed++
+		if w.replacedBy() == "" {
+			changed++
+		}
 	}
 	return changed, errors.Join(failures...)
 }
@@ -112,8 +119,13 @@ func status(out io.Writer, ns string) error {
 		return err
 	}
 	for _, w := range all {
+		if w.stands() != "" {
+			continue
+		}
 		asleep := ""
-		if w.Metadata.Annotations[replicasKey] != "" {
+		if by := w.replacedBy(); by != "" {
+			asleep = " " + describeSession(by)
+		} else if w.asleep() {
 			asleep = " asleep"
 			if w.queued() {
 				asleep = " queued: " + w.Metadata.Annotations[messageKey]

@@ -64,6 +64,7 @@ const kinds = { PersistentVolumeClaim: "Volume" };
 function workloadStatus(w) {
   if (w.kind === "Job") return [{ Completed: "ok", Failed: "bad" }[w.phase] || "wait", w.phase];
   if (w.kind === "PersistentVolumeClaim") return w.phase === "Bound" ? ["ok", "Bound"] : ["wait", w.phase];
+  if (w.laptop) return ["wait", "On a laptop"];
   if (w.queued) return ["wait", "Queued"];
   if (w.asleep) return ["", "Sleeping"];
   if (w.wanted === 0) return ["", "Scaled to 0"];
@@ -82,7 +83,7 @@ function tree(ns) {
   const nodes = [...names].sort().map(name => {
     const job = latest[name], children = v.workloads.filter(w => w.repo === name).map(leaf);
     const status = job?.running ? ["wait", job.kind === "destroy" ? "Removing" : "Deploying"] : job?.failed ? ["bad", "Failed"]
-      : children.length && children.every(c => c.status[1] === "Sleeping") ? ["", "Sleeping"] : children.some(c => c.status[0] === "wait") ? ["wait", "Starting"] : ["ok", "Live"];
+      : children.length && children.every(c => c.status[1] === "Sleeping") ? ["", "Sleeping"] : children.some(c => c.w.laptop) ? ["wait", "On a laptop"] : children.some(c => c.status[0] === "wait") ? ["wait", "Starting"] : ["ok", "Live"];
     return { key: "env/" + name, name, kind: "Repo", status, job, record: v.repos[name], children };
   });
   const infra = v.workloads.filter(w => w.infra && !w.repo).map(leaf);
@@ -205,12 +206,12 @@ function detail(ns) {
   const w = node.w, env = node.key.startsWith("env/"), busy = node.job?.running, item = env && state.items.find(i => i.name === node.name);
   const actions = env ? [item && !item.blocker && button("Deploy again", "", () => deploySheet(ns, node.name, node.record?.ref), { disabled: !!busy }),
       node.record && button("Remove", "", () => destroyDialog(ns, node.name), { disabled: !!busy })]
-    : w && ["Deployment", "StatefulSet"].includes(w.kind) ? [!w.asleep && button("Restart", "", guarded(async () => { await act(ns, { action: "restart", workload: w.name }); await refresh(); }))] : [];
+    : w && ["Deployment", "StatefulSet"].includes(w.kind) ? [!w.asleep && !w.laptop && button("Restart", "", guarded(async () => { await act(ns, { action: "restart", workload: w.name }); await refresh(); }))] : [];
   const urls = (env ? node.children.map(c => c.w.url) : [w?.url]).filter(Boolean);
   const facts = [urls.length && ["Open", urls.map(u => el("a", { href: u, target: "_blank", rel: "noopener", textContent: u }))],
     item?.repository && ["Source", [el("a", { href: item.repository, target: "_blank", rel: "noopener", textContent: item.repository })]],
     node.record && ["Version", [node.record.ref || "Working copy"]], node.record?.commit && ["Commit", [node.record.commit.slice(0, 7)]],
-    w && ["Deployment", "StatefulSet"].includes(w.kind) && ["Replicas", [`${w.ready}/${w.wanted}`]], w?.memory && ["Memory", [w.memory]],
+    w && ["Deployment", "StatefulSet"].includes(w.kind) && ["Replicas", [`${w.ready}/${w.wanted}`]], w?.memory && ["Memory", [w.memory]], w?.laptop && ["Runs", [w.laptop]],
     node.key === "infra" && ["Version", [state.view.infra.version]], node.key === "infra" && ["Parts", [state.view.infra.components.join(", ") || "none"]],
     node.key === "infra" && state.view.infra.shared?.length > 0 && ["Shared", [state.view.infra.shared.join(", ") + " (one copy for all environments)"]],
     (node.record?.created || w?.created) && ["Created", [ago(node.record?.created || w.created)]], (node.record?.at || w?.updated) && ["Updated", [ago(node.record?.at || w.updated)]]].filter(Boolean);
@@ -439,6 +440,7 @@ const panels = {
       on && el("dl", { className: "ports" }, Object.entries(ports).sort().map(([key, port]) => el("div", {}, el("dt", { textContent: key }),
         el("dd", {}, el("code", { textContent: `localhost:${port}` }), button("Copy", "", async e => { const b = e.currentTarget; await navigator.clipboard.writeText(`localhost:${port}`); b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy"; }, 1500); }, { "aria-label": `Copy the address of ${key}` }))))),
       ...block("Run a service here", "It gets the variables it has in the environment, with localhost addresses. For an IDE, use --env-file <file> instead of a command.", `ploceus run ${service} -n ${ns} -- <command>`),
+      ...block("Run it in place of the one in the cluster", "Its traffic comes to your machine and it stops in the cluster until your command ends, so messages are handled once.", `ploceus run ${service} --replace -n ${ns} -- <command>`),
       ...block("Send your last commit", "Add --watch to send every new commit. Run it in the folder of the repo.", `ploceus push -n ${ns}`)].filter(Boolean);
   },
   help() {

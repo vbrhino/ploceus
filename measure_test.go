@@ -245,7 +245,7 @@ func TestStartSetsRequestsInTheSamePatch(t *testing.T) {
 	round := func(t *testing.T, refuse, resources string) []string {
 		k, calls := fakeCluster(t, refuse, map[string]string{"json namespaces": alpha, "json nodes": `{"items":[]}`,
 			"json deployments,statefulsets": `{"items":[` + sleeper("api", resources, seen("100")) + `]}`})
-		if err := k.wakeRound(4, time.Now()); err != nil {
+		if err := k.wakeRound(4, time.Now(), sightings{}); err != nil {
 			t.Error(err)
 		}
 		return only(calls(), "patch")

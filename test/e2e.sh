@@ -302,16 +302,49 @@ ui() {
   kill $pid
 }
 
+replace() {
+  G=replace; local ns=rep-$R port pid url log=$T/replace-$R.log
+  url=http://demo-api-$ns.ploceus.localhost:18088/
+  $P env create "$ns" --owner alice >/dev/null
+  $P deploy local/demo/demo-api -n "$ns" >/dev/null 2>&1; is "deploy" $? 0
+  is "infra is refused" "$($P run redis --replace -n "$ns" -- true 2>&1 | grep -c 'is infra')" 1
+  port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+  cat > "$T/local-$R.py" <<'Y'
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"from the laptop")
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+Y
+  $P run demo-api --replace --port "8080:$port" -n "$ns" -- python3 "$T/local-$R.py" "$port" > "$log" 2>&1 & pid=$!
+  until_is "traffic for the service arrives on the laptop" "curl -s -m 2 $url" "from the laptop" 90
+  is "the original doesn't run" "$(kubectl -n "$ns" get pods -l 'app=demo-api,!ploceus.dev/dev' -o name)" ""
+  is "status says where it runs" "$($P status -n "$ns" | grep -c 'demo-api 0/0 on laptop')" 1
+  is "a second session and a deploy are refused" "$($P run demo-api --replace -n "$ns" -- true 2>&1 | grep -c 'demo-api runs on laptop')$($P deploy local/demo/demo-api -n "$ns" 2>&1 | grep -c 'error: demo-api runs on laptop')" 11
+  kubectl -n "$ns" delete pod -l ploceus.dev/dev=demo-api --wait=true >/dev/null 2>&1
+  until_is "the tunnel survives a replaced pod" "curl -s -m 2 $url" "from the laptop" 60
+  kill -INT $pid; wait $pid 2>/dev/null
+  is "the command is gone when its session ends" "$(curl -s -m 2 -o /dev/null -w '%{http_code}' "localhost:$port")" 000
+  until_is "the original comes back" "curl -s -m 2 $url" "demo-api runs on Ploceus" 90
+  is "the stand-in is gone" "$(kubectl -n "$ns" get deploy dev-demo-api 2>&1 | grep -c NotFound)" 1
+  $P run demo-api --replace --port "8080:$port" -n "$ns" -- python3 "$T/local-$R.py" "$port" >> "$log" 2>&1 & pid=$!
+  until_is "replaced again" "curl -s -m 2 $url" "from the laptop" 90
+  kill -9 $pid; wait $pid 2>/dev/null
+  until_is "a killed session takes its command along" "curl -s -m 2 -o /dev/null -w '%{http_code}' localhost:$port" 000 15
+  until_is "the cluster takes the original back by itself" "curl -s -m 2 $url" "demo-api runs on Ploceus" 150
+  $P env delete "$ns" --yes >/dev/null
+}
+
 left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }
 start=$SECONDS
 rm -f "$T"/*.out
-for g in service lifecycle expiry infra pins shared wake laptop ui; do $g > "$T/$g.out" 2>&1 & done; wait
+for g in service lifecycle expiry infra pins shared wake laptop replace ui; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=7 lifecycle=10 expiry=16 infra=13 pins=8 shared=12 wake=10 laptop=7 ui=24 cleanup=2; do
+for e in service=7 lifecycle=10 expiry=16 infra=13 pins=8 shared=12 wake=10 laptop=7 replace=13 ui=24 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
-cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,ui,cleanup}.out | grep -E '^(PASS|FAIL)'
-grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,ui,cleanup}.out | head -20
+cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,cleanup}.out | grep -E '^(PASS|FAIL)'
+grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,cleanup}.out | head -20
 echo "$(grep -h ^PASS "$T"/*.out | wc -l | tr -d ' ') passed, $(grep -h ^FAIL "$T"/*.out | wc -l | tr -d ' ') failed, $((SECONDS-start))s (run $R)"
 ! grep -q ^FAIL "$T"/*.out

@@ -224,6 +224,7 @@ func assign(all []endpoint, before map[string]int, free func(int) bool) map[stri
 type forwarder struct {
 	kube
 	ports map[string]int
+	here  map[string]int // like ports, for services that a command on this machine answers itself
 	log   io.Writer
 	on    map[string]*tunnel
 }
@@ -306,6 +307,7 @@ func (f *forwarder) refresh(ctx context.Context, all *[]endpoint, c *connection)
 	if err != nil {
 		return err
 	}
+	latest = elsewhere(latest, f.here)
 	names := func(l []endpoint) (keys []string) {
 		for _, e := range l {
 			for _, p := range e.Spec.Ports {
@@ -326,7 +328,7 @@ func (f *forwarder) refresh(ctx context.Context, all *[]endpoint, c *connection)
 		for _, port := range f.ports {
 			mine[port] = true
 		}
-		f.ports = assign(latest, f.ports, func(p int) bool { return mine[p] || isFree(p) })
+		f.ports = assign(latest, f.ports, func(p int) bool { return !uses(f.here, p) && (mine[p] || isFree(p)) })
 		if err := (connection{PID: c.PID, Ports: f.ports}).write(f.ns); err != nil {
 			return err
 		}
@@ -340,6 +342,17 @@ func (f *forwarder) refresh(ctx context.Context, all *[]endpoint, c *connection)
 	return f.sync(ctx, latest)
 }
 
+// elsewhere leaves out the services that a command on this machine answers.
+func elsewhere(all []endpoint, here map[string]int) []endpoint {
+	return slices.DeleteFunc(all, func(e endpoint) bool {
+		return slices.ContainsFunc(e.Spec.Ports, func(p servicePort) bool { return here[portKey(e.name, p.Port)] > 0 })
+	})
+}
+
+func uses(ports map[string]int, port int) bool {
+	return slices.Contains(slices.Collect(maps.Values(ports)), port)
+}
+
 func (f *forwarder) close() {
 	for _, t := range f.on {
 		t.stop()
@@ -347,8 +360,8 @@ func (f *forwarder) close() {
 	}
 }
 
-// openConnection starts forwarding and returns once every service that runs answers on localhost.
-func (k kube) openConnection(ctx context.Context, out io.Writer) (connection, func(), error) {
+// openConnection starts forwarding and returns once every service that runs answers on localhost. What is in here stays out.
+func (k kube) openConnection(ctx context.Context, out io.Writer, here map[string]int) (connection, func(), error) {
 	if c := readConnection(k.ns); c.alive() {
 		return c, func() {}, nil // somebody on this machine already keeps it open
 	}
@@ -359,8 +372,10 @@ func (k kube) openConnection(ctx context.Context, out io.Writer) (connection, fu
 	if err != nil {
 		return connection{}, nil, err
 	}
-	c := connection{PID: os.Getpid(), Ports: assign(all, readConnection(k.ns).Ports, isFree)}
-	f := &forwarder{kube: k, ports: c.Ports, log: out, on: map[string]*tunnel{}}
+	all = elsewhere(all, here)
+	free := func(p int) bool { return !uses(here, p) && isFree(p) }
+	c := connection{PID: os.Getpid(), Ports: assign(all, readConnection(k.ns).Ports, free)}
+	f := &forwarder{kube: k, ports: c.Ports, here: here, log: out, on: map[string]*tunnel{}}
 	if err := f.sync(ctx, all); err != nil {
 		f.close()
 		return c, nil, err
@@ -432,7 +447,7 @@ func connect(out io.Writer, ns string) error {
 	if err := k.wakeAll(out); err != nil {
 		return err
 	}
-	c, closeAll, err := k.openConnection(ctx, out)
+	c, closeAll, err := k.openConnection(ctx, out, nil)
 	if err != nil {
 		return err
 	}
@@ -513,8 +528,11 @@ type containerEnv struct {
 func (k kube) environmentOf(workload string) (vars map[string]string, skipped []string, err error) {
 	var l struct {
 		Items []struct {
-			Metadata struct{ Name string }
-			Spec     struct {
+			Metadata struct {
+				Name   string
+				Labels map[string]string
+			}
+			Spec struct {
 				Template struct {
 					Spec struct{ Containers []containerEnv }
 				}
@@ -527,6 +545,9 @@ func (k kube) environmentOf(workload string) (vars map[string]string, skipped []
 	var names []string
 	var c *containerEnv
 	for _, w := range l.Items {
+		if w.Metadata.Labels[devLabel] != "" {
+			continue
+		}
 		names = append(names, w.Metadata.Name)
 		if w.Metadata.Name == workload && len(w.Spec.Template.Spec.Containers) > 0 {
 			c = &w.Spec.Template.Spec.Containers[0]
@@ -608,7 +629,8 @@ func (k kube) environmentOf(workload string) (vars map[string]string, skipped []
 }
 
 // runLocal starts a command on this machine with the variables of a workload, against the rest of the environment.
-func runLocal(out io.Writer, ns, workload, envFile string, command []string) error {
+// With replace the command also takes the workload's place; ports says where it listens when that isn't the same port.
+func runLocal(out io.Writer, ns, workload, envFile string, command []string, replace bool, ports map[int]int) error {
 	if workload == "" || len(command) == 0 && envFile == "" {
 		return errors.New("use: ploceus run <workload> -n <ns> -- <command>, or --env-file <file> for an IDE")
 	}
@@ -618,6 +640,17 @@ func runLocal(out io.Writer, ns, workload, envFile string, command []string) err
 	}
 	ctx, stop := interruptible()
 	defer stop()
+	var r *replacement
+	here := map[string]int{}
+	if replace || len(ports) > 0 {
+		if !replace || len(command) == 0 {
+			return errors.New("use: ploceus run <workload> --replace [--port 8080:9090] -n <ns> -- <command>")
+		}
+		if r, err = k.prepareReplace(out, workload, command, ports); err != nil {
+			return err
+		}
+		here = r.here
+	}
 	if err := k.wakeAll(out); err != nil {
 		return err
 	}
@@ -625,11 +658,13 @@ func runLocal(out io.Writer, ns, workload, envFile string, command []string) err
 	if err != nil {
 		return err
 	}
-	c, closeAll, err := k.openConnection(ctx, out)
+	c, closeAll, err := k.openConnection(context.WithoutCancel(ctx), out, here) // the command still needs it while it stops
 	if err != nil {
 		return err
 	}
 	defer closeAll()
+	c.Ports = maps.Clone(c.Ports)
+	maps.Copy(c.Ports, here)
 	given, local := map[string]any{}, map[string]any{}
 	for name, value := range vars {
 		given[name] = value
@@ -684,12 +719,15 @@ func runLocal(out io.Writer, ns, workload, envFile string, command []string) err
 		<-ctx.Done()
 		return nil
 	}
-	cmd := exec.Command(command[0], command[1:]...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.Env = os.Environ()
+	environ := os.Environ()
 	for name, value := range vars {
-		cmd.Env = append(cmd.Env, name+"="+value)
+		environ = append(environ, name+"="+value)
 	}
+	if r != nil {
+		return r.run(ctx, command, environ)
+	}
+	cmd := exec.Command(command[0], command[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = os.Stdin, os.Stdout, os.Stderr, environ
 	if err := cmd.Start(); err != nil {
 		return err
 	}

@@ -1,0 +1,861 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The test program also plays the other programs: kubectl, the guard, ploceus itself and the app on the laptop.
+func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == "kubectl" {
+		os.Exit(kubectlMain(os.Args[1:]))
+	}
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "cli":
+			os.Args = append(os.Args[:1], os.Args[2:]...)
+			main()
+			os.Exit(0)
+		case "guard":
+			main()
+			os.Exit(0)
+		case "testapp":
+			if slices.Contains(os.Args, "stubborn") {
+				signal.Ignore(syscall.SIGTERM)
+			}
+			if slices.Contains(os.Args, "daemon") { // out of reach of the guard
+				_, _ = syscall.Setsid()
+				_ = os.WriteFile(os.Args[4], []byte(strconv.Itoa(os.Getpid())), 0o600)
+			}
+			testApp(os.Args[2])
+		}
+	}
+	os.Exit(m.Run())
+}
+
+// testApp answers with "local" and what it got, after the other side finished sending.
+func testApp(port string) {
+	l, err := net.Listen("tcp4", "127.0.0.1:"+port)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	_ = serve(l, func(c net.Conn) {
+		got, _ := io.ReadAll(c)
+		fmt.Fprintf(c, "local %s %s", os.Getenv("GREETING"), got)
+		c.Close()
+	})
+}
+
+// kubectlMain passes everything on to the fake cluster in the test; only port-forward does something itself.
+func kubectlMain(args []string) int {
+	in := []byte{}
+	if slices.Contains(args, "-f") {
+		in, _ = io.ReadAll(os.Stdin)
+	}
+	raw, _ := json.Marshal(map[string]any{"args": args, "in": in, "pid": os.Getpid()})
+	res, err := http.Post(os.Getenv("FAKE_CLUSTER"), "application/json", bytes.NewReader(raw))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	text, _ := io.ReadAll(res.Body)
+	if res.StatusCode != 200 {
+		fmt.Fprint(os.Stderr, string(text))
+		return 1
+	}
+	if !slices.Contains(args, "port-forward") {
+		fmt.Print(string(text))
+		return 0
+	}
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return 1
+	}
+	fmt.Printf("Forwarding from %s -> 1\n", l.Addr())
+	_ = serve(l, (&portForward{target: string(text)}).carry)
+	return 0
+}
+
+type fakePod struct {
+	name, owner string
+	labels      map[string]string
+	created     time.Time
+	gone        time.Time
+	control     string
+	ready       func() bool
+	close       func()
+}
+
+// laptopCluster keeps objects like the API server does, and runs pods. The pods of dev-W are real relays.
+type laptopCluster struct {
+	t        *testing.T
+	mu       sync.Mutex
+	objects  map[string]map[string]any // "deployment/shop"
+	version  int
+	pods     []*fakePod
+	forwards []int // process ids
+	service  string
+	linger   time.Duration // how long a pod takes to stop
+	byHand   bool          // somebody started the original, so two versions are expected for a moment
+	calls    []string
+}
+
+func newFakeCluster(t *testing.T, kind string) *laptopCluster {
+	t.Helper()
+	f := &laptopCluster{t: t, objects: map[string]map[string]any{}, linger: 700 * time.Millisecond}
+	server := httptest.NewServer(f)
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(exe, filepath.Join(dir, "kubectl")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"admin.yaml", "alpha.yaml"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for key, value := range map[string]string{"PATH": dir + ":" + os.Getenv("PATH"), "PLOCEUS_HOME": dir, "KUBERNETES_SERVICE_HOST": "", "FAKE_CLUSTER": server.URL, "GORACE": "atexit_sleep_ms=0", "PLOCEUS_CONFIG": dir + "/none"} {
+		t.Setenv(key, value)
+	}
+	f.add(kind, "shop", `{"metadata":{"generation":1},"spec":{"replicas":2,"selector":{"matchLabels":{"app":"shop"}},"template":{"metadata":{"labels":{"app":"shop","team":"a"}},
+	  "spec":{"containers":[{"name":"app","env":[{"name":"GREETING","value":"hi"}],"ports":[{"name":"web","containerPort":8080}]}]}}},"status":{}}`)
+	f.add("Deployment", "db", `{"metadata":{"generation":1,"annotations":{"meta.helm.sh/release-name":"infra"}},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"db"}},"template":{"metadata":{"labels":{"app":"db"}}}},"status":{}}`)
+	f.add("Service", "shop", `{"metadata":{},"spec":{"selector":{"app":"shop"},"ports":[{"port":80,"targetPort":"web"}]}}`)
+	f.add("ConfigMap", "ploceus-relay", `{"metadata":{},"data":{"image":"relay@sha256:1"}}`)
+	f.add("ConfigMap", "ploceus-activity", `{"metadata":{},"data":{"last":""}}`)
+	f.add("ConfigMap", "ploceus-repos", `{"metadata":{},"data":{"store":"{\"resources\":[\"deployment.apps/shop\",\"statefulset.apps/shop\"]}"}}`)
+	stop, stopped := make(chan bool), make(chan bool)
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+				f.controllers()
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		<-stopped
+		for _, p := range f.pods {
+			p.close()
+		}
+	})
+	eventually(t, "running original", func() bool { return f.running("shop") == 2 })
+	return f
+}
+
+func (f *laptopCluster) add(kind, name, raw string) {
+	var o map[string]any
+	if err := json.Unmarshal([]byte(raw), &o); err != nil {
+		f.t.Fatal(err)
+	}
+	o["kind"] = kind
+	object(o["metadata"])["name"], object(o["metadata"])["namespace"] = name, "alpha"
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.put(o)
+}
+
+func (f *laptopCluster) put(o map[string]any) {
+	f.version++
+	object(o["metadata"])["resourceVersion"] = strconv.Itoa(f.version)
+	f.objects[strings.ToLower(o["kind"].(string))+"/"+object(o["metadata"])["name"].(string)] = o
+}
+
+func (f *laptopCluster) workload(name string) (w workload, found bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, kind := range []string{"deployment/", "statefulset/"} {
+		if o := f.objects[kind+name]; o != nil {
+			raw, _ := json.Marshal(o)
+			if err := json.Unmarshal(raw, &w); err != nil {
+				f.t.Error(err)
+			}
+			return w, true
+		}
+	}
+	return w, false
+}
+
+// running counts pods, those that are stopping included.
+func (f *laptopCluster) running(owner string) (n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.pods {
+		if p.owner == owner {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *laptopCluster) controllers() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pods = slices.DeleteFunc(f.pods, func(p *fakePod) bool {
+		gone := !p.gone.IsZero() && time.Now().After(p.gone)
+		if gone {
+			p.close()
+		}
+		return gone
+	})
+	for _, o := range f.objects {
+		if o["kind"] != "Deployment" && o["kind"] != "StatefulSet" {
+			continue
+		}
+		meta, spec := object(o["metadata"]), object(o["spec"])
+		name, want := meta["name"].(string), int(spec["replicas"].(float64))
+		active, ready := 0, 0
+		for _, p := range f.pods {
+			if p.owner == name && p.gone.IsZero() {
+				if active++; active > want {
+					p.gone = time.Now().Add(f.linger)
+					active--
+				} else if p.ready() {
+					ready++
+				}
+			}
+		}
+		for ; active < want; active++ {
+			f.version++
+			p := &fakePod{name: fmt.Sprintf("%s-%d", name, f.version), owner: name, labels: map[string]string{}, created: time.Now(), ready: func() bool { return true }, close: func() {}}
+			for key, v := range object(object(object(spec["template"])["metadata"])["labels"]) {
+				p.labels[key] = v.(string)
+			}
+			if p.labels[devLabel] != "" {
+				f.relay(p)
+			}
+			f.pods = append(f.pods, p)
+		}
+		status := map[string]any{"observedGeneration": meta["generation"], "replicas": float64(active), "readyReplicas": float64(ready)}
+		if fmt.Sprint(status) != fmt.Sprint(o["status"]) {
+			o["status"] = status
+			f.put(o)
+		}
+	}
+}
+
+func (f *laptopCluster) relay(p *fakePod) {
+	r := newRelay()
+	r.ping, r.silence = 200*time.Millisecond, 2*time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	control, _ := net.Listen("tcp4", "127.0.0.1:0")
+	service, _ := net.Listen("tcp4", "127.0.0.1:0")
+	go r.watch(ctx)
+	go func() {
+		_ = serve(control, func(c net.Conn) {
+			context.AfterFunc(ctx, func() { reset(c) }) // like the end of the process
+			r.link(c)
+		})
+	}()
+	go func() { _ = serve(service, func(c net.Conn) { r.receive(c, 8080) }) }()
+	p.control, p.ready, f.service = control.Addr().String(), r.connected, service.Addr().String()
+	p.close = func() { cancel(); control.Close(); service.Close() }
+}
+
+func (f *laptopCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Args []string
+		In   []byte
+		PID  int
+	}
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out, err := f.answer(in.Args, in.In, in.PID)
+	if err != nil {
+		http.Error(w, "Error from server "+err.Error(), 500)
+		return
+	}
+	fmt.Fprint(w, out)
+}
+
+func (f *laptopCluster) answer(args []string, in []byte, pid int) (string, error) {
+	f.calls = append(f.calls, strings.Join(args, " "))
+	var rest []string
+	flags := map[string]string{}
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case slices.Contains([]string{"-n", "-o", "-l", "-p", "-f", "--address"}, a):
+			flags[a] = args[i+1]
+			i++
+		case a == "-A" || strings.HasPrefix(a, "--"):
+		default:
+			rest = append(rest, a)
+		}
+	}
+	key := func() string { return strings.ToLower(rest[1]) + "/" + rest[2] }
+	switch rest[0] {
+	case "config":
+		return "https://127.0.0.1:1", nil
+	case "get":
+		if rest[1] == "namespaces" {
+			return `{"items":[{"metadata":{"name":"alpha","labels":{"ploceus.dev/env":"true"}}}]}`, nil
+		}
+		if rest[1] == "pods" {
+			return f.listPods(flags["-l"]), nil
+		}
+		if len(rest) == 3 {
+			if o := f.objects[key()]; o != nil {
+				raw, err := json.Marshal(o)
+				return string(raw), err
+			}
+			return "", fmt.Errorf("(NotFound)")
+		}
+		items := []any{}
+		for _, name := range sorted(f.objects) {
+			if kind, _, _ := strings.Cut(name, "/"); slices.Contains(strings.Split(rest[1], ","), kind+"s") {
+				items = append(items, f.objects[name])
+			}
+		}
+		raw, err := json.Marshal(map[string]any{"items": items})
+		return string(raw), err
+	case "patch":
+		o := f.objects[key()]
+		if o == nil {
+			return "", fmt.Errorf("(NotFound)")
+		}
+		var p map[string]any
+		if err := json.Unmarshal([]byte(flags["-p"]), &p); err != nil {
+			return "", err
+		}
+		if v := object(p["metadata"])["resourceVersion"]; v != nil && v != object(o["metadata"])["resourceVersion"] {
+			return "", fmt.Errorf("(Conflict)")
+		}
+		before := fmt.Sprint(o["spec"])
+		merge(o, p)
+		f.bump(o, before)
+		return "", nil
+	case "create", "replace":
+		var o map[string]any
+		if err := json.Unmarshal(in, &o); err != nil {
+			return "", err
+		}
+		old := f.objects["deployment/"+object(o["metadata"])["name"].(string)]
+		object(o["metadata"])["namespace"], object(o["metadata"])["generation"], o["status"] = "alpha", 1.0, map[string]any{}
+		switch {
+		case rest[0] == "create" && old != nil:
+			return "", fmt.Errorf("(AlreadyExists): already exists")
+		case rest[0] == "replace" && old == nil:
+			return "", fmt.Errorf("(NotFound)")
+		case rest[0] == "replace" && object(old["metadata"])["resourceVersion"] != object(o["metadata"])["resourceVersion"]:
+			return "", fmt.Errorf("(Conflict)")
+		case rest[0] == "replace":
+			object(o["metadata"])["generation"] = object(old["metadata"])["generation"].(float64) + 1
+		}
+		f.put(o)
+		return "", nil
+	case "delete":
+		delete(f.objects, key())
+		for _, p := range f.pods {
+			if p.owner == rest[2] {
+				p.gone = time.Now().Add(f.linger)
+			}
+		}
+		return "", nil
+	case "port-forward":
+		for _, p := range f.pods {
+			if "pod/"+p.name == rest[1] && p.control != "" {
+				f.forwards = append(f.forwards, pid)
+				return p.control, nil
+			}
+		}
+		return "", fmt.Errorf("(NotFound)")
+	}
+	return "", fmt.Errorf("unknown call %v", args)
+}
+
+func (f *laptopCluster) bump(o map[string]any, before string) {
+	if fmt.Sprint(o["spec"]) != before {
+		object(o["metadata"])["generation"] = object(o["metadata"])["generation"].(float64) + 1
+	}
+	f.put(o)
+}
+
+func merge(into, patch map[string]any) {
+	for key, v := range patch {
+		child, isMap := v.(map[string]any)
+		if v == nil {
+			delete(into, key)
+		} else if !isMap {
+			into[key] = v
+		} else {
+			if _, known := into[key].(map[string]any); !known {
+				into[key] = map[string]any{}
+			}
+			merge(object(into[key]), child)
+		}
+	}
+}
+
+func (f *laptopCluster) listPods(selector string) string {
+	items := []any{}
+	for _, p := range f.pods {
+		matches := true
+		for _, term := range strings.Split(selector, ",") {
+			if key, no := strings.CutPrefix(term, "!"); no {
+				matches = matches && p.labels[key] == ""
+			} else if key, value, _ := strings.Cut(term, "="); term != "" {
+				matches = matches && p.labels[key] == value
+			}
+		}
+		if !matches {
+			continue
+		}
+		meta := map[string]any{"name": p.name, "labels": p.labels, "creationTimestamp": p.created.UTC().Format(time.RFC3339)}
+		if !p.gone.IsZero() {
+			meta["deletionTimestamp"] = "2030-01-01T00:00:00Z"
+		}
+		items = append(items, map[string]any{"metadata": meta, "status": map[string]any{"phase": "Running"}})
+	}
+	raw, _ := json.Marshal(map[string]any{"items": items})
+	return string(raw)
+}
+
+func freePort(t *testing.T) int {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// session is ploceus run --replace as a process of its own, with an app that is started by a shell.
+type session struct {
+	cmd  *exec.Cmd
+	port int
+	log  *bytes.Buffer
+	mu   *sync.Mutex
+	done chan error
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	b  *bytes.Buffer
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (s *session) text() string { s.mu.Lock(); defer s.mu.Unlock(); return s.log.String() }
+
+func (s *session) appRuns() bool {
+	c, err := net.DialTimeout("tcp4", "127.0.0.1:"+strconv.Itoa(s.port), time.Second)
+	if err == nil {
+		c.Close()
+	}
+	return err == nil
+}
+
+func (f *laptopCluster) replace(t *testing.T, stubborn bool) *session {
+	t.Helper()
+	if stubborn { // the shell and the app both ignore TERM
+		return f.replaceWith(t, `trap "" TERM; `, " stubborn")
+	}
+	return f.replaceWith(t, "", "")
+}
+
+func (f *laptopCluster) replaceWith(t *testing.T, trap, how string) *session {
+	t.Helper()
+	exe, _ := os.Executable()
+	s := &session{port: freePort(t), log: &bytes.Buffer{}, mu: &sync.Mutex{}, done: make(chan error, 1)}
+	port := strconv.Itoa(s.port)
+	s.cmd = exec.Command(exe, "cli", "run", "shop", "--replace", "--port", "8080:"+port, "-n", "alpha", "--",
+		"sh", "-c", trap+`"$0" testapp `+port+how+` & wait; wait`, exe)
+	w := lockedWriter{s.mu, s.log}
+	s.cmd.Stdout, s.cmd.Stderr, s.cmd.Dir = w, w, t.TempDir()
+	s.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := s.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { s.done <- s.cmd.Wait() }()
+	t.Cleanup(func() {
+		_ = s.cmd.Process.Kill()
+		if t.Failed() {
+			t.Log(s.text())
+		}
+	})
+	// Never the app here and pods of the original at the same time.
+	stop := make(chan bool)
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(30 * time.Millisecond):
+			}
+			f.mu.Lock()
+			expected := f.byHand
+			f.mu.Unlock()
+			if n := f.running("shop"); !expected && n > 0 && s.appRuns() && f.running("shop") > 0 {
+				t.Errorf("two versions: %d pods of the original while the command runs", n)
+				return
+			}
+		}
+	}()
+	return s
+}
+
+// ask goes through the service, the relay and the tunnel to the app on this machine.
+func (f *laptopCluster) ask(text string) string {
+	f.mu.Lock()
+	service := f.service
+	f.mu.Unlock()
+	c, err := net.Dial("tcp4", service)
+	if err != nil {
+		return err.Error()
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	fmt.Fprint(c, text)
+	_ = c.(*net.TCPConn).CloseWrite()
+	got, _ := io.ReadAll(c)
+	return string(got)
+}
+
+func (f *laptopCluster) replacedAndServed(t *testing.T, s *session) {
+	t.Helper()
+	eventually(t, "answer from the laptop", func() bool { return f.ask("you") == "local hi you" })
+	w, _ := f.workload("shop")
+	d, _ := f.workload("dev-shop")
+	if w.replicas() != 0 || w.Metadata.Annotations[replicasKey] != "2" || w.replacedBy() == "" || w.replacedBy() != d.session() || f.running("shop") != 0 {
+		t.Fatalf("not replaced: %d replicas, %v", w.replicas(), w.Metadata.Annotations)
+	}
+}
+
+func (f *laptopCluster) returned(t *testing.T, queued bool) {
+	t.Helper()
+	w, _ := f.workload("shop")
+	if w.replacedBy() != "" || w.Metadata.Annotations[replicasKey] != "2" || w.queued() != queued || w.replicas() != 0 {
+		t.Errorf("not given back: %d replicas, %v", w.replicas(), w.Metadata.Annotations)
+	}
+}
+
+func TestReplaceAndGiveBack(t *testing.T) {
+	for _, kind := range []string{"Deployment", "StatefulSet"} {
+		f := newFakeCluster(t, kind)
+		s := f.replace(t, kind == "Deployment")
+		f.replacedAndServed(t, s)
+
+		if kind == "Deployment" {
+			f.mu.Lock() // another pod for the relay
+			for _, p := range f.pods {
+				if p.owner == "dev-shop" {
+					p.gone = time.Now()
+				}
+			}
+			f.mu.Unlock()
+			time.Sleep(100 * time.Millisecond)
+			eventually(t, "answer through a new pod", func() bool { return f.ask("again") == "local hi again" })
+			f.mu.Lock()
+			for _, pid := range f.forwards {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+			f.mu.Unlock()
+			eventually(t, "answer through a new port-forward", func() bool { return f.ask("still") == "local hi still" })
+
+			k := kube{config: "x", ns: "alpha"}
+			if _, err := k.prepareReplace(io.Discard, "shop", []string{"sh"}, nil); err == nil || !strings.Contains(err.Error(), "since 20") {
+				t.Errorf("a second session: %v", err)
+			}
+			if err := k.refuseReplaced("store"); err == nil || !strings.Contains(err.Error(), "shop runs on laptop") {
+				t.Errorf("deploy over a replaced workload: %v", err)
+			}
+			if err := k.refuseReplaced("other"); err != nil {
+				t.Errorf("deploy of another repo: %v", err)
+			}
+		}
+		_ = s.cmd.Process.Signal(os.Interrupt)
+		select {
+		case err := <-s.done:
+			if err != nil {
+				t.Errorf("%s: %v", kind, err)
+			}
+		case <-time.After(40 * time.Second):
+			t.Fatal("it doesn't end")
+		}
+		if s.appRuns() {
+			t.Error("the app outlived its session")
+		}
+		f.returned(t, true)
+		if _, there := f.workload("dev-shop"); there {
+			t.Error("dev-shop is still there")
+		}
+	}
+}
+
+func TestAKilledSessionStopsItsCommandAndTheWakerGivesBack(t *testing.T) {
+	f := newFakeCluster(t, "Deployment")
+	s := f.replace(t, false)
+	f.replacedAndServed(t, s)
+	_ = s.cmd.Process.Kill()
+	eventually(t, "end of the command", func() bool { return !s.appRuns() })
+
+	k, seen := kube{config: "x", ns: "alpha"}, sightings{}
+	round := func() {
+		if err := k.wakeRound(4, time.Now(), seen); err != nil && !strings.Contains(err.Error(), "unknown call") { // no metrics here
+			t.Error(err)
+		}
+	}
+	round()
+	round()
+	if d, _ := f.workload("dev-shop"); d.session() == "" {
+		t.Fatal("taken away before the lease ended")
+	}
+	for id, s := range seen {
+		s.since = s.since.Add(-leaseTime)
+		seen[id] = s
+	}
+	eventually(t, "original in the queue or running", func() bool { round(); w, _ := f.workload("shop"); return w.replacedBy() == "" })
+	eventually(t, "original", func() bool { round(); return f.running("shop") == 2 })
+}
+
+func TestTheOriginalWaitsForAProgramThatEscaped(t *testing.T) {
+	f := newFakeCluster(t, "Deployment")
+	file := filepath.Join(t.TempDir(), "pid")
+	s := f.replaceWith(t, "", " daemon "+file)
+	f.replacedAndServed(t, s)
+	_ = s.cmd.Process.Signal(os.Interrupt)
+	eventually(t, "explanation", func() bool { return strings.Contains(s.text(), "still listens on") })
+	time.Sleep(2 * time.Second)
+	if w, _ := f.workload("shop"); w.replacedBy() == "" || !s.appRuns() {
+		t.Errorf("given back while the program runs: %v", w.Metadata.Annotations)
+	}
+	raw, _ := os.ReadFile(file)
+	pid, err := strconv.Atoi(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	if err := <-s.done; err != nil {
+		t.Error(err)
+	}
+	f.returned(t, true)
+}
+
+func TestACommandStopsWhenTheOriginalIsStartedByHand(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes a heartbeat")
+	}
+	f := newFakeCluster(t, "Deployment")
+	s := f.replace(t, false)
+	f.replacedAndServed(t, s)
+	f.mu.Lock()
+	f.byHand = true
+	o := f.objects["deployment/shop"]
+	before := fmt.Sprint(o["spec"])
+	object(o["spec"])["replicas"] = 1.0
+	f.bump(o, before)
+	f.mu.Unlock()
+	select {
+	case err := <-s.done:
+		if err == nil {
+			t.Error("it ended without saying why")
+		}
+		if w, _ := f.workload("shop"); s.appRuns() || w.replacedBy() != "" || w.replicas() != 1 || w.Metadata.Annotations[replicasKey] != "" {
+			t.Errorf("app runs %t, %d replicas, %v", s.appRuns(), w.replicas(), w.Metadata.Annotations)
+		}
+	case <-time.After(40 * time.Second):
+		t.Fatal("the command goes on")
+	}
+}
+
+func TestSleepAndWakeAroundAReplacedWorkload(t *testing.T) {
+	f := newFakeCluster(t, "Deployment")
+	k := kube{config: "x", ns: "alpha"}
+	r := &replacement{kube: k, holder: holder{name: "shop", session: newSession(start, "here", "1")}, out: io.Discard}
+	if err := k.get(&r.original, "deployment", "shop"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.advance(context.Background(), holds); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := k.sleep(nil); n != 2 || err != nil { // db and dev-shop
+		t.Errorf("sleep: %d, %v", n, err)
+	}
+	if w, _ := f.workload("shop"); w.replacedBy() == "" || w.Metadata.Annotations[stayKey] == "" {
+		t.Errorf("asleep: %v", w.Metadata.Annotations)
+	}
+	if n, err := k.requestWake("store"); n != 2 || err != nil {
+		t.Errorf("waking the repo of the original wakes its stand-in and infra: %d, %v", n, err)
+	}
+	if d, _ := f.workload("dev-shop"); !d.queued() {
+		t.Errorf("dev-shop: %v", d.Metadata.Annotations)
+	}
+	if w, _ := f.workload("shop"); w.queued() || w.Metadata.Annotations[queuedKey] != "" || w.Metadata.Annotations[stayKey] != "" {
+		t.Errorf("woken: %v", w.Metadata.Annotations)
+	}
+	if _, err := k.sleep(nil); err != nil {
+		t.Error(err)
+	}
+	if err := r.end(); err != nil {
+		t.Error(err)
+	}
+	f.returned(t, false)
+	if _, err := k.requestWake(""); err != nil {
+		t.Error(err)
+	}
+	f.returned(t, true)
+}
+
+func TestReplaceRefusesBeforeItChangesAnything(t *testing.T) {
+	f := newFakeCluster(t, "Deployment")
+	k := kube{config: "x", ns: "alpha"}
+	f.add("Deployment", strings.Repeat("a", 60), `{"metadata":{"generation":1},"spec":{"replicas":0},"status":{}}`)
+	taken, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	for name, c := range map[string]struct {
+		workload, command string
+		ports             map[int]int
+		says              string
+	}{
+		"infra":             {"db", "sh", nil, "is infra"},
+		"unknown":           {"nope", "sh", nil, "choose one of"},
+		"a long name":       {strings.Repeat("a", 60), "sh", nil, "too long"},
+		"no such command":   {"shop", "no-such-command", nil, "not found"},
+		"a port in use":     {"shop", "sh", map[int]int{8080: taken.Addr().(*net.TCPAddr).Port}, "in use"},
+		"a port it has not": {"shop", "sh", map[int]int{8080: freePort(t), 9999: 1}, "no port 9999"},
+	} {
+		if _, err := k.prepareReplace(io.Discard, c.workload, []string{c.command}, c.ports); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := runLocal(io.Discard, "alpha", "shop", "", nil, true, nil); err == nil {
+		t.Error("without a command nobody can say when the original may return")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, call := range f.calls {
+		if strings.Contains(call, "patch") || strings.Contains(call, "create") {
+			t.Errorf("changed something: %s", call)
+		}
+	}
+}
+
+func TestStandIn(t *testing.T) {
+	r := &replacement{holder: holder{name: "shop", session: "s"}, image: "relay@sha256:1"}
+	if err := json.Unmarshal([]byte(`{"spec":{"selector":{"matchLabels":{"app":"shop"},"matchExpressions":[{"key":"tier","operator":"NotIn","values":["x","y"]}]},"template":{"metadata":{"labels":{"app":"shop","team":"a"}},
+	 "spec":{"containers":[{"ports":[{"name":"web","containerPort":80},{"containerPort":53,"protocol":"UDP"}]},{"ports":[{"name":"web","containerPort":39517}]}]}}}}`), &r.original); err != nil {
+		t.Fatal(err)
+	}
+	var services []service
+	if err := json.Unmarshal([]byte(`[{"metadata":{"name":"shop"},"spec":{"selector":{"app":"shop"},"ports":[{"port":8080,"targetPort":"web"},{"port":7000},{"port":53,"protocol":"UDP"}]}},
+	 {"metadata":{"name":"other"},"spec":{"selector":{"app":"other"},"ports":[{"port":1234}]}},{"metadata":{"name":"outside"},"spec":{"ports":[{"port":99}]}}]`), &services); err != nil {
+		t.Fatal(err)
+	}
+	r.listen = r.ports(services)
+	if err := r.assignPorts(services, map[int]int{80: 9080}, func(int) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(r.listen) != "[{web 80 } { 39517 } { 7000 }]" || r.control != 39518 {
+		t.Errorf("listens on %v, control %d", r.listen, r.control)
+	}
+	if fmt.Sprint(r.here) != "map[shop:7000:7000 shop:8080:9080]" {
+		t.Errorf("services here: %v", r.here)
+	}
+	if got := r.selector(); got != "!ploceus.dev/dev,app=shop,tier notin (x,y)" {
+		t.Errorf("selector %q", got)
+	}
+	raw, _ := json.Marshal(r.standIn(workload{}, "7"))
+	for _, want := range []string{`"resourceVersion":"7"`, `"matchLabels":{"ploceus.dev/dev":"shop"}`, `"labels":{"app":"shop","ploceus.dev/dev":"shop","team":"a"}`,
+		`{"containerPort":80,"name":"web"}`, `"automountServiceAccountToken":false`, `"runAsNonRoot":true`, `"drop":["ALL"]`, `ip_unprivileged_port_start`, `"type":"Recreate"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("no %s in %s", want, raw)
+		}
+	}
+	if err := r.assignPorts(services, map[int]int{80: 7000}, func(int) bool { return true }); err == nil {
+		t.Error("two ports on one")
+	}
+}
+
+func TestTheReplacedServiceDoesNotTakeThePortOfTheCommand(t *testing.T) {
+	all := endpointList(t, `[{"metadata":{"name":"shop"},"spec":{"ports":[{"port":9090}]}},{"metadata":{"name":"cache"},"spec":{"ports":[{"port":9090}]}}]`)
+	here := map[string]int{"shop:9090": 9090}
+	left := elsewhere(all, here)
+	ports := assign(left, map[string]int{"cache:9090": 9090}, func(p int) bool { return !uses(here, p) })
+	if len(ports) != 1 || ports["cache:9090"] == 9090 {
+		t.Errorf("%v", ports)
+	}
+}
+
+func TestGuardStopsLateCommands(t *testing.T) {
+	exe, _ := os.Executable()
+	begin := func(age time.Duration) (*guarded, string) {
+		port := strconv.Itoa(freePort(t))
+		g, err := startGuarded([]string{"sh", "-c", `trap "" TERM; (trap "" TERM; "$0" testapp ` + port + ` stubborn) & wait; wait`, exe}, os.Environ(), time.Now().Add(-age))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g, port
+	}
+	runs := func(port string) bool {
+		c, err := net.Dial("tcp4", "127.0.0.1:"+port)
+		if err == nil {
+			c.Close()
+		}
+		return err == nil
+	}
+	if g, port := begin(stopAfter); g.wait() == nil || runs(port) {
+		t.Error("started without recent contact")
+	}
+	g, port := begin(0)
+	eventually(t, "app", func() bool { return runs(port) })
+	g.renew(time.Now().Add(-time.Hour)) // the laptop slept
+	began := time.Now()
+	_ = g.wait()
+	if runs(port) || time.Since(began) > 3*time.Second {
+		t.Errorf("after a long sleep the command has to go at once, not after %s", time.Since(began))
+	}
+	g, port = begin(0)
+	eventually(t, "app", func() bool { return runs(port) })
+	_ = g.cmd.Process.Kill()
+	if _ = g.wait(); runs(port) {
+		t.Error("the command outlived its guard")
+	}
+}
+
+func TestRenewalAgeUsesBothClocks(t *testing.T) {
+	now := time.Now()
+	if a := (renewal{now.Add(-50 * time.Second).UnixMilli(), now}).age(now); a < 50*time.Second {
+		t.Errorf("monotonic time stood still: %s", a)
+	}
+	if a := (renewal{now.Add(time.Hour).UnixMilli(), now}).age(now.Add(50 * time.Second)); a < 50*time.Second {
+		t.Errorf("the clock was set back: %s", a)
+	}
+	if stop, kill := overdue(45 * time.Second); !stop || kill {
+		t.Error("45s asks, it doesn't kill")
+	}
+}

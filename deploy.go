@@ -109,6 +109,9 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 	if len(m.issues) > 0 {
 		return errors.New(strings.Join(m.issues, "; "))
 	}
+	if err := k.refuseReplaced(m.name); err != nil {
+		return err
+	}
 	if err := k.touch(); err != nil {
 		return err
 	}
@@ -149,6 +152,9 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 	}
 	if stopping.Load() {
 		return errStopped
+	}
+	if err := k.refuseReplaced(m.name); err != nil { // building takes a while
+		return err
 	}
 	args := []string{"bash", "-c", deployScript, "deploy"}
 	for i, command := range m.deploy {

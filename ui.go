@@ -203,6 +203,7 @@ type workloadView struct {
 	Waking  bool   `json:"waking"`
 	Phase   string `json:"phase"` // jobs and volumes
 	Memory  string `json:"memory"`
+	Laptop  string `json:"laptop"` // where it runs instead
 }
 
 type environmentView struct {
@@ -238,7 +239,7 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 			Kind     string
 			Metadata struct {
 				Name, CreationTimestamp string
-				Annotations             map[string]string
+				Labels, Annotations     map[string]string
 			}
 			Status struct {
 				ReadyReplicas, Succeeded, Failed int
@@ -258,7 +259,7 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if json.Unmarshal(raw, &o) != nil {
+		if json.Unmarshal(raw, &o) != nil || o.Metadata.Labels[devLabel] != "" {
 			continue
 		}
 		switch o.Kind {
@@ -310,9 +311,13 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 			if o.Spec.Replicas != nil {
 				wanted = *o.Spec.Replicas
 			}
+			laptop := ""
+			if by := o.Metadata.Annotations[replacedKey]; by != "" {
+				laptop = describeSession(by)
+			}
 			view.Workloads = append(view.Workloads, workloadView{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: o.Status.ReadyReplicas, Wanted: wanted, Memory: memory,
 				Queued: queuedReason(o.Metadata.Annotations), Waking: o.Metadata.Annotations[wakingKey] != "",
-				Asleep: o.Metadata.Annotations[replicasKey] != "", Infra: o.Metadata.Annotations["meta.helm.sh/release-name"] == infraRelease})
+				Laptop: laptop, Asleep: o.Metadata.Annotations[replicasKey] != "" && laptop == "", Infra: o.Metadata.Annotations["meta.helm.sh/release-name"] == infraRelease})
 		}
 	}
 	for i := range view.Workloads {
@@ -331,7 +336,7 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 }
 
 func queuedReason(a map[string]string) string {
-	if a[queuedKey] == "" || a[replicasKey] == "" {
+	if a[queuedKey] == "" || a[replicasKey] == "" || a[replacedKey] != "" {
 		return ""
 	}
 	return a[messageKey]
@@ -462,7 +467,7 @@ func (u *ui) link(ns string, on bool) error {
 	if readConnection(ns).alive() {
 		return nil
 	}
-	_, end, err = k.openConnection(u.ctx, os.Stderr)
+	_, end, err = k.openConnection(u.ctx, os.Stderr, nil)
 	if err == nil {
 		u.links[ns] = end
 	}

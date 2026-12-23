@@ -54,8 +54,11 @@ Ingress hosts get a name by themselves: `http://<name>-<namespace>.<domain>`. Th
 | Do that for every new commit | `ploceus push --watch` |
 | All services on localhost | `ploceus connect -n demo` |
 | Run a service here, against the environment | `ploceus run demo-api -n demo -- <command>` |
+| The same, in place of the one in the cluster | `ploceus run demo-api --replace -n demo -- <command>` |
 | The same from an IDE | `ploceus run demo-api -n demo --env-file .env` |
 | Sleep, wake | `ploceus sleep -n demo`, `ploceus wake -n demo` |
+
+With `--replace`, traffic for the service comes to your machine and the service stops in the cluster, so messages aren't handled twice. It comes back when your command ends. When your machine disappears, the cluster takes it back after about a minute; when it wakes up again, both can run for a fraction of a second. The command must listen on the same port, or use `--port 8080:9090`.
 
 `run` translates addresses in the variables and in the Spring configuration of the repository to `localhost`. On Java 18 and later, services are also found by their own name.
 
