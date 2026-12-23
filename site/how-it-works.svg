@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 586" role="img" aria-labelledby="t d">
+<title id="t">How Ploceus works</title>
+<desc id="d">On your machine, ploceus deploys, sleeps and wakes your environment in the cluster. Traffic for one service goes through a relay to that service on your machine. The other services are on localhost. Your last commit is built in the cluster. The waker starts infra first and then the services, and shared infra runs once for everyone.</desc>
+<style>
+text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;fill:#F3EEE4;font-size:15px}
+.h{font-size:17px;font-weight:650}.b{font-weight:600}.s{fill:#B8AE9C;font-size:13px}.l{fill:#F3EEE4;font-size:13px;text-anchor:middle}
+.zone{fill:#1C1915;stroke:#3D372D}.box{fill:#2A261F;stroke:#4A4337}.mine{fill:#352D1E;stroke:#F5B83D}.gone{stroke-dasharray:5 4}
+.rail{fill:none;stroke:#4A4337;stroke-width:2}.flow{fill:none;stroke-width:5;stroke-linecap:round;stroke-dasharray:0 20;animation:flow 1.6s linear infinite}
+.y{stroke:#F5B83D}.g{stroke:#93D06C}.u{stroke:#8DBBFF}
+.dot{fill:#93D06C;animation:9s ease-in-out infinite both}.i1{animation-name:i1}.i2{animation-name:i2}.i3{animation-name:i3}.w1{animation-name:w1}.w2{animation-name:w2}
+@keyframes flow{to{stroke-dashoffset:-40}}
+@keyframes i1{0%,6%{fill:#6B6355}9%,16%{fill:#8DBBFF}19%,94%{fill:#93D06C}100%{fill:#6B6355}}
+@keyframes i2{0%,6%{fill:#6B6355}9%,20%{fill:#8DBBFF}23%,94%{fill:#93D06C}100%{fill:#6B6355}}
+@keyframes i3{0%,10%{fill:#6B6355}13%,24%{fill:#8DBBFF}27%,94%{fill:#93D06C}100%{fill:#6B6355}}
+@keyframes w1{0%,30%{fill:#6B6355}33%,42%{fill:#8DBBFF}45%,94%{fill:#93D06C}100%{fill:#6B6355}}
+@keyframes w2{0%,34%{fill:#6B6355}37%,48%{fill:#8DBBFF}51%,94%{fill:#93D06C}100%{fill:#6B6355}}
+@media(prefers-reduced-motion:reduce){.flow,.dot{animation:none}}
+</style>
+<rect x=".5" y=".5" width="959" height="585" rx="18" fill="#171512" stroke="#3D372D"/>
+<rect class="zone" x="24" y="24" width="252" height="538" rx="14"/>
+<text x="44" y="55" class="h">Your machine</text>
+<rect class="zone" x="376" y="24" width="560" height="538" rx="14"/>
+<text x="396" y="55" class="h">Kubernetes cluster</text>
+<rect class="box" x="396" y="72" width="520" height="294" rx="12"/>
+<text x="416" y="101" class="b">Your environment</text>
+<text x="416" y="121" class="s">A namespace with your services and the infra they ask for</text>
+<path class="rail" d="M256 112H396"/>
+<path class="flow y" d="M256 112H396"/>
+<text x="326" y="99" class="l">deploy, wake</text>
+<path class="rail" d="M256 218H416"/>
+<path class="flow y" d="M416 218H256"/>
+<text x="326" y="205" class="l">traffic</text>
+<path class="rail" d="M256 316H416"/>
+<path class="flow u" d="M256 316H416"/>
+<text x="326" y="303" class="l">connect</text>
+<path class="rail" d="M256 476H396"/>
+<path class="flow y" d="M256 476H396"/>
+<text x="326" y="463" class="l">push</text>
+<rect class="box" x="44" y="78" width="212" height="68" rx="10"/>
+<text x="62" y="107" class="b">ploceus</text>
+<text x="62" y="128" class="s">Command line and web UI</text>
+<rect class="mine" x="44" y="184" width="212" height="68" rx="10"/>
+<text x="62" y="213" class="b">orders-api</text>
+<text x="62" y="234" class="s">Runs here, with --replace</text>
+<rect class="box" x="44" y="282" width="212" height="68" rx="10"/>
+<text x="62" y="311" class="b">localhost</text>
+<text x="62" y="332" class="s">Every other service</text>
+<rect class="box" x="44" y="442" width="212" height="68" rx="10"/>
+<text x="62" y="471" class="b">Your last commit</text>
+<text x="62" y="492" class="s">Goes by itself with --watch</text>
+<g class="svc">
+<rect class="mine gone" x="416" y="190" width="152" height="56" rx="10"/>
+<text x="432" y="217" class="b">relay</text>
+<text x="432" y="235" class="s">for orders-api</text>
+<rect class="box" x="580" y="190" width="152" height="56" rx="10"/>
+<circle class="dot w1" cx="598" cy="212" r="5"/>
+<text x="612" y="217" class="b">orders-worker</text>
+<text x="612" y="235" class="s">service</text>
+<rect class="box" x="744" y="190" width="152" height="56" rx="10"/>
+<circle class="dot w2" cx="762" cy="212" r="5"/>
+<text x="776" y="217" class="b">shop-web</text>
+<text x="776" y="235" class="s">service</text>
+<rect class="box" x="416" y="288" width="152" height="56" rx="10"/>
+<circle class="dot i1" cx="434" cy="310" r="5"/>
+<text x="448" y="315" class="b">postgres</text>
+<text x="448" y="333" class="s">infra, first</text>
+<rect class="box" x="580" y="288" width="152" height="56" rx="10"/>
+<circle class="dot i2" cx="598" cy="310" r="5"/>
+<text x="612" y="315" class="b">redis</text>
+<text x="612" y="333" class="s">infra, first</text>
+<rect class="box" x="744" y="288" width="152" height="56" rx="10"/>
+<circle class="dot i3" cx="762" cy="310" r="5"/>
+<text x="776" y="315" class="b">rabbitmq</text>
+<text x="776" y="333" class="s">infra, first</text>
+</g>
+<path class="rail" d="M556 398V366"/><path class="flow g" d="M556 398V366"/>
+<path class="rail" d="M826 398V366"/><path class="flow u" d="M826 398V366"/>
+<rect class="box" x="396" y="398" width="326" height="146" rx="12"/>
+<text x="416" y="425" class="b">Ploceus itself</text>
+<text x="416" y="451">BuildKit</text>
+<text x="492" y="451" class="s">builds your images</text>
+<text x="416" y="475">waker</text>
+<text x="492" y="475" class="s">starts what a node has room for</text>
+<text x="416" y="499">janitor</text>
+<text x="492" y="499" class="s">puts to sleep, warns, deletes</text>
+<text x="416" y="523">webhook</text>
+<text x="492" y="523" class="s">gives addresses and storage</text>
+<rect class="box" x="738" y="398" width="178" height="146" rx="12"/>
+<text x="758" y="425" class="b">Shared infra</text>
+<text x="758" y="445" class="s">Once for everyone</text>
+<text x="758" y="479">keycloak</text>
+<text x="758" y="503">jaeger</text>
+</svg>

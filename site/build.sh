@@ -6,7 +6,7 @@ mkdir -p "$out/demo"
 out=$(cd "$out" && pwd)
 cd "$(dirname "$0")/.."
 
-cp site/index.html site/ui.png ui/icon.svg "$out/"
+cp site/index.html site/ui.png site/how-it-works.svg ui/icon.svg "$out/"
 cp ui/* site/demo.js "$out/demo/"
 
 line='<p class="soft" style="flex:1 1 100%;font-size:13px">Demo with made-up data and shortened waiting times. It runs in your browser only. <a href="../">About Ploceus</a></p>'

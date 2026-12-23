@@ -2,9 +2,13 @@
 
 [![test](https://github.com/vbrhino/ploceus/actions/workflows/test.yaml/badge.svg)](https://github.com/vbrhino/ploceus/actions/workflows/test.yaml)
 
-Development environments on plain Kubernetes. Every developer gets namespaces of their own, every repository says what it needs, and waking up a team doesn't bring the cluster down.
+**Development environments on Kubernetes that don't bring your cluster down.**
 
-> **Early.** It runs against a local cluster only and refuses any other API server. There is no login or multi-user UI yet. Commands and the manifest can still change.
+Teams build against more services than fit on one laptop. Shared Kubernetes environments solve that, until everyone wakes theirs in the morning and the nodes are overloaded.
+
+Ploceus gives every developer environments of their own. Each repository says which infra it needs, and Ploceus deploys that with the code. Idle environments sleep, and wake through a queue that only starts what a node has room for. One service can run on your laptop in place of the one in the cluster, with its real traffic. It is open source and self-hosted, with no agent on the nodes.
+
+> **Early.** It runs against a local cluster only and refuses any other API server. There is no login or multi-user UI yet. Commands and the manifest can still change. The [roadmap](ROADMAP.md) says what comes next.
 
 **[Click through the demo](https://vbrhino.github.io/ploceus/demo/)**: the real UI with made-up data, in your browser.
 
@@ -79,18 +83,19 @@ secretStore: vault                             # ClusterSecretStore for the vari
 variables: {API_TOKEN: api-token}              # variable: key in that store
 ```
 
+## Compared to other tools
+
+| Kind of tool | Good at | Ploceus |
+|---|---|---|
+| Commercial environment platforms | More complete today: previews per pull request, file sync, single sign-on | Open source and self-hosted, with a wake queue that respects node load |
+| Telepresence, mirrord, Gefyra | Connecting a laptop to a cluster, with more ways to route traffic | Also creates, fills, sleeps and cleans up the environments |
+| Tilt, Skaffold, DevSpace | A fast build and deploy loop for one developer | Also a catalog, infra on demand and protection of a shared cluster |
+
+Based on their public documentation. Corrections are welcome.
+
 ## How it works
 
-```
-your machine                          cluster
-  ploceus CLI / UI ── kubectl ──────►  namespace per environment: your services, their infra
-     │  run --replace ◄── tunnel ────  relay in place of your service
-     │                                 ploceus-shared: infra for everyone
-     └─ build ──────────────────────►  ploceus-system: BuildKit, and
-                                         waker    starts what is queued, takes back what a laptop left
-                                         janitor  puts idle environments to sleep, warns, deletes
-                                         webhook  ingress hosts and storage classes
-```
+![On your machine, ploceus deploys, sleeps and wakes your environment in the cluster. Traffic for one service comes to your machine through a relay, the other services are on localhost, and your last commit is built in the cluster. Infra starts first, then the services. Shared infra runs once for everyone.](site/how-it-works.svg)
 
 All state is in the cluster, on the objects themselves. There is no database.
 

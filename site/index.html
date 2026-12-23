@@ -25,6 +25,7 @@ main{display:grid;gap:64px;padding:40px 0 56px}main>*{min-width:0}
 .button:hover{background:var(--hover);border-color:var(--soft)}.button.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}.button.primary:hover{filter:brightness(1.08)}
 .button:focus-visible{border-radius:21px}
 figure{margin:0}figure a{display:block;border-radius:14px}figure img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:14px}figcaption{margin-top:10px;color:var(--soft);font-size:14px}
+.how{overflow-x:auto}.how img{min-width:720px;border:0}
 section>article{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.9fr);gap:12px 40px;padding:26px 0;border-top:1px solid var(--line)}
 article>div{display:grid;gap:14px;min-width:0}
 pre{width:100%;padding:14px 18px;overflow-x:auto;background:var(--deep);border:1px solid var(--line);border-radius:10px;font:13.5px/1.65 var(--mono)}pre.wrap{white-space:pre-wrap;overflow-wrap:anywhere}
@@ -41,15 +42,19 @@ footer{border-top:1px solid var(--line);color:var(--soft);font-size:14px}
 </header>
 <main>
   <div class="intro">
-    <h1>Development environments on plain Kubernetes</h1>
-    <p>For teams that develop against more services than fit on one laptop. Every developer gets namespaces of their own, every repository says what it needs, and waking up a team doesn't bring the cluster down.</p>
+    <h1>Development environments on Kubernetes that don't bring your cluster down</h1>
+    <p>For teams that build against more services than fit on one laptop. Every developer gets environments of their own. They sleep when idle, and wake through a queue that only starts what a node has room for.</p>
     <div class="do"><a class="button primary" href="demo/">Open the demo</a><a class="button" href="https://github.com/vbrhino/ploceus">Source on GitHub</a></div>
-    <p class="soft">Ploceus is early. It runs against a local cluster only and refuses any other API server. There is no login or multi-user UI yet, and commands can still change.</p>
+    <p class="soft">Ploceus is early. It runs against a local cluster only and refuses any other API server. There is no login or multi-user UI yet, and commands can still change. The <a href="https://github.com/vbrhino/ploceus/blob/main/ROADMAP.md">roadmap</a> says what comes next.</p>
   </div>
 
   <figure>
     <a href="demo/"><img src="ui.png" width="2560" height="1560" alt="The Ploceus UI: an environment that wakes up. The infra runs, one service is starting, the others are queued with the reason, and one runs on a laptop."></a>
     <figcaption>The demo is this UI with made-up data. It runs in your browser only.</figcaption>
+  </figure>
+
+  <figure class="how" tabindex="0" aria-label="How it works">
+    <img src="how-it-works.svg" width="960" height="586" alt="Ploceus on your machine deploys, sleeps and wakes your environment in the cluster. Traffic for one service comes to your machine, the others are on localhost.">
   </figure>
 
   <section aria-label="What it does">
