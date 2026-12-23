@@ -20,11 +20,15 @@ import (
 
 const usage = `ploceus <command> [args] [flags]
 
-  env create <ns> --owner <who> [--sleep-after 8h] [--delete-after 360h]
+  env create <ns> --owner <who> [--sleep-after 8h] [--delete-after 3d]
+                                        without these it follows the policy
   env delete <ns> --yes
   env persist <ns> [--off]              never sleep or delete this environment
   env extend <ns>                       call off an announced deletion; idle time starts again
   env list                              owners, and which environments will be deleted when
+  policy                                when environments sleep and when they are deleted
+  policy set [--sleep-after 8h] [--delete-after 3d] [--warning 3d]
+                                        for cluster admins; holds at once for every environment without own times
   check  <dir>...                       is this ploceus.yaml valid?
   deploy <dir>  -n <ns>                 infra it needs first, then build, push and run the deploy section
       [--ref branch]                    another branch than the working copy
@@ -198,8 +202,10 @@ func dispatch(args []string, out io.Writer) error {
 	fs.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	ns := fs.String("n", "", "")
 	owner := fs.String("owner", "", "")
-	sleepAfter := fs.Duration("sleep-after", defaultSleep, "")
-	deleteAfter := fs.Duration("delete-after", defaultDelete, "")
+	times := map[string]string{}
+	for name := range defaultPolicy.fields() {
+		fs.Func(name, "", func(s string) error { times[name] = s; return nil })
+	}
 	off := fs.Bool("off", false, "")
 	yes := fs.Bool("yes", false, "")
 	dep := deployOptions{}
@@ -239,12 +245,12 @@ func dispatch(args []string, out io.Writer) error {
 		return ""
 	}
 	verb := arg(0)
-	if verb == "env" || verb == "shared" {
+	if verb == "env" || verb == "shared" || verb == "policy" && len(pos) > 1 {
 		verb += " " + arg(1)
 	}
 	switch verb {
 	case "env create":
-		return envCreate(out, arg(2), *owner, *sleepAfter, *deleteAfter)
+		return envCreate(out, arg(2), *owner, times)
 	case "env delete":
 		return envDelete(out, arg(2), *yes)
 	case "env persist":
@@ -253,6 +259,10 @@ func dispatch(args []string, out io.Writer) error {
 		return envExtend(out, arg(2))
 	case "env list":
 		return envList(out)
+	case "policy":
+		return policyShow(out)
+	case "policy set":
+		return policySet(out, times)
 	case "shared install":
 		return sharedInstall(out, *version)
 	case "check":

@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // fakeKubectl puts a kubectl on the PATH that logs its arguments and answers "get namespace" as told.
@@ -48,7 +47,7 @@ func TestEnvCreateNeverTakesOver(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls := fakeKubectl(t, c.reply)
-			err := envCreate(io.Discard, "alpha", "alice", time.Hour, 48*time.Hour)
+			err := envCreate(io.Discard, "alpha", "alice", nil)
 			applied := strings.Contains(calls(), "apply -f -")
 			if c.want == "" && (err != nil || !applied) {
 				t.Fatalf("should create: err %v, applied %t", err, applied)
@@ -62,9 +61,9 @@ func TestEnvCreateNeverTakesOver(t *testing.T) {
 
 func TestEnvCreateRefusesDurationsThatDeleteAtOnce(t *testing.T) {
 	calls := fakeKubectl(t, environment("alice"))
-	for _, d := range [][2]time.Duration{{time.Hour, 0}, {0, time.Hour}, {time.Hour, time.Minute}, {-time.Hour, time.Hour}} {
-		if err := envCreate(io.Discard, "alpha", "alice", d[0], d[1]); err == nil {
-			t.Errorf("accepted sleep %s, delete %s", d[0], d[1])
+	for _, d := range []map[string]string{{"delete-after": "0s"}, {"sleep-after": "0"}, {"delete-after": "5m"}, {"sleep-after": "-1h"}, {"delete-after": "-3d"}, {"delete-after": "soon"}, {"warning": "3d"}} {
+		if err := envCreate(io.Discard, "alpha", "alice", d); err == nil {
+			t.Errorf("accepted %v", d)
 		}
 	}
 	if calls() != "" {

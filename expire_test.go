@@ -21,7 +21,7 @@ func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 func aged(labels map[string]string, annotations map[string]string) namespace {
 	var n namespace
 	n.Metadata.Name, n.Metadata.Labels = "alpha", map[string]string{envLabel: "true"}
-	n.Metadata.Annotations = map[string]string{sleepAnnotation: "8h", delAnnotation: "360h"}
+	n.Metadata.Annotations = map[string]string{sleepAnnotation: "8h", delAnnotation: "424h"} // announced after 15 days, deleted after 18
 	for k, v := range labels {
 		n.Metadata.Labels[k] = v
 	}
@@ -39,6 +39,7 @@ func TestDeletionIsAlwaysAnnouncedFirst(t *testing.T) {
 	for name, c := range map[string]struct {
 		last, deleteAt string
 		annotations    map[string]string
+		warning        time.Duration
 		kept           bool
 		want           verdict
 	}{
@@ -46,7 +47,7 @@ func TestDeletionIsAlwaysAnnouncedFirst(t *testing.T) {
 		"idle for a day":                       {last: ago(day), want: verdict{sleep: true}},
 		"exactly at the limit":                 {last: ago(15 * day), want: verdict{sleep: true}},
 		"just over the limit":                  {last: ago(15*day + time.Second), want: announce(72 * time.Hour)},
-		"own warning period":                   {last: ago(16 * day), annotations: map[string]string{warningAnnotation: "24h"}, want: announce(day)},
+		"shorter warning":                      {last: ago(18 * day), warning: day, want: announce(day)},
 		"warning period runs":                  {last: ago(16 * day), deleteAt: in(2 * day), want: verdict{sleep: true}},
 		"warning ends this second":             {last: ago(18 * day), deleteAt: in(0), want: verdict{sleep: true}},
 		"warning is over":                      {last: ago(18*day + time.Second), deleteAt: ago(time.Second), want: verdict{delete: true}},
@@ -54,9 +55,13 @@ func TestDeletionIsAlwaysAnnouncedFirst(t *testing.T) {
 		"no janitor for a week, announced":     {last: ago(25 * day), deleteAt: ago(7 * day), want: verdict{delete: true}},
 		"active again, announcement left":      {last: ago(time.Hour), deleteAt: in(day), want: verdict{withdraw: true}},
 		"announcement of an earlier idle time": {last: ago(16 * day), deleteAt: ago(20 * day), want: announce(72 * time.Hour)},
-		"warning period became longer":         {last: ago(19 * day), deleteAt: ago(day), annotations: map[string]string{warningAnnotation: "240h"}, want: announce(10 * day)},
+		"warning period became longer":         {last: ago(19 * day), deleteAt: ago(day), warning: 10 * day, annotations: map[string]string{delAnnotation: "30d"}, want: verdict{sleep: true, withdraw: true}},
 		"delete-after became longer":           {last: ago(19 * day), deleteAt: ago(day), annotations: map[string]string{delAnnotation: "720h"}, want: verdict{sleep: true, withdraw: true}},
 		"clock ran ahead":                      {last: in(time.Hour)},
+		"deletion follows sleep at once":       {last: ago(9 * time.Hour), annotations: map[string]string{delAnnotation: "3d"}, want: announce(72 * time.Hour)},
+		"warning can't outlast the sleep":      {last: ago(9 * time.Hour), annotations: map[string]string{delAnnotation: "24h"}, want: announce(day)},
+		"never deleted":                        {last: ago(999 * day), annotations: map[string]string{delAnnotation: "never"}, want: verdict{sleep: true}},
+		"never sleeps":                         {last: ago(999 * day), annotations: map[string]string{sleepAnnotation: "never"}},
 		"kept":                                 {last: ago(99 * day), kept: true},
 		"kept after its announcement":          {last: ago(99 * day), deleteAt: ago(day), kept: true},
 	} {
@@ -68,7 +73,11 @@ func TestDeletionIsAlwaysAnnouncedFirst(t *testing.T) {
 		if c.deleteAt != "" {
 			data[deleteAtKey] = c.deleteAt
 		}
-		l, err := readLifetime(n, data)
+		p := defaultPolicy
+		if c.warning > 0 {
+			p.warning = c.warning
+		}
+		l, err := readLifetime(p, n, data)
 		if got := l.next(now); err != nil || got != c.want {
 			t.Errorf("%s: got %+v, want %+v, err %v", name, got, c.want, err)
 		}
@@ -80,7 +89,7 @@ func TestAnAnnouncementHoldsUntilItsTime(t *testing.T) {
 	data := map[string]string{"last": stamp(began)}
 	var announced, deleted time.Time
 	for now := began; deleted.IsZero() && now.Before(began.Add(30*day)); now = now.Add(10 * time.Minute) {
-		l, err := readLifetime(aged(nil, nil), data)
+		l, err := readLifetime(defaultPolicy, aged(nil, nil), data)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,15 +117,11 @@ func TestUnreadableValuesGiveNoVerdict(t *testing.T) {
 		"no last":           {nil, nil},
 		"delete-at":         {nil, map[string]string{"last": old, deleteAtKey: "soon"}},
 		"empty delete-at":   {nil, map[string]string{"last": old, deleteAtKey: ""}},
-		"warning":           {map[string]string{warningAnnotation: "3 days"}, map[string]string{"last": old}},
-		"empty warning":     {map[string]string{warningAnnotation: ""}, map[string]string{"last": old}},
-		"no warning time":   {map[string]string{warningAnnotation: "0s"}, map[string]string{"last": old}},
-		"negative warning":  {map[string]string{warningAnnotation: "-72h"}, map[string]string{"last": old}},
 		"delete-after":      {map[string]string{delAnnotation: "x"}, map[string]string{"last": old}},
 		"zero delete-after": {map[string]string{delAnnotation: "0s"}, map[string]string{"last": old}},
 		"sleep-after":       {map[string]string{sleepAnnotation: ""}, map[string]string{"last": old}},
 	} {
-		if l, err := readLifetime(aged(nil, c.annotations), c.data); err == nil {
+		if l, err := readLifetime(defaultPolicy, aged(nil, c.annotations), c.data); err == nil {
 			t.Errorf("%s was accepted: %+v", name, l)
 		}
 	}
@@ -151,6 +156,7 @@ func expiring(t *testing.T, now namespace, patch string, activities ...map[strin
 cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1;;
+  *"json configmap ploceus-policy"*) cat policy 2>/dev/null || { echo "Error from server (NotFound)" >&2; exit 1; };;
   *"json configmap "*) echo x >> reads; n=$(grep -c x reads); [ $n -gt ` + string(rune('0'+len(activities))) + ` ] && n=` + string(rune('0'+len(activities))) + `; cat activity$n;;
   *"json configmaps "*) cat configmaps;;
   *"json namespace "*) cat namespace;;
@@ -195,13 +201,13 @@ func TestDeletesOnlyWhenNothingChangedSinceReading(t *testing.T) {
 			reads = append(reads, c.second)
 		}
 		calls := expiring(t, c.later, "true", reads...)
-		err := tend(io.Discard, kube{ns: "alpha"}, plain)
+		err := tend(io.Discard, kube{ns: "alpha"}, defaultPolicy, plain)
 		if got := strings.Contains(calls(), "delete namespace alpha"); got != c.deleted || (err != nil) != c.fails {
 			t.Errorf("%s: deleted %t, err %v\n%s", name, got, err, calls())
 		}
 	}
 	calls := expiring(t, plain, "true", due, nil)
-	if err := tend(io.Discard, kube{ns: "alpha"}, plain); err == nil || strings.Contains(calls(), "delete") {
+	if err := tend(io.Discard, kube{ns: "alpha"}, defaultPolicy, plain); err == nil || strings.Contains(calls(), "delete") {
 		t.Errorf("a failed second read must keep the environment: %v\n%s", err, calls())
 	}
 }
@@ -209,18 +215,18 @@ func TestDeletesOnlyWhenNothingChangedSinceReading(t *testing.T) {
 func TestAnnounceAlsoSleepsAndYieldsToActivity(t *testing.T) {
 	idle := map[string]string{"last": stamp(time.Now().Add(-16 * day))}
 	calls := expiring(t, aged(nil, nil), "true", idle)
-	if err := tend(io.Discard, kube{ns: "alpha"}, aged(nil, nil)); err != nil {
+	if err := tend(io.Discard, kube{ns: "alpha"}, defaultPolicy, aged(nil, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if got := calls(); !strings.Contains(got, `"delete-at":"20`) || !strings.Contains(got, `"resourceVersion":"1"`) || !strings.Contains(got, "patch Deployment web") || strings.Contains(got, "delete namespace") {
 		t.Errorf("want a versioned announcement and sleep:\n%s", got)
 	}
 	calls = expiring(t, aged(nil, nil), `echo "Error from server (Conflict): modified" >&2; exit 1`, idle)
-	if err := tend(io.Discard, kube{ns: "alpha"}, aged(nil, nil)); err != nil || strings.Contains(calls(), "patch Deployment") {
+	if err := tend(io.Discard, kube{ns: "alpha"}, defaultPolicy, aged(nil, nil)); err != nil || strings.Contains(calls(), "patch Deployment") {
 		t.Errorf("activity during the announcement: err %v\n%s", err, calls())
 	}
 	calls = expiring(t, aged(nil, nil), "true", map[string]string{"last": stamp(time.Now()), deleteAtKey: stamp(time.Now().Add(day))})
-	if err := tend(io.Discard, kube{ns: "alpha"}, aged(nil, nil)); err != nil || !strings.Contains(calls(), `"delete-at":null`) {
+	if err := tend(io.Discard, kube{ns: "alpha"}, defaultPolicy, aged(nil, nil)); err != nil || !strings.Contains(calls(), `"delete-at":null`) {
 		t.Errorf("an announcement left behind must go: err %v\n%s", err, calls())
 	}
 }
@@ -237,7 +243,7 @@ func TestEveryActivityCallsTheDeletionOff(t *testing.T) {
 		"extend":    func() error { return envExtend(io.Discard, "alpha") },
 		"persist":   func() error { return envPersist(io.Discard, "alpha", true) },
 		"unpersist": func() error { return envPersist(io.Discard, "alpha", false) },
-		"create":    func() error { return envCreate(io.Discard, "alpha", "alice", time.Hour, 48*time.Hour) },
+		"create":    func() error { return envCreate(io.Discard, "alpha", "alice", nil) },
 		"wake":      func() error { return sleepWake(io.Discard, "alpha", "wake", "", false) },
 	} {
 		calls := fakeKubectl(t, environment("alice"))

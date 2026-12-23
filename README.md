@@ -2,7 +2,6 @@
 
 [![test](https://github.com/vbrhino/ploceus/actions/workflows/test.yaml/badge.svg?branch=main)](https://github.com/vbrhino/ploceus/actions/workflows/test.yaml)
 [![CodeQL](https://github.com/vbrhino/ploceus/actions/workflows/codeql.yaml/badge.svg?branch=main)](https://github.com/vbrhino/ploceus/actions/workflows/codeql.yaml)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/vbrhino/ploceus/badge)](https://scorecard.dev/viewer/?uri=github.com/vbrhino/ploceus)
 [![License](https://img.shields.io/github/license/vbrhino/ploceus)](LICENSE)
 
 ### Development environments on Kubernetes that don't bring your cluster down

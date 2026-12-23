@@ -172,12 +172,16 @@ func janitor(out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	p, err := k.policy()
+	if err != nil {
+		return err
+	}
 	var failures []error
 	for _, n := range envs {
 		if n.Metadata.DeletionTimestamp != nil || n.Metadata.Labels[keepLabel] == "true" {
 			continue
 		}
-		if err := tend(out, k.in(n.Metadata.Name), n); err != nil {
+		if err := tend(out, k.in(n.Metadata.Name), p, n); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", n.Metadata.Name, err))
 		}
 	}

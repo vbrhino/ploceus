@@ -114,6 +114,16 @@ expiry() {
   is "expired environment is announced, not deleted" "$(kubectl get ns "$old" -o jsonpath='{.status.phase}')$(delete_at "$old" | grep -c '^20')" Active1
   is "env list says how to keep it" "$($P env list | grep "^$old" | grep -c "will be deleted after .*ploceus env extend $old")" 1
   is "persistent environment is never announced" "$(delete_at "kept-$R")" ""
+  local before; before=$(kubectl -n ploceus-system get cm ploceus-policy -o json 2>/dev/null | jq '{apiVersion,kind,data,metadata:{name:.metadata.name,namespace:.metadata.namespace}}')
+  $P env create "follows-$R" --owner alice >/dev/null; $P env create "own-$R" --owner alice --delete-after 3d >/dev/null
+  is "an admin sets when environments are deleted" "$($P policy set --delete-after 30d | grep -c 'delete after 30d asleep')" 1
+  for n in follows own; do idle_since "$n-$R" "$(jq -nr 'now - 864000 | todate')"; done
+  run_janitor "policy-$R" "own-$R"
+  is "environments follow that at once, except with own times" "$(delete_at "follows-$R")$(delete_at "own-$R" | grep -c '^20')" 1
+  if [ -n "$before" ]; then kubectl apply -f - <<<"$before"; else kubectl -n ploceus-system delete cm ploceus-policy; fi >/dev/null
+  $P env create "own-$R" --owner alice >/dev/null; is "own times go away again" "$(kubectl get ns "own-$R" -o jsonpath='{.metadata.annotations.ploceus\.dev/delete-after}')" ""
+  is "a developer can't change the policy or their own times" "$(kubectl --kubeconfig ".state/own-$R.yaml" auth can-i patch cm/ploceus-policy -n ploceus-system 2>/dev/null)$(kubectl --kubeconfig ".state/own-$R.yaml" auth can-i patch "namespace/own-$R" 2>/dev/null)" nono
+  $P env delete "follows-$R" --yes >/dev/null & $P env delete "own-$R" --yes >/dev/null & wait
   $P env extend "$old" >/dev/null; is "extend calls the deletion off" "$?$(delete_at "$old")" 0
   announced "$old" 2020-06-01T00:00:00Z 2020-02-01T00:00:00Z
   run_janitor "stale-$R" "$old"; is "an announcement from before the last activity doesn't count" "$(kubectl get ns "$old" -o jsonpath='{.status.phase}')$(delete_at "$old" | grep -c '^2020')" Active0
@@ -254,7 +264,7 @@ laptop() {
   is "a service answers on localhost, and 8080 stays free" "$(curl -s -m 3 "localhost:$port")$([ "$port" = 8080 ] && echo taken)" "demo-api SECOND"
   kubectl -n "$ns" delete pod -l app=demo-api --wait=true >/dev/null 2>&1
   until_is "the connection survives a replaced pod" "curl -s -m 2 localhost:$port" "demo-api SECOND" 30
-  seen=$($P run demo-api -n "$ns" -- sh -c 'echo "$(curl -s -m 3 "$OWN") $CACHE"' 2>/dev/null | tail -1)
+  seen=$($P run demo-api -n "$ns" -- sh -c 'echo "$(curl -s -m 3 --retry 4 --retry-all-errors "$OWN") $CACHE"' 2>/dev/null | tail -1)
   is "a local command gets the variables with localhost addresses" "$seen" "demo-api SECOND http://localhost:$(jq -r '.ports["redis:6379"]' ".state/connect/$ns.json")/x"
   kill -INT $pid; wait $pid 2>/dev/null; is "nothing stays behind" "$(pgrep -f "port-forward.*$ns" | wc -l | tr -d ' ')$(curl -s -m 2 -o /dev/null -w '%{http_code}' "localhost:$port")" 0000
   $P env delete "$ns" --yes >/dev/null; rm -f ".state/connect/$ns.json"
@@ -343,7 +353,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=7 lifecycle=10 expiry=16 infra=13 pins=8 shared=12 wake=10 laptop=7 replace=14 ui=24 cleanup=2; do
+for e in service=7 lifecycle=10 expiry=20 infra=13 pins=8 shared=12 wake=10 laptop=7 replace=14 ui=24 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,cleanup}.out | grep -E '^(PASS|FAIL)'

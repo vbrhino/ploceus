@@ -44,8 +44,14 @@ const guarded = action => async event => {
   try { await action(event); } catch (e) { $("dialog").close(); $("sheet").close(); fail(e); } finally { if (b) b.disabled = false; }
 };
 
-const hours = text => Number(/^(\d+)h/.exec(text || "")?.[1] || 0);
 const later = (iso, h) => new Date(new Date(iso).getTime() + h * 36e5).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const spell = p => p.replace(/^(\d+)([dhm])$/, (_, n, unit) => `${n} ${{ d: "day", h: "hour", m: "minute" }[unit]}${n === "1" ? "" : "s"}`);
+function lifetime(e) {
+  if (e?.persistent) return "Never sleeps, never deleted.";
+  if (!e?.sleepAfter) return "";
+  if (e.sleepAfter === "never") return "Never sleeps by itself.";
+  return `Sleeps after ${spell(e.sleepAfter)} without use. ` + (e.deleteAfter === "never" ? "Never deleted by itself." : `Deleted after ${spell(e.deleteAfter)} asleep, with a warning first.`);
+}
 function ago(iso) {
   const s = Math.max(0, (Date.now() - new Date(iso)) / 1000);
   if (s < 60) return "just now";
@@ -183,7 +189,7 @@ function toggleMenu(ns) {
   $("more").setAttribute("aria-expanded", "true");
   $("more").after(el("div", { id: "menu" }, asleep ? button("Wake", "", run("wake")) : button("Sleep", "", run("sleep")),
     info.persistent ? button("Stop keeping", "", run("unpersist")) : button("Keep forever", "", run("persist")),
-    button("New environment", "", () => { close(); newDialog(); }), button("Delete environment", "", () => { close(); deleteDialog(ns); }, { className: "danger" })));
+    button("New environment", "", () => { close(); newDialog(); }), button("Delete environment", "", () => { close(); deleteDialog(ns); }, { className: "danger" }), el("p", { className: "soft", textContent: lifetime(info) })));
   setTimeout(() => document.addEventListener("click", e => { if (!e.target.closest(".menuwrap")) close(); }, { once: true }));
 }
 
@@ -199,7 +205,7 @@ function detail(ns) {
     detail.key = "";
     const info = state.envs.find(e => e.name === ns);
     box.replaceChildren(el("div", { className: "empty" }, el("h2", { textContent: "This nest is still empty" }),
-      el("p", { textContent: `Pick a repository from the catalog to start.${info?.persistent || info?.deleteAt ? "" : ` Without activity a warning appears here on ${later(state.view.last, hours(info?.deleteAfter))}. Only after that is this environment deleted.`}` }), button("Deploy repo", "", () => deploySheet(ns), { className: "primary" })));
+      el("p", { textContent: `Pick a repository from the catalog to start.${info?.persistent || info?.deleteAt ? "" : " " + lifetime(info)}` }), button("Deploy repo", "", () => deploySheet(ns), { className: "primary" })));
     return;
   }
   detail.key = ns + "/" + node.key + "/" + state.tab + "/" + (node.job?.id || "") + "/" + (node.record?.at || "");

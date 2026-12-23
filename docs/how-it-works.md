@@ -26,7 +26,9 @@ Requests are often missing or wrong. The waker looks every minute at what each c
 
 ## Sleeping and deleting
 
-The **janitor** runs every ten minutes. It puts idle environments to sleep, which sets replicas to zero and keeps the volumes. Deletion takes two steps: it writes down a date three days ahead, and deletes only when that date passes without any use.
+The **janitor** runs every ten minutes. It puts idle environments to sleep, which sets replicas to zero and keeps the volumes. Deletion takes two steps: it writes down a date, and deletes only when that date passes without any use.
+
+When this happens is a policy in the ConfigMap `ploceus-policy`, which only a cluster admin can write. When the janitor can't read it, it does nothing. It reads the policy and the activity again right before it deletes.
 
 ## A service on your laptop
 

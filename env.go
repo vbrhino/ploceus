@@ -14,9 +14,6 @@ import (
 )
 
 const (
-	defaultSleep  = 8 * time.Hour
-	defaultDelete = 15 * 24 * time.Hour
-
 	ownerLabel      = "ploceus.dev/owner"
 	envLabel        = "ploceus.dev/env"
 	sleepAnnotation = "ploceus.dev/sleep-after"
@@ -41,12 +38,15 @@ type namespace struct {
 
 func (n namespace) managed() bool { return n.Metadata.Labels[envLabel] == "true" }
 
-func envCreate(out io.Writer, ns, owner string, sleepAfter, deleteAfter time.Duration) error {
+func envCreate(out io.Writer, ns, owner string, own map[string]string) error {
 	if !nsPattern.MatchString(ns) || ns == "admin" || !nsPattern.MatchString(owner) {
 		return errors.New("env create needs a valid <ns> and --owner")
 	}
-	if sleepAfter < time.Minute || deleteAfter <= sleepAfter {
-		return errors.New("--sleep-after must be at least 1m and --delete-after longer than that; use env persist to keep an environment")
+	if _, own := own["warning"]; own {
+		return errors.New("the warning is the same for every environment; use policy set")
+	}
+	if _, err := defaultPolicy.with(own); err != nil {
+		return err
 	}
 	k, err := admin()
 	if err != nil {
@@ -61,9 +61,16 @@ func envCreate(out io.Writer, ns, owner string, sleepAfter, deleteAfter time.Dur
 	case err == nil && existing.Metadata.Labels[ownerLabel] != owner:
 		return fmt.Errorf("environment %q belongs to %s", ns, existing.Metadata.Labels[ownerLabel])
 	}
+	p, err := k.policy()
+	if err != nil {
+		return err
+	}
+	if p, err = p.with(own); err != nil {
+		return err
+	}
 	var doc strings.Builder
 	err = template.Must(template.New("env").Parse(envTemplate)).Execute(&doc, map[string]any{
-		"NS": ns, "Owner": owner, "Sleep": sleepAfter, "Delete": deleteAfter, "Now": now(),
+		"NS": ns, "Owner": owner, "Own": own, "Now": now(),
 		"Store": cfg.SecretStore, "Variables": cfg.Variables,
 	})
 	if err != nil {
@@ -73,22 +80,22 @@ func envCreate(out io.Writer, ns, owner string, sleepAfter, deleteAfter time.Dur
 		return err
 	}
 	if len(cfg.Variables) == 0 {
-		return finish(out, k, ns, owner, sleepAfter, deleteAfter)
+		return finish(out, k, ns, owner, p)
 	}
 	if _, err := k.in(ns).run(nil, "wait", "--for=condition=Ready", "externalsecret/ploceus-variables", "--timeout=60s"); err != nil {
 		return fmt.Errorf("vault variables did not arrive: %w", err)
 	}
-	return finish(out, k, ns, owner, sleepAfter, deleteAfter)
+	return finish(out, k, ns, owner, p)
 }
 
-func finish(out io.Writer, k kube, ns, owner string, sleepAfter, deleteAfter time.Duration) error {
+func finish(out io.Writer, k kube, ns, owner string, p policy) error {
 	if err := k.in(ns).touch(); err != nil { // apply leaves an announced deletion in place
 		return err
 	}
 	if err := writeCredentials(k.in(ns), ns); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "environment %s ready for %s (sleep after %s, delete after %s)\n", ns, owner, sleepAfter, deleteAfter)
+	fmt.Fprintf(out, "environment %s ready for %s: %s\n", ns, owner, p)
 	return nil
 }
 
@@ -195,7 +202,11 @@ func envList(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	ends, err := deletions(k, envs)
+	p, err := k.policy()
+	if err != nil {
+		return err
+	}
+	ends, err := deletions(k, p, envs)
 	for _, n := range envs {
 		name, warning := n.Metadata.Name, ""
 		if at, ok := ends[name]; ok {

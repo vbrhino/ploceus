@@ -169,14 +169,21 @@ func (u *ui) environments(w http.ResponseWriter, _ *http.Request) {
 		reply(w, nil, err)
 		return
 	}
-	ends, err := deletions(k, found)
+	p, err := k.policy()
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	ends, err := deletions(k, p, found)
 	list := []environmentSummary{}
 	for _, n := range found {
 		if n.Metadata.DeletionTimestamp != nil {
 			continue
 		}
-		e := environmentSummary{Name: n.Metadata.Name, Owner: n.Metadata.Labels[ownerLabel], SleepAfter: n.Metadata.Annotations[sleepAnnotation],
-			DeleteAfter: n.Metadata.Annotations[delAnnotation], Persistent: n.Metadata.Labels[keepLabel] == "true"}
+		e := environmentSummary{Name: n.Metadata.Name, Owner: n.Metadata.Labels[ownerLabel], Persistent: n.Metadata.Labels[keepLabel] == "true"}
+		if times, wrong := p.of(n); wrong == nil {
+			e.SleepAfter, e.DeleteAfter = period(times.sleepAfter), period(times.deleteAfter)
+		}
 		if at, ok := ends[e.Name]; ok {
 			e.DeleteAt = at.UTC().Format(time.RFC3339)
 			var claims struct{ Items []struct{} }

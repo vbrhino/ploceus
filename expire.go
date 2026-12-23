@@ -9,11 +9,7 @@ import (
 	"time"
 )
 
-const (
-	defaultWarning    = 72 * time.Hour
-	warningAnnotation = "ploceus.dev/delete-warning"
-	deleteAtKey       = "delete-at"
-)
+const deleteAtKey = "delete-at"
 
 type activityMap struct {
 	Metadata struct{ Namespace, ResourceVersion string }
@@ -22,33 +18,27 @@ type activityMap struct {
 
 // lifetime is what decides about sleeping and deleting. A zero deleteAt means that deletion was not announced.
 type lifetime struct {
-	last, deleteAt                   time.Time
-	sleepAfter, deleteAfter, warning time.Duration
-	kept                             bool
+	last, deleteAt                     time.Time
+	sleepAfter, announceAfter, warning time.Duration
+	kept                               bool
 }
 
-func readLifetime(n namespace, data map[string]string) (lifetime, error) {
-	l := lifetime{kept: n.Metadata.Labels[keepLabel] == "true", warning: defaultWarning}
-	var errs [5]error
+func readLifetime(p policy, n namespace, data map[string]string) (lifetime, error) {
+	l := lifetime{kept: n.Metadata.Labels[keepLabel] == "true"}
+	var errs [3]error
 	l.last, errs[0] = time.Parse(time.RFC3339, data["last"])
-	l.sleepAfter, errs[1] = time.ParseDuration(n.Metadata.Annotations[sleepAnnotation])
-	l.deleteAfter, errs[2] = time.ParseDuration(n.Metadata.Annotations[delAnnotation])
-	if text, ok := n.Metadata.Annotations[warningAnnotation]; ok {
-		l.warning, errs[3] = time.ParseDuration(text)
-	}
+	p, errs[1] = p.of(n)
+	l.sleepAfter, l.warning = p.sleepAfter, min(p.warning, p.deleteAfter)
+	l.announceAfter = p.sleepAfter + p.deleteAfter - l.warning
 	if text, ok := data[deleteAtKey]; ok {
-		l.deleteAt, errs[4] = time.Parse(time.RFC3339, text)
+		l.deleteAt, errs[2] = time.Parse(time.RFC3339, text)
 	}
-	err := errors.Join(errs[:]...)
-	if err == nil && (l.deleteAfter <= 0 || l.warning <= 0) {
-		err = fmt.Errorf("%s and %s must be longer than zero", delAnnotation, warningAnnotation)
-	}
-	return l, err
+	return l, errors.Join(errs[:]...)
 }
 
 // announced tells whether deleteAt belongs to the current idle time. An older one gave no warning about this one.
 func (l lifetime) announced() bool {
-	return !l.kept && !l.deleteAt.IsZero() && !l.deleteAt.Before(l.last.Add(l.deleteAfter+l.warning))
+	return !l.kept && !l.deleteAt.IsZero() && !l.deleteAt.Before(l.last.Add(l.announceAfter+l.warning))
 }
 
 type verdict struct {
@@ -63,7 +53,7 @@ func (l lifetime) next(now time.Time) verdict {
 	idle := now.Sub(l.last)
 	s := verdict{sleep: idle > l.sleepAfter}
 	switch {
-	case idle <= l.deleteAfter:
+	case idle <= l.announceAfter:
 		s.withdraw = !l.deleteAt.IsZero()
 	case !l.announced():
 		s.announce = now.Add(l.warning)
@@ -73,12 +63,12 @@ func (l lifetime) next(now time.Time) verdict {
 	return s
 }
 
-func tend(out io.Writer, k kube, n namespace) error {
+func tend(out io.Writer, k kube, p policy, n namespace) error {
 	var cm activityMap
 	if err := k.get(&cm, "configmap", activity); err != nil {
 		return err
 	}
-	l, err := readLifetime(n, cm.Data)
+	l, err := readLifetime(p, n, cm.Data)
 	if err != nil {
 		return err
 	}
@@ -113,10 +103,11 @@ func tend(out io.Writer, k kube, n namespace) error {
 func (k kube) expire(out io.Writer, seen activityMap, idle time.Duration) error {
 	var n namespace
 	var cm activityMap
-	if err := errors.Join(k.in("").get(&n, "namespace", k.ns), k.get(&cm, "configmap", activity)); err != nil {
+	p, err := k.policy()
+	if err := errors.Join(err, k.in("").get(&n, "namespace", k.ns), k.get(&cm, "configmap", activity)); err != nil {
 		return err
 	}
-	l, err := readLifetime(n, cm.Data)
+	l, err := readLifetime(p, n, cm.Data)
 	if err != nil {
 		return err
 	}
@@ -143,7 +134,7 @@ func (k kube) setDeleteAt(cm activityMap, at any) error {
 }
 
 // deletions returns when each announced environment will be deleted.
-func deletions(k kube, envs []namespace) (map[string]time.Time, error) {
+func deletions(k kube, p policy, envs []namespace) (map[string]time.Time, error) {
 	var all struct{ Items []activityMap }
 	if err := k.get(&all, "configmaps", "--all-namespaces", "--field-selector", "metadata.name="+activity); err != nil {
 		return nil, err
@@ -154,7 +145,7 @@ func deletions(k kube, envs []namespace) (map[string]time.Time, error) {
 	}
 	found := map[string]time.Time{}
 	for _, n := range envs {
-		if l, err := readLifetime(n, data[n.Metadata.Name]); err == nil && l.announced() {
+		if l, err := readLifetime(p, n, data[n.Metadata.Name]); err == nil && l.announced() {
 			found[n.Metadata.Name] = l.deleteAt
 		}
 	}

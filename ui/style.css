@@ -28,7 +28,8 @@ input::placeholder{color:var(--soft)}
 #nshead:empty,#actions:empty{display:none}
 #bar nav{display:flex;gap:4px;margin-left:auto}#bar nav button{border-color:transparent;background:none;color:var(--soft)}#bar nav button:hover{color:var(--text)}#bar nav button[aria-expanded=true]{color:var(--text);background:var(--sel)}
 #actions{display:flex;gap:8px}
-.menuwrap{position:relative}#menu{position:absolute;right:0;top:calc(100% + 6px);z-index:5;display:grid;min-width:210px;padding:6px;background:var(--raised);border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 30px rgba(0,0,0,.5)}#menu button{border:0;justify-content:flex-start}
+.menuwrap{position:relative}#menu p{max-width:200px;margin:4px 0 0;padding:8px 12px 4px;border-top:1px solid var(--line);font-size:12px}
+#menu{position:absolute;right:0;top:calc(100% + 6px);z-index:5;display:grid;min-width:210px;padding:6px;background:var(--raised);border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 30px rgba(0,0,0,.5)}#menu button{border:0;justify-content:flex-start}
 /* environment: cards and detail */
 #ns{display:grid;grid-template-columns:minmax(290px,26%) minmax(0,1fr);height:100%;min-height:0}
 #tree{padding:20px 12px 24px 24px;overflow:auto}
