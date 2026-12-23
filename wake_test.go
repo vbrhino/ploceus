@@ -142,7 +142,7 @@ func TestQuantity(t *testing.T) {
 // The waker may look between two of these changes. A service that is queued before its infra would start without it.
 func TestQueueTakesInfraBeforeServices(t *testing.T) {
 	list := `{"items":[
-		{"kind":"Deployment","metadata":{"name":"api","annotations":{"ploceus.dev/replicas":"1"}},"spec":{"replicas":0}},
+		{"kind":"Deployment","metadata":{"name":"api","annotations":{"ploceus.dev/replicas":"1","ploceus.dev/wake-needs":"earlier"}},"spec":{"replicas":0}},
 		{"kind":"Deployment","metadata":{"name":"redis","annotations":{"ploceus.dev/replicas":"1","meta.helm.sh/release-name":"infra"}},"spec":{"replicas":0}},
 		{"kind":"StatefulSet","metadata":{"name":"postgres","annotations":{"ploceus.dev/replicas":"1","meta.helm.sh/release-name":"infra"}},"spec":{"replicas":0}}]}`
 	for name, c := range map[string]struct{ broken, want string }{
@@ -150,15 +150,30 @@ func TestQueueTakesInfraBeforeServices(t *testing.T) {
 		"infra can't change": {"StatefulSet postgres", "Deployment redis,StatefulSet postgres"},
 	} {
 		dir := t.TempDir()
-		script := "#!/bin/sh\ncase \"$*\" in\n  *\"get -o json\"*) cat <<'J'\n" + list + "\nJ\n  ;;\n  *patch*) echo \"$2 $3\" >> " + dir + "/patched; case \"$*\" in *\"" + c.broken + "\"*) echo refused >&2; exit 1;; esac;;\nesac\n"
+		script := "#!/bin/sh\ncase \"$*\" in\n  *\"get -o json\"*) cat <<'J'\n" + list + "\nJ\n  ;;\n  *patch*) echo \"$2 $3\" >> " + dir + "/patched; echo \"$*\" >> " + dir + "/patches; case \"$*\" in *\"" + c.broken + "\"*) echo refused >&2; exit 1;; esac;;\nesac\n"
 		if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-		_, err := kube{ns: "alpha"}.queue("", nil, "now")
+		use := infraUse{
+			repos:     map[string]repoRecord{"shop": {Manifest: "infra: {needs: [cache]}", Resources: []string{"deployment.apps/api"}}},
+			consumers: map[string]needs{"shop": {Needs: []string{"cache"}}},
+			workloads: map[string][]string{"cache": {"deployment.apps/redis"}, "sql": {"statefulset.apps/postgres"}},
+		}
+		_, err := kube{ns: "alpha"}.queue("", use, "now")
 		raw, _ := os.ReadFile(filepath.Join(dir, "patched"))
 		if got := strings.ReplaceAll(strings.TrimSpace(string(raw)), "\n", ","); got != c.want || (err != nil) != (c.broken != "nothing") {
 			t.Errorf("%s: changed %q, err %v", name, got, err)
+		}
+		raw, _ = os.ReadFile(filepath.Join(dir, "patches"))
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			want := `"ploceus.dev/wake-needs":null`
+			if strings.Contains(line, "Deployment api") {
+				want = `"ploceus.dev/wake-needs":"now deployment.apps/redis"`
+			}
+			if !strings.Contains(line, want) || !strings.Contains(line, `"ploceus.dev/wake-requested":"now"`) {
+				t.Errorf("%s: want %s in the same patch, got %s", name, want, line)
+			}
 		}
 	}
 }

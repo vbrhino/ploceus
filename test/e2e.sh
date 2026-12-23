@@ -181,6 +181,9 @@ infra() {
   rev=$(revision "$ns"); roll a "$ns" >/dev/null; is "nothing changed, infra untouched" "$(revision "$ns")" "$rev"
   repo c ""; roll c "$ns" >/dev/null; is "no infra section leaves running infra alone" "$(infra_of "$ns")" "1.4.0 activemq,db-seed,postgres,rabbitmq,redis"
   repo c none; roll c "$ns" >/dev/null; is "needs: [] gives the component up" "$(infra_of "$ns")" "1.4.0 db-seed,postgres,rabbitmq,redis"
+  kubectl -n "$ns" patch cm ploceus-infra --type=merge -p "$(kubectl -n "$ns" get cm ploceus-infra -o json | jq -c '{data:{_applied:(.data._applied|fromjson|del(.workloads)|tojson)}}')" >/dev/null
+  rev=$(revision "$ns"); roll a "$ns" >/dev/null
+  is "an environment without the list of infra workloads gets it without a rollout" "$(revision "$ns") $(kubectl -n "$ns" get cm ploceus-infra -o jsonpath='{.data._applied}' | jq -c '.workloads["db-seed"]')" "$rev [\"deployment.apps/postgres\"]"
   ./local/publish-infra.sh "infra-$R" 1.5.0; roll b "$ns" >/dev/null
   is "new release is picked up" "$(infra_of "$ns" | cut -d' ' -f1)" 1.5.0
   repo d redis 1.3.1; log=$(roll d "$ns"); is "older pin does not downgrade running infra" "$?$(grep -c 'downgrading can damage' <<<"$log")" 11
@@ -211,6 +214,7 @@ shared() {
   $P env create "$ns" --owner alice >/dev/null & $P env create "$other" --owner bob >/dev/null & wait
   repo a "redis, jaeger, flagd"; repo b "jaeger, flagd" "" "flagd"
   roll a "$ns" >/dev/null; is "first environment deploys" $? 0; roll b "$other" >/dev/null; is "second environment deploys" $? 0
+  is "a shared part has nothing to wait for" "$(kubectl -n "$ns" get cm ploceus-infra -o jsonpath='{.data._applied}' | jq -c .workloads.jaeger)" "[]"
   is "shared parts don't run in the environment" "$(kubectl -n "$ns" get deploy -o name)" deployment.apps/redis
   is "a repo can ask for its own copy" "$(kubectl -n "$other" get deploy -o name)" deployment.apps/flagd
   kubectl -n "$ns" run probe --image=busybox --restart=Never -- sh -c 'nc -z -w 5 jaeger 4317 && nc -z -w 5 flagd 8080 && nc -z -w 5 redis 6379 && echo reached' >/dev/null
@@ -228,20 +232,23 @@ shared() {
 
 wake() {
   G=wake; local ns=wake-$R
+  probe() { kubectl -n "$ns" patch deploy "$1" -p "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"standin\",\"readinessProbe\":{\"tcpSocket\":{\"port\":$2}}}]}}}}" >/dev/null; }
+  ready() { kubectl -n "$ns" get deploy "$1" -o jsonpath='{.status.readyReplicas}'; }
   $P env create "$ns" --owner alice >/dev/null
   $P deploy local/demo/demo-api -n "$ns" >/dev/null 2>&1; $P deploy local/demo/demo-web -n "$ns" >/dev/null 2>&1; is "two repos deployed" $? 0
   until_is "the memory of a running workload is measured" "kubectl -n $ns get deploy demo-api -o json | jq '.metadata.annotations[\"ploceus.dev/measured-memory\"] // \"{}\" | fromjson | length'" 1 150
   local spec='{image, imagePullPolicy, name, ports, env, readinessProbe}' before given
   before=$(kubectl -n "$ns" get deploy demo-api -o json | jq -c ".spec.template.spec.containers[] | $spec")
   $P sleep -n "$ns" >/dev/null; is "all asleep" "$(replicas "$ns")" "demo-api=0 demo-web=0 postgres=0 rabbitmq=0 redis=0 "
-  $P wake demo-api -n "$ns" > "$T/wake-$R.log"; is "wake one repo" $? 0
+  probe rabbitmq 1 # nothing listens there, so it stays starting
+  $P wake demo-api -n "$ns" > "$T/wake-$R.log"; is "wake one repo, without the infra that only a neighbour needs" "$?$(ready demo-api)$(ready rabbitmq)" 01
   given=$(kubectl -n "$ns" get deploy demo-api -o json | jq -r '.metadata.annotations["ploceus.dev/given-requests"] // "{}" | fromjson | .service')
   is "it started with a measured request, the rest of the container is untouched" "$(kubectl -n "$ns" get deploy demo-api -o json | jq -c ".spec.template.spec.containers[] | .resources.requests.memory, $spec" | tr '\n' ' ')" "\"$given\" $before "
-  is "its infra wakes, the other repo sleeps on" "$(replicas "$ns")" "demo-api=1 demo-web=0 postgres=1 rabbitmq=1 redis=1 "
-  is "the app started after its infra was ready" "$(kubectl -n "$ns" get pods -o json | jq -r '([.items[]|select(.metadata.name|test("postgres|rabbitmq|redis")).status.conditions[]|select(.type=="Ready").lastTransitionTime]|max) <= (.items[]|select(.metadata.name|startswith("demo-api")).metadata.creationTimestamp)')" true
+  until_is "all infra wakes, the other repo sleeps on" "replicas $ns" "demo-api=1 demo-web=0 postgres=1 rabbitmq=1 redis=1 "
+  is "the app started after the infra it needs was ready" "$(kubectl -n "$ns" get pods -o json | jq -r '([.items[]|select(.metadata.name|test("postgres|redis")).status.conditions[]|select(.type=="Ready").lastTransitionTime]|max) <= (.items[]|select(.metadata.name|startswith("demo-api")).metadata.creationTimestamp)')" true
   is "the wait was explained" "$(grep -c 'demo-api (waits for' "$T/wake-$R.log" | sed 's/[1-9][0-9]*/yes/')" yes
-  $P sleep -n "$ns" >/dev/null
-  $P deploy local/demo/demo-web -n "$ns" > "$T/wake2-$R.log" 2>&1; is "deploy into a sleeping environment waits for infra" "$?$(grep -c 'Wake what this needs' "$T/wake2-$R.log")$(replicas "$ns")" "01demo-api=0 demo-web=1 postgres=1 rabbitmq=1 redis=1 "
+  $P sleep -n "$ns" >/dev/null; probe rabbitmq 5672; probe postgres 1
+  $P deploy local/demo/demo-web -n "$ns" > "$T/wake2-$R.log" 2>&1; is "deploy into a sleeping environment waits for the infra it needs" "$?$(grep -c 'Wake what this needs' "$T/wake2-$R.log")$(ready redis)$(ready rabbitmq)$(ready postgres) $(replicas "$ns")" "0111 demo-api=0 demo-web=1 postgres=1 rabbitmq=1 redis=1 "
   $P wake -n "$ns" --no-wait >/dev/null; $P sleep -n "$ns" >/dev/null; sleep 5
   is "sleep cancels a queued wake" "$(replicas "$ns")" "demo-api=0 demo-web=0 postgres=0 rabbitmq=0 redis=0 "
   $P env delete "$ns" --yes >/dev/null
@@ -356,7 +363,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=8 lifecycle=10 expiry=20 infra=13 pins=8 shared=12 wake=10 laptop=7 replace=14 ui=24 cleanup=2; do
+for e in service=8 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=24 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,cleanup}.out | grep -E '^(PASS|FAIL)'

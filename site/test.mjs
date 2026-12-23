@@ -37,6 +37,13 @@ for (const { index } of app.matchAll(/(?<!function )\bapi\(/g)) {
   calls++;
 }
 
+// A service waits for the infra of its own repository, not for that of a neighbour.
+await ask("environments/showcase", { action: "sleep" });
+await ask("environments/showcase", { action: "wake" });
+const waits = new Set();
+await pass(60, async () => { const all = (await env("showcase")).workloads.filter(x => x.kind !== "PersistentVolumeClaim"); all.forEach(x => waits.add(x.queued)); return all.every(x => x.ready === 1); });
+assert(waits.has("waits for opensearch") && waits.has("waits for postgres, redis"), [...waits].join());
+
 // Every action: written out, or given to a helper such as run("sleep").
 const helpers = [...app.matchAll(/const (\w+) = action =>/g)].map(m => m[1] + "\\(");
 const actions = new Set([...app.matchAll(new RegExp(`(?:\\baction: |(?<!\\.)\\b(?:${helpers.join("|")}))"(\\w+)"`, "g"))].map(m => m[1]));

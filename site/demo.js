@@ -76,13 +76,15 @@ function wake(env, only = () => true) {
   for (const w of queue) Object.assign(w, { queued: "waits for its turn", queuedAt: Date.now() });
   return queue.length;
 }
+const needsPart = (repo, w) => repos.find(r => r.name === repo).needs.includes(w.name);
 function tick(env) {
   const now = Date.now(), all = scaled(env);
   for (const w of all) if (waiting(w) && now >= w.readyAt) Object.assign(w, { ready: w.wanted, waking: false });
   const blockers = all.filter(w => w.infra && (w.queued || w.waking));
   let busy = all.some(w => !w.infra && w.waking), full = "";
   for (const w of all.filter(w => w.queued && now - w.queuedAt > 2500).sort((a, b) => b.infra - a.infra)) {
-    if (!w.infra && blockers.length) w.queued = "waits for " + names(blockers);
+    const missing = w.infra ? [] : blockers.filter(b => needsPart(w.repo, b));
+    if (missing.length) w.queued = "waits for " + names(missing);
     else if (!w.infra && busy) w.queued = full ||= `no node has room: ${w.name} needs ${w.size} MiB, the emptiest node (node-1) is at 81% memory and 38% CPU`;
     else {
       Object.assign(w, { asleep: false, queued: "", waking: true, wanted: 1, updated: now, readyAt: now + (w.infra ? 5500 : 4500), pod: hex(5) });
@@ -127,12 +129,15 @@ function deploy(env, r, ref) {
     return start(env, r.name, "deploy", todo);
   }
   const job = start(env, r.name, "deploy", todo);
-  if (wake(env, mine)) todo.push([0.3, "==> Wake what this needs"], [0, () => !scaled(env).some(w => mine(w) && (w.queued || w.waking))]);
+  const woken = wake(env, mine);
   const missing = r.needs.filter(n => parts[n] && !env.components.includes(n)), all = [...env.components, ...missing].sort().join(", ");
   const image = `registry.local:5000/${env.name}/${r.name}-service`, apps = Object.keys(r.apps);
   todo.push([0.8, "1 images, 2 deploy commands"], [0, "==> Prepare infra"], [0.4, `infra ${version}: ${missing.length ? "rolling out " + all : `up to date (${all})`}`],
-    [0, () => putParts(env, r.needs, Date.now(), 4000)], [0, () => !scaled(env).some(w => w.infra && waiting(w))]);
+    [0, () => !missing.length || !scaled(env).some(w => w.infra && w.queued)],
+    [0, () => putParts(env, r.needs, Date.now(), 4000)], [0, () => !missing.length || !scaled(env).some(w => w.infra && waiting(w))]);
   if (r.needs.some(n => sharedParts.includes(n))) todo.push([0, "infra shared: " + sharedParts.join(", ")]);
+  if (woken) todo.push([0.3, "==> Wake what this needs"]);
+  todo.push([0, () => !scaled(env).some(w => w.infra ? needsPart(r.name, w) && (w.queued || w.waking) : w.repo === r.name && w.queued)]);
   todo.push([0.3, "==> Build service"], [0.7, "#1 load build definition from Dockerfile"], [1.2, "#5 [build 2/3] COPY . ."], [1.6, "#6 [build 3/3] RUN make"], [2, "#8 pushing " + image + ":dev"],
     [0.8, "==> Set the image"], [0, "+ cd k8s && kustomize edit set image service=${PLOCEUS_BUILD_SERVICE_IMAGE}"],
     [0.6, "==> Apply"], [0, "+ kubectl apply -k k8s"], ...apps.flatMap(a => [[0.2, `service/${a} ${same ? "unchanged" : "configured"}`], [0, `deployment.apps/${a} ${same ? "unchanged" : "configured"}`]]),

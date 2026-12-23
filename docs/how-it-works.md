@@ -8,7 +8,7 @@ All state is in the cluster, on the objects themselves. There is no database, an
 
 A team that wakes everything at once overloads the nodes. So waking is a request, and the **waker** decides when a workload starts:
 
-- Infra first, then the services that use it.
+- Infra first, then the services that use it. A service waits only for the infra that its own repository asks for, or for all infra when that isn't clear.
 - At most four starts at a time in the whole cluster (`PLOCEUS_WAKE_SLOTS`). One that takes longer than ten minutes gives up its place.
 - Only when a node has room: below 80% CPU, and below 85% memory with the new workload and the starts in progress included.
 

@@ -123,13 +123,9 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 	if _, known := repos[m.name]; !known {
 		wakeFor = infraOnly
 	}
-	if n, err := k.requestWake(wakeFor); err != nil {
+	woken, err := k.requestWake(wakeFor)
+	if err != nil {
 		return err
-	} else if n > 0 {
-		step("Wake what this needs")
-		if err := k.awaitWake(output); err != nil {
-			return err
-		}
 	}
 	vars, err := k.variables()
 	if err != nil {
@@ -139,6 +135,9 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 	vars["PLOCEUS_GIT_COMMIT"] = commit
 	fmt.Fprintf(output, "%d images, %d deploy commands\n", len(m.build), len(m.deploy))
 	if err := m.ensureInfra(k, vars); err != nil {
+		return err
+	}
+	if err := m.awaitNeeds(k, woken); err != nil {
 		return err
 	}
 	for _, name := range sorted(m.build) {
@@ -181,6 +180,22 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 		return nil
 	}
 	return k.awaitReady(output, resources)
+}
+
+// awaitNeeds waits for what this deploy needs, also when somebody else woke it. Without an infra section and with nothing
+// queued here it doesn't: a neighbour's broken infra must not block this deploy.
+func (m *manifest) awaitNeeds(k kube, woken int) error {
+	if woken == 0 && m.infra == nil {
+		return nil
+	}
+	use, err := k.infraUse() // after the rollout, which may have changed it
+	if err != nil {
+		return err
+	}
+	if woken > 0 {
+		step("Wake what this needs")
+	}
+	return k.awaitWake(output, use.ofDeploy(m))
 }
 
 // toolbox runs a command in the image that holds kubectl, kustomize, helm and envsubst, with the developer's credentials.

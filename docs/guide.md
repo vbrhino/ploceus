@@ -52,6 +52,10 @@ annotations:
 
 A cluster admin runs the shareable parts once with `ploceus shared install`. Environments reach them under the same short name. A repository that wants its own copy lists the component under `infra.own` too.
 
+A service that wakes waits for the infra its own repository lists under `needs`. So list everything it uses. It waits for all infra when its repository has no `infra` section, when several repositories deploy it, or when the chart runs a Deployment or StatefulSet outside these components. It also waits for all infra after an infra rollout that failed, until one succeeds, and after a deploy that stopped halfway, until that repository is deployed again.
+
+`deploy` and `wake <repo>` return once what the repository needs is ready. Other infra may still be starting.
+
 ## Work on your own machine
 
 | Goal | Command |

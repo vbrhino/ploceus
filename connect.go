@@ -427,7 +427,7 @@ func (k kube) wakeAll(out io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(out, "waking %s first\n", k.ns)
-	return k.awaitWake(out)
+	return k.awaitWake(out, everything)
 }
 
 func interruptible() (context.Context, context.CancelFunc) {

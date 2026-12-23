@@ -22,6 +22,7 @@ const (
 	queuedKey  = "ploceus.dev/wake-requested"
 	wakingKey  = "ploceus.dev/waking"
 	messageKey = "ploceus.dev/wake-message"
+	needsKey   = "ploceus.dev/wake-needs" // the value of wake-requested it belongs to, then the infra to wait for
 
 	infraOnly = "*infra" // not a valid repo name
 
@@ -56,6 +57,27 @@ func (w workload) asleep() bool {
 	return w.Metadata.Annotations[replicasKey] != "" && w.replacedBy() == ""
 }
 func (w workload) isReady() bool { return w.replicas() == 0 || w.Status.ReadyReplicas >= w.replicas() }
+
+// needs returns the infra this workload waits for; nil is all of it. A list from another request doesn't count: an older
+// waker leaves it behind, and an older command line or giveBack queues without one.
+func (w workload) needs() []string {
+	f := strings.Fields(w.Metadata.Annotations[needsKey])
+	if len(f) == 0 || f[0] != w.Metadata.Annotations[queuedKey] {
+		return nil
+	}
+	return f[1:]
+}
+
+// missing names what a queued service still waits for; infra waits for nothing.
+func (w workload) missing(blockers []workload) (names []string) {
+	needed := w.needs()
+	for _, b := range blockers {
+		if !w.infra() && b.among(needed) {
+			names = append(names, b.Metadata.Name)
+		}
+	}
+	return names
+}
 
 // memory is what a start of all replicas is expected to take, in MiB.
 func (w workload) memory() float64 {
@@ -116,7 +138,7 @@ func planWake(all []workload, nodes []node, slots int, now time.Time) wakePlan {
 	}
 	queue := map[string][]workload{} // namespace -> queued workloads
 	since := map[string]string{}
-	blockers := map[string][]string{} // infra that is not ready yet
+	blockers := map[string][]workload{} // infra that is not ready yet
 	for _, w := range all {
 		ns := w.Metadata.Namespace
 		switch {
@@ -129,7 +151,7 @@ func planWake(all []workload, nodes []node, slots int, now time.Time) wakePlan {
 				reserve(w)
 			}
 			if w.infra() {
-				blockers[ns] = append(blockers[ns], w.Metadata.Name)
+				blockers[ns] = append(blockers[ns], w)
 			}
 		case w.queued():
 			queue[ns] = append(queue[ns], w)
@@ -137,7 +159,7 @@ func planWake(all []workload, nodes []node, slots int, now time.Time) wakePlan {
 				since[ns] = at
 			}
 			if w.infra() {
-				blockers[ns] = append(blockers[ns], w.Metadata.Name)
+				blockers[ns] = append(blockers[ns], w)
 			}
 		}
 	}
@@ -156,8 +178,8 @@ func planWake(all []workload, nodes []node, slots int, now time.Time) wakePlan {
 			return strings.Compare(a.Metadata.Name, b.Metadata.Name)
 		})
 		for _, w := range waiting {
-			if !w.infra() && len(blockers[ns]) > 0 {
-				p.messages[w.id()] = "waits for " + strings.Join(blockers[ns], ", ")
+			if missing := w.missing(blockers[ns]); len(missing) > 0 {
+				p.messages[w.id()] = "waits for " + strings.Join(missing, ", ")
 				continue
 			}
 			if n := roomiest(); full == "" && n != nil && n.free() < max(w.memory(), 1) {
@@ -302,7 +324,7 @@ func (k kube) wakeRound(slots int, now time.Time, seen sightings) error {
 			continue
 		}
 		fmt.Printf("%s start %s\n", now.UTC().Format(time.RFC3339), w.id())
-		failures = append(failures, k.start(w, map[string]any{replicasKey: nil, queuedKey: nil, messageKey: nil, wakingKey: now.UTC().Format(time.RFC3339)}, count))
+		failures = append(failures, k.start(w, map[string]any{replicasKey: nil, queuedKey: nil, messageKey: nil, needsKey: nil, wakingKey: now.UTC().Format(time.RFC3339)}, count))
 	}
 	for _, w := range all {
 		if m := p.messages[w.id()]; m != "" && m != w.Metadata.Annotations[messageKey] {
@@ -334,22 +356,20 @@ func waker() error {
 
 // requestWake queues the sleeping workloads of one repo and the infra it needs, or of the whole environment.
 func (k kube) requestWake(repo string) (int, error) {
-	var mine []string
+	use, err := k.infraUse() // when that fails, the whole environment can still wake: every service then waits for all infra
 	if repo != "" && repo != infraOnly {
-		repos, err := k.repos()
 		if err != nil {
 			return 0, err
 		}
-		if _, ok := repos[repo]; !ok {
+		if _, ok := use.repos[repo]; !ok {
 			return 0, fmt.Errorf("%q is not deployed in %s", repo, k.ns)
 		}
-		mine = repos[repo].Resources
 	}
 	at := time.Now().UTC().Format(time.RFC3339)
-	return untilSettled(func() (int, error) { return k.queue(repo, mine, at) })
+	return untilSettled(func() (int, error) { return k.queue(repo, use, at) })
 }
 
-func (k kube) queue(repo string, mine []string, at string) (int, error) {
+func (k kube) queue(repo string, use infraUse, at string) (int, error) {
 	all, err := k.workloads()
 	if err != nil {
 		return 0, err
@@ -364,13 +384,14 @@ func (k kube) queue(repo string, mine []string, at string) (int, error) {
 		}
 		return 1
 	})
+	live := infraNames(all)
 	count, infraFailed := 0, false
 	var failures []error
 	for _, w := range all {
 		if infraFailed && !w.infra() {
 			break
 		}
-		if repo != "" && !w.infra() && !slices.Contains(mine, resourceName(w.Kind, w.Metadata.Name)) && !w.standsForOne(mine) {
+		if repo != "" && !w.infra() && !w.partOf(use.repos[repo].Resources) {
 			continue
 		}
 		if w.Metadata.Annotations[stayKey] != "" {
@@ -382,7 +403,11 @@ func (k kube) queue(repo string, mine []string, at string) (int, error) {
 		if !w.asleep() || w.queued() {
 			continue
 		}
-		if err := k.annotate(w, map[string]any{queuedKey: at, messageKey: "waits for its turn"}, nil); err != nil {
+		request := map[string]any{queuedKey: at, messageKey: "waits for its turn", needsKey: nil}
+		if needed := use.ofService(w, live); needed != nil && !w.infra() {
+			request[needsKey] = strings.Join(append([]string{at}, needed...), " ")
+		}
+		if err := k.annotate(w, request, nil); err != nil {
 			failures = append(failures, err)
 			infraFailed = infraFailed || w.infra()
 			continue
@@ -392,8 +417,8 @@ func (k kube) queue(repo string, mine []string, at string) (int, error) {
 	return count, errors.Join(failures...)
 }
 
-// awaitWake reports progress until nothing this environment asked for is queued or starting.
-func (k kube) awaitWake(out io.Writer) error {
+// awaitWake reports progress until nothing is queued or starting among the workloads that pick returns.
+func (k kube) awaitWake(out io.Writer, pick func([]workload) []workload) error {
 	said, deadline := "", time.Now().Add(wakeTimeout)
 	for {
 		if stopping.Load() {
@@ -403,28 +428,33 @@ func (k kube) awaitWake(out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		var starting, queued []string
-		reason := ""
-		for _, w := range all {
+		var starting, reasons []string
+		queued := map[string][]string{} // reason -> who waits for it
+		for _, w := range pick(all) {
 			switch {
 			case w.queued():
-				queued = append(queued, w.Metadata.Name)
-				if m := w.Metadata.Annotations[messageKey]; reason == "" || !strings.HasPrefix(m, "waits for") {
-					reason = m
+				reason := w.Metadata.Annotations[messageKey]
+				if queued[reason] == nil {
+					reasons = append(reasons, reason)
 				}
+				queued[reason] = append(queued[reason], w.Metadata.Name)
 			case w.waking() && !w.isReady():
 				starting = append(starting, w.Metadata.Name)
 			}
 		}
-		if len(starting)+len(queued) == 0 {
+		if len(starting)+len(reasons) == 0 {
 			return nil
 		}
 		line := ""
 		if len(starting) > 0 {
 			line = "starting " + strings.Join(starting, ", ") + "  "
 		}
-		if len(queued) > 0 {
-			line += fmt.Sprintf("queued %s (%s)", strings.Join(queued, ", "), reason)
+		if len(reasons) > 0 {
+			groups := make([]string, len(reasons))
+			for i, reason := range reasons {
+				groups[i] = fmt.Sprintf("%s (%s)", strings.Join(queued[reason], ", "), reason)
+			}
+			line += "queued " + strings.Join(groups, ", ")
 		}
 		if line != said {
 			fmt.Fprintln(out, strings.TrimSpace(line))

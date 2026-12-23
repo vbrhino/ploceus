@@ -1,0 +1,101 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// fakeInfra stands in for kubectl and docker. The first reads of the workloads show busy, later ones nothing.
+func fakeInfra(t *testing.T, busy string, reads int, upgrade string) (k kube, said *bytes.Buffer, calls func() string) {
+	t.Helper()
+	dir := t.TempDir()
+	log := `#!/bin/sh
+printf '%s\n' "$0 $*" >> "` + dir + `/calls"
+case "$*" in
+`
+	kubectl := log + `  *"configmap ploceus-shared"*) echo NotFound >&2; exit 1;;
+  *"get -o json configmap ploceus-infra"*) echo '{"data":{"_applied":"{\"chart\":\"demo\",\"version\":\"1.0.0\",\"components\":[\"redis\"],\"workloads\":{\"redis\":[\"deployment.apps/redis\"]}}"}}';;
+  *"get -o json deployments,statefulsets"*) echo x >> "` + dir + `/reads"
+    if [ "$(wc -l < "` + dir + `/reads")" -le ` + strconv.Itoa(reads) + ` ]; then echo '{"items":[` + busy + `]}'; else echo '{}'; fi;;
+  *"get -o json"*) echo '{}';;
+  *) cat >/dev/null;;
+esac`
+	docker := log + `  *"show chart"*) printf 'version: 1.0.0\ndependencies:\n- {name: redis, condition: redis.enabled}\n- {name: db, condition: db.enabled}\n';;
+  *" upgrade "*) ` + upgrade + `;;
+esac`
+	for name, text := range map[string]string{"kubectl": kubectl, "docker": docker} {
+		if err := os.WriteFile(dir+"/"+name, []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("PLOCEUS_HOME", dir)
+	said = &bytes.Buffer{}
+	oldCfg, oldOutput := cfg, output
+	cfg, output = config{InfraChart: "demo"}, said
+	t.Cleanup(func() { cfg, output = oldCfg, oldOutput })
+	return kube{ns: "alpha"}, said, func() string { b, _ := os.ReadFile(dir + "/calls"); return string(b) }
+}
+
+const startingRedis = `{"kind":"Deployment","metadata":{"name":"redis","annotations":{"ploceus.dev/waking":"x","meta.helm.sh/release-name":"infra"}},"spec":{"replicas":1}}`
+
+// Helm may set replicas, so a rollout while infra is queued would start it past the wake queue.
+func TestRolloutWaitsForQueuedInfra(t *testing.T) {
+	queued := `{"kind":"Deployment","metadata":{"name":"redis","annotations":{"ploceus.dev/wake-requested":"x","ploceus.dev/replicas":"1","meta.helm.sh/release-name":"infra"}},"spec":{"replicas":0}}`
+	k, _, calls := fakeInfra(t, queued, 1, "true")
+	if err := k.applyInfra("shop", &needs{Needs: []string{"redis", "db"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, _, found := strings.Cut(calls(), " upgrade ")
+	if !found || strings.Count(before, "get -o json deployments,statefulsets") != 2 {
+		t.Errorf("Helm must come after the read that shows nothing queued:\n%s", calls())
+	}
+}
+
+// A rollout that fails or is killed leaves new workloads, so the old list may miss what a component now requires.
+func TestAnUnfinishedRolloutLeavesNoList(t *testing.T) {
+	k, _, calls := fakeInfra(t, "", 0, "exit 1")
+	if err := k.applyInfra("shop", &needs{Needs: []string{"redis", "db"}}, nil); err == nil {
+		t.Fatal("the rollout failed")
+	}
+	before, after, _ := strings.Cut(calls(), " upgrade ")
+	_, stored, found := strings.Cut(before, "patch configmap ploceus-infra ")
+	stored, _, _ = strings.Cut(stored, "\n")
+	if !found || !strings.Contains(stored, `\"components\":[\"redis\"],\"workloads\":{}}`) || strings.Contains(stored, "shop") {
+		t.Errorf("before Helm, the old record without its list: %q", stored)
+	}
+	if strings.Contains(after, "patch configmap ploceus-infra ") {
+		t.Errorf("nothing to record after a failure:\n%s", after)
+	}
+}
+
+// A deploy that queued nothing: it must still wait for its own infra, and never for that of others without a section.
+func TestADeployThatQueuedNothing(t *testing.T) {
+	for name, c := range map[string]struct {
+		infra *needs
+		waits bool
+	}{
+		"somebody else woke what it needs": {&needs{Needs: []string{"redis"}}, true},
+		"no infra section":                 {nil, false},
+	} {
+		k, said, _ := fakeInfra(t, startingRedis, 1, "true")
+		err := (&manifest{name: "shop", infra: c.infra}).awaitNeeds(k, 0)
+		if err != nil || strings.Contains(said.String(), "starting redis") != c.waits {
+			t.Errorf("%s: %v, said %q", name, err, said)
+		}
+	}
+}
+
+// One reason for all would point the user at infra that a service doesn't wait for.
+func TestEveryQueuedServiceGetsItsOwnReason(t *testing.T) {
+	queued := func(name, reason string) string {
+		return `{"kind":"Deployment","metadata":{"name":"` + name + `","annotations":{"ploceus.dev/wake-requested":"x","ploceus.dev/replicas":"1","ploceus.dev/wake-message":"` + reason + `"}},"spec":{"replicas":0}}`
+	}
+	k, said, _ := fakeInfra(t, queued("api", "waits for postgres")+","+queued("web", "waits for opensearch")+","+queued("job", "waits for postgres"), 1, "true")
+	if err := k.awaitWake(said, everything); err != nil || said.String() != "queued api, job (waits for postgres), web (waits for opensearch)\n" {
+		t.Errorf("%v %q", err, said)
+	}
+}

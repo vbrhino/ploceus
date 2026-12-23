@@ -141,10 +141,11 @@ function drawEnding(ns) {
 function drawWake(ns) {
   const all = state.view.workloads.filter(w => ["Deployment", "StatefulSet"].includes(w.kind));
   const queued = all.filter(w => w.queued), starting = all.filter(w => w.waking && w.ready < w.wanted), asleep = all.filter(w => w.asleep && !w.queued);
-  const reason = (queued.find(w => !w.queued.startsWith("waits for")) || queued[0])?.queued || "";
+  const reasons = [...new Set(queued.map(w => w.queued))];
+  const why = reasons.length < 2 ? reasons[0] : reasons.map(r => `${queued.filter(w => w.queued === r).map(w => w.name).join(", ")} (${r})`).join(", ");
   const run = action => guarded(async () => { await act(ns, { action }); await refresh(); });
   const [title, text, button_] = queued.length + starting.length
-    ? [starting.length ? `Waking: ${starting.map(w => w.name).join(", ")} starting` : "Waiting for room in the cluster", queued.length ? `${queued.length} still queued: ${reason}. You can close this page.` : "Almost there.", button("Cancel, back to sleep", "", run("sleep"))]
+    ? [starting.length ? `Waking: ${starting.map(w => w.name).join(", ")} starting` : "Waiting for room in the cluster", queued.length ? `${queued.length} still queued: ${why}. You can close this page.` : "Almost there.", button("Cancel, back to sleep", "", run("sleep"))]
     : asleep.length ? [asleep.length === all.length ? "Sleeping" : `${asleep.length} of ${all.length} sleeping`, state.envs.find(e => e.name === ns)?.deleteAt ? "Waking it also calls off the deletion." : "Volumes are kept.", button("Wake", "", run("wake"), { className: "primary" })] : [];
   const stamp = JSON.stringify([title, text]);
   if ($("wake").dataset.stamp === stamp) return;

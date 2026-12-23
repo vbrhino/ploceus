@@ -57,7 +57,7 @@ func (k kube) sleepOnce(guard func() bool) (int, error) {
 	changed := 0
 	var failures []error
 	for _, w := range all {
-		cancel := map[string]any{queuedKey: nil, messageKey: nil, wakingKey: nil}
+		cancel := map[string]any{queuedKey: nil, messageKey: nil, needsKey: nil, wakingKey: nil}
 		var zero *int
 		switch {
 		case w.replacedBy() != "": // it sleeps already, but has to go on sleeping when the laptop lets go
@@ -103,7 +103,14 @@ func sleepWake(out io.Writer, ns, verb, repo string, wait bool) error {
 	if err != nil || !wait {
 		return err
 	}
-	return k.awaitWake(out)
+	if repo == "" {
+		return k.awaitWake(out, everything)
+	}
+	use, err := k.infraUse()
+	if err != nil {
+		return err
+	}
+	return k.awaitWake(out, use.ofWake(repo))
 }
 
 func status(out io.Writer, ns string) error {

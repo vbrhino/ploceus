@@ -26,7 +26,8 @@ const (
 	infraKey     = "_applied"
 	infraRelease = "infra"
 	requiresKey  = "ploceus.dev/requires"
-	lockExpiry   = 20 * time.Minute
+	helmTimeout  = 10 * time.Minute
+	lockExpiry   = wakeTimeout + helmTimeout + 5*time.Minute // a deploy can wait and roll out inside the lock
 )
 
 var (
@@ -45,6 +46,9 @@ type applied struct {
 	Version    string   `json:"version"`
 	Components []string `json:"components"`
 	Shared     []string `json:"shared,omitempty"` // used here, running centrally
+	// Component -> the infra workloads to wait for, those of what it requires included. Null when not read yet, empty when a
+	// rollout didn't finish.
+	Workloads map[string][]string `json:"workloads"`
 }
 
 type chart struct {
@@ -217,11 +221,24 @@ func (k kube) applyInfra(repo string, mine *needs, vars map[string]string) error
 	if current.Version != "" && current.Chart == cfg.InfraChart && semver.Compare("v"+c.Version, "v"+current.Version) < 0 {
 		return fmt.Errorf("infra %s is running and %s allows at most %s; downgrading can damage data, use a new environment", current.Version, pins(consumers), c.Version)
 	}
-	next := applied{cfg.InfraChart, c.Version, components, shared}
+	next := applied{cfg.InfraChart, c.Version, components, shared, current.Workloads}
 	if current.Chart == next.Chart && current.Version == next.Version && slices.Equal(current.Components, next.Components) && slices.Equal(current.Shared, next.Shared) {
 		fmt.Fprintf(output, "infra %s: up to date (%s)\n", c.Version, strings.Join(components, ", "))
 	} else {
+		if mine != nil { // Helm may set replicas, and that would pass the wake queue
+			if err := k.awaitWake(output, queuedInfra); err != nil {
+				return err
+			}
+		}
 		fmt.Fprintf(output, "infra %s: rolling out %s\n", c.Version, strings.Join(components, ", "))
+		next.Workloads = nil
+		if current.Version != "" { // a rollout that stops halfway leaves new workloads behind an old list
+			unfinished := current
+			unfinished.Workloads = map[string][]string{} // not null: that is read from the release, which may be half applied
+			if err := k.patchInfra(unfinished, nil); err != nil {
+				return err
+			}
+		}
 		if err := k.dropAliases(aliases); err != nil { // an own copy needs the name first
 			return err
 		}
@@ -232,6 +249,11 @@ func (k kube) applyInfra(repo string, mine *needs, vars map[string]string) error
 			return err
 		}
 	}
+	if next.Workloads == nil {
+		if next.Workloads, err = k.infraWorkloads(c, slices.Concat(components, shared)); err != nil {
+			fmt.Fprintf(output, "infra: services will wait for all of it, because its parts can't be read: %v\n", err)
+		}
+	}
 	if len(shared) > 0 {
 		fmt.Fprintf(output, "infra shared: %s\n", strings.Join(shared, ", "))
 	}
@@ -239,11 +261,7 @@ func (k kube) applyInfra(repo string, mine *needs, vars map[string]string) error
 }
 
 func (k kube) recordInfra(repo string, mine *needs, state applied) error {
-	stateJSON, err := json.Marshal(state)
-	if err != nil {
-		return err
-	}
-	data := map[string]any{infraKey: string(stateJSON), repo: nil}
+	data := map[string]any{repo: nil}
 	if mine != nil {
 		raw, err := json.Marshal(mine)
 		if err != nil {
@@ -251,6 +269,19 @@ func (k kube) recordInfra(repo string, mine *needs, state applied) error {
 		}
 		data[repo] = string(raw)
 	}
+	return k.patchInfra(state, data)
+}
+
+// patchInfra stores what runs, along with other keys of ploceus-infra.
+func (k kube) patchInfra(state applied, data map[string]any) error {
+	stateJSON, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	if data == nil {
+		data = map[string]any{}
+	}
+	data[infraKey] = string(stateJSON)
 	patch, err := json.Marshal(map[string]any{"data": data})
 	if err != nil {
 		return err
@@ -297,7 +328,7 @@ func (k kube) resolve(consumers map[string]needs) (chart, error) {
 
 func (k kube) rollOut(c chart, components []string, vars map[string]string) error {
 	args := []string{"upgrade", "--install", infraRelease, cfg.InfraChart, "--version", c.Version,
-		"--wait", "--wait-for-jobs", "--timeout", "10m", "--history-max", "3"}
+		"--wait", "--wait-for-jobs", "--timeout", helmTimeout.String(), "--history-max", "3"}
 	var mounts []string
 	if cfg.InfraValues != "" {
 		raw, err := os.ReadFile(cfg.InfraValues)
@@ -332,6 +363,50 @@ func (k kube) rollOut(c chart, components []string, vars map[string]string) erro
 		return errors.New(text)
 	}
 	return nil
+}
+
+// source finds the component in the line that Helm writes above every object: a dependency goes by its alias there.
+var source = regexp.MustCompile(`\A\s*# Source: [^/\n]+/charts/([^/\n]+)/`)
+
+func (k kube) infraWorkloads(c chart, components []string) (map[string][]string, error) {
+	// Not through k.helm: "get" refuses --plain-http.
+	out, err := k.toolbox(nil, nil, "helm", "--namespace", k.ns, "get", "manifest", infraRelease).Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return nil, errors.New(strings.TrimSpace(string(exit.Stderr)))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return c.workloads(string(out), components)
+}
+
+// workloads maps components to workloads, from the manifest of the release.
+func (c chart) workloads(manifest string, components []string) (map[string][]string, error) {
+	runs := map[string][]string{}
+	for _, doc := range strings.Split("\n"+manifest, "\n---\n") {
+		from := source.FindStringSubmatch(doc)
+		var o struct {
+			Kind     string
+			Metadata struct{ Name string }
+		}
+		if from == nil || yaml.Unmarshal([]byte(doc), &o) != nil || (o.Kind != "Deployment" && o.Kind != "StatefulSet") {
+			continue // a workload that ends up in no component makes services wait for all infra
+		}
+		runs[from[1]] = append(runs[from[1]], resourceName(o.Kind, o.Metadata.Name))
+	}
+	all := map[string][]string{}
+	for _, name := range components {
+		parts, err := c.expand(map[string]needs{name: {Needs: []string{name}}})
+		if err != nil {
+			return nil, err
+		}
+		all[name] = []string{} // stored as [], not null: a job has nothing to wait for
+		for _, part := range parts {
+			all[name] = append(all[name], runs[part]...)
+		}
+	}
+	return all, nil
 }
 
 func (k kube) helm(mounts []string, args ...string) *exec.Cmd {
