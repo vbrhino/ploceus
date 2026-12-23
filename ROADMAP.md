@@ -96,9 +96,8 @@ Every step is one pull request, works by itself and leaves the end-to-end checks
 | 1.4.1 | Show per step where the time of a deploy or wake went | |
 | 1.4.2 | Nothing changed and it already runs: done at once | |
 | 1.4.3 | A service waits only for the infra its own repository needs | |
-| 1.4.4 | A service that crashed while another one was missing starts again as soon as that one is ready | |
-| 1.4.5 | Don't build the same source twice | 1.4.1 |
-| 1.4.6 | A check that fails when deploying or waking gets clearly slower | 1.4.1 |
+| 1.4.4 | Don't build the same source twice | 1.4.1 |
+| 1.4.5 | A check that fails when deploying or waking gets clearly slower | 1.4.1 |
 
 ### 2. In the cluster
 
