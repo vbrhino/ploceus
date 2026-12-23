@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +16,7 @@ type tool struct {
 	InputSchema  map[string]any `json:"inputSchema"`
 	OutputSchema map[string]any `json:"outputSchema"`
 	Annotations  hints          `json:"annotations"`
-	run          func(json.RawMessage) (any, error)
+	run          func(context.Context, json.RawMessage) (any, error)
 }
 
 // hints go out in full: a client takes a missing destructiveHint as true.
@@ -34,14 +35,19 @@ var (
 )
 
 func define[In, Out any](name, description string, h hints, run func(In) (Out, error)) tool {
+	return defineWaiting(name, description, h, func(_ context.Context, in In) (Out, error) { return run(in) })
+}
+
+// defineWaiting is for a tool that waits, and has to end when nobody wants its answer any more.
+func defineWaiting[In, Out any](name, description string, h hints, run func(context.Context, In) (Out, error)) tool {
 	input := schemaOf(reflect.TypeFor[In]())
 	return tool{Name: name, Description: description, Annotations: h, InputSchema: input, OutputSchema: schemaOf(reflect.TypeFor[Out]()),
-		run: func(raw json.RawMessage) (any, error) {
+		run: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			var in In
 			if err := decode(raw, &in, input["required"].([]string)); err != nil {
 				return nil, err
 			}
-			return run(in)
+			return run(ctx, in)
 		}}
 }
 

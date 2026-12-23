@@ -72,6 +72,9 @@ func TestAnUnfinishedRolloutLeavesNoList(t *testing.T) {
 	if !found || !strings.Contains(stored, `\"components\":[\"redis\"],\"workloads\":{}}`) || strings.Contains(stored, "shop") {
 		t.Errorf("before Helm, the old record without its list: %q", stored)
 	}
+	if !strings.Contains(after, "delete configmap "+infraLock) {
+		t.Errorf("the lock stays:\n%s", after)
+	}
 	if strings.Contains(after, "patch configmap ploceus-infra ") {
 		t.Errorf("nothing to record after a failure:\n%s", after)
 	}

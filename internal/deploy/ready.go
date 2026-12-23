@@ -122,7 +122,7 @@ func awaitReady(k kube.Cluster, out io.Writer, resources []string) error {
 	said, lost, deadline := "", 0, time.Now().Add(readyTimeout)
 	steady := time.Now()
 	for {
-		if stop.Asked() {
+		if stopAsked() {
 			return stop.ErrStopped
 		}
 		all, err := k.Workloads()

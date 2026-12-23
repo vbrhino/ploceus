@@ -17,6 +17,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/stop"
 	"github.com/vbrhino/ploceus/internal/wake"
 	"golang.org/x/mod/semver"
 	"sigs.k8s.io/yaml"
@@ -94,6 +95,9 @@ func (c chart) expand(consumers map[string]kube.Needs) ([]string, error) {
 // lock serialises infra changes in one environment; concurrent deploys wait for each other.
 func lock(k kube.Cluster, repo string) (func(), error) {
 	for attempt := 0; ; attempt++ {
+		if stopAsked() { // another deploy can hold it for half an hour
+			return nil, stop.ErrStopped
+		}
 		_, err := k.Run(nil, "create", "configmap", infraLock, "--from-literal=by="+repo, "--from-literal=since="+kube.Now())
 		if err == nil {
 			return func() { _, _ = k.Run(nil, "delete", "configmap", infraLock, "--ignore-not-found") }, nil

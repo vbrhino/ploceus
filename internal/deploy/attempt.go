@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,11 @@ import (
 
 var beatEvery = 30 * time.Second // tests beat faster
 
+// Tests replace both: the flag behind them can't be reset.
+var askToStop, stopAsked = stop.Ask, stop.Asked
+
+var errRunning = errors.New("another deploy")
+
 var errOvertaken = errors.New("another deploy or a destroy of this repository came after it")
 
 const (
@@ -25,15 +31,14 @@ const (
 	stampForm  = "2006-01-02T15:04:05.000Z07:00"
 )
 
-// attempt keeps what became of a deploy in the environment. It never makes the deploy fail.
+// attempt keeps what became of a deploy in the environment, and keeps a second deploy of the repository out. Only its
+// start can make the deploy fail; a later write that fails gives a note. One that finds the entry taken over also asks
+// the deploy to stop.
 type attempt struct {
 	k       kube.Cluster
 	repo    string
 	record  kube.Attempt
 	written string        // what is in the cluster, as far as we know
-	start   time.Time     // by our clock
-	tried   bool          // to write, so what is read from now on can be newer than we are
-	based   bool          // written was read
 	lost    bool          // the entry is no longer ours to write
 	ahead   time.Duration // the clock of the cluster minus ours
 	ended   bool
@@ -42,42 +47,58 @@ type attempt struct {
 	quiet   func() // ends the beating and waits for it
 }
 
-func begin(k kube.Cluster, repo, commit, ref string) *attempt {
+// begin lets one deploy of a repository at a time into an environment, wherever it was started.
+func begin(k kube.Cluster, repo, commit, ref string) (*attempt, error) {
 	k.Steady = true // Ctrl-C must not cut off the last write
 	quit, gone := make(chan struct{}), make(chan struct{})
-	a := &attempt{k: k, repo: repo, start: time.Now(), record: kube.Attempt{Commit: commit, Ref: kube.OneLine(ref, refSize)}, quiet: func() { close(quit); <-gone }}
-	go func() { // beside the deploy, which doesn't wait for it
+	a := &attempt{k: k, repo: repo, record: kube.Attempt{ID: rand.Text()[:10], Commit: commit, Ref: kube.OneLine(ref, refSize)}, quiet: func() { close(quit); <-gone }}
+	if err := a.start(); err != nil {
+		return nil, err
+	}
+	go func() { // prints nothing: the deploy sets the output meanwhile
 		defer close(gone)
 		for {
-			_ = a.save() // the next beat or the end tries again
 			select {
 			case <-quit:
 				return
 			case <-time.After(beatEvery):
 			}
+			if errors.Is(a.save(), errOvertaken) { // after any other error the next beat or the end tries again
+				askToStop()
+				return
+			}
 		}
 	}()
-	return a
+	return a, nil
+}
+
+func (a *attempt) start() error {
+	now, err := a.k.Time()
+	if err != nil {
+		return err
+	}
+	a.ahead = time.Until(now)
+	a.record.Started = time.Now().Add(a.ahead).UTC().Format(stampForm)
+	a.record.Seen = a.record.Started
+	entry, err := encode(a.record)
+	if err != nil {
+		return err
+	}
+	running, err := a.k.StartAttempt(a.repo, entry, now)
+	if err != nil {
+		return err
+	}
+	if running != nil {
+		return fmt.Errorf("%w of %s runs in %s (%s, since %s); wait until it ends. One that was killed lets go within 2 minutes",
+			errRunning, a.repo, a.k.NS, version(running.Ref, running.Commit), running.Started)
+	}
+	a.written = entry
+	return nil
 }
 
 func (a *attempt) save() error {
 	if a.lost {
 		return errOvertaken
-	}
-	late := a.tried
-	a.tried = true
-	if a.record.Started == "" {
-		now, err := a.k.Time()
-		if err != nil {
-			return err
-		}
-		a.ahead = time.Until(now)
-		a.record.Started = a.start.Add(a.ahead).UTC().Format(stampForm)
-	}
-	if !a.based {
-		if err := a.base(late); err != nil {
-			return err
-		}
 	}
 	a.record.Seen = time.Now().Add(a.ahead).UTC().Format(stampForm)
 	if a.ended {
@@ -98,42 +119,32 @@ func (a *attempt) save() error {
 	return nil
 }
 
-// base reads what the first write replaces.
-func (a *attempt) base(late bool) error {
-	now, err := a.k.AttemptEntry(a.repo)
-	if err != nil {
-		return err
-	}
-	if late && a.startedBefore(now) {
-		return a.giveUp()
-	}
-	a.written, a.based = now, true
-	return nil
-}
-
-// reclaim deals with an entry that changed: of two deploys the one that started last wins, and our own entry stays away
-// once destroy removed it. An earlier write of ours whose reply got lost is such a change too.
+// reclaim deals with an entry that changed. One of ours is an earlier write whose reply got lost. Anything else means
+// that another deploy began while this machine slept, or that destroy removed the entry.
 func (a *attempt) reclaim(next string) error {
 	now, err := a.k.AttemptEntry(a.repo)
 	if err != nil {
 		return err
 	}
-	ours := kube.ParseAttempt(a.written).Started == a.record.Started // else destroy removed the one before us
-	if now == "" && ours || a.startedBefore(now) {
-		return a.giveUp()
+	if kube.ParseAttempt(now).ID != a.record.ID {
+		a.lost = true
+		return errOvertaken
 	}
-	a.written = now
 	return a.k.RecordAttempt(a.repo, now, next)
 }
 
-// startedBefore says whether the entry is of a deploy that started after this one.
-func (a *attempt) startedBefore(entry string) bool {
-	return kube.ParseAttempt(entry).Started > a.record.Started
-}
-
-func (a *attempt) giveUp() error {
-	a.lost = true
-	return errOvertaken
+// stillOurs reads the entry again, because the beat can be half a minute behind and what comes next changes the
+// environment. It leaves what the beat writes alone.
+func (a *attempt) stillOurs() error {
+	entry, err := a.k.AttemptEntry(a.repo)
+	if err != nil {
+		return err
+	}
+	if kube.ParseAttempt(entry).ID != a.record.ID {
+		askToStop()
+		return stop.ErrStopped
+	}
+	return nil
 }
 
 // encode leaves <, > and & as they are: escaped they take six times the room.
@@ -159,7 +170,7 @@ func (a *attempt) end(err error) {
 // reasonOf says in one line why a deploy failed. Everybody in the environment can read it, so it has no output of
 // commands and no values of variables.
 func reasonOf(err error, secrets []string) string {
-	if stop.Asked() {
+	if stopAsked() {
 		return "stopped before the end"
 	}
 	text := err.Error()

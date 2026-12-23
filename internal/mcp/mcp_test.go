@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,24 +16,55 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kubetest"
+	"github.com/vbrhino/ploceus/internal/stop"
 	"github.com/vbrhino/ploceus/internal/view"
 )
 
-// The test binary also plays the deploy that the server starts: it runs until a file appears.
+// The test binary also plays the deploy that a server starts, and a server that is killed.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "deploy" {
-		_ = os.WriteFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), fmt.Sprint("started-", os.Getpid())), nil, 0o600)
-		for until := time.Now().Add(2 * time.Minute); time.Now().Before(until); {
-			if _, err := os.Stat(filepath.Join(os.Getenv("PLOCEUS_HOME"), "go")); err == nil {
-				long, _ := os.ReadFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "output"))
-				fmt.Println(string(long) + "error: " + awkward)
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "deploy":
+			fakeDeploy()
+		case "serve":
+			if err := Serve(os.Stdin, os.Stdout, false); err != nil {
 				os.Exit(1)
 			}
-			time.Sleep(5 * time.Millisecond)
+			os.Exit(0)
 		}
-		os.Exit(2) // never the tests again, in a deploy
 	}
 	os.Exit(m.Run())
+}
+
+// fakeDeploy runs until a file appears, or until it is asked to stop: then it prints a lot and gives up its lock.
+func fakeDeploy() {
+	home := os.Getenv("PLOCEUS_HOME")
+	lock := filepath.Join(home, fmt.Sprint("started-", os.Getpid()))
+	_ = os.WriteFile(lock, nil, 0o600)
+	fmt.Println("==> Build")
+	if slices.Contains(os.Args, "--until-eof") {
+		stop.WhenClosed(os.Stdin)
+	}
+	for until := time.Now().Add(2 * time.Minute); time.Now().Before(until); time.Sleep(5 * time.Millisecond) {
+		if stop.Asked() {
+			for range 2000 {
+				fmt.Println("the rest of the step")
+			}
+			_ = os.Remove(lock)
+			fmt.Println("error: stopped")
+			os.Exit(1)
+		}
+		if more, err := os.ReadFile(filepath.Join(home, "more")); err == nil {
+			fmt.Print(string(more))
+			_ = os.Remove(filepath.Join(home, "more"))
+		}
+		if _, err := os.Stat(filepath.Join(home, "go")); err == nil {
+			long, _ := os.ReadFile(filepath.Join(home, "output"))
+			fmt.Println(string(long) + "error: " + awkward)
+			os.Exit(1)
+		}
+	}
+	os.Exit(2) // never the tests again, in a deploy
 }
 
 // awkward is text that must come through JSON as it is.
@@ -209,7 +241,7 @@ func fits(schema map[string]any, v any) error {
 	return nil
 }
 
-// examples has arguments for every tool.
+// examples has arguments for every tool but follow and cancel, which need an id.
 func examples() map[string][]string {
 	home := os.Getenv("PLOCEUS_HOME")
 	return map[string][]string{
@@ -228,18 +260,19 @@ func TestEveryAnswerFitsItsSchema(t *testing.T) {
 	c := connect(t, false)
 	c.send(`{"jsonrpc":"2.0","id":"list","method":"tools/list"}`)
 	listed := c.read().Result.Tools
-	if len(listed) != len(examples()) {
-		t.Errorf("%d tools listed, %d with an example", len(listed), len(examples()))
+	arguments := examples()
+	if len(listed) != len(arguments)+2 {
+		t.Errorf("%d tools listed, %d with an example", len(listed), len(arguments)+2)
 	}
-	for _, tool := range listed {
+	for _, tool := range listed { // deploy comes before follow and cancel, and gives their id
 		if tool.InputSchema["type"] != "object" || tool.OutputSchema["type"] != "object" {
 			t.Errorf("%s: no schema: %v %v", tool.Name, tool.InputSchema, tool.OutputSchema)
 			continue
 		}
-		if len(examples()[tool.Name]) == 0 {
+		if len(arguments[tool.Name]) == 0 {
 			t.Errorf("%s has no example here", tool.Name)
 		}
-		for _, a := range examples()[tool.Name] {
+		for _, a := range arguments[tool.Name] {
 			var given any
 			if err := json.Unmarshal([]byte(a), &given); err != nil {
 				t.Fatal(err)
@@ -258,6 +291,10 @@ func TestEveryAnswerFitsItsSchema(t *testing.T) {
 			var same any
 			if json.Unmarshal([]byte(r.Result.Content[0].Text), &same) != nil || mustJSON(same) != mustJSON(r.Result.StructuredContent) {
 				t.Errorf("%s: text and data differ", tool.Name)
+			}
+			if tool.Name == "deploy" {
+				id := r.Result.StructuredContent.(map[string]any)["id"].(string)
+				arguments["follow"], arguments["cancel"] = []string{`{"id":"` + id + `","wait":0}`}, []string{`{"id":"` + id + `"}`}
 			}
 		}
 	}
@@ -284,7 +321,9 @@ func TestReadOnlyChangesNothing(t *testing.T) {
 	if !slices.Equal(listed, reading) {
 		t.Errorf("listed %v", listed)
 	}
-	for name, all := range examples() {
+	arguments := examples()
+	arguments["follow"], arguments["cancel"] = []string{`{"id":"x"}`}, []string{`{"id":"x"}`}
+	for name, all := range arguments {
 		for _, a := range all {
 			r := c.call(name, a)
 			if slices.Contains(reading, name) == r.Result.IsError || r.Result.IsError && !strings.Contains(r.Result.Content[0].Text, "only reads") {
@@ -313,6 +352,7 @@ func TestEveryToolSaysWhatItChanges(t *testing.T) {
 	}
 	want := map[string]map[string]bool{
 		"catalog": read, "check": read, "environments": read, "status": read, "events": read, "logs": read,
+		"follow": read, "cancel": change(true, true),
 		"wake": change(false, true), "deploy": change(true, false), "restart": change(true, false), "sleep": change(true, true),
 	}
 	got := map[string]map[string]bool{}
@@ -324,30 +364,76 @@ func TestEveryToolSaysWhatItChanges(t *testing.T) {
 	}
 }
 
-// Catches: calls that run one after another, and an answer to a cancelled request.
+// deployShop starts the deploy of the example and gives its id.
+func deployShop(c *client) string {
+	c.t.Helper()
+	return data[startedAnswer](c, "deploy", examples()["deploy"][0]).ID
+}
+
+// Catches: calls that run one after another, an answer to a cancelled request, a second deploy of a checkout, a cancel
+// that does nothing, output cut at the wrong end, and old output given again.
 func TestASlowCallHoldsUpNothing(t *testing.T) {
 	cluster(t)
 	c := connect(t, false)
-	slow := `{"jsonrpc":"2.0","id":%q,"method":"tools/call","params":{"name":"deploy","arguments":` + examples()["deploy"][0] + `}}`
-	c.send(fmt.Sprintf(slow, "slow"))
-	c.send(fmt.Sprintf(slow, "dropped"))
-	kubetest.Eventually(t, "both deploys run", func() bool {
-		started, _ := filepath.Glob(filepath.Join(os.Getenv("PLOCEUS_HOME"), "started-*"))
-		return len(started) == 2
-	})
-	c.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"dropped"}}`)
-	c.send(`{"jsonrpc":"2.0","id":"p","method":"ping"}`)
-	if r := c.read(); r.ID != "p" {
-		t.Fatalf("got %+v", r)
+	id := deployShop(c)
+	c.send(`{"jsonrpc":"2.0","id":"slow","method":"tools/call","params":{"name":"follow","arguments":{"id":"` + id + `","wait":45}}}`)
+	if r := c.call("deploy", examples()["deploy"][0]); r.ID == "slow" || !strings.Contains(r.Result.Content[0].Text, "deploy "+id+" of this checkout still runs") {
+		t.Fatalf("%+v", r)
 	}
-	allow(t)
-	c.in.Close() // both deploys still end, and one of them answers
-	if r := c.read(); r.ID != "slow" {
-		t.Errorf("got %+v", r)
+	c.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"slow"}}`)
+	if r := c.call("cancel", `{"id":"`+id+`"}`); r.ID == "slow" || r.Result.IsError {
+		t.Fatalf("%+v", r)
 	}
+	a := data[followAnswer](c, "follow", `{"id":"`+id+`","wait":45}`)
+	if a.State != "cancelled" || !strings.HasSuffix(string(a.Output), "error: stopped\n") || len(a.Output) > maxText || a.Skipped == 0 {
+		t.Errorf("%s, %d skipped: %.100q", a.State, a.Skipped, a.Output)
+	}
+	if again := data[followAnswer](c, "follow", fmt.Sprintf(`{"id":%q,"after":%d}`, id, a.Next)); again.Output != "" {
+		t.Errorf("not new: %.100q", again.Output)
+	}
+	c.in.Close()
 	if line, err := c.r.ReadString('\n'); err != io.EOF {
 		t.Errorf("an answer to a cancelled request: %s", line)
 	}
+}
+
+// Catches: a follow that keeps the server, and so the deploys, going for a client that left.
+func TestAClientThatLeavesIsNotKeptWaiting(t *testing.T) {
+	cluster(t)
+	c := connect(t, false)
+	id := deployShop(c)
+	c.send(`{"jsonrpc":"2.0","id":"f","method":"tools/call","params":{"name":"follow","arguments":{"id":"` + id + `","wait":45}}}`)
+	c.in.Close()
+	if r := c.read(); r.ID != "f" { // within the 20 seconds of read
+		t.Errorf("%+v", r)
+	}
+	allow(t)
+}
+
+// Catches: a deploy that goes on after its server was killed, or that dies of its own output before it has cleaned up.
+func TestADeployCleansUpWhenItsServerIsKilled(t *testing.T) {
+	cluster(t)
+	server := exec.Command(os.Args[0], "serve")
+	in, err := server.StdinPipe()
+	out, wrong := server.StdoutPipe()
+	if err != nil || wrong != nil {
+		t.Fatal(err, wrong)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(in, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"deploy","arguments":%s}}`+"\n", examples()["deploy"][0])
+	if _, err := bufio.NewReader(out).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	locks := func() int {
+		found, _ := filepath.Glob(filepath.Join(os.Getenv("PLOCEUS_HOME"), "started-*"))
+		return len(found)
+	}
+	kubetest.Eventually(t, "the deploy runs", func() bool { return locks() == 1 })
+	_ = server.Process.Kill()
+	_ = server.Wait()
+	kubetest.Eventually(t, "the deploy gives up its lock", func() bool { return locks() == 0 })
 }
 
 // Catches: an echoed version, a method of one era answered in the other, wrong error codes, and a wrong argument that
@@ -439,13 +525,74 @@ func put(t *testing.T, name, text string) {
 	}
 }
 
-// Catches: a failed deploy told as done, and output cut at the wrong end, which hides the error.
+// Catches: a follow that gives nothing, or too much, once something was read.
+func TestFollowGivesOnlyWhatIsNew(t *testing.T) {
+	cluster(t)
+	c := connect(t, false)
+	id := deployShop(c)
+	until := func(after int) (a followAnswer) {
+		kubetest.Eventually(t, "output", func() bool {
+			a = data[followAnswer](c, "follow", fmt.Sprintf(`{"id":%q,"after":%d,"wait":0}`, id, after))
+			return a.Output != ""
+		})
+		return a
+	}
+	first := until(0)
+	put(t, "new", "the next line\n")
+	home := os.Getenv("PLOCEUS_HOME")
+	if err := os.Rename(filepath.Join(home, "new"), filepath.Join(home, "more")); err != nil { // never half of it
+		t.Fatal(err)
+	}
+	if a := until(first.Next); a.Output != "the next line\n" || a.Skipped != 0 || a.State != "running" {
+		t.Errorf("%+v", a)
+	}
+	ends(c, id)
+}
+
+// ends cancels a deploy and waits until it has ended: the server of a test doesn't stop with the test.
+func ends(c *client, id string) {
+	c.t.Helper()
+	data[startedAnswer](c, "cancel", `{"id":"`+id+`"}`)
+	data[followAnswer](c, "follow", `{"id":"`+id+`","wait":45}`)
+}
+
+// Catches: more deploys at once than this machine should build, and an ended one forgotten before its result was read.
+func TestFourRunAtATimeAndEndedOnesStay(t *testing.T) {
+	cluster(t)
+	allow(t)
+	c := connect(t, false)
+	first := deployShop(c)
+	data[followAnswer](c, "follow", `{"id":"`+first+`","wait":45}`)
+	if err := os.Remove(filepath.Join(os.Getenv("PLOCEUS_HOME"), "go")); err != nil {
+		t.Fatal(err)
+	}
+	another := func(n int) string { return fmt.Sprintf(`{"dir":"/repo%d","namespace":"alpha"}`, n) }
+	var running []string
+	for n := range deploysAtOnce {
+		running = append(running, data[startedAnswer](c, "deploy", another(n)).ID)
+	}
+	if r := c.call("deploy", another(deploysAtOnce)); !r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, "4 deploys run already") {
+		t.Errorf("%+v", r)
+	}
+	if a := data[followAnswer](c, "follow", `{"id":"`+first+`"}`); a.State != "failed" {
+		t.Errorf("%+v", a)
+	}
+	for _, id := range running {
+		ends(c, id)
+	}
+}
+
+// Catches: a failed deploy told as done, or as cancelled by a cancel that came too late.
 func TestAFailedDeployIsToldAsOne(t *testing.T) {
 	cluster(t)
 	allow(t)
-	put(t, "output", strings.Repeat("a line of the build\n", 2000))
-	a := data[deployAnswer](connect(t, false), "deploy", examples()["deploy"][0])
-	if a.State != "failed" || !strings.HasSuffix(string(a.Output), "error: "+awkward+"\n") || len(a.Output) > maxText || a.Skipped == 0 {
+	c := connect(t, false)
+	id := deployShop(c)
+	a := data[followAnswer](c, "follow", `{"id":"`+id+`","wait":45}`)
+	if late := data[startedAnswer](c, "cancel", `{"id":"`+id+`"}`); late.State != "failed" {
+		t.Errorf("cancel after the end: %s", late.State)
+	}
+	if a.State != "failed" || !strings.HasSuffix(string(a.Output), "error: "+awkward+"\n") || a.Skipped != 0 {
 		t.Errorf("%s, %d skipped: %.100q", a.State, a.Skipped, a.Output)
 	}
 }

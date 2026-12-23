@@ -56,7 +56,7 @@ The environment remembers how the last deploy of every repository ended, also on
 
 | It says | Meaning |
 |---|---|
-| Deploying | it goes on, on some machine. One that was killed shows this for up to two minutes, and can't be deployed again or removed from the UI until then |
+| Deploying | it goes on, on some machine. One that was killed shows this for up to two minutes, and can't be deployed again, or removed from the UI, until then |
 | Deploy failed | it ended with this error; the version that is shown is the last one that was applied |
 | Recovered | it ended with an error, but every service of it runs steadily by now. Only the UI says this: `ploceus status` still shows the failed deploy, beside services that run |
 | Deploy unfinished | it was killed, or its machine lost the cluster; deploy again to finish it |
@@ -73,6 +73,8 @@ Beside it the UI says per service why it doesn't run:
 A repository or Infra says "Has a problem" when one of its parts can't start, crashes or is a failed job. How the last deploy ended comes first when that went wrong.
 
 The reason of a deploy holds no output of your commands and no values of variables. The whole log is on the machine that deployed.
+
+Only one deploy of a repository runs in an environment at a time, wherever it was started; a second one is refused.
 
 "Not fully removed" means that `destroy` goes on elsewhere or stopped halfway; run it again.
 
@@ -101,7 +103,7 @@ A service that wakes waits for the infra its own repository lists under `needs`.
 | Goal | Command |
 |---|---|
 | Deploy the last commit | `ploceus push -n demo` |
-| Do that for every new commit | `ploceus push --watch` |
+| Do that for every new commit | `ploceus push --watch`; while another deploy of the repository runs, the commit waits for it |
 | All services on localhost | `ploceus connect -n demo` |
 | Run a service here, against the environment | `ploceus run demo-api -n demo -- <command>` |
 | The same, in place of the one in the cluster | `ploceus run demo-api --replace -n demo -- <command>` |
@@ -156,9 +158,12 @@ ploceus env create demo --owner me --delete-after 30d             # for one envi
 | `catalog`, `check` | which repositories there are, where their checkout is, and whether its `ploceus.yaml` is valid |
 | `environments`, `status`, `events`, `logs` | what exists, what runs at which address, and what Kubernetes and the services say about it |
 | `deploy` | the files of a checkout as they are now, or a branch or commit with `ref`; `HEAD` is the last commit |
+| `follow`, `cancel` | `deploy` answers at once with an id; `follow` gives what is new and how it ended, `cancel` stops it after the step it is in |
 | `restart`, `wake`, `sleep` | what the commands do |
 
-With `"args": ["mcp", "--read-only"]` an agent can look and change nothing: `deploy`, `restart`, `wake` and `sleep` aren't offered, and are refused when it calls them. Each tool also says whether it only reads, so a client can ask you before it calls one that changes something. The limit holds for this server only: an agent with a shell can still run `ploceus` or `kubectl`.
+With `"args": ["mcp", "--read-only"]` an agent can look and change nothing: `deploy`, `follow`, `cancel`, `restart`, `wake` and `sleep` aren't offered, and are refused when it calls them. Each tool also says whether it only reads, so a client can ask you before it calls one that changes something. The limit holds for this server only: an agent with a shell can still run `ploceus` or `kubectl`.
+
+A deploy that an agent starts ends with the server, so with the session of the agent. What was applied before a cancel stays; deploy again to finish it.
 
 Creating and deleting an environment is for people. An agent works with the credentials on your machine, so `environments` also lists those of others when you can. After a change to the settings, start the server again: it reads them once.
 

@@ -17,12 +17,16 @@ idle_since() { kubectl -n "$1" patch cm ploceus-activity --type=merge -p "{\"dat
 delete_at() { kubectl -n "$1" get cm ploceus-activity -o jsonpath='{.data.delete-at}'; }
 announced() { kubectl -n "$1" patch cm ploceus-activity --type=merge -p "{\"data\":{\"last\":\"$2\",\"delete-at\":\"$3\"}}" >/dev/null; }
 janitor_can() { kubectl auth can-i "$1" "$2" -n "$3" --as=system:serviceaccount:ploceus-system:janitor 2>/dev/null; }
+job_ended() { for _ in $(seq 30); do [ -n "$(kubectl -n ploceus-system get job "$1" -o jsonpath='{.status.succeeded}{.status.failed}')" ] && break; sleep 1; done; }
+# A janitor that runs already can have read the namespaces before the last change to one.
+janitors_ended() {
+  local job
+  for job in $(kubectl -n ploceus-system get jobs -o json | jq -r '.items[]|select((.status.succeeded//0)+(.status.failed//0)==0).metadata.name'); do job_ended "$job"; done
+}
 # A run counts when it finished and handled this namespace; another group's broken environment may fail the job.
 run_janitor() {
   kubectl -n ploceus-system create job "$1" --from=cronjob/janitor >/dev/null
-  for _ in $(seq 30); do
-    [ -n "$(kubectl -n ploceus-system get job "$1" -o jsonpath='{.status.succeeded}{.status.failed}')" ] && break; sleep 1
-  done
+  job_ended "$1"
   local log; log=$(kubectl -n ploceus-system logs "job/$1" 2>&1)
   if grep -qE "^(error: )?$2: |Error from server|panic" <<<"$log"; then bad "janitor $1: $log"; fi
   [ -n "$(kubectl -n ploceus-system get job "$1" -o jsonpath='{.status.succeeded}{.status.failed}')" ] || bad "janitor $1 did not finish"
@@ -159,7 +163,7 @@ until_call() { # until_call <filter> <wanted> <tool> [name value]...: asks again
 }
 
 mcp() {
-  G=mcp; local ns=mcp-$R d=$T/mcp-$R
+  G=mcp; local ns=mcp-$R d=$T/mcp-$R id held
   mkdir -p "$d"; fixture "$d/hello"
   git -C "$d/hello" init -q -b main; git -C "$d/hello" add -A; git -C "$d/hello" -c user.name=t -c user.email=t@localhost commit -qm v1
   echo uncommitted > "$d/hello/version"
@@ -169,11 +173,12 @@ mcp() {
   export PLOCEUS_CONFIG=$d/config.yaml # only here: a group has a shell of its own
   serve "$d"
   ask tools/list '{}'
-  is "deleting is not offered" "$(get '.result.tools|map(.name)|join(" ")')" "catalog check environments status events logs deploy restart wake sleep"
+  is "deleting is not offered" "$(get '.result.tools|map(.name)|join(" ")')" "catalog check environments status events logs deploy follow cancel restart wake sleep"
   call catalog search hell; local dir; dir=$(get '.repositories[0].dir')
   is "an agent finds the checkout" "$dir" "$d/hello"
   call environments; is "and the environment" "$(get ".environments[]|select(.name==\"$ns\").owner")" alice
-  call deploy dir "$dir" namespace "$ns" ref HEAD; is "deploys the last commit" "$(get .state)" "done"
+  call deploy dir "$dir" namespace "$ns" ref HEAD; is "a deploy answers at once" "$(get .state)" running
+  id=$(get .id); until_call '.state!="running"' true follow id "$id"; is "deploys the last commit" "$(get .state)" "done"
   call status namespace "$ns"
   local url; url=$(get '.workloads[]|select(.name=="hello").url')
   until_is "status gives the address, which serves that commit" "echo \"$(get '.repositories[0].ref') \$(curl -s -m 5 $url)\"" "main v1 dummy-token-from-mock-vault"
@@ -185,6 +190,32 @@ mcp() {
   is "read-only lists only tools that read" "$(get '.result.tools|map(select(.annotations.readOnlyHint|not))|length') $(get '.result.tools|length')" "0 6"
   call sleep namespace "$ns"; is "and refuses the others" "$(get .error | grep -c 'only reads') $(replicas "$ns")" "1 hello=1 "
   exec 3>&- 4<&-; wait "$S"
+  mkdir "$d/stuck"; printf 'name: stuck\ndeploy:\n  - kubectl apply -f k8s.yaml\n' > "$d/stuck/ploceus.yaml"
+  cat > "$d/stuck/k8s.yaml" <<'Y'
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: stuck}
+spec: {selector: {matchLabels: {a: stuck}}, template: {metadata: {labels: {a: stuck}}, spec: {containers: [{name: c, image: "registry.k8s.io/pause:3.10", readinessProbe: {tcpSocket: {port: 1}}}]}}}
+Y
+  git -C "$d/stuck" init -q -b main; git -C "$d/stuck" add -A; git -C "$d/stuck" -c user.name=t -c user.email=t@localhost commit -qm v1
+  cp -R "$d/stuck" "$d/copy"
+  ended() { kubectl -n "$ns" get cm ploceus-deploys -o jsonpath='{.data.stuck}' | jq -r '"\(.reason) \(.ended != null)"'; }
+  serve "$d"
+  mkdir "$d/held"; printf 'name: held\ninfra: {needs: [redis]}\ndeploy:\n  - "true"\n' > "$d/held/ploceus.yaml"
+  call deploy dir "$d/held" namespace "$ns"; id=$(get .id)
+  for _ in $(seq 300); do held=$(kubectl -n "$ns" get cm ploceus-infra-lock -o name 2>/dev/null); [ -n "$held" ] && break; sleep 0.2; done
+  is "a deploy holds the lock while it rolls out infra" "$held" configmap/ploceus-infra-lock
+  call cancel id "$id"; until_call .state cancelled follow id "$id"
+  is "cancelled during that, it leaves no lock" "$(get .state) $(kubectl -n "$ns" get cm ploceus-infra-lock 2>&1 | grep -c NotFound)" "cancelled 1"
+  call deploy dir "$d/stuck" namespace "$ns"; id=$(get .id)
+  until_is "it goes on while the server answers" "kubectl -n $ns get deploy stuck -o name" deployment.apps/stuck 90
+  call deploy dir "$d/stuck" namespace "$ns"; is "a second deploy of a checkout is refused at once" "$(get .error | grep -c "deploy $id of this checkout still runs")" 1
+  is "and one from elsewhere too" "$($P deploy "$d/copy" -n "$ns" 2>&1 | grep -c "another deploy of stuck runs in $ns")" 1
+  call cancel id "$id"; until_call .state cancelled follow id "$id"; is "cancel ends it, and the record says so" "$(get .state) $(ended)" "cancelled stopped before the end true"
+  call deploy dir "$d/stuck" namespace "$ns" ref HEAD
+  until_is "cancel leaves room for the next deploy" "ended" "null false" 60; sleep 3
+  kill -9 "$S"; wait "$S" 2>/dev/null; exec 3>&- 4<&-
+  until_is "a deploy ends with its server, also after kill -9" "ended" "stopped before the end true" 60
   is "nothing but answers on stdout" "$(jq -s 'map(select(.jsonrpc=="2.0" and has("id")))|length' "$d/lines")" "$(grep -c '' "$d/lines")"
   $P env delete "$ns" --yes >/dev/null
 }
@@ -192,7 +223,7 @@ mcp() {
 expiry() {
   G=expiry; local old=old-$R broken=broken-$R foreign=foreign-$R
   $P env create "$old" --owner alice >/dev/null; $P env create "$broken" --owner bob >/dev/null; kubectl create ns "$foreign" >/dev/null
-  $P env create "kept-$R" --owner alice >/dev/null; $P env persist "kept-$R" >/dev/null; idle_since "kept-$R" 2020-01-01T00:00:00Z
+  $P env create "kept-$R" --owner alice >/dev/null; $P env persist "kept-$R" >/dev/null; janitors_ended; idle_since "kept-$R" 2020-01-01T00:00:00Z
   idle_since "$old" 2020-01-01T00:00:00Z; idle_since "$broken" nonsense
   kubectl -n "$foreign" create cm ploceus-activity --from-literal=last=2020-01-01T00:00:00Z >/dev/null
   run_janitor "announce-$R" "$old"
@@ -498,7 +529,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=17 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=33 mcp=11 cleanup=2; do
+for e in service=17 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=33 mcp=20 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,cleanup}.out | grep -E '^(PASS|FAIL)'

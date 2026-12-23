@@ -92,13 +92,17 @@ func Run(dir, ns string, o Options) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return err
 	}
-	log, err := os.OpenFile(file, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	log, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	defer log.Close()
+	a, err := begin(k, m.name, commit, o.shown())
+	if err != nil {
+		return err
+	}
+	_ = log.Truncate(0) // not before: the deploy that runs writes to the same file
 	output = io.MultiWriter(os.Stdout, log)
-	a := begin(k, m.name, commit, o.shown())
 	err = m.deployTo(k, commit, o, a)
 	a.end(err)
 	if err != nil {
@@ -116,6 +120,9 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt
 	}
 	if err := lease.RefuseReplaced(k, m.name); err != nil {
 		return err
+	}
+	if stopAsked() { // a deploy that is cancelled wakes nothing
+		return stop.ErrStopped
 	}
 	if err := k.Touch(); err != nil {
 		return err
@@ -147,7 +154,7 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(m.build)) {
-		if stop.Asked() {
+		if stopAsked() {
 			return stop.ErrStopped
 		}
 		step("Build " + name)
@@ -155,10 +162,13 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt
 			return fmt.Errorf("build %s: %w", name, err)
 		}
 	}
-	if stop.Asked() {
+	if stopAsked() {
 		return stop.ErrStopped
 	}
 	if err := lease.RefuseReplaced(k, m.name); err != nil { // building takes a while
+		return err
+	}
+	if err := a.stillOurs(); err != nil {
 		return err
 	}
 	args := []string{"bash", "-c", deployScript, "deploy"}
@@ -184,7 +194,7 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt
 	step("Wait until it runs")
 	after, _ := k.Workloads() // unreadable: nothing to warn about, and nothing counts as unchanged
 	warnUnprobed(output, after, resources)
-	if !stop.Asked() && alreadyRuns(k, before, after, resources) {
+	if !stopAsked() && alreadyRuns(k, before, after, resources) {
 		fmt.Fprintln(output, "no deployment or statefulset changed, and they already run")
 		return nil
 	}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -98,18 +97,6 @@ type workload struct {
 	Detail     outside `json:"detail,omitempty"`
 }
 
-type inDeploy struct {
-	Dir       string `json:"dir" doc:"absolute path of the checkout"`
-	Namespace string `json:"namespace"`
-	Ref       string `json:"ref,omitempty" doc:"branch or commit; HEAD is the last commit. Without it the files as they are now, committed or not"`
-}
-
-type deployAnswer struct {
-	State   string  `json:"state" enum:"done,failed"`
-	Output  outside `json:"output"`
-	Skipped int     `json:"skipped" doc:"bytes left out before output"`
-}
-
 type inEvents struct {
 	Namespace string `json:"namespace"`
 	Workload  string `json:"workload,omitempty" doc:"only of this workload and its pods"`
@@ -165,7 +152,9 @@ func (s *server) allTools() []tool {
 		define("status", "What runs in an environment, at which address, and from which commit", reads, status),
 		define("events", "What Kubernetes reports about an environment, newest first", reads, events),
 		define("logs", "Last log lines of a workload, of all its pods", reads, logs),
-		define("deploy", "Build a checkout, roll it out and wait until it runs, which can take minutes. Runs the commands in its ploceus.yaml on this machine", renewed, s.deploy),
+		define("deploy", "Build a checkout and roll it out. Answers at once with an id; use follow. Runs the commands in its ploceus.yaml on this machine", renewed, s.deploy),
+		defineWaiting("follow", "Wait for a deploy: answers when it ends, or after wait seconds with the new output", reads, s.follow),
+		define("cancel", "End a deploy after the step it is in. What it already applied stays", stops, s.cancel),
 		define("restart", "Restart a workload", renewed, restart),
 		define("wake", "Queue what sleeps in an environment to start; status shows the progress", adds, wakeUp),
 		define("sleep", "Stop everything in an environment. Volumes stay; wake brings it back", stops, sleep),
@@ -307,30 +296,6 @@ func logs(in inLogs) (logsAnswer, error) {
 	text, err := k.Logs(in.Workload, min(max(in.Lines, 1), 500))
 	end := tail(text, maxText)
 	return logsAnswer{outside(end), len(end) < len(text)}, known(err, in.Workload)
-}
-
-func (s *server) deploy(in inDeploy) (deployAnswer, error) {
-	if !filepath.IsAbs(in.Dir) {
-		return deployAnswer{}, refusal("dir must be an absolute path; catalog lists the checkouts")
-	}
-	if _, err := open(in.Namespace); err != nil {
-		return deployAnswer{}, err
-	}
-	args := []string{"deploy", filepath.Clean(in.Dir), "-n", in.Namespace}
-	if in.Ref != "" {
-		args = append(args, "--ref="+in.Ref)
-	}
-	// A process of its own: a deploy prints to stdout and is stopped as a whole, and neither may touch this server.
-	raw, err := exec.Command(s.exe, args...).CombinedOutput()
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
-		return deployAnswer{}, err
-	}
-	state, end := "done", tail(string(raw), maxText)
-	if err != nil {
-		state = "failed"
-	}
-	return deployAnswer{state, outside(end), len(raw) - len(end)}, nil
 }
 
 func restart(in inWorkload) (restartAnswer, error) {

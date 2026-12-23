@@ -10,7 +10,7 @@ What runs of a repository is in the ConfigMap `ploceus-repos`: commit, manifest 
 
 A deploy renews its entry every 30 seconds, by the clock of the cluster. After two minutes without that it no longer counts as running.
 
-Of two deploys of one repository the one that started last keeps the entry. `destroy` removes it, unless another deploy started since `destroy` began.
+A deploy begins only when no other one of the repository runs, and that write carries the `resourceVersion` that was read. One that finds its entry taken over, because its machine slept, or removed by `destroy`, stops after its step; it also looks right before its deploy commands. `destroy` removes the entry, unless another deploy started since `destroy` began.
 
 ## The wake queue
 

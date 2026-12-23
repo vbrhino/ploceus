@@ -163,6 +163,11 @@ func checkout(dir, ref string) (path, commit string, err error) {
 	if err != nil {
 		return "", "", err
 	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(parent)
+		}
+	}()
 	path = filepath.Join(parent, filepath.Base(dir)) // the directory name is the fallback project name
 	if err := os.Mkdir(path, 0o700); err != nil {
 		return "", "", err

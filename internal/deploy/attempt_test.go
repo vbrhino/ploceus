@@ -1,22 +1,34 @@
 package deploy
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/stop"
 )
+
+func mustBegin(t *testing.T, f fake, commit string) *attempt {
+	t.Helper()
+	a, err := begin(f.k, "shop", commit, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
 
 // Catches: the laptop's time in the record, and an end that isn't written.
 func TestAttemptIsWrittenAtTheStartAndClosedAtTheEnd(t *testing.T) {
 	f := fakeCluster(t)
-	begin(f.k, "shop", "abc", "main").end(errors.New("no luck"))
+	mustBegin(t, f, "abc").end(errors.New("no luck"))
 	got := kube.ParseAttempt(f.entry("shop"))
 	started, err := time.Parse(time.RFC3339, got.Started)
 	if err != nil || started.Sub(time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)).Abs() > time.Minute || got.Ended < got.Started || got.Reason != "no luck" || got.Commit != "abc" {
@@ -27,7 +39,7 @@ func TestAttemptIsWrittenAtTheStartAndClosedAtTheEnd(t *testing.T) {
 // Catches: an environment without the ConfigMap never keeps a result.
 func TestAttemptMakesItsConfigMapOnce(t *testing.T) {
 	f := fakeCluster(t)
-	begin(f.k, "shop", "abc", "main").end(nil)
+	mustBegin(t, f, "abc").end(nil)
 	if got := strings.Count(f.calls(), "create configmap ploceus-deploys\n"); got != 1 || kube.ParseAttempt(f.entry("shop")).Ended == "" {
 		t.Errorf("created %d times:\n%s", got, f.calls())
 	}
@@ -37,9 +49,8 @@ func TestAttemptMakesItsConfigMapOnce(t *testing.T) {
 func TestAttemptIsRenewedWhileItRuns(t *testing.T) {
 	f := fakeCluster(t)
 	beatFast(t)
-	a := begin(f.k, "shop", "abc", "main")
+	a := mustBegin(t, f, "abc")
 	defer a.end(nil)
-	waitFor(t, func() bool { return f.entry("shop") != "" })
 	first := f.entry("shop")
 	waitFor(t, func() bool { return f.entry("shop") != first })
 }
@@ -48,8 +59,7 @@ func TestAttemptIsRenewedWhileItRuns(t *testing.T) {
 func TestAttemptGoesOnAfterALostReply(t *testing.T) {
 	f := fakeCluster(t)
 	beatFast(t)
-	a := begin(f.k, "shop", "abc", "main")
-	waitFor(t, func() bool { return f.entry("shop") != "" })
+	a := mustBegin(t, f, "abc")
 	f.flag("lose")
 	waitFor(t, func() bool { return !f.flagged("lose") })
 	a.end(errors.New("no luck"))
@@ -58,32 +68,217 @@ func TestAttemptGoesOnAfterALostReply(t *testing.T) {
 	}
 }
 
-// Catches: a deploy that replaces the entry of one that started after it, or that leaves an older one in place.
-func TestAttemptOfTheLastStartWins(t *testing.T) {
-	newer := `{"commit":"new","started":"2001-01-01T00:05:00.000Z"}`
-	for name, c := range map[string]struct {
-		late  bool // the cluster doesn't answer at the start
-		other string
-		want  string // the commit that stays
-	}{
-		"newer, after our first write":  {false, newer, "new"},
-		"newer, before our first write": {true, newer, "new"},
-		"older, after our first write":  {false, `{"commit":"old","started":"2000-01-01T00:00:00.000Z"}`, "abc"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := fakeCluster(t)
-			if c.late {
-				f.flag("down")
-			}
-			a := begin(f.k, "shop", "abc", "main")
-			waitFor(t, func() bool { return f.entry("shop") != "" || c.late && f.calls() != "" })
-			f.set("shop", c.other)
-			f.unflag("down")
-			a.end(nil)
-			if got := kube.ParseAttempt(f.entry("shop")).Commit; got != c.want {
-				t.Errorf("%s stays, want %s", got, c.want)
+// Catches: two that begin together both run, also in the same second; a killed one keeps the next out for ever; one
+// that was taken over writes over the newer one.
+func TestOneDeployOfARepositoryAtATime(t *testing.T) {
+	f := fakeCluster(t)
+	var mu sync.Mutex
+	var won []*attempt
+	var all sync.WaitGroup
+	for range 3 {
+		all.Go(func() {
+			a, err := begin(f.k, "shop", "abc", "main")
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				won = append(won, a)
+			case !strings.Contains(err.Error(), "another deploy of shop runs in alpha (main abc, since 2001-"):
+				t.Error(err)
 			}
 		})
+	}
+	all.Wait()
+	if len(won) != 1 {
+		t.Fatalf("%d began", len(won))
+	}
+	old := won[0]
+	old.quiet()
+	neighbour, err := begin(f.k, "other", "abc", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	neighbour.end(nil)
+
+	f.clock("2001-01-01T00:10:00Z") // silent for longer than any deploy that runs
+	next := mustBegin(t, f, "def")
+	next.quiet()
+	if err := old.save(); !errors.Is(err, errOvertaken) || kube.ParseAttempt(f.entry("shop")).Commit != "def" {
+		t.Errorf("an old deploy goes on beside a new one: %v, %s", err, f.entry("shop"))
+	}
+	// The same second is not the same deploy.
+	old.lost = false
+	twin := old.record
+	twin.ID = "another"
+	entry, err := encode(twin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.set("shop", entry)
+	if err := old.save(); !errors.Is(err, errOvertaken) || f.entry("shop") != entry {
+		t.Errorf("taken for our own: %v, %s", err, f.entry("shop"))
+	}
+}
+
+// Catches: a deploy whose first write arrived, but not its reply, is refused and keeps everybody out.
+func TestAStartWithALostReplyBegins(t *testing.T) {
+	f := fakeCluster(t)
+	f.put(kube.DeploysState, "other", "{}")
+	f.flag("lose")
+	mustBegin(t, f, "abc").end(nil)
+}
+
+// Catches: a deploy that was taken over, or whose repository was destroyed, goes on.
+func TestADeployThatIsTakenOverStops(t *testing.T) {
+	f := fakeCluster(t)
+	beatFast(t)
+	asked := stops(t)
+	a := mustBegin(t, f, "abc")
+	defer a.end(nil)
+	f.set("shop", `{"id":"another","commit":"new"}`)
+	waitFor(t, asked.Load)
+}
+
+// deployable is a repository without builds and infra, a fake docker that notes that it ran, and what a deploy reads.
+func deployable(t *testing.T, f fake) (dir string) {
+	t.Helper()
+	t.Setenv("PLOCEUS_HOME", f.dir)
+	t.Setenv("KUBERNETES_SERVICE_HOST", "test") // no credentials to check
+	f.put(kube.ReposState, "other", `{}`)
+	f.put(kube.Activity, "last", "")
+	for name, text := range map[string]string{"docker": "#!/bin/sh\ntouch \"" + f.path("ran") + "\"\n", "helm": "#!/bin/sh\nexit 1\n", "shop/ploceus.yaml": "name: shop\ndeploy: [echo]\n"} {
+		if err := os.MkdirAll(filepath.Dir(f.path(name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f.path(name), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f.path("shop")
+}
+
+// Catches: a deploy that was taken over before the beat noticed runs its commands over those of the newer one.
+func TestATakenOverDeployAppliesNothing(t *testing.T) {
+	f := fakeCluster(t)
+	asked := stops(t)
+	deployable(t, f)
+	m, err := load(f.path("shop"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := mustBegin(t, f, "abc")
+	defer a.end(nil)
+	f.meanwhile(`{"id":"another","commit":"new"}`) // written when the deploy records its activity
+	if err := m.deployTo(f.k, "abc", Options{}, a); !errors.Is(err, stop.ErrStopped) || f.flagged("ran") || !asked.Load() {
+		t.Errorf("%v, ran %v", err, f.flagged("ran"))
+	}
+}
+
+// Catches: a deploy that is cancelled at its start still wakes what sleeps.
+func TestACancelledDeployWakesNothing(t *testing.T) {
+	f := fakeCluster(t)
+	stops(t).Store(true)
+	dir := deployable(t, f)
+	if err := Run(dir, "alpha", Options{}); !errors.Is(err, stop.ErrStopped) || strings.Contains(f.calls(), "patch configmap "+kube.Activity) {
+		t.Errorf("%v\n%s", err, f.calls())
+	}
+}
+
+// Catches: a cancelled deploy that waits for the infra lock goes on waiting, and can then take it.
+func TestACancelEndsTheWaitForTheLock(t *testing.T) {
+	f := fakeCluster(t)
+	stops(t).Store(true)
+	since := kube.Now()
+	f.put(infraLock, "since", since)
+	done := make(chan error, 1)
+	go func() { _, err := lock(f.k, "shop"); done <- err }()
+	select {
+	case err := <-done:
+		if held, _ := f.load(infraLock); !errors.Is(err, stop.ErrStopped) || held.Data["since"] != since {
+			t.Errorf("%v, %v", err, held.Data)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still waits")
+	}
+}
+
+// Catches: a deploy that begins although nobody can say whether another one runs.
+func TestNoDeployBeginsWithoutTheCluster(t *testing.T) {
+	f := fakeCluster(t)
+	f.flag("down")
+	if _, err := begin(f.k, "shop", "abc", "main"); err == nil || !strings.Contains(err.Error(), "Unable to connect") {
+		t.Errorf("%v", err)
+	}
+}
+
+// locked takes the output of a push while the test reads it.
+type locked struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (l *locked) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(p)
+}
+
+func (l *locked) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
+
+// Catches: a watch that drops the commit of a refused deploy, or says so at every try.
+func TestAWatchPushesTheCommitThatHadToWait(t *testing.T) {
+	f := fakeCluster(t)
+	asked := stops(t)
+	dir := deployable(t, f)
+	var head string
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "v1"}, {"rev-parse", "HEAD"}} {
+		out, err := git(dir, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head = out
+	}
+	was := busyPause
+	busyPause = 10 * time.Millisecond
+	t.Cleanup(func() { busyPause = was })
+	holder := mustBegin(t, f, "abc")
+	said := &locked{}
+	done := make(chan error, 1)
+	go func() { done <- Push(said, dir, "alpha", true) }()
+	waitFor(t, func() bool { return strings.Contains(said.String(), "this commit follows") })
+	tries := strings.Count(f.calls(), "--dry-run=server")
+	waitFor(t, func() bool { return strings.Count(f.calls(), "--dry-run=server") > tries+1 })
+	holder.end(nil)
+	waitFor(t, func() bool { return strings.Contains(said.String(), "waiting for the next commit") })
+	asked.Store(true)
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+	if got := kube.ParseAttempt(f.entry("shop")); got.Commit != head || got.Ended == "" || strings.Count(said.String(), "this commit follows") != 1 {
+		t.Errorf("%+v\n%s", got, said)
+	}
+}
+
+// Catches: a deploy that is refused empties the log of the one that runs.
+func TestARefusedDeployLeavesTheLog(t *testing.T) {
+	f := fakeCluster(t)
+	dir := deployable(t, f)
+	log := LogFile("alpha", "shop")
+	if err := os.MkdirAll(filepath.Dir(log), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(log, []byte("==> Build\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := mustBegin(t, f, "abc")
+	defer a.end(nil)
+	err := Run(dir, "alpha", Options{})
+	if left, _ := os.ReadFile(log); err == nil || !strings.Contains(err.Error(), "another deploy of shop") || string(left) != "==> Build\n" {
+		t.Errorf("%v: %q", err, left)
 	}
 }
 
@@ -102,8 +297,7 @@ func TestOnlyItsOwnRemovedEntryStaysAway(t *testing.T) {
 			if !c.wrote {
 				f.flag("destroy")
 			}
-			a := begin(f.k, "shop", "abc", "main")
-			waitFor(t, func() bool { return kube.ParseAttempt(f.entry("shop")).Commit == "abc" || !c.wrote })
+			a := mustBegin(t, f, "abc")
 			if c.wrote {
 				f.flag("destroy")
 			}
@@ -120,16 +314,16 @@ func TestFirstEntrySurvivesANeighboursWrite(t *testing.T) {
 	f := fakeCluster(t)
 	f.set("neighbour", "{}")
 	f.flag("conflict")
-	if err := f.k.RecordAttempt("shop", "", "{}"); err != nil || f.entry("shop") != "{}" {
+	if running, err := f.k.StartAttempt("shop", `{"id":"a"}`, time.Now()); err != nil || running != nil || f.entry("shop") != `{"id":"a"}` {
 		t.Errorf("%v: %q", err, f.entry("shop"))
 	}
 }
 
-// Catches: a ConfigMap that can't be made looks like another deploy that took over, and no beat tries again.
+// Catches: a ConfigMap that can't be made gives another error than what is wrong.
 func TestFirstEntryTellsWhyTheConfigMapIsNotMade(t *testing.T) {
 	f := fakeCluster(t)
 	f.flag("forbidden")
-	if err := f.k.RecordAttempt("shop", "", "{}"); err == nil || errors.Is(err, kube.ErrChanged) {
+	if _, err := f.k.StartAttempt("shop", `{"id":"a"}`, time.Now()); err == nil || !strings.Contains(err.Error(), "Forbidden") {
 		t.Errorf("%v", err)
 	}
 }
@@ -139,7 +333,8 @@ func TestDestroyRemovesOnlyTheEntryItFound(t *testing.T) {
 	was := `{"commit":"abc","started":"2001-01-01T00:00:00.000Z","applied":true}`
 	renewed := `{"commit":"abc","started":"2001-01-01T00:00:00.000Z","seen":"2001-01-01T00:00:30.000Z","applied":true}`
 	newer := `{"commit":"new","started":"2001-01-01T00:05:00.000Z"}`
-	for meanwhile, want := range map[string]string{"": "", renewed: "", newer: newer} {
+	twin := `{"id":"b","commit":"new","started":"2001-01-01T00:00:00.000Z"}` // began in the same second
+	for meanwhile, want := range map[string]string{"": "", renewed: "", newer: newer, twin: twin} {
 		f := fakeCluster(t)
 		t.Setenv("KUBERNETES_SERVICE_HOST", "test")
 		f.put(kube.ReposState, "shop", `{}`)
@@ -190,7 +385,7 @@ func TestRecordStaysSmall(t *testing.T) {
 	for _, r := range []string{"😀", "<", `"`, `\`} {
 		long := strings.Repeat(r, 1000)
 		stamp := "2030-01-01T00:00:00.000Z"
-		got, err := encode(kube.Attempt{Commit: strings.Repeat("a", 40), Ref: kube.OneLine(long, refSize), Started: stamp, Seen: stamp,
+		got, err := encode(kube.Attempt{ID: rand.Text()[:10], Commit: strings.Repeat("a", 40), Ref: kube.OneLine(long, refSize), Started: stamp, Seen: stamp,
 			Ended: stamp, Applied: true, Reason: reasonOf(errors.New(long), nil)})
 		if err != nil || len(got) >= 1024 {
 			t.Errorf("%s: %d bytes, %v", r, len(got), err)

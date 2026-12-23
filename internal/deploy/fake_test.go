@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,7 +39,7 @@ type configMap struct {
 	Data map[string]string `json:"data"`
 }
 
-// fakeCluster's clock stands in 2001.
+// fakeCluster's clock stands in 2001, until a test sets another.
 func fakeCluster(t *testing.T) fake {
 	t.Helper()
 	dir := t.TempDir()
@@ -58,6 +60,15 @@ func fakeCluster(t *testing.T) fake {
 	return fake{dir: dir, k: kube.Cluster{NS: "alpha"}}
 }
 
+// stops replaces the stop flag, which can't be reset.
+func stops(t *testing.T) *atomic.Bool {
+	asked := &atomic.Bool{}
+	ask, isAsked := askToStop, stopAsked
+	askToStop, stopAsked = func() { asked.Store(true) }, asked.Load
+	t.Cleanup(func() { askToStop, stopAsked = ask, isAsked })
+	return asked
+}
+
 func beatFast(t *testing.T) {
 	was := beatEvery
 	beatEvery = 10 * time.Millisecond
@@ -73,6 +84,7 @@ func waitFor(t *testing.T, done func() bool) {
 	}
 }
 
+func (f fake) clock(now string)        { _ = os.WriteFile(f.path("now"), []byte(now), 0o600) }
 func (f fake) path(name string) string { return filepath.Join(f.dir, name) }
 func (f fake) flag(name string)        { _ = os.WriteFile(f.path(name), nil, 0o600) }
 func (f fake) unflag(name string)      { _ = os.Remove(f.path(name)) }
@@ -135,6 +147,11 @@ func (f fake) kubectl(args []string) {
 		}
 	}
 	line := strings.Join(args, " ")
+	lock, err := os.OpenFile(f.path("lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil || syscall.Flock(int(lock.Fd()), syscall.LOCK_EX) != nil { // one call at a time, as the API server writes
+		fail("no lock")
+	}
+	defer lock.Close()
 	down := f.flagged("down")
 	log, _ := os.OpenFile(f.path("calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	fmt.Fprintln(log, line)
@@ -142,7 +159,13 @@ func (f fake) kubectl(args []string) {
 	case down:
 		fail("Unable to connect to the server")
 	case slices.Contains(args, "--dry-run=server"):
-		fmt.Print("2001-01-01T00:00:00Z")
+		now, err := os.ReadFile(f.path("now"))
+		if err != nil {
+			now = []byte("2001-01-01T00:00:00Z")
+		}
+		fmt.Print(string(now))
+	case strings.HasPrefix(line, "get -o json deployments,statefulsets"):
+		fmt.Print(`{"items":[]}`)
 	case strings.HasPrefix(line, "create configmap "):
 		if _, ok := f.load(args[2]); ok {
 			fail(`Error from server (AlreadyExists): configmaps "` + args[2] + `" already exists`)
@@ -176,6 +199,7 @@ func (f fake) patch(name, how, change string) {
 		f.unflag("destroy")
 		delete(cm.Data, "shop")
 		f.store(name, cm)
+		cm, _ = f.load(name) // with its new version
 	}
 	if how == "--type=json" {
 		var ops []struct{ Op, Path, Value string }

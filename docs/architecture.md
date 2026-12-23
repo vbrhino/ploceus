@@ -18,7 +18,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 
 In `internal/deploy`: what is read from a repository (manifest, catalog), the infra chart (infra, shared infra), when a deploy is ready, and how the last deploy ended. Which infra a service waits for: `internal/wake`.
 
-Shared by all of these: `internal/config` (settings), `internal/kube` (calling `kubectl`, what it reads, annotation keys, the state in ConfigMaps), `internal/lease` (the plan of both sides of a replaced service), `internal/stop` (Ctrl-C was asked for). Shared by tests: `internal/kubetest` (a fake `kubectl` and port-forward).
+Shared by all of these: `internal/config` (settings), `internal/kube` (calling `kubectl`, what it reads, annotation keys, the state in ConfigMaps), `internal/lease` (the plan of both sides of a replaced service), `internal/stop` (a command was asked to stop). Shared by tests: `internal/kubetest` (a fake `kubectl` and port-forward).
 
 ## Rules
 

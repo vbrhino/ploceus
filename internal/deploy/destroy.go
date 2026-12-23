@@ -83,13 +83,16 @@ func Destroy(out io.Writer, name, ns string) error {
 
 // forget removes the entry that destroy found, also when its deploy renewed it since. One of a later deploy stays.
 func forget(k kube.Cluster, name, entry string) (err error) {
-	started := kube.ParseAttempt(entry).Started
+	found := kube.ParseAttempt(entry)
 	for range 5 {
 		if err = k.ForgetAttempt(name, entry); !errors.Is(err, kube.ErrChanged) {
 			return err
 		}
-		if entry, err = k.AttemptEntry(name); err != nil || kube.ParseAttempt(entry).Started != started {
+		if entry, err = k.AttemptEntry(name); err != nil {
 			return err
+		}
+		if now := kube.ParseAttempt(entry); now.ID != found.ID || now.Started != found.Started {
+			return nil
 		}
 	}
 	return kube.ErrChanged

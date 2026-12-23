@@ -2,6 +2,7 @@ package kube
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 )
@@ -14,6 +15,7 @@ const silentFor = 2 * time.Minute // four missed beats of a deploy that still ru
 
 // Attempt is one deploy. Its times are those of the cluster.
 type Attempt struct {
+	ID      string `json:"id,omitempty"` // tells deploys apart: the times have whole seconds
 	Commit  string `json:"commit"`
 	Ref     string `json:"ref"` // empty is the working copy
 	Started string `json:"started"`
@@ -84,12 +86,9 @@ func (k Cluster) AttemptEntry(repo string) (string, error) {
 	return cm.Data[repo], err
 }
 
-// RecordAttempt replaces was, empty for no entry, by next. It gives ErrChanged when the entry isn't was any more.
-// Neighbours never get in each other's way.
+// RecordAttempt replaces was by next. It gives ErrChanged when the entry isn't was any more. Neighbours never get in
+// each other's way.
 func (k Cluster) RecordAttempt(repo, was, next string) error {
-	if was == "" {
-		return k.confirmed(repo, was, k.addAttempt(repo, next))
-	}
 	return k.confirmed(repo, was, k.patchAttempts("json", []map[string]string{
 		{"op": "test", "path": "/data/" + repo, "value": was}, {"op": "replace", "path": "/data/" + repo, "value": next}}))
 }
@@ -115,31 +114,38 @@ func (k Cluster) confirmed(repo, was string, failed error) error {
 	return failed
 }
 
-// addAttempt makes an entry. There is no value to test yet, so the write rests on the version of the ConfigMap, and a
-// neighbour's write means reading again.
-func (k Cluster) addAttempt(repo, next string) error {
-	failed := ErrChanged
-	for range 5 {
+// StartAttempt writes the entry of a deploy that begins, unless another one of the repository runs: then it gives that
+// one. The write carries the version of the ConfigMap that was read, so of two that begin together one wins.
+func (k Cluster) StartAttempt(repo, entry string, now time.Time) (running *Attempt, err error) {
+	id := ParseAttempt(entry).ID
+	var failed error
+	for range 10 { // a neighbour's write gets in between
 		cm, err := k.deploys()
+		if err != nil {
+			return nil, err
+		}
+		held := ParseAttempt(cm.Data[repo])
 		switch {
-		case err != nil:
-			return err
-		case cm.Data[repo] != "":
-			return ErrChanged
+		case held.ID == id: // the write arrived, only its reply didn't
+			return nil, nil
+		case failed != nil && !strings.Contains(failed.Error(), "Conflict"):
+			return nil, failed
+		case held.State(now) == "running":
+			return &held, nil
 		case cm.Metadata.ResourceVersion == "":
 			_, err := k.Run(nil, "create", "configmap", DeploysState)
 			if err != nil && !strings.Contains(err.Error(), "already exists") { // a neighbour may be first
-				return err
+				return nil, err
 			}
-			continue
-		}
-		failed = k.patchAttempts("merge", map[string]any{
-			"metadata": map[string]string{"resourceVersion": cm.Metadata.ResourceVersion}, "data": map[string]string{repo: next}})
-		if failed == nil || !strings.Contains(failed.Error(), "Conflict") {
-			break
+		default:
+			failed = k.patchAttempts("merge", map[string]any{
+				"metadata": map[string]string{"resourceVersion": cm.Metadata.ResourceVersion}, "data": map[string]string{repo: entry}})
+			if failed == nil {
+				return nil, nil
+			}
 		}
 	}
-	return failed
+	return nil, errors.New("the record of the deploys changes all the time; try again")
 }
 
 func (k Cluster) patchAttempts(how string, change any) error {

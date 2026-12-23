@@ -16,6 +16,8 @@ import (
 	"github.com/vbrhino/ploceus/internal/stop"
 )
 
+var busyPause = 5 * time.Second // between tries of a commit that has to wait; tests are quicker
+
 func git(dir string, args ...string) (string, error) {
 	raw, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
 	return strings.TrimSpace(string(raw)), err
@@ -87,15 +89,27 @@ func Push(out io.Writer, dir, ns string, watch bool) error {
 		return err
 	}
 	defer stop.Gently()()
-	sent := ""
-	for !stop.Asked() {
+	sent, waiting := "", ""
+	for !stopAsked() {
 		head, err := git(root, "rev-parse", "HEAD")
 		if err != nil {
 			return errors.New("this repository has no commits yet")
 		}
 		if head != sent {
-			sent = head
-			if err := pushCommit(out, root, ns, head); err != nil {
+			if head != waiting {
+				announce(out, root, ns, head)
+			}
+			err := pushCommit(out, root, ns, head)
+			if watch && errors.Is(err, errRunning) { // it ends by itself, so this commit must not be lost
+				if head != waiting {
+					fmt.Fprintf(out, "error: %v\nthis commit follows when that one has ended; Ctrl-C to stop\n", err)
+					waiting = head
+				}
+				pause()
+				continue
+			}
+			sent, waiting = head, ""
+			if err != nil {
 				if !watch || errors.Is(err, stop.ErrStopped) {
 					return err
 				}
@@ -113,6 +127,14 @@ func Push(out io.Writer, dir, ns string, watch bool) error {
 	return nil
 }
 
+func pause() {
+	for range 5 {
+		if !stopAsked() {
+			time.Sleep(busyPause / 5)
+		}
+	}
+}
+
 // branch names what is checked out: the branch, or the short commit without one.
 func branch(root string) string {
 	name, _ := git(root, "rev-parse", "--abbrev-ref", "HEAD")
@@ -122,16 +144,20 @@ func branch(root string) string {
 	return name
 }
 
-func pushCommit(out io.Writer, root, ns, commit string) error {
+func announce(out io.Writer, root, ns, commit string) {
 	subject, _ := git(root, "log", "-1", "--format=%h %s", commit)
 	fmt.Fprintf(out, "push %s to %s\n", subject, ns)
 	if open, _ := git(root, "status", "--porcelain"); open != "" {
 		fmt.Fprintf(out, "note: %d uncommitted files stay behind\n", strings.Count(open, "\n")+1)
 	}
+}
+
+func pushCommit(out io.Writer, root, ns, commit string) error {
 	started := time.Now()
 	if err := Run(root, ns, Options{Ref: commit, label: branch(root)}); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "%s runs in %s after %s\n", strings.Fields(subject)[0], ns, time.Since(started).Round(time.Second))
+	short, _ := git(root, "log", "-1", "--format=%h", commit)
+	fmt.Fprintf(out, "%s runs in %s after %s\n", short, ns, time.Since(started).Round(time.Second))
 	return nil
 }

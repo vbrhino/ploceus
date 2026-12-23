@@ -31,7 +31,7 @@ const (
 	versionKey = "io.modelcontextprotocol/protocolVersion"
 )
 
-const instructions = "Development environments on Kubernetes. Find a repository with catalog and an environment with environments; deploy; then status."
+const instructions = "Development environments on Kubernetes. Find a repository with catalog and an environment with environments; deploy; follow it until it ends; then status."
 
 const readOnlyInstructions = "Development environments on Kubernetes, to look at only. Find a repository with catalog and an environment with environments; then status."
 
@@ -41,10 +41,12 @@ type server struct {
 	exe      string
 	readOnly bool
 	tools    []tool
-	mu       sync.Mutex // guards out and running
+	mu       sync.Mutex // guards out, running and runs
 	out      *json.Encoder
 	running  map[string]context.CancelFunc // by request id
 	slots    chan struct{}
+	runs     map[string]*run // by id: every deploy this server started
+	left     chan struct{}   // closed when the client sends no more
 }
 
 type request struct {
@@ -66,7 +68,7 @@ func Serve(in io.Reader, out io.Writer, readOnly bool) error {
 	if err != nil {
 		return err
 	}
-	s := &server{exe: exe, readOnly: readOnly, running: map[string]context.CancelFunc{}, slots: make(chan struct{}, callsAtOnce)}
+	s := &server{exe: exe, readOnly: readOnly, running: map[string]context.CancelFunc{}, slots: make(chan struct{}, callsAtOnce), runs: map[string]*run{}, left: make(chan struct{})}
 	s.tools = s.allTools()
 	return s.serve(in, out)
 }
@@ -112,10 +114,11 @@ func (s *server) serve(in io.Reader, out io.Writer) error {
 			if ctx.Err() != nil { // cancelled while it waited for a slot
 				return
 			}
-			result, wrong := s.call(r)
+			result, wrong := s.call(ctx, r)
 			s.finish(r.ID, result, wrong)
 		})
 	}
+	close(s.left)
 	return lines.Err()
 }
 
@@ -156,8 +159,11 @@ func (s *server) send(id json.RawMessage, result map[string]any, wrong *protocol
 	}
 }
 
-// offers decides both what is listed and what may be called.
-func (s *server) offers(t tool) bool { return !s.readOnly || t.Annotations.ReadOnly }
+// offers decides both what is listed and what may be called. follow only reads, but where nothing can be deployed there
+// is nothing to follow.
+func (s *server) offers(t tool) bool {
+	return !s.readOnly || t.Annotations.ReadOnly && t.Name != "follow"
+}
 
 func (s *server) instructions() string {
 	if s.readOnly {
@@ -230,7 +236,7 @@ func era(r request) (stateless bool, wrong *protocolError) {
 	return true, nil
 }
 
-func (s *server) call(r request) (result map[string]any, wrong *protocolError) {
+func (s *server) call(ctx context.Context, r request) (result map[string]any, wrong *protocolError) {
 	stateless, wrong := era(r)
 	if wrong != nil {
 		return nil, wrong
@@ -247,7 +253,7 @@ func (s *server) call(r request) (result map[string]any, wrong *protocolError) {
 		return nil, &protocolError{Code: invalidParams, Message: fmt.Sprintf("Unknown tool: %s", p.Name)}
 	}
 	if !s.offers(s.tools[i]) {
-		return complete(failed(refusal(p.Name+" changes something, and this server only reads; a person can start it without --read-only")), stateless), nil
+		return complete(failed(refusal(p.Name+" isn't offered, because this server only reads; a person can start it without --read-only")), stateless), nil
 	}
 	defer func() {
 		if x := recover(); x != nil { // other calls, and deploys, go on
@@ -255,7 +261,7 @@ func (s *server) call(r request) (result map[string]any, wrong *protocolError) {
 			result, wrong = complete(failed(refusal("this tool stopped on a bug; the output of the server says more")), stateless), nil
 		}
 	}()
-	data, err := s.tools[i].run(p.Arguments)
+	data, err := s.tools[i].run(ctx, p.Arguments)
 	if err != nil {
 		return complete(failed(err), stateless), nil
 	}

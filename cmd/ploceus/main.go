@@ -16,6 +16,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/mcp"
 	"github.com/vbrhino/ploceus/internal/relay"
+	"github.com/vbrhino/ploceus/internal/stop"
 	"github.com/vbrhino/ploceus/internal/ui"
 	"github.com/vbrhino/ploceus/internal/wake"
 	"github.com/vbrhino/ploceus/internal/webhook"
@@ -35,6 +36,7 @@ const usage = `ploceus <command> [args] [flags]
   check  <dir>...                       is this ploceus.yaml valid?
   deploy <dir>  -n <ns>                 infra it needs first, then build, push and run the deploy section
       [--ref branch]                    another branch than the working copy; HEAD is the last commit
+      [--until-eof]                     stop after the step it is in when stdin closes, for programs that start it
   push   [dir] [-n ns] [--watch]        deploy the last commit of this repo; --watch does it for every new commit
   connect -n <ns>                       every service of the environment on localhost
   run <workload> -n <ns> -- <command>   run a service here, with its variables, against the environment
@@ -90,6 +92,7 @@ func dispatch(args []string, out io.Writer) error {
 	yes := fs.Bool("yes", false, "")
 	dep := deploy.Options{}
 	fs.StringVar(&dep.Ref, "ref", "", "")
+	untilEOF := fs.Bool("until-eof", false, "")
 	readOnly := fs.Bool("read-only", false, "")
 	version := fs.String("version", "", "")
 	noWait := fs.Bool("no-wait", false, "")
@@ -149,6 +152,9 @@ func dispatch(args []string, out io.Writer) error {
 	case "check":
 		return deploy.Check(out, pos[1:])
 	case "deploy":
+		if *untilEOF {
+			stop.WhenClosed(os.Stdin)
+		}
 		return deploy.Run(arg(1), *ns, dep)
 	case "push":
 		return deploy.Push(out, arg(1), *ns, *watch)
