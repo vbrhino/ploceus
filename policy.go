@@ -24,7 +24,7 @@ type policy struct {
 	warning     time.Duration // before deletion
 }
 
-var defaultPolicy = policy{sleepAfter: 8 * time.Hour, deleteAfter: 72 * time.Hour, warning: 72 * time.Hour}
+var defaultPolicy = policy{sleepAfter: 8 * time.Hour, deleteAfter: 7 * 24 * time.Hour, warning: 72 * time.Hour}
 
 func (p *policy) fields() map[string]*time.Duration {
 	return map[string]*time.Duration{"sleep-after": &p.sleepAfter, "delete-after": &p.deleteAfter, "warning": &p.warning}

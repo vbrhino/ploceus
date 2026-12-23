@@ -2,17 +2,25 @@ name: pages
 on:
   push: {branches: [main], paths: [ui/**, site/**, .github/workflows/pages.yaml]}
   pull_request: {paths: [ui/**, site/**, .github/workflows/pages.yaml]}
+  workflow_run: {workflows: [test], types: [completed], branches: [main]} # brings the new coverage
   workflow_dispatch:
 permissions: {contents: read}
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions: {contents: read, actions: read}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
+        with: {persist-credentials: false, ref: "${{ github.event_name == 'workflow_run' && 'main' || github.ref }}"}
       - run: node site/test.mjs
       - run: ./site/build.sh _site
+      - if: github.event_name != 'pull_request'
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=coverage&per_page=1" --jq '.artifacts[0].workflow_run.id // empty')
+          if [ -n "$id" ]; then gh run download "$id" -n coverage -D _site
+          else echo '{"schemaVersion":1,"label":"coverage","message":"N/A","color":"lightgrey"}' > _site/coverage.json; fi
       - if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with: {path: _site}

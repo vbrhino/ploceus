@@ -196,8 +196,12 @@ func TestRelayCarriesManyConnectionsAtOnce(t *testing.T) {
 func hello(c *net.TCPConn) { fmt.Fprint(c, "hello"); c.Close() }
 
 func (r *rig) greeting(t *testing.T) string {
-	c := r.dial(t)
+	c, err := net.Dial("tcp4", r.service.Addr().String())
+	if err != nil { // a refusal can arrive this early
+		return err.Error()
+	}
 	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(20 * time.Second))
 	got, err := io.ReadAll(c)
 	if err != nil {
 		return err.Error()

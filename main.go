@@ -20,14 +20,14 @@ import (
 
 const usage = `ploceus <command> [args] [flags]
 
-  env create <ns> --owner <who> [--sleep-after 8h] [--delete-after 3d]
+  env create <ns> --owner <who> [--sleep-after 8h] [--delete-after 7d]
                                         without these it follows the policy
   env delete <ns> --yes
   env persist <ns> [--off]              never sleep or delete this environment
   env extend <ns>                       call off an announced deletion; idle time starts again
   env list                              owners, and which environments will be deleted when
   policy                                when environments sleep and when they are deleted
-  policy set [--sleep-after 8h] [--delete-after 3d] [--warning 3d]
+  policy set [--sleep-after 8h] [--delete-after 7d] [--warning 3d]
                                         for cluster admins; holds at once for every environment without own times
   check  <dir>...                       is this ploceus.yaml valid?
   deploy <dir>  -n <ns>                 infra it needs first, then build, push and run the deploy section

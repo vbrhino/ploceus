@@ -78,7 +78,7 @@ A cluster admin runs the shareable parts once with `ploceus shared install`. Env
 | Never sleep or delete | `ploceus env persist demo` |
 | Call off a deletion | `ploceus env extend demo` |
 
-An environment sleeps after 8 hours without use, and is deleted with its volumes after 3 days asleep. The date is announced in the UI and in `ploceus env list`. Any use of the environment calls it off.
+An environment sleeps after 8 hours without use, and is deleted with its volumes after 7 days asleep. The date is announced 3 days ahead, in the UI and in `ploceus env list`. Any use of the environment calls it off.
 
 ### Other times
 
@@ -86,13 +86,13 @@ Only a cluster admin can change them:
 
 ```bash
 ploceus policy                                                    # show them
-ploceus policy set --sleep-after 8h --delete-after 7d --warning 3d
+ploceus policy set --sleep-after 8h --delete-after 14d --warning 3d
 ploceus env create demo --owner me --delete-after 30d             # for one environment
 ```
 
 - The policy holds at once for every environment without times of its own.
 - `never` is allowed for sleeping and deleting.
-- With a longer `--delete-after`, the announcement comes `--warning` before the end.
+- The announcement comes `--warning` before the end.
 - After a shorter `--delete-after`, every environment still gets its full warning first.
 - `env create` on an environment that exists, without times, makes it follow the policy again.
 
