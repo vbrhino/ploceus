@@ -1,4 +1,4 @@
-package main
+package relay
 
 import (
 	"bytes"
@@ -14,89 +14,16 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/kubetest"
 )
-
-// portForward behaves like kubectl port-forward and the container runtime behind it: it accepts also when nobody answers,
-// and closes a connection completely soon after either side stops sending.
-type portForward struct {
-	net.Listener
-	mu     sync.Mutex
-	target string
-	open   []net.Conn
-	mute   bool // the network is gone without anybody being told
-}
-
-func forwardTo(t *testing.T, target string) *portForward {
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := &portForward{Listener: l, target: target}
-	t.Cleanup(func() { f.breakAll(); l.Close() })
-	go func() { _ = serve(l, f.carry) }()
-	return f
-}
-
-func (f *portForward) carry(c net.Conn) {
-	f.mu.Lock()
-	target := f.target
-	f.mu.Unlock()
-	to, err := net.Dial("tcp4", target)
-	if err != nil {
-		c.Close()
-		return
-	}
-	f.mu.Lock()
-	f.open = append(f.open, c, to)
-	f.mu.Unlock()
-	ended := make(chan bool, 2)
-	pump := func(a, b net.Conn) {
-		buffer := make([]byte, 32<<10)
-		for {
-			n, err := b.Read(buffer)
-			f.mu.Lock()
-			mute := f.mute
-			f.mu.Unlock()
-			if mute {
-				time.Sleep(time.Hour)
-			}
-			if n > 0 {
-				if _, err := a.Write(buffer[:n]); err != nil {
-					break
-				}
-			}
-			if err != nil {
-				break
-			}
-		}
-		ended <- true
-	}
-	go pump(to, c)
-	go pump(c, to)
-	<-ended
-	select {
-	case <-ended:
-	case <-time.After(100 * time.Millisecond):
-	}
-	c.Close()
-	to.Close()
-}
-
-func (f *portForward) breakAll() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, c := range f.open {
-		c.Close()
-	}
-	f.open = nil
-}
 
 // rig is a relay with one service port, a laptop and an app on that laptop.
 type rig struct {
-	*relay
+	*Relay
 	control, service net.Listener
-	forward          *portForward
-	laptop           *laptopEnd
+	forward          *kubetest.PortForward
+	laptop           *Laptop
 	leave            context.CancelFunc
 }
 
@@ -110,19 +37,18 @@ func newRig(t *testing.T, app func(*net.TCPConn)) *rig {
 		t.Cleanup(func() { l.Close() })
 		return l
 	}
-	r := &rig{relay: newRelay()}
-	r.relay.ping, r.relay.silence = 100*time.Millisecond, time.Second
+	r := &rig{Relay: New(100*time.Millisecond, time.Second)}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go r.watch(ctx)
 	r.control, r.service = listen(), listen()
 	go func() { _ = serve(r.control, r.link) }()
 	go func() { _ = serve(r.service, func(c net.Conn) { r.receive(c, 8080) }) }()
-	r.forward = forwardTo(t, r.control.Addr().String())
+	r.forward = kubetest.Forward(t, r.control.Addr().String())
 	local := listen()
 	go func() { _ = serve(local, func(c net.Conn) { app(c.(*net.TCPConn)) }) }()
-	r.laptop = &laptopEnd{ports: map[int]int{8080: local.Addr().(*net.TCPAddr).Port}, silence: time.Second,
-		dial: func() (net.Conn, error) { return net.Dial("tcp4", r.forward.Addr().String()) }}
+	r.laptop = &Laptop{Ports: map[int]int{8080: local.Addr().(*net.TCPAddr).Port}, Silence: time.Second,
+		Dial: func() (net.Conn, error) { return net.Dial("tcp4", r.forward.Addr().String()) }}
 	r.join(t)
 	return r
 }
@@ -130,19 +56,10 @@ func newRig(t *testing.T, app func(*net.TCPConn)) *rig {
 func (r *rig) join(t *testing.T) {
 	ctx, leave := context.WithCancel(context.Background())
 	done := make(chan bool)
-	go func() { r.laptop.run(ctx); close(done) }()
+	go func() { r.laptop.Run(ctx); close(done) }()
 	r.leave = func() { leave(); <-done }
 	t.Cleanup(r.leave)
-	eventually(t, "a connected laptop", r.connected)
-}
-
-func eventually(t *testing.T, what string, is func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); !is(); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("no %s", what)
-		}
-	}
+	kubetest.Eventually(t, "a connected laptop", r.Connected)
 }
 
 func (r *rig) dial(t *testing.T) *net.TCPConn {
@@ -212,19 +129,17 @@ func (r *rig) greeting(t *testing.T) string {
 func TestRelaySurvivesATunnelRestart(t *testing.T) {
 	r := newRig(t, hello)
 	for range 5 {
-		r.forward.breakAll() // the relay still thinks its spare links work
+		r.forward.BreakAll() // the relay still thinks its spare links work
 		if got := r.greeting(t); got != "hello" {
 			t.Fatalf("right after the tunnel broke: %q", got)
 		}
 	}
 	other := newRig(t, hello) // the pod was replaced: another relay, the same laptop
 	other.leave()
-	eventually(t, "laptop that left", func() bool { return !other.connected() })
-	r.forward.mu.Lock()
-	r.forward.target = other.control.Addr().String()
-	r.forward.mu.Unlock()
-	r.forward.breakAll()
-	eventually(t, "laptop on the new relay", other.connected)
+	kubetest.Eventually(t, "laptop that left", func() bool { return !other.Connected() })
+	r.forward.Redirect(other.control.Addr().String())
+	r.forward.BreakAll()
+	kubetest.Eventually(t, "laptop on the new relay", other.Connected)
 	if got := other.greeting(t); got != "hello" {
 		t.Errorf("through the new pod: %q", got)
 	}
@@ -236,7 +151,7 @@ func TestABrokenTunnelIsNotACompleteAnswer(t *testing.T) {
 	if _, err := io.ReadFull(c, make([]byte, 11)); err != nil {
 		t.Fatal(err)
 	}
-	r.forward.breakAll()
+	r.forward.BreakAll()
 	if _, err := io.ReadAll(c); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Errorf("the client isn't told that its answer was cut off: %v", err)
 	}
@@ -252,9 +167,7 @@ func TestAVanishedLaptop(t *testing.T) {
 	if err := askReady(r.control.Addr().String()); err != nil {
 		t.Errorf("ready with a laptop: %v", err)
 	}
-	r.forward.mu.Lock()
-	r.forward.mute = true
-	r.forward.mu.Unlock()
+	r.forward.Silence()
 	began := time.Now()
 	if _, err := io.ReadAll(c); err == nil || time.Since(began) > 5*time.Second {
 		t.Errorf("an open connection ended with %v after %s", err, time.Since(began))
@@ -270,15 +183,15 @@ func TestAVanishedLaptop(t *testing.T) {
 
 func TestRelayRefuses(t *testing.T) {
 	r := newRig(t, hello)
-	port := r.laptop.ports[8080]
+	port := r.laptop.Ports[8080]
 	r.leave()
-	r.laptop.ports = map[int]int{8080: 1} // nobody listens there
+	r.laptop.Ports = map[int]int{8080: 1} // nobody listens there
 	r.join(t)
 	if got := r.greeting(t); !strings.Contains(got, "reset") {
 		t.Errorf("an app that doesn't listen: %q", got)
 	}
 	r.leave()
-	r.laptop.ports = map[int]int{9090: port} // the relay asks for a port that wasn't offered
+	r.laptop.Ports = map[int]int{9090: port} // the relay asks for a port that wasn't offered
 	r.join(t)
 	if got := r.greeting(t); !strings.Contains(got, "reset") {
 		t.Errorf("a port that wasn't offered: %q", got)

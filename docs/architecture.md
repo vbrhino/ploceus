@@ -8,17 +8,17 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 
 | Runs | Role | Files |
 |---|---|---|
-| On your machine | command line | `main.go`, `env.go`, `deploy.go`, `push.go`, `destroy.go`, `sleep.go` |
+| On your machine | command line | `main.go`, `workloads.go`, `deploy.go`, `push.go`, `destroy.go`, `internal/lifetime` |
 | | web UI, MCP server | `ui.go`, `ui/`, `mcp.go` |
 | | connection to the cluster | `connect.go`, `spring.go`, `replace.go`, with the helper processes `guard.go` and `reaper.go` |
 | In the cluster | waker | `wake.go`, `measure.go`, `lease.go` |
-| | janitor | `expire.go`, `policy.go` |
-| | webhook | `webhook.go` |
-| | relay, one per replaced service | `relay.go` |
+| | janitor | `internal/lifetime` (environments, policy, sleeping, deleting) |
+| | webhook | `internal/webhook` |
+| | relay, one per replaced service | `internal/relay` (both ends of its protocol) |
 
 Read from a repository: `manifest.go`, `catalog.go`. The infra chart: `infra.go`, `shared.go`. Which infra a service waits for: `needs.go`. When is it ready: `ready.go`.
 
-Shared by all of these: `internal/config` (settings), `internal/kube` (calling `kubectl`, what it reads, annotation keys, the state in ConfigMaps).
+Shared by all of these: `internal/config` (settings), `internal/kube` (calling `kubectl`, what it reads, annotation keys, the state in ConfigMaps). Shared by tests: `internal/kubetest` (a fake `kubectl` and port-forward).
 
 ## Rules
 
@@ -29,7 +29,7 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 5. **When in doubt, do nothing.** What can't be read never leads to sleeping or deleting.
 6. **An order that someone can see halfway is part of the design.** The waker may look between any two writes.
 7. **Kubernetes through `kubectl`.** It brings its own login and version rules, and every call can be repeated by hand.
-8. **The least permissions.** They are in [platform/](../platform), and a test guards them.
+8. **The least permissions.** They are in [platform/](../platform) and, for an environment, in [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). A test guards them.
 9. **Few dependencies.** The standard library first. A new module needs a reason in the pull request.
 
 ## Tests

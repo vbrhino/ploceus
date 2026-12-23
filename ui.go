@@ -22,6 +22,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/lifetime"
 )
 
 //go:embed ui
@@ -173,20 +174,20 @@ func (u *ui) environments(w http.ResponseWriter, _ *http.Request) {
 		reply(w, nil, err)
 		return
 	}
-	p, err := readPolicy(k)
+	p, err := lifetime.ReadPolicy(k)
 	if err != nil {
 		reply(w, nil, err)
 		return
 	}
-	ends, err := deletions(k, p, found)
+	ends, err := lifetime.Deletions(k, p, found)
 	list := []environmentSummary{}
 	for _, n := range found {
 		if n.Metadata.DeletionTimestamp != nil {
 			continue
 		}
 		e := environmentSummary{Name: n.Metadata.Name, Owner: n.Metadata.Labels[kube.OwnerLabel], Persistent: n.Metadata.Labels[kube.KeepLabel] == "true"}
-		if times, wrong := p.of(n); wrong == nil {
-			e.SleepAfter, e.DeleteAfter = period(times.sleepAfter), period(times.deleteAfter)
+		if times, wrong := p.Of(n); wrong == nil {
+			e.SleepAfter, e.DeleteAfter = lifetime.Period(times.SleepAfter), lifetime.Period(times.DeleteAfter)
 		}
 		if at, ok := ends[e.Name]; ok {
 			e.DeleteAt = at.UTC().Format(time.RFC3339)

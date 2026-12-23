@@ -1,4 +1,4 @@
-package main
+package lifetime
 
 import (
 	"encoding/json"
@@ -23,13 +23,13 @@ type lifetime struct {
 	kept                               bool
 }
 
-func readLifetime(p policy, n kube.Namespace, data map[string]string) (lifetime, error) {
+func readLifetime(p Policy, n kube.Namespace, data map[string]string) (lifetime, error) {
 	l := lifetime{kept: n.Metadata.Labels[kube.KeepLabel] == "true"}
 	var errs [3]error
 	l.last, errs[0] = time.Parse(time.RFC3339, data["last"])
-	p, errs[1] = p.of(n)
-	l.sleepAfter, l.warning = p.sleepAfter, min(p.warning, p.deleteAfter)
-	l.announceAfter = p.sleepAfter + p.deleteAfter - l.warning
+	p, errs[1] = p.Of(n)
+	l.sleepAfter, l.warning = p.SleepAfter, min(p.warning, p.DeleteAfter)
+	l.announceAfter = p.SleepAfter + p.DeleteAfter - l.warning
 	if text, ok := data[kube.DeleteAtKey]; ok {
 		l.deleteAt, errs[2] = time.Parse(time.RFC3339, text)
 	}
@@ -63,7 +63,7 @@ func (l lifetime) next(now time.Time) verdict {
 	return s
 }
 
-func tend(out io.Writer, k kube.Cluster, p policy, n kube.Namespace) error {
+func tend(out io.Writer, k kube.Cluster, p Policy, n kube.Namespace) error {
 	var cm activityMap
 	if err := k.Get(&cm, "configmap", kube.Activity); err != nil {
 		return err
@@ -89,7 +89,7 @@ func tend(out io.Writer, k kube.Cluster, p policy, n kube.Namespace) error {
 		return nil
 	}
 	if s.sleep {
-		count, err := sleep(k, func() bool { // somebody may have come back since the list was read
+		count, err := Sleep(k, func() bool { // somebody may have come back since the list was read
 			var again activityMap
 			return k.Get(&again, "configmap", kube.Activity) == nil && again.Data["last"] == cm.Data["last"]
 		})
@@ -103,7 +103,7 @@ func tend(out io.Writer, k kube.Cluster, p policy, n kube.Namespace) error {
 func expire(k kube.Cluster, out io.Writer, seen activityMap, idle time.Duration) error {
 	var n kube.Namespace
 	var cm activityMap
-	p, err := readPolicy(k)
+	p, err := ReadPolicy(k)
 	if err := errors.Join(err, k.In("").Get(&n, "namespace", k.NS), k.Get(&cm, "configmap", kube.Activity)); err != nil {
 		return err
 	}
@@ -133,8 +133,8 @@ func setDeleteAt(k kube.Cluster, cm activityMap, at any) error {
 	return err
 }
 
-// deletions returns when each announced environment will be deleted.
-func deletions(k kube.Cluster, p policy, envs []kube.Namespace) (map[string]time.Time, error) {
+// Deletions returns when each announced environment will be deleted.
+func Deletions(k kube.Cluster, p Policy, envs []kube.Namespace) (map[string]time.Time, error) {
 	var all struct{ Items []activityMap }
 	if err := k.Get(&all, "configmaps", "--all-namespaces", "--field-selector", "metadata.name="+kube.Activity); err != nil {
 		return nil, err
@@ -152,7 +152,7 @@ func deletions(k kube.Cluster, p policy, envs []kube.Namespace) (map[string]time
 	return found, nil
 }
 
-func envExtend(out io.Writer, ns string) error {
+func Extend(out io.Writer, ns string) error {
 	k, err := kube.Developer(ns)
 	if err != nil {
 		return err

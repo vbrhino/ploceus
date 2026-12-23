@@ -1,4 +1,4 @@
-package main
+package relay
 
 import (
 	"context"
@@ -29,10 +29,10 @@ const (
 	maxIncoming = 512 // connections at the same time, waiting ones included
 	chunkSize   = 16 << 10
 	pingEvery   = 3 * time.Second
-	silence     = 10 * time.Second // after which the other side counts as gone
+	Silence     = 10 * time.Second // after which the other side counts as gone
 )
 
-type relay struct {
+type Relay struct {
 	ping, silence time.Duration
 	waiting       chan *incoming
 	slots, links  chan struct{}
@@ -51,25 +51,24 @@ type answer struct {
 	refused bool
 }
 
-func newRelay() *relay {
-	return &relay{ping: pingEvery, silence: silence, waiting: make(chan *incoming), slots: make(chan struct{}, maxIncoming),
+func New(ping, silence time.Duration) *Relay {
+	return &Relay{ping: ping, silence: silence, waiting: make(chan *incoming), slots: make(chan struct{}, maxIncoming),
 		links: make(chan struct{}, maxLinks), open: map[net.Conn]bool{}}
 }
 
-// relayMain runs in the cluster: relay <control port> <port>..., or as readiness probe: relay ready <control port>.
-func relayMain(args []string) error {
+// Main runs in the cluster: relay <control port> <port>..., or as readiness probe: relay ready <control port>.
+func Main(args []string) error {
 	if len(args) == 2 && args[0] == "ready" {
 		return askReady(net.JoinHostPort("127.0.0.1", args[1]))
 	}
 	if len(args) == 0 {
 		return errors.New("use: relay <control port> <port> [<port>]")
 	}
-	r := newRelay()
 	control, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", args[0]))
 	if err != nil {
 		return err
 	}
-	ended := make(chan error, len(args)) // without one of its ports the relay is broken: end, so that the pod restarts
+	ports := map[int]net.Listener{}
 	for _, arg := range args[1:] {
 		port, err := strconv.Atoi(arg)
 		if err != nil {
@@ -79,10 +78,24 @@ func relayMain(args []string) error {
 		if err != nil {
 			return err
 		}
+		ports[port] = l
+	}
+	return New(pingEvery, Silence).Run(context.Background(), control, ports)
+}
+
+// Run serves the ports and the control listener until one of them fails. The end of ctx resets the control connections.
+func (r *Relay) Run(ctx context.Context, control net.Listener, ports map[int]net.Listener) error {
+	ended := make(chan error, len(ports)+1) // without one of its ports the relay is broken: end, so that the pod restarts
+	for port, l := range ports {
 		go func() { ended <- serve(l, func(c net.Conn) { r.receive(c, port) }) }()
 	}
-	go r.watch(context.Background())
-	go func() { ended <- serve(control, r.link) }()
+	go r.watch(ctx)
+	go func() {
+		ended <- serve(control, func(c net.Conn) {
+			context.AfterFunc(ctx, func() { reset(c) }) // like the end of the process
+			r.link(c)
+		})
+	}()
 	return <-ended
 }
 
@@ -100,27 +113,27 @@ func serve(l net.Listener, handle func(net.Conn)) error {
 	}
 }
 
-func (r *relay) connected() bool {
+func (r *Relay) Connected() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return time.Since(r.heard) < r.silence
 }
 
-func (r *relay) hear() {
+func (r *Relay) hear() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.heard = time.Now()
 }
 
 // watch breaks the connections of a laptop that vanished; its network wouldn't tell for a long time.
-func (r *relay) watch(ctx context.Context) {
+func (r *Relay) watch(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(r.silence / 10):
 		}
-		if r.connected() {
+		if r.Connected() {
 			continue
 		}
 		r.mu.Lock()
@@ -131,7 +144,7 @@ func (r *relay) watch(ctx context.Context) {
 	}
 }
 
-func (r *relay) receive(c net.Conn, port int) {
+func (r *Relay) receive(c net.Conn, port int) {
 	select {
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()
@@ -170,12 +183,12 @@ func (r *relay) receive(c net.Conn, port int) {
 }
 
 // link serves one spare link until it carries a connection or breaks.
-func (r *relay) link(c net.Conn) {
+func (r *Relay) link(c net.Conn) {
 	_ = c.SetDeadline(time.Now().Add(r.silence))
 	switch line, _ := readLine(c); line {
 	case "link":
 	case "ready":
-		fmt.Fprintln(c, map[bool]string{true: "yes", false: "no"}[r.connected()])
+		fmt.Fprintln(c, map[bool]string{true: "yes", false: "no"}[r.Connected()])
 		fallthrough
 	default:
 		c.Close()
@@ -211,7 +224,7 @@ func (r *relay) link(c net.Conn) {
 	c.Close()
 }
 
-func (r *relay) ask(c net.Conn, question string) string {
+func (r *Relay) ask(c net.Conn, question string) string {
 	_ = c.SetDeadline(time.Now().Add(r.silence))
 	if _, err := fmt.Fprintln(c, question); err != nil {
 		return ""
@@ -316,27 +329,27 @@ func unwrap(plain net.Conn, link io.Reader) error {
 	}
 }
 
-// laptopEnd keeps spare links to a relay and connects them to ports on this machine.
-type laptopEnd struct {
-	dial    func() (net.Conn, error)
-	ports   map[int]int // port in the cluster -> port here; nothing else can be reached
-	silence time.Duration
+// Laptop keeps spare links to a relay and connects them to ports on this machine.
+type Laptop struct {
+	Dial    func() (net.Conn, error)
+	Ports   map[int]int // port in the cluster -> port here; nothing else can be reached
+	Silence time.Duration
 	mu      sync.Mutex
 	heard   time.Time
 }
 
-func (l *laptopEnd) lastHeard() time.Time {
+func (l *Laptop) LastHeard() time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.heard
 }
 
-func (l *laptopEnd) run(ctx context.Context) {
+func (l *Laptop) Run(ctx context.Context) {
 	var all sync.WaitGroup
 	for range spareLinks {
 		all.Go(func() {
 			for ctx.Err() == nil {
-				c, err := l.dial()
+				c, err := l.Dial()
 				if err == nil {
 					var plain net.Conn
 					if plain, err = l.spare(ctx, c); err == nil {
@@ -359,10 +372,10 @@ func (l *laptopEnd) run(ctx context.Context) {
 }
 
 // spare answers the relay until a connection comes in, and returns the local side of it.
-func (l *laptopEnd) spare(ctx context.Context, c net.Conn) (net.Conn, error) {
+func (l *Laptop) spare(ctx context.Context, c net.Conn) (net.Conn, error) {
 	defer context.AfterFunc(ctx, func() { c.Close() })()
 	say := func(line string) { fmt.Fprintln(c, line) }
-	_ = c.SetDeadline(time.Now().Add(l.silence))
+	_ = c.SetDeadline(time.Now().Add(l.Silence))
 	say("link")
 	for {
 		line, err := readLine(c)
@@ -372,18 +385,18 @@ func (l *laptopEnd) spare(ctx context.Context, c net.Conn) (net.Conn, error) {
 		l.mu.Lock()
 		l.heard = time.Now()
 		l.mu.Unlock()
-		_ = c.SetDeadline(time.Now().Add(l.silence))
+		_ = c.SetDeadline(time.Now().Add(l.Silence))
 		wanted, open := strings.CutPrefix(line, "open ")
 		if !open {
 			say("pong")
 			continue
 		}
 		port, _ := strconv.Atoi(wanted)
-		if l.ports[port] == 0 {
+		if l.Ports[port] == 0 {
 			say("refused")
 			continue
 		}
-		plain, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(l.ports[port])), l.silence/3)
+		plain, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(l.Ports[port])), l.Silence/3)
 		if err != nil {
 			say("refused")
 			continue

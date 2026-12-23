@@ -178,13 +178,3 @@ func check(out io.Writer, dirs []string) error {
 
 func object(v any) map[string]any { o, _ := v.(map[string]any); return o }
 func list(v any) []any            { l, _ := v.([]any); return l }
-
-func without(o map[string]any, key string) map[string]any {
-	c := map[string]any{}
-	for k, v := range o {
-		if k != key {
-			c[k] = v
-		}
-	}
-	return c
-}

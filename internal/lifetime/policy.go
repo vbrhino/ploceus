@@ -1,4 +1,4 @@
-package main
+package lifetime
 
 import (
 	"encoding/json"
@@ -22,23 +22,23 @@ const (
 	never = 100 * 365 * 24 * time.Hour
 )
 
-type policy struct {
-	sleepAfter  time.Duration // without use
-	deleteAfter time.Duration // asleep
+type Policy struct {
+	SleepAfter  time.Duration // without use
+	DeleteAfter time.Duration // asleep
 	warning     time.Duration // before deletion
 }
 
-var defaultPolicy = policy{sleepAfter: 8 * time.Hour, deleteAfter: 7 * 24 * time.Hour, warning: 72 * time.Hour}
+var DefaultPolicy = Policy{SleepAfter: 8 * time.Hour, DeleteAfter: 7 * 24 * time.Hour, warning: 72 * time.Hour}
 
-func (p *policy) fields() map[string]*time.Duration {
-	return map[string]*time.Duration{"sleep-after": &p.sleepAfter, "delete-after": &p.deleteAfter, "warning": &p.warning}
+func (p *Policy) Fields() map[string]*time.Duration {
+	return map[string]*time.Duration{"sleep-after": &p.SleepAfter, "delete-after": &p.DeleteAfter, "warning": &p.warning}
 }
 
-func (p policy) validate() error {
+func (p Policy) validate() error {
 	switch {
-	case p.sleepAfter < time.Minute:
+	case p.SleepAfter < time.Minute:
 		return errors.New("sleep-after must be at least 1m")
-	case p.deleteAfter < time.Hour:
+	case p.DeleteAfter < time.Hour:
 		return errors.New("delete-after must be at least 1h")
 	case p.warning < time.Hour || p.warning == never:
 		return errors.New("warning must be at least 1h")
@@ -46,13 +46,13 @@ func (p policy) validate() error {
 	return nil
 }
 
-func (p policy) String() string {
-	return fmt.Sprintf("sleep after %s without use, delete after %s asleep, warn %s before", period(p.sleepAfter), period(p.deleteAfter), period(min(p.warning, p.deleteAfter)))
+func (p Policy) String() string {
+	return fmt.Sprintf("sleep after %s without use, delete after %s asleep, warn %s before", Period(p.SleepAfter), Period(p.DeleteAfter), Period(min(p.warning, p.DeleteAfter)))
 }
 
 // with returns p with the given values in place of its own; every name and value must be valid.
-func (p policy) with(values map[string]string) (policy, error) {
-	fields := p.fields()
+func (p Policy) with(values map[string]string) (Policy, error) {
+	fields := p.Fields()
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		field, known := fields[name]
 		if !known {
@@ -85,7 +85,7 @@ func parsePeriod(text string) (time.Duration, error) {
 	return d, nil
 }
 
-func period(d time.Duration) string {
+func Period(d time.Duration) string {
 	if d == never {
 		return "never"
 	}
@@ -111,21 +111,21 @@ func policyData(k kube.Cluster) (map[string]string, error) {
 	return cm.Data, err
 }
 
-// readPolicy fails on anything it can't read, so that a mistake never deletes an environment too early.
-func readPolicy(k kube.Cluster) (policy, error) {
+// ReadPolicy fails on anything it can't read, so that a mistake never deletes an environment too early.
+func ReadPolicy(k kube.Cluster) (Policy, error) {
 	data, err := policyData(k)
 	if err != nil {
-		return policy{}, err
+		return Policy{}, err
 	}
-	p, err := defaultPolicy.with(data)
+	p, err := DefaultPolicy.with(data)
 	if err != nil {
 		return p, fmt.Errorf("%s: %w; set it again with: ploceus policy set", policyName, err)
 	}
 	return p, nil
 }
 
-// of returns the policy for one environment: an admin can give it other times.
-func (p policy) of(n kube.Namespace) (policy, error) {
+// Of returns the policy for one environment: an admin can give it other times.
+func (p Policy) Of(n kube.Namespace) (Policy, error) {
 	own := map[string]string{}
 	for name, key := range map[string]string{"sleep-after": kube.SleepAnnotation, "delete-after": kube.DeleteAnnotation} {
 		if text, ok := n.Metadata.Annotations[key]; ok {
@@ -135,12 +135,12 @@ func (p policy) of(n kube.Namespace) (policy, error) {
 	return p.with(own)
 }
 
-func policyShow(out io.Writer) error {
+func ShowPolicy(out io.Writer) error {
 	k, err := kube.Admin()
 	if err != nil {
 		return err
 	}
-	p, err := readPolicy(k)
+	p, err := ReadPolicy(k)
 	if err != nil {
 		return err
 	}
@@ -148,7 +148,7 @@ func policyShow(out io.Writer) error {
 	return nil
 }
 
-func policySet(out io.Writer, changes map[string]string) error {
+func SetPolicy(out io.Writer, changes map[string]string) error {
 	if len(changes) == 0 {
 		return errors.New("policy set needs --sleep-after, --delete-after or --warning")
 	}
@@ -161,14 +161,14 @@ func policySet(out io.Writer, changes map[string]string) error {
 		return err
 	}
 	merged := map[string]string{}
-	for name := range defaultPolicy.fields() { // drops names that don't exist
+	for name := range DefaultPolicy.Fields() { // drops names that don't exist
 		if text, ok := changes[name]; ok {
 			merged[name] = text
 		} else if text, ok := data[name]; ok {
 			merged[name] = text
 		}
 	}
-	p, err := defaultPolicy.with(merged)
+	p, err := DefaultPolicy.with(merged)
 	if err != nil {
 		return err
 	}

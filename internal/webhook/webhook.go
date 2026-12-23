@@ -1,4 +1,4 @@
-package main
+package webhook
 
 import (
 	"encoding/json"
@@ -37,20 +37,23 @@ type operation struct {
 	Value any    `json:"value"`
 }
 
+func fields(v any) map[string]any { o, _ := v.(map[string]any); return o }
+func items(v any) []any           { l, _ := v.([]any); return l }
+
 // mutate fills in the ingress host and the volume storage class.
 func mutate(ns string, obj map[string]any, storageClass string) (ops []operation) {
-	meta := object(obj["metadata"])
-	spec := object(obj["spec"])
+	meta := fields(obj["metadata"])
+	spec := fields(obj["spec"])
 	switch obj["kind"] {
 	case "Ingress":
-		prefix, _ := object(meta["annotations"])[generateHost].(string)
+		prefix, _ := fields(meta["annotations"])[generateHost].(string)
 		if prefix == "" || prefix == "false" {
 			return nil
 		}
 		if prefix == "true" {
 			prefix = fmt.Sprint(meta["name"])
 		}
-		for i := range list(spec["rules"]) {
+		for i := range items(spec["rules"]) {
 			ops = append(ops, operation{"add", fmt.Sprintf("/spec/rules/%d/host", i), prefix + "-" + ns + "." + config.Domain})
 		}
 	case "PersistentVolumeClaim":
@@ -61,7 +64,7 @@ func mutate(ns string, obj map[string]any, storageClass string) (ops []operation
 	return ops
 }
 
-func webhook() error {
+func Serve() error {
 	storageClass := config.Env("PLOCEUS_STORAGE_CLASS", "ploceus")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "ok") })

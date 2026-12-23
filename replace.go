@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/relay"
 )
 
 const relayState = "ploceus-relay" // ConfigMap in the shared namespace that names the image of the relay
@@ -505,7 +506,7 @@ func (r *replacement) run(ctx context.Context, command, environ []string) (err e
 	defer stopKeeping()
 
 	tunnel, disconnect := context.WithCancel(context.Background())
-	l := &laptopEnd{ports: r.local, silence: silence}
+	l := &relay.Laptop{Ports: r.local, Silence: relay.Silence}
 	connected := make(chan struct{})
 	busy.Go(func() { r.tunnel(tunnel, l, connected) })
 	defer disconnect()
@@ -593,10 +594,10 @@ func (r *replacement) end() error {
 }
 
 // tunnel keeps a port-forward to the relay alive, on whichever pod runs. That pod isn't ready before the laptop is there.
-func (r *replacement) tunnel(ctx context.Context, l *laptopEnd, connected chan struct{}) {
+func (r *replacement) tunnel(ctx context.Context, l *relay.Laptop, connected chan struct{}) {
 	var mu sync.Mutex
 	address := ""
-	l.dial = func() (net.Conn, error) {
+	l.Dial = func() (net.Conn, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if address == "" {
@@ -605,7 +606,7 @@ func (r *replacement) tunnel(ctx context.Context, l *laptopEnd, connected chan s
 		return net.DialTimeout("tcp4", address, time.Second)
 	}
 	var links sync.WaitGroup
-	links.Go(func() { l.run(ctx) })
+	links.Go(func() { l.Run(ctx) })
 	defer links.Wait()
 	first := true
 	for ctx.Err() == nil {
@@ -615,7 +616,7 @@ func (r *replacement) tunnel(ctx context.Context, l *laptopEnd, connected chan s
 		address = at
 		mu.Unlock()
 		for up := false; at != "" && ctx.Err() == nil; {
-			heard := l.lastHeard()
+			heard := l.LastHeard()
 			if !up && heard.After(began) {
 				up = true
 				if first {
@@ -625,7 +626,7 @@ func (r *replacement) tunnel(ctx context.Context, l *laptopEnd, connected chan s
 					fmt.Fprintf(r.out, "ploceus: connected to the cluster again\n")
 				}
 			}
-			if time.Since(began) > 2*l.silence && time.Since(heard) > l.silence {
+			if time.Since(began) > 2*l.Silence && time.Since(heard) > l.Silence {
 				break
 			}
 			select {

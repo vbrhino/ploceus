@@ -23,6 +23,9 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/kubetest"
+	"github.com/vbrhino/ploceus/internal/lifetime"
+	"github.com/vbrhino/ploceus/internal/relay"
 )
 
 // The test program also plays the other programs: kubectl, the guard, ploceus itself and the app on the laptop.
@@ -60,7 +63,7 @@ func testApp(port string) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	_ = serve(l, func(c net.Conn) {
+	_ = kubetest.Accept(l, func(c net.Conn) {
 		got, _ := io.ReadAll(c)
 		fmt.Fprintf(c, "local %s %s", os.Getenv("GREETING"), got)
 		c.Close()
@@ -93,7 +96,7 @@ func kubectlMain(args []string) int {
 		return 1
 	}
 	fmt.Printf("Forwarding from %s -> 1\n", l.Addr())
-	_ = serve(l, (&portForward{target: string(text)}).carry)
+	_ = kubetest.Accept(l, kubetest.CarryTo(string(text)))
 	return 0
 }
 
@@ -168,7 +171,7 @@ func newFakeCluster(t *testing.T, kind string) *laptopCluster {
 			p.close()
 		}
 	})
-	eventually(t, "running original", func() bool { return f.running("shop") == 2 })
+	kubetest.Eventually(t, "running original", func() bool { return f.running("shop") == 2 })
 	return f
 }
 
@@ -264,20 +267,12 @@ func (f *laptopCluster) controllers() {
 }
 
 func (f *laptopCluster) relay(p *fakePod) {
-	r := newRelay()
-	r.ping, r.silence = 200*time.Millisecond, 2*time.Second
+	r := relay.New(200*time.Millisecond, 2*time.Second)
 	ctx, cancel := context.WithCancel(context.Background())
 	control, _ := net.Listen("tcp4", "127.0.0.1:0")
 	service, _ := net.Listen("tcp4", "127.0.0.1:0")
-	go r.watch(ctx)
-	go func() {
-		_ = serve(control, func(c net.Conn) {
-			context.AfterFunc(ctx, func() { reset(c) }) // like the end of the process
-			r.link(c)
-		})
-	}()
-	go func() { _ = serve(service, func(c net.Conn) { r.receive(c, 8080) }) }()
-	p.control, p.ready, f.service = control.Addr().String(), r.connected, service.Addr().String()
+	go func() { _ = r.Run(ctx, control, map[int]net.Listener{8080: service}) }()
+	p.control, p.ready, f.service = control.Addr().String(), r.Connected, service.Addr().String()
 	p.close = func() { cancel(); control.Close(); service.Close() }
 }
 
@@ -548,7 +543,7 @@ func (f *laptopCluster) ask(text string) string {
 
 func (f *laptopCluster) replacedAndServed(t *testing.T, s *session) {
 	t.Helper()
-	eventually(t, "answer from the laptop", func() bool { return f.ask("you") == "local hi you" })
+	kubetest.Eventually(t, "answer from the laptop", func() bool { return f.ask("you") == "local hi you" })
 	w, _ := f.workload("shop")
 	d, _ := f.workload("dev-shop")
 	if w.Replicas() != 0 || w.Metadata.Annotations[kube.ReplicasKey] != "2" || w.ReplacedBy() == "" || w.ReplacedBy() != d.Session() || f.running("shop") != 0 {
@@ -579,13 +574,13 @@ func TestReplaceAndGiveBack(t *testing.T) {
 			}
 			f.mu.Unlock()
 			time.Sleep(100 * time.Millisecond)
-			eventually(t, "answer through a new pod", func() bool { return f.ask("again") == "local hi again" })
+			kubetest.Eventually(t, "answer through a new pod", func() bool { return f.ask("again") == "local hi again" })
 			f.mu.Lock()
 			for _, pid := range f.forwards {
 				_ = syscall.Kill(pid, syscall.SIGKILL)
 			}
 			f.mu.Unlock()
-			eventually(t, "answer through a new port-forward", func() bool { return f.ask("still") == "local hi still" })
+			kubetest.Eventually(t, "answer through a new port-forward", func() bool { return f.ask("still") == "local hi still" })
 
 			k := kube.Cluster{Config: "x", NS: "alpha"}
 			if _, err := prepareReplace(k, io.Discard, "shop", []string{"sh"}, nil); err == nil || !strings.Contains(err.Error(), "since 20") {
@@ -622,9 +617,9 @@ func TestAKilledSessionStopsItsCommandAndTheWakerGivesBack(t *testing.T) {
 	s := f.replace(t, false)
 	f.replacedAndServed(t, s)
 	_ = s.cmd.Process.Kill()
-	eventually(t, "end of the command", func() bool { return !s.appRuns() })
+	kubetest.Eventually(t, "end of the command", func() bool { return !s.appRuns() })
 	kubectl, _ := exec.LookPath("kubectl")
-	eventually(t, "end of its port-forwards", func() bool { return exec.Command("pgrep", "-f", kubectl+" .*port-forward").Run() != nil })
+	kubetest.Eventually(t, "end of its port-forwards", func() bool { return exec.Command("pgrep", "-f", kubectl+" .*port-forward").Run() != nil })
 
 	k, seen := kube.Cluster{Config: "x", NS: "alpha"}, sightings{}
 	round := func() {
@@ -641,8 +636,8 @@ func TestAKilledSessionStopsItsCommandAndTheWakerGivesBack(t *testing.T) {
 		s.since = s.since.Add(-leaseTime)
 		seen[id] = s
 	}
-	eventually(t, "original in the queue or running", func() bool { round(); w, _ := f.workload("shop"); return w.ReplacedBy() == "" })
-	eventually(t, "original", func() bool { round(); return f.running("shop") == 2 })
+	kubetest.Eventually(t, "original in the queue or running", func() bool { round(); w, _ := f.workload("shop"); return w.ReplacedBy() == "" })
+	kubetest.Eventually(t, "original", func() bool { round(); return f.running("shop") == 2 })
 }
 
 func TestTheOriginalWaitsForAProgramThatEscaped(t *testing.T) {
@@ -651,7 +646,7 @@ func TestTheOriginalWaitsForAProgramThatEscaped(t *testing.T) {
 	s := f.replaceWith(t, "", " daemon "+file)
 	f.replacedAndServed(t, s)
 	_ = s.cmd.Process.Signal(os.Interrupt)
-	eventually(t, "explanation", func() bool { return strings.Contains(s.text(), "still listens on") })
+	kubetest.Eventually(t, "explanation", func() bool { return strings.Contains(s.text(), "still listens on") })
 	time.Sleep(2 * time.Second)
 	if w, _ := f.workload("shop"); w.ReplacedBy() == "" || !s.appRuns() {
 		t.Errorf("given back while the program runs: %v", w.Metadata.Annotations)
@@ -698,14 +693,14 @@ func TestACommandStopsWhenTheOriginalIsStartedByHand(t *testing.T) {
 func TestSleepAndWakeAroundAReplacedWorkload(t *testing.T) {
 	f := newFakeCluster(t, "Deployment")
 	k := kube.Cluster{Config: "x", NS: "alpha"}
-	r := &replacement{Cluster: k, holder: holder{name: "shop", session: newSession(start, "here", "1")}, out: io.Discard}
+	r := &replacement{Cluster: k, holder: holder{name: "shop", session: newSession(time.Now(), "here", "1")}, out: io.Discard}
 	if err := k.Get(&r.original, "deployment", "shop"); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.advance(context.Background(), holds); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := sleep(k, nil); n != 2 || err != nil { // db and dev-shop
+	if n, err := lifetime.Sleep(k, nil); n != 2 || err != nil { // db and dev-shop
 		t.Errorf("sleep: %d, %v", n, err)
 	}
 	if w, _ := f.workload("shop"); w.ReplacedBy() == "" || w.Metadata.Annotations[kube.StayKey] == "" {
@@ -720,7 +715,7 @@ func TestSleepAndWakeAroundAReplacedWorkload(t *testing.T) {
 	if w, _ := f.workload("shop"); w.Queued() || w.Metadata.Annotations[kube.QueuedKey] != "" || w.Metadata.Annotations[kube.StayKey] != "" {
 		t.Errorf("woken: %v", w.Metadata.Annotations)
 	}
-	if _, err := sleep(k, nil); err != nil {
+	if _, err := lifetime.Sleep(k, nil); err != nil {
 		t.Error(err)
 	}
 	if err := r.end(); err != nil {
@@ -837,7 +832,7 @@ func TestGuardStopsLateCommands(t *testing.T) {
 		t.Error("started without recent contact")
 	}
 	g, port := begin(0)
-	eventually(t, "app", func() bool { return runs(port) })
+	kubetest.Eventually(t, "app", func() bool { return runs(port) })
 	g.renew(time.Now().Add(-time.Hour)) // the laptop slept
 	began := time.Now()
 	_ = g.wait()
@@ -845,7 +840,7 @@ func TestGuardStopsLateCommands(t *testing.T) {
 		t.Errorf("after a long sleep the command has to go at once, not after %s", time.Since(began))
 	}
 	g, port = begin(0)
-	eventually(t, "app", func() bool { return runs(port) })
+	kubetest.Eventually(t, "app", func() bool { return runs(port) })
 	_ = g.cmd.Process.Kill()
 	if _ = g.wait(); runs(port) {
 		t.Error("the command outlived its guard")

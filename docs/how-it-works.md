@@ -42,4 +42,4 @@ When this happens is a policy in the ConfigMap `ploceus-policy`, which only a cl
 | Waker, janitor | scale workloads and keep notes on them, read the load of nodes, delete expired environments. They can't read pods or secrets |
 | Webhook | fill in Ingress hosts and the storage class of volumes |
 
-The exact rules are in [platform/](../platform). [SECURITY.md](../SECURITY.md) lists what to know before you use it.
+The exact rules are in [platform/](../platform) and [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). [SECURITY.md](../SECURITY.md) lists what to know before you use it.

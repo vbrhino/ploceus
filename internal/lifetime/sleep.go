@@ -1,0 +1,78 @@
+package lifetime
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+
+	"github.com/vbrhino/ploceus/internal/kube"
+)
+
+// Sleep scales to zero and remembers the count in the same patch, so an interrupted run can be repeated. It also cancels
+// a wake that is still queued. The guard runs before each change; the janitor uses it to notice new activity.
+func Sleep(k kube.Cluster, guard func() bool) (int, error) {
+	return kube.UntilSettled(func() (int, error) { return sleepOnce(k, guard) })
+}
+
+func sleepOnce(k kube.Cluster, guard func() bool) (int, error) {
+	all, err := k.Workloads()
+	if err != nil {
+		return 0, err
+	}
+	changed := 0
+	var failures []error
+	for _, w := range all {
+		cancel := map[string]any{kube.QueuedKey: nil, kube.MessageKey: nil, kube.NeedsKey: nil, kube.WakingKey: nil}
+		var zero *int
+		switch {
+		case w.ReplacedBy() != "": // it sleeps already, but has to go on sleeping when the laptop lets go
+			if w.Metadata.Annotations[kube.StayKey] != "" || w.Metadata.Labels[kube.AwakeLabel] == "true" {
+				continue
+			}
+			cancel = map[string]any{kube.StayKey: "true"}
+		case w.Queued():
+		case w.Replicas() == 0 || w.Metadata.Labels[kube.AwakeLabel] == "true":
+			continue
+		default:
+			zero, cancel[kube.ReplicasKey] = new(int), strconv.Itoa(w.Replicas())
+		}
+		if guard != nil && !guard() {
+			break
+		}
+		if err := k.Annotate(w, cancel, zero); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if w.ReplacedBy() == "" {
+			changed++
+		}
+	}
+	return changed, errors.Join(failures...)
+}
+
+// Janitor runs in the cluster. Anything it cannot read or parse is left alone.
+func Janitor(out io.Writer) error {
+	k, err := kube.Admin()
+	if err != nil {
+		return err
+	}
+	envs, err := k.Environments()
+	if err != nil {
+		return err
+	}
+	p, err := ReadPolicy(k)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, n := range envs {
+		if n.Metadata.DeletionTimestamp != nil || n.Metadata.Labels[kube.KeepLabel] == "true" {
+			continue
+		}
+		if err := tend(out, k.In(n.Metadata.Name), p, n); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", n.Metadata.Name, err))
+		}
+	}
+	return errors.Join(failures...)
+}

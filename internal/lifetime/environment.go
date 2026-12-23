@@ -1,4 +1,4 @@
-package main
+package lifetime
 
 import (
 	_ "embed"
@@ -15,17 +15,17 @@ import (
 	"github.com/vbrhino/ploceus/internal/kube"
 )
 
-//go:embed platform/env.yaml.tmpl
+//go:embed env.yaml.tmpl
 var envTemplate string
 
-func envCreate(out io.Writer, ns, owner string, own map[string]string) error {
+func Create(out io.Writer, ns, owner string, own map[string]string) error {
 	if !kube.NamePattern.MatchString(ns) || ns == "admin" || !kube.NamePattern.MatchString(owner) {
 		return errors.New("env create needs a valid <ns> and --owner")
 	}
 	if _, own := own["warning"]; own {
 		return errors.New("the warning is the same for every environment; use policy set")
 	}
-	if _, err := defaultPolicy.with(own); err != nil {
+	if _, err := DefaultPolicy.with(own); err != nil {
 		return err
 	}
 	k, err := kube.Admin()
@@ -41,7 +41,7 @@ func envCreate(out io.Writer, ns, owner string, own map[string]string) error {
 	case err == nil && existing.Metadata.Labels[kube.OwnerLabel] != owner:
 		return fmt.Errorf("environment %q belongs to %s", ns, existing.Metadata.Labels[kube.OwnerLabel])
 	}
-	p, err := readPolicy(k)
+	p, err := ReadPolicy(k)
 	if err != nil {
 		return err
 	}
@@ -68,7 +68,7 @@ func envCreate(out io.Writer, ns, owner string, own map[string]string) error {
 	return finish(out, k, ns, owner, p)
 }
 
-func finish(out io.Writer, k kube.Cluster, ns, owner string, p policy) error {
+func finish(out io.Writer, k kube.Cluster, ns, owner string, p Policy) error {
 	if err := k.In(ns).Touch(); err != nil { // apply leaves an announced deletion in place
 		return err
 	}
@@ -118,7 +118,7 @@ func writeCredentials(k kube.Cluster, ns string) error {
 	return nil
 }
 
-func envPersist(out io.Writer, ns string, on bool) error {
+func Persist(out io.Writer, ns string, on bool) error {
 	k, err := kube.Admin()
 	if err != nil {
 		return err
@@ -142,7 +142,7 @@ func envPersist(out io.Writer, ns string, on bool) error {
 	return err
 }
 
-func envDelete(out io.Writer, ns string, yes bool) error {
+func Delete(out io.Writer, ns string, yes bool) error {
 	if !yes {
 		return errors.New("env delete removes everything in the namespace; repeat with --yes")
 	}
@@ -167,7 +167,7 @@ func envDelete(out io.Writer, ns string, yes bool) error {
 	return nil
 }
 
-func envList(out io.Writer) error {
+func List(out io.Writer) error {
 	k, err := kube.Admin()
 	if err != nil {
 		return err
@@ -176,11 +176,11 @@ func envList(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	p, err := readPolicy(k)
+	p, err := ReadPolicy(k)
 	if err != nil {
 		return err
 	}
-	ends, err := deletions(k, p, envs)
+	ends, err := Deletions(k, p, envs)
 	for _, n := range envs {
 		name, warning := n.Metadata.Name, ""
 		if at, ok := ends[name]; ok {
@@ -189,4 +189,14 @@ func envList(out io.Writer) error {
 		fmt.Fprintf(out, "%s\towner=%s%s\n", name, n.Metadata.Labels[kube.OwnerLabel], warning)
 	}
 	return err
+}
+
+func without(o map[string]any, key string) map[string]any {
+	c := map[string]any{}
+	for k, v := range o {
+		if k != key {
+			c[k] = v
+		}
+	}
+	return c
 }

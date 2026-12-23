@@ -11,6 +11,9 @@ import (
 	"slices"
 
 	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/lifetime"
+	"github.com/vbrhino/ploceus/internal/relay"
+	"github.com/vbrhino/ploceus/internal/webhook"
 )
 
 const usage = `ploceus <command> [args] [flags]
@@ -86,7 +89,7 @@ func dispatch(args []string, out io.Writer) error {
 	ns := fs.String("n", "", "")
 	owner := fs.String("owner", "", "")
 	times := map[string]string{}
-	for name := range defaultPolicy.fields() {
+	for name := range lifetime.DefaultPolicy.Fields() {
 		fs.Func(name, "", func(s string) error { times[name] = s; return nil })
 	}
 	off := fs.Bool("off", false, "")
@@ -116,7 +119,7 @@ func dispatch(args []string, out io.Writer) error {
 		return reaperMain(os.Stdin)
 	}
 	if len(pos) > 0 && pos[0] == "relay" {
-		return relayMain(pos[1:])
+		return relay.Main(pos[1:])
 	}
 	if err := config.Load(); err != nil {
 		return err
@@ -133,19 +136,19 @@ func dispatch(args []string, out io.Writer) error {
 	}
 	switch verb {
 	case "env create":
-		return envCreate(out, arg(2), *owner, times)
+		return lifetime.Create(out, arg(2), *owner, times)
 	case "env delete":
-		return envDelete(out, arg(2), *yes)
+		return lifetime.Delete(out, arg(2), *yes)
 	case "env persist":
-		return envPersist(out, arg(2), !*off)
+		return lifetime.Persist(out, arg(2), !*off)
 	case "env extend":
-		return envExtend(out, arg(2))
+		return lifetime.Extend(out, arg(2))
 	case "env list":
-		return envList(out)
+		return lifetime.List(out)
 	case "policy":
-		return policyShow(out)
+		return lifetime.ShowPolicy(out)
 	case "policy set":
-		return policySet(out, times)
+		return lifetime.SetPolicy(out, times)
 	case "shared install":
 		return sharedInstall(out, *version)
 	case "check":
@@ -183,11 +186,11 @@ func dispatch(args []string, out io.Writer) error {
 	case "mcp":
 		return mcp(os.Stdin, os.Stdout)
 	case "janitor":
-		return janitor(out)
+		return lifetime.Janitor(out)
 	case "waker":
 		return waker()
 	case "webhook":
-		return webhook()
+		return webhook.Serve()
 	}
 	return fmt.Errorf("unknown command\n%s", usage)
 }
