@@ -103,7 +103,7 @@ func TestEveryQueuedServiceGetsItsOwnReason(t *testing.T) {
 		return `{"kind":"Deployment","metadata":{"name":"` + name + `","annotations":{"ploceus.dev/wake-requested":"x","ploceus.dev/replicas":"1","ploceus.dev/wake-message":"` + reason + `"}},"spec":{"replicas":0}}`
 	}
 	k, said, _ := fakeInfra(t, queued("api", "waits for postgres")+","+queued("web", "waits for opensearch")+","+queued("job", "waits for postgres"), 1, "true")
-	if err := wake.Await(k, said, wake.Everything); err != nil || said.String() != "queued api, job (waits for postgres), web (waits for opensearch)\n" {
+	if err := wake.Await(k, said, wake.Everything); err != nil || !strings.HasPrefix(said.String(), "queued api, job (waits for postgres), web (waits for opensearch)\nwaited ") { // then how long each of them took
 		t.Errorf("%v %q", err, said)
 	}
 }

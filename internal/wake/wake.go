@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
@@ -278,7 +279,7 @@ func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings) error
 	p := planWake(all, nodes, slots, now)
 	failures := []error{leases}
 	for _, w := range p.settled {
-		failures = append(failures, k.Annotate(w, map[string]any{kube.WakingKey: nil}, nil))
+		failures = append(failures, k.Annotate(w, map[string]any{kube.WakingKey: nil, kube.WakesKey: started(w, now)}, nil))
 	}
 	for _, w := range p.release {
 		count, err := strconv.Atoi(w.Metadata.Annotations[kube.ReplicasKey])
@@ -287,7 +288,7 @@ func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings) error
 			continue
 		}
 		fmt.Printf("%s start %s\n", now.UTC().Format(time.RFC3339), w.ID())
-		failures = append(failures, startWorkload(k, w, map[string]any{kube.ReplicasKey: nil, kube.QueuedKey: nil, kube.MessageKey: nil, kube.NeedsKey: nil, kube.WakingKey: now.UTC().Format(time.RFC3339)}, count))
+		failures = append(failures, startWorkload(k, w, map[string]any{kube.ReplicasKey: nil, kube.QueuedKey: nil, kube.MessageKey: nil, kube.NeedsKey: nil, kube.WakingKey: now.UTC().Format(time.RFC3339), kube.WakesKey: released(w, now)}, count))
 	}
 	for _, w := range all {
 		if m := p.messages[w.ID()]; m != "" && m != w.Metadata.Annotations[kube.MessageKey] {
@@ -328,11 +329,13 @@ func Request(k kube.Cluster, repo string) (int, error) {
 			return 0, fmt.Errorf("%q is not deployed in %s", repo, k.NS)
 		}
 	}
-	at := time.Now().UTC().Format(time.RFC3339)
+	at := sync.OnceValue(func() string { // asked only when something sleeps
+		return k.TimeOrLocal().UTC().Format(time.RFC3339) // the waker counts from here, and it runs in the cluster
+	})
 	return kube.UntilSettled(func() (int, error) { return queue(k, repo, use, at) })
 }
 
-func queue(k kube.Cluster, repo string, use InfraUse, at string) (int, error) {
+func queue(k kube.Cluster, repo string, use InfraUse, at func() string) (int, error) {
 	all, err := k.Workloads()
 	if err != nil {
 		return 0, err
@@ -366,9 +369,9 @@ func queue(k kube.Cluster, repo string, use InfraUse, at string) (int, error) {
 		if !w.Asleep() || w.Queued() {
 			continue
 		}
-		request := map[string]any{kube.QueuedKey: at, kube.MessageKey: "waits for its turn", kube.NeedsKey: nil}
+		request := map[string]any{kube.QueuedKey: at(), kube.MessageKey: "waits for its turn", kube.NeedsKey: nil}
 		if needed := use.ofService(w, live); needed != nil && !w.Infra() {
-			request[kube.NeedsKey] = strings.Join(append([]string{at}, needed...), " ")
+			request[kube.NeedsKey] = strings.Join(append([]string{at()}, needed...), " ")
 		}
 		if err := k.Annotate(w, request, nil); err != nil {
 			failures = append(failures, err)
@@ -382,7 +385,8 @@ func queue(k kube.Cluster, repo string, use InfraUse, at string) (int, error) {
 
 // Await reports progress until nothing is queued or starting among the workloads that pick returns.
 func Await(k kube.Cluster, out io.Writer, pick func([]kube.Workload) []kube.Workload) error {
-	said, deadline := "", time.Now().Add(Timeout)
+	said, begun := "", time.Now()
+	var seen spells
 	for {
 		if stop.Asked() {
 			return stop.ErrStopped
@@ -393,7 +397,9 @@ func Await(k kube.Cluster, out io.Writer, pick func([]kube.Workload) []kube.Work
 		}
 		var starting, reasons []string
 		queued := map[string][]string{} // reason -> who waits for it
-		for _, w := range pick(all) {
+		picked := pick(all)
+		seen.see(picked, time.Since(begun))
+		for _, w := range picked {
 			switch {
 			case w.Queued():
 				reason := w.Metadata.Annotations[kube.MessageKey]
@@ -406,6 +412,7 @@ func Await(k kube.Cluster, out io.Writer, pick func([]kube.Workload) []kube.Work
 			}
 		}
 		if len(starting)+len(reasons) == 0 {
+			seen.print(out, time.Since(begun))
 			return nil
 		}
 		line := ""
@@ -423,7 +430,7 @@ func Await(k kube.Cluster, out io.Writer, pick func([]kube.Workload) []kube.Work
 			fmt.Fprintln(out, strings.TrimSpace(line))
 			said = line
 		}
-		if time.Now().After(deadline) {
+		if time.Since(begun) > Timeout {
 			return fmt.Errorf("not awake after %s: %s", Timeout, strings.TrimSpace(line))
 		}
 		time.Sleep(time.Second)

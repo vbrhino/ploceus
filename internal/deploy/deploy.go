@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
@@ -59,7 +60,10 @@ func stream(cmd *exec.Cmd) error {
 // output receives everything a deploy prints; Run also copies it to a log file for the UI.
 var output io.Writer = os.Stdout
 
-func step(name string) { fmt.Fprintf(output, "==> %s %s\n", kube.Now(), name) }
+func step(name string) {
+	watch.begin(name, time.Since(watch.begun))
+	fmt.Fprintf(output, "==> %s %s\n", kube.Now(), name)
+}
 
 func LogFile(ns, repo string) string {
 	return filepath.Join(config.Home(), "logs", ns, filepath.Base(repo)+".log")
@@ -67,12 +71,14 @@ func LogFile(ns, repo string) string {
 
 func Run(dir, ns string, o Options) error {
 	defer stop.Gently()()
+	watch = &stopwatch{begun: time.Now()}
 	raw, _ := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
 	commit := strings.TrimSpace(string(raw))
 	if o.Ref == "HEAD" {
 		o.label = branch(dir)
 	}
 	if o.Ref != "" {
+		watch.begin("Check out", 0) // not in the log, which doesn't exist yet
 		copied, at, err := checkout(dir, o.Ref)
 		if err != nil {
 			return err
@@ -103,13 +109,13 @@ func Run(dir, ns string, o Options) error {
 	}
 	_ = log.Truncate(0) // not before: the deploy that runs writes to the same file
 	output = io.MultiWriter(os.Stdout, log)
-	err = m.deployTo(k, commit, o, a)
-	a.end(err)
+	took, before, err := timed(a, func() error { return m.deployTo(k, commit, o, a) })
 	if err != nil {
 		fmt.Fprintf(log, "error: %v\n==> %s Failed\n", err, kube.Now()) // main prints the error itself
 		return err
 	}
 	step("Done")
+	printTimes(output, took, before)
 	return nil
 }
 
@@ -170,6 +176,8 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt
 	if err := lease.RefuseReplaced(k, m.name); err != nil { // building takes a while
 		return err
 	}
+	step("Start the deploy commands")
+	before, _ := k.Workloads() // unreadable: nothing counts as unchanged
 	if err := a.stillOurs(); err != nil {
 		return err
 	}
@@ -177,13 +185,13 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt
 	for i, command := range m.deploy {
 		args = append(args, m.deployNames[i], command)
 	}
-	before, _ := k.Workloads() // unreadable: nothing counts as unchanged
 	var log bytes.Buffer
 	cmd := toolbox(k, []string{"-v", m.dir + ":/src:ro"}, vars, args...)
-	cmd.Stdout, cmd.Stderr = io.MultiWriter(output, &log), output
+	cmd.Stdout, cmd.Stderr = io.MultiWriter(output, &log, watch), output
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("deploy command%s: %w", m.failedStep(log.String()), err)
 	}
+	step("Wait until it runs") // before the record: writing it is no part of the last command
 	created, resources := kube.Now(), appliedResources(log.String())
 	if repos, err := k.Repos(); err == nil && repos[m.name].Created != "" {
 		created = repos[m.name].Created
@@ -193,7 +201,6 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt
 		return err
 	}
 	a.applied = true
-	step("Wait until it runs")
 	after, _ := k.Workloads() // unreadable: nothing to warn about, and nothing counts as unchanged
 	warnUnprobed(output, after, resources)
 	if !stopAsked() && alreadyRuns(k, before, after, resources) {

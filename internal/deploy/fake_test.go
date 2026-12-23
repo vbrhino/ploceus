@@ -175,6 +175,9 @@ func (f fake) kubectl(args []string) {
 		}
 		f.store(args[2], configMap{})
 	case strings.HasPrefix(line, "get -o json configmap "):
+		if args[4] == kube.TimesState && f.flagged("unreadable") {
+			fail("Error from server (Forbidden)")
+		}
 		cm, ok := f.load(args[4])
 		if !ok {
 			fail("Error from server (NotFound)")

@@ -78,6 +78,9 @@ func Destroy(out io.Writer, name, ns string) error {
 	if err := errors.Join(k.Touch(), applyInfra(k, name, nil, vars)); err != nil {
 		return err
 	}
+	if err := k.RecordTimes(name, nil); err != nil {
+		return err
+	}
 	return forget(k, name, entry) // last, so that a destroy that stopped halfway can be repeated
 }
 

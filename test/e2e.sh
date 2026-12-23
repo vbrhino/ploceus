@@ -52,6 +52,7 @@ service() {
   until_is "new code is served" "curl -s -m 2 $url" "v2 dummy-token-from-mock-vault"
   $P deploy "$src" -n "$ns" > "$T/deploy3-$R.log" 2>&1
   is "an unchanged deploy succeeds without waiting" "$?$(grep -c 'no deployment or statefulset changed, and they already run' "$T/deploy3-$R.log")" 01
+  is "a deploy says what took the time, its commands included, and it adds up" "$(awk '/^took /{t=$2} /^ +[0-9.]+ s  /{s+=$1} / s  Fill in the image/{n++} END{d=s-t; print n, (t>0 && d<0.05 && d>-0.05)}' "$T/deploy3-$R.log")" "1 1"
 
   local before killed; before=$(kubectl -n "$ns" get cm ploceus-repos -o jsonpath='{.data.hello}')
   last() { kubectl -n "$ns" get cm ploceus-deploys -o jsonpath="{.data.$1}"; }
@@ -404,8 +405,11 @@ wake() {
   until_is "all infra wakes, the other repo sleeps on" "replicas $ns" "demo-api=1 demo-web=0 postgres=1 rabbitmq=1 redis=1 "
   is "the app started after the infra it needs was ready" "$(kubectl -n "$ns" get pods -o json | jq -r '([.items[]|select(.metadata.name|test("postgres|redis")).status.conditions[]|select(.type=="Ready").lastTransitionTime]|max) <= (.items[]|select(.metadata.name|startswith("demo-api")).metadata.creationTimestamp)')" true
   is "the wait was explained" "$(grep -c 'demo-api (waits for' "$T/wake-$R.log" | sed 's/[1-9][0-9]*/yes/')" yes
+  is "wake says who waited and who started" "$(grep -cE '^  demo-api +queued [0-9]+ s, started in [0-9]+ s$' "$T/wake-$R.log")" 1
+  until_is "a wake is kept, its time in the queue apart from its start" \
+    "kubectl -n $ns get deploy demo-api -o json | jq -r '.metadata.annotations[\"ploceus.dev/wakes\"] | fromjson[0].steps | \"\(map(.name)|join(\",\")) \(.[0].ms >= 3000)\"'" "In the queue,Starting true"
   $P sleep -n "$ns" >/dev/null; probe rabbitmq 5672; probe postgres 1
-  $P deploy local/demo/demo-web -n "$ns" > "$T/wake2-$R.log" 2>&1; is "deploy into a sleeping environment waits for the infra it needs" "$?$(grep -c 'Wake what this needs' "$T/wake2-$R.log")$(ready redis)$(ready rabbitmq)$(ready postgres) $(replicas "$ns")" "0111 demo-api=0 demo-web=1 postgres=1 rabbitmq=1 redis=1 "
+  $P deploy local/demo/demo-web -n "$ns" > "$T/wake2-$R.log" 2>&1; is "deploy into a sleeping environment waits for the infra it needs" "$?$(grep -c '^==> .* Wake what this needs' "$T/wake2-$R.log")$(ready redis)$(ready rabbitmq)$(ready postgres) $(replicas "$ns")" "0111 demo-api=0 demo-web=1 postgres=1 rabbitmq=1 redis=1 "
   $P wake -n "$ns" --no-wait >/dev/null; $P sleep -n "$ns" >/dev/null; sleep 5
   is "sleep cancels a queued wake" "$(replicas "$ns")" "demo-api=0 demo-web=0 postgres=0 rabbitmq=0 redis=0 "
   $P env delete "$ns" --yes >/dev/null
@@ -465,6 +469,7 @@ ui() {
   deploy_ui '{"action":"deploy","repo":"shop"}' "deploy the working copy"
   until_is "working copy is served" "curl -s -m 2 $host" "demo-api WORKING COPY"
   is "workload is linked to its repo" "$(curl -s "$base/api/environments/$ns" | jq -r '[.workloads[]|select(.repo=="shop").name]|join(",")')" demo-api
+  is "the times of both deploys are kept, the build apart" "$(curl -s "$base/api/environments/$ns" | jq -r '.times.shop | "\(length) \(all(.[]; any(.steps[]; .name == "Build service")))"')" "2 true"
   is "deploy log has a step per action" "$(curl -s "$base/api/environments/$ns/deploylog/shop" | jq -r .output | grep '^==> ' | cut -d' ' -f3- | sed -n '1,3p;$p' | tr '\n' ',')" "Read manifest,Prepare infra,Build service,Done,"
   curl -s "$base/api/environments/$ns/logs/demo-api" | jq -r .output > "$T/ui-$R/logs"
   is "workload logs name pod and container on every line" "$(grep -c . "$T/ui-$R/logs" | sed 's/^0$/none/')" "$(grep -c '^\[pod/demo-api-.*/service\] 20' "$T/ui-$R/logs")"
@@ -573,7 +578,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=17 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=33 mcp=31 cleanup=2; do
+for e in service=18 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=14 ui=34 mcp=31 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,cleanup}.out | grep -E '^(PASS|FAIL)'

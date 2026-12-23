@@ -79,14 +79,16 @@ type Workload struct {
 
 	Trouble  kube.Trouble `json:"trouble"`
 	Restarts string       `json:"restarts"` // how often what runs now had to start again
+	Wakes    []kube.Took  `json:"wakes"`
 }
 
 type Environment struct {
-	Last      string               `json:"last"`
-	Infra     kube.Applied         `json:"infra"`
-	Workloads []Workload           `json:"workloads"`
-	Repos     map[string]kube.Repo `json:"repos"`
-	Deploys   map[string]Deploy    `json:"deploys"`
+	Last      string                 `json:"last"`
+	Infra     kube.Applied           `json:"infra"`
+	Workloads []Workload             `json:"workloads"`
+	Repos     map[string]kube.Repo   `json:"repos"`
+	Deploys   map[string]Deploy      `json:"deploys"`
+	Times     map[string][]kube.Took `json:"times"` // of the last deploys of every repo
 
 	attempts map[string]kube.Attempt
 	pods     []kube.Pod
@@ -145,7 +147,7 @@ func Read(k kube.Cluster) (Environment, error) {
 	if err := k.Get(&all, "deployments,statefulsets,jobs,pods,persistentvolumeclaims,ingresses,configmaps"); err != nil {
 		return Environment{}, err
 	}
-	e := Environment{Workloads: []Workload{}, Repos: map[string]kube.Repo{}, full: map[string]kube.Workload{}}
+	e := Environment{Workloads: []Workload{}, Repos: map[string]kube.Repo{}, Times: map[string][]kube.Took{}, full: map[string]kube.Workload{}}
 	urls := map[string]string{}
 	for _, raw := range all.Items {
 		e.read(raw, urls)
@@ -194,6 +196,8 @@ func (e *Environment) read(raw json.RawMessage, urls map[string]string) {
 			_ = json.Unmarshal([]byte(o.Data[kube.InfraKey]), &e.Infra)
 		case kube.DeploysState:
 			e.attempts = kube.ReadAttempts(o.Data)
+		case kube.TimesState:
+			e.Times = kube.ReadTimes(o.Data)
 		case kube.ReposState:
 			for repo, record := range o.Data {
 				var r kube.Repo
@@ -240,7 +244,7 @@ func workloadOf(o clusterObject, full kube.Workload) Workload {
 	if by := o.Metadata.Annotations[kube.ReplacedKey]; by != "" {
 		laptop = lease.DescribeSession(by)
 	}
-	return Workload{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: o.Status.ReadyReplicas, Wanted: wanted, Memory: memory,
+	return Workload{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: o.Status.ReadyReplicas, Wanted: wanted, Memory: memory, Wakes: full.Wakes(),
 		Queued: queuedReason(o.Metadata.Annotations), Waking: o.Metadata.Annotations[kube.WakingKey] != "",
 		Laptop: laptop, Asleep: o.Metadata.Annotations[kube.ReplicasKey] != "" && laptop == "", Infra: o.Metadata.Annotations["meta.helm.sh/release-name"] == kube.InfraRelease}
 }

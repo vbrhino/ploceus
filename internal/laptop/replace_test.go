@@ -366,6 +366,9 @@ func (f *laptopCluster) answer(args []string, in []byte, pid int) (string, error
 		f.bump(o, before)
 		return "", nil
 	case "create", "replace":
+		if len(rest) == 3 && rest[2] == "ploceus-clock" {
+			return clusterTime, nil
+		}
 		var o map[string]any
 		if err := json.Unmarshal(in, &o); err != nil {
 			return "", err
@@ -569,6 +572,8 @@ func (f *laptopCluster) replacedAndServed(t *testing.T, s *session) {
 	}
 }
 
+const clusterTime = "2001-01-01T00:00:00Z" // far from the clock of this machine
+
 func (f *laptopCluster) returned(t *testing.T, queued bool) {
 	t.Helper()
 	w, _ := f.workload("shop")
@@ -624,6 +629,10 @@ func TestReplaceAndGiveBack(t *testing.T) {
 			t.Error("the app outlived its session")
 		}
 		f.returned(t, true)
+		// Catches: the wait in the queue counted from the clock of the laptop.
+		if w, _ := f.workload("shop"); w.Metadata.Annotations[kube.QueuedKey] != clusterTime {
+			t.Errorf("queued at %q", w.Metadata.Annotations[kube.QueuedKey])
+		}
 		if _, there := f.workload("dev-shop"); there {
 			t.Error("dev-shop is still there")
 		}

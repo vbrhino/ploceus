@@ -71,7 +71,11 @@ for (const name of ["shop", "Infra"]) assert.equal(node(name).status.join(), "ba
 state.view = healthy;
 
 // The page of a repository shows why its parts don't run, also when only the reason changed.
-const element = (tag, props = {}, ...children) => ({ ...props, children: children.flat().filter(Boolean) }), box = element("article");
+const element = (tag, props = {}, ...children) => {
+  const e = { ...props, children: children.flat().filter(Boolean) };
+  e.replaceChildren = (...all) => { e.children = all; };
+  return e;
+}, box = element("article");
 Object.assign(box, { replaceChildren: (...all) => { box.children = all; }, querySelector: () => null });
 Object.assign(model, { el: element, $: () => box, route: () => ({ key: "env/shop" }), badge: () => "", button: () => "", guarded: f => f, deployLogs: async () => {} });
 Object.assign(state, { items: [], envs: [], tab: "logs" });
@@ -172,7 +176,7 @@ await pass(60, async () => { const all = await apps(); all.forEach(x => reasons.
 assert(reasons.has("waits for postgres"), [...reasons].join());
 const { id } = await ask("environments/" + ns, { action: "deploy", repo: "orders", ref: "main" });
 await pass(90, async () => !(await ask("jobs/" + id + "?from=0")).running);
-assert.match((await ask("jobs/" + id + "?from=0")).text, /note: orders-worker: no readiness probe[^]*==> \S+ Done\n$/);
+assert.match((await ask("jobs/" + id + "?from=0")).text, /note: orders-worker: no readiness probe[^]*==> \S+ Done\ntook [\d.]+ s\n/);
 assert.deepEqual((await apps()).filter(x => x.noProbe).map(x => x.name), ["orders-worker"]); // Catches: a demo that shows no note or no mark.
 assert.deepEqual([(await env(ns)).deploys.orders.state, (await env(ns)).deploys.orders.applied], ["done", true]);
 assert((await apps()).every(x => x.ready === 1));
@@ -182,4 +186,24 @@ for (const [ref, skips] of [["main", true], ["other", false]]) {
   await pass(90, async () => !(await ask("jobs/" + id + "?from=0")).running);
   assert.equal((await ask("jobs/" + id + "?from=0")).text.includes("already run"), skips, ref);
 }
+// Catches: a demo without times after a deploy or a wake.
+const measured = await env(ns);
+const stepsOf = list => list[0].steps.map(s => s.name).join();
+assert.equal(measured.times.orders.length, 3);
+assert.match(stepsOf(measured.times.orders), /^Read manifest,Prepare infra,.*Build service,.*Wait until it runs$/);
+assert(measured.workloads.some(x => x.infra && x.wakes.length && stepsOf(x.wakes) === "In the queue,Starting"));
+// Catches: a tab Times that shows nothing, or not the steps of what is on the page.
+state.view = measured;
+Object.assign(state, { jobs: [], items: [], envs: [], tab: "times" });
+const woken = measured.workloads.find(x => x.infra && x.wakes.length);
+for (const [key, shown] of [["env/orders", ["Build service", "Total"]], [`${woken.kind}/${woken.name}`, ["In the queue", "Starting", "Total"]]]) {
+  model.route = () => ({ key });
+  model.detail(ns);
+  const page = texts(box);
+  for (const text of shown) assert(page.includes(text), `${key}: ${page.join("|")}`);
+}
+// Catches: a wake that was cut off reads as a very fast one.
+const queued = { name: "In the queue", ms: 2000 };
+const cells = texts(model.timesTable([{ at: "", steps: [queued, { name: "Starting", ms: 3000 }] }, { at: "", steps: [queued] }]));
+assert.deepEqual(cells.slice(cells.indexOf("Total")), ["Total", "5.0 s"]);
 console.log(`ok: ${calls} calls, ${actions.size} actions (${[...actions].join(", ")})`);

@@ -370,9 +370,13 @@ func TestDestroyRemovesOnlyTheEntryItFound(t *testing.T) {
 		f.put(kube.Activity, "last", "")
 		f.put(kube.InfraState, kube.InfraKey, `{}`)
 		f.set("shop", was)
+		f.put(kube.TimesState, "shop", "[]")
 		f.meanwhile(meanwhile)
 		if err := Destroy(io.Discard, "shop", "alpha"); err != nil || f.entry("shop") != want {
 			t.Errorf("%q written meanwhile: %v, %q", meanwhile, err, f.entry("shop"))
+		}
+		if times, _ := f.load(kube.TimesState); len(times.Data) != 0 {
+			t.Errorf("the times of a removed repository stay: %v", times.Data)
 		}
 	}
 }

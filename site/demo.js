@@ -40,13 +40,17 @@ const waiting = w => w.ready < w.wanted;
 const names = list => list.map(w => w.name).join(", ");
 
 function newEnv(name, owner, at = Date.now()) {
-  return envs[name] = { name, owner, last: at, persistent: false, deleteAt: 0, repos: {}, deploys: {}, logs: {}, workloads: [], components: [], shared: [], linked: false };
+  return envs[name] = { name, owner, last: at, persistent: false, deleteAt: 0, repos: {}, deploys: {}, logs: {}, times: {}, workloads: [], components: [], shared: [], linked: false };
 }
+const seconds = ms => (ms / 1000).toFixed(1) + " s";
+const rounded = (ms, to) => Math.round(ms / to) * to;
+// As kube.Remember: the latest first, and a fixed number of them.
+function remember(list, took) { list.unshift(took); list.length = Math.min(list.length, 5); }
 function touch(env) { env.last = Date.now(); env.deleteAt = 0; }
 
 function put(env, name, more, at, startsIn) {
   let w = env.workloads.find(x => x.name === name);
-  if (!w) env.workloads.push(w = { name, kind: "Deployment", infra: false, repo: "", url: "", phase: "", laptop: "", queued: "", waking: false, asleep: false, created: at, ...more });
+  if (!w) env.workloads.push(w = { name, kind: "Deployment", infra: false, repo: "", url: "", phase: "", laptop: "", wakes: [], queued: "", waking: false, asleep: false, created: at, ...more });
   Object.assign(w, { trouble: "", restarts: "", updated: at, wanted: 1, ready: 0, readyAt: at + startsIn, pod: hex(5) });
   env.workloads.sort(byName);
 }
@@ -79,7 +83,10 @@ function wake(env, only = () => true) {
 const needsPart = (repo, w) => repos.find(r => r.name === repo).needs.includes(w.name);
 function tick(env) {
   const now = Date.now(), all = scaled(env);
-  for (const w of all) if (waiting(w) && now >= w.readyAt) Object.assign(w, { ready: w.wanted, waking: false, trouble: "" });
+  for (const w of all) if (waiting(w) && now >= w.readyAt) {
+    if (w.waking) w.wakes[0].steps.push({ name: "Starting", ms: rounded(w.readyAt - w.updated, 1000) });
+    Object.assign(w, { ready: w.wanted, waking: false, trouble: "" });
+  }
   const blockers = all.filter(w => w.infra && (w.queued || w.waking));
   let busy = all.some(w => !w.infra && w.waking), full = "";
   for (const w of all.filter(w => w.queued && now - w.queuedAt > 2500).sort((a, b) => b.infra - a.infra)) {
@@ -87,6 +94,7 @@ function tick(env) {
     if (missing.length) w.queued = "waits for " + names(missing);
     else if (!w.infra && busy) w.queued = full ||= `no node has room: ${w.name} needs ${w.size} MiB, the emptiest node (node-1) is at 81% memory and 38% CPU`;
     else {
+      remember(w.wakes = w.wakes.filter(t => t.steps.length > 1), { at: iso(now), steps: [{ name: "In the queue", ms: rounded(now - w.queuedAt, 1000) }] });
       Object.assign(w, { asleep: false, queued: "", waking: true, wanted: 1, updated: now, readyAt: now + (w.infra ? 5500 : 4500), restarts: "", pod: hex(5) });
       busy ||= !w.infra;
     }
@@ -96,7 +104,7 @@ function tick(env) {
 /* A job is a list of [seconds to wait, line or action]. An action that returns false is tried again. */
 function start(env, name, kind, todo, attempt) {
   if (jobs.some(j => j.running && j.repo === name && j.ns === env.name)) throw new Error("this repo already has a running job here");
-  const job = { id: jobs.length + 1, repo: name, ns: env.name, kind, running: true, failed: false, text: "", at: Date.now(), started: iso(Date.now()), todo };
+  const job = { id: jobs.length + 1, repo: name, ns: env.name, kind, running: true, failed: false, text: "", at: Date.now(), started: iso(Date.now()), marks: [], todo };
   jobs.push(job);
   if (kind === "deploy") env.deploys[name] = { state: "running", reason: "", applied: false, commit: "", ref: "", started: iso(Date.now()), ended: "", ...attempt };
   return { id: job.id };
@@ -111,6 +119,8 @@ function advance(job) {
     } else {
       job.at += wait * 1000;
       job.text += what.replace(/^==>/, "==> " + iso(job.at)) + "\n";
+      if (what.startsWith("==>")) job.marks.push([what.slice(4), rounded(job.at, 100)]);
+      if (what === "==> Done") keepTimes(env, job);
     }
     job.todo.shift();
   }
@@ -118,6 +128,14 @@ function advance(job) {
   if (!env || job.kind !== "deploy") return;
   env.logs[job.repo] = job.text;
   if (!job.running) Object.assign(env.deploys[job.repo], { ended: iso(job.at), state: job.failed ? "failed" : "done", reason: job.failed ? /^error: (.*)$/m.exec(job.text)[1] : "" });
+}
+// As internal/deploy/stopwatch.go: a step lasts until the next one begins.
+function keepTimes(env, job) {
+  const steps = job.marks.slice(0, -1).map(([name, from], i) => ({ name, ms: job.marks[i + 1][1] - from }));
+  const list = env.times[job.repo] ||= [], total = t => seconds(t.steps.reduce((ms, s) => ms + s.ms, 0));
+  const before = list[0] ? `, and ${total(list[0])} the time before` : "";
+  remember(list, { at: iso(job.at), steps });
+  job.text += [`took ${total(list[0])}${before}`, ...steps.map(s => seconds(s.ms).padStart(8) + "  " + s.name)].join("\n") + "\n";
 }
 function deploy(env, r, ref) {
   const mine = w => w.infra || w.repo === r.name;
@@ -142,7 +160,7 @@ function deploy(env, r, ref) {
   if (woken) todo.push([0.3, "==> Wake what this needs"]);
   todo.push([0, () => !scaled(env).some(w => w.infra ? needsPart(r.name, w) && (w.queued || w.waking) : w.repo === r.name && w.queued)]);
   todo.push([0.3, "==> Build service"], [0.7, "#1 load build definition from Dockerfile"], [1.2, "#5 [build 2/3] COPY . ."], [1.6, "#6 [build 3/3] RUN make"], [2, "#8 pushing " + image + ":dev"],
-    [0.8, "==> Set the image"], [0, "+ cd k8s && kustomize edit set image service=${PLOCEUS_BUILD_SERVICE_IMAGE}"],
+    [0.8, "==> Start the deploy commands"], [0.4, "==> Set the image"], [0, "+ cd k8s && kustomize edit set image service=${PLOCEUS_BUILD_SERVICE_IMAGE}"],
     [0.6, "==> Apply"], [0, "+ kubectl apply -k k8s"], ...apps.flatMap(a => [[0.2, `service/${a} ${same ? "unchanged" : "configured"}`], [0, `deployment.apps/${a} ${same ? "unchanged" : "configured"}`]]),
     [0.2, () => { env.deploys[r.name].applied = true; same ? env.repos[r.name].at = iso(Date.now()) : putRepo(env, r, ref, Date.now(), 5000, attempt.commit); }], [0, "==> Wait until it runs"],
     ...apps.filter(a => a === "orders-worker").map(a => [0, `note: ${a}: no readiness probe on container ${a}; a container without one counts as ready as soon as it starts, so add a readinessProbe`]),
@@ -155,6 +173,7 @@ function destroy(env, name) {
   return start(env, name, "destroy", [...gone.map(w => [0.8, `deployment.apps "${w.name}" deleted`]), [0.6, () => {
     delete env.repos[name];
     delete env.deploys[name];
+    delete env.times[name];
     const needs = Object.keys(env.repos).flatMap(n => repos.find(r => r.name === n).needs);
     env.components = env.components.filter(c => needs.includes(c));
     env.shared = env.shared.filter(c => needs.includes(c));
@@ -190,12 +209,12 @@ const yaml = (env, kind, w) => kind === "PersistentVolumeClaim"
 const summary = e => ({ name: e.name, owner: e.owner, sleepAfter: "8h", deleteAfter: "7d", persistent: e.persistent,
   deleteAt: e.deleteAt ? iso(e.deleteAt) : "", volumes: e.deleteAt ? e.workloads.filter(w => w.kind === "PersistentVolumeClaim").length : 0 });
 const shown = w => ({ name: w.name, kind: w.kind, ready: w.ready || 0, wanted: w.wanted ?? 1, asleep: !!w.asleep, infra: !!w.infra, url: w.url || "", repo: w.repo || "", phase: w.phase,
-  queued: w.queued || "", waking: !!w.waking, laptop: w.laptop || "", restarts: w.ready && w.restarts || "", noProbe: w.name === "orders-worker" ? w.name : "", trouble: w.trouble && !w.asleep ? { state: "Crashing", reason: `${w.name}-7d9f6c5b8-${w.pod} ${w.trouble}` } : { state: "", reason: "" }, created: iso(w.created), updated: iso(w.updated),
+  queued: w.queued || "", waking: !!w.waking, wakes: w.wakes || [], laptop: w.laptop || "", restarts: w.ready && w.restarts || "", noProbe: w.name === "orders-worker" ? w.name : "", trouble: w.trouble && !w.asleep ? { state: "Crashing", reason: `${w.name}-7d9f6c5b8-${w.pod} ${w.trouble}` } : { state: "", reason: "" }, created: iso(w.created), updated: iso(w.updated),
   memory: w.size ? `${w.name} requests ${w.size} MiB${w.infra ? "" : " (set by Ploceus)"}, used up to ${Math.round(w.size * 0.8)} MiB` : "" });
 // As internal/ui/ui.go works it out: a failed deploy that was applied, and everything of it runs by now.
 const outcome = (env, name, d) => d.state === "failed" && d.applied && own(env, name).length && own(env, name).every(w => w.ready && !waiting(w)) ? { ...d, state: "recovered" } : d;
 const view = e => ({ last: iso(e.last), infra: { chart: "", version: e.components.length ? version : "", components: e.components, shared: e.shared },
-  workloads: e.workloads.map(shown), repos: e.repos, deploys: Object.fromEntries(Object.entries(e.deploys).map(([name, d]) => [name, outcome(e, name, d)])), local: { on: e.linked, here: e.linked, ports: e.linked ? ports(e) : {} } });
+  workloads: e.workloads.map(shown), repos: e.repos, deploys: Object.fromEntries(Object.entries(e.deploys).map(([name, d]) => [name, outcome(e, name, d)])), times: e.times, local: { on: e.linked, here: e.linked, ports: e.linked ? ports(e) : {} } });
 
 const actions = {
   create: (env, { ns, owner }) => { if (envs[ns] && envs[ns].owner !== owner) throw new Error(`environment "${ns}" belongs to ${envs[ns].owner}`); touch(envs[ns] || newEnv(ns, owner)); },

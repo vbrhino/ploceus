@@ -353,7 +353,7 @@ func (r *replacement) do(m lease.Move, w, d *kube.Workload) error {
 		_, err := r.Cluster.Run(nil, "delete", "deployment", lease.DevName(r.Name), "--ignore-not-found", "--wait=false")
 		return err
 	case lease.RestoreOriginal:
-		return lease.Apply(r.Cluster, lease.GiveBack(*w, time.Now()))
+		return lease.Apply(r.Cluster, lease.GiveBack(*w, r.Cluster.TimeOrLocal()))
 	}
 	return nil
 }

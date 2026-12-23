@@ -112,7 +112,7 @@ function tree(ns) {
     const status = job?.running ? ["wait", job.kind === "destroy" ? "Removing" : "Deploying"] : job?.failed ? ["bad", "Failed"] : deploy?.state !== "running" && children.length && children.every(c => c.status[1] === "Sleeping") ? ["", "Sleeping"]
       : endings[deploy?.state] ? endings[deploy.state]
       : children.some(c => c.w.laptop) ? ["wait", "On a laptop"] : children.some(c => c.status[0] === "bad") ? ["bad", "Has a problem"] : children.some(c => c.status[0] === "wait") ? ["wait", "Starting"] : ["ok", "Live"];
-    return { key: "env/" + name, name, kind: "Repo", status, job, deploy, record: v.repos[name], children };
+    return { key: "env/" + name, name, kind: "Repo", status, job, deploy, record: v.repos[name], times: v.times[name], children };
   });
   const infra = v.workloads.filter(w => w.infra && !w.repo).map(leaf);
   if (infra.length) nodes.push({ key: "infra", name: "Infra", kind: "Version " + v.infra.version, children: infra,
@@ -246,19 +246,33 @@ function detail(ns) {
     (node.record?.created || w?.created) && ["Created", [ago(node.record?.created || w.created)]], (node.record?.at || w?.updated) && ["Updated", [ago(node.record?.at || w.updated)]]].filter(Boolean);
   const told = env && !busy && deployNews(node), recovered = node.deploy?.state === "recovered";
   const news = [told, ...causes(node)].filter(Boolean);
-  const tabs = node.key === "infra" || w?.kind === "PersistentVolumeClaim" ? (w ? ["yaml"] : []) : ["logs", "yaml"];
+  const tabs = node.key === "infra" || w?.kind === "PersistentVolumeClaim" ? (w ? ["yaml"] : []) : w?.kind === "Job" ? ["logs", "yaml"] : ["logs", "times", "yaml"];
   const tab = tabs.includes(state.tab) ? state.tab : tabs[0];
   const pane = same && box.querySelector(".pane") || el("div", { className: "pane" });
   box.replaceChildren(el("header", {}, el("h2", { textContent: node.name }), badge(node.status), actions.some(Boolean) && el("div", { className: "do" }, actions)),
     ...news.map(text => el("p", { className: recovered && text === told ? "why ok" : "why", textContent: text })),
     el("dl", { className: "facts" }, facts.map(([t, d]) => el("div", {}, el("dt", { textContent: t }), el("dd", {}, d)))),
-    tabs.length ? el("div", { className: "tabs", role: "tablist" }, tabs.map(t => button(t === "logs" ? "Logs" : "YAML", "", () => { state.tab = t; detail(ns); }, { role: "tab", "aria-selected": String(t === tab) }))) : "",
+    tabs.length ? el("div", { className: "tabs", role: "tablist" }, tabs.map(t => button({ logs: "Logs", times: "Times", yaml: "YAML" }[t], "", () => { state.tab = t; detail(ns); }, { role: "tab", "aria-selected": String(t === tab) }))) : "",
     tabs.length ? pane : "");
+  if (tab === "times") return pane.replaceChildren(timesTable(env ? node.times : w.wakes));
   if (same || !tabs.length) return;
   const mine = ++token, live = () => mine === token && pane.isConnected;
   const load = tab === "yaml" ? env ? showText(pane, async () => node.record?.manifest || "") : showText(pane, async () => (await api(nsPath(ns, `/yaml/${w.kind}/${encodeURIComponent(w.name)}`))).output)
     : env ? deployLogs(pane, ns, node, live) : workloadLogs(pane, ns, w, live);
   load.catch(e => { if (live()) pane.replaceChildren(el("div", { className: "empty", textContent: e.message })); });
+}
+
+// Where the time of the last deploys or wakes went: a row per step, a column per time, the latest first.
+function timesTable(list) {
+  if (!list?.length) return el("div", { className: "empty", textContent: "Nothing measured yet." });
+  const names = [...new Set(list.flatMap(t => t.steps.map(s => s.name)))];
+  const sum = steps => steps.length ? (steps.reduce((ms, s) => ms + s.ms, 0) / 1000).toFixed(1) + " s" : "";
+  const row = (title, cells) => el("tr", {}, el("th", { scope: "row", textContent: title }), cells.map(c => el("td", { textContent: c })));
+  const open = steps => steps.length === 1 && steps[0].name === "In the queue"; // a wake that never ran has no total
+  return el("div", { className: "scroll", tabIndex: 0 }, el("table", { className: "times" },
+    el("thead", {}, el("tr", {}, el("th", { scope: "col", textContent: "Step" }), list.map(t => el("th", { scope: "col", textContent: ago(t.at) })))),
+    el("tbody", {}, names.map(n => row(n, list.map(t => sum(t.steps.filter(s => s.name === n)))))),
+    el("tfoot", {}, row("Total", list.map(t => open(t.steps) ? "" : sum(t.steps))))));
 }
 
 async function showText(pane, get) {

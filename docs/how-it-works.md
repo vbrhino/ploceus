@@ -8,6 +8,8 @@ All state is in the cluster, on the objects themselves. There is no database, an
 
 What runs of a repository is in the ConfigMap `ploceus-repos`: commit, manifest and what was applied. `destroy` and `wake` go by it, and only a deploy whose commands succeeded changes it. How the last deploy ended is in `ploceus-deploys`.
 
+The time per step of the last five deploys that succeeded is in `ploceus-times`, one entry per repository; `destroy` removes it. A deploy whose entry was taken over or removed keeps none.
+
 A deploy renews its entry every 30 seconds, by the clock of the cluster. After two minutes without that it no longer counts as running.
 
 A deploy begins only when no other one of the repository runs, and that write carries the `resourceVersion` that was read. One that finds its entry taken over, because its machine slept, or removed by `destroy`, stops after its step; it also looks right before its deploy commands. `destroy` removes the entry, unless another deploy started since `destroy` began.
@@ -21,6 +23,8 @@ A team that wakes everything at once overloads the nodes. So waking is a request
 - Only when a node has room: below 80% CPU, and below 85% memory with the new workload and the starts in progress included.
 
 What waits says why, in the UI and in `ploceus status`.
+
+The waker notes on every workload, in the annotation `ploceus.dev/wakes`, how long it waited and how long its start took, the last five times. It writes this in the patches that start the workload and end the start.
 
 ## Measured memory
 

@@ -107,6 +107,15 @@ func (k Cluster) Time() (time.Time, error) {
 	return time.Parse(time.RFC3339, out)
 }
 
+// TimeOrLocal is Time, and ours when the cluster can't be asked: for a stamp that only measures, where going on matters more.
+func (k Cluster) TimeOrLocal() time.Time {
+	now, err := k.Time()
+	if err != nil {
+		return time.Now()
+	}
+	return now
+}
+
 // Environ drops proxies and any other cluster configuration.
 func (k Cluster) Environ() []string {
 	var keep []string

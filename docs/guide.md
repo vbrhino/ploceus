@@ -30,6 +30,8 @@ deploy:
 
 `ploceus check <dir>` tells whether it is valid.
 
+A deploy that succeeds ends with the time each of its steps took, and how long the one before it took. In the UI the tab Times of a repository compares the last five.
+
 When no Deployment or StatefulSet changed, nothing restarts; to have pods pick up a changed ConfigMap, put a hash of it in its name, as kustomize's `configMapGenerator` does.
 
 "Done" means that every service is ready. Kubernetes can only tell with a readiness probe; a container without one counts as ready as soon as it starts. A deploy and the UI name the containers that lack one.
@@ -126,6 +128,8 @@ A service that wakes waits for the infra its own repository lists under `needs`.
 | Sleep, wake | `ploceus sleep -n demo`, `ploceus wake -n demo` |
 | Never sleep or delete | `ploceus env persist demo` |
 | Call off a deletion | `ploceus env extend demo` |
+
+`wake` ends with how long each workload waited in the queue and then took to start; a deploy says the same once what it woke is ready. The tab Times of a workload in the UI keeps the last five wakes; these are exact to about three seconds, and one that was cut off has no total.
 
 An environment sleeps after 8 hours without use, and is deleted with its volumes after 7 days asleep. The date is announced 3 days ahead, in the UI and in `ploceus env list`. Any use of the environment calls it off.
 

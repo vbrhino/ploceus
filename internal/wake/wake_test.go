@@ -163,7 +163,7 @@ func TestQueueTakesInfraBeforeServices(t *testing.T) {
 			consumers: map[string]kube.Needs{"shop": {Needs: []string{"cache"}}},
 			workloads: map[string][]string{"cache": {"deployment.apps/redis"}, "sql": {"statefulset.apps/postgres"}},
 		}
-		_, err := queue(kube.Cluster{NS: "alpha"}, "", use, "now")
+		_, err := queue(kube.Cluster{NS: "alpha"}, "", use, func() string { return "now" })
 		raw, _ := os.ReadFile(filepath.Join(dir, "patched"))
 		if got := strings.ReplaceAll(strings.TrimSpace(string(raw)), "\n", ","); got != c.want || (err != nil) != (c.broken != "nothing") {
 			t.Errorf("%s: changed %q, err %v", name, got, err)
