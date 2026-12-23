@@ -29,16 +29,6 @@ func settled(w kube.Workload) bool {
 	return s.UpdatedReplicas >= wanted && s.Replicas <= wanted
 }
 
-// newest picks the latest pod of a workload: an older one that crashed says nothing about this deploy.
-func newest(pods []kube.Pod, workload string) (found kube.Pod) {
-	for _, p := range pods {
-		if strings.HasPrefix(p.Metadata.Name, workload+"-") && p.Metadata.CreationTimestamp >= found.Metadata.CreationTimestamp {
-			found = p
-		}
-	}
-	return found
-}
-
 // steady means every container of a pod is ready, never restarted and has been running longer than steadyFor.
 func steady(p kube.Pod, now time.Time) bool {
 	if p.Metadata.DeletionTimestamp != nil || len(p.Status.ContainerStatuses) == 0 {
@@ -132,13 +122,14 @@ func awaitReady(k kube.Cluster, out io.Writer, resources []string) error {
 			return err
 		}
 		var mine, waiting []string
+		var late []kube.Workload
 		for _, w := range all {
 			if !slices.Contains(resources, kube.ResourceName(w.Kind, w.Metadata.Name)) || w.Replicas() == 0 {
 				continue
 			}
 			mine = append(mine, w.Metadata.Name)
 			if !settled(w) {
-				waiting = append(waiting, w.Metadata.Name)
+				waiting, late = append(waiting, w.Metadata.Name), append(late, w)
 			}
 		}
 		if len(mine) == 0 {
@@ -157,9 +148,9 @@ func awaitReady(k kube.Cluster, out io.Writer, resources []string) error {
 			return err
 		}
 		line, hopeless := "waiting for "+strings.Join(waiting, ", "), false
-		for _, name := range waiting {
-			if reason, gone := newest(l.Items, name).Trouble(); reason != "" {
-				line, hopeless = line+"; "+reason, hopeless || gone
+		for _, w := range late {
+			if t := w.Trouble(l.Items, nil); t.State != "" {
+				line, hopeless = line+"; "+t.Reason, hopeless || t.Hopeless
 			}
 		}
 		if hopeless { // the pods of this deploy may still have to appear, so don't judge at first sight

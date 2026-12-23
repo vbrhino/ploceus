@@ -51,6 +51,7 @@ type Workload struct {
 	Status struct {
 		ObservedGeneration, Replicas, ReadyReplicas, UpdatedReplicas int
 		CurrentRevision, UpdateRevision                              string
+		Conditions                                                   []struct{ Type, Status, Message string }
 	}
 }
 

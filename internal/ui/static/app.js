@@ -68,13 +68,14 @@ const last = () => { const n = localStorage.getItem("ns"); return state.envs.som
 /* Model: the tree on the left */
 const kinds = { PersistentVolumeClaim: "Volume" };
 function workloadStatus(w) {
-  if (w.kind === "Job") return [{ Completed: "ok", Failed: "bad" }[w.phase] || "wait", w.phase];
+  const trouble = w.trouble.state && [["Crashing", "Can't start"].includes(w.trouble.state) ? "bad" : "wait", w.trouble.state];
+  if (w.kind === "Job") return w.phase === "Running" && trouble || [{ Completed: "ok", Failed: "bad" }[w.phase] || "wait", w.phase];
   if (w.kind === "PersistentVolumeClaim") return w.phase === "Bound" ? ["ok", "Bound"] : ["wait", w.phase];
   if (w.laptop) return ["wait", "On a laptop"];
   if (w.queued) return ["wait", "Queued"];
   if (w.asleep) return ["", "Sleeping"];
   if (w.wanted === 0) return ["", "Scaled to 0"];
-  return w.ready >= w.wanted ? ["ok", "Running"] : ["wait", "Starting"];
+  return trouble || (w.ready >= w.wanted ? ["ok", "Running"] : ["wait", "Starting"]);
 }
 // How the last deploy ended, when that is news. What runs now is on the parts themselves.
 const endings = { running: ["wait", "Deploying"], failed: ["bad", "Deploy failed"], unfinished: ["bad", "Deploy unfinished"], left: ["bad", "Not fully removed"] };
@@ -85,6 +86,11 @@ function deployNews(d, record) {
   if (d?.state === "unfinished") return `The last deploy (${version(d)}) started ${ago(d.started)} and never ended. Deploy again to finish it.`;
   return "";
 }
+// Why parts don't run. On the page of their repository a reason has to say which part it is about.
+function causes(node) {
+  return (node.children || [node]).filter(c => c.w?.trouble.reason)
+    .map(({ name, w: { trouble: { reason } } }) => !node.children || reason.startsWith(name) ? reason : `${name}: ${reason}`);
+}
 function tree(ns) {
   const latest = {}; // a volume of a StatefulSet is called <claim>-<StatefulSet>-<number>
   const v = { ...state.view, workloads: state.view.workloads.map(w => {
@@ -92,8 +98,8 @@ function tree(ns) {
     const owner = state.view.workloads.find(s => s.kind === "StatefulSet" && /-\d+$/.test(w.name) && w.name.replace(/-\d+$/, "").endsWith("-" + s.name));
     return owner ? { ...w, repo: owner.repo, infra: owner.infra } : w;
   }).sort((a, b) => (a.kind === "PersistentVolumeClaim") - (b.kind === "PersistentVolumeClaim")) };
-  // Once a deploy has begun, the environment knows how it ended, wherever it was started.
-  for (const j of state.jobs) if (j.ns === ns) latest[j.repo] = j.kind === "deploy" && !j.running && j.began && v.deploys[j.repo] ? undefined : j;
+  // The environment knows how a deploy ended once it began, but its entry may still be that of an earlier one.
+  for (const j of state.jobs) if (j.ns === ns) latest[j.repo] = j.kind === "deploy" && !j.running && j.began && new Date(v.deploys[j.repo]?.started) >= new Date(j.started) ? undefined : j;
   const names = new Set([...Object.keys(v.repos), ...Object.keys(v.deploys), ...Object.values(latest).filter(j => j?.running || (j?.failed && j.kind === "deploy")).map(j => j.repo)]);
   const leaf = w => ({ key: w.kind + "/" + w.name, name: w.name, kind: kinds[w.kind] || w.kind, status: workloadStatus(w), w });
   const nodes = [...names].sort().map(name => {
@@ -102,12 +108,12 @@ function tree(ns) {
     if (deploy?.applied && deploy.state !== "running" && !v.repos[name]) deploy = { ...deploy, state: "left" }; // destroy takes the record of what runs first
     const status = job?.running ? ["wait", job.kind === "destroy" ? "Removing" : "Deploying"] : job?.failed ? ["bad", "Failed"] : deploy?.state !== "running" && children.length && children.every(c => c.status[1] === "Sleeping") ? ["", "Sleeping"]
       : endings[deploy?.state] ? endings[deploy.state]
-      : children.some(c => c.w.laptop) ? ["wait", "On a laptop"] : children.some(c => c.status[0] === "wait") ? ["wait", "Starting"] : ["ok", "Live"];
+      : children.some(c => c.w.laptop) ? ["wait", "On a laptop"] : children.some(c => c.status[0] === "bad") ? ["bad", "Has a problem"] : children.some(c => c.status[0] === "wait") ? ["wait", "Starting"] : ["ok", "Live"];
     return { key: "env/" + name, name, kind: "Repo", status, job, deploy, record: v.repos[name], children };
   });
   const infra = v.workloads.filter(w => w.infra && !w.repo).map(leaf);
   if (infra.length) nodes.push({ key: "infra", name: "Infra", kind: "Version " + v.infra.version, children: infra,
-    status: infra.some(c => c.status[0] === "wait") ? ["wait", "Starting"] : infra.every(c => c.status[1] === "Sleeping") ? ["", "Sleeping"] : ["ok", "Live"] });
+    status: infra.some(c => c.status[0] === "bad") ? ["bad", "Has a problem"] : infra.some(c => c.status[0] === "wait") ? ["wait", "Starting"] : infra.every(c => c.status[1] === "Sleeping") ? ["", "Sleeping"] : ["ok", "Live"] });
   return nodes.concat(v.workloads.filter(w => !w.infra && !w.repo).map(leaf));
 }
 const find = (nodes, key) => nodes.flatMap(n => [n, ...(n.children || [])]).find(n => n.key === key);
@@ -211,7 +217,7 @@ function toggleMenu(ns) {
 let token = 0;
 function detail(ns) {
   const nodes = tree(ns), node = find(nodes, route().key) || nodes[0], box = $("detail");
-  const stamp = JSON.stringify([ns, node ? { ...node, children: node.children?.map(c => [c.key, c.w.url]) } : [state.view.last, state.envs.find(e => e.name === ns)], state.tab]);
+  const stamp = JSON.stringify([ns, node ? { ...node, children: node.children?.map(c => [c.key, c.w.url, c.w.trouble.reason]) } : [state.view.last, state.envs.find(e => e.name === ns)], state.tab]);
   if (stamp === detail.shown) return;
   const same = detail.key === ns + "/" + node?.key + "/" + state.tab + "/" + (node?.job?.id || "") + "/" + (node?.record?.at || "") + "/" + (node?.deploy?.ended || "");
   detail.shown = stamp;
@@ -235,12 +241,12 @@ function detail(ns) {
     node.key === "infra" && ["Version", [state.view.infra.version]], node.key === "infra" && ["Parts", [state.view.infra.components.join(", ") || "none"]],
     node.key === "infra" && state.view.infra.shared?.length > 0 && ["Shared", [state.view.infra.shared.join(", ") + " (one copy for all environments)"]],
     (node.record?.created || w?.created) && ["Created", [ago(node.record?.created || w.created)]], (node.record?.at || w?.updated) && ["Updated", [ago(node.record?.at || w.updated)]]].filter(Boolean);
-  const news = env && !busy ? deployNews(node.deploy, node.record) : "";
+  const news = [env && !busy && deployNews(node.deploy, node.record), ...causes(node)].filter(Boolean);
   const tabs = node.key === "infra" || w?.kind === "PersistentVolumeClaim" ? (w ? ["yaml"] : []) : ["logs", "yaml"];
   const tab = tabs.includes(state.tab) ? state.tab : tabs[0];
   const pane = same && box.querySelector(".pane") || el("div", { className: "pane" });
   box.replaceChildren(el("header", {}, el("h2", { textContent: node.name }), badge(node.status), actions.some(Boolean) && el("div", { className: "do" }, actions)),
-    news && el("p", { className: "why", textContent: news }),
+    ...news.map(text => el("p", { className: "why", textContent: text })),
     el("dl", { className: "facts" }, facts.map(([t, d]) => el("div", {}, el("dt", { textContent: t }), el("dd", {}, d)))),
     tabs.length ? el("div", { className: "tabs", role: "tablist" }, tabs.map(t => button(t === "logs" ? "Logs" : "YAML", "", () => { state.tab = t; detail(ns); }, { role: "tab", "aria-selected": String(t === tab) }))) : "",
     tabs.length ? pane : "");

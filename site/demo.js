@@ -47,7 +47,7 @@ function touch(env) { env.last = Date.now(); env.deleteAt = 0; }
 function put(env, name, more, at, startsIn) {
   let w = env.workloads.find(x => x.name === name);
   if (!w) env.workloads.push(w = { name, kind: "Deployment", infra: false, repo: "", url: "", phase: "", laptop: "", queued: "", waking: false, asleep: false, created: at, ...more });
-  Object.assign(w, { updated: at, wanted: 1, ready: 0, readyAt: at + startsIn, pod: hex(5) });
+  Object.assign(w, { trouble: "", updated: at, wanted: 1, ready: 0, readyAt: at + startsIn, pod: hex(5) });
   env.workloads.sort(byName);
 }
 function putParts(env, needs, at, startsIn) {
@@ -79,7 +79,7 @@ function wake(env, only = () => true) {
 const needsPart = (repo, w) => repos.find(r => r.name === repo).needs.includes(w.name);
 function tick(env) {
   const now = Date.now(), all = scaled(env);
-  for (const w of all) if (waiting(w) && now >= w.readyAt) Object.assign(w, { ready: w.wanted, waking: false });
+  for (const w of all) if (waiting(w) && now >= w.readyAt) Object.assign(w, { ready: w.wanted, waking: false, trouble: "" });
   const blockers = all.filter(w => w.infra && (w.queued || w.waking));
   let busy = all.some(w => !w.infra && w.waking), full = "";
   for (const w of all.filter(w => w.queued && now - w.queuedAt > 2500).sort((a, b) => b.infra - a.infra)) {
@@ -96,7 +96,7 @@ function tick(env) {
 /* A job is a list of [seconds to wait, line or action]. An action that returns false is tried again. */
 function start(env, name, kind, todo, attempt) {
   if (jobs.some(j => j.running && j.repo === name && j.ns === env.name)) throw new Error("this repo already has a running job here");
-  const job = { id: jobs.length + 1, repo: name, ns: env.name, kind, running: true, failed: false, text: "", at: Date.now(), todo };
+  const job = { id: jobs.length + 1, repo: name, ns: env.name, kind, running: true, failed: false, text: "", at: Date.now(), started: iso(Date.now()), todo };
   jobs.push(job);
   if (kind === "deploy") env.deploys[name] = { state: "running", reason: "", applied: false, commit: "", ref: "", started: iso(Date.now()), ended: "", ...attempt };
   return { id: job.id };
@@ -189,7 +189,7 @@ const yaml = (env, kind, w) => kind === "PersistentVolumeClaim"
 const summary = e => ({ name: e.name, owner: e.owner, sleepAfter: "8h", deleteAfter: "7d", persistent: e.persistent,
   deleteAt: e.deleteAt ? iso(e.deleteAt) : "", volumes: e.deleteAt ? e.workloads.filter(w => w.kind === "PersistentVolumeClaim").length : 0 });
 const shown = w => ({ name: w.name, kind: w.kind, ready: w.ready || 0, wanted: w.wanted ?? 1, asleep: !!w.asleep, infra: !!w.infra, url: w.url || "", repo: w.repo || "", phase: w.phase,
-  queued: w.queued || "", waking: !!w.waking, laptop: w.laptop || "", created: iso(w.created), updated: iso(w.updated),
+  queued: w.queued || "", waking: !!w.waking, laptop: w.laptop || "", trouble: w.trouble && !w.asleep ? { state: "Crashing", reason: `${w.name}-7d9f6c5b8-${w.pod} ${w.trouble}` } : { state: "", reason: "" }, created: iso(w.created), updated: iso(w.updated),
   memory: w.size ? `${w.name} requests ${w.size} MiB${w.infra ? "" : " (set by Ploceus)"}, used up to ${Math.round(w.size * 0.8)} MiB` : "" });
 const view = e => ({ last: iso(e.last), infra: { chart: "", version: e.components.length ? version : "", components: e.components, shared: e.shared },
   workloads: e.workloads.map(shown), repos: e.repos, deploys: e.deploys, local: { on: e.linked, here: e.linked, ports: e.linked ? ports(e) : {} } });
@@ -220,7 +220,7 @@ function answer(path, query, body) {
   if (body) return;
   if (root === "catalog") return catalog;
   if (root === "branches") return repos.find(r => r.name === query.get("repo"))?.branches || [];
-  if (root === "jobs" && !name) return jobs.map(({ id, repo, ns, kind, running, failed, text }) => ({ id, repo, ns, kind, running, failed, began: text.includes("==> ") }));
+  if (root === "jobs" && !name) return jobs.map(({ id, repo, ns, kind, running, failed, started, text }) => ({ id, repo, ns, kind, running, failed, started, began: text.includes("==> ") }));
   const job = root === "jobs" && jobs[name - 1];
   if (job) return { running: job.running, failed: job.failed, next: job.text.length, text: job.text.slice(Number(query.get("from"))) };
   if (root !== "environments") return;
@@ -260,11 +260,17 @@ function seed(name, age, idle, deployed) {
   tick(env);
   return env;
 }
-const dev = seed("sam-dev", 6 * day, 4 * minute, [["orders", "feature/split-delivery", 3 * hour], ["shop", "main", 26 * hour]]);
+const dev = seed("sam-dev", 6 * day, 4 * minute, [["orders", "feature/split-delivery", 3 * hour], ["payments", "main", 5 * minute], ["shop", "main", 26 * hour]]);
 Object.assign(dev.workloads.find(w => w.name === "orders-api"), { ready: 0, wanted: 0, laptop: `on laptop sam-laptop since ${iso(Date.now() - 40 * minute)}` });
 // A failed deploy leaves what ran.
 dev.deploys.shop = { state: "failed", reason: 'deploy command "Apply": exit status 1', applied: false, commit: hex(40), ref: "feature/checkout", started: iso(Date.now() - 21 * minute), ended: iso(Date.now() - 20 * minute) };
 dev.logs.shop = `==> ${iso(Date.now() - 21 * minute)} Read manifest\n1 images, 2 deploy commands\n==> ${iso(Date.now() - 20 * minute)} Apply\n+ kubectl apply -k k8s\nerror: no objects passed to apply\nerror: deploy command "Apply": exit status 1\n==> ${iso(Date.now() - 20 * minute)} Failed\n`;
+// One service crashes, until what it waits for is there.
+const crash = "crashed 5 times: exit code 1";
+const payments = dev.workloads.find(w => w.name === "payments");
+Object.assign(payments, { ready: 0, readyAt: Date.now() + 1.5 * minute, trouble: crash });
+Object.assign(dev.deploys.payments, { state: "failed", reason: `deployed, but not running: payments; payments-7d9f6c5b8-${payments.pod} ${crash}` });
+dev.logs.payments = dev.logs.payments.replace(/==> (\S+) Done\n+$/, `error: ${dev.deploys.payments.reason}\n==> $1 Failed\n`);
 const old = seed("sam-test", 40 * day, 16 * day, [["reports", "main", 16 * day]]);
 sleep(old);
 old.deleteAt = Date.now() + 2 * day;

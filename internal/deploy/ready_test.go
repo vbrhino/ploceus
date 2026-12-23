@@ -9,18 +9,6 @@ import (
 	"github.com/vbrhino/ploceus/internal/kube"
 )
 
-func TestOldCrashSaysNothingAboutTheNewVersion(t *testing.T) {
-	var pods []kube.Pod
-	raw := `[{"metadata":{"name":"app-old-1","creationTimestamp":"2030-01-01T00:00:00Z"},"status":{"containerStatuses":[{"restartCount":9,"lastState":{"terminated":{"exitCode":1}}}]}},
-	 {"metadata":{"name":"app-new-1","creationTimestamp":"2030-01-01T01:00:00Z"},"status":{"containerStatuses":[{"state":{"running":{}}}]}}]`
-	if err := json.Unmarshal([]byte(raw), &pods); err != nil {
-		t.Fatal(err)
-	}
-	if reason, _ := newest(pods, "app").Trouble(); reason != "" {
-		t.Errorf("judged on the old pod: %s", reason)
-	}
-}
-
 func TestUndisturbedOnlyWhenNothingRestarts(t *testing.T) {
 	const (
 		app     = `{"kind":"Deployment","metadata":{"name":"app","uid":"u1","generation":3},"status":{"observedGeneration":3,"replicas":1,"readyReplicas":1,"updatedReplicas":1}}`

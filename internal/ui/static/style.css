@@ -42,7 +42,7 @@ input::placeholder{color:var(--soft)}
 .head .state{display:flex;align-items:center;gap:7px;margin-left:auto;color:var(--text)}
 .part{min-height:44px;padding:9px 14px;font-size:14.5px}.part b{font-weight:550}.nest>.pick+.pick{border-top:1px solid var(--line)}
 #right{min-width:0;min-height:0;padding:20px 24px 24px 12px;display:flex;flex-direction:column;gap:12px}
-#detail{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--raised);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+#detail{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--raised);border:1px solid var(--line);border-radius:14px;overflow:auto}
 #detail>header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:18px 22px 10px}#detail>header h2{font-size:21px}#detail>header .do{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
 .facts{display:grid;gap:5px;padding:4px 22px 14px;margin:0}.facts div{display:grid;grid-template-columns:104px minmax(0,1fr);gap:12px}.facts dt{color:var(--soft)}.facts dd{margin:0;overflow-wrap:anywhere}.facts dd a{display:block}
 .tabs{display:flex;gap:18px;padding:0 22px;border-bottom:1px solid var(--line)}.tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:0 2px;color:var(--soft)}.tabs button[aria-selected=true]{color:var(--text);border-color:var(--accent)}

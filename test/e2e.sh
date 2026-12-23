@@ -329,6 +329,35 @@ ui() {
   is "workload logs name pod and container on every line" "$(grep -c . "$T/ui-$R/logs" | sed 's/^0$/none/')" "$(grep -c '^\[pod/demo-api-.*/service\] 20' "$T/ui-$R/logs")"
   is "YAML of a workload, never of a secret" "$(curl -s "$base/api/environments/$ns/yaml/Deployment/demo-api" | jq -r .output | grep -c '^kind: Deployment')$(curl -s -o /dev/null -w '%{http_code}' "$base/api/environments/$ns/yaml/Secret/ploceus-variables")" 1400
   is "restart a workload" "$(post '{"action":"restart","workload":"demo-api"}')" 200
+  kubectl -n "$ns" apply -f - >/dev/null <<'Y'
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: no-image}
+spec: {selector: {matchLabels: {a: no-image}}, template: {metadata: {labels: {a: no-image}}, spec: {containers: [{name: c, image: "registry.local:5000/not-here:1"}]}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: crash}
+spec: {selector: {matchLabels: {a: crash}}, template: {metadata: {labels: {a: crash}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sh, -c, "exit 3"]}]}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: full}
+spec: {selector: {matchLabels: {a: full}}, template: {metadata: {labels: {a: full}}, spec: {containers: [{name: c, image: "registry.k8s.io/pause:3.10", resources: {requests: {cpu: "1000"}, limits: {cpu: "1000"}}}]}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: unready}
+spec: {selector: {matchLabels: {a: unready}}, template: {metadata: {labels: {a: unready}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sleep, "99999"], readinessProbe: {exec: {command: ["false"]}, periodSeconds: 2}}]}}}
+Y
+  trouble() { curl -s "$base/api/environments/$ns" | jq -r ".workloads[]|select(.name==\"$1\").trouble|\"\(.state): \(.reason)\""; }
+  until_is "the cause of a wrong image name" "trouble no-image | grep -c \"^Can't start: .*not-here\"" 1
+  until_is "the cause of a crash" "trouble crash | grep -c '^Crashing: .*exit code 3'" 1
+  until_is "the cause of a full node" "trouble full | grep -c '^No node: .*Insufficient cpu'" 1
+  until_is "the cause of a failing probe" "trouble unready | grep -c '^Not ready: Unhealthy: '" 1
+  kubectl -n "$ns" patch deploy crash --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/command","value":["sleep","99999"]}]' >/dev/null
+  kubectl -n "$ns" rollout status deploy/crash --timeout=60s >/dev/null; until_is "a repaired service has no cause left" "trouble crash" ": "
+  kubectl -n "$ns" delete deploy no-image crash full unready >/dev/null
   is "destroy needs confirmation" "$(post '{"action":"destroy","repo":"shop"}')" 400
   deploy_ui '{"action":"destroy","repo":"shop","confirm":"shop"}' "destroy the repo"
   is "destroy forgets its last deploy" "$(kubectl -n "$ns" get cm ploceus-deploys -o jsonpath='{.data.shop}')" ""
@@ -381,7 +410,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=15 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=26 cleanup=2; do
+for e in service=15 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=31 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,cleanup}.out | grep -E '^(PASS|FAIL)'

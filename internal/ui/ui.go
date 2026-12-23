@@ -42,6 +42,7 @@ type job struct {
 	Kind    string `json:"kind"`
 	Running bool   `json:"running"`
 	Failed  bool   `json:"failed"`
+	started string // by the clock of the cluster, else by ours
 	mu      sync.Mutex
 	log     bytes.Buffer
 }
@@ -222,6 +223,8 @@ type workloadView struct {
 	Phase   string `json:"phase"` // jobs and volumes
 	Memory  string `json:"memory"`
 	Laptop  string `json:"laptop"` // where it runs instead
+
+	Trouble kube.Trouble `json:"trouble"`
 }
 
 type environmentView struct {
@@ -233,6 +236,8 @@ type environmentView struct {
 	Local     localView             `json:"local"`
 
 	attempts map[string]kube.Attempt
+	pods     []kube.Pod
+	full     map[string]kube.Workload // by resource name
 }
 
 // deployView is the last deploy of a repo, from whichever machine it was started.
@@ -269,9 +274,9 @@ type clusterObject struct {
 		Labels, Annotations     map[string]string
 	}
 	Status struct {
-		ReadyReplicas, Succeeded, Failed int
-		Phase                            string
-		Conditions                       []struct{ Type, LastUpdateTime string }
+		ReadyReplicas, Succeeded int
+		Phase                    string
+		Conditions               []struct{ Type, Status, LastUpdateTime string }
 	}
 	Data map[string]string
 	Spec struct {
@@ -294,11 +299,11 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var all struct{ Items []json.RawMessage }
-	if err := k.Get(&all, "deployments,statefulsets,jobs,persistentvolumeclaims,ingresses,configmaps"); err != nil {
+	if err := k.Get(&all, "deployments,statefulsets,jobs,pods,persistentvolumeclaims,ingresses,configmaps"); err != nil {
 		reply(w, nil, err)
 		return
 	}
-	view := environmentView{Workloads: []workloadView{}, Repos: map[string]kube.Repo{}}
+	view := environmentView{Workloads: []workloadView{}, Repos: map[string]kube.Repo{}, full: map[string]kube.Workload{}}
 	urls := map[string]string{}
 	for _, raw := range all.Items {
 		view.read(raw, urls)
@@ -313,6 +318,7 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	explain(k, view.Workloads, view.full, view.pods)
 	c := laptop.ReadConnection(k.NS)
 	view.Local = localView{On: c.Alive(), Here: c.PID == os.Getpid(), Ports: c.Ports}
 	slices.SortFunc(view.Workloads, func(a, b workloadView) int { return strings.Compare(a.Name, b.Name) })
@@ -326,6 +332,11 @@ func (view *environmentView) read(raw json.RawMessage, urls map[string]string) {
 		return
 	}
 	switch o.Kind {
+	case "Pod":
+		var pod kube.Pod
+		if json.Unmarshal(raw, &pod) == nil {
+			view.pods = append(view.pods, pod)
+		}
 	case "Ingress":
 		for _, rule := range o.Spec.Rules {
 			for _, p := range rule.HTTP.Paths {
@@ -351,31 +362,34 @@ func (view *environmentView) read(raw json.RawMessage, urls map[string]string) {
 			}
 		}
 	default:
-		view.Workloads = append(view.Workloads, viewWorkload(o, raw))
+		var full kube.Workload
+		if o.Kind != "PersistentVolumeClaim" && json.Unmarshal(raw, &full) == nil {
+			view.full[kube.ResourceName(o.Kind, o.Metadata.Name)] = full
+		}
+		view.Workloads = append(view.Workloads, viewWorkload(o, full))
 	}
 }
 
-func viewWorkload(o clusterObject, raw json.RawMessage) workloadView {
+func viewWorkload(o clusterObject, full kube.Workload) workloadView {
 	phase, updated := o.Status.Phase, o.Metadata.CreationTimestamp
 	if o.Kind == "Job" {
 		phase = "Running"
 		if o.Status.Succeeded > 0 {
 			phase = "Completed"
-		} else if o.Status.Failed > 0 {
-			phase = "Failed"
 		}
 	}
 	for _, c := range o.Status.Conditions {
 		if c.Type == "Progressing" && c.LastUpdateTime != "" {
 			updated = c.LastUpdateTime
 		}
+		// Failed pods alone don't end a job: it may be trying again.
+		if o.Kind == "Job" && c.Type == "Failed" && c.Status == "True" {
+			phase = "Failed"
+		}
 	}
 	memory := ""
 	if o.Kind == "Deployment" || o.Kind == "StatefulSet" {
-		var full kube.Workload
-		if json.Unmarshal(raw, &full) == nil {
-			memory = wake.DescribeMemory(full)
-		}
+		memory = wake.DescribeMemory(full)
 	}
 	wanted := 1
 	if o.Spec.Replicas != nil {
@@ -388,6 +402,37 @@ func viewWorkload(o clusterObject, raw json.RawMessage) workloadView {
 	return workloadView{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: o.Status.ReadyReplicas, Wanted: wanted, Memory: memory,
 		Queued: queuedReason(o.Metadata.Annotations), Waking: o.Metadata.Annotations[kube.WakingKey] != "",
 		Laptop: laptop, Asleep: o.Metadata.Annotations[kube.ReplicasKey] != "" && laptop == "", Infra: o.Metadata.Annotations["meta.helm.sh/release-name"] == kube.InfraRelease}
+}
+
+// explain adds what keeps workloads from running. Events are read only when the state of the pods leaves a question.
+func explain(k kube.Cluster, views []workloadView, full map[string]kube.Workload, pods []kube.Pod) {
+	var events struct{ Items []kube.Event }
+	asked := false
+	for i := range views {
+		v := &views[i]
+		w, known := full[kube.ResourceName(v.Kind, v.Name)]
+		if !known || v.Asleep || v.Laptop != "" || v.Wanted == 0 || v.Phase == "Completed" {
+			continue
+		}
+		v.Trouble = w.Trouble(pods, nil)
+		if v.Trouble.State == "" && waits(*v, w.Newest(pods)) {
+			if !asked { // without them there is just less to tell
+				asked = true
+				_ = k.Get(&events, "events", "--field-selector=type=Warning")
+			}
+			v.Trouble = w.Trouble(pods, events.Items)
+		}
+		v.Trouble.Reason = kube.OneLine(v.Trouble.Reason, 500)
+	}
+}
+
+// waits says whether something of a workload isn't ready yet. A job counts no ready replicas: its last pod tells.
+func waits(v workloadView, newest []kube.Pod) bool {
+	notReady := slices.ContainsFunc(newest, func(p kube.Pod) bool { _, ready := p.Runs(); return !ready })
+	if v.Kind == "Job" {
+		return v.Phase == "Running" && (len(newest) == 0 || notReady)
+	}
+	return v.Ready < v.Wanted || notReady
 }
 
 func queuedReason(a map[string]string) string {
@@ -565,6 +610,9 @@ func (u *ui) start(w http.ResponseWriter, ns, repo, kind string, args ...string)
 	j := &job{ID: len(u.jobs) + 1, Repo: repo, NS: ns, Kind: kind, Running: true}
 	u.jobs = append(u.jobs, j)
 	go func() {
+		if kind == "deploy" {
+			j.stamp()
+		}
 		cmd := exec.Command(u.exe, args...)
 		cmd.Stdout, cmd.Stderr = j, j
 		err := cmd.Run()
@@ -575,13 +623,28 @@ func (u *ui) start(w http.ResponseWriter, ns, repo, kind string, args ...string)
 	reply(w, map[string]int{"id": j.ID}, nil)
 }
 
+// stamp notes when the job started, to compare with the start of the deploy the environment remembers. Without the
+// cluster our own clock does, which can't differ much from that of a cluster on this machine: a later deploy still wins.
+func (j *job) stamp() {
+	now := time.Now()
+	if k, err := kube.Developer(j.NS); err == nil {
+		if theirs, err := k.Time(); err == nil {
+			now = theirs
+		}
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	// The deploy derives its start from a clock of whole seconds and one call to the cluster, so it can come out early.
+	j.started = now.Add(-5 * time.Second).UTC().Format(time.RFC3339)
+}
+
 func (u *ui) listJobs(w http.ResponseWriter, _ *http.Request) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	list := []map[string]any{}
 	for _, j := range u.jobs {
 		j.mu.Lock()
-		list = append(list, map[string]any{"id": j.ID, "repo": j.Repo, "ns": j.NS, "kind": j.Kind, "running": j.Running, "failed": j.Failed,
+		list = append(list, map[string]any{"id": j.ID, "repo": j.Repo, "ns": j.NS, "kind": j.Kind, "running": j.Running, "failed": j.Failed, "started": j.started,
 			"began": bytes.Contains(j.log.Bytes(), []byte("==> "))}) // from there on the environment knows it
 		j.mu.Unlock()
 	}

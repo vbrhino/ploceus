@@ -190,7 +190,7 @@ func TestRecordStaysSmall(t *testing.T) {
 	for _, r := range []string{"😀", "<", `"`, `\`} {
 		long := strings.Repeat(r, 1000)
 		stamp := "2030-01-01T00:00:00.000Z"
-		got, err := encode(kube.Attempt{Commit: strings.Repeat("a", 40), Ref: oneLine(long, refSize), Started: stamp, Seen: stamp,
+		got, err := encode(kube.Attempt{Commit: strings.Repeat("a", 40), Ref: kube.OneLine(long, refSize), Started: stamp, Seen: stamp,
 			Ended: stamp, Applied: true, Reason: reasonOf(errors.New(long), nil)})
 		if err != nil || len(got) >= 1024 {
 			t.Errorf("%s: %d bytes, %v", r, len(got), err)

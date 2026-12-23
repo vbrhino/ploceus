@@ -24,8 +24,87 @@ func TestTroubleNamesTheCause(t *testing.T) {
 		if err := json.Unmarshal([]byte(`{"metadata":{"name":"app-1"},"status":`+c.status+`}`), &p); err != nil {
 			t.Fatal(err)
 		}
-		if got, lost := p.Trouble(); (c.want == "") != (got == "") || !strings.Contains(got, c.want) || lost != c.hopeless {
-			t.Errorf("%s: %q, hopeless %v", name, got, lost)
+		if got := p.Trouble(); (c.want == "") != (got.State == "") || !strings.Contains(got.Reason, c.want) || got.Hopeless != c.hopeless {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// Catches: the trouble of a neighbour, an old version or a pod that is gone shown as that of a workload, or a real one missed.
+func TestTroubleIsThatOfTheNewestPodsOfThisWorkload(t *testing.T) {
+	const (
+		shop    = `{"kind":"Deployment","metadata":{"name":"shop","uid":"d1"}}`
+		db      = `{"kind":"StatefulSet","metadata":{"name":"db","uid":"s1"}}`
+		refused = `{"kind":"Deployment","metadata":{"name":"shop","uid":"d1"},"status":{"conditions":[{"type":"ReplicaFailure","status":"True","message":"exceeded quota: ceiling"}]}}`
+		crash   = `{"containerStatuses":[{"restartCount":2,"lastState":{"terminated":{"exitCode":7}}}]}`
+		slow    = `{"containerStatuses":[{"ready":false,"state":{"running":{"startedAt":"2030-01-01T09:00:00Z"}}}]}`
+		fine    = `{"containerStatuses":[{"ready":true,"state":{"running":{"startedAt":"2030-01-01T09:00:00Z"}}}]}`
+	)
+	const (
+		job     = `{"kind":"Job","metadata":{"name":"seed","uid":"j1"}}`
+		owner   = `{"kind":"Job","name":"seed","uid":"j1"}`
+		evicted = `{"phase":"Failed","reason":"Evicted"}`
+		failed  = `{"phase":"Failed","containerStatuses":[{"state":{"terminated":{"exitCode":7}}}]}`
+	)
+	pod := func(uid, owner, hash, made, status string) string {
+		return `{"metadata":{"name":"` + uid + `","uid":"` + uid + `","creationTimestamp":"2030-01-01T` + made + `Z","labels":{"pod-template-hash":"` + hash + `"},
+			"ownerReferences":[` + owner + `]},"status":` + status + `}`
+	}
+	set := func(name string) string { return `{"kind":"ReplicaSet","name":"` + name + `","uid":"r"}` }
+	event := func(uid, at, message string) string {
+		return `{"reason":"R","message":"` + message + `","lastTimestamp":"2030-01-01T` + at + `Z","involvedObject":{"uid":"` + uid + `"}}`
+	}
+	const (
+		rolling  = `{"kind":"Deployment","metadata":{"name":"shop","uid":"d1"},"status":{"replicas":2,"updatedReplicas":1}}`
+		pair     = `{"kind":"StatefulSet","metadata":{"name":"db","uid":"s1"},"spec":{"replicas":2}}`
+		initing  = `{"initContainerStatuses":[{"state":{"running":{"startedAt":"2030-01-01T09:00:00Z"}}}]}`
+		pulling  = `{"conditions":[{"type":"PodScheduled","status":"True","lastTransitionTime":"2030-01-01T09:00:00Z"}],"containerStatuses":[{"state":{"waiting":{"reason":"ContainerCreating"}}}]}`
+		initDone = `{"initContainerStatuses":[{"state":{"terminated":{"startedAt":"2030-01-01T09:00:00Z"}}}]}`
+	)
+	revision := func(uid, hash, made, status string) string {
+		return strings.Replace(pod(uid, `{"kind":"StatefulSet","name":"db","uid":"s1"}`, hash, made, status), "pod-template-hash", "controller-revision-hash", 1)
+	}
+	for name, c := range map[string]struct{ workload, pods, events, want string }{
+		"crash of the new version beside the old one": {shop, pod("old", set("shop-a"), "a", "08:00:00", fine) + "," + pod("new", set("shop-b"), "b", "09:00:00", crash), "", "exit code 7"},
+		"crash of the old version":                    {shop, pod("old", set("shop-a"), "a", "08:00:00", crash) + "," + pod("new", set("shop-b"), "b", "09:00:00", fine), "", ""},
+		"second replica":                              {shop, pod("one", set("shop-b"), "b", "09:00:00", crash) + "," + pod("two", set("shop-b"), "b", "09:00:01", fine), "", "exit code 7"},
+		"neighbour whose name starts the same":        {shop, pod("api", set("shop-api-b"), "b", "09:00:00", crash), "", ""},
+		"pod of a statefulset":                        {db, pod("db-0", `{"kind":"StatefulSet","name":"db","uid":"s1"}`, "", "09:00:00", crash), "", "exit code 7"},
+		"evicted, and replaced":                       {shop, pod("gone", set("shop-b"), "b", "09:00:00", evicted) + "," + pod("new", set("shop-b"), "b", "09:00:01", fine), event("gone", "09:00:00", "low on memory"), ""},
+		"killed with its node, and replaced":          {shop, pod("gone", set("shop-b"), "b", "09:00:00", failed) + "," + pod("new", set("shop-b"), "b", "09:00:01", fine), "", ""},
+		"job that runs again":                         {job, pod("one", owner, "", "09:00:00", failed) + "," + pod("two", owner, "", "09:00:01", slow), "", ""},
+		"job that failed":                             {job, pod("one", owner, "", "09:00:00", failed), "", "exit code 7"},
+		"no pod allowed":                              {refused, "", "", "exceeded quota"},
+		"no pod allowed for a statefulset":            {db, "", event("s1", "09:00:00", "forbidden"), "R: forbidden"},
+		"probe fails":                                 {shop, pod("p", set("shop-b"), "b", "09:00:00", slow), event("p", "09:01:00", "first") + "," + event("p", "09:02:00", "probe") + "," + event("p", "09:01:30", "between"), "R: probe"},
+		"volume came late":                            {shop, pod("p", set("shop-b"), "b", "09:00:00", slow), event("p", "08:59:59", "no volume"), ""},
+		"probe failed, healthy again":                 {shop, pod("p", set("shop-b"), "b", "09:00:00", fine), event("p", "09:01:00", "probe"), ""},
+		"event of a pod that is gone":                 {shop, pod("p", set("shop-b"), "b", "09:00:00", slow), event("gone", "09:01:00", "probe"), ""},
+		"old pod made again beside a crash":           {rolling, pod("old", set("shop-a"), "a", "09:00:01", fine) + "," + pod("new", set("shop-b"), "b", "09:00:00", strings.Replace(crash, ":2,", ":9,", 1)), "", "exit code 7"},
+		"the fix of a crash starts":                   {rolling, pod("old", set("shop-a"), "a", "08:00:00", crash) + "," + pod("new", set("shop-b"), "b", "09:00:00", slow), "", ""},
+		"old revision of a statefulset":               {db, revision("db-0", "a", "08:00:00", crash) + "," + revision("db-1", "b", "09:00:00", fine), "", ""},
+		"warning before the init container ran":       {shop, pod("p", set("shop-b"), "b", "07:00:00", initing), event("p", "08:00:00", "no node"), ""},
+		"warning before the init container done":      {shop, pod("p", set("shop-b"), "b", "07:00:00", initDone), event("p", "08:00:00", "no volume"), ""},
+		"no node at first, now pulling":               {shop, pod("p", set("shop-b"), "b", "07:00:00", pulling), event("p", "08:00:00", "no node"), ""},
+		"has a node, no volume":                       {shop, pod("p", set("shop-b"), "b", "07:00:00", pulling), event("p", "08:00:00", "no node") + "," + event("p", "09:01:00", "no volume"), "R: no volume"},
+		"no containers yet":                           {shop, pod("p", set("shop-b"), "b", "09:00:00", `{"phase":"Pending"}`), event("p", "09:01:00", "sandbox"), "R: sandbox"},
+		"pod that is going away":                      {shop, strings.Replace(pod("p", set("shop-b"), "b", "09:00:00", slow), `"uid":"p",`, `"uid":"p","deletionTimestamp":"2030-01-01T09:00:30Z",`, 1), event("p", "09:01:00", "probe"), ""},
+		"warning with an event time only":             {shop, pod("p", set("shop-b"), "b", "09:00:00", slow), strings.Replace(event("p", "09:01:00", "probe"), "lastTimestamp", "eventTime", 1), "R: probe"},
+		"refusal from before the last pod":            {pair, pod("db-0", `{"kind":"StatefulSet","name":"db","uid":"s1"}`, "", "09:00:00", fine), event("s1", "08:00:00", "forbidden"), ""},
+	} {
+		var w Workload
+		var pods []Pod
+		var events []Event
+		for raw, into := range map[string]any{c.workload: &w, "[" + c.pods + "]": &pods, "[" + c.events + " ]": &events} {
+			if err := json.Unmarshal([]byte(raw), into); err != nil {
+				t.Fatalf("%s: %v in %s", name, err, raw)
+			}
+		}
+		if got := w.Trouble(pods, events); got.Hopeless && name == "old pod made again beside a crash" {
+			t.Errorf("%s: a deploy would give up: %+v", name, got)
+		}
+		if got := w.Trouble(pods, events); (c.want == "") != (got.State == "") || !strings.Contains(got.Reason, c.want) {
+			t.Errorf("%s: %+v", name, got)
 		}
 	}
 }

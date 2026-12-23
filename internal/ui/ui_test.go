@@ -110,3 +110,103 @@ func TestListJobsSaysWhetherADeployBegan(t *testing.T) {
 		t.Errorf("%v: %s", err, res.Body)
 	}
 }
+
+// Catches: an extra call at every refresh, none when one is needed, or a view that fails without the right to read events.
+func TestEventsAreReadOnlyForWhatThePodsDoNotExplain(t *testing.T) {
+	const (
+		web    = `{"kind":"Deployment","metadata":{"name":"web","uid":"d1"},"status":{"readyReplicas":1}}`
+		slow   = `{"kind":"Deployment","metadata":{"name":"slow","uid":"d2"}}`
+		other  = `{"kind":"Deployment","metadata":{"name":"other","uid":"d3"}}`
+		crash  = `{"kind":"Deployment","metadata":{"name":"crash","uid":"d4"}}`
+		seed   = `{"kind":"Job","metadata":{"name":"seed","uid":"j1"},"status":{"failed":1}}`
+		failed = `{"kind":"Job","metadata":{"name":"old","uid":"j2"},"status":{"failed":1,"conditions":[{"type":"Failed","status":"True"}]}}`
+		seeds  = `{"kind":"Pod","metadata":{"name":"seed-2","ownerReferences":[{"uid":"j1"}]},"status":{"containerStatuses":[{"ready":true,"state":{"running":{}}}]}}`
+		broke  = `{"kind":"Pod","metadata":{"name":"crash-1","ownerReferences":[{"uid":"d4"}]},"status":{"containerStatuses":[{"restartCount":1,"lastState":{"terminated":{"exitCode":2}}}]}}`
+	)
+	const slowNew = `{"kind":"Pod","metadata":{"name":"web-2","uid":"p1","ownerReferences":[{"uid":"d1"}]},"status":{"containerStatuses":[{"ready":false,"state":{"running":{}}}]}}`
+	for name, c := range map[string]struct {
+		items, events string
+		calls         int
+	}{
+		"all explained or fine":        {strings.Join([]string{web, crash, seed, seeds, broke, failed}, ","), "", 0},
+		"ready, but the new pod isn't": {web + "," + slowNew, `printf '%s' '{"items":[{"reason":"R","message":"line one\n` + strings.Repeat("x", 600) + `","involvedObject":{"uid":"p1"}}]}'`, 1},
+		"two unexplained":              {web + "," + slow + "," + other, `echo '{"items":[{"reason":"R","message":"probe","involvedObject":{"uid":"d2"}}]}'`, 1},
+		"events can't be read":         {web + "," + slow + "," + other, `echo forbidden >&2; exit 1`, 1},
+	} {
+		dir := t.TempDir()
+		script := `#!/bin/sh
+case "$*" in
+  *jsonpath=*server*) printf https://127.0.0.1:1;;
+  *"get -o json events"*) echo "$*" >> "` + dir + `/calls"; ` + c.events + `;;
+  *) echo '{"items":[` + c.items + `]}';;
+esac`
+		for file, text := range map[string]string{"kubectl": script, "alpha.yaml": ""} {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		t.Setenv("PLOCEUS_HOME", dir)
+		t.Setenv("KUBERNETES_SERVICE_HOST", "")
+		req := httptest.NewRequest("GET", "/api/environments/alpha", nil)
+		req.SetPathValue("ns", "alpha")
+		res := httptest.NewRecorder()
+		(&ui{}).environment(res, req)
+		var got environmentView
+		if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || len(got.Workloads) == 0 {
+			t.Fatalf("%s: %v %s", name, err, res.Body)
+		}
+		calls, _ := os.ReadFile(dir + "/calls")
+		if n := strings.Count(string(calls), "--field-selector=type=Warning"); n != c.calls || n != strings.Count(string(calls), "\n") {
+			t.Errorf("%s: %q", name, calls)
+		}
+		phases, states := map[string]string{}, map[string]string{}
+		for _, w := range got.Workloads {
+			phases[w.Name], states[w.Name] = w.Phase, w.Trouble.State
+		}
+		if name == "all explained or fine" && (phases["seed"] != "Running" || phases["old"] != "Failed" || states["crash"] != "Crashing") {
+			t.Errorf("%s: %v %v", name, phases, states)
+		}
+		if reason := got.Workloads[0].Trouble.Reason; name == "ready, but the new pod isn't" && (!strings.HasPrefix(reason, "R: line one xxx") || len(reason) > 500) {
+			t.Errorf("%s: %q", name, reason)
+		}
+		if name == "two unexplained" && (states["slow"] != "Not ready" || states["other"] != "") {
+			t.Errorf("%s: %v", name, states)
+		}
+	}
+}
+
+// Catches: a deploy job without a time, or not that of the cluster, so no later entry ever replaces it.
+func TestADeployJobKeepsWhenItStarted(t *testing.T) {
+	for name, clock := range map[string]string{"by the cluster": `printf 2030-01-01T10:00:00Z`, "cluster unreachable": `exit 1`} {
+		dir := t.TempDir()
+		script := `#!/bin/sh
+case "$*" in
+  *jsonpath=*server*) printf https://127.0.0.1:1;;
+  *ploceus-clock*) ` + clock + `;;
+esac`
+		for file, text := range map[string]string{"kubectl": script, "alpha.yaml": ""} {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		t.Setenv("PLOCEUS_HOME", dir)
+		t.Setenv("KUBERNETES_SERVICE_HOST", "")
+		u := &ui{exe: "true"}
+		u.start(httptest.NewRecorder(), "alpha", "shop", "deploy")
+		var got []struct {
+			Running bool
+			Started string
+		}
+		kubetest.Eventually(t, "the job ends", func() bool {
+			res := httptest.NewRecorder()
+			u.listJobs(res, nil)
+			return json.Unmarshal(res.Body.Bytes(), &got) == nil && len(got) == 1 && !got[0].Running
+		})
+		at, err := time.Parse(time.RFC3339, got[0].Started)
+		if name == "by the cluster" && got[0].Started != "2030-01-01T09:59:55Z" || name != "by the cluster" && (err != nil || time.Since(at).Abs() > time.Minute) {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}

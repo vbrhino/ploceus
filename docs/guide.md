@@ -51,7 +51,18 @@ The environment remembers how the last deploy of every repository ended, also on
 | Deploy failed | it ended with this error; the version that is shown is the last one that was applied |
 | Deploy unfinished | it was killed, or its machine lost the cluster; deploy again to finish it |
 
-The reason holds no output of your commands and no values of variables. The whole log is on the machine that deployed.
+Beside it the UI says per service why it doesn't run:
+
+| It says | Look at |
+|---|---|
+| Can't start | the image name, a secret or ConfigMap that isn't there, or a quota or security rule that refuses the pod |
+| Crashing | the exit code, and the log of the service |
+| No node | why no node takes it, such as too little room for what the service asks |
+| Not ready | the last warning about it, such as a readiness probe that fails |
+
+A repository or Infra says "Has a problem" when one of its parts can't start, crashes or is a failed job. How the last deploy ended comes first when that went wrong.
+
+The reason of a deploy holds no output of your commands and no values of variables. The whole log is on the machine that deployed.
 
 "Not fully removed" means that `destroy` goes on elsewhere or stopped halfway; run it again.
 

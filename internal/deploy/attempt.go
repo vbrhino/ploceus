@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/stop"
@@ -47,7 +45,7 @@ type attempt struct {
 func begin(k kube.Cluster, repo, commit, ref string) *attempt {
 	k.Steady = true // Ctrl-C must not cut off the last write
 	quit, gone := make(chan struct{}), make(chan struct{})
-	a := &attempt{k: k, repo: repo, start: time.Now(), record: kube.Attempt{Commit: commit, Ref: oneLine(ref, refSize)}, quiet: func() { close(quit); <-gone }}
+	a := &attempt{k: k, repo: repo, start: time.Now(), record: kube.Attempt{Commit: commit, Ref: kube.OneLine(ref, refSize)}, quiet: func() { close(quit); <-gone }}
 	go func() { // beside the deploy, which doesn't wait for it
 		defer close(gone)
 		for {
@@ -180,32 +178,7 @@ func reasonOf(err error, secrets []string) string {
 			text = strings.ReplaceAll(text, s, "***")
 		}
 	}
-	return oneLine(text, reasonSize)
-}
-
-// oneLine makes s one line of at most size bytes once encoded.
-func oneLine(s string, size int) string {
-	s = strings.Map(func(r rune) rune { // a terminal would obey control characters
-		if unicode.IsControl(r) && !unicode.IsSpace(r) {
-			return -1
-		}
-		return r
-	}, strings.ToValidUTF8(s, ""))
-	s = strings.Join(strings.Fields(s), " ")
-	used, cut := 0, 0
-	for i, r := range s {
-		used += utf8.RuneLen(r)
-		if r == '"' || r == '\\' {
-			used++
-		}
-		if used <= size-len("…") {
-			cut = i + utf8.RuneLen(r)
-		}
-	}
-	if used > size {
-		return s[:cut] + "…"
-	}
-	return s
+	return kube.OneLine(text, reasonSize)
 }
 
 // failedStep finds which command a deploy got to. Only names from the manifest count: the rest of the log is output.

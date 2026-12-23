@@ -27,9 +27,12 @@ const node = name => model.tree("sam-dev").find(x => x.name === name), says = na
 state.view = await env("sam-dev");
 assert.equal(says("shop"), "Deploy failed, Running, Running");
 assert.match(model.deployNews(node("shop").deploy, node("shop").record), /^The last deploy \(feature\/checkout \w{7}\) failed 20 minutes ago: deploy command "Apply".*\nThe version below/);
-state.jobs = [{ repo: "orders", ns: "sam-dev", kind: "deploy", running: false, failed: true, began: true }];
+const since = minutes => new Date(now - minutes * 60e3).toISOString(); // the last deploy of orders started 3 hours ago
+state.jobs = [{ repo: "orders", ns: "sam-dev", kind: "deploy", running: false, failed: true, began: true, started: since(240) }];
 assert.equal(node("orders").status[1], "On a laptop"); // a deploy from elsewhere came after the failed one of this UI
-state.jobs[0].began = false;
+state.jobs[0].started = since(1);
+assert.equal(node("orders").status[1], "Failed"); // a failed job hides behind an older success
+Object.assign(state.jobs[0], { began: false, started: since(240) });
 assert.equal(node("orders").status[1], "Failed"); // one that failed before it began is nowhere else
 state.view.deploys.search = { ...state.view.deploys.shop, state: "unfinished" };
 assert.equal(says("search"), "Deploy unfinished"); // never deployed before
@@ -39,6 +42,40 @@ assert.match(model.deployNews(node("shop").deploy && { ...node("shop").deploy, a
 for (const w of state.view.workloads) if (w.repo === "shop") w.asleep = true;
 assert.equal(says("shop"), "Sleeping, Sleeping, Sleeping"); // the detail still tells of the failure
 state.jobs = [];
+
+assert.equal(says("payments"), "Deploy failed, Crashing");
+const part = (name, reason) => ({ name, w: { trouble: { reason } } });
+assert.equal(model.causes({ children: [part("web", "web-1 crashed"), part("api", "exceeded quota")] }).join(), "web-1 crashed,api: exceeded quota"); // which part?
+assert.equal(model.causes(part("api", "exceeded quota")).join(), "exceeded quota");
+const status = (kind, trouble) => model.workloadStatus({ kind, ready: 1, wanted: 1, phase: "Running", trouble }).join();
+const cause = (kind, trouble) => status(kind, trouble).split(",")[1];
+assert.equal(cause("Deployment", { state: "Can't start", reason: "x" }), "Can't start"); // the old version still serves
+assert.equal(status("Job", { state: "Crashing", reason: "x" }), "bad,Crashing"); // a job that crashes reads Running
+assert.equal(status("Deployment", { state: "Can't start", reason: "x" }), "bad,Can't start"); // broken shown like starting
+assert.equal(status("Deployment", { state: "No node", reason: "x" }), "wait,No node"); // waiting shown as broken
+assert.equal(model.workloadStatus({ kind: "Job", phase: "Failed", trouble: { state: "Crashing", reason: "x" } })[1], "Failed");
+// A broken part shows on its group, when no deploy has news.
+const broken = { state: "Crashing", reason: "x" }, healthy = state.view;
+state.view = { ...healthy, deploys: {}, workloads: healthy.workloads.map(w => ["shop-api", "redis"].includes(w.name) ? { ...w, asleep: false, ready: 1, wanted: 1, trouble: broken } : w) };
+for (const name of ["shop", "Infra"]) assert.equal(node(name).status.join(), "bad,Has a problem", name);
+state.view = healthy;
+
+// The page of a repository shows why its parts don't run, also when only the reason changed.
+const element = (tag, props = {}, ...children) => ({ ...props, children: children.flat().filter(Boolean) }), box = element("article");
+Object.assign(box, { replaceChildren: (...all) => { box.children = all; }, querySelector: () => null });
+Object.assign(model, { el: element, $: () => box, route: () => ({ key: "env/shop" }), badge: () => "", button: () => "", guarded: f => f, deployLogs: async () => {} });
+Object.assign(state, { items: [], envs: [], tab: "logs" });
+vm.runInContext(piece("/* Detail panel */", "async function showText"), model);
+const whys = () => { model.detail("sam-dev"); return box.children.filter(c => c?.className === "why").map(c => c.textContent); };
+const api = state.view.workloads.find(w => w.name === "shop-api");
+for (const reason of ["shop-api-1 crashed", "shop-api-1 has no node"]) {
+  api.trouble = { state: "Crashing", reason };
+  assert.equal(whys().at(-1), reason); // no cause on the page, or one that is stale
+}
+now += 2 * 60e3;
+assert.equal((await env("sam-dev")).workloads.find(w => w.name === "payments").trouble.state, ""); // the demo crashes for ever
+
+assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(app), "text from the cluster may only be set as text");
 
 // Every api(...) in app.js, with sample values for the variables it uses. An unknown variable fails too: add it here.
 assert.equal(app.match(/\bfetch\(/g).length, 1, "app.js must only fetch in api()");
