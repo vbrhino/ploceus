@@ -373,9 +373,8 @@ func TestProtocol(t *testing.T) {
 	} {
 		c.send(`{"jsonrpc":"2.0","id":9007199254740993,"method":"` + x.method + `","params":` + x.params + `}`)
 		r := c.read()
-		if code := 0; r.Error != nil {
-			code = r.Error.Code
-			if code != x.code {
+		if r.Error != nil {
+			if r.Error.Code != x.code {
 				t.Errorf("%s %s: %+v", x.method, x.params, r.Error)
 			}
 		} else if x.code != 0 || r.Result.ProtocolVersion != x.version || (x.params == meta(modern)) != (r.Result.ResultType == "complete") {
