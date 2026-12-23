@@ -69,8 +69,13 @@ service() {
   $P deploy "$T/crash-$R" -n "$ns" > "$T/crash-$R.log" 2>&1 & local crash=$!
   for _ in $(seq 30); do grep -q 'exit code 3' "$T/crash-$R.log" && break; sleep 1; done
   is "a crashing app is not reported as done, and the cause is named" "$(grep -c 'exit code 3' "$T/crash-$R.log" | sed 's/[1-9][0-9]*/yes/')$(grep -c Done "$T/crash-$R.log")" yes0
+  is "only a service without a readiness probe is told to add one" "$(grep -c 'no readiness probe' "$T/deploy3-$R.log") $(grep -c 'note: crash: no readiness probe on container busybox' "$T/crash-$R.log")" "0 1"
   kill $crash 2>/dev/null; wait $crash 2>/dev/null
   is "a deploy that is stopped closes its record" "$(last crash | jq -r '"\(.ended != null) \(.reason)"')" "true stopped before the end"
+  mkdir -p "$T/bare-$R"
+  printf 'name: bare\ndeploy:\n  - kubectl create deployment bare --image=registry.k8s.io/pause:3.10 --dry-run=client -o yaml | kubectl apply -f -\n' > "$T/bare-$R/ploceus.yaml"
+  $P deploy "$T/bare-$R" -n "$ns" > "$T/bare1-$R.log" 2>&1; $P deploy "$T/bare-$R" -n "$ns" > "$T/bare2-$R.log" 2>&1
+  is "a deploy that has nothing to wait for still names a missing probe" "$?$(grep -c 'already run' "$T/bare2-$R.log")$(grep -c 'note: bare: no readiness probe on container pause' "$T/bare2-$R.log")" 011
   $P env delete "$ns" --yes >/dev/null; is "env delete" $? 0
 }
 
@@ -410,7 +415,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=15 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=31 cleanup=2; do
+for e in service=17 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=31 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,cleanup}.out | grep -E '^(PASS|FAIL)'

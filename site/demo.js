@@ -145,6 +145,7 @@ function deploy(env, r, ref) {
     [0.8, "==> Set the image"], [0, "+ cd k8s && kustomize edit set image service=${PLOCEUS_BUILD_SERVICE_IMAGE}"],
     [0.6, "==> Apply"], [0, "+ kubectl apply -k k8s"], ...apps.flatMap(a => [[0.2, `service/${a} ${same ? "unchanged" : "configured"}`], [0, `deployment.apps/${a} ${same ? "unchanged" : "configured"}`]]),
     [0.2, () => { env.deploys[r.name].applied = true; same ? env.repos[r.name].at = iso(Date.now()) : putRepo(env, r, ref, Date.now(), 5000, attempt.commit); }], [0, "==> Wait until it runs"],
+    ...apps.filter(a => a === "orders-worker").map(a => [0, `note: ${a}: no readiness probe on container ${a}; a container without one counts as ready as soon as it starts, so add a readinessProbe`]),
     ...(same ? [[0, "no deployment or statefulset changed, and they already run"]] : [[0.3, "waiting for " + apps.join(", ")], [0, () => !own(env, r.name).some(waiting)]]),
     [1, "==> Done"]);
   return { id: job.id };
@@ -189,7 +190,7 @@ const yaml = (env, kind, w) => kind === "PersistentVolumeClaim"
 const summary = e => ({ name: e.name, owner: e.owner, sleepAfter: "8h", deleteAfter: "7d", persistent: e.persistent,
   deleteAt: e.deleteAt ? iso(e.deleteAt) : "", volumes: e.deleteAt ? e.workloads.filter(w => w.kind === "PersistentVolumeClaim").length : 0 });
 const shown = w => ({ name: w.name, kind: w.kind, ready: w.ready || 0, wanted: w.wanted ?? 1, asleep: !!w.asleep, infra: !!w.infra, url: w.url || "", repo: w.repo || "", phase: w.phase,
-  queued: w.queued || "", waking: !!w.waking, laptop: w.laptop || "", trouble: w.trouble && !w.asleep ? { state: "Crashing", reason: `${w.name}-7d9f6c5b8-${w.pod} ${w.trouble}` } : { state: "", reason: "" }, created: iso(w.created), updated: iso(w.updated),
+  queued: w.queued || "", waking: !!w.waking, laptop: w.laptop || "", noProbe: w.name === "orders-worker" ? w.name : "", trouble: w.trouble && !w.asleep ? { state: "Crashing", reason: `${w.name}-7d9f6c5b8-${w.pod} ${w.trouble}` } : { state: "", reason: "" }, created: iso(w.created), updated: iso(w.updated),
   memory: w.size ? `${w.name} requests ${w.size} MiB${w.infra ? "" : " (set by Ploceus)"}, used up to ${Math.round(w.size * 0.8)} MiB` : "" });
 const view = e => ({ last: iso(e.last), infra: { chart: "", version: e.components.length ? version : "", components: e.components, shared: e.shared },
   workloads: e.workloads.map(shown), repos: e.repos, deploys: e.deploys, local: { on: e.linked, here: e.linked, ports: e.linked ? ports(e) : {} } });

@@ -191,7 +191,7 @@ function drawTree(ns) {
   // The head only names the group. Every part shows its own state, so the head adds only what the parts can't tell.
   const head = n => pick(n, "head", el("b", { textContent: n.name }), el("small", { textContent: n.record || n.deploy ? (n.record || n.deploy).ref || "Working copy" : n.kind }),
     (n.job?.running || n.job?.failed || endings[n.deploy?.state] || !n.children.length) && el("span", { className: "state" }, dot(n.status[0]), n.status[1]));
-  const part = n => pick(n, "part", dot(n.status[0]), el("b", { textContent: n.name }), el("small", { textContent: n.status[0] === "ok" ? n.kind : n.status[1] }));
+  const part = n => pick(n, "part", dot(n.status[0]), el("b", { textContent: n.name }), el("small", { textContent: n.status[0] === "ok" ? n.kind + (n.w.noProbe ? ", no probe" : "") : n.status[1] }));
   const cards = nodes.filter(n => hit(n) || n.children?.some(hit)).map(n => {
     if (!n.children) return el("div", { className: "nest" }, part(n));
     return el("div", { className: "nest" }, head(n), n.children.filter(c => hit(n) || hit(c)).map(part));
@@ -237,7 +237,7 @@ function detail(ns) {
   const facts = [urls.length && ["Open", urls.map(u => el("a", { href: u, target: "_blank", rel: "noopener", textContent: u }))],
     item?.repository && ["Source", [el("a", { href: item.repository, target: "_blank", rel: "noopener", textContent: item.repository })]],
     node.record && ["Version", [node.record.ref || "Working copy"]], node.record?.commit && ["Commit", [node.record.commit.slice(0, 7)]],
-    w && ["Deployment", "StatefulSet"].includes(w.kind) && ["Replicas", [`${w.ready}/${w.wanted}`]], w?.memory && ["Memory", [w.memory]], w?.laptop && ["Runs", [w.laptop]],
+    w && ["Deployment", "StatefulSet"].includes(w.kind) && ["Replicas", [`${w.ready}/${w.wanted}`]], w?.memory && ["Memory", [w.memory]], w?.noProbe && ["Readiness", [`No readiness probe on container ${w.noProbe}: a container without one counts as ready as soon as it starts. Add a readinessProbe.`]], w?.laptop && ["Runs", [w.laptop]],
     node.key === "infra" && ["Version", [state.view.infra.version]], node.key === "infra" && ["Parts", [state.view.infra.components.join(", ") || "none"]],
     node.key === "infra" && state.view.infra.shared?.length > 0 && ["Shared", [state.view.infra.shared.join(", ") + " (one copy for all environments)"]],
     (node.record?.created || w?.created) && ["Created", [ago(node.record?.created || w.created)]], (node.record?.at || w?.updated) && ["Updated", [ago(node.record?.at || w.updated)]]].filter(Boolean);

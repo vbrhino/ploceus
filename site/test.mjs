@@ -72,6 +72,21 @@ for (const reason of ["shop-api-1 crashed", "shop-api-1 has no node"]) {
   api.trouble = { state: "Crashing", reason };
   assert.equal(whys().at(-1), reason); // no cause on the page, or one that is stale
 }
+// Catches: the page not showing which service lacks a probe, in the tree or in its detail, or marking one that has it.
+const texts = e => typeof e === "string" ? [e] : [e.textContent, ...e.children.flatMap(texts)].filter(Boolean);
+Object.assign(model, { document: {}, dot: () => "", workloadLogs: async () => {} });
+Object.assign(state, { filter: "" });
+vm.runInContext(piece("function drawTree(", "function toggleMenu("), model);
+for (const [name, marked] of [["orders-worker", true], ["redis", false]]) {
+  model.route = () => ({ key: "Deployment/" + name });
+  model.drawTree("sam-dev");
+  const row = texts(box).join("|");
+  assert.equal(row.includes(name + "|Deployment, no probe"), marked, row);
+  model.detail("sam-dev");
+  const page = texts(box).join("|");
+  assert.equal(page.includes("Readiness"), marked, page);
+  assert.equal(page.includes(`Readiness|No readiness probe on container ${name}: `) && page.includes("Add a readinessProbe."), marked, page);
+}
 now += 2 * 60e3;
 assert.equal((await env("sam-dev")).workloads.find(w => w.name === "payments").trouble.state, ""); // the demo crashes for ever
 
@@ -121,7 +136,8 @@ await pass(60, async () => { const all = await apps(); all.forEach(x => reasons.
 assert(reasons.has("waits for postgres"), [...reasons].join());
 const { id } = await ask("environments/" + ns, { action: "deploy", repo: "orders", ref: "main" });
 await pass(90, async () => !(await ask("jobs/" + id + "?from=0")).running);
-assert.match((await ask("jobs/" + id + "?from=0")).text, /==> \S+ Done\n$/);
+assert.match((await ask("jobs/" + id + "?from=0")).text, /note: orders-worker: no readiness probe[^]*==> \S+ Done\n$/);
+assert.deepEqual((await apps()).filter(x => x.noProbe).map(x => x.name), ["orders-worker"]); // Catches: a demo that shows no note or no mark.
 assert.deepEqual([(await env(ns)).deploys.orders.state, (await env(ns)).deploys.orders.applied], ["done", true]);
 assert((await apps()).every(x => x.ready === 1));
 // A second deploy of the same branch skips the wait, another branch does not.

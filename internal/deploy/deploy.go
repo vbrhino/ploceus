@@ -179,7 +179,9 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt
 	}
 	a.applied = true
 	step("Wait until it runs")
-	if !stop.Asked() && alreadyRuns(k, before, resources) {
+	after, _ := k.Workloads() // unreadable: nothing to warn about, and nothing counts as unchanged
+	warnUnprobed(output, after, resources)
+	if !stop.Asked() && alreadyRuns(k, before, after, resources) {
 		fmt.Fprintln(output, "no deployment or statefulset changed, and they already run")
 		return nil
 	}

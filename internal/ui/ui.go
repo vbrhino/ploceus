@@ -222,7 +222,8 @@ type workloadView struct {
 	Waking  bool   `json:"waking"`
 	Phase   string `json:"phase"` // jobs and volumes
 	Memory  string `json:"memory"`
-	Laptop  string `json:"laptop"` // where it runs instead
+	Laptop  string `json:"laptop"`  // where it runs instead
+	NoProbe string `json:"noProbe"` // containers of a repo's workload without a readiness probe
 
 	Trouble kube.Trouble `json:"trouble"`
 }
@@ -314,7 +315,7 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 		w.URL = urls[w.Name]
 		for _, repo := range slices.Sorted(maps.Keys(view.Repos)) {
 			if slices.Contains(view.Repos[repo].Resources, kube.ResourceName(w.Kind, w.Name)) {
-				w.Repo = repo
+				w.Repo, w.NoProbe = repo, strings.Join(view.full[kube.ResourceName(w.Kind, w.Name)].Unprobed(), ", ")
 			}
 		}
 	}

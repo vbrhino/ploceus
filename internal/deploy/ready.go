@@ -95,12 +95,20 @@ func undisturbed(before, after []kube.Workload, pods []kube.Pod, resources []str
 	return found
 }
 
-// alreadyRuns reads the cluster for undisturbed. What can't be read is not skipped: the deploy then waits.
-func alreadyRuns(k kube.Cluster, before []kube.Workload, resources []string) bool {
-	after, err := k.Workloads()
-	if err != nil {
-		return false
+// warnUnprobed names the containers in this deploy that have no readiness probe.
+func warnUnprobed(out io.Writer, all []kube.Workload, resources []string) {
+	for _, w := range all {
+		names := w.Unprobed()
+		if len(names) == 0 || w.Infra() || w.Replicas() == 0 || !slices.Contains(resources, kube.ResourceName(w.Kind, w.Metadata.Name)) {
+			continue
+		}
+		fmt.Fprintf(out, "note: %s: no readiness probe on container %s; a container without one counts as ready as soon as it starts, so add a readinessProbe\n",
+			w.Metadata.Name, strings.Join(names, ", "))
 	}
+}
+
+// alreadyRuns reads the cluster for undisturbed. What can't be read is not skipped: the deploy then waits.
+func alreadyRuns(k kube.Cluster, before, after []kube.Workload, resources []string) bool {
 	now, err := k.Time()
 	if err != nil {
 		return false

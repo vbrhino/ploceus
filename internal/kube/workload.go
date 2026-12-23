@@ -28,8 +28,9 @@ func (w Workload) Session() string { return w.Metadata.Annotations[SessionKey] }
 func (w Workload) Stands() string { return w.Metadata.Labels[DevLabel] } // the workload it stands in for
 
 type Container struct {
-	Name      string
-	Resources struct{ Requests, Limits map[string]string }
+	Name           string
+	Resources      struct{ Requests, Limits map[string]string }
+	ReadinessProbe *struct{}
 }
 
 type Workload struct {
@@ -60,6 +61,20 @@ func (w Workload) Replicas() int {
 		return 1
 	}
 	return *w.Spec.Replicas
+}
+
+// Unprobed names the containers without a readiness probe. Kubernetes calls those ready as soon as they start. A sidecar
+// among the init containers doesn't count: the app it serves says when it can work. A job is never ready, it ends.
+func (w Workload) Unprobed() (names []string) {
+	if w.Kind == "Job" {
+		return nil
+	}
+	for _, c := range w.Spec.Template.Spec.Containers {
+		if c.ReadinessProbe == nil {
+			names = append(names, c.Name)
+		}
+	}
+	return names
 }
 
 func (k Cluster) Workloads() ([]Workload, error) {

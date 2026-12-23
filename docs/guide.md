@@ -32,6 +32,15 @@ deploy:
 
 When no Deployment or StatefulSet changed, nothing restarts; to have pods pick up a changed ConfigMap, put a hash of it in its name, as kustomize's `configMapGenerator` does.
 
+"Done" means that every service is ready. Kubernetes can only tell with a readiness probe; a container without one counts as ready as soon as it starts. A deploy and the UI name the containers that lack one.
+
+```yaml
+containers:
+  - name: service
+    readinessProbe: {httpGet: {path: /health, port: 8080}, periodSeconds: 2}   # or tcpSocket: {port: 8080}
+    # without a port: {exec: {command: [test, -f, /tmp/ready]}}
+```
+
 | In the deploy commands | |
 |---|---|
 | `PLOCEUS_BUILD_<NAME>_IMAGE` | the image that was built |

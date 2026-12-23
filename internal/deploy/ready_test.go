@@ -77,3 +77,27 @@ func TestUndisturbedOnlyWhenNothingRestarts(t *testing.T) {
 		}
 	}
 }
+
+// Catches: a second container missed, a note that does not say what to add, or a line about a sidecar, infra, a workload at zero replicas or a neighbour.
+func TestOnlyWhatHasNoReadinessProbeIsNamed(t *testing.T) {
+	workload := func(name, more, spec string) string {
+		return `{"kind":"Deployment","metadata":{"name":"` + name + `"` + more + `},"spec":{` + spec + `}}`
+	}
+	const probed, bare = `{"name":"app","readinessProbe":{"tcpSocket":{"port":80}}}`, `{"name":"helper"}`
+	template := func(containers string) string { return `"template":{"spec":{"containers":[` + containers + `]}}` }
+	var all []kube.Workload
+	if err := json.Unmarshal([]byte("["+strings.Join([]string{
+		workload("good", "", `"template":{"spec":{"initContainers":[{"name":"proxy","restartPolicy":"Always"}],"containers":[`+probed+`]}}`),
+		workload("half", "", template(probed+","+bare)),
+		workload("zero", "", `"replicas":0,`+template(bare)),
+		workload("redis", `,"annotations":{"meta.helm.sh/release-name":"infra"}`, template(bare)),
+		workload("neighbour", "", template(bare)),
+	}, ",")+"]"), &all); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	warnUnprobed(&out, all, []string{"deployment.apps/good", "deployment.apps/half", "deployment.apps/zero", "deployment.apps/redis"})
+	if got := out.String(); got != "note: half: no readiness probe on container helper; a container without one counts as ready as soon as it starts, so add a readinessProbe\n" {
+		t.Errorf("%q", got)
+	}
+}
