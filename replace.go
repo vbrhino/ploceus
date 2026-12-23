@@ -543,7 +543,7 @@ func (r *replacement) run(ctx context.Context, command, environ []string) (err e
 	case why := <-lost:
 		fmt.Fprintln(r.out, "\nstopping the command:", why)
 		g.stop()
-		_ = <-ended
+		<-ended //nolint:errcheck // why says more
 		return why
 	}
 	if why := r.awaitPorts(lost); why != nil {
