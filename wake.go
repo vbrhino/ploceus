@@ -234,7 +234,7 @@ func (k kube) nodes() ([]node, error) {
 	}
 	raw, err := k.run(nil, "get", "--raw", "/apis/metrics.k8s.io/v1beta1/nodes")
 	if err != nil {
-		return nil, nil
+		return nil, nil //nolint:nilerr // a cluster without metrics is fine: then one workload starts at a time
 	}
 	var m struct {
 		Items []struct {

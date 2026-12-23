@@ -246,8 +246,11 @@ func (m *manifest) buildImage(k kube, name string, b buildSpec, vars map[string]
 	var result struct {
 		Digest string `json:"containerimage.digest"`
 	}
-	if err := json.Unmarshal(raw, &result); err != nil || result.Digest == "" {
-		return fmt.Errorf("no digest in build result: %v", err)
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return fmt.Errorf("build result: %w", err)
+	}
+	if result.Digest == "" {
+		return errors.New("no digest in build result")
 	}
 	prefix := "PLOCEUS_BUILD_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_"
 	vars[prefix+"REGISTRY"], vars[prefix+"REPOSITORY"], vars[prefix+"SHA"] = registry, repo, result.Digest

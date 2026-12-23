@@ -62,13 +62,14 @@ func relayMain(args []string) error {
 		return askReady(net.JoinHostPort("127.0.0.1", args[1]))
 	}
 	if len(args) == 0 {
-		return errors.New("use: relay <control port> <port>...")
+		return errors.New("use: relay <control port> <port> [<port>]")
 	}
 	r := newRelay()
 	control, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", args[0]))
 	if err != nil {
 		return err
 	}
+	ended := make(chan error, len(args)) // without one of its ports the relay is broken: end, so that the pod restarts
 	for _, arg := range args[1:] {
 		port, err := strconv.Atoi(arg)
 		if err != nil {
@@ -78,10 +79,11 @@ func relayMain(args []string) error {
 		if err != nil {
 			return err
 		}
-		go serve(l, func(c net.Conn) { r.receive(c, port) })
+		go func() { ended <- serve(l, func(c net.Conn) { r.receive(c, port) }) }()
 	}
 	go r.watch(context.Background())
-	return serve(control, r.link)
+	go func() { ended <- serve(control, r.link) }()
+	return <-ended
 }
 
 func serve(l net.Listener, handle func(net.Conn)) error {

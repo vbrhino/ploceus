@@ -197,6 +197,7 @@ func main() {
 	}
 }
 
+//nolint:gocyclo // a flat list of commands
 func dispatch(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("ploceus", flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprintln(os.Stderr, usage) }

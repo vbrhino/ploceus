@@ -326,7 +326,7 @@ func (k kube) rollOut(c chart, components []string, vars map[string]string) erro
 	quiet()
 	if err != nil {
 		text := strings.TrimSpace(string(out))
-		if why, _, _ := k.troubles(); len(why) > 0 {
+		if why, _ := k.troubles(); len(why) > 0 {
 			text += "; " + strings.Join(why, "; ")
 		}
 		return errors.New(text)

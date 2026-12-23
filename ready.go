@@ -80,17 +80,17 @@ func (p pod) trouble() (reason string, hopeless bool) {
 }
 
 // troubles lists what keeps the pods of this environment from running.
-func (k kube) troubles() (all []string, hopeless bool, err error) {
+func (k kube) troubles() (all []string, err error) {
 	var l struct{ Items []pod }
 	if err := k.get(&l, "pods"); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	for _, p := range l.Items {
-		if reason, lost := p.trouble(); reason != "" {
-			all, hopeless = append(all, reason), hopeless || lost
+		if reason, _ := p.trouble(); reason != "" {
+			all = append(all, reason)
 		}
 	}
-	return all, hopeless, nil
+	return all, nil
 }
 
 // narrate prints new troubles while something else waits; call the result to stop.
@@ -105,7 +105,7 @@ func (k kube) narrate(out io.Writer) func() {
 				return
 			case <-time.After(3 * time.Second):
 			}
-			all, _, _ := k.troubles()
+			all, _ := k.troubles()
 			for _, t := range all {
 				if !said[t] {
 					fmt.Fprintln(out, "  "+t)

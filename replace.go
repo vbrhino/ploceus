@@ -220,8 +220,11 @@ func (k kube) prepareReplace(out io.Writer, name string, command []string, moved
 		return nil, err
 	}
 	var cm struct{ Data map[string]string }
-	if err := k.in(sharedNS).get(&cm, "configmap", relayState); err != nil || cm.Data["image"] == "" {
-		return nil, fmt.Errorf("this cluster doesn't say which image the relay has (ConfigMap %s in %s): %v", relayState, sharedNS, err)
+	if err := k.in(sharedNS).get(&cm, "configmap", relayState); err != nil {
+		return nil, fmt.Errorf("the image of the relay: %w", err)
+	}
+	if cm.Data["image"] == "" {
+		return nil, fmt.Errorf("ConfigMap %s in %s doesn't say which image the relay has", relayState, sharedNS)
 	}
 	r.image, r.listen = cm.Data["image"], r.ports(services.Items)
 	return r, r.assignPorts(services.Items, moved, isFree)
@@ -540,7 +543,7 @@ func (r *replacement) run(ctx context.Context, command, environ []string) (err e
 	case why := <-lost:
 		fmt.Fprintln(r.out, "\nstopping the command:", why)
 		g.stop()
-		<-ended
+		_ = <-ended
 		return why
 	}
 	if why := r.awaitPorts(lost); why != nil {

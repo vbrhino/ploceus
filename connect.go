@@ -614,10 +614,11 @@ func (k kube) environmentOf(workload string) (vars map[string]string, skipped []
 			if err != nil {
 				return nil, nil, err
 			}
-			found := false
-			if value, found = data[ref.Key]; !found {
+			found, ok := data[ref.Key]
+			if !ok {
 				continue
 			}
+			value = found
 		}
 		vars[e.Name] = reference.ReplaceAllStringFunc(value, func(m string) string {
 			if v, ok := vars[m[2:len(m)-1]]; ok {
