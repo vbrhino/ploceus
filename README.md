@@ -20,8 +20,8 @@ Ploceus gives every developer their own environment, and lets them wake only as 
 
 ## What you get
 
-| | |
-|---|---|
+| You get | How |
+|:---|:---|
 | **One command to deploy** | Your repository and only the infra it asks for. Or one click in the catalog. |
 | **A cluster that stays up** | Idle environments sleep. They wake through a queue that looks at what the nodes really use, and tells you why you wait. |
 | **Your laptop in the loop** | Run one service locally in place of the one in the cluster. It gets the real traffic, and the rest stays where it is. |
@@ -32,11 +32,16 @@ Ploceus gives every developer their own environment, and lets them wake only as 
 
 ## Why not something else?
 
-| | |
-|---|---|
-| **Okteto** | comes closest and does more today, such as previews per pull request, file sync and single sign-on. Its command line is open source, its platform needs a licence. Ploceus is open source as a whole. |
-| **Telepresence, mirrord, Gefyra** | connect your laptop to an environment. Ploceus also creates it, fills it and cleans it up. |
-| **Tilt, Skaffold, DevSpace** | give one developer a fast build loop. Ploceus also protects the cluster that the team shares. |
+There are good tools for parts of this. Ploceus brings the parts together, and **all of it is open source**, also what runs in your cluster.
+
+| Alternative | Good at | What Ploceus does differently |
+|:---|:---|:---|
+| **Okteto** | The closest and most complete: previews per pull request, file sync, single sign-on | Okteto's platform needs a licence, only its command line is open source. Ploceus is open source as a whole. |
+| **Qovery, Northflank, Bunnyshell** | Commercial platforms that also deploy to production | Free to run yourself, and made for development only |
+| **Telepresence, mirrord, Gefyra** | Connecting your laptop to an environment that exists | Also creates the environment, fills it and cleans it up |
+| **Tilt, Skaffold, DevSpace** | A fast build and deploy loop for one developer | Also protects the cluster that the whole team shares |
+
+**Choose something else** when you need previews per pull request, file sync or single sign-on today. They are on the [roadmap](ROADMAP.md).
 
 ## Try it
 
