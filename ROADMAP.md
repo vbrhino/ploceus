@@ -6,6 +6,7 @@ Big lines, no dates. The order can change; an [issue](https://github.com/vbrhino
 
 - **Replace a service from an IDE.** `ploceus run --replace` needs a command today. It should also work with a service that is started from an IDE.
 - **Wake queue and cluster autoscaler.** The queue holds workloads back until a node has room, so an autoscaler doesn't see that a node is needed. The queue has to ask for one.
+- **Code in packages.** All Go code is in one package in the root. It moves to packages with borders that the compiler guards, step by step.
 
 ## Next
 

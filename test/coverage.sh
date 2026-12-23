@@ -12,3 +12,4 @@ go tool covdata textfmt -i="$e2e" -o="$profile"
 percent=$(go tool cover -func="$profile.all" | awk '/^total:/ {printf "%d", $3}')
 if [ "$percent" -ge 80 ]; then color=brightgreen; elif [ "$percent" -ge 60 ]; then color=green; else color=yellow; fi
 printf '{"schemaVersion":1,"label":"coverage","message":"%s%%","color":"%s"}\n' "$percent" "$color" | tee "$badge"
+if [ "$percent" -lt 75 ]; then echo "coverage fell below 75%" >&2; exit 1; fi

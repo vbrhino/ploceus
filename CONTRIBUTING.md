@@ -21,14 +21,6 @@ A pull request runs the same checks.
 
 ## Where things are
 
-| | |
-|---|---|
-| `deploy.go`, `infra.go`, `ready.go` | deploying a repository and the infra it needs |
-| `wake.go`, `measure.go` | the wake queue and measured memory |
-| `expire.go`, `sleep.go` | sleeping and deleting |
-| `connect.go`, `push.go`, `spring.go` | working on your own machine |
-| `replace.go`, `lease.go`, `guard.go`, `relay.go` | a local service in place of the one in the cluster |
-| `ui.go`, `ui/` | the web UI, without a build step |
-| `platform/` | what runs in the cluster, and its permissions |
+[Architecture](docs/architecture.md) says which file does what, and the rules the code follows. [Review guidelines](docs/review.md) say what a reviewer looks for, a person or an AI.
 
 By contributing you agree that your work falls under the [Apache License 2.0](LICENSE).
