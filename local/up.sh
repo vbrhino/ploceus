@@ -10,7 +10,7 @@ docker network inspect ploceus >/dev/null 2>&1 || docker network create --subnet
 docker inspect ploceus-registry >/dev/null 2>&1 ||
   docker run -d --name ploceus-registry --network ploceus --ip 172.30.77.10 --network-alias registry.local --memory 256m registry:2 >/dev/null
 docker inspect ploceus-k3s >/dev/null 2>&1 ||
-  docker run -d --name ploceus-k3s --hostname ploceus-k3s --network ploceus --privileged --memory 3g \
+  docker run -d --name ploceus-k3s --hostname ploceus-k3s --network ploceus --privileged --memory "${PLOCEUS_K3S_MEMORY:-3g}" \
     -p 127.0.0.1:16443:6443 -p 127.0.0.1:18088:80 -p 127.0.0.1:18034:31234 \
     -v "$PWD/local/registries.yaml:/etc/rancher/k3s/registries.yaml:ro" \
     rancher/k3s:v1.34.1-k3s1 server --tls-san 127.0.0.1 --tls-san ploceus-k3s >/dev/null

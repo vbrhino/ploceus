@@ -291,11 +291,12 @@ func (f *forwarder) sync(ctx context.Context, all []endpoint) error {
 		run.Env = cmd.Env
 		run.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // Ctrl-C reaches us first
 		t := &tunnel{pod: p.Metadata.Name, stop: stop, done: make(chan struct{})}
-		if err := run.Start(); err != nil {
+		wait, err := startReaped(run)
+		if err != nil {
 			stop()
 			return err
 		}
-		go func() { _ = run.Wait(); close(t.done) }()
+		go func() { _ = wait(); close(t.done) }()
 		f.on[e.name] = t
 	}
 	return nil

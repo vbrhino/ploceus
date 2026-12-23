@@ -665,9 +665,10 @@ func (r *replacement) forward(ctx context.Context) (address string, stop func(),
 	c := plain.command("port-forward", "--address", "127.0.0.1", "pod/"+p.Metadata.Name, ":"+strconv.Itoa(r.control))
 	cmd := exec.CommandContext(child, c.Path, c.Args[1:]...)
 	cmd.Env, cmd.SysProcAttr = c.Env, &syscall.SysProcAttr{Setpgid: true}
+	var wait func() error
 	stdout, err := cmd.StdoutPipe()
 	if err == nil {
-		err = cmd.Start()
+		wait, err = startReaped(cmd)
 	}
 	if err != nil {
 		cancel()
@@ -685,7 +686,7 @@ func (r *replacement) forward(ctx context.Context) (address string, stop func(),
 				}
 			}
 		}
-		_ = cmd.Wait()
+		_ = wait()
 	}()
 	select {
 	case address = <-found:

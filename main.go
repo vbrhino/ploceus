@@ -223,6 +223,9 @@ func dispatch(args []string, out io.Writer) error {
 	if len(pos) > 0 && pos[0] == "guard" {
 		return guardMain(command)
 	}
+	if len(pos) > 0 && pos[0] == "reaper" {
+		return reaperMain(os.Stdin)
+	}
 	if len(pos) > 0 && pos[0] == "relay" {
 		return relayMain(pos[1:])
 	}

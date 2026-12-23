@@ -33,7 +33,7 @@ func TestMain(m *testing.M) {
 			os.Args = append(os.Args[:1], os.Args[2:]...)
 			main()
 			os.Exit(0)
-		case "guard":
+		case "guard", "reaper":
 			main()
 			os.Exit(0)
 		case "testapp":
@@ -620,6 +620,8 @@ func TestAKilledSessionStopsItsCommandAndTheWakerGivesBack(t *testing.T) {
 	f.replacedAndServed(t, s)
 	_ = s.cmd.Process.Kill()
 	eventually(t, "end of the command", func() bool { return !s.appRuns() })
+	kubectl, _ := exec.LookPath("kubectl")
+	eventually(t, "end of its port-forwards", func() bool { return exec.Command("pgrep", "-f", kubectl+" .*port-forward").Run() != nil })
 
 	k, seen := kube{config: "x", ns: "alpha"}, sightings{}
 	round := func() {

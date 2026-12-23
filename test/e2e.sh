@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # End-to-end proof against the local cluster. Independent groups run in parallel, each in its own namespace.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit
 export KUBECONFIG=$PWD/.state/admin.yaml
 P=./ploceus; T=$PWD/.state/test; R=$RANDOM; mkdir -p "$T"
 export PLOCEUS_CONFIG=$T/config-$R.yaml
 printf 'secretStore: demo-vault\nvariables: {DEMO_TOKEN: demo-token}\n' > "$PLOCEUS_CONFIG"
 
+edit() { sed -i.bak "$@" && rm "${*: -1}.bak"; } # GNU and BSD sed
 ok()   { echo "PASS [$G] $1"; }
 bad()  { echo "FAIL [$G] $1"; }
 is()   { if [ $# -ne 3 ]; then bad "$1: broken check, $# arguments"; return; fi; if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got '$2', want '$3'"; fi; }
@@ -95,7 +96,7 @@ Y
   is "storage class is enforced" "$(kubectl -n "$ns" get pvc -o jsonpath='{.items[0].spec.storageClassName}')" ploceus
   kubectl -n "$ns" exec db-0 -- sh -c 'echo survived > /d/x'
   run_janitor "active-$R" "$ns"; is "active environment stays awake" "$(replicas "$ns")" "keep=1 two=2 zero=0 db=1 "
-  idle_since "$ns" "$(date -u -v-2H +%FT%TZ)"
+  idle_since "$ns" "$(jq -nr 'now - 7200 | todate')"
   run_janitor "sleep-$R" "$ns"; is "idle environment sleeps, persistent workload stays" "$(replicas "$ns")" "keep=1 two=0 zero=0 db=0 "
   run_janitor "again-$R" "$ns"; $P wake -n "$ns" >/dev/null
   is "wake restores exact counts, also after a second sleep run" "$(replicas "$ns")" "keep=1 two=2 zero=0 db=1 "
@@ -213,7 +214,7 @@ shared() {
 }
 
 wake() {
-  G=wake; local ns=wake-$R i states=""
+  G=wake; local ns=wake-$R
   $P env create "$ns" --owner alice >/dev/null
   $P deploy local/demo/demo-api -n "$ns" >/dev/null 2>&1; $P deploy local/demo/demo-web -n "$ns" >/dev/null 2>&1; is "two repos deployed" $? 0
   until_is "the memory of a running workload is measured" "kubectl -n $ns get deploy demo-api -o json | jq '.metadata.annotations[\"ploceus.dev/measured-memory\"] // \"{}\" | fromjson | length'" 1 150
@@ -234,21 +235,21 @@ wake() {
 }
 
 laptop() {
-  G=laptop; local ns=loc-$R d=$T/loc-$R/app pid i port seen
-  mkdir -p "$d"; cp -R local/demo/demo-api/. "$d/"; sed -i '' 's/^name: .*/name: mine/; s/needs: .*/needs: [redis]/' "$d/ploceus.yaml"
-  sed -i '' 's|containers: \[{name: service,|containers: [{name: service, env: [{name: CACHE, value: "http://redis:6379/x"}, {name: OWN, value: "http://demo-api:8080"}],|' "$d/k8s/app.yaml"
+  G=laptop; local ns=loc-$R d=$T/loc-$R/app pid port seen
+  mkdir -p "$d"; cp -R local/demo/demo-api/. "$d/"; edit 's/^name: .*/name: mine/; s/needs: .*/needs: [redis]/' "$d/ploceus.yaml"
+  edit 's|containers: \[{name: service,|containers: [{name: service, env: [{name: CACHE, value: "http://redis:6379/x"}, {name: OWN, value: "http://demo-api:8080"}],|' "$d/k8s/app.yaml"
   commit() { git -C "$d" add -A; git -C "$d" reset -q -- not-committed 2>/dev/null; git -C "$d" -c user.name=t -c user.email=t@localhost commit -qm "$1"; }
   git -C "$d" init -q -b topic; commit one; echo x > "$d/not-committed"
   $P env create "$ns" --owner alice >/dev/null
   $P push "$d" -n "$ns" > "$T/push-$R.log" 2>&1; is "push the last commit" "$?$(grep -c '1 uncommitted files stay behind' "$T/push-$R.log")" 01
   is "the branch and commit are recorded" "$(kubectl -n "$ns" get cm ploceus-repos -o jsonpath='{.data.mine}' | jq -r '"\(.ref) \(.commit)"')" "topic $(git -C "$d" rev-parse HEAD)"
   $P push "$d" --watch > "$T/watch-$R.log" 2>&1 & pid=$!   # no -n: the environment is remembered
-  for i in $(seq 40); do grep -q 'waiting for the next' "$T/watch-$R.log" && break; sleep 1; done
-  sed -i '' 's/runs on Ploceus/SECOND/' "$d/Dockerfile"; commit two
+  for _ in $(seq 40); do grep -q 'waiting for the next' "$T/watch-$R.log" && break; sleep 1; done
+  edit 's/runs on Ploceus/SECOND/' "$d/Dockerfile"; commit two
   until_is "a new commit goes by itself" "curl -s -m 2 http://demo-api-$ns.ploceus.localhost:18088/" "demo-api SECOND" 40
   kill $pid; wait $pid 2>/dev/null
   $P connect -n "$ns" > "$T/connect-$R.log" 2>&1 & pid=$!
-  for i in $(seq 40); do grep -q 'is on localhost' "$T/connect-$R.log" && break; sleep 1; done
+  for _ in $(seq 40); do grep -q 'is on localhost' "$T/connect-$R.log" && break; sleep 1; done
   port=$(jq -r '.ports["demo-api:8080"]' ".state/connect/$ns.json")
   is "a service answers on localhost, and 8080 stays free" "$(curl -s -m 3 "localhost:$port")$([ "$port" = 8080 ] && echo taken)" "demo-api SECOND"
   kubectl -n "$ns" delete pod -l app=demo-api --wait=true >/dev/null 2>&1
@@ -262,9 +263,9 @@ laptop() {
 ui() {
   G=ui; local ns=ui-$R d=$T/ui-$R/shop port base pid id host
   mkdir -p "$d"; cp -R local/demo/demo-api/. "$d/"
-  sed -i '' 's/^name: .*/name: shop/; s/needs: .*/needs: [redis]/' "$d/ploceus.yaml"
+  edit 's/^name: .*/name: shop/; s/needs: .*/needs: [redis]/' "$d/ploceus.yaml"
   git -C "$d" init -q -b main; git -C "$d" add -A; git -C "$d" -c user.name=t -c user.email=t@localhost commit -qm x
-  sed -i '' 's/runs on Ploceus/WORKING COPY/' "$d/Dockerfile"
+  edit 's/runs on Ploceus/WORKING COPY/' "$d/Dockerfile"
   printf 'repos:\n  - {name: shop, path: shop}\n  - {name: gone, repository: https://github.com/x/not-here-at-all}\n' > "$T/ui-$R/catalog.yaml"
   port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'); base=http://127.0.0.1:$port
   { cat "$PLOCEUS_CONFIG"; echo "catalogs: [$T/ui-$R/catalog.yaml]"; } > "$T/ui-$R/config.yaml"
@@ -331,6 +332,7 @@ Y
   until_is "replaced again" "curl -s -m 2 $url" "from the laptop" 90
   kill -9 $pid; wait $pid 2>/dev/null
   until_is "a killed session takes its command along" "curl -s -m 2 -o /dev/null -w '%{http_code}' localhost:$port" 000 15
+  until_is "and its port-forwards, so the ports are free" "pgrep -f -- '-n $ns port-forward' | wc -l | tr -d ' '" 0 15
   until_is "the cluster takes the original back by itself" "curl -s -m 2 $url" "demo-api runs on Ploceus" 150
   $P env delete "$ns" --yes >/dev/null
 }
@@ -341,7 +343,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=7 lifecycle=10 expiry=16 infra=13 pins=8 shared=12 wake=10 laptop=7 replace=13 ui=24 cleanup=2; do
+for e in service=7 lifecycle=10 expiry=16 infra=13 pins=8 shared=12 wake=10 laptop=7 replace=14 ui=24 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,cleanup}.out | grep -E '^(PASS|FAIL)'
