@@ -69,6 +69,9 @@ func Run(dir, ns string, o Options) error {
 	defer stop.Gently()()
 	raw, _ := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
 	commit := strings.TrimSpace(string(raw))
+	if o.Ref == "HEAD" {
+		o.label = branch(dir)
+	}
 	if o.Ref != "" {
 		copied, at, err := checkout(dir, o.Ref)
 		if err != nil {

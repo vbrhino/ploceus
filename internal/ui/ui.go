@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -22,12 +21,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/laptop"
-	"github.com/vbrhino/ploceus/internal/lease"
-	"github.com/vbrhino/ploceus/internal/lifetime"
+	"github.com/vbrhino/ploceus/internal/view"
 	"github.com/vbrhino/ploceus/internal/wake"
 )
 
@@ -160,14 +157,11 @@ func (u *ui) branches(w http.ResponseWriter, r *http.Request) {
 	reply(w, deploy.Branches(item.Dir), nil)
 }
 
-type environmentSummary struct {
-	Name        string `json:"name"`
-	Owner       string `json:"owner"`
-	SleepAfter  string `json:"sleepAfter"`
-	DeleteAfter string `json:"deleteAfter"`
-	Persistent  bool   `json:"persistent"`
-	DeleteAt    string `json:"deleteAt"` // only when announced
-	Volumes     int    `json:"volumes"`  // counted only when announced
+// localView says which services are on localhost, and whether this UI or a command in a terminal keeps them there.
+type localView struct {
+	On    bool           `json:"on"`
+	Here  bool           `json:"here"`
+	Ports map[string]int `json:"ports"`
 }
 
 func (u *ui) environments(w http.ResponseWriter, _ *http.Request) {
@@ -176,122 +170,8 @@ func (u *ui) environments(w http.ResponseWriter, _ *http.Request) {
 		reply(w, nil, err)
 		return
 	}
-	found, err := k.Environments()
-	if err != nil {
-		reply(w, nil, err)
-		return
-	}
-	p, err := lifetime.ReadPolicy(k)
-	if err != nil {
-		reply(w, nil, err)
-		return
-	}
-	ends, err := lifetime.Deletions(k, p, found)
-	list := []environmentSummary{}
-	for _, n := range found {
-		if n.Metadata.DeletionTimestamp != nil {
-			continue
-		}
-		e := environmentSummary{Name: n.Metadata.Name, Owner: n.Metadata.Labels[kube.OwnerLabel], Persistent: n.Metadata.Labels[kube.KeepLabel] == "true"}
-		if times, wrong := p.Of(n); wrong == nil {
-			e.SleepAfter, e.DeleteAfter = lifetime.Period(times.SleepAfter), lifetime.Period(times.DeleteAfter)
-		}
-		if at, ok := ends[e.Name]; ok {
-			e.DeleteAt = at.UTC().Format(time.RFC3339)
-			var claims struct{ Items []struct{} }
-			err = errors.Join(err, k.In(e.Name).Get(&claims, "persistentvolumeclaims"))
-			e.Volumes = len(claims.Items)
-		}
-		list = append(list, e)
-	}
+	list, err := view.Environments(k)
 	reply(w, list, err)
-}
-
-type workloadView struct {
-	Name    string `json:"name"`
-	Ready   int    `json:"ready"`
-	Wanted  int    `json:"wanted"`
-	Asleep  bool   `json:"asleep"`
-	Infra   bool   `json:"infra"`
-	URL     string `json:"url"`
-	Repo    string `json:"repo"`
-	Kind    string `json:"kind"`
-	Created string `json:"created"`
-	Updated string `json:"updated"`
-	Queued  string `json:"queued"` // why it still waits
-	Waking  bool   `json:"waking"`
-	Phase   string `json:"phase"` // jobs and volumes
-	Memory  string `json:"memory"`
-	Laptop  string `json:"laptop"`  // where it runs instead
-	NoProbe string `json:"noProbe"` // containers of a repo's workload without a readiness probe
-
-	Trouble  kube.Trouble `json:"trouble"`
-	Restarts string       `json:"restarts"` // how often what runs now had to start again
-}
-
-type environmentView struct {
-	Last      string                `json:"last"`
-	Infra     kube.Applied          `json:"infra"`
-	Workloads []workloadView        `json:"workloads"`
-	Repos     map[string]kube.Repo  `json:"repos"`
-	Deploys   map[string]deployView `json:"deploys"`
-	Local     localView             `json:"local"`
-
-	attempts map[string]kube.Attempt
-	pods     []kube.Pod
-	full     map[string]kube.Workload // by resource name
-}
-
-// deployView is the last deploy of a repo, from whichever machine it was started.
-type deployView struct {
-	State   string `json:"state"`
-	Reason  string `json:"reason"`
-	Applied bool   `json:"applied"`
-	Commit  string `json:"commit"`
-	Ref     string `json:"ref"`
-	Started string `json:"started"`
-	Ended   string `json:"ended"`
-}
-
-func deployViews(k kube.Cluster, attempts map[string]kube.Attempt) map[string]deployView {
-	views, states := map[string]deployView{}, deploy.States(k, attempts)
-	for repo, a := range attempts {
-		views[repo] = deployView{states[repo], a.Reason, a.Applied, a.Commit, a.Ref, a.Started, a.Ended}
-	}
-	return views
-}
-
-// localView says which services are on localhost, and whether this UI or a command in a terminal keeps them there.
-type localView struct {
-	On    bool           `json:"on"`
-	Here  bool           `json:"here"`
-	Ports map[string]int `json:"ports"`
-}
-
-// clusterObject holds what the view reads of any object in the list.
-type clusterObject struct {
-	Kind     string
-	Metadata struct {
-		Name, CreationTimestamp string
-		Labels, Annotations     map[string]string
-	}
-	Status struct {
-		ReadyReplicas, Succeeded int
-		Phase                    string
-		Conditions               []struct{ Type, Status, LastUpdateTime string }
-	}
-	Data map[string]string
-	Spec struct {
-		Replicas *int
-		Rules    []struct {
-			Host string
-			HTTP struct {
-				Paths []struct {
-					Backend struct{ Service struct{ Name string } }
-				}
-			}
-		}
-	}
 }
 
 func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
@@ -300,196 +180,12 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, err)
 		return
 	}
-	var all struct{ Items []json.RawMessage }
-	if err := k.Get(&all, "deployments,statefulsets,jobs,pods,persistentvolumeclaims,ingresses,configmaps"); err != nil {
-		reply(w, nil, err)
-		return
-	}
-	view := environmentView{Workloads: []workloadView{}, Repos: map[string]kube.Repo{}, full: map[string]kube.Workload{}}
-	urls := map[string]string{}
-	for _, raw := range all.Items {
-		view.read(raw, urls)
-	}
-	view.Deploys = deployViews(k, view.attempts)
-	for i := range view.Workloads {
-		w := &view.Workloads[i]
-		w.URL = urls[w.Name]
-		for _, repo := range slices.Sorted(maps.Keys(view.Repos)) {
-			if slices.Contains(view.Repos[repo].Resources, kube.ResourceName(w.Kind, w.Name)) {
-				w.Repo, w.NoProbe = repo, strings.Join(view.full[kube.ResourceName(w.Kind, w.Name)].Unprobed(), ", ")
-			}
-		}
-	}
-	explain(k, view.Workloads, view.full, view.pods)
-	recoveries(k, &view)
+	e, err := view.Read(k)
 	c := laptop.ReadConnection(k.NS)
-	view.Local = localView{On: c.Alive(), Here: c.PID == os.Getpid(), Ports: c.Ports}
-	slices.SortFunc(view.Workloads, func(a, b workloadView) int { return strings.Compare(a.Name, b.Name) })
-	reply(w, view, nil)
-}
-
-// read takes one object of the list into the view; urls collects the address of each service.
-func (view *environmentView) read(raw json.RawMessage, urls map[string]string) {
-	var o clusterObject
-	if json.Unmarshal(raw, &o) != nil || o.Metadata.Labels[kube.DevLabel] != "" {
-		return
-	}
-	switch o.Kind {
-	case "Pod":
-		var pod kube.Pod
-		if json.Unmarshal(raw, &pod) == nil {
-			view.pods = append(view.pods, pod)
-		}
-	case "Ingress":
-		for _, rule := range o.Spec.Rules {
-			for _, p := range rule.HTTP.Paths {
-				if rule.Host != "" && urls[p.Backend.Service.Name] == "" {
-					urls[p.Backend.Service.Name] = "http://" + rule.Host + config.HTTPPort
-				}
-			}
-		}
-	case "ConfigMap":
-		switch o.Metadata.Name {
-		case kube.Activity:
-			view.Last = o.Data["last"]
-		case kube.InfraState:
-			_ = json.Unmarshal([]byte(o.Data[kube.InfraKey]), &view.Infra)
-		case kube.DeploysState:
-			view.attempts = kube.ReadAttempts(o.Data)
-		case kube.ReposState:
-			for repo, record := range o.Data {
-				var r kube.Repo
-				if json.Unmarshal([]byte(record), &r) == nil {
-					view.Repos[repo] = r
-				}
-			}
-		}
-	default:
-		var full kube.Workload
-		if o.Kind != "PersistentVolumeClaim" && json.Unmarshal(raw, &full) == nil {
-			view.full[kube.ResourceName(o.Kind, o.Metadata.Name)] = full
-		}
-		view.Workloads = append(view.Workloads, viewWorkload(o, full))
-	}
-}
-
-func viewWorkload(o clusterObject, full kube.Workload) workloadView {
-	phase, updated := o.Status.Phase, o.Metadata.CreationTimestamp
-	if o.Kind == "Job" {
-		phase = "Running"
-		if o.Status.Succeeded > 0 {
-			phase = "Completed"
-		}
-	}
-	for _, c := range o.Status.Conditions {
-		if c.Type == "Progressing" && c.LastUpdateTime != "" {
-			updated = c.LastUpdateTime
-		}
-		// Failed pods alone don't end a job: it may be trying again.
-		if o.Kind == "Job" && c.Type == "Failed" && c.Status == "True" {
-			phase = "Failed"
-		}
-	}
-	memory := ""
-	if o.Kind == "Deployment" || o.Kind == "StatefulSet" {
-		memory = wake.DescribeMemory(full)
-	}
-	wanted := 1
-	if o.Spec.Replicas != nil {
-		wanted = *o.Spec.Replicas
-	}
-	laptop := ""
-	if by := o.Metadata.Annotations[kube.ReplacedKey]; by != "" {
-		laptop = lease.DescribeSession(by)
-	}
-	return workloadView{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: o.Status.ReadyReplicas, Wanted: wanted, Memory: memory,
-		Queued: queuedReason(o.Metadata.Annotations), Waking: o.Metadata.Annotations[kube.WakingKey] != "",
-		Laptop: laptop, Asleep: o.Metadata.Annotations[kube.ReplicasKey] != "" && laptop == "", Infra: o.Metadata.Annotations["meta.helm.sh/release-name"] == kube.InfraRelease}
-}
-
-// explain adds what keeps workloads from running. Events are read only when the state of the pods leaves a question.
-func explain(k kube.Cluster, views []workloadView, full map[string]kube.Workload, pods []kube.Pod) {
-	var events struct{ Items []kube.Event }
-	asked := false
-	for i := range views {
-		v := &views[i]
-		w, known := full[kube.ResourceName(v.Kind, v.Name)]
-		if !known || v.Asleep || v.Laptop != "" || v.Wanted == 0 || v.Phase == "Completed" {
-			continue
-		}
-		v.Trouble = w.Trouble(pods, nil)
-		v.Restarts = w.Restarts(pods)
-		if v.Trouble.State == "" && waits(*v, w.Newest(pods)) {
-			if !asked { // without them there is just less to tell
-				asked = true
-				_ = k.Get(&events, "events", "--field-selector=type=Warning")
-			}
-			v.Trouble = w.Trouble(pods, events.Items)
-		}
-		v.Trouble.Reason = kube.OneLine(v.Trouble.Reason, 500)
-	}
-}
-
-// waits says whether something of a workload isn't ready yet. A job counts no ready replicas: its last pod tells.
-func waits(v workloadView, newest []kube.Pod) bool {
-	notReady := slices.ContainsFunc(newest, func(p kube.Pod) bool { _, ready := p.Runs(); return !ready })
-	if v.Kind == "Job" {
-		return v.Phase == "Running" && (len(newest) == 0 || notReady)
-	}
-	return v.Ready < v.Wanted || notReady
-}
-
-const steadyAgain = time.Minute // a crash looper seems to run in between
-
-// recoveries marks deploys that ended with an error after they were applied, while everything of them runs by now.
-func recoveries(k kube.Cluster, view *environmentView) {
-	clock := sync.OnceValues(k.Time)
-	for repo, d := range view.Deploys {
-		if d.State != "failed" || !d.Applied {
-			continue
-		}
-		since, runs := view.runsSince(repo)
-		if runs && (since == "" || longAgo(clock, since)) {
-			d.State = "recovered"
-			view.Deploys[repo] = d
-		}
-	}
-}
-
-// runsSince says whether every Deployment and StatefulSet a repo applied runs, and since when one of them may still crash.
-// What is gone, sleeps or is on a laptop doesn't run, and what is scaled to 0 doesn't count.
-func (view *environmentView) runsSince(repo string) (since string, runs bool) {
-	for _, r := range view.Repos[repo].Resources {
-		if !strings.HasPrefix(r, "deployment.apps/") && !strings.HasPrefix(r, "statefulset.apps/") {
-			continue
-		}
-		i := slices.IndexFunc(view.Workloads, func(v workloadView) bool { return kube.ResourceName(v.Kind, v.Name) == r })
-		if i < 0 {
-			return "", false
-		}
-		v, w := view.Workloads[i], view.full[r]
-		if v.Wanted == 0 && !v.Asleep && v.Laptop == "" {
-			continue
-		}
-		if v.Asleep || v.Laptop != "" || v.Trouble.State != "" || !deploy.Settled(w) {
-			return "", false
-		}
-		since, runs = max(since, w.UnprovenSince(view.pods)), true
-	}
-	return since, runs
-}
-
-func longAgo(clock func() (time.Time, error), stamp string) bool {
-	now, err := clock()
-	at, wrong := time.Parse(time.RFC3339, stamp)
-	return err == nil && wrong == nil && now.Sub(at) >= steadyAgain
-}
-
-func queuedReason(a map[string]string) string {
-	if a[kube.QueuedKey] == "" || a[kube.ReplicasKey] == "" || a[kube.ReplacedKey] != "" {
-		return ""
-	}
-	return a[kube.MessageKey]
+	reply(w, struct {
+		view.Environment
+		Local localView `json:"local"`
+	}{e, localView{On: c.Alive(), Here: c.PID == os.Getpid(), Ports: c.Ports}}, err)
 }
 
 // yaml shows one resource; the allowlist keeps secrets out of the browser.

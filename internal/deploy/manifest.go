@@ -155,6 +155,15 @@ func (m *manifest) parseDeploy(value any) {
 	}
 }
 
+// Issues says what is wrong with the ploceus.yaml in dir; nothing means that it can be deployed.
+func Issues(dir string) ([]string, error) {
+	m, err := load(dir)
+	if err != nil {
+		return nil, err
+	}
+	return m.issues, nil
+}
+
 func Check(out io.Writer, dirs []string) error {
 	ok := 0
 	for _, dir := range dirs {

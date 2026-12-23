@@ -1,10 +1,8 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/deploy"
@@ -82,21 +80,7 @@ func logs(out io.Writer, ns, name string) error {
 	if err != nil {
 		return err
 	}
-	if !kube.NamePattern.MatchString(name) {
-		return errors.New("logs needs a workload name")
-	}
-	kind := "deployment"
-	if all, err := k.Workloads(); err == nil {
-		for _, w := range all {
-			if w.Metadata.Name == name {
-				kind = strings.ToLower(w.Kind)
-			}
-		}
-	}
-	if _, err := k.Run(nil, "get", "job", name); err == nil {
-		kind = "job"
-	}
-	text, err := k.Run(nil, "logs", kind+"/"+name, "--tail=500", "--all-containers", "--all-pods", "--prefix", "--timestamps")
+	text, err := k.Logs(name, 500)
 	fmt.Fprint(out, text)
 	return err
 }

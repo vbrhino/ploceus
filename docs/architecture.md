@@ -9,7 +9,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | Runs | Role | Files |
 |---|---|---|
 | On your machine | command line | `cmd/ploceus`, `internal/deploy` (deploy, push, destroy), `internal/lifetime` |
-| | web UI, MCP server | `internal/ui` (its page in `static/`), `internal/mcp` |
+| | web UI, MCP server | `internal/ui` (its page in `static/`), `internal/mcp`; both read an environment with `internal/view` |
 | | connection to the cluster | `internal/laptop` (connect, run, replace), with its helper processes guard and reaper |
 | In the cluster | waker | `internal/wake` (queue, measured memory), `internal/lease` (who runs a replaced service) |
 | | janitor | `internal/lifetime` (environments, policy, sleeping, deleting) |

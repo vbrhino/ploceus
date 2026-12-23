@@ -100,6 +100,11 @@ func Restart(out io.Writer, name, ns string) error {
 	if err != nil {
 		return err
 	}
+	return RestartIn(out, k, name)
+}
+
+// RestartIn restarts a workload with a cluster that the caller opened, and so with its time limit.
+func RestartIn(out io.Writer, k kube.Cluster, name string) error {
 	all, err := k.Workloads()
 	if err != nil {
 		return err
@@ -111,5 +116,5 @@ func Restart(out io.Writer, name, ns string) error {
 			return errors.Join(err, k.Touch())
 		}
 	}
-	return fmt.Errorf("no workload %q in %s", name, ns)
+	return fmt.Errorf("no workload %q in %s", name, k.NS)
 }

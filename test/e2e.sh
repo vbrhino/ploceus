@@ -128,6 +128,63 @@ Y
   $P env delete "$ns" --yes >/dev/null & $P env delete "$other" --yes >/dev/null & wait
 }
 
+# An MCP client on stdio. call <tool> [name value]... leaves the data in $A, or the error; numbers go as numbers.
+serve() { # serve <dir> [flag]: fd 3 is its stdin, fd 4 its stdout
+  rm -f "$1/in" "$1/out"; mkfifo "$1/in" "$1/out"
+  $P mcp ${2:+"$2"} < "$1/in" > "$1/out" 2>> "$1/err" & S=$!
+  exec 3> "$1/in" 4< "$1/out"; LINES_SEEN=$1/lines; N=0
+  ask initialize '{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}'
+  echo '{"jsonrpc":"2.0","method":"notifications/initialized"}' >&3
+}
+ask() { # ask <method> <params>: the answer in $A
+  N=$((N+1)); printf '{"jsonrpc":"2.0","id":%s,"method":"%s","params":%s}\n' "$N" "$1" "$2" >&3
+  while IFS= read -r -t 300 A <&4; do
+    printf '%s\n' "$A" >> "$LINES_SEEN"
+    [ "$(jq -r .id <<<"$A")" = "$N" ] && return
+  done
+  A='{}'
+}
+call() {
+  local tool=$1 args=(); shift
+  while [ $# -gt 0 ]; do
+    case $2 in *[!0-9]*|"") args+=(--arg "$1" "$2");; *) args+=(--argjson "$1" "$2");; esac; shift 2
+  done
+  ask tools/call "$(jq -nc --arg name "$tool" ${args[@]+"${args[@]}"} '{name: $name, arguments: ($ARGS.named | del(.name))}')"
+  A=$(jq -c '.result | if .isError then {error: .content[0].text} else .structuredContent end' <<<"$A")
+}
+get() { jq -r "$1" <<<"$A"; }
+until_call() { # until_call <filter> <wanted> <tool> [name value]...: asks again until the filter gives what is wanted
+  local filter=$1 want=$2; shift 2
+  for _ in $(seq 90); do call "$@"; [ "$(get "$filter")" = "$want" ] && return; sleep 1; done
+}
+
+mcp() {
+  G=mcp; local ns=mcp-$R d=$T/mcp-$R
+  mkdir -p "$d"; fixture "$d/hello"
+  git -C "$d/hello" init -q -b main; git -C "$d/hello" add -A; git -C "$d/hello" -c user.name=t -c user.email=t@localhost commit -qm v1
+  echo uncommitted > "$d/hello/version"
+  printf 'repos: [{name: hello, path: hello}]\n' > "$d/catalog.yaml"
+  { cat "$PLOCEUS_CONFIG"; echo "catalogs: [$d/catalog.yaml]"; } > "$d/config.yaml"
+  $P env create "$ns" --owner alice >/dev/null
+  export PLOCEUS_CONFIG=$d/config.yaml # only here: a group has a shell of its own
+  serve "$d"
+  ask tools/list '{}'
+  is "deleting is not offered" "$(get '.result.tools|map(.name)|join(" ")')" "catalog check environments status events logs deploy restart wake sleep"
+  call catalog search hell; local dir; dir=$(get '.repositories[0].dir')
+  is "an agent finds the checkout" "$dir" "$d/hello"
+  call environments; is "and the environment" "$(get ".environments[]|select(.name==\"$ns\").owner")" alice
+  call deploy dir "$dir" namespace "$ns" ref HEAD; is "deploys the last commit" "$(get .state)" done
+  call status namespace "$ns"
+  local url; url=$(get '.workloads[]|select(.name=="hello").url')
+  until_is "status gives the address, which serves that commit" "echo \"$(get '.repositories[0].ref') \$(curl -s -m 5 $url)\"" "main v1 dummy-token-from-mock-vault"
+  call restart namespace "$ns" workload hello; until_call '.workloads[0].state' running status namespace "$ns"
+  call events namespace "$ns" workload hello; is "events of one workload" "$(get '[.events[].object|test("hello")]|all and length>0')" true
+  call logs namespace "$ns" workload none; is "an error says what to do" "$(get .error | grep -c 'status lists')" 1
+  exec 3>&- 4<&-; wait "$S"; is "the server ends with its client" $? 0
+  is "nothing but answers on stdout" "$(jq -s 'map(select(.jsonrpc=="2.0" and has("id")))|length' "$d/lines")" "$(grep -c '' "$d/lines")"
+  $P env delete "$ns" --yes >/dev/null
+}
+
 expiry() {
   G=expiry; local old=old-$R broken=broken-$R foreign=foreign-$R
   $P env create "$old" --owner alice >/dev/null; $P env create "$broken" --owner bob >/dev/null; kubectl create ns "$foreign" >/dev/null
@@ -169,7 +226,7 @@ expiry() {
   local reply; reply=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
     '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
     "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"wake\",\"arguments\":{\"namespace\":\"$broken\"}}}" | $P mcp)
-  is "MCP lists tools and runs wake" "$(jq -rs '"\(.[1].result.tools|length) \(.[2].result.isError)"' <<<"$reply")" "6 false"
+  is "MCP runs wake, also for a client that closes stdin at once" "$(jq -r 'select(.id==3).result.isError' <<<"$reply")" false
   $P env delete "$broken" --yes >/dev/null; $P env delete "kept-$R" --yes >/dev/null; kubectl delete ns "$foreign" >/dev/null
 }
 
@@ -434,13 +491,13 @@ Y
 left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }
 start=$SECONDS
 rm -f "$T"/*.out
-for g in service lifecycle expiry infra pins shared wake laptop replace ui; do $g > "$T/$g.out" 2>&1 & done; wait
+for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=17 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=33 cleanup=2; do
+for e in service=17 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=33 mcp=9 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
-cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,cleanup}.out | grep -E '^(PASS|FAIL)'
-grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,cleanup}.out | head -20
+cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,cleanup}.out | grep -E '^(PASS|FAIL)'
+grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,cleanup}.out | head -20
 echo "$(grep -h ^PASS "$T"/*.out | wc -l | tr -d ' ') passed, $(grep -h ^FAIL "$T"/*.out | wc -l | tr -d ' ') failed, $((SECONDS-start))s (run $R)"
 ! grep -q ^FAIL "$T"/*.out

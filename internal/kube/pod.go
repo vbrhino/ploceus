@@ -1,7 +1,6 @@
 package kube
 
 import (
-	"cmp"
 	"fmt"
 	"io"
 	"slices"
@@ -167,13 +166,6 @@ func (p Pod) version() string {
 	return p.Metadata.Labels["pod-template-hash"] + p.Metadata.Labels["controller-revision-hash"]
 }
 
-type Event struct {
-	Reason, Message, LastTimestamp, EventTime string
-	InvolvedObject                            struct{ UID string }
-}
-
-func (e Event) at() string { return cmp.Or(e.LastTimestamp, e.EventTime) }
-
 // Trouble is that of its newest pods. When their status says nothing, the last warning about one that isn't ready does.
 func (w Workload) Trouble(pods []Pod, events []Event) Trouble {
 	newest := w.Newest(pods)
@@ -205,7 +197,7 @@ func (w Workload) Trouble(pods []Pod, events []Event) Trouble {
 	var last Event
 	for _, e := range events {
 		// One from before, such as a node or a volume that came late, is over.
-		if since, ok := about[e.InvolvedObject.UID]; ok && e.at() >= since && e.at() >= last.at() {
+		if since, ok := about[e.InvolvedObject.UID]; ok && e.At() >= since && e.At() >= last.At() {
 			last = e
 		}
 	}

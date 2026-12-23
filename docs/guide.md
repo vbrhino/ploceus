@@ -151,7 +151,14 @@ ploceus env create demo --owner me --delete-after 30d             # for one envi
 {"mcpServers": {"ploceus": {"command": "/path/to/ploceus", "args": ["mcp"]}}}
 ```
 
-An agent can check a `ploceus.yaml`, deploy, read status and logs, and let an environment sleep or wake. It works with your credentials for that environment. Deleting is not offered.
+| Tools | |
+|---|---|
+| `catalog`, `check` | which repositories there are, where their checkout is, and whether its `ploceus.yaml` is valid |
+| `environments`, `status`, `events`, `logs` | what exists, what runs at which address, and what Kubernetes and the services say about it |
+| `deploy` | the files of a checkout as they are now, or a branch or commit with `ref`; `HEAD` is the last commit |
+| `restart`, `wake`, `sleep` | what the commands do |
+
+Creating and deleting an environment is for people. An agent works with the credentials on your machine, so `environments` also lists those of others when you can. After a change to the settings, start the server again: it reads them once.
 
 A deploy runs the commands in the repository, and logs can hold text from strangers. Let the agent ask before it deploys code that you don't know.
 

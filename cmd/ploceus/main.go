@@ -34,7 +34,7 @@ const usage = `ploceus <command> [args] [flags]
                                         for cluster admins; holds at once for every environment without own times
   check  <dir>...                       is this ploceus.yaml valid?
   deploy <dir>  -n <ns>                 infra it needs first, then build, push and run the deploy section
-      [--ref branch]                    another branch than the working copy
+      [--ref branch]                    another branch than the working copy; HEAD is the last commit
   push   [dir] [-n ns] [--watch]        deploy the last commit of this repo; --watch does it for every new commit
   connect -n <ns>                       every service of the environment on localhost
   run <workload> -n <ns> -- <command>   run a service here, with its variables, against the environment
@@ -178,7 +178,9 @@ func dispatch(args []string, out io.Writer) error {
 	case "ui":
 		return ui.Serve(*addr)
 	case "mcp":
-		return mcp.Serve(os.Stdin, os.Stdout)
+		protocol := os.Stdout
+		os.Stdout = os.Stderr // a stray print must not break the protocol
+		return mcp.Serve(os.Stdin, protocol)
 	case "janitor":
 		return lifetime.Janitor(out)
 	case "waker":

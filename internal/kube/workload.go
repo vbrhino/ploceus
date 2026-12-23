@@ -3,6 +3,7 @@ package kube
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -148,4 +149,23 @@ func (k Cluster) Patch(w Workload, how string, change map[string]any) error {
 		return ErrChanged
 	}
 	return err
+}
+
+// Logs gives the last lines of every pod of a deployment, statefulset or job.
+func (k Cluster) Logs(name string, lines int) (string, error) {
+	if !NamePattern.MatchString(name) {
+		return "", errors.New("logs needs a workload name")
+	}
+	kind := "deployment"
+	if all, err := k.Workloads(); err == nil {
+		for _, w := range all {
+			if w.Metadata.Name == name {
+				kind = strings.ToLower(w.Kind)
+			}
+		}
+	}
+	if _, err := k.Run(nil, "get", "job", name); err == nil {
+		kind = "job"
+	}
+	return k.Run(nil, "logs", kind+"/"+name, "--tail="+strconv.Itoa(lines), "--all-containers", "--all-pods", "--prefix", "--timestamps")
 }

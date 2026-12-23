@@ -113,18 +113,23 @@ func Push(out io.Writer, dir, ns string, watch bool) error {
 	return nil
 }
 
+// branch names what is checked out: the branch, or the short commit without one.
+func branch(root string) string {
+	name, _ := git(root, "rev-parse", "--abbrev-ref", "HEAD")
+	if name == "HEAD" {
+		name, _ = git(root, "rev-parse", "--short", "HEAD")
+	}
+	return name
+}
+
 func pushCommit(out io.Writer, root, ns, commit string) error {
 	subject, _ := git(root, "log", "-1", "--format=%h %s", commit)
 	fmt.Fprintf(out, "push %s to %s\n", subject, ns)
 	if open, _ := git(root, "status", "--porcelain"); open != "" {
 		fmt.Fprintf(out, "note: %d uncommitted files stay behind\n", strings.Count(open, "\n")+1)
 	}
-	branch, _ := git(root, "rev-parse", "--abbrev-ref", "HEAD")
-	if branch == "HEAD" { // detached
-		branch = commit[:7]
-	}
 	started := time.Now()
-	if err := Run(root, ns, Options{Ref: commit, label: branch}); err != nil {
+	if err := Run(root, ns, Options{Ref: commit, label: branch(root)}); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "%s runs in %s after %s\n", strings.Fields(subject)[0], ns, time.Since(started).Round(time.Second))

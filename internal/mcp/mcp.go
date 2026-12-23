@@ -1,97 +1,282 @@
+// Package mcp lets coding agents use Ploceus over stdio.
 package mcp
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"strings"
+	"runtime/debug"
+	"slices"
+	"sync"
+
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
-type tool struct {
-	description string
-	params      []string
-	args        func(p map[string]string) []string
+// Clients from before 2026-07-28 open with a handshake; since then every request says which version it speaks.
+const modern = "2026-07-28"
+
+var legacy = []string{"2025-11-25", "2025-06-18"} // newest first
+
+const (
+	callsAtOnce = 8
+	maxAnswer   = 40_000 // bytes; clients cut or store what is larger
+
+	parseError, invalidRequest, unknownMethod, invalidParams, unsupportedVersion = -32700, -32600, -32601, -32602, -32022
+
+	versionKey = "io.modelcontextprotocol/protocolVersion"
+)
+
+const instructions = "Development environments on Kubernetes. Find a repository with catalog and an environment with environments; deploy; then status."
+
+var serverInfo = map[string]any{"name": "ploceus", "version": "0.1"}
+
+type server struct {
+	exe     string
+	tools   []tool
+	mu      sync.Mutex // guards out and running
+	out     *json.Encoder
+	running map[string]context.CancelFunc // by request id
+	slots   chan struct{}
 }
 
-// Every tool runs this same binary with the developer's own credentials. Deleting is not offered.
-var tools = map[string]tool{
-	"check":  {"Is this project's ploceus.yaml valid?", []string{"dir"}, func(p map[string]string) []string { return []string{"check", p["dir"]} }},
-	"deploy": {"Build a project and roll it out in an environment", []string{"dir", "namespace"}, func(p map[string]string) []string { return []string{"deploy", p["dir"], "-n", p["namespace"]} }},
-	"status": {"Workloads and URLs of an environment", []string{"namespace"}, func(p map[string]string) []string { return []string{"status", "-n", p["namespace"]} }},
-	"logs":   {"Last log lines of a workload", []string{"namespace", "workload"}, func(p map[string]string) []string { return []string{"logs", p["workload"], "-n", p["namespace"]} }},
-	"sleep":  {"Scale an environment to zero", []string{"namespace"}, func(p map[string]string) []string { return []string{"sleep", "-n", p["namespace"]} }},
-	"wake":   {"Queue a sleeping environment to wake; status shows the progress", []string{"namespace"}, func(p map[string]string) []string { return []string{"wake", "-n", p["namespace"], "--no-wait"} }},
+type request struct {
+	ID     json.RawMessage
+	Method string
+	Params json.RawMessage
 }
 
+type protocolError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+// Serve answers until in ends. Only calls of tools run beside each other; the rest is answered at once, so a client
+// never waits for a slow call to learn that the server is alive.
 func Serve(in io.Reader, out io.Writer) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	encoder := json.NewEncoder(out)
+	s := &server{exe: exe, running: map[string]context.CancelFunc{}, slots: make(chan struct{}, callsAtOnce)}
+	s.tools = s.allTools()
+	return s.serve(in, out)
+}
+
+func (s *server) serve(in io.Reader, out io.Writer) error {
+	s.out = json.NewEncoder(out)
+	s.out.SetEscapeHTML(false)
 	lines := bufio.NewScanner(in)
 	lines.Buffer(nil, 4<<20)
+	var calls sync.WaitGroup
+	defer calls.Wait() // a client may send its requests and close stdin at once
 	for lines.Scan() {
-		var req struct {
-			ID     any
-			Method string
-			Params struct {
-				Name            string
-				Arguments       map[string]string
-				ProtocolVersion string
-			}
-		}
-		if err := json.Unmarshal(lines.Bytes(), &req); err != nil || req.ID == nil {
+		var r request
+		if err := json.Unmarshal(lines.Bytes(), &r); err != nil {
+			s.send(json.RawMessage("null"), nil, &protocolError{Code: parseError, Message: "not a JSON-RPC message"})
 			continue
 		}
-		reply := map[string]any{"jsonrpc": "2.0", "id": req.ID}
-		switch req.Method {
-		case "initialize":
-			reply["result"] = map[string]any{"protocolVersion": req.Params.ProtocolVersion,
-				"capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "ploceus", "version": "0.1"}}
-		case "ping":
-			reply["result"] = map[string]any{}
-		case "tools/list":
-			reply["result"] = map[string]any{"tools": describeTools()}
-		case "tools/call":
-			reply["result"] = callTool(exe, req.Params.Name, req.Params.Arguments)
-		default:
-			reply["error"] = map[string]any{"code": -32601, "message": "unknown method"}
+		if r.ID == nil {
+			s.notified(r)
+			continue
 		}
-		if err := encoder.Encode(reply); err != nil {
-			return err
+		if r.Method != "tools/call" {
+			result, wrong := s.answer(r)
+			s.send(r.ID, result, wrong)
+			continue
 		}
+		ctx, cancel := context.WithCancel(context.Background())
+		s.mu.Lock()
+		_, busy := s.running[string(r.ID)]
+		if !busy {
+			s.running[string(r.ID)] = cancel
+		}
+		s.mu.Unlock()
+		if busy {
+			cancel()
+			s.send(r.ID, nil, &protocolError{Code: invalidRequest, Message: "this id is still in use"})
+			continue
+		}
+		calls.Go(func() {
+			defer cancel()
+			s.slots <- struct{}{}
+			defer func() { <-s.slots }()
+			if ctx.Err() != nil { // cancelled while it waited for a slot
+				return
+			}
+			result, wrong := s.call(r)
+			s.finish(r.ID, result, wrong)
+		})
 	}
 	return lines.Err()
 }
 
-func describeTools() (all []any) {
-	for name, t := range tools {
-		props := map[string]any{}
-		for _, p := range t.params {
-			props[p] = map[string]any{"type": "string"}
-		}
-		all = append(all, map[string]any{"name": name, "description": t.description,
-			"inputSchema": map[string]any{"type": "object", "properties": props, "required": t.params}})
+func (s *server) notified(r request) {
+	var p struct{ RequestID json.RawMessage }
+	if r.Method != "notifications/cancelled" || json.Unmarshal(r.Params, &p) != nil {
+		return
 	}
-	return all
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cancel, ok := s.running[string(p.RequestID)]; ok {
+		cancel()
+		delete(s.running, string(p.RequestID)) // nothing may be sent for it any more
+	}
 }
 
-func callTool(exe, name string, params map[string]string) map[string]any {
-	result := func(text string, failed bool) map[string]any {
-		return map[string]any{"isError": failed, "content": []any{map[string]any{"type": "text", "text": text}}}
+func (s *server) finish(id json.RawMessage, result map[string]any, wrong *protocolError) {
+	s.mu.Lock()
+	_, wanted := s.running[string(id)]
+	delete(s.running, string(id))
+	s.mu.Unlock()
+	if wanted {
+		s.send(id, result, wrong)
 	}
-	t, ok := tools[name]
+}
+
+func (s *server) send(id json.RawMessage, result map[string]any, wrong *protocolError) {
+	reply := map[string]any{"jsonrpc": "2.0", "id": id}
+	if wrong != nil {
+		reply["error"] = wrong
+	} else {
+		reply["result"] = result
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.out.Encode(reply); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+	}
+}
+
+// answer handles everything but tools/call.
+func (s *server) answer(r request) (map[string]any, *protocolError) {
+	stateless, wrong := era(r)
+	if wrong != nil {
+		return nil, wrong
+	}
+	capabilities := map[string]any{"tools": map[string]any{}}
+	var result map[string]any
+	switch {
+	case r.Method == "initialize" && !stateless:
+		var p struct{ ProtocolVersion string }
+		_ = json.Unmarshal(r.Params, &p)
+		if !slices.Contains(legacy, p.ProtocolVersion) {
+			p.ProtocolVersion = legacy[0]
+		}
+		result = map[string]any{"protocolVersion": p.ProtocolVersion, "capabilities": capabilities, "serverInfo": serverInfo, "instructions": instructions}
+	case r.Method == "ping" && !stateless:
+		result = map[string]any{}
+	case r.Method == "server/discover" && stateless:
+		result = map[string]any{"supportedVersions": append([]string{modern}, legacy...), "capabilities": capabilities, "instructions": instructions, "ttlMs": 0, "cacheScope": "private"}
+	case r.Method == "tools/list":
+		result = map[string]any{"tools": s.tools}
+		if stateless {
+			result["ttlMs"], result["cacheScope"] = 0, "private"
+		}
+	default:
+		return nil, &protocolError{Code: unknownMethod, Message: "unknown method " + r.Method}
+	}
+	return complete(result, stateless), nil
+}
+
+func complete(result map[string]any, stateless bool) map[string]any {
+	if stateless {
+		result["resultType"] = "complete"
+		result["_meta"] = map[string]any{"io.modelcontextprotocol/serverInfo": serverInfo}
+	}
+	return result
+}
+
+// era tells whether a request carries its own version, and refuses a version or metadata that can't be served.
+func era(r request) (stateless bool, wrong *protocolError) {
+	var p struct {
+		Meta map[string]json.RawMessage `json:"_meta"`
+	}
+	if len(r.Params) > 0 && json.Unmarshal(r.Params, &p) != nil {
+		return false, &protocolError{Code: invalidParams, Message: "params must be an object"}
+	}
+	raw, ok := p.Meta[versionKey]
 	if !ok {
-		return result("unknown tool", true)
+		return false, nil
 	}
-	for _, p := range t.params {
-		if params[p] == "" || strings.HasPrefix(params[p], "-") {
-			return result("missing or invalid "+p, true)
+	var version string
+	_ = json.Unmarshal(raw, &version)
+	if version != modern {
+		return true, &protocolError{Code: unsupportedVersion, Message: "Unsupported protocol version",
+			Data: map[string]any{"supported": append([]string{modern}, legacy...), "requested": version}}
+	}
+	if p.Meta["io.modelcontextprotocol/clientCapabilities"] == nil {
+		return true, &protocolError{Code: invalidParams, Message: "_meta has no io.modelcontextprotocol/clientCapabilities"}
+	}
+	return true, nil
+}
+
+func (s *server) call(r request) (result map[string]any, wrong *protocolError) {
+	stateless, wrong := era(r)
+	if wrong != nil {
+		return nil, wrong
+	}
+	var p struct {
+		Name      string
+		Arguments json.RawMessage
+	}
+	if err := json.Unmarshal(r.Params, &p); err != nil {
+		return nil, &protocolError{Code: invalidParams, Message: "tools/call needs a name and arguments"}
+	}
+	i := slices.IndexFunc(s.tools, func(t tool) bool { return t.Name == p.Name })
+	if i < 0 {
+		return nil, &protocolError{Code: invalidParams, Message: fmt.Sprintf("Unknown tool: %s", p.Name)}
+	}
+	defer func() {
+		if x := recover(); x != nil { // other calls, and deploys, go on
+			fmt.Fprintf(os.Stderr, "%s: %v\n%s", p.Name, x, debug.Stack())
+			result, wrong = complete(failed(refusal("this tool stopped on a bug; the output of the server says more")), stateless), nil
+		}
+	}()
+	data, err := s.tools[i].run(p.Arguments)
+	if err != nil {
+		return complete(failed(err), stateless), nil
+	}
+	text := encode(data)
+	if len(text) > maxAnswer {
+		return complete(failed(refusal("the answer is too large; ask for one workload or fewer lines")), stateless), nil
+	}
+	return complete(map[string]any{"structuredContent": json.RawMessage(text), "content": block(text), "isError": false}, stateless), nil
+}
+
+// refusal is an error in our own words. Every other error may quote text from outside.
+type refusal string
+
+func (r refusal) Error() string { return string(r) }
+
+const unreachable = "\nif this keeps failing, the cluster is down or the environment is gone: environments lists what exists; when that fails too, ask a person"
+
+func failed(err error) map[string]any {
+	text := tail(err.Error(), 4000)
+	var quoted kube.Quoted
+	if errors.As(err, &quoted) {
+		if quoted.Summary == "kubectl logs failed" {
+			text += "\na pod that hasn't started has no log; events says why it waits"
+		} else {
+			text += unreachable
 		}
 	}
-	text, err := exec.Command(exe, t.args(params)...).CombinedOutput()
-	return result(string(text), err != nil)
+	return map[string]any{"isError": true, "content": block([]byte(text))}
+}
+
+func block(text []byte) []any { return []any{map[string]any{"type": "text", "text": string(text)}} }
+
+func encode(v any) []byte {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	if err := e.Encode(v); err != nil {
+		panic(err) // only our own types get here
+	}
+	return bytes.TrimSpace(b.Bytes())
 }
