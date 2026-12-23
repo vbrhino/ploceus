@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"slices"
 
 	"sigs.k8s.io/yaml"
@@ -14,8 +15,8 @@ type infraUse struct {
 	workloads map[string][]string
 }
 
-// infraUse fails only when it can't read which repositories are deployed.
-func (k kube) infraUse() (infraUse, error) {
+// readInfraUse fails only when it can't read which repositories are deployed.
+func readInfraUse(k kube) (infraUse, error) {
 	repos, err := k.repos()
 	if err != nil {
 		return infraUse{}, err
@@ -63,8 +64,8 @@ func (u infraUse) ofRepo(repo string, live []string) []string {
 
 func (u infraUse) ofService(w workload, live []string) []string {
 	var owners []string
-	for _, repo := range sorted(u.repos) {
-		if w.partOf(u.repos[repo].Resources) {
+	for _, repo := range slices.Sorted(maps.Keys(u.repos)) {
+		if partOf(w, u.repos[repo].Resources) {
 			owners = append(owners, repo)
 		}
 	}
@@ -75,12 +76,12 @@ func (u infraUse) ofService(w workload, live []string) []string {
 }
 
 // partOf says whether these resources include the workload, or the one it stands in for.
-func (w workload) partOf(resources []string) bool {
-	return slices.Contains(resources, resourceName(w.Kind, w.Metadata.Name)) || w.standsForOne(resources)
+func partOf(w workload, resources []string) bool {
+	return slices.Contains(resources, resourceName(w.Kind, w.Metadata.Name)) || standsForOne(w, resources)
 }
 
 // among says whether this infra is in what infraUse found.
-func (w workload) among(needed []string) bool {
+func among(w workload, needed []string) bool {
 	return needed == nil || slices.Contains(needed, resourceName(w.Kind, w.Metadata.Name))
 }
 
@@ -105,26 +106,26 @@ func (u infraUse) ofWake(repo string) func([]workload) []workload {
 		needed := u.ofRepo(repo, infraNames(all))
 		return slices.DeleteFunc(all, func(w workload) bool {
 			if w.infra() {
-				return !w.among(needed)
+				return !among(w, needed)
 			}
-			return !w.partOf(u.repos[repo].Resources)
+			return !partOf(w, u.repos[repo].Resources)
 		})
 	}
 }
 
 // ofDeploy picks what a deploy waits for before it builds: the infra that the new manifest needs. Its own services only
 // have to leave the queue, because one that keeps crashing may be what this deploy repairs.
-func (u infraUse) ofDeploy(m *manifest) func([]workload) []workload {
+func (u infraUse) ofDeploy(repo string, infra *needs) func([]workload) []workload {
 	return func(all []workload) []workload {
 		var needed []string
-		if m.infra != nil {
-			needed = u.of(m.infra.Needs, infraNames(all))
+		if infra != nil {
+			needed = u.of(infra.Needs, infraNames(all))
 		}
 		return slices.DeleteFunc(all, func(w workload) bool {
 			if w.infra() {
-				return !w.among(needed)
+				return !among(w, needed)
 			}
-			return !w.queued() || !w.partOf(u.repos[m.name].Resources)
+			return !w.queued() || !partOf(w, u.repos[repo].Resources)
 		})
 	}
 }

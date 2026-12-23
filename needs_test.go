@@ -156,9 +156,9 @@ func TestWhatACommandWaitsFor(t *testing.T) {
 		want string
 	}{
 		"wake a repo":                     {use.ofWake("shop"), "db api crash"},
-		"deploy with a new need":          {use.ofDeploy(&manifest{name: "shop", infra: &needs{Needs: []string{"db", "redis"}}}), "db redis api"},
-		"first deploy":                    {use.ofDeploy(&manifest{name: "new", infra: &needs{Needs: []string{"redis"}}}), "redis"},
-		"deploy without an infra section": {use.ofDeploy(&manifest{name: "new"}), "db redis queue"},
+		"deploy with a new need":          {use.ofDeploy("shop", &needs{Needs: []string{"db", "redis"}}), "db redis api"},
+		"first deploy":                    {use.ofDeploy("new", &needs{Needs: []string{"redis"}}), "redis"},
+		"deploy without an infra section": {use.ofDeploy("new", nil), "db redis queue"},
 		"before Helm":                     {queuedInfra, "redis queue"},
 	} {
 		var got []string

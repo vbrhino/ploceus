@@ -61,7 +61,7 @@ func envCreate(out io.Writer, ns, owner string, own map[string]string) error {
 	case err == nil && existing.Metadata.Labels[ownerLabel] != owner:
 		return fmt.Errorf("environment %q belongs to %s", ns, existing.Metadata.Labels[ownerLabel])
 	}
-	p, err := k.policy()
+	p, err := readPolicy(k)
 	if err != nil {
 		return err
 	}
@@ -187,7 +187,7 @@ func envDelete(out io.Writer, ns string, yes bool) error {
 	return nil
 }
 
-func environments(k kube) ([]namespace, error) {
+func (k kube) environments() ([]namespace, error) {
 	var l struct{ Items []namespace }
 	err := k.get(&l, "namespaces", "-l", envLabel+"=true")
 	return l.Items, err
@@ -198,11 +198,11 @@ func envList(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	envs, err := environments(k)
+	envs, err := k.environments()
 	if err != nil {
 		return err
 	}
-	p, err := k.policy()
+	p, err := readPolicy(k)
 	if err != nil {
 		return err
 	}

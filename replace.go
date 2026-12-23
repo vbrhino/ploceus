@@ -59,7 +59,7 @@ type original struct {
 // selector finds the pods of the original, not those of its stand-in.
 func (o original) selector() string {
 	all := []string{"!" + devLabel}
-	for _, key := range sorted(o.Spec.Selector.MatchLabels) {
+	for _, key := range slices.Sorted(maps.Keys(o.Spec.Selector.MatchLabels)) {
 		all = append(all, key+"="+o.Spec.Selector.MatchLabels[key])
 	}
 	for _, e := range o.Spec.Selector.MatchExpressions {
@@ -172,7 +172,7 @@ func pick(all []workload, name string) (w, d *workload) {
 }
 
 // prepareReplace refuses what can't work before anything changes.
-func (k kube) prepareReplace(out io.Writer, name string, command []string, moved map[int]int) (*replacement, error) {
+func prepareReplace(k kube, out io.Writer, name string, command []string, moved map[int]int) (*replacement, error) {
 	k.steady = true
 	host, _ := os.Hostname()
 	unique := make([]byte, 8)
@@ -342,14 +342,14 @@ func (r *replacement) do(m move, w, d *workload) error {
 	case claimDev:
 		return create("replace", d.Metadata.ResourceVersion)
 	case stopOriginal:
-		return r.apply(takeOver(*w, r.session))
+		return apply(r.kube, takeOver(*w, r.session))
 	case clearDev:
-		return r.apply(letGo(*d))
+		return apply(r.kube, letGo(*d))
 	case deleteDev:
 		_, err := r.kube.run(nil, "delete", "deployment", devName(r.name), "--ignore-not-found", "--wait=false")
 		return err
 	case restoreOriginal:
-		return r.apply(giveBack(*w, time.Now()))
+		return apply(r.kube, giveBack(*w, time.Now()))
 	}
 	return nil
 }

@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -109,7 +111,7 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 	if len(m.issues) > 0 {
 		return errors.New(strings.Join(m.issues, "; "))
 	}
-	if err := k.refuseReplaced(m.name); err != nil {
+	if err := refuseReplaced(k, m.name); err != nil {
 		return err
 	}
 	if err := k.touch(); err != nil {
@@ -123,11 +125,11 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 	if _, known := repos[m.name]; !known {
 		wakeFor = infraOnly
 	}
-	woken, err := k.requestWake(wakeFor)
+	woken, err := requestWake(k, wakeFor)
 	if err != nil {
 		return err
 	}
-	vars, err := k.variables()
+	vars, err := variables(k)
 	if err != nil {
 		return err
 	}
@@ -140,7 +142,7 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 	if err := m.awaitNeeds(k, woken); err != nil {
 		return err
 	}
-	for _, name := range sorted(m.build) {
+	for _, name := range slices.Sorted(maps.Keys(m.build)) {
 		if stopping.Load() {
 			return errStopped
 		}
@@ -152,7 +154,7 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 	if stopping.Load() {
 		return errStopped
 	}
-	if err := k.refuseReplaced(m.name); err != nil { // building takes a while
+	if err := refuseReplaced(k, m.name); err != nil { // building takes a while
 		return err
 	}
 	args := []string{"bash", "-c", deployScript, "deploy"}
@@ -161,7 +163,7 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 	}
 	before, _ := k.workloads() // unreadable: nothing counts as unchanged
 	var log bytes.Buffer
-	cmd := k.toolbox([]string{"-v", m.dir + ":/src:ro"}, vars, args...)
+	cmd := toolbox(k, []string{"-v", m.dir + ":/src:ro"}, vars, args...)
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(output, &log), output
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("deploy command: %w", err)
@@ -175,11 +177,11 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 		return err
 	}
 	step("Wait until it runs")
-	if !stopping.Load() && k.alreadyRuns(before, resources) {
+	if !stopping.Load() && alreadyRuns(k, before, resources) {
 		fmt.Fprintln(output, "no deployment or statefulset changed, and they already run")
 		return nil
 	}
-	return k.awaitReady(output, resources)
+	return awaitReady(k, output, resources)
 }
 
 // awaitNeeds waits for what this deploy needs, also when somebody else woke it. Without an infra section and with nothing
@@ -188,18 +190,18 @@ func (m *manifest) awaitNeeds(k kube, woken int) error {
 	if woken == 0 && m.infra == nil {
 		return nil
 	}
-	use, err := k.infraUse() // after the rollout, which may have changed it
+	use, err := readInfraUse(k) // after the rollout, which may have changed it
 	if err != nil {
 		return err
 	}
 	if woken > 0 {
 		step("Wake what this needs")
 	}
-	return k.awaitWake(output, use.ofDeploy(m))
+	return awaitWake(k, output, use.ofDeploy(m.name, m.infra))
 }
 
 // toolbox runs a command in the image that holds kubectl, kustomize, helm and envsubst, with the developer's credentials.
-func (k kube) toolbox(mounts []string, vars map[string]string, command ...string) *exec.Cmd {
+func toolbox(k kube, mounts []string, vars map[string]string, command ...string) *exec.Cmd {
 	args := []string{"run", "--rm", "--network", env("PLOCEUS_NETWORK", "ploceus"),
 		"-v", strings.TrimSuffix(k.config, ".yaml") + ".toolbox.yaml:/kubeconfig:ro", "-e", "KUBECONFIG=/kubeconfig"}
 	args = append(args, mounts...)
@@ -214,7 +216,7 @@ func (k kube) toolbox(mounts []string, vars map[string]string, command ...string
 }
 
 // variables reads the secret that External Secrets fills from the vault.
-func (k kube) variables() (map[string]string, error) {
+func variables(k kube) (map[string]string, error) {
 	vars := map[string]string{}
 	if len(cfg.Variables) == 0 {
 		return vars, nil

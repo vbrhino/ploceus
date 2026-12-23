@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -49,7 +51,7 @@ func (p policy) String() string {
 // with returns p with the given values in place of its own; every name and value must be valid.
 func (p policy) with(values map[string]string) (policy, error) {
 	fields := p.fields()
-	for _, name := range sorted(values) {
+	for _, name := range slices.Sorted(maps.Keys(values)) {
 		field, known := fields[name]
 		if !known {
 			return p, fmt.Errorf("unknown setting %q", name)
@@ -98,7 +100,7 @@ func period(d time.Duration) string {
 	return text
 }
 
-func (k kube) policyData() (map[string]string, error) {
+func policyData(k kube) (map[string]string, error) {
 	var cm struct{ Data map[string]string }
 	err := k.in(platformNS).get(&cm, "configmap", policyName)
 	if err != nil && strings.Contains(err.Error(), "NotFound") {
@@ -107,9 +109,9 @@ func (k kube) policyData() (map[string]string, error) {
 	return cm.Data, err
 }
 
-// policy fails on anything it can't read, so that a mistake never deletes an environment too early.
-func (k kube) policy() (policy, error) {
-	data, err := k.policyData()
+// readPolicy fails on anything it can't read, so that a mistake never deletes an environment too early.
+func readPolicy(k kube) (policy, error) {
+	data, err := policyData(k)
 	if err != nil {
 		return policy{}, err
 	}
@@ -136,7 +138,7 @@ func policyShow(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	p, err := k.policy()
+	p, err := readPolicy(k)
 	if err != nil {
 		return err
 	}
@@ -152,7 +154,7 @@ func policySet(out io.Writer, changes map[string]string) error {
 	if err != nil {
 		return err
 	}
-	data, err := k.policyData()
+	data, err := policyData(k)
 	if err != nil {
 		return err
 	}

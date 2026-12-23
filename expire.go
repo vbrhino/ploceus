@@ -74,22 +74,22 @@ func tend(out io.Writer, k kube, p policy, n namespace) error {
 	}
 	s, idle := l.next(time.Now()), time.Since(l.last).Round(time.Second)
 	if s.delete {
-		return k.expire(out, cm, idle)
+		return expire(k, out, cm, idle)
 	}
 	var failures []error
 	if s.withdraw {
-		failures = append(failures, k.setDeleteAt(cm, nil))
+		failures = append(failures, setDeleteAt(k, cm, nil))
 	} else if !s.announce.IsZero() {
 		at := s.announce.UTC().Format(time.RFC3339)
 		fmt.Fprintf(out, "announce %s (idle %s): delete after %s\n", k.ns, idle, at)
-		failures = append(failures, k.setDeleteAt(cm, at))
+		failures = append(failures, setDeleteAt(k, cm, at))
 	}
 	if len(failures) > 0 && errors.Is(failures[0], errChanged) { // somebody is active; the next round decides again
 		fmt.Fprintf(out, "keep %s: changed in the meantime\n", k.ns)
 		return nil
 	}
 	if s.sleep {
-		count, err := k.sleep(func() bool { // somebody may have come back since the list was read
+		count, err := sleep(k, func() bool { // somebody may have come back since the list was read
 			var again activityMap
 			return k.get(&again, "configmap", activity) == nil && again.Data["last"] == cm.Data["last"]
 		})
@@ -100,10 +100,10 @@ func tend(out io.Writer, k kube, p policy, n namespace) error {
 }
 
 // expire reads everything again right before deleting: somebody may have come back, or decided to keep the environment.
-func (k kube) expire(out io.Writer, seen activityMap, idle time.Duration) error {
+func expire(k kube, out io.Writer, seen activityMap, idle time.Duration) error {
 	var n namespace
 	var cm activityMap
-	p, err := k.policy()
+	p, err := readPolicy(k)
 	if err := errors.Join(err, k.in("").get(&n, "namespace", k.ns), k.get(&cm, "configmap", activity)); err != nil {
 		return err
 	}
@@ -121,7 +121,7 @@ func (k kube) expire(out io.Writer, seen activityMap, idle time.Duration) error 
 }
 
 // setDeleteAt changes nothing when there was activity since cm was read.
-func (k kube) setDeleteAt(cm activityMap, at any) error {
+func setDeleteAt(k kube, cm activityMap, at any) error {
 	raw, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": cm.Metadata.ResourceVersion}, "data": map[string]any{deleteAtKey: at}})
 	if err != nil {
 		return err

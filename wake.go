@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -56,11 +57,11 @@ func (w workload) waking() bool { return w.Metadata.Annotations[wakingKey] != ""
 func (w workload) asleep() bool {
 	return w.Metadata.Annotations[replicasKey] != "" && w.replacedBy() == ""
 }
-func (w workload) isReady() bool { return w.replicas() == 0 || w.Status.ReadyReplicas >= w.replicas() }
+func isReady(w workload) bool { return w.replicas() == 0 || w.Status.ReadyReplicas >= w.replicas() }
 
-// needs returns the infra this workload waits for; nil is all of it. A list from another request doesn't count: an older
+// needsOf returns the infra this workload waits for; nil is all of it. A list from another request doesn't count: an older
 // waker leaves it behind, and an older command line or giveBack queues without one.
-func (w workload) needs() []string {
+func needsOf(w workload) []string {
 	f := strings.Fields(w.Metadata.Annotations[needsKey])
 	if len(f) == 0 || f[0] != w.Metadata.Annotations[queuedKey] {
 		return nil
@@ -69,10 +70,10 @@ func (w workload) needs() []string {
 }
 
 // missing names what a queued service still waits for; infra waits for nothing.
-func (w workload) missing(blockers []workload) (names []string) {
-	needed := w.needs()
+func missing(w workload, blockers []workload) (names []string) {
+	needed := needsOf(w)
 	for _, b := range blockers {
-		if !w.infra() && b.among(needed) {
+		if !w.infra() && among(b, needed) {
 			names = append(names, b.Metadata.Name)
 		}
 	}
@@ -80,10 +81,10 @@ func (w workload) missing(blockers []workload) (names []string) {
 }
 
 // memory is what a start of all replicas is expected to take, in MiB.
-func (w workload) memory() float64 {
+func memory(w workload) float64 {
 	total := 0.0
 	for _, c := range w.Spec.Template.Spec.Containers {
-		total += w.expected(c)
+		total += expected(w, c)
 	}
 	count := w.replicas()
 	if n, err := strconv.Atoi(w.Metadata.Annotations[replicasKey]); err == nil {
@@ -133,7 +134,7 @@ func planWake(all []workload, nodes []node, slots int, now time.Time) wakePlan {
 	}
 	reserve := func(w workload) {
 		if n := roomiest(); n != nil {
-			n.pending += w.memory()
+			n.pending += memory(w)
 		}
 	}
 	queue := map[string][]workload{} // namespace -> queued workloads
@@ -142,7 +143,7 @@ func planWake(all []workload, nodes []node, slots int, now time.Time) wakePlan {
 	for _, w := range all {
 		ns := w.Metadata.Namespace
 		switch {
-		case w.waking() && w.isReady():
+		case w.waking() && isReady(w):
 			p.settled = append(p.settled, w)
 		case w.waking():
 			started, _ := time.Parse(time.RFC3339, w.Metadata.Annotations[wakingKey])
@@ -163,7 +164,7 @@ func planWake(all []workload, nodes []node, slots int, now time.Time) wakePlan {
 			}
 		}
 	}
-	order := sorted(queue)
+	order := slices.Sorted(maps.Keys(queue))
 	slices.SortStableFunc(order, func(a, b string) int { return strings.Compare(since[a], since[b]) })
 	full := "" // once the first in line has to wait for room, nobody overtakes
 	for position, ns := range order {
@@ -178,13 +179,13 @@ func planWake(all []workload, nodes []node, slots int, now time.Time) wakePlan {
 			return strings.Compare(a.Metadata.Name, b.Metadata.Name)
 		})
 		for _, w := range waiting {
-			if missing := w.missing(blockers[ns]); len(missing) > 0 {
+			if missing := missing(w, blockers[ns]); len(missing) > 0 {
 				p.messages[w.id()] = "waits for " + strings.Join(missing, ", ")
 				continue
 			}
-			if n := roomiest(); full == "" && n != nil && n.free() < max(w.memory(), 1) {
+			if n := roomiest(); full == "" && n != nil && n.free() < max(memory(w), 1) {
 				full = fmt.Sprintf("no node has room: %s needs %.0f MiB, the emptiest node (%s) is at %.0f%% memory and %.0f%% CPU",
-					w.Metadata.Name, w.memory(), n.name, 100*(n.memUsed+n.pending)/n.memTotal, 100*n.cpuUsed/n.cpuTotal)
+					w.Metadata.Name, memory(w), n.name, 100*(n.memUsed+n.pending)/n.memTotal, 100*n.cpuUsed/n.cpuTotal)
 			}
 			switch {
 			case full != "":
@@ -239,8 +240,8 @@ func (k kube) patch(w workload, how string, change map[string]any) error {
 	return err
 }
 
-// nodes returns measured use per schedulable node, or nothing when the cluster has no metrics.
-func (k kube) nodes() ([]node, error) {
+// readNodes returns measured use per schedulable node, or nothing when the cluster has no metrics.
+func readNodes(k kube) ([]node, error) {
 	var l struct {
 		Items []struct {
 			Metadata struct{ Name string }
@@ -289,8 +290,8 @@ func (k kube) nodes() ([]node, error) {
 	return found, nil
 }
 
-func (k kube) wakeRound(slots int, now time.Time, seen sightings) error {
-	envs, err := environments(k)
+func wakeRound(k kube, slots int, now time.Time, seen sightings) error {
+	envs, err := k.environments()
 	if err != nil {
 		return err
 	}
@@ -303,12 +304,12 @@ func (k kube) wakeRound(slots int, now time.Time, seen sightings) error {
 		return err
 	}
 	all := slices.DeleteFunc(l.Items, func(w workload) bool { return !managed[w.Metadata.Namespace] })
-	leases := k.tendLeases(all, seen)
+	leases := tendLeases(k, all, seen)
 	all = slices.DeleteFunc(all, func(w workload) bool { return !w.queued() && !w.waking() })
 	if len(all) == 0 {
 		return leases
 	}
-	nodes, err := k.nodes()
+	nodes, err := readNodes(k)
 	if err != nil {
 		return errors.Join(leases, err)
 	}
@@ -324,7 +325,7 @@ func (k kube) wakeRound(slots int, now time.Time, seen sightings) error {
 			continue
 		}
 		fmt.Printf("%s start %s\n", now.UTC().Format(time.RFC3339), w.id())
-		failures = append(failures, k.start(w, map[string]any{replicasKey: nil, queuedKey: nil, messageKey: nil, needsKey: nil, wakingKey: now.UTC().Format(time.RFC3339)}, count))
+		failures = append(failures, startWorkload(k, w, map[string]any{replicasKey: nil, queuedKey: nil, messageKey: nil, needsKey: nil, wakingKey: now.UTC().Format(time.RFC3339)}, count))
 	}
 	for _, w := range all {
 		if m := p.messages[w.id()]; m != "" && m != w.Metadata.Annotations[messageKey] {
@@ -344,10 +345,10 @@ func waker() error {
 	if err != nil || slots < 1 {
 		return errors.New("PLOCEUS_WAKE_SLOTS must be a positive number")
 	}
-	go k.keepMeasuring()
+	go keepMeasuring(k)
 	seen := sightings{}
 	for {
-		if err := k.wakeRound(slots, time.Now(), seen); err != nil {
+		if err := wakeRound(k, slots, time.Now(), seen); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 		}
 		time.Sleep(wakeTick)
@@ -355,8 +356,8 @@ func waker() error {
 }
 
 // requestWake queues the sleeping workloads of one repo and the infra it needs, or of the whole environment.
-func (k kube) requestWake(repo string) (int, error) {
-	use, err := k.infraUse() // when that fails, the whole environment can still wake: every service then waits for all infra
+func requestWake(k kube, repo string) (int, error) {
+	use, err := readInfraUse(k) // when that fails, the whole environment can still wake: every service then waits for all infra
 	if repo != "" && repo != infraOnly {
 		if err != nil {
 			return 0, err
@@ -366,10 +367,10 @@ func (k kube) requestWake(repo string) (int, error) {
 		}
 	}
 	at := time.Now().UTC().Format(time.RFC3339)
-	return untilSettled(func() (int, error) { return k.queue(repo, use, at) })
+	return untilSettled(func() (int, error) { return queue(k, repo, use, at) })
 }
 
-func (k kube) queue(repo string, use infraUse, at string) (int, error) {
+func queue(k kube, repo string, use infraUse, at string) (int, error) {
 	all, err := k.workloads()
 	if err != nil {
 		return 0, err
@@ -391,7 +392,7 @@ func (k kube) queue(repo string, use infraUse, at string) (int, error) {
 		if infraFailed && !w.infra() {
 			break
 		}
-		if repo != "" && !w.infra() && !w.partOf(use.repos[repo].Resources) {
+		if repo != "" && !w.infra() && !partOf(w, use.repos[repo].Resources) {
 			continue
 		}
 		if w.Metadata.Annotations[stayKey] != "" {
@@ -418,7 +419,7 @@ func (k kube) queue(repo string, use infraUse, at string) (int, error) {
 }
 
 // awaitWake reports progress until nothing is queued or starting among the workloads that pick returns.
-func (k kube) awaitWake(out io.Writer, pick func([]workload) []workload) error {
+func awaitWake(k kube, out io.Writer, pick func([]workload) []workload) error {
 	said, deadline := "", time.Now().Add(wakeTimeout)
 	for {
 		if stopping.Load() {
@@ -438,7 +439,7 @@ func (k kube) awaitWake(out io.Writer, pick func([]workload) []workload) error {
 					reasons = append(reasons, reason)
 				}
 				queued[reason] = append(queued[reason], w.Metadata.Name)
-			case w.waking() && !w.isReady():
+			case w.waking() && !isReady(w):
 				starting = append(starting, w.Metadata.Name)
 			}
 		}

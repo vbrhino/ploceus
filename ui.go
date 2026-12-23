@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -164,12 +165,12 @@ func (u *ui) environments(w http.ResponseWriter, _ *http.Request) {
 		reply(w, nil, err)
 		return
 	}
-	found, err := environments(k)
+	found, err := k.environments()
 	if err != nil {
 		reply(w, nil, err)
 		return
 	}
-	p, err := k.policy()
+	p, err := readPolicy(k)
 	if err != nil {
 		reply(w, nil, err)
 		return
@@ -311,7 +312,7 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 			if o.Kind == "Deployment" || o.Kind == "StatefulSet" {
 				var full workload
 				if json.Unmarshal(raw, &full) == nil {
-					memory = full.describeMemory()
+					memory = describeMemory(full)
 				}
 			}
 			wanted := 1
@@ -330,7 +331,7 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 	for i := range view.Workloads {
 		w := &view.Workloads[i]
 		w.URL = urls[w.Name]
-		for _, repo := range sorted(view.Repos) {
+		for _, repo := range slices.Sorted(maps.Keys(view.Repos)) {
 			if slices.Contains(view.Repos[repo].Resources, resourceName(w.Kind, w.Name)) {
 				w.Repo = repo
 			}
@@ -468,13 +469,13 @@ func (u *ui) link(ns string, on bool) error {
 	if err != nil {
 		return err
 	}
-	if _, err := k.requestWake(""); err != nil {
+	if _, err := requestWake(k, ""); err != nil {
 		return err
 	}
 	if readConnection(ns).alive() {
 		return nil
 	}
-	_, end, err = k.openConnection(u.ctx, os.Stderr, nil)
+	_, end, err = openConnection(k, u.ctx, os.Stderr, nil)
 	if err == nil {
 		u.links[ns] = end
 	}

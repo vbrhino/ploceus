@@ -46,7 +46,7 @@ func TestRequestsOnlyWhereTheOwnerWroteNone(t *testing.T) {
 		"the limit wins from the minimum":     {`{"limits":{"memory":"16Mi"}}`, seen("3"), "16383Ki"},
 	} {
 		w := workloadOf(t, sleeper("a", c.resources, c.annotations))
-		containers, given := w.missingRequests()
+		containers, given := missingRequests(w)
 		if given["app"] != c.want || len(containers) != len(given) {
 			t.Errorf("%s: got %v, want %q", name, given, c.want)
 		}
@@ -75,7 +75,7 @@ func TestPlanUsesMeasuredMemory(t *testing.T) {
 		"the owner asks too little":    {`{"requests":{"memory":"256Mi"}}`, seen("900"), 1800},
 		"ours is older than the usage": {`{"requests":{"memory":"61441Ki"}}`, seen("900") + gave("61441Ki"), 1800},
 	} {
-		if got := workloadOf(t, sleeper("a", c.resources, c.annotations)).memory(); got != c.want {
+		if got := memory(workloadOf(t, sleeper("a", c.resources, c.annotations))); got != c.want {
 			t.Errorf("%s: %v MiB, want %v", name, got, c.want)
 		}
 	}
@@ -133,7 +133,7 @@ func TestPodsBelongToTheirWorkload(t *testing.T) {
 func TestOnlyAClearRiseIsWritten(t *testing.T) {
 	w := workloadOf(t, sleeper("a", `{}`, `,"ploceus.dev/measured-memory":"{\"app\":100,\"gone\":900}"`))
 	for use, want := range map[float64]bool{0: false, 50: false, 109: false, 110: false, 111: true} {
-		next, worth := w.raised(map[string]float64{"app": use, "injected": 500})
+		next, worth := raised(w, map[string]float64{"app": use, "injected": 500})
 		if worth != want || len(next) != 1 || next["app"] != max(100, use) {
 			t.Errorf("%v MiB: write %t, %v", use, worth, next)
 		}
@@ -165,7 +165,7 @@ func TestMemoryIsExplained(t *testing.T) {
 		"app requests 64 MiB, used up to 100 MiB":                  {`{"requests":{"memory":"64Mi"}}`, seen("100")},
 		"app requests 60 MiB (set by Ploceus), used up to 100 MiB": {`{"requests":{"memory":"61441Ki"}}`, seen("100") + gave("61441Ki")},
 	} {
-		if got := workloadOf(t, sleeper("a", c[0], c[1])).describeMemory(); got != want {
+		if got := describeMemory(workloadOf(t, sleeper("a", c[0], c[1]))); got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
 	}
@@ -217,7 +217,7 @@ func TestMeasureWritesPerWorkloadAndReadsNoPods(t *testing.T) {
 	foreign := strings.Replace(sleeper("api", `{}`, ""), `"namespace":"alpha"`, `"namespace":"other"`, 1)
 	k, calls := fakeCluster(t, "exit 0", map[string]string{"metrics.k8s.io": metrics, "json namespaces": alpha,
 		"json deployments,statefulsets": `{"items":[` + sleeper("api", `{}`, "") + `,` + sleeper("api-dev", `{}`, seen("690")) + `,` + foreign + `]}`})
-	if err := k.measure(); err != nil {
+	if err := measure(k); err != nil {
 		t.Fatal(err)
 	}
 	all := calls()
@@ -233,7 +233,7 @@ func TestMeasureWritesPerWorkloadAndReadsNoPods(t *testing.T) {
 
 func TestNoMetricsNoWork(t *testing.T) {
 	k, calls := fakeCluster(t, "exit 0", nil)
-	if err := k.measure(); err != nil {
+	if err := measure(k); err != nil {
 		t.Error(err)
 	}
 	if got := calls(); len(got) != 1 {
@@ -245,7 +245,7 @@ func TestStartSetsRequestsInTheSamePatch(t *testing.T) {
 	round := func(t *testing.T, refuse, resources string) []string {
 		k, calls := fakeCluster(t, refuse, map[string]string{"json namespaces": alpha, "json nodes": `{"items":[]}`,
 			"json deployments,statefulsets": `{"items":[` + sleeper("api", resources, seen("100")) + `]}`})
-		if err := k.wakeRound(4, time.Now(), sightings{}); err != nil {
+		if err := wakeRound(k, 4, time.Now(), sightings{}); err != nil {
 			t.Error(err)
 		}
 		return only(calls(), "patch")

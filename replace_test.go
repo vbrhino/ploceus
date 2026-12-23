@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -328,7 +329,7 @@ func (f *laptopCluster) answer(args []string, in []byte, pid int) (string, error
 			return "", fmt.Errorf("(NotFound)")
 		}
 		items := []any{}
-		for _, name := range sorted(f.objects) {
+		for _, name := range slices.Sorted(maps.Keys(f.objects)) {
 			if kind, _, _ := strings.Cut(name, "/"); slices.Contains(strings.Split(rest[1], ","), kind+"s") {
 				items = append(items, f.objects[name])
 			}
@@ -585,13 +586,13 @@ func TestReplaceAndGiveBack(t *testing.T) {
 			eventually(t, "answer through a new port-forward", func() bool { return f.ask("still") == "local hi still" })
 
 			k := kube{config: "x", ns: "alpha"}
-			if _, err := k.prepareReplace(io.Discard, "shop", []string{"sh"}, nil); err == nil || !strings.Contains(err.Error(), "since 20") {
+			if _, err := prepareReplace(k, io.Discard, "shop", []string{"sh"}, nil); err == nil || !strings.Contains(err.Error(), "since 20") {
 				t.Errorf("a second session: %v", err)
 			}
-			if err := k.refuseReplaced("store"); err == nil || !strings.Contains(err.Error(), "shop runs on laptop") {
+			if err := refuseReplaced(k, "store"); err == nil || !strings.Contains(err.Error(), "shop runs on laptop") {
 				t.Errorf("deploy over a replaced workload: %v", err)
 			}
-			if err := k.refuseReplaced("other"); err != nil {
+			if err := refuseReplaced(k, "other"); err != nil {
 				t.Errorf("deploy of another repo: %v", err)
 			}
 		}
@@ -625,7 +626,7 @@ func TestAKilledSessionStopsItsCommandAndTheWakerGivesBack(t *testing.T) {
 
 	k, seen := kube{config: "x", ns: "alpha"}, sightings{}
 	round := func() {
-		if err := k.wakeRound(4, time.Now(), seen); err != nil && !strings.Contains(err.Error(), "unknown call") { // no metrics here
+		if err := wakeRound(k, 4, time.Now(), seen); err != nil && !strings.Contains(err.Error(), "unknown call") { // no metrics here
 			t.Error(err)
 		}
 	}
@@ -702,13 +703,13 @@ func TestSleepAndWakeAroundAReplacedWorkload(t *testing.T) {
 	if err := r.advance(context.Background(), holds); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := k.sleep(nil); n != 2 || err != nil { // db and dev-shop
+	if n, err := sleep(k, nil); n != 2 || err != nil { // db and dev-shop
 		t.Errorf("sleep: %d, %v", n, err)
 	}
 	if w, _ := f.workload("shop"); w.replacedBy() == "" || w.Metadata.Annotations[stayKey] == "" {
 		t.Errorf("asleep: %v", w.Metadata.Annotations)
 	}
-	if n, err := k.requestWake("store"); n != 2 || err != nil {
+	if n, err := requestWake(k, "store"); n != 2 || err != nil {
 		t.Errorf("waking the repo of the original wakes its stand-in and infra: %d, %v", n, err)
 	}
 	if d, _ := f.workload("dev-shop"); !d.queued() {
@@ -717,14 +718,14 @@ func TestSleepAndWakeAroundAReplacedWorkload(t *testing.T) {
 	if w, _ := f.workload("shop"); w.queued() || w.Metadata.Annotations[queuedKey] != "" || w.Metadata.Annotations[stayKey] != "" {
 		t.Errorf("woken: %v", w.Metadata.Annotations)
 	}
-	if _, err := k.sleep(nil); err != nil {
+	if _, err := sleep(k, nil); err != nil {
 		t.Error(err)
 	}
 	if err := r.end(); err != nil {
 		t.Error(err)
 	}
 	f.returned(t, false)
-	if _, err := k.requestWake(""); err != nil {
+	if _, err := requestWake(k, ""); err != nil {
 		t.Error(err)
 	}
 	f.returned(t, true)
@@ -751,7 +752,7 @@ func TestReplaceRefusesBeforeItChangesAnything(t *testing.T) {
 		"a port in use":     {"shop", "sh", map[int]int{8080: taken.Addr().(*net.TCPAddr).Port}, "in use"},
 		"a port it has not": {"shop", "sh", map[int]int{8080: freePort(t), 9999: 1}, "no port 9999"},
 	} {
-		if _, err := k.prepareReplace(io.Discard, c.workload, []string{c.command}, c.ports); err == nil || !strings.Contains(err.Error(), c.says) {
+		if _, err := prepareReplace(k, io.Discard, c.workload, []string{c.command}, c.ports); err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

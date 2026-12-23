@@ -46,7 +46,7 @@ const startingRedis = `{"kind":"Deployment","metadata":{"name":"redis","annotati
 func TestRolloutWaitsForQueuedInfra(t *testing.T) {
 	queued := `{"kind":"Deployment","metadata":{"name":"redis","annotations":{"ploceus.dev/wake-requested":"x","ploceus.dev/replicas":"1","meta.helm.sh/release-name":"infra"}},"spec":{"replicas":0}}`
 	k, _, calls := fakeInfra(t, queued, 1, "true")
-	if err := k.applyInfra("shop", &needs{Needs: []string{"redis", "db"}}, nil); err != nil {
+	if err := applyInfra(k, "shop", &needs{Needs: []string{"redis", "db"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	before, _, found := strings.Cut(calls(), " upgrade ")
@@ -58,7 +58,7 @@ func TestRolloutWaitsForQueuedInfra(t *testing.T) {
 // A rollout that fails or is killed leaves new workloads, so the old list may miss what a component now requires.
 func TestAnUnfinishedRolloutLeavesNoList(t *testing.T) {
 	k, _, calls := fakeInfra(t, "", 0, "exit 1")
-	if err := k.applyInfra("shop", &needs{Needs: []string{"redis", "db"}}, nil); err == nil {
+	if err := applyInfra(k, "shop", &needs{Needs: []string{"redis", "db"}}, nil); err == nil {
 		t.Fatal("the rollout failed")
 	}
 	before, after, _ := strings.Cut(calls(), " upgrade ")
@@ -95,7 +95,7 @@ func TestEveryQueuedServiceGetsItsOwnReason(t *testing.T) {
 		return `{"kind":"Deployment","metadata":{"name":"` + name + `","annotations":{"ploceus.dev/wake-requested":"x","ploceus.dev/replicas":"1","ploceus.dev/wake-message":"` + reason + `"}},"spec":{"replicas":0}}`
 	}
 	k, said, _ := fakeInfra(t, queued("api", "waits for postgres")+","+queued("web", "waits for opensearch")+","+queued("job", "waits for postgres"), 1, "true")
-	if err := k.awaitWake(said, everything); err != nil || said.String() != "queued api, job (waits for postgres), web (waits for opensearch)\n" {
+	if err := awaitWake(k, said, everything); err != nil || said.String() != "queued api, job (waits for postgres), web (waits for opensearch)\n" {
 		t.Errorf("%v %q", err, said)
 	}
 }

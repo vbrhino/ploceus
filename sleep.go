@@ -45,11 +45,11 @@ func (k kube) workloads() ([]workload, error) {
 
 // sleep scales to zero and remembers the count in the same patch, so an interrupted run can be repeated. It also cancels
 // a wake that is still queued. The guard runs before each change; the janitor uses it to notice new activity.
-func (k kube) sleep(guard func() bool) (int, error) {
-	return untilSettled(func() (int, error) { return k.sleepOnce(guard) })
+func sleep(k kube, guard func() bool) (int, error) {
+	return untilSettled(func() (int, error) { return sleepOnce(k, guard) })
 }
 
-func (k kube) sleepOnce(guard func() bool) (int, error) {
+func sleepOnce(k kube, guard func() bool) (int, error) {
 	all, err := k.workloads()
 	if err != nil {
 		return 0, err
@@ -91,26 +91,26 @@ func sleepWake(out io.Writer, ns, verb, repo string, wait bool) error {
 		return err
 	}
 	if verb == "sleep" {
-		n, err := k.sleep(nil)
+		n, err := sleep(k, nil)
 		fmt.Fprintf(out, "sleep %s: %d workloads\n", ns, n)
 		return err
 	}
 	if err := k.touch(); err != nil {
 		return err
 	}
-	n, err := k.requestWake(repo)
+	n, err := requestWake(k, repo)
 	fmt.Fprintf(out, "wake %s: %d workloads queued\n", ns, n)
 	if err != nil || !wait {
 		return err
 	}
 	if repo == "" {
-		return k.awaitWake(out, everything)
+		return awaitWake(k, out, everything)
 	}
-	use, err := k.infraUse()
+	use, err := readInfraUse(k)
 	if err != nil {
 		return err
 	}
-	return k.awaitWake(out, use.ofWake(repo))
+	return awaitWake(k, out, use.ofWake(repo))
 }
 
 func status(out io.Writer, ns string) error {
@@ -118,7 +118,7 @@ func status(out io.Writer, ns string) error {
 	if err != nil {
 		return err
 	}
-	if err := k.infraStatus(out); err != nil {
+	if err := infraStatus(k, out); err != nil {
 		return err
 	}
 	all, err := k.workloads()
@@ -175,11 +175,11 @@ func janitor(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	envs, err := environments(k)
+	envs, err := k.environments()
 	if err != nil {
 		return err
 	}
-	p, err := k.policy()
+	p, err := readPolicy(k)
 	if err != nil {
 		return err
 	}

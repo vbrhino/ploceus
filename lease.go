@@ -41,12 +41,12 @@ func (w workload) session() string    { return w.Metadata.Annotations[sessionKey
 func (w workload) stands() string     { return w.Metadata.Labels[devLabel] } // the workload it stands in for
 
 // standsForOne says whether the workload it stands in for is among these resources.
-func (w workload) standsForOne(resources []string) bool {
+func standsForOne(w workload, resources []string) bool {
 	return w.stands() != "" && (slices.Contains(resources, resourceName("Deployment", w.stands())) || slices.Contains(resources, resourceName("StatefulSet", w.stands())))
 }
 
 // empty means scaled to zero, and the cluster has acted on it.
-func (w workload) empty() bool {
+func empty(w workload) bool {
 	return w.replicas() == 0 && w.Status.Replicas == 0 && w.Status.ObservedGeneration >= w.Metadata.Generation
 }
 
@@ -69,7 +69,7 @@ type change struct {
 	replicas    *int
 }
 
-func (k kube) apply(c change) error { return k.annotate(c.workload, c.annotations, c.replicas) }
+func apply(k kube, c change) error { return k.annotate(c.workload, c.annotations, c.replicas) }
 
 // takeOver stops W for a session.
 func takeOver(w workload, session string) change {
@@ -150,11 +150,11 @@ func planLeases(all []workload, seen sightings, now time.Time) (changes []change
 		switch {
 		case d != nil && d.session() == w.replacedBy():
 		case d != nil && d.session() == "" && d.Metadata.Annotations[releasedKey] == w.replacedBy():
-			if d.empty() {
+			if empty(*d) {
 				changes = append(changes, giveBack(w, now))
 			}
 		case still(w, "alone "+w.replacedBy()): // its laptop may still run, and the lists aren't read at one moment
-			if d == nil || d.session() != "" || d.empty() {
+			if d == nil || d.session() != "" || empty(*d) {
 				changes = append(changes, giveBack(w, now))
 			}
 		}
@@ -162,10 +162,10 @@ func planLeases(all []workload, seen sightings, now time.Time) (changes []change
 	return changes
 }
 
-func (k kube) tendLeases(all []workload, seen sightings) error {
+func tendLeases(k kube, all []workload, seen sightings) error {
 	var failures []error
 	for _, c := range planLeases(all, seen, time.Now()) {
-		if err := k.apply(c); !errors.Is(err, errChanged) { // changed: the next round decides again
+		if err := apply(k, c); !errors.Is(err, errChanged) { // changed: the next round decides again
 			failures = append(failures, err)
 		}
 	}
@@ -206,7 +206,7 @@ func (h *holder) next(w, d *workload, podsW, podsD int) (move, error) {
 		case mine:
 			return clearDev, nil
 		case d != nil && d.session() == "" && d.Metadata.Annotations[releasedKey] == h.session:
-			if podsD > 0 || !d.empty() {
+			if podsD > 0 || !empty(*d) {
 				return waitForPods, nil
 			}
 			return deleteDev, nil
@@ -228,7 +228,7 @@ func (h *holder) next(w, d *workload, podsW, podsD int) (move, error) {
 		if err := h.check(w, d, true); err != nil {
 			return 0, err
 		}
-		if podsW > 0 || !w.empty() {
+		if podsW > 0 || !empty(*w) {
 			return waitForPods, nil
 		}
 		return holds, nil
@@ -263,7 +263,7 @@ func replacedError(w workload) error {
 }
 
 // refuseReplaced protects a workload on a laptop from a deploy, which would start a second version.
-func (k kube) refuseReplaced(repo string) error {
+func refuseReplaced(k kube, repo string) error {
 	repos, err := k.repos()
 	if err != nil {
 		return err

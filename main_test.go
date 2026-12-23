@@ -148,7 +148,7 @@ func TestWakeRetriesWhenAWorkloadChangedMeanwhile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := k.requestWake(""); n != 1 || err != nil {
+	if n, err := requestWake(k, ""); n != 1 || err != nil {
 		t.Errorf("queued %d, err %v", n, err)
 	}
 	if got := strings.Count(calls(), "patch Deployment redis"); got != 2 {

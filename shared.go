@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -28,7 +29,7 @@ func (c chart) shareable() map[string][]string {
 }
 
 // sharedInstalled reports what runs centrally: component -> services. Nothing installed is not an error.
-func (k kube) sharedInstalled() (map[string][]string, error) {
+func sharedInstalled(k kube) (map[string][]string, error) {
 	var cm struct{ Data map[string]string }
 	running := map[string][]string{}
 	if err := k.in(sharedNS).get(&cm, "configmap", sharedState); err != nil {
@@ -44,7 +45,7 @@ func (k kube) sharedInstalled() (map[string][]string, error) {
 func split(components []string, consumers map[string]needs, running map[string][]string) (own, shared []string) {
 	own = []string{} // stored as [], not null
 	for _, name := range components {
-		private := slices.ContainsFunc(sorted(consumers), func(repo string) bool { return slices.Contains(consumers[repo].Own, name) })
+		private := slices.ContainsFunc(slices.Sorted(maps.Keys(consumers)), func(repo string) bool { return slices.Contains(consumers[repo].Own, name) })
 		if _, ok := running[name]; ok && !private {
 			shared = append(shared, name)
 		} else {
@@ -54,7 +55,7 @@ func split(components []string, consumers map[string]needs, running map[string][
 	return own, shared
 }
 
-func (k kube) dropAliases(keep []string) error {
+func dropAliases(k kube, keep []string) error {
 	var l struct {
 		Items []struct{ Metadata struct{ Name string } }
 	}
@@ -71,7 +72,7 @@ func (k kube) dropAliases(keep []string) error {
 	return nil
 }
 
-func (k kube) applyAliases(services []string) error {
+func applyAliases(k kube, services []string) error {
 	var items []any
 	for _, name := range services {
 		items = append(items, map[string]any{"apiVersion": "v1", "kind": "Service",
@@ -99,7 +100,7 @@ func sharedInstall(out io.Writer, version string) error {
 	if !versionRule.MatchString(version) {
 		return fmt.Errorf("invalid version %q", version)
 	}
-	c, err := k.resolve(map[string]needs{sharedNS: {Version: version}})
+	c, err := resolve(k, map[string]needs{sharedNS: {Version: version}})
 	if err != nil {
 		return err
 	}
@@ -107,7 +108,7 @@ func sharedInstall(out io.Writer, version string) error {
 	if len(services) == 0 {
 		return fmt.Errorf("infra %s marks nothing as shareable (%s)", c.Version, sharedKey)
 	}
-	components, err := c.expand(map[string]needs{sharedNS: {Needs: sorted(services)}})
+	components, err := c.expand(map[string]needs{sharedNS: {Needs: slices.Sorted(maps.Keys(services))}})
 	if err != nil {
 		return err
 	}
@@ -116,7 +117,7 @@ func sharedInstall(out io.Writer, version string) error {
 			return fmt.Errorf("%q is needed by a shared component but isn't shareable itself", name)
 		}
 	}
-	if err := k.rollOut(c, components, nil); err != nil {
+	if err := rollOut(k, c, components, nil); err != nil {
 		return fmt.Errorf("shared infra: %w", err)
 	}
 	raw, err := json.Marshal(services)

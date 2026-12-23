@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -115,12 +117,12 @@ func registryLogins() map[string]bool {
 	if json.Unmarshal(raw, &cfg) != nil {
 		return hosts
 	}
-	known := sorted(cfg.Auths)
+	known := slices.Sorted(maps.Keys(cfg.Auths))
 	if regexp.MustCompile(`^[a-z0-9-]+$`).MatchString(cfg.CredsStore) {
 		if out, err := exec.Command("docker-credential-"+cfg.CredsStore, "list").Output(); err == nil {
 			var stored map[string]string
 			_ = json.Unmarshal(out, &stored)
-			known = append(known, sorted(stored)...)
+			known = append(known, slices.Sorted(maps.Keys(stored))...)
 		}
 	}
 	for _, h := range known {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -85,7 +86,7 @@ func destroy(out io.Writer, name, ns string) error {
 	}
 	var mine []string
 	for _, r := range record.Resources {
-		shared := slices.ContainsFunc(sorted(repos), func(other string) bool {
+		shared := slices.ContainsFunc(slices.Sorted(maps.Keys(repos)), func(other string) bool {
 			return other != name && slices.Contains(repos[other].Resources, r)
 		})
 		switch {
@@ -107,12 +108,12 @@ func destroy(out io.Writer, name, ns string) error {
 	if err := k.recordRepo(name, nil); err != nil {
 		return err
 	}
-	vars, err := k.variables()
+	vars, err := variables(k)
 	if err != nil {
 		return err
 	}
 	vars["PLOCEUS_NAMESPACE"] = ns
-	return errors.Join(k.touch(), k.applyInfra(name, nil, vars))
+	return errors.Join(k.touch(), applyInfra(k, name, nil, vars))
 }
 
 func restart(out io.Writer, name, ns string) error {

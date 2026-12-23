@@ -119,7 +119,7 @@ func (k kube) narrate(out io.Writer) func() {
 }
 
 // settled means the latest version of a workload runs completely and nothing of the previous one is left.
-func (w workload) settled() bool {
+func settled(w workload) bool {
 	s, wanted := w.Status, w.replicas()
 	if s.ObservedGeneration < w.Metadata.Generation || s.ReadyReplicas < wanted {
 		return false
@@ -141,7 +141,7 @@ func newest(pods []pod, workload string) (found pod) {
 }
 
 // steady means every container of a pod is ready, never restarted and has been running longer than steadyFor.
-func (p pod) steady(now time.Time) bool {
+func steady(p pod, now time.Time) bool {
 	if p.Metadata.DeletionTimestamp != nil || len(p.Status.ContainerStatuses) == 0 {
 		return false
 	}
@@ -149,14 +149,14 @@ func (p pod) steady(now time.Time) bool {
 		if t := c.State.Terminated; t != nil && t.ExitCode == 0 {
 			continue
 		}
-		if !c.steady(now) {
+		if !containerSteady(c, now) {
 			return false
 		}
 	}
-	return !slices.ContainsFunc(p.Status.ContainerStatuses, func(c containerStatus) bool { return !c.steady(now) })
+	return !slices.ContainsFunc(p.Status.ContainerStatuses, func(c containerStatus) bool { return !containerSteady(c, now) })
 }
 
-func (c containerStatus) steady(now time.Time) bool {
+func containerSteady(c containerStatus, now time.Time) bool {
 	// One that restarted before may be crash looping, and only watching tells.
 	if !c.Ready || c.RestartCount > 0 || c.State.Running == nil {
 		return false
@@ -184,7 +184,7 @@ func undisturbed(before, after []workload, pods []pod, resources []string, now t
 		if w.replicas() == 0 {
 			continue
 		}
-		if !was.settled() || !w.settled() {
+		if !settled(was) || !settled(w) {
 			return false
 		}
 		running := 0
@@ -193,7 +193,7 @@ func undisturbed(before, after []workload, pods []pod, resources []string, now t
 			if !strings.HasPrefix(p.Metadata.Name, w.Metadata.Name+"-") || p.Status.Phase == "Succeeded" {
 				continue
 			}
-			if !p.steady(now) {
+			if !steady(p, now) {
 				return false
 			}
 			running++
@@ -207,12 +207,12 @@ func undisturbed(before, after []workload, pods []pod, resources []string, now t
 }
 
 // alreadyRuns reads the cluster for undisturbed. What can't be read is not skipped: the deploy then waits.
-func (k kube) alreadyRuns(before []workload, resources []string) bool {
+func alreadyRuns(k kube, before []workload, resources []string) bool {
 	after, err := k.workloads()
 	if err != nil {
 		return false
 	}
-	now, err := k.clusterTime()
+	now, err := clusterTime(k)
 	if err != nil {
 		return false
 	}
@@ -221,7 +221,7 @@ func (k kube) alreadyRuns(before []workload, resources []string) bool {
 }
 
 // clusterTime is the time where startedAt comes from; the clock of a laptop can be far off.
-func (k kube) clusterTime() (time.Time, error) {
+func clusterTime(k kube) (time.Time, error) {
 	// The server stamps what it would create, and creates nothing.
 	out, err := k.run(nil, "create", "configmap", "ploceus-clock", "--dry-run=server", "-o", "jsonpath={.metadata.creationTimestamp}")
 	if err != nil {
@@ -231,7 +231,7 @@ func (k kube) clusterTime() (time.Time, error) {
 }
 
 // awaitReady waits until what a deploy applied really runs. It gives up early when a pod of it keeps crashing.
-func (k kube) awaitReady(out io.Writer, resources []string) error {
+func awaitReady(k kube, out io.Writer, resources []string) error {
 	said, lost, deadline := "", 0, time.Now().Add(readyTimeout)
 	steady := time.Now()
 	for {
@@ -248,7 +248,7 @@ func (k kube) awaitReady(out io.Writer, resources []string) error {
 				continue
 			}
 			mine = append(mine, w.Metadata.Name)
-			if !w.settled() {
+			if !settled(w) {
 				waiting = append(waiting, w.Metadata.Name)
 			}
 		}

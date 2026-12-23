@@ -138,7 +138,7 @@ type endpoint struct {
 }
 
 // endpoints lists the services of an environment; what runs centrally is looked up there.
-func (k kube) endpoints() ([]endpoint, error) {
+func endpoints(k kube) ([]endpoint, error) {
 	var own struct{ Items []service }
 	if err := k.get(&own, "services"); err != nil {
 		return nil, err
@@ -304,7 +304,7 @@ func (f *forwarder) sync(ctx context.Context, all []endpoint) error {
 
 // refresh follows the environment: services that were deployed or removed since, and pods that were replaced.
 func (f *forwarder) refresh(ctx context.Context, all *[]endpoint, c *connection) error {
-	latest, err := f.endpoints()
+	latest, err := endpoints(f.kube)
 	if err != nil {
 		return err
 	}
@@ -362,14 +362,14 @@ func (f *forwarder) close() {
 }
 
 // openConnection starts forwarding and returns once every service that runs answers on localhost. What is in here stays out.
-func (k kube) openConnection(ctx context.Context, out io.Writer, here map[string]int) (connection, func(), error) {
+func openConnection(k kube, ctx context.Context, out io.Writer, here map[string]int) (connection, func(), error) {
 	if c := readConnection(k.ns); c.alive() {
 		return c, func() {}, nil // somebody on this machine already keeps it open
 	}
 	if err := k.touch(); err != nil {
 		return connection{}, nil, err
 	}
-	all, err := k.endpoints()
+	all, err := endpoints(k)
 	if err != nil {
 		return connection{}, nil, err
 	}
@@ -421,13 +421,13 @@ func (k kube) openConnection(ctx context.Context, out io.Writer, here map[string
 	}, nil
 }
 
-func (k kube) wakeAll(out io.Writer) error {
-	n, err := k.requestWake("")
+func wakeAll(k kube, out io.Writer) error {
+	n, err := requestWake(k, "")
 	if err != nil || n == 0 {
 		return err
 	}
 	fmt.Fprintf(out, "waking %s first\n", k.ns)
-	return k.awaitWake(out, everything)
+	return awaitWake(k, out, everything)
 }
 
 func interruptible() (context.Context, context.CancelFunc) {
@@ -445,10 +445,10 @@ func connect(out io.Writer, ns string) error {
 		printPorts(out, c)
 		return fmt.Errorf("%s is already connected by process %d", ns, c.PID)
 	}
-	if err := k.wakeAll(out); err != nil {
+	if err := wakeAll(k, out); err != nil {
 		return err
 	}
-	c, closeAll, err := k.openConnection(ctx, out, nil)
+	c, closeAll, err := openConnection(k, ctx, out, nil)
 	if err != nil {
 		return err
 	}
@@ -460,7 +460,7 @@ func connect(out io.Writer, ns string) error {
 }
 
 func printPorts(out io.Writer, c connection) {
-	for _, key := range sorted(c.Ports) {
+	for _, key := range slices.Sorted(maps.Keys(c.Ports)) {
 		name, port, _ := strings.Cut(key, ":")
 		note := ""
 		if port != strconv.Itoa(c.Ports[key]) {
@@ -482,7 +482,7 @@ func javaOptions(file string, ports map[string]int) (options string, moved []str
 		same[name] = same[name] && port == strconv.Itoa(local)
 	}
 	var names []string
-	for _, name := range sorted(same) {
+	for _, name := range slices.Sorted(maps.Keys(same)) {
 		if same[name] {
 			names = append(names, name)
 		} else {
@@ -526,7 +526,7 @@ type containerEnv struct {
 }
 
 // environmentOf reads the variables a workload gets in the cluster. What only exists inside a pod is reported, not guessed.
-func (k kube) environmentOf(workload string) (vars map[string]string, skipped []string, err error) {
+func environmentOf(k kube, workload string) (vars map[string]string, skipped []string, err error) {
 	var l struct {
 		Items []struct {
 			Metadata struct {
@@ -648,19 +648,19 @@ func runLocal(out io.Writer, ns, workload, envFile string, command []string, rep
 		if !replace || len(command) == 0 {
 			return errors.New("use: ploceus run <workload> --replace [--port 8080:9090] -n <ns> -- <command>")
 		}
-		if r, err = k.prepareReplace(out, workload, command, ports); err != nil {
+		if r, err = prepareReplace(k, out, workload, command, ports); err != nil {
 			return err
 		}
 		here = r.here
 	}
-	if err := k.wakeAll(out); err != nil {
+	if err := wakeAll(k, out); err != nil {
 		return err
 	}
-	vars, skipped, err := k.environmentOf(workload)
+	vars, skipped, err := environmentOf(k, workload)
 	if err != nil {
 		return err
 	}
-	c, closeAll, err := k.openConnection(context.WithoutCancel(ctx), out, here) // the command still needs it while it stops
+	c, closeAll, err := openConnection(k, context.WithoutCancel(ctx), out, here) // the command still needs it while it stops
 	if err != nil {
 		return err
 	}
@@ -698,13 +698,13 @@ func runLocal(out io.Writer, ns, workload, envFile string, command []string, rep
 	if len(moved) > 0 {
 		fmt.Fprintf(out, "\non another port; an address that is written in the code itself doesn't reach them: %s\n", strings.Join(moved, ", "))
 	}
-	fmt.Fprintf(out, "\nset to localhost: %s\n", strings.Join(append(sorted(local), sorted(spring)...), ", "))
+	fmt.Fprintf(out, "\nset to localhost: %s\n", strings.Join(append(slices.Sorted(maps.Keys(local)), slices.Sorted(maps.Keys(spring))...), ", "))
 	if len(skipped) > 0 {
 		fmt.Fprintf(out, "only known inside a pod, so not set: %s\n", strings.Join(skipped, ", "))
 	}
 	if envFile != "" {
 		var text strings.Builder
-		for _, name := range sorted(vars) {
+		for _, name := range slices.Sorted(maps.Keys(vars)) {
 			if strings.ContainsAny(vars[name], "\r\n") {
 				fmt.Fprintf(out, "%s has several lines and is left out of the file\n", name)
 				continue

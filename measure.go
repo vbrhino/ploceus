@@ -38,20 +38,20 @@ func decode[V any](w workload, key string) map[string]V {
 	return found
 }
 
-func (w workload) measured() map[string]float64 { return decode[float64](w, measuredKey) }
+func measured(w workload) map[string]float64 { return decode[float64](w, measuredKey) }
 
 // ownRequest tells whether the owner of the workload wrote the memory request of this container.
-func (w workload) ownRequest(c container) bool {
+func ownRequest(w workload, c container) bool {
 	request, set := c.Resources.Requests["memory"]
 	given := decode[string](w, givenKey)[c.Name]
 	return set && (given == "" || quantity(request) != quantity(given))
 }
 
 // expected is the memory one container will take, in MiB. An owner's request that turned out too low doesn't count.
-func (w workload) expected(c container) float64 {
-	request, used := quantity(c.Resources.Requests["memory"])/(1<<20), w.measured()[c.Name]
+func expected(w workload, c container) float64 {
+	request, used := quantity(c.Resources.Requests["memory"])/(1<<20), measured(w)[c.Name]
 	switch {
-	case used > 0 && !w.ownRequest(c):
+	case used > 0 && !ownRequest(w, c):
 		return used
 	case max(request, used) > 0:
 		return max(request, used)
@@ -74,11 +74,11 @@ func requestFor(measured, limit float64) string {
 }
 
 // missingRequests returns what Ploceus asks for containers whose owner doesn't say what they need.
-func (w workload) missingRequests() (containers []map[string]any, given map[string]string) {
+func missingRequests(w workload) (containers []map[string]any, given map[string]string) {
 	given = map[string]string{}
-	measured := w.measured()
+	measured := measured(w)
 	for _, c := range w.Spec.Template.Spec.Containers {
-		if w.ownRequest(c) || measured[c.Name] <= 0 {
+		if ownRequest(w, c) || measured[c.Name] <= 0 {
 			continue
 		}
 		given[c.Name] = requestFor(measured[c.Name], quantity(c.Resources.Limits["memory"]))
@@ -87,9 +87,9 @@ func (w workload) missingRequests() (containers []map[string]any, given map[stri
 	return containers, given
 }
 
-// start releases a workload. Missing memory requests go in the same patch, so they don't cause a second rollout.
-func (k kube) start(w workload, annotations map[string]any, count int) error {
-	containers, given := w.missingRequests()
+// startWorkload releases a workload. Missing memory requests go in the same patch, so they don't cause a second rollout.
+func startWorkload(k kube, w workload, annotations map[string]any, count int) error {
+	containers, given := missingRequests(w)
 	if len(containers) == 0 || env("PLOCEUS_MEASURED_REQUESTS", "on") == "off" {
 		return k.annotate(w, annotations, &count)
 	}
@@ -165,8 +165,8 @@ func highest(use []podUse) map[string]map[string]float64 {
 
 // raised merges new peaks into what is remembered, for the containers the workload has now, and tells whether that is
 // worth a write.
-func (w workload) raised(peaks map[string]float64) (map[string]float64, bool) {
-	old, next, worth := w.measured(), map[string]float64{}, false
+func raised(w workload, peaks map[string]float64) (map[string]float64, bool) {
+	old, next, worth := measured(w), map[string]float64{}, false
 	for _, c := range w.Spec.Template.Spec.Containers {
 		if m := max(old[c.Name], peaks[c.Name]); m > 0 {
 			next[c.Name] = m
@@ -177,7 +177,7 @@ func (w workload) raised(peaks map[string]float64) (map[string]float64, bool) {
 }
 
 // measure takes one sample.
-func (k kube) measure() error {
+func measure(k kube) error {
 	raw, err := k.run(nil, "get", "--raw", "/apis/metrics.k8s.io/v1beta1/pods") // no flags: with --request-timeout kubectl ignores the service account
 	if err != nil {
 		if strings.Contains(err.Error(), "could not find the requested resource") || strings.Contains(err.Error(), "NotFound") {
@@ -193,7 +193,7 @@ func (k kube) measure() error {
 	if len(peaks) == 0 {
 		return nil
 	}
-	envs, err := environments(k)
+	envs, err := k.environments()
 	if err != nil {
 		return err
 	}
@@ -207,7 +207,7 @@ func (k kube) measure() error {
 	}
 	var failures []error
 	for _, w := range l.Items {
-		memory, worth := w.raised(peaks[w.id()])
+		memory, worth := raised(w, peaks[w.id()])
 		if !managed[w.Metadata.Namespace] || !worth {
 			continue
 		}
@@ -223,17 +223,17 @@ func (k kube) measure() error {
 }
 
 // describeMemory says for the UI what each container asks for and what it was seen to use.
-func (w workload) describeMemory() string {
+func describeMemory(w workload) string {
 	var parts []string
 	for _, c := range w.Spec.Template.Spec.Containers {
 		request := "no request"
 		if r := quantity(c.Resources.Requests["memory"]) / (1 << 20); r > 0 {
 			request = fmt.Sprintf("requests %.0f MiB", r)
-			if !w.ownRequest(c) {
+			if !ownRequest(w, c) {
 				request += " (set by Ploceus)"
 			}
 		}
-		if m := w.measured()[c.Name]; m > 0 {
+		if m := measured(w)[c.Name]; m > 0 {
 			request += fmt.Sprintf(", used up to %.0f MiB", m)
 		}
 		parts = append(parts, c.Name+" "+request)
@@ -241,9 +241,9 @@ func (w workload) describeMemory() string {
 	return strings.Join(parts, "; ")
 }
 
-func (k kube) keepMeasuring() {
+func keepMeasuring(k kube) {
 	for {
-		if err := k.measure(); err != nil {
+		if err := measure(k); err != nil {
 			fmt.Fprintln(os.Stderr, "error: measuring memory:", err)
 		}
 		time.Sleep(measureTick)
