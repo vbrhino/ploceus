@@ -1,8 +1,19 @@
 package laptop
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/kubetest"
 )
 
 func endpointList(t *testing.T, raw string) (all []endpoint) {
@@ -63,5 +74,91 @@ func TestJavaOnlyLearnsNamesThatKeptTheirPort(t *testing.T) {
 	options, moved := javaOptions("/a b/names.jar", map[string]int{"db:1433": 1433, "api:8080": 18100, "web:80": 18101, "web:9000": 9000})
 	if options != `"-javaagent:/a b/names.jar" -Dploceus.names=db` || len(moved) != 2 {
 		t.Errorf("%s, moved %v", options, moved)
+	}
+}
+
+// A variable may refer to one that the container takes from a ConfigMap as a whole, so those come first.
+func TestVariablesOfAWorkload(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+  *deployments,statefulsets*) echo '{"items":[{"metadata":{"name":"shop"},"spec":{"template":{"spec":{"containers":[{
+    "envFrom":[{"prefix":"DB_","configMapRef":{"name":"db"}}],
+    "env":[{"name":"URL","value":"http://$(DB_HOST)"},{"name":"POD","valueFrom":{"fieldRef":{}}}]}]}}}}]}';;
+  *"configmap db"*) echo '{"data":{"HOST":"db"}}';;
+esac`
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	vars, skipped, err := environmentOf(kube.Cluster{NS: "alpha"}, "shop")
+	if want := map[string]string{"DB_HOST": "db", "URL": "http://db"}; err != nil || !maps.Equal(vars, want) || !slices.Equal(skipped, []string{"POD"}) {
+		t.Errorf("%v %v %v", vars, skipped, err)
+	}
+}
+
+// A script that runs a failed command through "ploceus run" must see it fail; stopping it with Ctrl-C is no failure.
+func TestRunningACommandPassesOnItsFailureUnlessItWasStopped(t *testing.T) {
+	vars := map[string]string{"DB_HOST": "localhost"}
+	var exit *exec.ExitError
+	err := runWith(context.Background(), nil, []string{"sh", "-c", `[ "$DB_HOST" = localhost ] && exit 3`}, vars)
+	if !errors.As(err, &exit) || exit.ExitCode() != 3 {
+		t.Errorf("want exit status 3, got %v", err)
+	}
+	ready := filepath.Join(t.TempDir(), "ready")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- runWith(ctx, nil, []string{"sh", "-c", `touch "$0" && exec sleep 30`, ready}, vars) }()
+	kubetest.Eventually(t, "the command to run", func() bool { _, err := os.Stat(ready); return err == nil })
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("stopped on request: %v", err)
+	}
+}
+
+// The file can hold secrets, and a line break in a value would start another variable.
+func TestTheEnvFileIsPrivateAndHasOneLinePerVariable(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "shop.env")
+	var said strings.Builder
+	if err := writeEnvFile(&said, file, map[string]string{"B": "2", "KEY": "one\ntwo", "A": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil || string(raw) != "A=1\nB=2\n" {
+		t.Errorf("%q %v", raw, err)
+	}
+	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("%v %v", info.Mode(), err)
+	}
+	if !strings.Contains(said.String(), "KEY has several lines") {
+		t.Errorf("said %q", said.String())
+	}
+}
+
+// What the shell of this machine passes to Java is for a command it starts, not for a file that an IDE reads.
+func TestVariablesArePointedAtThisMachine(t *testing.T) {
+	home, checkout := t.TempDir(), t.TempDir()
+	resources := filepath.Join(checkout, "src", "main", "resources")
+	for _, dir := range []string{filepath.Join(home, "connect"), resources} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(resources, "application.yaml"), []byte("cache.url: redis:6379\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PLOCEUS_HOME", home)
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Dof.laptop")
+	t.Chdir(checkout)
+	for forCommand, start := range map[bool]string{false: `-Dof.workload "-javaagent:`, true: `-Dof.laptop -Dof.workload "-javaagent:`} {
+		vars := map[string]string{"REDIS": "redis:6379", "JAVA_TOOL_OPTIONS": "-Dof.workload"}
+		set, moved, err := localVariables(vars, "alpha", map[string]int{"redis:6379": 16379}, forCommand)
+		if err != nil || !slices.Equal(set, []string{"REDIS", "cache.url"}) || !slices.Equal(moved, []string{"redis"}) {
+			t.Errorf("set %v, moved %v, err %v", set, moved, err)
+		}
+		if vars["REDIS"] != "localhost:16379" || vars[springKey] != `{"cache.url":"localhost:16379"}` || !strings.HasPrefix(vars["JAVA_TOOL_OPTIONS"], start) {
+			t.Errorf("for a command %v: %v", forCommand, vars)
+		}
 	}
 }

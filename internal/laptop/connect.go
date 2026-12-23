@@ -529,8 +529,8 @@ type containerEnv struct {
 	}
 }
 
-// environmentOf reads the variables a workload gets in the cluster. What only exists inside a pod is reported, not guessed.
-func environmentOf(k kube.Cluster, workload string) (vars map[string]string, skipped []string, err error) {
+// containerOf finds the first container of a workload, whose variables a command gets.
+func containerOf(k kube.Cluster, workload string) (*containerEnv, error) {
 	var l struct {
 		Items []struct {
 			Metadata struct {
@@ -545,7 +545,7 @@ func environmentOf(k kube.Cluster, workload string) (vars map[string]string, ski
 		}
 	}
 	if err := k.Get(&l, "deployments,statefulsets"); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var names []string
 	var c *containerEnv
@@ -559,7 +559,37 @@ func environmentOf(k kube.Cluster, workload string) (vars map[string]string, ski
 		}
 	}
 	if c == nil {
-		return nil, nil, fmt.Errorf("%q does not run in %s; choose one of %s", workload, k.NS, strings.Join(names, ", "))
+		return nil, fmt.Errorf("%q does not run in %s; choose one of %s", workload, k.NS, strings.Join(names, ", "))
+	}
+	return c, nil
+}
+
+// addEnvFrom adds the variables of the ConfigMaps and Secrets that a container takes as a whole.
+func addEnvFrom(vars map[string]string, c *containerEnv, source func(kind, name string, optional bool) (map[string]string, error)) error {
+	for _, from := range c.EnvFrom {
+		kind, ref := "configmap", from.ConfigMapRef
+		if from.SecretRef != nil {
+			kind, ref = "secret", from.SecretRef
+		}
+		if ref == nil {
+			continue
+		}
+		data, err := source(kind, ref.Name, ref.Optional)
+		if err != nil {
+			return err
+		}
+		for key, v := range data {
+			vars[from.Prefix+key] = v
+		}
+	}
+	return nil
+}
+
+// environmentOf reads the variables a workload gets in the cluster. What only exists inside a pod is reported, not guessed.
+func environmentOf(k kube.Cluster, workload string) (vars map[string]string, skipped []string, err error) {
+	c, err := containerOf(k, workload)
+	if err != nil {
+		return nil, nil, err
 	}
 	cache := map[string]map[string]string{}
 	source := func(kind, name string, optional bool) (map[string]string, error) {
@@ -586,21 +616,8 @@ func environmentOf(k kube.Cluster, workload string) (vars map[string]string, ski
 		return o.Data, nil
 	}
 	vars = map[string]string{}
-	for _, from := range c.EnvFrom {
-		kind, ref := "configmap", from.ConfigMapRef
-		if from.SecretRef != nil {
-			kind, ref = "secret", from.SecretRef
-		}
-		if ref == nil {
-			continue
-		}
-		data, err := source(kind, ref.Name, ref.Optional)
-		if err != nil {
-			return nil, nil, err
-		}
-		for key, v := range data {
-			vars[from.Prefix+key] = v
-		}
+	if err := addEnvFrom(vars, c, source); err != nil {
+		return nil, nil, err
 	}
 	reference := regexp.MustCompile(`\$\(([^)]+)\)`)
 	for _, e := range c.Env {
@@ -671,60 +688,81 @@ func Run(out io.Writer, ns, workload, envFile string, command []string, replace 
 	defer closeAll()
 	c.Ports = maps.Clone(c.Ports)
 	maps.Copy(c.Ports, here)
-	given, local := map[string]any{}, map[string]any{}
-	for name, value := range vars {
-		given[name] = value
-	}
-	overrides(given, ns, c.Ports, local)
-	for name, value := range local {
-		vars[name] = fmt.Sprint(value)
-	}
-	spring, err := springOverrides(".", ns, c.Ports)
+	set, moved, err := localVariables(vars, ns, c.Ports, len(command) > 0)
 	if err != nil {
 		return err
-	}
-	if len(spring) > 0 {
-		if vars[springKey], err = mergeSpring(vars[springKey], spring); err != nil {
-			return err
-		}
-	}
-	jar := filepath.Join(config.Home(), "connect", "names.jar")
-	if err := os.WriteFile(jar, namesJar, 0o600); err != nil {
-		return err
-	}
-	java, moved := javaOptions(jar, c.Ports)
-	const javaKey = "JAVA_TOOL_OPTIONS"
-	vars[javaKey] = strings.TrimSpace(vars[javaKey] + " " + java)
-	if len(command) > 0 {
-		vars[javaKey] = strings.TrimSpace(os.Getenv(javaKey) + " " + vars[javaKey])
 	}
 	printPorts(out, c)
 	if len(moved) > 0 {
 		fmt.Fprintf(out, "\non another port; an address that is written in the code itself doesn't reach them: %s\n", strings.Join(moved, ", "))
 	}
-	fmt.Fprintf(out, "\nset to localhost: %s\n", strings.Join(append(slices.Sorted(maps.Keys(local)), slices.Sorted(maps.Keys(spring))...), ", "))
+	fmt.Fprintf(out, "\nset to localhost: %s\n", strings.Join(set, ", "))
 	if len(skipped) > 0 {
 		fmt.Fprintf(out, "only known inside a pod, so not set: %s\n", strings.Join(skipped, ", "))
 	}
 	if envFile != "" {
-		var text strings.Builder
-		for _, name := range slices.Sorted(maps.Keys(vars)) {
-			if strings.ContainsAny(vars[name], "\r\n") {
-				fmt.Fprintf(out, "%s has several lines and is left out of the file\n", name)
-				continue
-			}
-			fmt.Fprintf(&text, "%s=%s\n", name, vars[name])
-		}
-		if err := os.WriteFile(envFile, []byte(text.String()), 0o600); err != nil {
+		if err := writeEnvFile(out, envFile, vars); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "written to %s; it can hold secrets, so keep it out of git\n", envFile)
 	}
 	if len(command) == 0 {
 		fmt.Fprintln(out, "Ctrl-C ends the connection.")
 		<-ctx.Done()
 		return nil
 	}
+	return runWith(ctx, r, command, vars)
+}
+
+// localVariables points the variables at this machine. It returns the names it set and the services on another port.
+func localVariables(vars map[string]string, ns string, ports map[string]int, forCommand bool) (set, moved []string, err error) {
+	given, local := map[string]any{}, map[string]any{}
+	for name, value := range vars {
+		given[name] = value
+	}
+	overrides(given, ns, ports, local)
+	for name, value := range local {
+		vars[name] = fmt.Sprint(value)
+	}
+	spring, err := springOverrides(".", ns, ports)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(spring) > 0 {
+		if vars[springKey], err = mergeSpring(vars[springKey], spring); err != nil {
+			return nil, nil, err
+		}
+	}
+	jar := filepath.Join(config.Home(), "connect", "names.jar")
+	if err := os.WriteFile(jar, namesJar, 0o600); err != nil {
+		return nil, nil, err
+	}
+	java, moved := javaOptions(jar, ports)
+	const javaKey = "JAVA_TOOL_OPTIONS"
+	vars[javaKey] = strings.TrimSpace(vars[javaKey] + " " + java)
+	if forCommand { // the command also inherits what is set here
+		vars[javaKey] = strings.TrimSpace(os.Getenv(javaKey) + " " + vars[javaKey])
+	}
+	return append(slices.Sorted(maps.Keys(local)), slices.Sorted(maps.Keys(spring))...), moved, nil
+}
+
+func writeEnvFile(out io.Writer, envFile string, vars map[string]string) error {
+	var text strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(vars)) {
+		if strings.ContainsAny(vars[name], "\r\n") {
+			fmt.Fprintf(out, "%s has several lines and is left out of the file\n", name)
+			continue
+		}
+		fmt.Fprintf(&text, "%s=%s\n", name, vars[name])
+	}
+	if err := os.WriteFile(envFile, []byte(text.String()), 0o600); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "written to %s; it can hold secrets, so keep it out of git\n", envFile)
+	return nil
+}
+
+// runWith runs the command with the variables and waits for it, in the place of the workload when r is set.
+func runWith(ctx context.Context, r *replacement, command []string, vars map[string]string) error {
 	environ := os.Environ()
 	for name, value := range vars {
 		environ = append(environ, name+"="+value)
@@ -738,9 +776,8 @@ func Run(out io.Writer, ns, workload, envFile string, command []string, replace 
 		return err
 	}
 	go func() { <-ctx.Done(); _ = cmd.Process.Signal(syscall.SIGTERM) }()
-	err = cmd.Wait()
-	if ctx.Err() != nil {
-		return nil
+	if err := cmd.Wait(); ctx.Err() == nil {
+		return err
 	}
-	return err
+	return nil // stopping it was asked for
 }

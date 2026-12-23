@@ -63,3 +63,37 @@ func TestTheCatalogOfTheUIHoldsNoLocalPath(t *testing.T) {
 		t.Errorf("err %v, catalog %s", err, res.Body)
 	}
 }
+
+// The view is filled object by object; what one of them adds must still be there when all are read.
+func TestAnEnvironmentViewJoinsWhatItsObjectsSay(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+  *jsonpath=*server*) printf https://127.0.0.1:1;;
+  *) echo '{"items":[
+    {"kind":"Deployment","metadata":{"name":"web"},"status":{"readyReplicas":1}},
+    {"kind":"Job","metadata":{"name":"seed"},"status":{"succeeded":1}},
+    {"kind":"Ingress","spec":{"rules":[{"host":"web.test","http":{"paths":[{"backend":{"service":{"name":"web"}}}]}}]}},
+    {"kind":"ConfigMap","metadata":{"name":"` + kube.ReposState + `"},"data":{"shop":"{\"resources\":[\"deployment.apps/web\"]}"}}]}';;
+esac`
+	for name, text := range map[string]string{"kubectl": script, "alpha.yaml": ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("PLOCEUS_HOME", dir)
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	req := httptest.NewRequest("GET", "/api/environments/alpha", nil)
+	req.SetPathValue("ns", "alpha")
+	res := httptest.NewRecorder()
+	(&ui{}).environment(res, req)
+	var got environmentView
+	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || len(got.Workloads) != 2 {
+		t.Fatalf("%v %s", err, res.Body)
+	}
+	seed, web := got.Workloads[0], got.Workloads[1]
+	if seed.Phase != "Completed" || web.Ready != 1 || web.Wanted != 1 || web.Repo != "shop" || !strings.HasPrefix(web.URL, "http://web.test") {
+		t.Errorf("%+v", got.Workloads)
+	}
+}

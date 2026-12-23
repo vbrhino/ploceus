@@ -239,6 +239,32 @@ type localView struct {
 	Ports map[string]int `json:"ports"`
 }
 
+// clusterObject holds what the view reads of any object in the list.
+type clusterObject struct {
+	Kind     string
+	Metadata struct {
+		Name, CreationTimestamp string
+		Labels, Annotations     map[string]string
+	}
+	Status struct {
+		ReadyReplicas, Succeeded, Failed int
+		Phase                            string
+		Conditions                       []struct{ Type, LastUpdateTime string }
+	}
+	Data map[string]string
+	Spec struct {
+		Replicas *int
+		Rules    []struct {
+			Host string
+			HTTP struct {
+				Paths []struct {
+					Backend struct{ Service struct{ Name string } }
+				}
+			}
+		}
+	}
+}
+
 func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 	k, err := kube.Developer(r.PathValue("ns"))
 	if err != nil {
@@ -253,90 +279,7 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 	view := environmentView{Workloads: []workloadView{}, Repos: map[string]kube.Repo{}}
 	urls := map[string]string{}
 	for _, raw := range all.Items {
-		var o struct {
-			Kind     string
-			Metadata struct {
-				Name, CreationTimestamp string
-				Labels, Annotations     map[string]string
-			}
-			Status struct {
-				ReadyReplicas, Succeeded, Failed int
-				Phase                            string
-				Conditions                       []struct{ Type, LastUpdateTime string }
-			}
-			Data map[string]string
-			Spec struct {
-				Replicas *int
-				Rules    []struct {
-					Host string
-					HTTP struct {
-						Paths []struct {
-							Backend struct{ Service struct{ Name string } }
-						}
-					}
-				}
-			}
-		}
-		if json.Unmarshal(raw, &o) != nil || o.Metadata.Labels[kube.DevLabel] != "" {
-			continue
-		}
-		switch o.Kind {
-		case "Ingress":
-			for _, rule := range o.Spec.Rules {
-				for _, p := range rule.HTTP.Paths {
-					if rule.Host != "" && urls[p.Backend.Service.Name] == "" {
-						urls[p.Backend.Service.Name] = "http://" + rule.Host + config.HTTPPort
-					}
-				}
-			}
-		case "ConfigMap":
-			switch o.Metadata.Name {
-			case kube.Activity:
-				view.Last = o.Data["last"]
-			case kube.InfraState:
-				_ = json.Unmarshal([]byte(o.Data[kube.InfraKey]), &view.Infra)
-			case kube.ReposState:
-				for repo, record := range o.Data {
-					var r kube.Repo
-					if json.Unmarshal([]byte(record), &r) == nil {
-						view.Repos[repo] = r
-					}
-				}
-			}
-		default:
-			phase, updated := o.Status.Phase, o.Metadata.CreationTimestamp
-			if o.Kind == "Job" {
-				phase = "Running"
-				if o.Status.Succeeded > 0 {
-					phase = "Completed"
-				} else if o.Status.Failed > 0 {
-					phase = "Failed"
-				}
-			}
-			for _, c := range o.Status.Conditions {
-				if c.Type == "Progressing" && c.LastUpdateTime != "" {
-					updated = c.LastUpdateTime
-				}
-			}
-			memory := ""
-			if o.Kind == "Deployment" || o.Kind == "StatefulSet" {
-				var full kube.Workload
-				if json.Unmarshal(raw, &full) == nil {
-					memory = wake.DescribeMemory(full)
-				}
-			}
-			wanted := 1
-			if o.Spec.Replicas != nil {
-				wanted = *o.Spec.Replicas
-			}
-			laptop := ""
-			if by := o.Metadata.Annotations[kube.ReplacedKey]; by != "" {
-				laptop = lease.DescribeSession(by)
-			}
-			view.Workloads = append(view.Workloads, workloadView{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: o.Status.ReadyReplicas, Wanted: wanted, Memory: memory,
-				Queued: queuedReason(o.Metadata.Annotations), Waking: o.Metadata.Annotations[kube.WakingKey] != "",
-				Laptop: laptop, Asleep: o.Metadata.Annotations[kube.ReplicasKey] != "" && laptop == "", Infra: o.Metadata.Annotations["meta.helm.sh/release-name"] == kube.InfraRelease})
-		}
+		view.read(raw, urls)
 	}
 	for i := range view.Workloads {
 		w := &view.Workloads[i]
@@ -351,6 +294,75 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 	view.Local = localView{On: c.Alive(), Here: c.PID == os.Getpid(), Ports: c.Ports}
 	slices.SortFunc(view.Workloads, func(a, b workloadView) int { return strings.Compare(a.Name, b.Name) })
 	reply(w, view, nil)
+}
+
+// read takes one object of the list into the view; urls collects the address of each service.
+func (view *environmentView) read(raw json.RawMessage, urls map[string]string) {
+	var o clusterObject
+	if json.Unmarshal(raw, &o) != nil || o.Metadata.Labels[kube.DevLabel] != "" {
+		return
+	}
+	switch o.Kind {
+	case "Ingress":
+		for _, rule := range o.Spec.Rules {
+			for _, p := range rule.HTTP.Paths {
+				if rule.Host != "" && urls[p.Backend.Service.Name] == "" {
+					urls[p.Backend.Service.Name] = "http://" + rule.Host + config.HTTPPort
+				}
+			}
+		}
+	case "ConfigMap":
+		switch o.Metadata.Name {
+		case kube.Activity:
+			view.Last = o.Data["last"]
+		case kube.InfraState:
+			_ = json.Unmarshal([]byte(o.Data[kube.InfraKey]), &view.Infra)
+		case kube.ReposState:
+			for repo, record := range o.Data {
+				var r kube.Repo
+				if json.Unmarshal([]byte(record), &r) == nil {
+					view.Repos[repo] = r
+				}
+			}
+		}
+	default:
+		view.Workloads = append(view.Workloads, viewWorkload(o, raw))
+	}
+}
+
+func viewWorkload(o clusterObject, raw json.RawMessage) workloadView {
+	phase, updated := o.Status.Phase, o.Metadata.CreationTimestamp
+	if o.Kind == "Job" {
+		phase = "Running"
+		if o.Status.Succeeded > 0 {
+			phase = "Completed"
+		} else if o.Status.Failed > 0 {
+			phase = "Failed"
+		}
+	}
+	for _, c := range o.Status.Conditions {
+		if c.Type == "Progressing" && c.LastUpdateTime != "" {
+			updated = c.LastUpdateTime
+		}
+	}
+	memory := ""
+	if o.Kind == "Deployment" || o.Kind == "StatefulSet" {
+		var full kube.Workload
+		if json.Unmarshal(raw, &full) == nil {
+			memory = wake.DescribeMemory(full)
+		}
+	}
+	wanted := 1
+	if o.Spec.Replicas != nil {
+		wanted = *o.Spec.Replicas
+	}
+	laptop := ""
+	if by := o.Metadata.Annotations[kube.ReplacedKey]; by != "" {
+		laptop = lease.DescribeSession(by)
+	}
+	return workloadView{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: o.Status.ReadyReplicas, Wanted: wanted, Memory: memory,
+		Queued: queuedReason(o.Metadata.Annotations), Waking: o.Metadata.Annotations[kube.WakingKey] != "",
+		Laptop: laptop, Asleep: o.Metadata.Annotations[kube.ReplicasKey] != "" && laptop == "", Infra: o.Metadata.Annotations["meta.helm.sh/release-name"] == kube.InfraRelease}
 }
 
 func queuedReason(a map[string]string) string {

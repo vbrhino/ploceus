@@ -3,7 +3,7 @@ linters:
   default: standard            # errcheck, govet, ineffassign, staticcheck, unused
   enable: [bodyclose, copyloopvar, errorlint, gocyclo, misspell, nilerr, unconvert, unparam, wastedassign]
   settings:
-    gocyclo: {min-complexity: 32}   # lower it when the most complex function gets simpler; never raise it
+    gocyclo: {min-complexity: 29}   # lower it when the most complex function gets simpler; never raise it
     errcheck: {exclude-functions: ["fmt.Fprint", "fmt.Fprintf", "fmt.Fprintln", "(io.Closer).Close", "(net.Conn).Close", "(*net.TCPConn).Close", "(*os.File).Close", "(net.Listener).Close", "(*net/http.Server).Close", "os.Remove", "os.RemoveAll"]}
     staticcheck: {checks: [all, "-QF*", "-ST1000", "-ST1003", "-ST1016", "-ST1020", "-ST1021", "-ST1022"]}
   exclusions:

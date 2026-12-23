@@ -152,28 +152,12 @@ func applyInfra(k kube.Cluster, repo string, mine *kube.Needs, vars map[string]s
 	if mine != nil {
 		consumers[repo] = *mine
 	}
-	c, err := resolve(k, consumers)
+	c, next, aliases, err := decideInfra(k, consumers, current)
 	if err != nil {
 		return err
 	}
-	components, err := c.expand(consumers)
-	if err != nil {
-		return err
-	}
-	running, err := sharedInstalled(k)
-	if err != nil {
-		return err
-	}
-	components, shared := split(components, consumers, running)
-	var aliases []string
-	for _, name := range shared {
-		aliases = append(aliases, running[name]...)
-	}
-	if current.Version != "" && current.Chart == config.Current.InfraChart && semver.Compare("v"+c.Version, "v"+current.Version) < 0 {
-		return fmt.Errorf("infra %s is running and %s allows at most %s; downgrading can damage data, use a new environment", current.Version, pins(consumers), c.Version)
-	}
-	next := kube.Applied{Chart: config.Current.InfraChart, Version: c.Version, Components: components, Shared: shared, Workloads: current.Workloads}
-	if current.Chart == next.Chart && current.Version == next.Version && slices.Equal(current.Components, next.Components) && slices.Equal(current.Shared, next.Shared) {
+	components, shared := next.Components, next.Shared
+	if sameInfra(current, next) {
 		fmt.Fprintf(output, "infra %s: up to date (%s)\n", c.Version, strings.Join(components, ", "))
 	} else {
 		if mine != nil { // Helm may set replicas, and that would pass the wake queue
@@ -209,6 +193,36 @@ func applyInfra(k kube.Cluster, repo string, mine *kube.Needs, vars map[string]s
 		fmt.Fprintf(output, "infra shared: %s\n", strings.Join(shared, ", "))
 	}
 	return k.RecordInfra(repo, mine, next)
+}
+
+// decideInfra works out what all repos need together and what is shared of it: the chart, the state to reach and the aliases.
+func decideInfra(k kube.Cluster, consumers map[string]kube.Needs, current kube.Applied) (c chart, next kube.Applied, aliases []string, err error) {
+	c, err = resolve(k, consumers)
+	if err != nil {
+		return c, next, nil, err
+	}
+	components, err := c.expand(consumers)
+	if err != nil {
+		return c, next, nil, err
+	}
+	running, err := sharedInstalled(k)
+	if err != nil {
+		return c, next, nil, err
+	}
+	components, shared := split(components, consumers, running)
+	for _, name := range shared {
+		aliases = append(aliases, running[name]...)
+	}
+	if current.Version != "" && current.Chart == config.Current.InfraChart && semver.Compare("v"+c.Version, "v"+current.Version) < 0 {
+		return c, next, nil, fmt.Errorf("infra %s is running and %s allows at most %s; downgrading can damage data, use a new environment", current.Version, pins(consumers), c.Version)
+	}
+	next = kube.Applied{Chart: config.Current.InfraChart, Version: c.Version, Components: components, Shared: shared, Workloads: current.Workloads}
+	return c, next, aliases, nil
+}
+
+// sameInfra says whether there is nothing to roll out.
+func sameInfra(current, next kube.Applied) bool {
+	return current.Chart == next.Chart && current.Version == next.Version && slices.Equal(current.Components, next.Components) && slices.Equal(current.Shared, next.Shared)
 }
 
 func pins(consumers map[string]kube.Needs) string {
