@@ -1,5 +1,5 @@
 "use strict";
-/* Answers the API of ui.go from memory, for the demo. Time only moves when the UI asks something. */
+/* Answers the API of internal/ui/ui.go from memory, for the demo. Time only moves when the UI asks something. */
 (() => {
 const minute = 60e3, hour = 60 * minute, day = 24 * hour;
 const iso = t => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
@@ -67,7 +67,7 @@ function putRepo(env, r, ref, at, startsIn) {
   env.repos[r.name] = { commit: hex(40), ref, at: iso(at), created: env.repos[r.name]?.created || iso(at), manifest: manifest(r), resources: Object.keys(r.apps).map(n => "deployment.apps/" + n) };
 }
 
-/* Sleeping and waking, by the rules of wake.go: infra first, then in order and only while there is room. */
+/* Sleeping and waking, by the rules of internal/wake/wake.go: infra first, then in order and only while there is room. */
 function sleep(env) {
   for (const w of scaled(env)) if (!w.laptop) Object.assign(w, { asleep: true, queued: "", waking: false, wanted: 0, ready: 0 });
 }

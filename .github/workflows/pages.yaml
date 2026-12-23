@@ -1,7 +1,7 @@
 name: pages
 on:
-  push: {branches: [main], paths: [ui/**, site/**, .github/workflows/pages.yaml]}
-  pull_request: {paths: [ui/**, site/**, .github/workflows/pages.yaml]}
+  push: {branches: [main], paths: [internal/ui/static/**, site/**, .github/workflows/pages.yaml]}
+  pull_request: {paths: [internal/ui/static/**, site/**, .github/workflows/pages.yaml]}
   workflow_run: {workflows: [test], types: [completed], branches: [main]} # brings the new coverage
   workflow_dispatch:
 permissions: {contents: read}

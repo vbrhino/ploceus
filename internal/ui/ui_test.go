@@ -1,12 +1,16 @@
-package main
+package ui
 
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
 	"github.com/vbrhino/ploceus/internal/lifetime"
@@ -39,5 +43,23 @@ func TestListAndUIShowAnAnnouncedDeletion(t *testing.T) {
 		if c.shown && (got[0].DeleteAt != kubetest.Stamp(at) || got[0].Volumes != 2) || !c.shown && got[0].DeleteAt != "" {
 			t.Errorf("%s: %+v", name, got[0])
 		}
+	}
+}
+
+func TestTheCatalogOfTheUIHoldsNoLocalPath(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir) // no logins of whoever runs the test
+	file := filepath.Join(dir, "catalog.yaml")
+	if err := os.WriteFile(file, []byte("repos: [{name: shop, path: shop}]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saved := config.Current.Catalogs
+	t.Cleanup(func() { config.Current.Catalogs = saved })
+	config.Current.Catalogs = []string{file}
+	res := httptest.NewRecorder()
+	(&ui{}).catalog(res, nil)
+	var got []deploy.Item
+	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || len(got) != 1 || got[0].Name != "shop" || strings.Contains(res.Body.String(), dir) {
+		t.Errorf("err %v, catalog %s", err, res.Body)
 	}
 }

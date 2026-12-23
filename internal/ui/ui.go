@@ -1,4 +1,4 @@
-package main
+package ui
 
 import (
 	"bytes"
@@ -31,7 +31,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/wake"
 )
 
-//go:embed ui
+//go:embed static
 var uiFiles embed.FS
 
 // job is one deploy started from the browser.
@@ -60,7 +60,7 @@ type ui struct {
 	links map[string]func() // environments this UI keeps on localhost, with how to end that
 }
 
-func serveUI(addr string) error {
+func Serve(addr string) error {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil || host != "127.0.0.1" {
 		return fmt.Errorf("the UI only listens on 127.0.0.1, not %q", addr)
@@ -72,7 +72,7 @@ func serveUI(addr string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	u := &ui{exe: exe, ctx: ctx, links: map[string]func(){}}
-	static, err := fs.Sub(uiFiles, "ui")
+	static, err := fs.Sub(uiFiles, "static")
 	if err != nil {
 		return err
 	}

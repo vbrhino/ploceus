@@ -28,8 +28,8 @@ helm upgrade --install external-secrets external-secrets --repo https://charts.e
 eso=$!
 kubectl -n ploceus-system rollout status statefulset/buildkit --timeout=180s
 
-go build ${PLOCEUS_COVER:+-cover} -o ploceus .   # with coverage in CI
-CGO_ENABLED=0 GOOS=linux go build -o platform/ploceus-linux .
+go build ${PLOCEUS_COVER:+-cover} -o ploceus ./cmd/ploceus   # with coverage in CI
+CGO_ENABLED=0 GOOS=linux go build -o platform/ploceus-linux ./cmd/ploceus
 export BUILDX_CONFIG=$S/buildx
 docker buildx inspect ploceus >/dev/null 2>&1 || docker buildx create --name ploceus --driver remote tcp://127.0.0.1:18034 >/dev/null
 docker buildx --builder ploceus build platform --provenance=false --metadata-file "$S/image.json" \

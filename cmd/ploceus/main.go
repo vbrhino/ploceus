@@ -14,7 +14,9 @@ import (
 	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/laptop"
 	"github.com/vbrhino/ploceus/internal/lifetime"
+	"github.com/vbrhino/ploceus/internal/mcp"
 	"github.com/vbrhino/ploceus/internal/relay"
+	"github.com/vbrhino/ploceus/internal/ui"
 	"github.com/vbrhino/ploceus/internal/wake"
 	"github.com/vbrhino/ploceus/internal/webhook"
 )
@@ -174,9 +176,9 @@ func dispatch(args []string, out io.Writer) error {
 	case "restart":
 		return deploy.Restart(out, arg(1), *ns)
 	case "ui":
-		return serveUI(*addr)
+		return ui.Serve(*addr)
 	case "mcp":
-		return mcp(os.Stdin, os.Stdout)
+		return mcp.Serve(os.Stdin, os.Stdout)
 	case "janitor":
 		return lifetime.Janitor(out)
 	case "waker":

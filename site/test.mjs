@@ -1,10 +1,10 @@
-// Fails when ui/app.js asks the API something that the demo doesn't answer. An argument: another app.js to check.
+// Fails when internal/ui/static/app.js asks the API something that the demo doesn't answer. An argument: another app.js to check.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
-const app = process.argv[2] ? readFileSync(process.argv[2], "utf8") : read("../ui/app.js");
+const app = process.argv[2] ? readFileSync(process.argv[2], "utf8") : read("../internal/ui/static/app.js");
 
 let now = Date.now();
 Date.now = () => now;

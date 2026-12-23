@@ -6,7 +6,7 @@
 [![CodeQL](https://img.shields.io/github/actions/workflow/status/vbrhino/ploceus/codeql.yaml?branch=main&label=CodeQL)](https://github.com/vbrhino/ploceus/actions/workflows/codeql.yaml)
 [![License](https://img.shields.io/github/license/vbrhino/ploceus)](LICENSE)
 
-<p align="center"><img src="ui/icon.svg" alt="The Ploceus logo: a woven nest" width="220"></p>
+<p align="center"><img src="internal/ui/static/icon.svg" alt="The Ploceus logo: a woven nest" width="220"></p>
 
 ### Development environments on Kubernetes that don't bring your cluster down
 

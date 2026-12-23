@@ -1,4 +1,4 @@
-package main
+package mcp
 
 import (
 	"bufio"
@@ -25,7 +25,7 @@ var tools = map[string]tool{
 	"wake":   {"Queue a sleeping environment to wake; status shows the progress", []string{"namespace"}, func(p map[string]string) []string { return []string{"wake", "-n", p["namespace"], "--no-wait"} }},
 }
 
-func mcp(in io.Reader, out io.Writer) error {
+func Serve(in io.Reader, out io.Writer) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
