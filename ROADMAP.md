@@ -1,26 +1,183 @@
 # Roadmap
 
-Big lines, no dates. The order can change; an [issue](https://github.com/vbrhino/ploceus/issues) with your use case helps to decide.
+From a tool for one developer to a platform that a whole organisation shares. No dates: a stage ends when its result is there.
 
-## Now
+1. [The big picture](#the-big-picture)
+2. [How it fits together](#how-it-fits-together)
+3. [The stages in steps](#the-stages-in-steps)
+4. [Decisions to make](#decisions-to-make)
+5. [Not planned](#not-planned)
 
-- **Replace a service from an IDE.** `ploceus run --replace` needs a command today. It should also work with a service that is started from an IDE.
-- **Wake queue and cluster autoscaler.** The queue holds workloads back until a node has room, so an autoscaler doesn't see that a node is needed. The queue has to ask for one.
-- **Code in packages.** All Go code is in one package in the root. It moves to packages with borders that the compiler guards, step by step.
+## The big picture
 
-## Next
+| Stage | Result | For whom |
+|:---|:---|:---|
+| **Today** | Environments that sleep, wake in a queue and clean up; a service on your laptop | One developer, a local cluster |
+| **1. Solid ground** | Code with clear borders, and failures that explain themselves | Contributors |
+| **2. In the cluster** | One installation with one address, on any cluster | A small team that trusts each other |
+| **3. Login, teams and admins** | Everybody signs in, is approved, and can do only what the role allows | An organisation with several teams |
+| **4. Every day** | Works from an IDE, syncs files, grows the cluster when needed | Developers who use it all day |
+| **5. Automation** | Environments for pull requests, tests and agents | CI and coding agents |
 
-- **Login, roles and shared clusters.** Sign in with OpenID Connect, share an environment, and run against more than a local cluster. This is what a team needs before it can use Ploceus.
-- **File sync.** Uncommitted code to a development container in the cluster, on an existing open source component.
-- **Clear failures.** Pod events and the last failed deploy in the UI.
+## How it fits together
 
-## Later
+```mermaid
+flowchart LR
+  A["1.1 Packages"] --> B["2.1 Server in the cluster"]
+  A --> C["2.2 Deploy as a job"]
+  F["1.2 Clear failures"] --> C
+  B --> C
+  C --> D["2.3 Install anywhere"]
+  B --> E["3.1 Login and approval"]
+  E --> G["3.2 Teams and roles"]
+  G --> H["3.3 Admin interface"]
+  D --> R(("Ready for a team"))
+  H --> R
+  A --> J["4.1 Replace from an IDE"]
+  A --> K["4.2 Queue asks for a node"]
+  J --> L["4.3 File sync"]
+  B --> M["4.4 Wake on visit"]
+  R --> N["5.1 Pull requests"]
+  K --> N
+  N --> O["5.2 Tests"]
+  R --> P["5.3 Coding agents"]
+```
 
-- **Tests in an environment**, as a job that goes through the same queue.
-- **An environment per pull request**, started from CI, with a short life and a maximum number.
-- **Environments for coding agents**, with credentials for one namespace and an end time.
-- **Wake on visit.** Opening the address of a sleeping service puts it in the queue.
-- **Releases** with binaries and images, once Ploceus runs without a checkout of this repository.
+- **The server (2.1) carries the rest.** Login has no use while everybody runs the UI with admin credentials on a laptop.
+- **Login before teams, teams before the admin interface.** First who you are, then what you may do, then a place to manage it.
+- **2.3 and 3.3 together make it ready for a team.** A cluster that others can reach is only opened when login works.
+- **4.1 and 4.2 only wait for 1.1.** They can go on next to stages 2 and 3.
+- **Stage 5 multiplies the load**, so it needs the queue (4.2) and the limits per team (3.2).
+
+## The stages in steps
+
+Every step is one pull request, works by itself and leaves the end-to-end checks green.
+
+### 1. Solid ground
+
+**1.1 Packages** · [#6](https://github.com/vbrhino/ploceus/issues/6)
+
+| Step | What | Needs |
+|:---|:---|:---|
+| 1.1.1 | Access to the cluster in a package of its own | |
+| 1.1.2 | Webhook, relay, sleeping and deleting | 1.1.1 |
+| 1.1.3 | Wake queue, measured memory, leases | 1.1.2 |
+| 1.1.4 | Deploying, then working on a laptop | 1.1.3 |
+| 1.1.5 | UI and command line, so that the root holds no code | 1.1.4 |
+
+**1.2 Clear failures** · [#7](https://github.com/vbrhino/ploceus/issues/7)
+
+| Step | What | Needs |
+|:---|:---|:---|
+| 1.2.1 | Remember the last deploy of every repository, failed ones too | |
+| 1.2.2 | Pod events and the reason of a crash in the UI | 1.2.1 |
+| 1.2.3 | Warn about a workload that can't say when it is ready | |
+
+### 2. In the cluster
+
+**2.1 A server** · [#8](https://github.com/vbrhino/ploceus/issues/8)
+
+| Step | What | Needs |
+|:---|:---|:---|
+| 2.1.1 | Describe the API that UI, command line and agents share | 1.1 |
+| 2.1.2 | Split what needs a laptop from what doesn't | 2.1.1 |
+| 2.1.3 | Run the server in the cluster, reachable from inside only, with the least permissions | 2.1.2 |
+| 2.1.4 | Audit log: who did what, where and when | 2.1.3 |
+
+**2.2 Build and deploy as a job** · [#9](https://github.com/vbrhino/ploceus/issues/9)
+
+| Step | What | Needs |
+|:---|:---|:---|
+| 2.2.1 | Fetch a repository at a commit, with read-only access | 2.1.3 |
+| 2.2.2 | Run the deploy commands in a job that has the rights of one environment | 2.2.1 |
+| 2.2.3 | Follow and cancel a deploy; it goes on when the browser closes | 2.2.2, 1.2.1 |
+
+**2.3 Install anywhere** · [#10](https://github.com/vbrhino/ploceus/issues/10)
+
+| Step | What | Needs |
+|:---|:---|:---|
+| 2.3.1 | Signed images and binaries from CI | |
+| 2.3.2 | A Helm chart with settings for domain, storage, registry and certificates | 2.1.3, 2.3.1 |
+| 2.3.3 | Allow clusters that aren't local, by an explicit choice | 2.3.2, 3.1 |
+| 2.3.4 | Checks on several Kubernetes versions, and for upgrades | 2.3.2 |
+| 2.3.5 | First stable release | 2.3.3, 2.3.4, 3.3 |
+
+### 3. Login, teams and admins
+
+```
+sign in with GitHub ──► waiting ──► approved ──► member of a team
+                           │            │
+                           └► refused   └► blocked
+```
+
+**3.1 Login and approval** · [#11](https://github.com/vbrhino/ploceus/issues/11)
+
+| Step | What | Needs |
+|:---|:---|:---|
+| 3.1.1 | People as objects in the cluster; the first global admin is named at installation | 2.1.3 |
+| 3.1.2 | Sign in with any GitHub account, without access to its repositories | 3.1.1 |
+| 3.1.3 | A new person waits and sees nothing until an admin approves | 3.1.2 |
+| 3.1.4 | Refuse, block and expire; a block works at once | 3.1.3 |
+| 3.1.5 | `ploceus login`, with short-lived credentials instead of a file | 3.1.3 |
+| 3.1.6 | Other providers that speak OpenID Connect | 3.1.3 |
+
+**3.2 Teams and roles** · [#12](https://github.com/vbrhino/ploceus/issues/12)
+
+| May | Member | Team admin | Global admin |
+|:---|:-:|:-:|:-:|
+| Use and create own environments | ✓ | ✓ | ✓ |
+| See the environments of the team | ✓ | ✓ | ✓ |
+| Change or delete environments of others | | own team | ✓ |
+| Approve or remove people, appoint team admins | | own team | ✓ |
+| Set sleep and deletion | | own team, within the global limits | ✓ |
+| Create teams, appoint global admins | | | ✓ |
+| Shared infra and the settings of Ploceus | | | ✓ |
+
+| Step | What | Needs |
+|:---|:---|:---|
+| 3.2.1 | Teams, with one or more admins each; an environment belongs to a person and a team | 3.1.1 |
+| 3.2.2 | The table above, checked in one place in the server | 3.2.1, 3.1.3 |
+| 3.2.3 | The same rights in Kubernetes itself, so that nobody gets around the server | 3.2.2, 3.1.5 |
+| 3.2.4 | Global admins add and remove each other; one always remains | 3.2.2 |
+| 3.2.5 | Limits per team: memory, environments, sleep and deletion | 3.2.2 |
+| 3.2.6 | What happens with environments when somebody leaves | 3.2.2 |
+
+**3.3 Admin interface** · [#13](https://github.com/vbrhino/ploceus/issues/13)
+
+| Step | What | Needs |
+|:---|:---|:---|
+| 3.3.1 | Requests: approve or refuse, with a notice when somebody waits | 3.2.2 |
+| 3.3.2 | People, teams and roles | 3.3.1 |
+| 3.3.3 | Environments per team: use, age, date of deletion | 3.2.2 |
+| 3.3.4 | Settings for sleep, deletion and limits | 3.2.5 |
+| 3.3.5 | The audit log | 2.1.4 |
+
+### 4. Every day
+
+| Step | What | Needs |
+|:---|:---|:---|
+| 4.1 · [#14](https://github.com/vbrhino/ploceus/issues/14) | Replace a service from an IDE, with a debugger | 1.1 |
+| 4.2 · [#15](https://github.com/vbrhino/ploceus/issues/15) | The queue asks an autoscaler for a node; a load test with fifty environments | 1.1 |
+| 4.3 · [#16](https://github.com/vbrhino/ploceus/issues/16) | Sync files to a container in the cluster, for what can't run on a laptop | 4.1 |
+| 4.4 · [#17](https://github.com/vbrhino/ploceus/issues/17) | Opening the address of a sleeping service wakes it | 2.1 |
+
+### 5. Automation
+
+| Step | What | Needs |
+|:---|:---|:---|
+| 5.1 · [#18](https://github.com/vbrhino/ploceus/issues/18) | An environment per pull request; code from a fork gets no secrets | 2.3, 3.2.5, 4.2 |
+| 5.2 · [#19](https://github.com/vbrhino/ploceus/issues/19) | Tests in an environment, with the report in the UI | 5.1 |
+| 5.3 · [#20](https://github.com/vbrhino/ploceus/issues/20) | Environments for coding agents, with an end time | 3.2.3 |
+
+## Decisions to make
+
+| Before | Question | Proposal |
+|:---|:---|:---|
+| 2.2.1 | How does the server read a private repository? | A GitHub App that an organisation installs on chosen repositories |
+| 3.1.2 | May everybody in the world ask for access? | Yes, with a limit on open requests; an installation can restrict it to its own GitHub organisations |
+| 3.2.1 | Can a person be in several teams? | Yes, with a role per team |
+| 3.2.2 | May a member open the environment of a teammate? | See it, not change it, unless the owner shares it |
+| 3.2.3 | How does a developer reach the cluster? | Short-lived credentials for the own environments, never a shared account |
 
 ## Not planned
 
