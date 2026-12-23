@@ -9,9 +9,10 @@ Development environments on plain Kubernetes. Every developer gets namespaces of
 - **Deploy a repository** from the command line or a web catalog: infra first, then build in the cluster, then your own deploy commands. It reports "Done" only when the application really runs, and names the cause when it doesn't.
 - **Infra on demand.** A repository lists what it needs; only that is installed, in the latest or a pinned version. Parts that environments can use together run once for everyone.
 - **Sleep and wake.** Idle environments sleep. Waking goes through one queue for the whole cluster: infra first, a few at a time, and only while a node has room by measured use. You see why you wait.
+- **Measured memory.** Ploceus remembers how much memory each workload really used. The queue counts with that, and a container without a memory request gets one at its next start. A request you wrote yourself is never changed.
 - **No silent deletion.** An environment that isn't used for a long time is deleted, but only after a warning of three days. `ploceus env extend` or any other use calls it off.
 - **Work on your own machine.** Every service of an environment on `localhost`, and your service running locally with the variables it has in the cluster.
-- **Small permissions.** No agent on the nodes. A developer's credentials reach their own namespace and the shared infra, nothing else.
+- **Small permissions.** No agent on the nodes. A developer's credentials reach their own namespace and the shared infra, nothing else. The controller can't read pods or secrets.
 
 ## Try it
 

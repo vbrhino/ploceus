@@ -20,9 +20,7 @@ type workload struct {
 		Replicas *int
 		Template struct {
 			Spec struct {
-				Containers []struct {
-					Resources struct{ Requests map[string]string }
-				}
+				Containers []container
 			}
 		}
 	}

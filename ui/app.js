@@ -210,7 +210,7 @@ function detail(ns) {
   const facts = [urls.length && ["Open", urls.map(u => el("a", { href: u, target: "_blank", rel: "noopener", textContent: u }))],
     item?.repository && ["Source", [el("a", { href: item.repository, target: "_blank", rel: "noopener", textContent: item.repository })]],
     node.record && ["Version", [node.record.ref || "Working copy"]], node.record?.commit && ["Commit", [node.record.commit.slice(0, 7)]],
-    w && ["Deployment", "StatefulSet"].includes(w.kind) && ["Replicas", [`${w.ready}/${w.wanted}`]],
+    w && ["Deployment", "StatefulSet"].includes(w.kind) && ["Replicas", [`${w.ready}/${w.wanted}`]], w?.memory && ["Memory", [w.memory]],
     node.key === "infra" && ["Version", [state.view.infra.version]], node.key === "infra" && ["Parts", [state.view.infra.components.join(", ") || "none"]],
     node.key === "infra" && state.view.infra.shared?.length > 0 && ["Shared", [state.view.infra.shared.join(", ") + " (one copy for all environments)"]],
     (node.record?.created || w?.created) && ["Created", [ago(node.record?.created || w.created)]], (node.record?.at || w?.updated) && ["Updated", [ago(node.record?.at || w.updated)]]].filter(Boolean);

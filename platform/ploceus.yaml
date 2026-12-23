@@ -29,6 +29,7 @@ rules:
   - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity], verbs: [get, patch]}
   - {apiGroups: [apps], resources: [deployments, statefulsets], verbs: [get, list, patch]}
   - {apiGroups: ["", metrics.k8s.io], resources: [nodes], verbs: [get, list]}
+  - {apiGroups: [metrics.k8s.io], resources: [pods], verbs: [list]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -66,7 +67,7 @@ spec:
     spec:
       serviceAccountName: janitor
       containers:
-        - {name: waker, image: PLOCEUS_IMAGE, args: [waker], env: [{name: HOME, value: /tmp}], resources: {requests: {memory: 64Mi}, limits: {memory: 256Mi}}}
+        - {name: waker, image: PLOCEUS_IMAGE, args: [waker], env: [{name: HOME, value: /tmp}, {name: PLOCEUS_MEASURED_REQUESTS, value: "on"}], resources: {requests: {memory: 64Mi}, limits: {memory: 256Mi}}}
 ---
 apiVersion: apps/v1
 kind: Deployment

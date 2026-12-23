@@ -55,15 +55,11 @@ func (w workload) waking() bool  { return w.Metadata.Annotations[wakingKey] != "
 func (w workload) asleep() bool  { return w.Metadata.Annotations[replicasKey] != "" }
 func (w workload) isReady() bool { return w.replicas() == 0 || w.Status.ReadyReplicas >= w.replicas() }
 
-// memory is what a start is expected to take: the requests of all replicas, in MiB.
+// memory is what a start of all replicas is expected to take, in MiB.
 func (w workload) memory() float64 {
 	total := 0.0
 	for _, c := range w.Spec.Template.Spec.Containers {
-		m := quantity(c.Resources.Requests["memory"]) / (1 << 20)
-		if m == 0 {
-			m = unknownStart
-		}
-		total += m
+		total += w.expected(c)
 	}
 	count := w.replicas()
 	if n, err := strconv.Atoi(w.Metadata.Annotations[replicasKey]); err == nil {
@@ -204,11 +200,15 @@ func (k kube) annotate(w workload, annotations map[string]any, replicas *int) er
 	if replicas != nil {
 		change["spec"] = map[string]any{"replicas": *replicas}
 	}
+	return k.patch(w, "merge", change)
+}
+
+func (k kube) patch(w workload, how string, change map[string]any) error {
 	raw, err := json.Marshal(change)
 	if err != nil {
 		return err
 	}
-	_, err = k.in(w.Metadata.Namespace).run(nil, "patch", w.Kind, w.Metadata.Name, "--type=merge", "-p", string(raw))
+	_, err = k.in(w.Metadata.Namespace).run(nil, "patch", w.Kind, w.Metadata.Name, "--type="+how, "-p", string(raw))
 	if err != nil && strings.Contains(err.Error(), "Conflict") {
 		return errChanged
 	}
@@ -298,7 +298,7 @@ func (k kube) wakeRound(slots int, now time.Time) error {
 			continue
 		}
 		fmt.Printf("%s start %s\n", now.UTC().Format(time.RFC3339), w.id())
-		failures = append(failures, k.annotate(w, map[string]any{replicasKey: nil, queuedKey: nil, messageKey: nil, wakingKey: now.UTC().Format(time.RFC3339)}, &count))
+		failures = append(failures, k.start(w, map[string]any{replicasKey: nil, queuedKey: nil, messageKey: nil, wakingKey: now.UTC().Format(time.RFC3339)}, count))
 	}
 	for _, w := range all {
 		if m := p.messages[w.id()]; m != "" && m != w.Metadata.Annotations[messageKey] {
@@ -318,6 +318,7 @@ func waker() error {
 	if err != nil || slots < 1 {
 		return errors.New("PLOCEUS_WAKE_SLOTS must be a positive number")
 	}
+	go k.keepMeasuring()
 	for {
 		if err := k.wakeRound(slots, time.Now()); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)

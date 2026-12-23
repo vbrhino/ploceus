@@ -202,6 +202,7 @@ type workloadView struct {
 	Queued  string `json:"queued"` // why it still waits
 	Waking  bool   `json:"waking"`
 	Phase   string `json:"phase"` // jobs and volumes
+	Memory  string `json:"memory"`
 }
 
 type environmentView struct {
@@ -298,11 +299,18 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 					updated = c.LastUpdateTime
 				}
 			}
+			memory := ""
+			if o.Kind == "Deployment" || o.Kind == "StatefulSet" {
+				var full workload
+				if json.Unmarshal(raw, &full) == nil {
+					memory = full.describeMemory()
+				}
+			}
 			wanted := 1
 			if o.Spec.Replicas != nil {
 				wanted = *o.Spec.Replicas
 			}
-			view.Workloads = append(view.Workloads, workloadView{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: o.Status.ReadyReplicas, Wanted: wanted,
+			view.Workloads = append(view.Workloads, workloadView{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: o.Status.ReadyReplicas, Wanted: wanted, Memory: memory,
 				Queued: queuedReason(o.Metadata.Annotations), Waking: o.Metadata.Annotations[wakingKey] != "",
 				Asleep: o.Metadata.Annotations[replicasKey] != "", Infra: o.Metadata.Annotations["meta.helm.sh/release-name"] == infraRelease})
 		}

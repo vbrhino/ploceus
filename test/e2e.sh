@@ -216,8 +216,13 @@ wake() {
   G=wake; local ns=wake-$R i states=""
   $P env create "$ns" --owner alice >/dev/null
   $P deploy local/demo/demo-api -n "$ns" >/dev/null 2>&1; $P deploy local/demo/demo-web -n "$ns" >/dev/null 2>&1; is "two repos deployed" $? 0
+  until_is "the memory of a running workload is measured" "kubectl -n $ns get deploy demo-api -o json | jq '.metadata.annotations[\"ploceus.dev/measured-memory\"] // \"{}\" | fromjson | length'" 1 150
+  local spec='{image, imagePullPolicy, name, ports, env, readinessProbe}' before given
+  before=$(kubectl -n "$ns" get deploy demo-api -o json | jq -c ".spec.template.spec.containers[] | $spec")
   $P sleep -n "$ns" >/dev/null; is "all asleep" "$(replicas "$ns")" "demo-api=0 demo-web=0 postgres=0 rabbitmq=0 redis=0 "
   $P wake demo-api -n "$ns" > "$T/wake-$R.log"; is "wake one repo" $? 0
+  given=$(kubectl -n "$ns" get deploy demo-api -o json | jq -r '.metadata.annotations["ploceus.dev/given-requests"] // "{}" | fromjson | .service')
+  is "it started with a measured request, the rest of the container is untouched" "$(kubectl -n "$ns" get deploy demo-api -o json | jq -c ".spec.template.spec.containers[] | .resources.requests.memory, $spec" | tr '\n' ' ')" "\"$given\" $before "
   is "its infra wakes, the other repo sleeps on" "$(replicas "$ns")" "demo-api=1 demo-web=0 postgres=1 rabbitmq=1 redis=1 "
   is "the app started after its infra was ready" "$(kubectl -n "$ns" get pods -o json | jq -r '([.items[]|select(.metadata.name|test("postgres|rabbitmq|redis")).status.conditions[]|select(.type=="Ready").lastTransitionTime]|max) <= (.items[]|select(.metadata.name|startswith("demo-api")).metadata.creationTimestamp)')" true
   is "the wait was explained" "$(grep -c 'demo-api (waits for' "$T/wake-$R.log" | sed 's/[1-9][0-9]*/yes/')" yes
@@ -303,7 +308,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop ui; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=7 lifecycle=10 expiry=16 infra=13 pins=8 shared=12 wake=8 laptop=7 ui=24 cleanup=2; do
+for e in service=7 lifecycle=10 expiry=16 infra=13 pins=8 shared=12 wake=10 laptop=7 ui=24 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,ui,cleanup}.out | grep -E '^(PASS|FAIL)'
