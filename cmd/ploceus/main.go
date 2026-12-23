@@ -47,7 +47,7 @@ const usage = `ploceus <command> [args] [flags]
   wake [repo] -n <ns> [--no-wait]       queue what sleeps; infra first, and only while a node has room
   logs | restart <workload>  -n <ns>
   destroy <repo>  -n <ns>               remove a repo and the infra only it needed; volumes stay
-  mcp                                   MCP server on stdio
+  mcp [--read-only]                     MCP server on stdio; with --read-only an agent can look and change nothing
   janitor | waker | webhook | relay             run inside the cluster`
 
 // parse accepts flags before, between and after positional arguments.
@@ -90,6 +90,7 @@ func dispatch(args []string, out io.Writer) error {
 	yes := fs.Bool("yes", false, "")
 	dep := deploy.Options{}
 	fs.StringVar(&dep.Ref, "ref", "", "")
+	readOnly := fs.Bool("read-only", false, "")
 	version := fs.String("version", "", "")
 	noWait := fs.Bool("no-wait", false, "")
 	addr := fs.String("addr", "127.0.0.1:18090", "")
@@ -180,7 +181,7 @@ func dispatch(args []string, out io.Writer) error {
 	case "mcp":
 		protocol := os.Stdout
 		os.Stdout = os.Stderr // a stray print must not break the protocol
-		return mcp.Serve(os.Stdin, protocol)
+		return mcp.Serve(os.Stdin, protocol, *readOnly)
 	case "janitor":
 		return lifetime.Janitor(out)
 	case "waker":

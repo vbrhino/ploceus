@@ -14,12 +14,28 @@ type tool struct {
 	Description  string         `json:"description"`
 	InputSchema  map[string]any `json:"inputSchema"`
 	OutputSchema map[string]any `json:"outputSchema"`
+	Annotations  hints          `json:"annotations"`
 	run          func(json.RawMessage) (any, error)
 }
 
-func define[In, Out any](name, description string, run func(In) (Out, error)) tool {
+// hints go out in full: a client takes a missing destructiveHint as true.
+type hints struct {
+	ReadOnly    bool `json:"readOnlyHint"`
+	Destructive bool `json:"destructiveHint"`
+	Idempotent  bool `json:"idempotentHint"`
+}
+
+// The specification calls a change destructive unless it only adds.
+var (
+	reads   = hints{ReadOnly: true, Idempotent: true}
+	adds    = hints{Idempotent: true}
+	stops   = hints{Destructive: true, Idempotent: true}
+	renewed = hints{Destructive: true}
+)
+
+func define[In, Out any](name, description string, h hints, run func(In) (Out, error)) tool {
 	input := schemaOf(reflect.TypeFor[In]())
-	return tool{Name: name, Description: description, InputSchema: input, OutputSchema: schemaOf(reflect.TypeFor[Out]()),
+	return tool{Name: name, Description: description, Annotations: h, InputSchema: input, OutputSchema: schemaOf(reflect.TypeFor[Out]()),
 		run: func(raw json.RawMessage) (any, error) {
 			var in In
 			if err := decode(raw, &in, input["required"].([]string)); err != nil {

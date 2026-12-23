@@ -33,15 +33,18 @@ const (
 
 const instructions = "Development environments on Kubernetes. Find a repository with catalog and an environment with environments; deploy; then status."
 
+const readOnlyInstructions = "Development environments on Kubernetes, to look at only. Find a repository with catalog and an environment with environments; then status."
+
 var serverInfo = map[string]any{"name": "ploceus", "version": "0.1"}
 
 type server struct {
-	exe     string
-	tools   []tool
-	mu      sync.Mutex // guards out and running
-	out     *json.Encoder
-	running map[string]context.CancelFunc // by request id
-	slots   chan struct{}
+	exe      string
+	readOnly bool
+	tools    []tool
+	mu       sync.Mutex // guards out and running
+	out      *json.Encoder
+	running  map[string]context.CancelFunc // by request id
+	slots    chan struct{}
 }
 
 type request struct {
@@ -58,12 +61,12 @@ type protocolError struct {
 
 // Serve answers until in ends. Only calls of tools run beside each other; the rest is answered at once, so a client
 // never waits for a slow call to learn that the server is alive.
-func Serve(in io.Reader, out io.Writer) error {
+func Serve(in io.Reader, out io.Writer, readOnly bool) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	s := &server{exe: exe, running: map[string]context.CancelFunc{}, slots: make(chan struct{}, callsAtOnce)}
+	s := &server{exe: exe, readOnly: readOnly, running: map[string]context.CancelFunc{}, slots: make(chan struct{}, callsAtOnce)}
 	s.tools = s.allTools()
 	return s.serve(in, out)
 }
@@ -153,6 +156,16 @@ func (s *server) send(id json.RawMessage, result map[string]any, wrong *protocol
 	}
 }
 
+// offers decides both what is listed and what may be called.
+func (s *server) offers(t tool) bool { return !s.readOnly || t.Annotations.ReadOnly }
+
+func (s *server) instructions() string {
+	if s.readOnly {
+		return readOnlyInstructions
+	}
+	return instructions
+}
+
 // answer handles everything but tools/call.
 func (s *server) answer(r request) (map[string]any, *protocolError) {
 	stateless, wrong := era(r)
@@ -168,13 +181,14 @@ func (s *server) answer(r request) (map[string]any, *protocolError) {
 		if !slices.Contains(legacy, p.ProtocolVersion) {
 			p.ProtocolVersion = legacy[0]
 		}
-		result = map[string]any{"protocolVersion": p.ProtocolVersion, "capabilities": capabilities, "serverInfo": serverInfo, "instructions": instructions}
+		result = map[string]any{"protocolVersion": p.ProtocolVersion, "capabilities": capabilities, "serverInfo": serverInfo, "instructions": s.instructions()}
 	case r.Method == "ping" && !stateless:
 		result = map[string]any{}
 	case r.Method == "server/discover" && stateless:
-		result = map[string]any{"supportedVersions": append([]string{modern}, legacy...), "capabilities": capabilities, "instructions": instructions, "ttlMs": 0, "cacheScope": "private"}
+		result = map[string]any{"supportedVersions": append([]string{modern}, legacy...), "capabilities": capabilities, "instructions": s.instructions(), "ttlMs": 0, "cacheScope": "private"}
 	case r.Method == "tools/list":
-		result = map[string]any{"tools": s.tools}
+		offered := slices.DeleteFunc(slices.Clone(s.tools), func(t tool) bool { return !s.offers(t) })
+		result = map[string]any{"tools": offered}
 		if stateless {
 			result["ttlMs"], result["cacheScope"] = 0, "private"
 		}
@@ -231,6 +245,9 @@ func (s *server) call(r request) (result map[string]any, wrong *protocolError) {
 	i := slices.IndexFunc(s.tools, func(t tool) bool { return t.Name == p.Name })
 	if i < 0 {
 		return nil, &protocolError{Code: invalidParams, Message: fmt.Sprintf("Unknown tool: %s", p.Name)}
+	}
+	if !s.offers(s.tools[i]) {
+		return complete(failed(refusal(p.Name+" changes something, and this server only reads; a person can start it without --read-only")), stateless), nil
 	}
 	defer func() {
 		if x := recover(); x != nil { // other calls, and deploys, go on

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -113,6 +114,7 @@ type reply struct {
 		Tools []struct {
 			Name                      string
 			InputSchema, OutputSchema map[string]any
+			Annotations               map[string]bool
 		}
 		IsError           bool
 		StructuredContent any
@@ -124,14 +126,14 @@ type reply struct {
 	Error *protocolError
 }
 
-func connect(t *testing.T) *client {
+func connect(t *testing.T, readOnly bool) *client {
 	t.Helper()
 	in, toServer, err := os.Pipe() // with a buffer: a server that is busy must not block the test itself
 	fromServer, out, wrong := os.Pipe()
 	if err != nil || wrong != nil {
 		t.Fatal(err, wrong)
 	}
-	go func() { _ = Serve(in, out); out.Close() }()
+	go func() { _ = Serve(in, out, readOnly); out.Close() }()
 	t.Cleanup(func() { toServer.Close(); _, _ = io.Copy(io.Discard, fromServer) })
 	return &client{t: t, in: toServer, r: bufio.NewReader(fromServer), limit: fromServer.SetReadDeadline}
 }
@@ -223,7 +225,7 @@ func examples() map[string][]string {
 func TestEveryAnswerFitsItsSchema(t *testing.T) {
 	cluster(t)
 	allow(t)
-	c := connect(t)
+	c := connect(t, false)
 	c.send(`{"jsonrpc":"2.0","id":"list","method":"tools/list"}`)
 	listed := c.read().Result.Tools
 	if len(listed) != len(examples()) {
@@ -268,10 +270,64 @@ func allow(t *testing.T) {
 	}
 }
 
+// Catches: in read-only mode, a changing tool that is listed or still runs, and a reading tool that writes.
+func TestReadOnlyChangesNothing(t *testing.T) {
+	calls := cluster(t)
+	allow(t) // a deploy that wrongly runs ends at once
+	c := connect(t, true)
+	c.send(`{"jsonrpc":"2.0","id":"l","method":"tools/list"}`)
+	var listed []string
+	for _, l := range c.read().Result.Tools {
+		listed = append(listed, l.Name)
+	}
+	reading := strings.Fields("catalog check environments status events logs")
+	if !slices.Equal(listed, reading) {
+		t.Errorf("listed %v", listed)
+	}
+	for name, all := range examples() {
+		for _, a := range all {
+			r := c.call(name, a)
+			if slices.Contains(reading, name) == r.Result.IsError || r.Result.IsError && !strings.Contains(r.Result.Content[0].Text, "only reads") {
+				t.Errorf("%s %s: %+v", name, a, r)
+			}
+		}
+	}
+	for line := range strings.Lines(calls()) {
+		if !strings.Contains(line, " get ") && !strings.Contains(line, " logs ") && !strings.Contains(line, "config view ") {
+			t.Errorf("not a read: %s", line)
+		}
+	}
+	if started, _ := filepath.Glob(filepath.Join(os.Getenv("PLOCEUS_HOME"), "started-*")); len(started) != 0 {
+		t.Error("a deploy ran")
+	}
+}
+
+// Catches: a hint that is wrong or missing, which a client reads as destructive or not idempotent.
+func TestEveryToolSaysWhatItChanges(t *testing.T) {
+	cluster(t)
+	c := connect(t, false)
+	c.send(`{"jsonrpc":"2.0","id":"l","method":"tools/list"}`)
+	read := map[string]bool{"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true}
+	change := func(destructive, idempotent bool) map[string]bool {
+		return map[string]bool{"readOnlyHint": false, "destructiveHint": destructive, "idempotentHint": idempotent}
+	}
+	want := map[string]map[string]bool{
+		"catalog": read, "check": read, "environments": read, "status": read, "events": read, "logs": read,
+		"wake": change(false, true), "deploy": change(true, false), "restart": change(true, false), "sleep": change(true, true),
+	}
+	got := map[string]map[string]bool{}
+	for _, l := range c.read().Result.Tools {
+		got[l.Name] = l.Annotations
+	}
+	if !maps.EqualFunc(got, want, maps.Equal) {
+		t.Errorf("%v", got)
+	}
+}
+
 // Catches: calls that run one after another, and an answer to a cancelled request.
 func TestASlowCallHoldsUpNothing(t *testing.T) {
 	cluster(t)
-	c := connect(t)
+	c := connect(t, false)
 	slow := `{"jsonrpc":"2.0","id":%q,"method":"tools/call","params":{"name":"deploy","arguments":` + examples()["deploy"][0] + `}}`
 	c.send(fmt.Sprintf(slow, "slow"))
 	c.send(fmt.Sprintf(slow, "dropped"))
@@ -298,7 +354,7 @@ func TestASlowCallHoldsUpNothing(t *testing.T) {
 // reaches the cluster or gets an error that says nothing.
 func TestProtocol(t *testing.T) {
 	cluster(t)
-	c := connect(t)
+	c := connect(t, false)
 	meta := func(version string) string {
 		return `{"_meta":{"io.modelcontextprotocol/protocolVersion":"` + version + `","io.modelcontextprotocol/clientCapabilities":{}}}`
 	}
@@ -339,7 +395,7 @@ func TestProtocol(t *testing.T) {
 // Catches: an error of a package or of the file system passed on as it is, which leaves an agent with nothing to do next.
 func TestAFailureSaysWhatToDo(t *testing.T) {
 	calls := cluster(t)
-	c := connect(t)
+	c := connect(t, false)
 	home := os.Getenv("PLOCEUS_HOME")
 	says := func(tool, arguments, want string) {
 		t.Helper()
@@ -389,7 +445,7 @@ func TestAFailedDeployIsToldAsOne(t *testing.T) {
 	cluster(t)
 	allow(t)
 	put(t, "output", strings.Repeat("a line of the build\n", 2000))
-	a := data[deployAnswer](connect(t), "deploy", examples()["deploy"][0])
+	a := data[deployAnswer](connect(t, false), "deploy", examples()["deploy"][0])
 	if a.State != "failed" || !strings.HasSuffix(string(a.Output), "error: "+awkward+"\n") || len(a.Output) > maxText || a.Skipped == 0 {
 		t.Errorf("%s, %d skipped: %.100q", a.State, a.Skipped, a.Output)
 	}
@@ -398,7 +454,7 @@ func TestAFailedDeployIsToldAsOne(t *testing.T) {
 // Catches: restart, wake or sleep that answers without changing anything, or counts wrong.
 func TestAChangeReachesTheCluster(t *testing.T) {
 	calls := cluster(t)
-	c := connect(t)
+	c := connect(t, false)
 	data[restartAnswer](c, "restart", `{"namespace":"alpha","workload":"shop"}`)
 	woken := data[changedAnswer](c, "wake", `{"namespace":"alpha"}`).Workloads
 	slept := data[changedAnswer](c, "sleep", `{"namespace":"alpha"}`).Workloads
@@ -419,7 +475,7 @@ func TestEventsOfAWorkloadComeNewestFirst(t *testing.T) {
 		return `{"involvedObject":{"kind":"Pod","name":"` + object + `"},"eventTime":"2026-01-` + day + `T00:00:00Z"}`
 	}
 	put(t, "events", `{"items":[`+at("shop-1", "01")+`,`+at("web-1", "02")+`,`+at("shop-2", "03")+`]}`)
-	c := connect(t)
+	c := connect(t, false)
 	for workload, want := range map[string]string{"": "Pod/shop-2 Pod/web-1 Pod/shop-1", "shop": "Pod/shop-2 Pod/shop-1", "none": ""} {
 		var objects []string
 		for _, e := range data[eventsAnswer](c, "events", `{"namespace":"alpha","workload":"`+workload+`"}`).Events {
@@ -434,7 +490,7 @@ func TestEventsOfAWorkloadComeNewestFirst(t *testing.T) {
 // Catches: an answer that grows without limit, a cut that keeps the wrong end or says nothing, and lines ignored.
 func TestALongAnswerIsCut(t *testing.T) {
 	calls := cluster(t)
-	c := connect(t)
+	c := connect(t, false)
 	put(t, "logs", strings.Repeat("old\n", 10_000)+"last\n")
 	for lines, tail := range map[string]string{"": "100", `,"lines":5`: "5", `,"lines":9999`: "500"} {
 		a := data[logsAnswer](c, "logs", `{"namespace":"alpha","workload":"shop"`+lines+`}`)

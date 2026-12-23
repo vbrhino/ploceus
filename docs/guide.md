@@ -158,6 +158,8 @@ ploceus env create demo --owner me --delete-after 30d             # for one envi
 | `deploy` | the files of a checkout as they are now, or a branch or commit with `ref`; `HEAD` is the last commit |
 | `restart`, `wake`, `sleep` | what the commands do |
 
+With `"args": ["mcp", "--read-only"]` an agent can look and change nothing: `deploy`, `restart`, `wake` and `sleep` aren't offered, and are refused when it calls them. Each tool also says whether it only reads, so a client can ask you before it calls one that changes something. The limit holds for this server only: an agent with a shell can still run `ploceus` or `kubectl`.
+
 Creating and deleting an environment is for people. An agent works with the credentials on your machine, so `environments` also lists those of others when you can. After a change to the settings, start the server again: it reads them once.
 
 A deploy runs the commands in the repository, and logs can hold text from strangers. Let the agent ask before it deploys code that you don't know.

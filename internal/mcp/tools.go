@@ -159,16 +159,16 @@ type restartAnswer struct {
 
 func (s *server) allTools() []tool {
 	return []tool{
-		define("catalog", "Repositories that can be deployed, and where their checkout is", catalog),
-		define("check", "Is the ploceus.yaml of a checkout valid?", check),
-		define("environments", "All environments. Only a person can create or delete one", environments),
-		define("status", "What runs in an environment, at which address, and from which commit", status),
-		define("events", "What Kubernetes reports about an environment, newest first", events),
-		define("logs", "Last log lines of a workload, of all its pods", logs),
-		define("deploy", "Build a checkout, roll it out and wait until it runs, which can take minutes. Runs the commands in its ploceus.yaml on this machine", s.deploy),
-		define("restart", "Restart a workload", restart),
-		define("wake", "Queue what sleeps in an environment to start; status shows the progress", wakeUp),
-		define("sleep", "Stop everything in an environment. Volumes stay; wake brings it back", sleep),
+		define("catalog", "Repositories that can be deployed, and where their checkout is", reads, catalog),
+		define("check", "Is the ploceus.yaml of a checkout valid?", reads, check),
+		define("environments", "All environments. Only a person can create or delete one", reads, environments),
+		define("status", "What runs in an environment, at which address, and from which commit", reads, status),
+		define("events", "What Kubernetes reports about an environment, newest first", reads, events),
+		define("logs", "Last log lines of a workload, of all its pods", reads, logs),
+		define("deploy", "Build a checkout, roll it out and wait until it runs, which can take minutes. Runs the commands in its ploceus.yaml on this machine", renewed, s.deploy),
+		define("restart", "Restart a workload", renewed, restart),
+		define("wake", "Queue what sleeps in an environment to start; status shows the progress", adds, wakeUp),
+		define("sleep", "Stop everything in an environment. Volumes stay; wake brings it back", stops, sleep),
 	}
 }
 

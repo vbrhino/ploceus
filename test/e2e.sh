@@ -181,6 +181,10 @@ mcp() {
   call events namespace "$ns" workload hello; is "events of one workload" "$(get '[.events[].object|test("hello")]|all and length>0')" true
   call logs namespace "$ns" workload none; is "an error says what to do" "$(get .error | grep -c 'status lists')" 1
   exec 3>&- 4<&-; wait "$S"; is "the server ends with its client" $? 0
+  serve "$d" --read-only; ask tools/list '{}'
+  is "read-only lists only tools that read" "$(get '.result.tools|map(select(.annotations.readOnlyHint|not))|length') $(get '.result.tools|length')" "0 6"
+  call sleep namespace "$ns"; is "and refuses the others" "$(get .error | grep -c 'only reads') $(replicas "$ns")" "1 hello=1 "
+  exec 3>&- 4<&-; wait "$S"
   is "nothing but answers on stdout" "$(jq -s 'map(select(.jsonrpc=="2.0" and has("id")))|length' "$d/lines")" "$(grep -c '' "$d/lines")"
   $P env delete "$ns" --yes >/dev/null
 }
@@ -494,7 +498,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=17 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=33 mcp=9 cleanup=2; do
+for e in service=17 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=33 mcp=11 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,cleanup}.out | grep -E '^(PASS|FAIL)'
