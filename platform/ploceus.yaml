@@ -26,7 +26,7 @@ kind: ClusterRole
 metadata: {name: ploceus-janitor}
 rules:
   - {apiGroups: [""], resources: [namespaces], verbs: [get, list, delete]}
-  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity], verbs: [get]}
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity], verbs: [get, patch]}
   - {apiGroups: [apps], resources: [deployments, statefulsets], verbs: [get, list, patch]}
   - {apiGroups: ["", metrics.k8s.io], resources: [nodes], verbs: [get, list]}
 ---

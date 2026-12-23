@@ -22,7 +22,8 @@ const usage = `ploceus <command> [args] [flags]
   env create <ns> --owner <who> [--sleep-after 8h] [--delete-after 360h]
   env delete <ns> --yes
   env persist <ns> [--off]              never sleep or delete this environment
-  env list
+  env extend <ns>                       call off an announced deletion; idle time starts again
+  env list                              owners, and which environments will be deleted when
   check  <dir>...                       is this ploceus.yaml valid?
   deploy <dir>  -n <ns>                 infra it needs first, then build, push and run the deploy section
       [--ref branch]                    another branch than the working copy
@@ -220,6 +221,8 @@ func dispatch(args []string, out io.Writer) error {
 		return envDelete(out, arg(2), *yes)
 	case "env persist":
 		return envPersist(out, arg(2), !*off)
+	case "env extend":
+		return envExtend(out, arg(2))
 	case "env list":
 		return envList(out)
 	case "shared install":

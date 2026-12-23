@@ -13,6 +13,9 @@ is()   { if [ $# -ne 3 ]; then bad "$1: broken check, $# arguments"; return; fi;
 until_is() { local got; for _ in $(seq "${4:-40}"); do got=$(eval "$2" 2>/dev/null); [ "$got" = "$3" ] && break; sleep 1; done; is "$1" "$got" "$3"; }
 replicas() { kubectl -n "$1" get deploy,sts -o jsonpath='{range .items[*]}{.metadata.name}={.spec.replicas} {end}'; }
 idle_since() { kubectl -n "$1" patch cm ploceus-activity --type=merge -p "{\"data\":{\"last\":\"$2\"}}" >/dev/null; }
+delete_at() { kubectl -n "$1" get cm ploceus-activity -o jsonpath='{.data.delete-at}'; }
+announced() { kubectl -n "$1" patch cm ploceus-activity --type=merge -p "{\"data\":{\"last\":\"$2\",\"delete-at\":\"$3\"}}" >/dev/null; }
+janitor_can() { kubectl auth can-i "$1" "$2" -n "$3" --as=system:serviceaccount:ploceus-system:janitor 2>/dev/null; }
 # A run counts when it finished and handled this namespace; another group's broken environment may fail the job.
 run_janitor() {
   kubectl -n ploceus-system create job "$1" --from=cronjob/janitor >/dev/null
@@ -106,8 +109,19 @@ expiry() {
   $P env create "kept-$R" --owner alice >/dev/null; $P env persist "kept-$R" >/dev/null; idle_since "kept-$R" 2020-01-01T00:00:00Z
   idle_since "$old" 2020-01-01T00:00:00Z; idle_since "$broken" nonsense
   kubectl -n "$foreign" create cm ploceus-activity --from-literal=last=2020-01-01T00:00:00Z >/dev/null
+  run_janitor "announce-$R" "$old"
+  is "expired environment is announced, not deleted" "$(kubectl get ns "$old" -o jsonpath='{.status.phase}')$(delete_at "$old" | grep -c '^20')" Active1
+  is "env list says how to keep it" "$($P env list | grep "^$old" | grep -c "will be deleted after .*ploceus env extend $old")" 1
+  is "persistent environment is never announced" "$(delete_at "kept-$R")" ""
+  $P env extend "$old" >/dev/null; is "extend calls the deletion off" "$?$(delete_at "$old")" 0
+  announced "$old" 2020-06-01T00:00:00Z 2020-02-01T00:00:00Z
+  run_janitor "stale-$R" "$old"; is "an announcement from before the last activity doesn't count" "$(kubectl get ns "$old" -o jsonpath='{.status.phase}')$(delete_at "$old" | grep -c '^2020')" Active0
+  is "janitor may change activity and nothing else" "$(janitor_can patch configmaps/ploceus-activity "$old")$(janitor_can patch configmaps/ploceus-repos "$old")$(janitor_can patch "namespaces/$old" "$old")" yesnono
+  announced "$old" 2020-01-01T00:00:00Z nonsense
+  run_janitor "garbled-$R" nobody; is "unreadable announcement never deletes" "$(kubectl get ns "$old" -o jsonpath='{.status.phase}')$(delete_at "$old")" Activenonsense
+  announced "$old" 2020-01-01T00:00:00Z 2020-02-01T00:00:00Z
   kubectl -n ploceus-system create job "expire-$R" --from=cronjob/janitor >/dev/null
-  until_is "expired environment is deleted" "kubectl get ns $old --no-headers 2>&1 | grep -c NotFound" 1 60
+  until_is "expired environment is deleted once its warning period is over" "kubectl get ns $old --no-headers 2>&1 | grep -c NotFound" 1 60
   is "persistent environment is never deleted" "$(kubectl get ns "kept-$R" -o jsonpath='{.status.phase}')" Active
   is "unreadable activity never deletes" "$(kubectl get ns "$broken" -o jsonpath='{.status.phase}')" Active
   is "namespace without label is ignored" "$(kubectl get ns "$foreign" -o jsonpath='{.status.phase}')" Active
@@ -289,7 +303,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop ui; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=7 lifecycle=10 expiry=9 infra=13 pins=8 shared=12 wake=8 laptop=7 ui=24 cleanup=2; do
+for e in service=7 lifecycle=10 expiry=16 infra=13 pins=8 shared=12 wake=8 laptop=7 ui=24 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,ui,cleanup}.out | grep -E '^(PASS|FAIL)'

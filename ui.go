@@ -154,6 +154,8 @@ type environmentSummary struct {
 	SleepAfter  string `json:"sleepAfter"`
 	DeleteAfter string `json:"deleteAfter"`
 	Persistent  bool   `json:"persistent"`
+	DeleteAt    string `json:"deleteAt"` // only when announced
+	Volumes     int    `json:"volumes"`  // counted only when announced
 }
 
 func (u *ui) environments(w http.ResponseWriter, _ *http.Request) {
@@ -163,12 +165,25 @@ func (u *ui) environments(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	found, err := environments(k)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	ends, err := deletions(k, found)
 	list := []environmentSummary{}
 	for _, n := range found {
-		if n.Metadata.DeletionTimestamp == nil {
-			list = append(list, environmentSummary{n.Metadata.Name, n.Metadata.Labels["ploceus.dev/owner"],
-				n.Metadata.Annotations[sleepAnnotation], n.Metadata.Annotations[delAnnotation], n.Metadata.Labels[keepLabel] == "true"})
+		if n.Metadata.DeletionTimestamp != nil {
+			continue
 		}
+		e := environmentSummary{Name: n.Metadata.Name, Owner: n.Metadata.Labels[ownerLabel], SleepAfter: n.Metadata.Annotations[sleepAnnotation],
+			DeleteAfter: n.Metadata.Annotations[delAnnotation], Persistent: n.Metadata.Labels[keepLabel] == "true"}
+		if at, ok := ends[e.Name]; ok {
+			e.DeleteAt = at.UTC().Format(time.RFC3339)
+			var claims struct{ Items []struct{} }
+			err = errors.Join(err, k.in(e.Name).get(&claims, "persistentvolumeclaims"))
+			e.Volumes = len(claims.Items)
+		}
+		list = append(list, e)
 	}
 	reply(w, list, err)
 }
@@ -370,6 +385,8 @@ func (u *ui) act(w http.ResponseWriter, r *http.Request) {
 		u.run(w, "env", "persist", ns)
 	case "unpersist":
 		u.run(w, "env", "persist", ns, "--off")
+	case "extend":
+		u.run(w, "env", "extend", ns)
 	case "sleep":
 		u.run(w, "sleep", "-n", ns)
 	case "wake":

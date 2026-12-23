@@ -6,7 +6,6 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"time"
 )
 
 type workload struct {
@@ -173,31 +172,4 @@ func janitor(out io.Writer) error {
 		}
 	}
 	return errors.Join(failures...)
-}
-
-func tend(out io.Writer, k kube, n namespace) error {
-	var cm struct{ Data map[string]string }
-	if err := k.get(&cm, "configmap", activity); err != nil {
-		return err
-	}
-	last, err1 := time.Parse(time.RFC3339, cm.Data["last"])
-	sleepAfter, err2 := time.ParseDuration(n.Metadata.Annotations[sleepAnnotation])
-	deleteAfter, err3 := time.ParseDuration(n.Metadata.Annotations[delAnnotation])
-	if err := errors.Join(err1, err2, err3); err != nil {
-		return err
-	}
-	switch idle := time.Since(last); {
-	case idle > deleteAfter:
-		fmt.Fprintf(out, "delete %s (idle %s)\n", k.ns, idle.Round(time.Second))
-		_, err := k.in("").run(nil, "delete", "namespace", k.ns, "--wait=false")
-		return err
-	case idle > sleepAfter:
-		count, err := k.sleep(func() bool { // somebody may have come back since the list was read
-			var again struct{ Data map[string]string }
-			return k.get(&again, "configmap", activity) == nil && again.Data["last"] == cm.Data["last"]
-		})
-		fmt.Fprintf(out, "sleep %s (idle %s): %d workloads\n", k.ns, idle.Round(time.Second), count)
-		return err
-	}
-	return nil
 }

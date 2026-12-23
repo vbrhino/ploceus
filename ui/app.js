@@ -98,7 +98,7 @@ function namespacePage(ns) {
     state.filter = "";
     $("app").replaceChildren(el("div", { id: "ns", "data-ns": ns },
       el("section", { id: "tree", "aria-label": "Repos and resources" }, searchBox("Filter", q => { state.filter = q; drawTree(ns); }), el("div", { id: "rows" })),
-      el("section", { id: "right" }, el("div", { id: "wake", role: "status", hidden: true }), el("article", { id: "detail" }))));
+      el("section", { id: "right" }, el("div", { id: "ending", role: "status", hidden: true }), el("div", { id: "wake", role: "status", hidden: true }), el("article", { id: "detail" }))));
     $("nshead").dataset.stamp = "";
     $("actions").replaceChildren(button("Deploy repo", "", () => deploySheet(ns), { className: "primary" }),
       el("div", { className: "menuwrap" }, button("", "more", () => toggleMenu(ns), { id: "more", "aria-label": "Environment actions", "aria-expanded": "false" })));
@@ -106,9 +106,28 @@ function namespacePage(ns) {
   }
   drawHead(ns);
   if ($("drawer").dataset.panel === "local" && localStamp() !== $("drawer").dataset.stamp) redrawLocal();
+  drawEnding(ns);
   drawWake(ns);
   drawTree(ns);
   detail(ns);
+}
+
+/* The ending band warns before an environment is deleted, also when that is not the one on screen. */
+const ending = e => new Date(e.deleteAt) < new Date() ? "any moment now" : "on " + later(e.deleteAt, 0);
+function drawEnding(ns) {
+  const here = state.envs.find(e => e.name === ns && e.deleteAt), others = state.envs.filter(e => e.name !== ns && e.deleteAt);
+  const title = here && `${ns} will be deleted ${ending(here)}`;
+  const text = here && `It has not been used for a long time. ${here.volumes ? `Its ${here.volumes === 1 ? "volume" : here.volumes + " volumes"} and all data in ${here.volumes === 1 ? "it" : "them"} will be lost. ` : ""}Extend to start its idle time again.`;
+  const band = $("ending"), stamp = JSON.stringify([title, text, others.map(e => [e.name, ending(e)])]);
+  if (band.dataset.stamp === stamp) return;
+  const focus = state.toEnding === ns ? ns : band.contains(document.activeElement) && document.activeElement.dataset.env;
+  state.toEnding = "";
+  band.dataset.stamp = stamp;
+  band.hidden = !here && !others.length;
+  band.replaceChildren(...(here ? [el("div", {}, el("b", { textContent: title }), el("span", { className: "soft", textContent: text })),
+      button("Extend", "", guarded(async () => { await act(ns, { action: "extend" }); await refresh(); $("more").focus(); }), { className: "primary", "data-env": ns, "aria-label": "Extend " + ns })] : []),
+    ...(others.length ? [el("p", {}, here ? "Also:" : "Will be deleted:", others.map(e => button(`${e.name} ${ending(e)}`, "", () => { state.toEnding = e.name; go(e.name); }, { "data-env": e.name })))] : []));
+  if (focus) ([...band.querySelectorAll("button")].find(b => b.dataset.env === focus) || $("more")).focus();
 }
 
 /* The wake band says what an environment waits for, until everything runs. */
@@ -119,7 +138,7 @@ function drawWake(ns) {
   const run = action => guarded(async () => { await act(ns, { action }); await refresh(); });
   const [title, text, button_] = queued.length + starting.length
     ? [starting.length ? `Waking: ${starting.map(w => w.name).join(", ")} starting` : "Waiting for room in the cluster", queued.length ? `${queued.length} still queued: ${reason}. You can close this page.` : "Almost there.", button("Cancel, back to sleep", "", run("sleep"))]
-    : asleep.length ? [asleep.length === all.length ? "Sleeping" : `${asleep.length} of ${all.length} sleeping`, "Volumes are kept.", button("Wake", "", run("wake"), { className: "primary" })] : [];
+    : asleep.length ? [asleep.length === all.length ? "Sleeping" : `${asleep.length} of ${all.length} sleeping`, state.envs.find(e => e.name === ns)?.deleteAt ? "Waking it also calls off the deletion." : "Volumes are kept.", button("Wake", "", run("wake"), { className: "primary" })] : [];
   const stamp = JSON.stringify([title, text]);
   if ($("wake").dataset.stamp === stamp) return;
   $("wake").dataset.stamp = stamp;
@@ -134,7 +153,7 @@ function drawHead(ns) {
   if ($("nshead").dataset.stamp === stamp) return;
   $("nshead").dataset.stamp = stamp;
   $("nshead").replaceChildren(el("select", { "aria-label": "Environment", onchange: e => e.target.value === "+" ? (e.target.value = ns, newDialog()) : go(e.target.value) },
-      state.envs.map(e => el("option", { value: e.name, textContent: e.name, selected: e.name === ns })), el("option", { value: "+", textContent: "New environment..." })),
+      state.envs.map(e => el("option", { value: e.name, textContent: e.name + (e.deleteAt ? " (will be deleted)" : ""), selected: e.name === ns })), el("option", { value: "+", textContent: "New environment..." })),
     asleep ? badge(["", "Sleeping"]) : "", !info?.persistent ? "" : el("span", { className: "pill", textContent: "Kept", title: "Never sleeps and is never deleted automatically" }));
 }
 
@@ -171,7 +190,7 @@ function toggleMenu(ns) {
 let token = 0;
 function detail(ns) {
   const nodes = tree(ns), node = find(nodes, route().key) || nodes[0], box = $("detail");
-  const stamp = JSON.stringify([ns, node && { ...node, children: node.children?.map(c => [c.key, c.w.url]) }, state.tab]);
+  const stamp = JSON.stringify([ns, node ? { ...node, children: node.children?.map(c => [c.key, c.w.url]) } : [state.view.last, state.envs.find(e => e.name === ns)], state.tab]);
   if (stamp === detail.shown) return;
   const same = detail.key === ns + "/" + node?.key + "/" + state.tab + "/" + (node?.job?.id || "") + "/" + (node?.record?.at || "");
   detail.shown = stamp;
@@ -179,7 +198,7 @@ function detail(ns) {
     detail.key = "";
     const info = state.envs.find(e => e.name === ns);
     box.replaceChildren(el("div", { className: "empty" }, el("h2", { textContent: "This nest is still empty" }),
-      el("p", { textContent: `Pick a repository from the catalog to start.${info?.persistent ? "" : ` Without activity this environment is deleted on ${later(state.view.last, hours(info?.deleteAfter))}.`}` }), button("Deploy repo", "", () => deploySheet(ns), { className: "primary" })));
+      el("p", { textContent: `Pick a repository from the catalog to start.${info?.persistent || info?.deleteAt ? "" : ` Without activity a warning appears here on ${later(state.view.last, hours(info?.deleteAfter))}. Only after that is this environment deleted.`}` }), button("Deploy repo", "", () => deploySheet(ns), { className: "primary" })));
     return;
   }
   detail.key = ns + "/" + node.key + "/" + state.tab + "/" + (node.job?.id || "") + "/" + (node.record?.at || "");

@@ -82,6 +82,9 @@ func envCreate(out io.Writer, ns, owner string, sleepAfter, deleteAfter time.Dur
 }
 
 func finish(out io.Writer, k kube, ns, owner string, sleepAfter, deleteAfter time.Duration) error {
+	if err := k.in(ns).touch(); err != nil { // apply leaves an announced deletion in place
+		return err
+	}
 	if err := writeCredentials(k.in(ns), ns); err != nil {
 		return err
 	}
@@ -143,9 +146,9 @@ func envPersist(out io.Writer, ns string, on bool) error {
 	change := keepLabel + "=true"
 	if !on {
 		change = keepLabel + "-"
-		if err := k.in(ns).touch(); err != nil { // idle time starts now, not when it was made persistent
-			return err
-		}
+	}
+	if err := k.in(ns).touch(); err != nil { // idle time starts now, not when it was made persistent
+		return err
 	}
 	_, err = k.run(nil, "label", "namespace", ns, "--overwrite", change)
 	fmt.Fprintf(out, "%s persistent: %t\n", ns, on)
@@ -189,16 +192,24 @@ func envList(out io.Writer) error {
 		return err
 	}
 	envs, err := environments(k)
+	if err != nil {
+		return err
+	}
+	ends, err := deletions(k, envs)
 	for _, n := range envs {
-		fmt.Fprintf(out, "%s\towner=%s\n", n.Metadata.Name, n.Metadata.Labels[ownerLabel])
+		name, warning := n.Metadata.Name, ""
+		if at, ok := ends[name]; ok {
+			warning = fmt.Sprintf("\twill be deleted after %s; to keep it: ploceus env extend %s", at.Local().Format("2006-01-02 15:04"), name)
+		}
+		fmt.Fprintf(out, "%s\towner=%s%s\n", name, n.Metadata.Labels[ownerLabel], warning)
 	}
 	return err
 }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
-// touch records activity; the janitor counts idle time from here.
+// touch records activity: idle time counts from here and an announced deletion is off.
 func (k kube) touch() error {
-	_, err := k.run(nil, "patch", "configmap", activity, "--type=merge", "-p", `{"data":{"last":"`+now()+`"}}`)
+	_, err := k.run(nil, "patch", "configmap", activity, "--type=merge", "-p", `{"data":{"last":"`+now()+`","`+deleteAtKey+`":null}}`)
 	return err
 }
