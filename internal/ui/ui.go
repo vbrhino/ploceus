@@ -225,7 +225,8 @@ type workloadView struct {
 	Laptop  string `json:"laptop"`  // where it runs instead
 	NoProbe string `json:"noProbe"` // containers of a repo's workload without a readiness probe
 
-	Trouble kube.Trouble `json:"trouble"`
+	Trouble  kube.Trouble `json:"trouble"`
+	Restarts string       `json:"restarts"` // how often what runs now had to start again
 }
 
 type environmentView struct {
@@ -320,6 +321,7 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	explain(k, view.Workloads, view.full, view.pods)
+	recoveries(k, &view)
 	c := laptop.ReadConnection(k.NS)
 	view.Local = localView{On: c.Alive(), Here: c.PID == os.Getpid(), Ports: c.Ports}
 	slices.SortFunc(view.Workloads, func(a, b workloadView) int { return strings.Compare(a.Name, b.Name) })
@@ -416,6 +418,7 @@ func explain(k kube.Cluster, views []workloadView, full map[string]kube.Workload
 			continue
 		}
 		v.Trouble = w.Trouble(pods, nil)
+		v.Restarts = w.Restarts(pods)
 		if v.Trouble.State == "" && waits(*v, w.Newest(pods)) {
 			if !asked { // without them there is just less to tell
 				asked = true
@@ -434,6 +437,52 @@ func waits(v workloadView, newest []kube.Pod) bool {
 		return v.Phase == "Running" && (len(newest) == 0 || notReady)
 	}
 	return v.Ready < v.Wanted || notReady
+}
+
+const steadyAgain = time.Minute // a crash looper seems to run in between
+
+// recoveries marks deploys that ended with an error after they were applied, while everything of them runs by now.
+func recoveries(k kube.Cluster, view *environmentView) {
+	clock := sync.OnceValues(k.Time)
+	for repo, d := range view.Deploys {
+		if d.State != "failed" || !d.Applied {
+			continue
+		}
+		since, runs := view.runsSince(repo)
+		if runs && (since == "" || longAgo(clock, since)) {
+			d.State = "recovered"
+			view.Deploys[repo] = d
+		}
+	}
+}
+
+// runsSince says whether every Deployment and StatefulSet a repo applied runs, and since when one of them may still crash.
+// What is gone, sleeps or is on a laptop doesn't run, and what is scaled to 0 doesn't count.
+func (view *environmentView) runsSince(repo string) (since string, runs bool) {
+	for _, r := range view.Repos[repo].Resources {
+		if !strings.HasPrefix(r, "deployment.apps/") && !strings.HasPrefix(r, "statefulset.apps/") {
+			continue
+		}
+		i := slices.IndexFunc(view.Workloads, func(v workloadView) bool { return kube.ResourceName(v.Kind, v.Name) == r })
+		if i < 0 {
+			return "", false
+		}
+		v, w := view.Workloads[i], view.full[r]
+		if v.Wanted == 0 && !v.Asleep && v.Laptop == "" {
+			continue
+		}
+		if v.Asleep || v.Laptop != "" || v.Trouble.State != "" || !deploy.Settled(w) {
+			return "", false
+		}
+		since, runs = max(since, w.UnprovenSince(view.pods)), true
+	}
+	return since, runs
+}
+
+func longAgo(clock func() (time.Time, error), stamp string) bool {
+	now, err := clock()
+	at, wrong := time.Parse(time.RFC3339, stamp)
+	return err == nil && wrong == nil && now.Sub(at) >= steadyAgain
 }
 
 func queuedReason(a map[string]string) string {

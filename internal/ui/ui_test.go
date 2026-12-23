@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -212,6 +213,97 @@ esac`
 		at, err := time.Parse(time.RFC3339, got[0].Started)
 		if name == "by the cluster" && got[0].Started != "2030-01-01T09:59:55Z" || name != "by the cluster" && (err != nil || time.Since(at).Abs() > time.Minute) {
 			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// Catches: "Recovered" while a service is gone, old, asleep, away or between two crashes, or without the clock of the
+// cluster; never, because of a neighbour or a service at 0; the failure or the restarts left out of the answer.
+func TestADeployRecoversOnceItsServicesRunSteadily(t *testing.T) {
+	const (
+		clock  = `printf 2030-01-01T12:00:00Z`
+		probed = `{"name":"app","readinessProbe":{}},{"name":"helper","readinessProbe":{}}`
+		bare   = `{"name":"app"}`
+		up     = `"replicas":1,"updatedReplicas":1,"readyReplicas":1`
+		down   = `"replicas":1,"updatedReplicas":1`
+	)
+	workload := func(name, spec, status string) string {
+		return `{"kind":"Deployment","metadata":{"name":"` + name + `","uid":"` + name + `"},"spec":{"template":{"spec":{"containers":[` + spec + `]}}},"status":{` + status + `}}`
+	}
+	idle := func(name, annotation string) string {
+		return `{"kind":"Deployment","metadata":{"name":"` + name + `","annotations":{` + annotation + `}},"spec":{"replicas":0},"status":{}}`
+	}
+	pod := func(owner, list string, containers ...string) string {
+		return `{"kind":"Pod","metadata":{"name":"` + owner + `-1","ownerReferences":[{"uid":"` + owner + `"}]},"status":{"` + list + `":[` + strings.Join(containers, ",") + `]}}`
+	}
+	started := func(name, at string, restarts, exit int) string {
+		return fmt.Sprintf(`{"name":%q,"ready":true,"restartCount":%d,"state":{"running":{"startedAt":"2030-01-01T%sZ"}},"lastState":{"terminated":{"exitCode":%d}}}`, name, restarts, at, exit)
+	}
+	web, fresh := workload("web", probed, up), pod("web", "containerStatuses", started("app", "11:59:59", 0, 0))
+	again := func(owner, at string) string { return pod(owner, "containerStatuses", started("app", at, 6, 1)) }
+	both := []string{web, workload("api", probed, up)}
+	for name, c := range map[string]struct {
+		items    []string
+		recorded string // beside web
+		clock    string
+		applied  bool
+		want     string
+		restarts string // of the first workload by name
+	}{
+		"new pod with probes":    {[]string{web, fresh}, "", clock, true, "recovered", ""},
+		"new pod without":        {[]string{workload("web", bare, up), fresh}, "", clock, true, "failed", ""},
+		"without, a minute old":  {[]string{workload("web", bare, up), pod("web", "containerStatuses", started("app", "11:59:00", 0, 0))}, "", clock, true, "recovered", ""},
+		"restarted a minute ago": {[]string{web, again("web", "11:59:00")}, "", clock, true, "recovered", "6 times, last after exit code 1"},
+		"between two crashes":    {[]string{web, again("web", "11:59:01")}, "", clock, true, "failed", "6 times, last after exit code 1"},
+		"sidecar between two":    {[]string{web, pod("web", "initContainerStatuses", started("proxy", "11:59:01", 6, 1))}, "", clock, true, "failed", "6 times, last after exit code 1"},
+		"second container last":  {[]string{web, pod("web", "containerStatuses", started("app", "11:00:00", 2, 1), started("helper", "11:59:30", 3, 7))}, "", clock, true, "failed", "3 times, last after exit code 7"},
+		"first container last":   {[]string{web, pod("web", "containerStatuses", started("app", "11:59:30", 3, 7), started("helper", "11:00:00", 2, 1))}, "", clock, true, "failed", "3 times, last after exit code 7"},
+		"first service last":     {append(both, again("web", "11:59:30"), again("api", "11:00:00")), "api", clock, true, "failed", "6 times, last after exit code 1"},
+		"second service last":    {append(both, again("web", "11:00:00"), again("api", "11:59:30")), "api", clock, true, "failed", "6 times, last after exit code 1"},
+		"waits for next time":    {[]string{workload("web", probed, down)}, "", clock, true, "failed", ""},
+		"old version serves":     {[]string{workload("web", probed, `"replicas":2,"updatedReplicas":1,"readyReplicas":1`), fresh}, "", clock, true, "failed", ""},
+		"other service waits":    {[]string{web, workload("api", probed, down), fresh}, "api", clock, true, "failed", ""},
+		"other one is gone":      {[]string{web, fresh}, "api", clock, true, "failed", ""},
+		"other one on laptop":    {[]string{web, idle("api", `"`+kube.ReplacedKey+`":"x"`), fresh}, "api", clock, true, "failed", ""},
+		"other one asleep":       {[]string{web, idle("api", `"`+kube.ReplicasKey+`":"1"`), fresh}, "api", clock, true, "failed", ""},
+		"other one at 0":         {[]string{web, idle("api", ""), fresh}, "api", clock, true, "recovered", ""},
+		"all at 0":               {[]string{idle("web", "")}, "", clock, true, "failed", ""},
+		"a neighbour is down":    {[]string{web, workload("other", probed, down), fresh}, "", clock, true, "recovered", ""},
+		"not applied":            {[]string{web, fresh}, "", clock, false, "failed", ""},
+		"no time":                {[]string{web, again("web", "11:00:00")}, "", "exit 1", true, "failed", "6 times, last after exit code 1"},
+	} {
+		dir := t.TempDir()
+		recorded := `\"deployment.apps/web\"`
+		if c.recorded != "" {
+			recorded += `,\"deployment.apps/` + c.recorded + `\"`
+		}
+		record := fmt.Sprintf(`{\"ended\":\"2030-01-01T11:00:00Z\",\"applied\":%v,\"reason\":\"no luck\"}`, c.applied)
+		objects := `{"items":[
+ {"kind":"ConfigMap","metadata":{"name":"` + kube.ReposState + `"},"data":{"shop":"{\"resources\":[` + recorded + `]}"}},
+ {"kind":"ConfigMap","metadata":{"name":"` + kube.DeploysState + `"},"data":{"shop":"` + record + `"}},
+ ` + strings.Join(c.items, ",") + `]}`
+		script := `#!/bin/sh
+case "$*" in
+  *jsonpath=*server*) printf https://127.0.0.1:1;;
+  *ploceus-clock*) ` + c.clock + `;;
+  *"json events"*) echo '{"items":[]}';;
+  *) cat "` + dir + `/objects";;
+esac`
+		for file, text := range map[string]string{"kubectl": script, "alpha.yaml": "", "objects": objects} {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		t.Setenv("PLOCEUS_HOME", dir)
+		t.Setenv("KUBERNETES_SERVICE_HOST", "")
+		req := httptest.NewRequest("GET", "/api/environments/alpha", nil)
+		req.SetPathValue("ns", "alpha")
+		res := httptest.NewRecorder()
+		(&ui{}).environment(res, req)
+		var got environmentView
+		if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || got.Deploys["shop"].State != c.want || got.Deploys["shop"].Reason != "no luck" || got.Workloads[0].Restarts != c.restarts {
+			t.Errorf("%s: %v %s", name, err, res.Body)
 		}
 	}
 }

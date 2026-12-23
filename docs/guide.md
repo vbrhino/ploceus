@@ -58,6 +58,7 @@ The environment remembers how the last deploy of every repository ended, also on
 |---|---|
 | Deploying | it goes on, on some machine. One that was killed shows this for up to two minutes, and can't be deployed again or removed from the UI until then |
 | Deploy failed | it ended with this error; the version that is shown is the last one that was applied |
+| Recovered | it ended with an error, but every service of it runs steadily by now. Only the UI says this: `ploceus status` still shows the failed deploy, beside services that run |
 | Deploy unfinished | it was killed, or its machine lost the cluster; deploy again to finish it |
 
 Beside it the UI says per service why it doesn't run:
@@ -74,6 +75,8 @@ A repository or Infra says "Has a problem" when one of its parts can't start, cr
 The reason of a deploy holds no output of your commands and no values of variables. The whole log is on the machine that deployed.
 
 "Not fully removed" means that `destroy` goes on elsewhere or stopped halfway; run it again.
+
+A deploy gives up after five crashes or ten minutes. Kubernetes doesn't: it goes on starting the service, with up to five minutes in between. So one that waited for something else can still recover, and deploying again without a change doesn't help.
 
 `ploceus destroy` also works for a repository whose first deploy failed. What its commands had already made stays.
 

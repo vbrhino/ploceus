@@ -47,7 +47,7 @@ function touch(env) { env.last = Date.now(); env.deleteAt = 0; }
 function put(env, name, more, at, startsIn) {
   let w = env.workloads.find(x => x.name === name);
   if (!w) env.workloads.push(w = { name, kind: "Deployment", infra: false, repo: "", url: "", phase: "", laptop: "", queued: "", waking: false, asleep: false, created: at, ...more });
-  Object.assign(w, { trouble: "", updated: at, wanted: 1, ready: 0, readyAt: at + startsIn, pod: hex(5) });
+  Object.assign(w, { trouble: "", restarts: "", updated: at, wanted: 1, ready: 0, readyAt: at + startsIn, pod: hex(5) });
   env.workloads.sort(byName);
 }
 function putParts(env, needs, at, startsIn) {
@@ -87,7 +87,7 @@ function tick(env) {
     if (missing.length) w.queued = "waits for " + names(missing);
     else if (!w.infra && busy) w.queued = full ||= `no node has room: ${w.name} needs ${w.size} MiB, the emptiest node (node-1) is at 81% memory and 38% CPU`;
     else {
-      Object.assign(w, { asleep: false, queued: "", waking: true, wanted: 1, updated: now, readyAt: now + (w.infra ? 5500 : 4500), pod: hex(5) });
+      Object.assign(w, { asleep: false, queued: "", waking: true, wanted: 1, updated: now, readyAt: now + (w.infra ? 5500 : 4500), restarts: "", pod: hex(5) });
       busy ||= !w.infra;
     }
   }
@@ -190,10 +190,12 @@ const yaml = (env, kind, w) => kind === "PersistentVolumeClaim"
 const summary = e => ({ name: e.name, owner: e.owner, sleepAfter: "8h", deleteAfter: "7d", persistent: e.persistent,
   deleteAt: e.deleteAt ? iso(e.deleteAt) : "", volumes: e.deleteAt ? e.workloads.filter(w => w.kind === "PersistentVolumeClaim").length : 0 });
 const shown = w => ({ name: w.name, kind: w.kind, ready: w.ready || 0, wanted: w.wanted ?? 1, asleep: !!w.asleep, infra: !!w.infra, url: w.url || "", repo: w.repo || "", phase: w.phase,
-  queued: w.queued || "", waking: !!w.waking, laptop: w.laptop || "", noProbe: w.name === "orders-worker" ? w.name : "", trouble: w.trouble && !w.asleep ? { state: "Crashing", reason: `${w.name}-7d9f6c5b8-${w.pod} ${w.trouble}` } : { state: "", reason: "" }, created: iso(w.created), updated: iso(w.updated),
+  queued: w.queued || "", waking: !!w.waking, laptop: w.laptop || "", restarts: w.ready && w.restarts || "", noProbe: w.name === "orders-worker" ? w.name : "", trouble: w.trouble && !w.asleep ? { state: "Crashing", reason: `${w.name}-7d9f6c5b8-${w.pod} ${w.trouble}` } : { state: "", reason: "" }, created: iso(w.created), updated: iso(w.updated),
   memory: w.size ? `${w.name} requests ${w.size} MiB${w.infra ? "" : " (set by Ploceus)"}, used up to ${Math.round(w.size * 0.8)} MiB` : "" });
+// As internal/ui/ui.go works it out: a failed deploy that was applied, and everything of it runs by now.
+const outcome = (env, name, d) => d.state === "failed" && d.applied && own(env, name).length && own(env, name).every(w => w.ready && !waiting(w)) ? { ...d, state: "recovered" } : d;
 const view = e => ({ last: iso(e.last), infra: { chart: "", version: e.components.length ? version : "", components: e.components, shared: e.shared },
-  workloads: e.workloads.map(shown), repos: e.repos, deploys: e.deploys, local: { on: e.linked, here: e.linked, ports: e.linked ? ports(e) : {} } });
+  workloads: e.workloads.map(shown), repos: e.repos, deploys: Object.fromEntries(Object.entries(e.deploys).map(([name, d]) => [name, outcome(e, name, d)])), local: { on: e.linked, here: e.linked, ports: e.linked ? ports(e) : {} } });
 
 const actions = {
   create: (env, { ns, owner }) => { if (envs[ns] && envs[ns].owner !== owner) throw new Error(`environment "${ns}" belongs to ${envs[ns].owner}`); touch(envs[ns] || newEnv(ns, owner)); },
@@ -204,7 +206,7 @@ const actions = {
   wake: env => { touch(env); wake(env); },
   connect: env => { touch(env); wake(env); env.linked = true; },
   disconnect: env => { env.linked = false; },
-  restart: (env, { workload }) => { touch(env); Object.assign(env.workloads.find(w => w.name === workload), { ready: 0, updated: Date.now(), readyAt: Date.now() + 4000, pod: hex(5) }); },
+  restart: (env, { workload }) => { touch(env); Object.assign(env.workloads.find(w => w.name === workload), { ready: 0, updated: Date.now(), readyAt: Date.now() + 4000, restarts: "", pod: hex(5) }); },
   destroy: (env, { repo }) => destroy(env, repo),
   delete: (env, { ns, confirm }) => { if (confirm !== ns) throw new Error("type the name of the environment to confirm"); delete envs[ns]; },
   deploy: (env, { repo, ref }) => deploy(env, repos.find(r => r.name === repo), ref),
@@ -269,9 +271,9 @@ dev.logs.shop = `==> ${iso(Date.now() - 21 * minute)} Read manifest\n1 images, 2
 // One service crashes, until what it waits for is there.
 const crash = "crashed 5 times: exit code 1";
 const payments = dev.workloads.find(w => w.name === "payments");
-Object.assign(payments, { ready: 0, readyAt: Date.now() + 1.5 * minute, trouble: crash });
+Object.assign(payments, { ready: 0, readyAt: Date.now() + 1.5 * minute, trouble: crash, restarts: "6 times, last after exit code 1" });
 Object.assign(dev.deploys.payments, { state: "failed", reason: `deployed, but not running: payments; payments-7d9f6c5b8-${payments.pod} ${crash}` });
-dev.logs.payments = dev.logs.payments.replace(/==> (\S+) Done\n+$/, `error: ${dev.deploys.payments.reason}\n==> $1 Failed\n`);
+dev.logs.payments = dev.logs.payments.replace(/==> (\S+) Done\n+$/, `error: ${dev.deploys.payments.reason}\nKubernetes keeps trying, so it may still start by itself; ploceus status -n sam-dev tells. Deploy again only when you changed something.\n==> $1 Failed\n`);
 const old = seed("sam-test", 40 * day, 16 * day, [["reports", "main", 16 * day]]);
 sleep(old);
 old.deleteAt = Date.now() + 2 * day;

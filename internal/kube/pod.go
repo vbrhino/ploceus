@@ -78,14 +78,52 @@ func (p Pod) Trouble() Trouble {
 			last = c.State.Terminated
 		}
 		if last != nil && last.ExitCode != 0 {
-			why := fmt.Sprintf("exit code %d", last.ExitCode)
-			if last.Reason == "OOMKilled" {
-				why = "out of memory, raise its memory limit"
-			}
-			return Trouble{"Crashing", fmt.Sprintf("%s crashed %d times: %s", p.Metadata.Name, max(c.RestartCount, 1), why), c.RestartCount >= crashLimit}
+			return Trouble{"Crashing", fmt.Sprintf("%s crashed %d times: %s", p.Metadata.Name, max(c.RestartCount, 1), whyEnded(last.Reason, last.ExitCode)), c.RestartCount >= crashLimit}
 		}
 	}
 	return Trouble{}
+}
+
+func whyEnded(reason string, exitCode int) string {
+	if reason == "OOMKilled" {
+		return "out of memory, raise its memory limit"
+	}
+	return fmt.Sprintf("exit code %d", exitCode)
+}
+
+// Restarts says of the newest pods that run now how often a container had to start again, of the one that did so last.
+func (w Workload) Restarts(pods []Pod) (text string) {
+	since := ""
+	for _, c := range w.running(pods) {
+		if last := c.LastState.Terminated; c.RestartCount > 0 && last != nil && c.State.Running.StartedAt > since {
+			text, since = fmt.Sprintf("%d times, last after %s", c.RestartCount, whyEnded(last.Reason, last.ExitCode)), c.State.Running.StartedAt
+		}
+	}
+	return text
+}
+
+// UnprovenSince is when a container that may be between two crashes last started: one that restarted before, or one
+// without a readiness probe, which looks fine until it exits. Empty when there is none.
+func (w Workload) UnprovenSince(pods []Pod) (since string) {
+	unprobed := w.Unprobed()
+	for _, c := range w.running(pods) {
+		if c.RestartCount > 0 || slices.Contains(unprobed, c.Name) {
+			since = max(since, c.State.Running.StartedAt)
+		}
+	}
+	return since
+}
+
+// running lists the containers of the newest pods that are ready and run, sidecars too.
+func (w Workload) running(pods []Pod) (all []ContainerStatus) {
+	for _, p := range w.Newest(pods) {
+		for _, c := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
+			if c.Ready && c.State.Running != nil {
+				all = append(all, c)
+			}
+		}
+	}
+	return all
 }
 
 // Of tells whether a pod belongs to a workload. Its name can't: that of shop-api starts with shop- too.

@@ -2,6 +2,10 @@ package deploy
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -99,5 +103,27 @@ func TestOnlyWhatHasNoReadinessProbeIsNamed(t *testing.T) {
 	warnUnprobed(&out, all, []string{"deployment.apps/good", "deployment.apps/half", "deployment.apps/zero", "deployment.apps/redis"})
 	if got := out.String(); got != "note: half: no readiness probe on container helper; a container without one counts as ready as soon as it starts, so add a readinessProbe\n" {
 		t.Errorf("%q", got)
+	}
+}
+
+// Catches: a deploy that gives up without the cause or the advice, or an advice that stays on record after a recovery.
+func TestADeployThatGivesUpSaysThatKubernetesGoesOn(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+  *"json deployments"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"shop","uid":"d"}}]}';;
+  *"json pods"*) echo '{"items":[{"metadata":{"name":"shop-a-1","labels":{"pod-template-hash":"a"},"ownerReferences":[{"kind":"ReplicaSet","name":"shop-a"}]},"status":{"containerStatuses":[{"restartCount":5,"lastState":{"terminated":{"exitCode":3}}}]}}]}';;
+esac`
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	err := awaitReady(kube.Cluster{NS: "alpha"}, io.Discard, []string{"deployment.apps/shop"})
+	var q kube.Quoted
+	if !errors.As(err, &q) || !strings.Contains(q.Text, "exit code 3\nKubernetes keeps trying") || !strings.Contains(q.Text, "status -n alpha") {
+		t.Fatalf("%v", err)
+	}
+	if strings.Contains(q.Summary, "Kubernetes") || !strings.HasSuffix(q.Summary, "exit code 3") {
+		t.Errorf("kept: %s", q.Summary)
 	}
 }

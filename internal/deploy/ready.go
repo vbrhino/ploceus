@@ -17,8 +17,8 @@ const (
 
 )
 
-// settled means the latest version of a workload runs completely and nothing of the previous one is left.
-func settled(w kube.Workload) bool {
+// Settled means the latest version of a workload runs completely and nothing of the previous one is left.
+func Settled(w kube.Workload) bool {
 	s, wanted := w.Status, w.Replicas()
 	if s.ObservedGeneration < w.Metadata.Generation || s.ReadyReplicas < wanted {
 		return false
@@ -73,12 +73,12 @@ func undisturbed(before, after []kube.Workload, pods []kube.Pod, resources []str
 		if w.Replicas() == 0 {
 			continue
 		}
-		if !settled(was) || !settled(w) {
+		if !Settled(was) || !Settled(w) {
 			return false
 		}
 		running := 0
 		for _, p := range pods {
-			// The prefix can take a neighbour's pod along; it then has to be steady too. settled counts our own.
+			// The prefix can take a neighbour's pod along; it then has to be steady too. Settled counts our own.
 			if !strings.HasPrefix(p.Metadata.Name, w.Metadata.Name+"-") || p.Status.Phase == "Succeeded" {
 				continue
 			}
@@ -136,7 +136,7 @@ func awaitReady(k kube.Cluster, out io.Writer, resources []string) error {
 				continue
 			}
 			mine = append(mine, w.Metadata.Name)
-			if !settled(w) {
+			if !Settled(w) {
 				waiting, late = append(waiting, w.Metadata.Name), append(late, w)
 			}
 		}
@@ -171,7 +171,8 @@ func awaitReady(k kube.Cluster, out io.Writer, resources []string) error {
 			said = line
 		}
 		if lost > 3 || time.Now().After(deadline) {
-			return fmt.Errorf("deployed, but not running: %s", strings.TrimPrefix(line, "waiting for "))
+			cause := "deployed, but not running: " + strings.TrimPrefix(line, "waiting for ")
+			return kube.Quoted{Summary: cause, Text: cause + "\nKubernetes keeps trying, so it may still start by itself; ploceus status -n " + k.NS + " tells. Deploy again only when you changed something."}
 		}
 		time.Sleep(time.Second)
 	}

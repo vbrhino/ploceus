@@ -302,7 +302,7 @@ laptop() {
 }
 
 ui() {
-  G=ui; local ns=ui-$R d=$T/ui-$R/shop port base pid id host
+  G=ui; local ns=ui-$R d=$T/ui-$R/shop port base pid id host late
   mkdir -p "$d"; cp -R local/demo/demo-api/. "$d/"
   edit 's/^name: .*/name: shop/; s/needs: .*/needs: [redis]/' "$d/ploceus.yaml"
   git -C "$d" init -q -b main; git -C "$d" add -A; git -C "$d" -c user.name=t -c user.email=t@localhost commit -qm x
@@ -363,6 +363,28 @@ Y
   kubectl -n "$ns" patch deploy crash --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/command","value":["sleep","99999"]}]' >/dev/null
   kubectl -n "$ns" rollout status deploy/crash --timeout=60s >/dev/null; until_is "a repaired service has no cause left" "trouble crash" ": "
   kubectl -n "$ns" delete deploy no-image crash full unready >/dev/null
+  mkdir -p "$T/ui-$R/late"; printf 'name: late\ndeploy:\n  - kubectl apply -f late.yaml\n' > "$T/ui-$R/late/ploceus.yaml"
+  cat > "$T/ui-$R/late/late.yaml" <<'Y'
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: late}
+spec:
+  selector: {matchLabels: {a: late}}
+  template:
+    metadata: {labels: {a: late}}
+    spec:
+      terminationGracePeriodSeconds: 0
+      volumes: [{name: gate, configMap: {name: gate, optional: true}}]
+      containers: [{name: c, image: "busybox:1.37", command: [sh, -c, "test -f /gate/open || exit 3; sleep 99999"], volumeMounts: [{name: gate, mountPath: /gate}]}]
+Y
+  $P deploy "$T/ui-$R/late" -n "$ns" > "$T/late-$R.log" 2>&1 & late=$!
+  for _ in $(seq 40); do grep -q 'exit code 3' "$T/late-$R.log" && break; sleep 1; done
+  kill $late; wait $late 2>/dev/null
+  outcome() { curl -s "$base/api/environments/$ns" | jq -r .deploys.late.state; }
+  is "a deploy that was stopped while its service crashed has failed" "$(outcome)" failed
+  kubectl -n "$ns" create cm gate --from-literal=open=yes >/dev/null; kubectl -n "$ns" delete pod -l a=late >/dev/null
+  until_is "and has recovered once the service runs" outcome recovered 120
+  $P destroy late -n "$ns" >/dev/null; kubectl -n "$ns" delete cm gate >/dev/null
   is "destroy needs confirmation" "$(post '{"action":"destroy","repo":"shop"}')" 400
   deploy_ui '{"action":"destroy","repo":"shop","confirm":"shop"}' "destroy the repo"
   is "destroy forgets its last deploy" "$(kubectl -n "$ns" get cm ploceus-deploys -o jsonpath='{.data.shop}')" ""
@@ -415,7 +437,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=17 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=31 cleanup=2; do
+for e in service=17 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=33 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,cleanup}.out | grep -E '^(PASS|FAIL)'

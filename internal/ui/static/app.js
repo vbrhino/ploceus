@@ -78,11 +78,13 @@ function workloadStatus(w) {
   return trouble || (w.ready >= w.wanted ? ["ok", "Running"] : ["wait", "Starting"]);
 }
 // How the last deploy ended, when that is news. What runs now is on the parts themselves.
-const endings = { running: ["wait", "Deploying"], failed: ["bad", "Deploy failed"], unfinished: ["bad", "Deploy unfinished"], left: ["bad", "Not fully removed"] };
+const endings = { running: ["wait", "Deploying"], failed: ["bad", "Deploy failed"], unfinished: ["bad", "Deploy unfinished"], left: ["bad", "Not fully removed"], recovered: ["ok", "Recovered"] };
 const version = d => [d.ref || "working copy", d.commit.slice(0, 7)].filter(Boolean).join(" ");
-function deployNews(d, record) {
+const tried = c => ["Deployment", "StatefulSet"].includes(c.w.kind) && c.w.wanted > 0 && !c.w.laptop && c.status[0] !== "ok"; // by Kubernetes, right now
+function deployNews({ deploy: d, record, children }) {
   if (d?.state === "left") return "Removing it stopped halfway, or still goes on elsewhere. Remove it again to finish.";
-  if (d?.state === "failed") return `The last deploy (${version(d)}) ${d.applied ? "was applied, but ended with an error" : "failed"} ${ago(d.ended)}: ${d.reason}` + (!d.applied && record ? "\nThe version below was deployed before it." : "");
+  if (d?.state === "recovered") return `It runs now, though the last deploy (${version(d)}) ended with an error ${ago(d.ended)}: ${d.reason}`;
+  if (d?.state === "failed") return `The last deploy (${version(d)}) ${d.applied ? "was applied, but ended with an error" : "failed"} ${ago(d.ended)}: ${d.reason}` + (!d.applied && record ? "\nThe version below was deployed before it." : d.applied && children.some(tried) ? "\nKubernetes keeps trying, so it may still start by itself." : "");
   if (d?.state === "unfinished") return `The last deploy (${version(d)}) started ${ago(d.started)} and never ended. Deploy again to finish it.`;
   return "";
 }
@@ -106,6 +108,7 @@ function tree(ns) {
     const job = latest[name], children = v.workloads.filter(w => w.repo === name).map(leaf);
     let deploy = v.deploys[name];
     if (deploy?.applied && deploy.state !== "running" && !v.repos[name]) deploy = { ...deploy, state: "left" }; // destroy takes the record of what runs first
+    if (deploy?.state === "recovered" && children.some(c => c.status[0] === "bad")) deploy = { ...deploy, state: "failed" }; // a job that failed
     const status = job?.running ? ["wait", job.kind === "destroy" ? "Removing" : "Deploying"] : job?.failed ? ["bad", "Failed"] : deploy?.state !== "running" && children.length && children.every(c => c.status[1] === "Sleeping") ? ["", "Sleeping"]
       : endings[deploy?.state] ? endings[deploy.state]
       : children.some(c => c.w.laptop) ? ["wait", "On a laptop"] : children.some(c => c.status[0] === "bad") ? ["bad", "Has a problem"] : children.some(c => c.status[0] === "wait") ? ["wait", "Starting"] : ["ok", "Live"];
@@ -217,7 +220,7 @@ function toggleMenu(ns) {
 let token = 0;
 function detail(ns) {
   const nodes = tree(ns), node = find(nodes, route().key) || nodes[0], box = $("detail");
-  const stamp = JSON.stringify([ns, node ? { ...node, children: node.children?.map(c => [c.key, c.w.url, c.w.trouble.reason]) } : [state.view.last, state.envs.find(e => e.name === ns)], state.tab]);
+  const stamp = JSON.stringify([ns, node ? { ...node, children: node.children?.map(c => [c.key, c.w.url, c.w.trouble.reason, c.status]) } : [state.view.last, state.envs.find(e => e.name === ns)], state.tab]);
   if (stamp === detail.shown) return;
   const same = detail.key === ns + "/" + node?.key + "/" + state.tab + "/" + (node?.job?.id || "") + "/" + (node?.record?.at || "") + "/" + (node?.deploy?.ended || "");
   detail.shown = stamp;
@@ -237,16 +240,17 @@ function detail(ns) {
   const facts = [urls.length && ["Open", urls.map(u => el("a", { href: u, target: "_blank", rel: "noopener", textContent: u }))],
     item?.repository && ["Source", [el("a", { href: item.repository, target: "_blank", rel: "noopener", textContent: item.repository })]],
     node.record && ["Version", [node.record.ref || "Working copy"]], node.record?.commit && ["Commit", [node.record.commit.slice(0, 7)]],
-    w && ["Deployment", "StatefulSet"].includes(w.kind) && ["Replicas", [`${w.ready}/${w.wanted}`]], w?.memory && ["Memory", [w.memory]], w?.noProbe && ["Readiness", [`No readiness probe on container ${w.noProbe}: a container without one counts as ready as soon as it starts. Add a readinessProbe.`]], w?.laptop && ["Runs", [w.laptop]],
+    w && ["Deployment", "StatefulSet"].includes(w.kind) && ["Replicas", [`${w.ready}/${w.wanted}`]], w?.memory && ["Memory", [w.memory]], w?.restarts && ["Restarted", [w.restarts]], w?.noProbe && ["Readiness", [`No readiness probe on container ${w.noProbe}: a container without one counts as ready as soon as it starts. Add a readinessProbe.`]], w?.laptop && ["Runs", [w.laptop]],
     node.key === "infra" && ["Version", [state.view.infra.version]], node.key === "infra" && ["Parts", [state.view.infra.components.join(", ") || "none"]],
     node.key === "infra" && state.view.infra.shared?.length > 0 && ["Shared", [state.view.infra.shared.join(", ") + " (one copy for all environments)"]],
     (node.record?.created || w?.created) && ["Created", [ago(node.record?.created || w.created)]], (node.record?.at || w?.updated) && ["Updated", [ago(node.record?.at || w.updated)]]].filter(Boolean);
-  const news = [env && !busy && deployNews(node.deploy, node.record), ...causes(node)].filter(Boolean);
+  const told = env && !busy && deployNews(node), recovered = node.deploy?.state === "recovered";
+  const news = [told, ...causes(node)].filter(Boolean);
   const tabs = node.key === "infra" || w?.kind === "PersistentVolumeClaim" ? (w ? ["yaml"] : []) : ["logs", "yaml"];
   const tab = tabs.includes(state.tab) ? state.tab : tabs[0];
   const pane = same && box.querySelector(".pane") || el("div", { className: "pane" });
   box.replaceChildren(el("header", {}, el("h2", { textContent: node.name }), badge(node.status), actions.some(Boolean) && el("div", { className: "do" }, actions)),
-    ...news.map(text => el("p", { className: "why", textContent: text })),
+    ...news.map(text => el("p", { className: recovered && text === told ? "why ok" : "why", textContent: text })),
     el("dl", { className: "facts" }, facts.map(([t, d]) => el("div", {}, el("dt", { textContent: t }), el("dd", {}, d)))),
     tabs.length ? el("div", { className: "tabs", role: "tablist" }, tabs.map(t => button(t === "logs" ? "Logs" : "YAML", "", () => { state.tab = t; detail(ns); }, { role: "tab", "aria-selected": String(t === tab) }))) : "",
     tabs.length ? pane : "");

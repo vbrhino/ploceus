@@ -26,7 +26,7 @@ vm.runInContext(piece("function ago(", "function route(") + piece("/* Model", "/
 const node = name => model.tree("sam-dev").find(x => x.name === name), says = name => [node(name).status[1], ...node(name).children.map(c => c.status[1])].join(", ");
 state.view = await env("sam-dev");
 assert.equal(says("shop"), "Deploy failed, Running, Running");
-assert.match(model.deployNews(node("shop").deploy, node("shop").record), /^The last deploy \(feature\/checkout \w{7}\) failed 20 minutes ago: deploy command "Apply".*\nThe version below/);
+assert.match(model.deployNews(node("shop")), /^The last deploy \(feature\/checkout \w{7}\) failed 20 minutes ago: deploy command "Apply".*\nThe version below/);
 const since = minutes => new Date(now - minutes * 60e3).toISOString(); // the last deploy of orders started 3 hours ago
 state.jobs = [{ repo: "orders", ns: "sam-dev", kind: "deploy", running: false, failed: true, began: true, started: since(240) }];
 assert.equal(node("orders").status[1], "On a laptop"); // a deploy from elsewhere came after the failed one of this UI
@@ -38,12 +38,22 @@ state.view.deploys.search = { ...state.view.deploys.shop, state: "unfinished" };
 assert.equal(says("search"), "Deploy unfinished"); // never deployed before
 Object.assign(state.view.deploys.search, { state: "failed", applied: true });
 assert.equal(says("search"), "Not fully removed"); // applied, and no record of what runs
-assert.match(model.deployNews(node("shop").deploy && { ...node("shop").deploy, applied: true }, node("shop").record), /was applied, but ended with an error [^\n]*$/);
+assert.match(model.deployNews({ ...node("shop"), deploy: { ...node("shop").deploy, applied: true } }), /was applied, but ended with an error [^\n]*$/);
 for (const w of state.view.workloads) if (w.repo === "shop") w.asleep = true;
 assert.equal(says("shop"), "Sleeping, Sleeping, Sleeping"); // the detail still tells of the failure
 state.jobs = [];
 
 assert.equal(says("payments"), "Deploy failed, Crashing");
+assert.match(model.deployNews(node("payments")), /was applied, but .*exit code 1\nKubernetes keeps trying/);
+// Catches: "Kubernetes keeps trying" while everything sleeps and nothing is tried.
+const awake = state.view;
+state.view = { ...awake, workloads: awake.workloads.map(w => w.name === "payments" ? { ...w, asleep: true, wanted: 0 } : w) };
+assert.equal(says("payments"), "Sleeping, Sleeping");
+assert.doesNotMatch(model.deployNews(node("payments")), /Kubernetes/);
+// Catches: "Kubernetes keeps trying" for a service that runs on a laptop.
+state.view = { ...awake, workloads: awake.workloads.map(w => w.name === "payments" ? { ...w, wanted: 1, laptop: "on a laptop" } : w) };
+assert.doesNotMatch(model.deployNews(node("payments")), /Kubernetes/);
+state.view = awake;
 const part = (name, reason) => ({ name, w: { trouble: { reason } } });
 assert.equal(model.causes({ children: [part("web", "web-1 crashed"), part("api", "exceeded quota")] }).join(), "web-1 crashed,api: exceeded quota"); // which part?
 assert.equal(model.causes(part("api", "exceeded quota")).join(), "exceeded quota");
@@ -87,8 +97,34 @@ for (const [name, marked] of [["orders-worker", true], ["redis", false]]) {
   assert.equal(page.includes("Readiness"), marked, page);
   assert.equal(page.includes(`Readiness|No readiness probe on container ${name}: `) && page.includes("Add a readinessProbe."), marked, page);
 }
+// Catches: the sentence or the red border staying when the parts recover while the deploy still reads failed.
+model.route = () => ({ key: "env/shop" });
+state.view = { ...healthy, deploys: { shop: { ...healthy.deploys.shop, state: "failed", applied: true } } };
+const shopApi = state.view.workloads.find(w => w.name === "shop-api");
+for (const w of state.view.workloads) if (w.repo === "shop") Object.assign(w, { asleep: false, wanted: 1, ready: 1, trouble: { state: "", reason: "" } });
+shopApi.ready = 0;
+const lines = () => { model.detail("sam-dev"); return box.children.filter(c => c?.className?.startsWith("why")).map(c => [c.className, c.textContent.includes("Kubernetes keeps trying")].join()); };
+assert.deepEqual(lines(), ["why,true"]);
+shopApi.ready = 1;
+assert.deepEqual(lines(), ["why,false"]);
+
+// Catches: a demo that never recovers, a recovery that no longer names the failure, or no sign of the restarts.
 now += 2 * 60e3;
-assert.equal((await env("sam-dev")).workloads.find(w => w.name === "payments").trouble.state, ""); // the demo crashes for ever
+state.view = await env("sam-dev");
+assert.equal(state.view.workloads.find(w => w.name === "payments").trouble.state, ""); // the demo crashes for ever
+assert.equal(says("payments"), "Recovered, Running");
+assert.match(model.deployNews(node("payments")), /^It runs now, though .* ended with an error \d+ minutes ago: .*exit code 1$/);
+model.route = () => ({ key: "env/payments" });
+assert.deepEqual(lines(), ["why ok,false"]);
+// Catches: a green "Recovered" over a part of the repository that failed.
+const recovered = state.view;
+state.view = { ...recovered, workloads: [...recovered.workloads, { ...recovered.workloads.find(w => w.name === "payments"), name: "seed", kind: "Job", phase: "Failed" }] };
+assert.equal(says("payments"), "Deploy failed, Running, Failed");
+assert.deepEqual(lines(), ["why,false"]);
+state.view = recovered;
+model.route = () => ({ key: "Deployment/payments" });
+model.detail("sam-dev");
+assert(texts(box).join("|").includes("Restarted|6 times, last after exit code 1"), texts(box).join("|"));
 
 assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(app), "text from the cluster may only be set as text");
 
