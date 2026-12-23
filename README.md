@@ -1,5 +1,3 @@
-<img src="ui/icon.svg" alt="" width="88">
-
 # Ploceus
 
 [![Last test run](https://img.shields.io/github/actions/workflow/status/vbrhino/ploceus/test.yaml?branch=main&label=last%20test%20run)](https://github.com/vbrhino/ploceus/actions/workflows/test.yaml?query=branch%3Amain)
@@ -7,6 +5,8 @@
 [![Stable release](https://img.shields.io/badge/stable%20release-N%2FA-lightgrey)](ROADMAP.md)
 [![CodeQL](https://img.shields.io/github/actions/workflow/status/vbrhino/ploceus/codeql.yaml?branch=main&label=CodeQL)](https://github.com/vbrhino/ploceus/actions/workflows/codeql.yaml)
 [![License](https://img.shields.io/github/license/vbrhino/ploceus)](LICENSE)
+
+<p align="center"><img src="ui/icon.svg" alt="The Ploceus logo: a woven nest" width="220"></p>
 
 ### Development environments on Kubernetes that don't bring your cluster down
 
