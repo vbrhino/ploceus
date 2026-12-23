@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"github.com/vbrhino/ploceus/internal/lease"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -36,7 +37,7 @@ func guardMain(command []string) error {
 	}()
 	ms, ok := <-renewals
 	last := renewal{ms, time.Now()}
-	if stop, _ := overdue(last.age(time.Now())); !ok || stop || len(command) == 0 {
+	if stop, _ := lease.Overdue(last.age(time.Now())); !ok || stop || len(command) == 0 {
 		return errors.New("the command was not started: no recent contact with the cluster")
 	}
 	cmd := exec.Command(command[0], command[1:]...)
@@ -55,7 +56,7 @@ func guardMain(command []string) error {
 	finished, warned := false, false
 	stop := func() {
 		if killAt.IsZero() {
-			killAt = time.Now().Add(stopGrace)
+			killAt = time.Now().Add(lease.StopGrace)
 			_ = syscall.Kill(-group, syscall.SIGTERM)
 		}
 	}
@@ -77,13 +78,13 @@ func guardMain(command []string) error {
 			stop() // what it left behind has to go too
 		case <-tick.C:
 		}
-		late, tooLate := overdue(last.age(time.Now()))
+		late, tooLate := lease.Overdue(last.age(time.Now()))
 		if late {
 			stop()
 		}
 		if !killAt.IsZero() && (tooLate || time.Now().After(killAt)) {
 			_ = syscall.Kill(-group, syscall.SIGKILL)
-			if !warned && time.Now().After(killAt.Add(stopGrace)) {
+			if !warned && time.Now().After(killAt.Add(lease.StopGrace)) {
 				warned = true
 				fmt.Fprintf(os.Stderr, "process group %d can't be stopped; end it by hand\n", group)
 			}

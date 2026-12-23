@@ -1,4 +1,4 @@
-package main
+package wake
 
 import (
 	"encoding/json"
@@ -14,6 +14,8 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/lease"
+	"github.com/vbrhino/ploceus/internal/stop"
 )
 
 // Waking is a request, not an action. The CLI marks sleeping workloads as queued; one controller in the cluster releases
@@ -23,11 +25,11 @@ import (
 //	queued    asleep + ploceus.dev/wake-requested, with the reason for waiting in ploceus.dev/wake-message
 //	starting  released + ploceus.dev/waking, until every replica is ready
 const (
-	infraOnly = "*infra" // not a valid repo name
+	InfraOnly = "*infra" // not a valid repo name
 
 	wakeTick     = 2 * time.Second
 	stuckAfter   = 10 * time.Minute // a start that takes longer no longer holds a slot
-	wakeTimeout  = 15 * time.Minute
+	Timeout      = 15 * time.Minute
 	memoryLimit  = 0.85 // of what a node can allocate, measured use plus starts in flight
 	cpuLimit     = 0.80
 	unknownStart = 512 // MiB, for workloads that don't say what they need
@@ -44,6 +46,11 @@ func (n node) free() float64 {
 		return 0
 	}
 	return n.memTotal*memoryLimit - n.memUsed - n.pending
+}
+
+// standsForOne says whether the workload it stands in for is among these resources.
+func standsForOne(w kube.Workload, resources []string) bool {
+	return w.Stands() != "" && (slices.Contains(resources, kube.ResourceName("Deployment", w.Stands())) || slices.Contains(resources, kube.ResourceName("StatefulSet", w.Stands())))
 }
 
 func isReady(w kube.Workload) bool {
@@ -245,7 +252,7 @@ func readNodes(k kube.Cluster) ([]node, error) {
 	return found, nil
 }
 
-func wakeRound(k kube.Cluster, slots int, now time.Time, seen sightings) error {
+func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings) error {
 	envs, err := k.Environments()
 	if err != nil {
 		return err
@@ -259,7 +266,7 @@ func wakeRound(k kube.Cluster, slots int, now time.Time, seen sightings) error {
 		return err
 	}
 	all := slices.DeleteFunc(l.Items, func(w kube.Workload) bool { return !managed[w.Metadata.Namespace] })
-	leases := tendLeases(k, all, seen)
+	leases := lease.Tend(k, all, seen)
 	all = slices.DeleteFunc(all, func(w kube.Workload) bool { return !w.Queued() && !w.Waking() })
 	if len(all) == 0 {
 		return leases
@@ -291,7 +298,7 @@ func wakeRound(k kube.Cluster, slots int, now time.Time, seen sightings) error {
 	return errors.Join(failures...)
 }
 
-func waker() error {
+func Run() error {
 	k, err := kube.Admin()
 	if err != nil {
 		return err
@@ -301,19 +308,19 @@ func waker() error {
 		return errors.New("PLOCEUS_WAKE_SLOTS must be a positive number")
 	}
 	go keepMeasuring(k)
-	seen := sightings{}
+	seen := lease.Sightings{}
 	for {
-		if err := wakeRound(k, slots, time.Now(), seen); err != nil {
+		if err := Round(k, slots, time.Now(), seen); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 		}
 		time.Sleep(wakeTick)
 	}
 }
 
-// requestWake queues the sleeping workloads of one repo and the infra it needs, or of the whole environment.
-func requestWake(k kube.Cluster, repo string) (int, error) {
-	use, err := readInfraUse(k) // when that fails, the whole environment can still wake: every service then waits for all infra
-	if repo != "" && repo != infraOnly {
+// Request queues the sleeping workloads of one repo and the infra it needs, or of the whole environment.
+func Request(k kube.Cluster, repo string) (int, error) {
+	use, err := ReadInfraUse(k) // when that fails, the whole environment can still wake: every service then waits for all infra
+	if repo != "" && repo != InfraOnly {
 		if err != nil {
 			return 0, err
 		}
@@ -325,7 +332,7 @@ func requestWake(k kube.Cluster, repo string) (int, error) {
 	return kube.UntilSettled(func() (int, error) { return queue(k, repo, use, at) })
 }
 
-func queue(k kube.Cluster, repo string, use infraUse, at string) (int, error) {
+func queue(k kube.Cluster, repo string, use InfraUse, at string) (int, error) {
 	all, err := k.Workloads()
 	if err != nil {
 		return 0, err
@@ -373,12 +380,12 @@ func queue(k kube.Cluster, repo string, use infraUse, at string) (int, error) {
 	return count, errors.Join(failures...)
 }
 
-// awaitWake reports progress until nothing is queued or starting among the workloads that pick returns.
-func awaitWake(k kube.Cluster, out io.Writer, pick func([]kube.Workload) []kube.Workload) error {
-	said, deadline := "", time.Now().Add(wakeTimeout)
+// Await reports progress until nothing is queued or starting among the workloads that pick returns.
+func Await(k kube.Cluster, out io.Writer, pick func([]kube.Workload) []kube.Workload) error {
+	said, deadline := "", time.Now().Add(Timeout)
 	for {
-		if stopping.Load() {
-			return errStopped
+		if stop.Asked() {
+			return stop.ErrStopped
 		}
 		all, err := k.Workloads()
 		if err != nil {
@@ -417,7 +424,7 @@ func awaitWake(k kube.Cluster, out io.Writer, pick func([]kube.Workload) []kube.
 			said = line
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("not awake after %s: %s", wakeTimeout, strings.TrimSpace(line))
+			return fmt.Errorf("not awake after %s: %s", Timeout, strings.TrimSpace(line))
 		}
 		time.Sleep(time.Second)
 	}

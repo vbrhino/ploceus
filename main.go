@@ -13,6 +13,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/relay"
+	"github.com/vbrhino/ploceus/internal/wake"
 	"github.com/vbrhino/ploceus/internal/webhook"
 )
 
@@ -188,7 +189,7 @@ func dispatch(args []string, out io.Writer) error {
 	case "janitor":
 		return lifetime.Janitor(out)
 	case "waker":
-		return waker()
+		return wake.Run()
 	case "webhook":
 		return webhook.Serve()
 	}

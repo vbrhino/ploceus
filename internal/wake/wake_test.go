@@ -1,4 +1,4 @@
-package main
+package wake
 
 import (
 	"fmt"
@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/kubetest"
 )
 
 // cluster simulates nodes on which every started workload really uses memory, whatever it requested.
@@ -157,7 +158,7 @@ func TestQueueTakesInfraBeforeServices(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-		use := infraUse{
+		use := InfraUse{
 			repos:     map[string]kube.Repo{"shop": {Manifest: "infra: {needs: [cache]}", Resources: []string{"deployment.apps/api"}}},
 			consumers: map[string]kube.Needs{"shop": {Needs: []string{"cache"}}},
 			workloads: map[string][]string{"cache": {"deployment.apps/redis"}, "sql": {"statefulset.apps/postgres"}},
@@ -177,5 +178,19 @@ func TestQueueTakesInfraBeforeServices(t *testing.T) {
 				t.Errorf("%s: want %s in the same patch, got %s", name, want, line)
 			}
 		}
+	}
+}
+
+func TestWakeRetriesWhenAWorkloadChangedMeanwhile(t *testing.T) {
+	calls := kubetest.Kubectl(t, kubetest.Environment("alice"))
+	k, err := kube.Developer("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := Request(k, ""); n != 1 || err != nil {
+		t.Errorf("queued %d, err %v", n, err)
+	}
+	if got := strings.Count(calls(), "patch Deployment redis"); got != 2 {
+		t.Errorf("a conflict must be tried again, saw %d patches", got)
 	}
 }

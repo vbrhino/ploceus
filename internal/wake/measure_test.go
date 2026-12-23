@@ -1,4 +1,4 @@
-package main
+package wake
 
 import (
 	"encoding/json"
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/lease"
 )
 
 func workloadOf(t *testing.T, text string) (w kube.Workload) {
@@ -167,7 +168,7 @@ func TestMemoryIsExplained(t *testing.T) {
 		"app requests 64 MiB, used up to 100 MiB":                  {`{"requests":{"memory":"64Mi"}}`, seen("100")},
 		"app requests 60 MiB (set by Ploceus), used up to 100 MiB": {`{"requests":{"memory":"61441Ki"}}`, seen("100") + gave("61441Ki")},
 	} {
-		if got := describeMemory(workloadOf(t, sleeper("a", c[0], c[1]))); got != want {
+		if got := DescribeMemory(workloadOf(t, sleeper("a", c[0], c[1]))); got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
 	}
@@ -247,7 +248,7 @@ func TestStartSetsRequestsInTheSamePatch(t *testing.T) {
 	round := func(t *testing.T, refuse, resources string) []string {
 		k, calls := fakeCluster(t, refuse, map[string]string{"json namespaces": alpha, "json nodes": `{"items":[]}`,
 			"json deployments,statefulsets": `{"items":[` + sleeper("api", resources, seen("100")) + `]}`})
-		if err := wakeRound(k, 4, time.Now(), sightings{}); err != nil {
+		if err := Round(k, 4, time.Now(), lease.Sightings{}); err != nil {
 			t.Error(err)
 		}
 		return only(calls(), "patch")

@@ -24,8 +24,10 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
+	"github.com/vbrhino/ploceus/internal/lease"
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/relay"
+	"github.com/vbrhino/ploceus/internal/wake"
 )
 
 // The test program also plays the other programs: kubectl, the guard, ploceus itself and the app on the laptop.
@@ -586,10 +588,10 @@ func TestReplaceAndGiveBack(t *testing.T) {
 			if _, err := prepareReplace(k, io.Discard, "shop", []string{"sh"}, nil); err == nil || !strings.Contains(err.Error(), "since 20") {
 				t.Errorf("a second session: %v", err)
 			}
-			if err := refuseReplaced(k, "store"); err == nil || !strings.Contains(err.Error(), "shop runs on laptop") {
+			if err := lease.RefuseReplaced(k, "store"); err == nil || !strings.Contains(err.Error(), "shop runs on laptop") {
 				t.Errorf("deploy over a replaced workload: %v", err)
 			}
-			if err := refuseReplaced(k, "other"); err != nil {
+			if err := lease.RefuseReplaced(k, "other"); err != nil {
 				t.Errorf("deploy of another repo: %v", err)
 			}
 		}
@@ -621,9 +623,9 @@ func TestAKilledSessionStopsItsCommandAndTheWakerGivesBack(t *testing.T) {
 	kubectl, _ := exec.LookPath("kubectl")
 	kubetest.Eventually(t, "end of its port-forwards", func() bool { return exec.Command("pgrep", "-f", kubectl+" .*port-forward").Run() != nil })
 
-	k, seen := kube.Cluster{Config: "x", NS: "alpha"}, sightings{}
+	k, seen := kube.Cluster{Config: "x", NS: "alpha"}, lease.Sightings{}
 	round := func() {
-		if err := wakeRound(k, 4, time.Now(), seen); err != nil && !strings.Contains(err.Error(), "unknown call") { // no metrics here
+		if err := wake.Round(k, 4, time.Now(), seen); err != nil && !strings.Contains(err.Error(), "unknown call") { // no metrics here
 			t.Error(err)
 		}
 	}
@@ -633,7 +635,7 @@ func TestAKilledSessionStopsItsCommandAndTheWakerGivesBack(t *testing.T) {
 		t.Fatal("taken away before the lease ended")
 	}
 	for id, s := range seen {
-		s.since = s.since.Add(-leaseTime)
+		s.Since = s.Since.Add(-lease.Duration)
 		seen[id] = s
 	}
 	kubetest.Eventually(t, "original in the queue or running", func() bool { round(); w, _ := f.workload("shop"); return w.ReplacedBy() == "" })
@@ -693,11 +695,11 @@ func TestACommandStopsWhenTheOriginalIsStartedByHand(t *testing.T) {
 func TestSleepAndWakeAroundAReplacedWorkload(t *testing.T) {
 	f := newFakeCluster(t, "Deployment")
 	k := kube.Cluster{Config: "x", NS: "alpha"}
-	r := &replacement{Cluster: k, holder: holder{name: "shop", session: newSession(time.Now(), "here", "1")}, out: io.Discard}
+	r := &replacement{Cluster: k, Holder: lease.Holder{Name: "shop", Session: lease.NewSession(time.Now(), "here", "1")}, out: io.Discard}
 	if err := k.Get(&r.original, "deployment", "shop"); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.advance(context.Background(), holds); err != nil {
+	if err := r.advance(context.Background(), lease.Holds); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := lifetime.Sleep(k, nil); n != 2 || err != nil { // db and dev-shop
@@ -706,7 +708,7 @@ func TestSleepAndWakeAroundAReplacedWorkload(t *testing.T) {
 	if w, _ := f.workload("shop"); w.ReplacedBy() == "" || w.Metadata.Annotations[kube.StayKey] == "" {
 		t.Errorf("asleep: %v", w.Metadata.Annotations)
 	}
-	if n, err := requestWake(k, "store"); n != 2 || err != nil {
+	if n, err := wake.Request(k, "store"); n != 2 || err != nil {
 		t.Errorf("waking the repo of the original wakes its stand-in and infra: %d, %v", n, err)
 	}
 	if d, _ := f.workload("dev-shop"); !d.Queued() {
@@ -722,7 +724,7 @@ func TestSleepAndWakeAroundAReplacedWorkload(t *testing.T) {
 		t.Error(err)
 	}
 	f.returned(t, false)
-	if _, err := requestWake(k, ""); err != nil {
+	if _, err := wake.Request(k, ""); err != nil {
 		t.Error(err)
 	}
 	f.returned(t, true)
@@ -766,7 +768,7 @@ func TestReplaceRefusesBeforeItChangesAnything(t *testing.T) {
 }
 
 func TestStandIn(t *testing.T) {
-	r := &replacement{holder: holder{name: "shop", session: "s"}, image: "relay@sha256:1"}
+	r := &replacement{Holder: lease.Holder{Name: "shop", Session: "s"}, image: "relay@sha256:1"}
 	if err := json.Unmarshal([]byte(`{"spec":{"selector":{"matchLabels":{"app":"shop"},"matchExpressions":[{"key":"tier","operator":"NotIn","values":["x","y"]}]},"template":{"metadata":{"labels":{"app":"shop","team":"a"}},
 	 "spec":{"containers":[{"ports":[{"name":"web","containerPort":80},{"containerPort":53,"protocol":"UDP"}]},{"ports":[{"name":"web","containerPort":39517}]}]}}}}`), &r.original); err != nil {
 		t.Fatal(err)
@@ -828,7 +830,7 @@ func TestGuardStopsLateCommands(t *testing.T) {
 		}
 		return err == nil
 	}
-	if g, port := begin(stopAfter); g.wait() == nil || runs(port) {
+	if g, port := begin(lease.StopAfter); g.wait() == nil || runs(port) {
 		t.Error("started without recent contact")
 	}
 	g, port := begin(0)
@@ -855,7 +857,7 @@ func TestRenewalAgeUsesBothClocks(t *testing.T) {
 	if a := (renewal{now.Add(time.Hour).UnixMilli(), now}).age(now.Add(50 * time.Second)); a < 50*time.Second {
 		t.Errorf("the clock was set back: %s", a)
 	}
-	if stop, kill := overdue(45 * time.Second); !stop || kill {
+	if stop, kill := lease.Overdue(45 * time.Second); !stop || kill {
 		t.Error("45s asks, it doesn't kill")
 	}
 }

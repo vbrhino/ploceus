@@ -1,7 +1,6 @@
-package main
+package wake
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -9,53 +8,6 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/kube"
 )
-
-// As "helm get manifest" prints it: aliased dependencies go by their alias, whatever chart they come from.
-const release = `---
-# Source: demo/charts/postgres/templates/all.yaml
-apiVersion: v1
-kind: Service
-metadata: {name: db}
----
-# Source: demo/charts/postgres/templates/all.yaml
-apiVersion: apps/v1
-kind: StatefulSet
-metadata: {name: db}
----
-# Source: demo/charts/redis/templates/all.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata: {name: redis-main}
----
-# Source: demo/charts/redis/charts/exporter/templates/all.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata: {name: redis-exporter}
----
-# Source: demo/charts/db-seed/templates/all.yaml
-apiVersion: batch/v1
-kind: Job
-metadata: {name: db-seed-1}
----
-# Source: demo/templates/proxy.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata: {name: proxy}
-`
-
-// Names of components and workloads differ; "requires" goes more than one step; nested charts and jobs; [] is not null.
-func TestComponentsMapToWorkloads(t *testing.T) {
-	var c chart
-	c.Annotations = map[string]string{requiresKey: "report=db-seed db-seed=postgres"}
-	for _, name := range []string{"postgres", "redis", "db-seed", "report", "jaeger"} {
-		c.Dependencies = append(c.Dependencies, struct{ Name, Alias, Condition string }{"standin", name, name + ".enabled"})
-	}
-	got, err := c.workloads(release, []string{"db-seed", "jaeger", "postgres", "redis", "report"})
-	want := "map[db-seed:[statefulset.apps/db] jaeger:[] postgres:[statefulset.apps/db] redis:[deployment.apps/redis-main deployment.apps/redis-exporter] report:[statefulset.apps/db]]"
-	if err != nil || fmt.Sprint(got) != want || got["jaeger"] == nil {
-		t.Errorf("%v %v", got, err)
-	}
-}
 
 func named(kind, name string, annotations map[string]string) (w kube.Workload) {
 	w.Kind, w.Metadata.Name, w.Metadata.Namespace, w.Metadata.Annotations = kind, name, "alpha", annotations
@@ -68,7 +20,7 @@ func TestWhatAServiceWaitsFor(t *testing.T) {
 	record := func(infra string, resources ...string) kube.Repo {
 		return kube.Repo{Manifest: infra, Resources: resources}
 	}
-	use := infraUse{
+	use := InfraUse{
 		repos: map[string]kube.Repo{
 			"api":     record("infra: {needs: [seed]}", "deployment.apps/api", "deployment.apps/both"),
 			"web":     record("infra: {needs: [cache, auth]}", "deployment.apps/web", "deployment.apps/both"),
@@ -148,7 +100,7 @@ func TestWhatACommandWaitsFor(t *testing.T) {
 			named("Deployment", "api", map[string]string{kube.QueuedKey: "x", kube.ReplicasKey: "1"}), named("Deployment", "crash", map[string]string{kube.WakingKey: "x"}),
 			named("Deployment", "web", map[string]string{kube.QueuedKey: "x", kube.ReplicasKey: "1"})}
 	}
-	use := infraUse{
+	use := InfraUse{
 		repos:     map[string]kube.Repo{"shop": {Manifest: "infra: {needs: [db]}", Resources: []string{"deployment.apps/api", "deployment.apps/crash"}}},
 		consumers: map[string]kube.Needs{"shop": {Needs: []string{"db"}}},
 		workloads: map[string][]string{"db": {"deployment.apps/db"}, "redis": {"deployment.apps/redis"}, "queue": {"deployment.apps/queue"}},
@@ -157,11 +109,11 @@ func TestWhatACommandWaitsFor(t *testing.T) {
 		pick func([]kube.Workload) []kube.Workload
 		want string
 	}{
-		"wake a repo":                     {use.ofWake("shop"), "db api crash"},
-		"deploy with a new need":          {use.ofDeploy("shop", &kube.Needs{Needs: []string{"db", "redis"}}), "db redis api"},
-		"first deploy":                    {use.ofDeploy("new", &kube.Needs{Needs: []string{"redis"}}), "redis"},
-		"deploy without an infra section": {use.ofDeploy("new", nil), "db redis queue"},
-		"before Helm":                     {queuedInfra, "redis queue"},
+		"wake a repo":                     {use.OfWake("shop"), "db api crash"},
+		"deploy with a new need":          {use.OfDeploy("shop", &kube.Needs{Needs: []string{"db", "redis"}}), "db redis api"},
+		"first deploy":                    {use.OfDeploy("new", &kube.Needs{Needs: []string{"redis"}}), "redis"},
+		"deploy without an infra section": {use.OfDeploy("new", nil), "db redis queue"},
+		"before Helm":                     {QueuedInfra, "redis queue"},
 	} {
 		var got []string
 		for _, w := range c.pick(all()) {

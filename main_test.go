@@ -60,20 +60,6 @@ func TestSplitSharesUnlessARepoWantsItsOwn(t *testing.T) {
 	}
 }
 
-func TestWakeRetriesWhenAWorkloadChangedMeanwhile(t *testing.T) {
-	calls := kubetest.Kubectl(t, kubetest.Environment("alice"))
-	k, err := kube.Developer("alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n, err := requestWake(k, ""); n != 1 || err != nil {
-		t.Errorf("queued %d, err %v", n, err)
-	}
-	if got := strings.Count(calls(), "patch Deployment redis"); got != 2 {
-		t.Errorf("a conflict must be tried again, saw %d patches", got)
-	}
-}
-
 func TestEveryActivityCallsTheDeletionOff(t *testing.T) {
 	for name, act := range map[string]func() error{
 		"extend":    func() error { return lifetime.Extend(io.Discard, "alpha") },

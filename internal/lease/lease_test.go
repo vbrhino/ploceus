@@ -1,4 +1,4 @@
-package main
+package lease
 
 import (
 	"fmt"
@@ -11,6 +11,8 @@ import (
 	"github.com/vbrhino/ploceus/internal/kube"
 )
 
+var start = time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC)
+
 // world simulates a cluster, its waker and laptops, one second at a time. Every write goes through the same decisions and
 // patches as the real thing. Reads are old by the time they are acted on, and answers get lost.
 type world struct {
@@ -21,7 +23,7 @@ type world struct {
 	version    int
 	pods       map[string]int         // running, per workload
 	ending     map[string][]time.Time // stopping, but still running until then
-	seen       sightings
+	seen       Sightings
 	wakerDown  time.Time
 	todo       []write // the waker's writes that are under way
 	laptops    []*laptop
@@ -36,7 +38,7 @@ type write struct {
 }
 
 type laptop struct {
-	*holder
+	*Holder
 	name       string
 	op         *operationInFlight
 	writes     int
@@ -61,7 +63,7 @@ type operationInFlight struct {
 }
 
 func newWorld(seed uint64, kind string) *world {
-	w := &world{Rand: rand.New(rand.NewPCG(seed, 7)), t: start, kind: kind, objects: map[string]*kube.Workload{}, pods: map[string]int{}, ending: map[string][]time.Time{}, seen: sightings{}}
+	w := &world{Rand: rand.New(rand.NewPCG(seed, 7)), t: start, kind: kind, objects: map[string]*kube.Workload{}, pods: map[string]int{}, ending: map[string][]time.Time{}, seen: Sightings{}}
 	two := 2
 	o := &kube.Workload{Kind: kind}
 	o.Metadata.Name, o.Metadata.Namespace, o.Metadata.Generation, o.Spec.Replicas = "shop", "alpha", 1, &two
@@ -88,7 +90,7 @@ func (w *world) read(name string) *kube.Workload {
 	return &c
 }
 
-func (w *world) apply(c change) error {
+func (w *world) apply(c Change) error {
 	o := w.read(c.Metadata.Name)
 	if o == nil {
 		return fmt.Errorf("NotFound")
@@ -153,7 +155,7 @@ func (w *world) waker() {
 		return
 	}
 	if w.trouble && w.IntN(200) == 0 {
-		w.seen, w.wakerDown = sightings{}, w.t.Add(time.Duration(w.IntN(100))*time.Second)
+		w.seen, w.wakerDown = Sightings{}, w.t.Add(time.Duration(w.IntN(100))*time.Second)
 		return
 	}
 	later := func(do func()) {
@@ -181,7 +183,7 @@ func (w *world) waker() {
 			if o.Queued() {
 				count, _ := strconv.Atoi(o.Metadata.Annotations[kube.ReplicasKey])
 				later(func() {
-					_ = w.apply(change{o, map[string]any{kube.ReplicasKey: nil, kube.QueuedKey: nil, kube.MessageKey: nil}, &count})
+					_ = w.apply(Change{o, map[string]any{kube.ReplicasKey: nil, kube.QueuedKey: nil, kube.MessageKey: nil}, &count})
 				})
 			}
 		}
@@ -190,7 +192,7 @@ func (w *world) waker() {
 }
 
 func (w *world) join(l *laptop) *laptop {
-	l.holder = &holder{name: "shop", session: newSession(w.t, l.name, strconv.Itoa(len(w.laptops)))}
+	l.Holder = &Holder{Name: "shop", Session: NewSession(w.t, l.name, strconv.Itoa(len(w.laptops)))}
 	w.laptops = append(w.laptops, l)
 	return l
 }
@@ -226,24 +228,24 @@ func (w *world) send(l *laptop, do func() error, then func(error)) {
 
 func (w *world) beat(l *laptop) {
 	sent, o, d := w.t, w.read("shop"), w.read("dev-shop")
-	if err := l.check(o, d, l.holding); err != nil {
+	if err := l.Check(o, d, l.holding); err != nil {
 		l.failed = err
 		return
 	}
-	n, _ := strconv.Atoi(d.Metadata.Annotations[heartbeatKey])
+	n, _ := strconv.Atoi(d.Metadata.Annotations[HeartbeatKey])
 	w.send(l, func() error {
-		return w.apply(change{*d, map[string]any{heartbeatKey: strconv.Itoa(n + 1)}, nil})
+		return w.apply(Change{*d, map[string]any{HeartbeatKey: strconv.Itoa(n + 1)}, nil})
 	}, func(err error) {
 		if err == nil {
 			l.renewed = sent
-			l.running = l.running || l.holding && !l.ending && l.stopping.IsZero() && w.t.Sub(sent) < stopAfter
+			l.running = l.running || l.holding && !l.Ending && l.stopping.IsZero() && w.t.Sub(sent) < StopAfter
 		}
 	})
 }
 
 func (w *world) stop(l *laptop) {
 	if l.running && l.stopping.IsZero() {
-		l.stopping = w.t.Add(stopGrace)
+		l.stopping = w.t.Add(StopGrace)
 	}
 }
 
@@ -252,12 +254,12 @@ func (w *world) laptop(l *laptop) {
 		return
 	}
 	// The guard, which also outlives the CLI.
-	if stop, kill := overdue(w.t.Sub(l.renewed)); l.running {
-		if stop || l.off || l.failed != nil || l.ending {
+	if stop, kill := Overdue(w.t.Sub(l.renewed)); l.running {
+		if stop || l.off || l.failed != nil || l.Ending {
 			w.stop(l)
 		}
 		if !l.stopping.IsZero() && (kill || !w.t.Before(l.stopping) || !l.stubborn && w.IntN(4) == 0) {
-			l.running, l.ending = false, true
+			l.running, l.Ending = false, true
 		}
 	}
 	if op := l.op; op != nil { // also when the CLI is gone by now
@@ -276,22 +278,22 @@ func (w *world) laptop(l *laptop) {
 		return
 	}
 	if l.failed != nil {
-		l.ending = true
+		l.Ending = true
 	}
-	if l.made && !(l.ending && !l.running) && w.t.Sub(l.renewed) >= beatEvery && l.failed == nil {
+	if l.Made && !(l.Ending && !l.running) && w.t.Sub(l.renewed) >= BeatEvery && l.failed == nil {
 		w.beat(l)
 		return
 	}
-	if l.running || l.holding && !l.ending {
+	if l.running || l.holding && !l.Ending {
 		if !l.running && l.failed == nil {
 			w.beat(l)
 		}
 		return
 	}
 	o, d := w.read("shop"), w.read("dev-shop")
-	m, err := l.next(o, d, w.alive("shop"), w.alive("dev-shop"))
+	m, err := l.Next(o, d, w.alive("shop"), w.alive("dev-shop"))
 	if err != nil {
-		l.failed, l.ending = err, true
+		l.failed, l.Ending = err, true
 		return
 	}
 	ignore := func(error) {}
@@ -307,24 +309,24 @@ func (w *world) laptop(l *laptop) {
 			n.Metadata.Generation = d.Metadata.Generation + 1
 		}
 		n.Metadata.Labels = map[string]string{kube.DevLabel: "shop"}
-		n.Metadata.Annotations = map[string]string{kube.SessionKey: l.session, heartbeatKey: "1"}
+		n.Metadata.Annotations = map[string]string{kube.SessionKey: l.Session, HeartbeatKey: "1"}
 		w.put(n)
 		return nil
 	}
 	switch m {
-	case createDev, claimDev:
+	case CreateDev, ClaimDev:
 		w.send(l, create, ignore)
-	case stopOriginal:
-		w.send(l, func() error { return w.apply(takeOver(*o, l.session)) }, ignore)
-	case holds:
+	case StopOriginal:
+		w.send(l, func() error { return w.apply(TakeOver(*o, l.Session)) }, ignore)
+	case Holds:
 		l.holding = true
-	case clearDev:
-		w.send(l, func() error { return w.apply(letGo(*d)) }, ignore)
-	case deleteDev:
+	case ClearDev:
+		w.send(l, func() error { return w.apply(LetGo(*d)) }, ignore)
+	case DeleteDev:
 		w.send(l, func() error { delete(w.objects, "dev-shop"); return nil }, ignore)
-	case restoreOriginal:
-		w.send(l, func() error { return w.apply(giveBack(*o, w.t)) }, ignore)
-	case finished:
+	case RestoreOriginal:
+		w.send(l, func() error { return w.apply(GiveBack(*o, w.t)) }, ignore)
+	case Finished:
 		l.clean = true
 	}
 }
@@ -336,15 +338,15 @@ func (w *world) user(sleep bool) {
 		switch {
 		case o == nil:
 		case sleep && o.ReplacedBy() != "":
-			_ = w.apply(change{*o, map[string]any{kube.StayKey: "true"}, nil})
+			_ = w.apply(Change{*o, map[string]any{kube.StayKey: "true"}, nil})
 		case sleep && o.Queued():
-			_ = w.apply(change{*o, map[string]any{kube.QueuedKey: nil}, nil})
+			_ = w.apply(Change{*o, map[string]any{kube.QueuedKey: nil}, nil})
 		case sleep && o.Replicas() > 0:
-			_ = w.apply(change{*o, map[string]any{kube.ReplicasKey: strconv.Itoa(o.Replicas())}, new(int)})
+			_ = w.apply(Change{*o, map[string]any{kube.ReplicasKey: strconv.Itoa(o.Replicas())}, new(int)})
 		case !sleep && o.Metadata.Annotations[kube.StayKey] != "":
-			_ = w.apply(change{*o, map[string]any{kube.StayKey: nil}, nil})
+			_ = w.apply(Change{*o, map[string]any{kube.StayKey: nil}, nil})
 		case !sleep && o.Asleep() && !o.Queued():
-			_ = w.apply(change{*o, map[string]any{kube.QueuedKey: w.t.Format(time.RFC3339)}, nil})
+			_ = w.apply(Change{*o, map[string]any{kube.QueuedKey: w.t.Format(time.RFC3339)}, nil})
 		}
 	}
 }
@@ -399,7 +401,7 @@ func TestACrashAtAnyMomentGivesTheOriginalBack(t *testing.T) {
 		for i := range 300 {
 			clean.second()
 			ran = ran || l.running
-			l.ending = l.ending || i == 200
+			l.Ending = l.Ending || i == 200
 		}
 		if !ran || !l.clean || l.failed != nil || clean.objects["dev-shop"] != nil {
 			t.Fatalf("%s: a normal run: ran %t, clean %t, %v", kind, ran, l.clean, l.failed)
@@ -413,7 +415,7 @@ func TestACrashAtAnyMomentGivesTheOriginalBack(t *testing.T) {
 				l := w.join(&laptop{name: "a", crashAt: crash, crashAfter: after, stubborn: true})
 				for i := range 300 {
 					w.second()
-					l.ending = l.ending || i == 200
+					l.Ending = l.Ending || i == 200
 				}
 				if bad := w.settle(); bad != "" || len(w.violations) > 0 || !l.off {
 					t.Errorf("%s, crash at write %d (after: %t, crashed %t): %s %v", kind, crash, after, l.off, bad, w.violations)
@@ -441,7 +443,7 @@ func TestNeverTwoVersionsWhateverHappens(t *testing.T) {
 				if w.IntN(150) == 0 { // the lid closes
 					l.frozen = w.t.Add(time.Duration(w.IntN(200)) * time.Second)
 				}
-				l.ending = l.ending || w.IntN(200) == 0
+				l.Ending = l.Ending || w.IntN(200) == 0
 				if l.running && !counted[l] {
 					counted[l] = true
 					ran++
@@ -461,11 +463,11 @@ func TestNeverTwoVersionsWhateverHappens(t *testing.T) {
 			if l.clean {
 				ended++
 			}
-			if l.failed != nil && !l.made {
+			if l.failed != nil && !l.Made {
 				refused++
 			}
-			l.ending = l.ending || w.IntN(2) == 0
-			l.off = l.off || !l.ending
+			l.Ending = l.Ending || w.IntN(2) == 0
+			l.off = l.off || !l.Ending
 		}
 		if bad := w.settle(); bad != "" || len(w.violations) > 0 {
 			if failures++; failures <= 5 {
@@ -483,7 +485,7 @@ func TestNeverTwoVersionsWhateverHappens(t *testing.T) {
 }
 
 func TestTheWakerCountsOnItsOwnClock(t *testing.T) {
-	if killAfter >= leaseTime || stopAfter >= killAfter {
+	if killAfter >= Duration || StopAfter >= killAfter {
 		t.Fatal("the command has to be dead before the lease ends")
 	}
 	w := newWorld(1, "StatefulSet")
@@ -498,11 +500,11 @@ func TestTheWakerCountsOnItsOwnClock(t *testing.T) {
 			d.Spec.Replicas = &none
 		}
 		d.Metadata.Labels = map[string]string{kube.DevLabel: "shop"}
-		d.Metadata.Annotations = map[string]string{kube.SessionKey: session, heartbeatKey: beat, releasedKey: released}
+		d.Metadata.Annotations = map[string]string{kube.SessionKey: session, HeartbeatKey: beat, releasedKey: released}
 		return d
 	}
-	seen := sightings{}
-	plan := func(second int, all ...kube.Workload) []change {
+	seen := Sightings{}
+	plan := func(second int, all ...kube.Workload) []Change {
 		return planLeases(all, seen, start.Add(time.Duration(second)*time.Second))
 	}
 	for _, c := range []struct {

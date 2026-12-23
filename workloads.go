@@ -8,7 +8,9 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/lease"
 	"github.com/vbrhino/ploceus/internal/lifetime"
+	"github.com/vbrhino/ploceus/internal/wake"
 )
 
 func sleepWake(out io.Writer, ns, verb, repo string, wait bool) error {
@@ -24,19 +26,19 @@ func sleepWake(out io.Writer, ns, verb, repo string, wait bool) error {
 	if err := k.Touch(); err != nil {
 		return err
 	}
-	n, err := requestWake(k, repo)
+	n, err := wake.Request(k, repo)
 	fmt.Fprintf(out, "wake %s: %d workloads queued\n", ns, n)
 	if err != nil || !wait {
 		return err
 	}
 	if repo == "" {
-		return awaitWake(k, out, everything)
+		return wake.Await(k, out, wake.Everything)
 	}
-	use, err := readInfraUse(k)
+	use, err := wake.ReadInfraUse(k)
 	if err != nil {
 		return err
 	}
-	return awaitWake(k, out, use.ofWake(repo))
+	return wake.Await(k, out, use.OfWake(repo))
 }
 
 func status(out io.Writer, ns string) error {
@@ -57,7 +59,7 @@ func status(out io.Writer, ns string) error {
 		}
 		asleep := ""
 		if by := w.ReplacedBy(); by != "" {
-			asleep = " " + describeSession(by)
+			asleep = " " + lease.DescribeSession(by)
 		} else if w.Asleep() {
 			asleep = " asleep"
 			if w.Queued() {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/wake"
 	"golang.org/x/mod/semver"
 	"sigs.k8s.io/yaml"
 )
@@ -25,7 +26,7 @@ const (
 	infraLock   = "ploceus-infra-lock"
 	requiresKey = "ploceus.dev/requires"
 	helmTimeout = 10 * time.Minute
-	lockExpiry  = wakeTimeout + helmTimeout + 5*time.Minute // a deploy can wait and roll out inside the lock
+	lockExpiry  = wake.Timeout + helmTimeout + 5*time.Minute // a deploy can wait and roll out inside the lock
 )
 
 var (
@@ -176,7 +177,7 @@ func applyInfra(k kube.Cluster, repo string, mine *kube.Needs, vars map[string]s
 		fmt.Fprintf(output, "infra %s: up to date (%s)\n", c.Version, strings.Join(components, ", "))
 	} else {
 		if mine != nil { // Helm may set replicas, and that would pass the wake queue
-			if err := awaitWake(k, output, queuedInfra); err != nil {
+			if err := wake.Await(k, output, wake.QueuedInfra); err != nil {
 				return err
 			}
 		}

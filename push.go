@@ -13,6 +13,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/stop"
 )
 
 func git(dir string, args ...string) (string, error) {
@@ -85,9 +86,9 @@ func push(out io.Writer, dir, ns string, watch bool) error {
 	if err := os.WriteFile(rememberedFile(), raw, 0o600); err != nil {
 		return err
 	}
-	defer stopGently()()
+	defer stop.Gently()()
 	sent := ""
-	for !stopping.Load() {
+	for !stop.Asked() {
 		head, err := git(root, "rev-parse", "HEAD")
 		if err != nil {
 			return errors.New("this repository has no commits yet")
@@ -95,7 +96,7 @@ func push(out io.Writer, dir, ns string, watch bool) error {
 		if head != sent {
 			sent = head
 			if err := pushCommit(out, root, ns, head); err != nil {
-				if !watch || errors.Is(err, errStopped) {
+				if !watch || errors.Is(err, stop.ErrStopped) {
 					return err
 				}
 				fmt.Fprintln(out, "error:", err)

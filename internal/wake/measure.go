@@ -1,4 +1,4 @@
-package main
+package wake
 
 import (
 	"encoding/json"
@@ -220,8 +220,8 @@ func measure(k kube.Cluster) error {
 	return errors.Join(failures...)
 }
 
-// describeMemory says for the UI what each container asks for and what it was seen to use.
-func describeMemory(w kube.Workload) string {
+// DescribeMemory says for the UI what each container asks for and what it was seen to use.
+func DescribeMemory(w kube.Workload) string {
 	var parts []string
 	for _, c := range w.Spec.Template.Spec.Containers {
 		request := "no request"

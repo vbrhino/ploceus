@@ -10,15 +10,15 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
-	"syscall"
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/lease"
+	"github.com/vbrhino/ploceus/internal/stop"
+	"github.com/vbrhino/ploceus/internal/wake"
 )
 
 // deployScript works on a copy, because the deploy commands rewrite k8s files in place.
@@ -54,24 +54,8 @@ func deployLog(ns, repo string) string {
 	return filepath.Join(config.Home(), "logs", ns, filepath.Base(repo)+".log")
 }
 
-// stopping is set by Ctrl-C or a kill. A deploy then ends after the step it is in, so locks and copies are cleaned up.
-var stopping atomic.Bool
-
-var errStopped = errors.New("stopped")
-
-func stopGently() func() {
-	asked := make(chan os.Signal, 1)
-	signal.Notify(asked, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		for range asked {
-			stopping.Store(true)
-		}
-	}()
-	return func() { signal.Stop(asked); close(asked) }
-}
-
 func deploy(dir, ns string, o deployOptions) error {
-	defer stopGently()()
+	defer stop.Gently()()
 	raw, _ := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
 	commit := strings.TrimSpace(string(raw))
 	if o.ref != "" {
@@ -114,7 +98,7 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o deployOptions) erro
 	if len(m.issues) > 0 {
 		return errors.New(strings.Join(m.issues, "; "))
 	}
-	if err := refuseReplaced(k, m.name); err != nil {
+	if err := lease.RefuseReplaced(k, m.name); err != nil {
 		return err
 	}
 	if err := k.Touch(); err != nil {
@@ -126,9 +110,9 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o deployOptions) erro
 	}
 	wakeFor := m.name // only this repo and the infra; what else sleeps can go on sleeping
 	if _, known := repos[m.name]; !known {
-		wakeFor = infraOnly
+		wakeFor = wake.InfraOnly
 	}
-	woken, err := requestWake(k, wakeFor)
+	woken, err := wake.Request(k, wakeFor)
 	if err != nil {
 		return err
 	}
@@ -146,18 +130,18 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o deployOptions) erro
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(m.build)) {
-		if stopping.Load() {
-			return errStopped
+		if stop.Asked() {
+			return stop.ErrStopped
 		}
 		step("Build " + name)
 		if err := m.buildImage(k, name, m.build[name], vars); err != nil {
 			return fmt.Errorf("build %s: %w", name, err)
 		}
 	}
-	if stopping.Load() {
-		return errStopped
+	if stop.Asked() {
+		return stop.ErrStopped
 	}
-	if err := refuseReplaced(k, m.name); err != nil { // building takes a while
+	if err := lease.RefuseReplaced(k, m.name); err != nil { // building takes a while
 		return err
 	}
 	args := []string{"bash", "-c", deployScript, "deploy"}
@@ -180,7 +164,7 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o deployOptions) erro
 		return err
 	}
 	step("Wait until it runs")
-	if !stopping.Load() && alreadyRuns(k, before, resources) {
+	if !stop.Asked() && alreadyRuns(k, before, resources) {
 		fmt.Fprintln(output, "no deployment or statefulset changed, and they already run")
 		return nil
 	}
@@ -193,14 +177,14 @@ func (m *manifest) awaitNeeds(k kube.Cluster, woken int) error {
 	if woken == 0 && m.infra == nil {
 		return nil
 	}
-	use, err := readInfraUse(k) // after the rollout, which may have changed it
+	use, err := wake.ReadInfraUse(k) // after the rollout, which may have changed it
 	if err != nil {
 		return err
 	}
 	if woken > 0 {
 		step("Wake what this needs")
 	}
-	return awaitWake(k, output, use.ofDeploy(m.name, m.infra))
+	return wake.Await(k, output, use.OfDeploy(m.name, m.infra))
 }
 
 // toolbox runs a command in the image that holds kubectl, kustomize, helm and envsubst, with the developer's credentials.

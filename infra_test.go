@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/wake"
 )
 
 // fakeInfra stands in for kubectl and docker. The first reads of the workloads show busy, later ones nothing.
@@ -98,7 +100,54 @@ func TestEveryQueuedServiceGetsItsOwnReason(t *testing.T) {
 		return `{"kind":"Deployment","metadata":{"name":"` + name + `","annotations":{"ploceus.dev/wake-requested":"x","ploceus.dev/replicas":"1","ploceus.dev/wake-message":"` + reason + `"}},"spec":{"replicas":0}}`
 	}
 	k, said, _ := fakeInfra(t, queued("api", "waits for postgres")+","+queued("web", "waits for opensearch")+","+queued("job", "waits for postgres"), 1, "true")
-	if err := awaitWake(k, said, everything); err != nil || said.String() != "queued api, job (waits for postgres), web (waits for opensearch)\n" {
+	if err := wake.Await(k, said, wake.Everything); err != nil || said.String() != "queued api, job (waits for postgres), web (waits for opensearch)\n" {
 		t.Errorf("%v %q", err, said)
+	}
+}
+
+// As "helm get manifest" prints it: aliased dependencies go by their alias, whatever chart they come from.
+const release = `---
+# Source: demo/charts/postgres/templates/all.yaml
+apiVersion: v1
+kind: Service
+metadata: {name: db}
+---
+# Source: demo/charts/postgres/templates/all.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+---
+# Source: demo/charts/redis/templates/all.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: redis-main}
+---
+# Source: demo/charts/redis/charts/exporter/templates/all.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: redis-exporter}
+---
+# Source: demo/charts/db-seed/templates/all.yaml
+apiVersion: batch/v1
+kind: Job
+metadata: {name: db-seed-1}
+---
+# Source: demo/templates/proxy.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: proxy}
+`
+
+// Names of components and workloads differ; "requires" goes more than one step; nested charts and jobs; [] is not null.
+func TestComponentsMapToWorkloads(t *testing.T) {
+	var c chart
+	c.Annotations = map[string]string{requiresKey: "report=db-seed db-seed=postgres"}
+	for _, name := range []string{"postgres", "redis", "db-seed", "report", "jaeger"} {
+		c.Dependencies = append(c.Dependencies, struct{ Name, Alias, Condition string }{"standin", name, name + ".enabled"})
+	}
+	got, err := c.workloads(release, []string{"db-seed", "jaeger", "postgres", "redis", "report"})
+	want := "map[db-seed:[statefulset.apps/db] jaeger:[] postgres:[statefulset.apps/db] redis:[deployment.apps/redis-main deployment.apps/redis-exporter] report:[statefulset.apps/db]]"
+	if err != nil || fmt.Sprint(got) != want || got["jaeger"] == nil {
+		t.Errorf("%v %v", got, err)
 	}
 }

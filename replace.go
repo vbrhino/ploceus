@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/lease"
 	"github.com/vbrhino/ploceus/internal/relay"
 )
 
@@ -137,7 +138,7 @@ func (s servicePort) inside(named []containerPort) int {
 // replacement is one run of a local command in the place of a workload.
 type replacement struct {
 	kube.Cluster
-	holder
+	lease.Holder
 	original
 	out     io.Writer
 	image   string
@@ -167,7 +168,7 @@ func pick(all []kube.Workload, name string) (w, d *kube.Workload) {
 		switch {
 		case o.Metadata.Name == name && o.Stands() == "":
 			w = &all[i]
-		case o.Metadata.Name == devName(name) && o.Kind == "Deployment":
+		case o.Metadata.Name == lease.DevName(name) && o.Kind == "Deployment":
 			d = &all[i]
 		}
 	}
@@ -182,7 +183,7 @@ func prepareReplace(k kube.Cluster, out io.Writer, name string, command []string
 	if _, err := rand.Read(unique); err != nil {
 		return nil, err
 	}
-	r := &replacement{Cluster: k, out: out, holder: holder{name: name, session: newSession(time.Now(), cmp.Or(host, "unknown"), hex.EncodeToString(unique))}}
+	r := &replacement{Cluster: k, out: out, Holder: lease.Holder{Name: name, Session: lease.NewSession(time.Now(), cmp.Or(host, "unknown"), hex.EncodeToString(unique))}}
 	path, err := exec.LookPath(command[0])
 	if err != nil {
 		return nil, err
@@ -211,9 +212,9 @@ func prepareReplace(k kube.Cluster, out io.Writer, name string, command []string
 	case w.Infra():
 		return nil, fmt.Errorf("%s is infra, which others in the environment use; it can't be replaced", name)
 	case w.ReplacedBy() != "":
-		return nil, replacedError(*w)
-	case len(devName(name)) > 63:
-		return nil, fmt.Errorf("%s is too long a name: its stand-in is called %s and 63 characters is the limit", name, devName(name))
+		return nil, lease.ReplacedError(*w)
+	case len(lease.DevName(name)) > 63:
+		return nil, fmt.Errorf("%s is too long a name: its stand-in is called %s and 63 characters is the limit", name, lease.DevName(name))
 	}
 	if err := k.Get(&r.original, w.Kind, name); err != nil {
 		return nil, err
@@ -239,7 +240,7 @@ func (r *replacement) assignPorts(services []service, moved map[int]int, free fu
 	for _, p := range r.listen {
 		to := cmp.Or(moved[p.ContainerPort], p.ContainerPort)
 		if taken[to] {
-			return fmt.Errorf("two ports of %s lead to localhost:%d; use --port to separate them", r.name, to)
+			return fmt.Errorf("two ports of %s lead to localhost:%d; use --port to separate them", r.Name, to)
 		}
 		if !free(to) {
 			return fmt.Errorf("the command has to listen on localhost:%d, but that is in use or not allowed; end what uses it (ploceus connect?) or use --port %d:<another port>", to, p.ContainerPort)
@@ -248,7 +249,7 @@ func (r *replacement) assignPorts(services []service, moved map[int]int, free fu
 	}
 	for _, port := range slices.Sorted(maps.Keys(moved)) {
 		if r.local[port] == 0 {
-			return fmt.Errorf("%s has no port %d", r.name, port)
+			return fmt.Errorf("%s has no port %d", r.Name, port)
 		}
 	}
 	for r.local[r.control] != 0 {
@@ -266,9 +267,9 @@ func (r *replacement) assignPorts(services []service, moved map[int]int, free fu
 
 // standIn is dev-W: a relay with the labels and ports of the original, so its services find it.
 func (r *replacement) standIn(w kube.Workload, version string) map[string]any {
-	labels := map[string]string{kube.DevLabel: r.name}
+	labels := map[string]string{kube.DevLabel: r.Name}
 	maps.Copy(labels, r.original.Spec.Template.Metadata.Labels)
-	mine := map[string]string{kube.DevLabel: r.name}
+	mine := map[string]string{kube.DevLabel: r.Name}
 	args := []string{"relay", strconv.Itoa(r.control)}
 	ports := []any{}
 	low := false
@@ -284,11 +285,11 @@ func (r *replacement) standIn(w kube.Workload, version string) map[string]any {
 	if low {
 		security["sysctls"] = []any{map[string]any{"name": "net.ipv4.ip_unprivileged_port_start", "value": "0"}}
 	}
-	meta := map[string]any{"name": devName(r.name), "annotations": map[string]string{kube.SessionKey: r.session, heartbeatKey: "1"}}
+	meta := map[string]any{"name": lease.DevName(r.Name), "annotations": map[string]string{kube.SessionKey: r.Session, lease.HeartbeatKey: "1"}}
 	if version != "" {
 		meta["resourceVersion"] = version
 	}
-	own := map[string]string{kube.DevLabel: r.name}
+	own := map[string]string{kube.DevLabel: r.Name}
 	if v := w.Metadata.Labels[kube.AwakeLabel]; v != "" {
 		own[kube.AwakeLabel] = v
 	}
@@ -310,7 +311,7 @@ func (r *replacement) look() (w, d *kube.Workload, podsW, podsD int, err error) 
 	if err != nil {
 		return nil, nil, 0, 0, err
 	}
-	w, d = pick(all, r.name)
+	w, d = pick(all, r.Name)
 	left := func(selector string) (count int) {
 		var l struct{ Items []kube.Pod }
 		if err == nil {
@@ -323,11 +324,11 @@ func (r *replacement) look() (w, d *kube.Workload, podsW, podsD int, err error) 
 		}
 		return count
 	}
-	podsW, podsD = left(r.selector()), left(kube.DevLabel+"="+r.name)
+	podsW, podsD = left(r.selector()), left(kube.DevLabel+"="+r.Name)
 	return w, d, podsW, podsD, err
 }
 
-func (r *replacement) do(m move, w, d *kube.Workload) error {
+func (r *replacement) do(m lease.Move, w, d *kube.Workload) error {
 	create := func(verb, version string) error {
 		raw, err := json.Marshal(r.standIn(*w, version))
 		if err != nil {
@@ -340,25 +341,25 @@ func (r *replacement) do(m move, w, d *kube.Workload) error {
 		return err
 	}
 	switch m {
-	case createDev:
+	case lease.CreateDev:
 		return create("create", "")
-	case claimDev:
+	case lease.ClaimDev:
 		return create("replace", d.Metadata.ResourceVersion)
-	case stopOriginal:
-		return apply(r.Cluster, takeOver(*w, r.session))
-	case clearDev:
-		return apply(r.Cluster, letGo(*d))
-	case deleteDev:
-		_, err := r.Cluster.Run(nil, "delete", "deployment", devName(r.name), "--ignore-not-found", "--wait=false")
+	case lease.StopOriginal:
+		return lease.Apply(r.Cluster, lease.TakeOver(*w, r.Session))
+	case lease.ClearDev:
+		return lease.Apply(r.Cluster, lease.LetGo(*d))
+	case lease.DeleteDev:
+		_, err := r.Cluster.Run(nil, "delete", "deployment", lease.DevName(r.Name), "--ignore-not-found", "--wait=false")
 		return err
-	case restoreOriginal:
-		return apply(r.Cluster, giveBack(*w, time.Now()))
+	case lease.RestoreOriginal:
+		return lease.Apply(r.Cluster, lease.GiveBack(*w, time.Now()))
 	}
 	return nil
 }
 
 // advance goes on until the session is where it has to be: holds, or finished when it ends.
-func (r *replacement) advance(ctx context.Context, until move) error {
+func (r *replacement) advance(ctx context.Context, until lease.Move) error {
 	failures, steady, said := 0, 0, false
 	for {
 		sent := time.Now()
@@ -366,26 +367,26 @@ func (r *replacement) advance(ctx context.Context, until move) error {
 		if ctx.Err() != nil {
 			return errors.Join(ctx.Err(), err)
 		}
-		m := waitForPods
+		m := lease.WaitForPods
 		if err == nil {
-			if m, err = r.next(w, d, podsW, podsD); err != nil {
+			if m, err = r.Next(w, d, podsW, podsD); err != nil {
 				return err
 			}
-			if r.made && !r.ending && sent.Sub(r.lastRenewal()) >= beatEvery {
+			if r.Made && !r.Ending && sent.Sub(r.lastRenewal()) >= lease.BeatEvery {
 				err = r.renew(false)
 			}
 		}
 		if err == nil && m == until {
-			if steady++; m == finished || steady >= 3 { // a pod can still have been on its way
+			if steady++; m == lease.Finished || steady >= 3 { // a pod can still have been on its way
 				return nil
 			}
 		} else {
 			steady = 0
 		}
 		if err == nil {
-			if m == waitForPods && !r.ending && !said {
+			if m == lease.WaitForPods && !r.Ending && !said {
 				said = true
-				fmt.Fprintf(r.out, "waiting until %s has stopped in the cluster\n", r.name)
+				fmt.Fprintf(r.out, "waiting until %s has stopped in the cluster\n", r.Name)
 			}
 			err = r.do(m, w, d)
 		}
@@ -393,10 +394,10 @@ func (r *replacement) advance(ctx context.Context, until move) error {
 		switch {
 		case err == nil || errors.Is(err, kube.ErrChanged):
 			failures = 0
-		case errors.Is(err, errLost):
+		case errors.Is(err, lease.ErrLost):
 			return err
 		default:
-			if failures++; failures >= 5 && !r.ending {
+			if failures++; failures >= 5 && !r.Ending {
 				return err
 			}
 			pause = 2 * time.Second
@@ -423,12 +424,12 @@ func (r *replacement) renew(taken bool) error {
 		if err != nil {
 			return err
 		}
-		w, d := pick(all, r.name)
-		if err := r.check(w, d, taken); err != nil {
+		w, d := pick(all, r.Name)
+		if err := r.Check(w, d, taken); err != nil {
 			return err
 		}
-		n, _ := strconv.Atoi(d.Metadata.Annotations[heartbeatKey])
-		err = r.Annotate(*d, map[string]any{heartbeatKey: strconv.Itoa(n + 1)}, nil)
+		n, _ := strconv.Atoi(d.Metadata.Annotations[lease.HeartbeatKey])
+		err = r.Annotate(*d, map[string]any{lease.HeartbeatKey: strconv.Itoa(n + 1)}, nil)
 		if errors.Is(err, kube.ErrChanged) && try < 5 {
 			continue
 		}
@@ -449,7 +450,7 @@ func (r *replacement) renew(taken bool) error {
 func (r *replacement) keep(ctx context.Context) error {
 	said := false
 	for {
-		pause := beatEvery - time.Since(r.lastRenewal())
+		pause := lease.BeatEvery - time.Since(r.lastRenewal())
 		if pause <= 0 {
 			pause = 2 * time.Second // the last try failed
 		}
@@ -458,10 +459,10 @@ func (r *replacement) keep(ctx context.Context) error {
 			return nil
 		case <-time.After(pause):
 		}
-		if err := r.renew(true); errors.Is(err, errLost) {
+		if err := r.renew(true); errors.Is(err, lease.ErrLost) {
 			return err
 		} else if err != nil && !said {
-			fmt.Fprintf(r.out, "ploceus: can't reach the cluster, the command stops after %s without contact: %v\n", stopAfter, err)
+			fmt.Fprintf(r.out, "ploceus: can't reach the cluster, the command stops after %s without contact: %v\n", lease.StopAfter, err)
 			said = true
 		} else if err == nil {
 			said = false
@@ -480,18 +481,18 @@ func (r *replacement) run(ctx context.Context, command, environ []string) (err e
 	asked := ctx
 	defer func() {
 		if e := r.end(); e != nil {
-			fmt.Fprintf(r.out, "%s isn't given back yet (%v); the cluster does that by itself after about a minute\n", r.name, e)
+			fmt.Fprintf(r.out, "%s isn't given back yet (%v); the cluster does that by itself after about a minute\n", r.Name, e)
 		}
 		if asked.Err() != nil {
 			err = nil
 		}
 	}()
 	starting, cancel := context.WithTimeout(ctx, stopTimeout)
-	err = r.advance(starting, holds)
+	err = r.advance(starting, lease.Holds)
 	cancel()
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("%s doesn't stop in the cluster within %s", r.name, stopTimeout)
+			return fmt.Errorf("%s doesn't stop in the cluster within %s", r.Name, stopTimeout)
 		}
 		return err
 	}
@@ -517,13 +518,13 @@ func (r *replacement) run(ctx context.Context, command, environ []string) (err e
 		err = ctx.Err()
 	case err = <-lost:
 	case <-time.After(linkTimeout):
-		err = fmt.Errorf("no connection with the stand-in of %s after %s", r.name, linkTimeout)
+		err = fmt.Errorf("no connection with the stand-in of %s after %s", r.Name, linkTimeout)
 	}
 	quiet()
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(r.out, "\n%s is replaced: its traffic comes to this machine.", r.name)
+	fmt.Fprintf(r.out, "\n%s is replaced: its traffic comes to this machine.", r.Name)
 	for _, p := range r.listen {
 		fmt.Fprintf(r.out, " %d -> localhost:%d", p.ContainerPort, r.local[p.ContainerPort])
 	}
@@ -552,8 +553,8 @@ func (r *replacement) run(ctx context.Context, command, environ []string) (err e
 	if why := r.awaitPorts(lost); why != nil {
 		return why
 	}
-	if stop, _ := overdue(time.Since(r.lastRenewal().Round(0))); stop {
-		return fmt.Errorf("the command was stopped: no contact with the cluster for %s, so %s returns there", stopAfter, r.name)
+	if stop, _ := lease.Overdue(time.Since(r.lastRenewal().Round(0))); stop {
+		return fmt.Errorf("the command was stopped: no contact with the cluster for %s, so %s returns there", lease.StopAfter, r.Name)
 	}
 	return err
 }
@@ -569,11 +570,11 @@ func (r *replacement) awaitPorts(lost chan error) error {
 		}
 		if !said {
 			said = true
-			fmt.Fprintf(r.out, "\nthe command ended, but something still listens on localhost:%d; end that program, %s stays out of the cluster until then\n", busy[0], r.name)
+			fmt.Fprintf(r.out, "\nthe command ended, but something still listens on localhost:%d; end that program, %s stays out of the cluster until then\n", busy[0], r.Name)
 		}
 		select {
 		case why := <-lost:
-			fmt.Fprintf(r.out, "\nWARNING: %s can return to the cluster while localhost:%d is still in use: %v\n", r.name, busy[0], why)
+			fmt.Fprintf(r.out, "\nWARNING: %s can return to the cluster while localhost:%d is still in use: %v\n", r.Name, busy[0], why)
 			return why
 		case <-time.After(500 * time.Millisecond):
 		}
@@ -581,14 +582,14 @@ func (r *replacement) awaitPorts(lost chan error) error {
 }
 
 func (r *replacement) end() error {
-	r.ending = true
+	r.Ending = true
 	ctx, cancel := context.WithTimeout(context.Background(), returnTimeout)
 	defer cancel()
-	if err := r.advance(ctx, finished); err != nil {
+	if err := r.advance(ctx, lease.Finished); err != nil {
 		return err
 	}
-	if r.made {
-		fmt.Fprintf(r.out, "%s goes back to the cluster\n", r.name)
+	if r.Made {
+		fmt.Fprintf(r.out, "%s goes back to the cluster\n", r.Name)
 	}
 	return nil
 }
@@ -653,7 +654,7 @@ func (r *replacement) tunnel(ctx context.Context, l *relay.Laptop, connected cha
 func (r *replacement) forward(ctx context.Context) (address string, stop func(), ended chan struct{}) {
 	ended = make(chan struct{})
 	var l struct{ Items []kube.Pod }
-	if err := r.Get(&l, "pods", "-l", kube.DevLabel+"="+r.name); err != nil {
+	if err := r.Get(&l, "pods", "-l", kube.DevLabel+"="+r.Name); err != nil {
 		return "", func() {}, ended
 	}
 	var p kube.Pod

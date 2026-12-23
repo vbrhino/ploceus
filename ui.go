@@ -22,7 +22,9 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/lease"
 	"github.com/vbrhino/ploceus/internal/lifetime"
+	"github.com/vbrhino/ploceus/internal/wake"
 )
 
 //go:embed ui
@@ -316,7 +318,7 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 			if o.Kind == "Deployment" || o.Kind == "StatefulSet" {
 				var full kube.Workload
 				if json.Unmarshal(raw, &full) == nil {
-					memory = describeMemory(full)
+					memory = wake.DescribeMemory(full)
 				}
 			}
 			wanted := 1
@@ -325,7 +327,7 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 			}
 			laptop := ""
 			if by := o.Metadata.Annotations[kube.ReplacedKey]; by != "" {
-				laptop = describeSession(by)
+				laptop = lease.DescribeSession(by)
 			}
 			view.Workloads = append(view.Workloads, workloadView{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: o.Status.ReadyReplicas, Wanted: wanted, Memory: memory,
 				Queued: queuedReason(o.Metadata.Annotations), Waking: o.Metadata.Annotations[kube.WakingKey] != "",
@@ -463,7 +465,7 @@ func (u *ui) link(ns string, on bool) error {
 	if err != nil {
 		return err
 	}
-	if _, err := requestWake(k, ""); err != nil {
+	if _, err := wake.Request(k, ""); err != nil {
 		return err
 	}
 	if readConnection(ns).alive() {

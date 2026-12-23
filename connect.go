@@ -24,6 +24,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/wake"
 )
 
 // Connect makes every service of an environment reachable on localhost, so a service can run on the developer's own
@@ -425,12 +426,12 @@ func openConnection(k kube.Cluster, ctx context.Context, out io.Writer, here map
 }
 
 func wakeAll(k kube.Cluster, out io.Writer) error {
-	n, err := requestWake(k, "")
+	n, err := wake.Request(k, "")
 	if err != nil || n == 0 {
 		return err
 	}
 	fmt.Fprintf(out, "waking %s first\n", k.NS)
-	return awaitWake(k, out, everything)
+	return wake.Await(k, out, wake.Everything)
 }
 
 func interruptible() (context.Context, context.CancelFunc) {
