@@ -5,27 +5,39 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/vbrhino/ploceus/badge)](https://scorecard.dev/viewer/?uri=github.com/vbrhino/ploceus)
 [![License](https://img.shields.io/github/license/vbrhino/ploceus)](LICENSE)
 
-**Development environments on Kubernetes that don't bring your cluster down.**
+### Development environments on Kubernetes that don't bring your cluster down
 
-Every developer gets environments of their own, with only the infra each repository asks for. They sleep when idle, and wake through a queue that only starts what a node has room for.
+Your services no longer fit on one laptop, so the team moves to a shared cluster. Then everyone wakes their environment at nine, and the nodes fall over.
 
-**[Try the demo in your browser](https://vbrhino.github.io/ploceus/demo/)** · [Guide](docs/guide.md) · [How it works](docs/how-it-works.md) · [Roadmap](ROADMAP.md)
+Ploceus gives every developer their own environment, and lets them wake only as fast as the cluster can take.
+
+**[Try it in your browser](https://vbrhino.github.io/ploceus/demo/)** · [Guide](docs/guide.md) · [How it works](docs/how-it-works.md) · [Roadmap](ROADMAP.md)
 
 [![The Ploceus UI](site/ui.png)](https://vbrhino.github.io/ploceus/demo/)
 
-> **Early.** It runs against a local cluster only. There is no login yet, and commands can still change.
+## What you get
 
-## What it does
-
-- **Deploys a repository** and its infra, from a web catalog or the command line
-- **Wakes a few workloads at a time**, by measured memory, and says why you wait
-- **Runs a service on your laptop** in place of the one in the cluster, with its real traffic
-- **Cleans up** what nobody uses, after a warning of three days
-- **Asks few permissions**: no agent on the nodes, and the controller can't read pods or secrets
+| | |
+|---|---|
+| **One command to deploy** | Your repository and only the infra it asks for. Or one click in the catalog. |
+| **A cluster that stays up** | Idle environments sleep. They wake through a queue that looks at what the nodes really use, and tells you why you wait. |
+| **Your laptop in the loop** | Run one service locally in place of the one in the cluster. It gets the real traffic, and the rest stays where it is. |
+| **No forgotten environments** | What nobody uses is deleted, after a warning of three days. |
+| **Little to approve** | Self-hosted, no agent on the nodes, no database, and a controller that can't read pods or secrets. |
 
 ![Ploceus on your machine deploys, sleeps and wakes your environment in the cluster. Traffic for one service comes to your machine, the other services are on localhost.](site/how-it-works.svg)
 
+## Why not something else?
+
+| | |
+|---|---|
+| **Telepresence, mirrord, Gefyra** | connect your laptop to an environment. Ploceus also creates it, fills it and cleans it up. |
+| **Tilt, Skaffold, DevSpace** | give one developer a fast build loop. Ploceus also protects the cluster that the team shares. |
+| **Commercial platforms** | do more today, such as previews per pull request, file sync and single sign-on. Ploceus is open source and yours to run. |
+
 ## Try it
+
+> **Early.** Ploceus runs against a local cluster only. There is no login yet, and commands can still change.
 
 You need Docker with about 4 GB of memory, Go, `kubectl`, `helm`, `jq` and `openssl`.
 
@@ -38,18 +50,8 @@ git clone https://github.com/vbrhino/ploceus && cd ploceus
 ./local/down.sh                                # removes the cluster and everything in it
 ```
 
-The [guide](docs/guide.md) shows how to add your own repository.
+Next: [add your own repository](docs/guide.md#describe-a-repository).
 
-## Compared to other tools
-
-| Kind of tool | Good at | Ploceus |
-|---|---|---|
-| Commercial environment platforms | More complete today: previews per pull request, file sync, single sign-on | Open source and self-hosted, with a wake queue that respects node load |
-| Telepresence, mirrord, Gefyra | Connecting a laptop to a cluster, with more ways to route traffic | Also creates, fills, sleeps and cleans up the environments |
-| Tilt, Skaffold, DevSpace | A fast build and deploy loop for one developer | Also a catalog, infra on demand and protection of a shared cluster |
-
-Based on their public documentation. Corrections are welcome.
-
-## More
+---
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Apache License 2.0](LICENSE)

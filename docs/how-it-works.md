@@ -37,7 +37,7 @@ The **janitor** runs every ten minutes. It puts idle environments to sleep, whic
 | Who | May |
 |---|---|
 | Developer | manage their own namespaces, use the shared infra |
-| Waker, janitor | scale workloads and keep notes on them; the janitor also deletes expired environments. Neither can read pods or secrets |
+| Waker, janitor | scale workloads and keep notes on them, read the load of nodes, delete expired environments. They can't read pods or secrets |
 | Webhook | fill in Ingress hosts and the storage class of volumes |
 
 The exact rules are in [platform/](../platform). [SECURITY.md](../SECURITY.md) lists what to know before you use it.
