@@ -252,17 +252,9 @@ func ReplacedError(w kube.Workload) error {
 }
 
 // RefuseReplaced protects a workload on a laptop from a deploy, which would start a second version.
-func RefuseReplaced(k kube.Cluster, repo string) error {
-	repos, err := k.Repos()
-	if err != nil {
-		return err
-	}
-	all, err := k.Workloads()
-	if err != nil {
-		return err
-	}
-	for _, w := range all {
-		if w.ReplacedBy() != "" && slices.Contains(repos[repo].Resources, kube.ResourceName(w.Kind, w.Metadata.Name)) {
+func RefuseReplaced(s kube.State, repo string) error {
+	for _, w := range s.Workloads {
+		if w.ReplacedBy() != "" && slices.Contains(s.Repos[repo].Resources, kube.ResourceName(w.Kind, w.Metadata.Name)) {
 			return ReplacedError(w)
 		}
 	}

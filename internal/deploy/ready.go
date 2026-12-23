@@ -1,10 +1,12 @@
 package deploy
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
@@ -107,14 +109,18 @@ func warnUnprobed(out io.Writer, all []kube.Workload, resources []string) {
 	}
 }
 
-// alreadyRuns reads the cluster for undisturbed. What can't be read is not skipped: the deploy then waits.
-func alreadyRuns(k kube.Cluster, before, after []kube.Workload, resources []string) bool {
-	now, err := k.Time()
-	if err != nil {
-		return false
-	}
-	var l struct{ Items []kube.Pod }
-	return k.Get(&l, "pods") == nil && undisturbed(before, after, l.Items, resources, now)
+// alreadyRuns reads the cluster for undisturbed, and returns the workloads it found. What can't be read is not skipped:
+// the deploy then waits.
+func alreadyRuns(k kube.Cluster, before []kube.Workload, resources []string) (after []kube.Workload, same bool) {
+	var pods struct{ Items []kube.Pod }
+	var now time.Time
+	var failed [3]error
+	var reads sync.WaitGroup // one after the other they take longer than all the rest of this step
+	reads.Go(func() { after, failed[0] = k.Workloads() })
+	reads.Go(func() { now, failed[1] = k.Time() })
+	reads.Go(func() { failed[2] = k.Get(&pods, "pods") })
+	reads.Wait()
+	return after, errors.Join(failed[:]...) == nil && undisturbed(before, after, pods.Items, resources, now)
 }
 
 // awaitReady waits until what a deploy applied really runs. It gives up early when a pod of it keeps crashing.

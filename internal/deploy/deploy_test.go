@@ -1,0 +1,197 @@
+package deploy
+
+import (
+	"encoding/base64"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/kube"
+)
+
+// running is an environment in which shop runs with its infra, and a docker that notes its calls beside those of kubectl.
+func running(t *testing.T, f fake) (dir string) {
+	t.Helper()
+	dir = deployable(t, f)
+	config.Current = config.Config{InfraChart: "oci://x/infra"}
+	f.clock("2030-01-01T00:00:00Z")
+	f.put(kube.InfraState, "shop", `{"needs":["redis"]}`)
+	f.put(kube.InfraState, kube.InfraKey, `{"chart":"oci://x/infra","version":"1.0.0","components":["redis"],"workloads":{"redis":[]}}`)
+	docker := `#!/bin/sh
+printf 'docker %s %s\n' "$1" "$2" >> "` + f.path("calls") + `"
+case "$*" in
+  *"show chart"*) printf 'version: 1.0.0\ndependencies: [{name: x, alias: redis, condition: redis.enabled}]\n';;
+  *metadata-file*) [ -e "` + f.path("late") + `" ] && touch "` + f.path("shop/late") + `"; while [ "$1" != --metadata-file ]; do shift; done; echo '{"containerimage.digest":"sha256:` + strings.Repeat("a", 64) + `"}' > "$2";;
+  */manifests/*) [ -e "` + f.path("gone") + `" ] && exit 88; echo "==> 2030-01-01T00:00:00Z Apply"; echo "deployment.apps/shop unchanged";;
+  *bash*) echo "==> 2030-01-01T00:00:00Z Apply"; echo "deployment.apps/shop unchanged";;
+esac`
+	for name, text := range map[string]string{
+		"docker":            docker,
+		"shop/ploceus.yaml": "name: shop\ninfra: {needs: [redis]}\nbuild: {service: .}\ndeploy: [kubectl apply -k k8s]\n",
+		"shop/Dockerfile":   "FROM scratch\n",
+		"workloads":         `{"kind":"Deployment","metadata":{"name":"shop","uid":"1","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"readyReplicas":1,"updatedReplicas":1}}`,
+		"pods":              `{"metadata":{"name":"shop-1"},"status":{"containerStatuses":[{"ready":true,"state":{"running":{"startedAt":"2026-01-01T00:00:00Z"}}}]}}`,
+	} {
+		if err := os.WriteFile(f.path(name), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// deployed runs a deploy and gives the processes it started, apart from the beats of its record.
+func deployed(t *testing.T, f fake, dir string, o Options) (calls []string, said string) {
+	t.Helper()
+	_ = os.Remove(f.path("calls"))
+	log := LogFile("alpha", "shop")
+	if err := Run(dir, "alpha", o); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(f.calls()), "\n"), string(text)
+}
+
+// Catches: a call that somebody adds later, which makes every deploy slower, or an unchanged one that takes the lock.
+func TestAnUnchangedDeployStartsFewProcesses(t *testing.T) {
+	f := fakeCluster(t)
+	dir := running(t, f)
+	deployed(t, f, dir, Options{})
+	calls, said := deployed(t, f, dir, Options{})
+	if len(calls) > 17 || !strings.Contains(said, "already run") || !strings.Contains(said, "infra 1.0.0: up to date (redis)") {
+		t.Errorf("%d processes. Each one makes every deploy slower: read more in one call, or at the same time\n%s\n%s", len(calls), strings.Join(calls, "\n"), said)
+	}
+}
+
+// Catches: infra that looks up to date while another deploy is changing it, so this one goes on in the middle of that.
+func TestInfraThatSomebodyHoldsIsNotTakenAsUpToDate(t *testing.T) {
+	f := fakeCluster(t)
+	dir := running(t, f)
+	f.put(kube.InfraLock, "since", "2001-01-01T00:00:00Z") // long expired, so this deploy takes it over
+	if calls, _ := deployed(t, f, dir, Options{}); !slices.Contains(calls, "delete configmap "+kube.InfraLock+" --ignore-not-found") {
+		t.Errorf("the lock was passed by:\n%s", strings.Join(calls, "\n"))
+	}
+}
+
+// Catches: a broken record of the infra that blocks the deploy of a repository without infra.
+func TestABrokenInfraRecordLeavesADeployWithoutInfraAlone(t *testing.T) {
+	f := fakeCluster(t)
+	dir := running(t, f)
+	f.put(kube.InfraState, kube.InfraKey, "{")
+	if err := os.WriteFile(f.path("shop/ploceus.yaml"), []byte("name: shop\ndeploy: [echo]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deployed(t, f, dir, Options{})
+}
+
+// built counts the builds of a deploy.
+func built(t *testing.T, f fake, dir string, o Options) (n int) {
+	t.Helper()
+	calls, _ := deployed(t, f, dir, o)
+	for _, c := range calls {
+		if strings.HasPrefix(c, "docker buildx --builder") {
+			n++
+		}
+	}
+	return n
+}
+
+// Catches: a source that is never or always taken as the same, --build without effect, and an image that the registry lost
+// and is deployed anyway.
+func TestTheSameSourceIsBuiltOnce(t *testing.T) {
+	f := fakeCluster(t)
+	dir := running(t, f)
+	for _, step := range []struct {
+		name   string
+		change func()
+		o      Options
+		want   int
+	}{
+		{"the first deploy", func() {}, Options{}, 1},
+		{"the same again", func() {}, Options{}, 0},
+		{"the same once more", func() {}, Options{}, 0},
+		{"--build", func() {}, Options{Build: true}, 1},
+		{"a changed source", func() { f.flag("shop/new") }, Options{}, 1},
+		{"a file saved while it was built", func() { f.flag("late") }, Options{Build: true}, 1},
+		{"that file taken back", func() { f.unflag("late"); f.unflag("shop/late") }, Options{}, 1},
+		{"an image that is gone", func() { f.flag("gone") }, Options{}, 1},
+	} {
+		step.change()
+		if got := built(t, f, dir, step.o); got != step.want {
+			t.Errorf("%s: %d builds", step.name, got)
+		}
+	}
+}
+
+// Catches: a build argument, a value behind one, the target or the platform that is left out of the comparison, so that
+// another value ships the old image.
+func TestWhatTheBuilderIsAskedCounts(t *testing.T) {
+	f := fakeCluster(t)
+	dir := running(t, f)
+	config.Current.Variables = map[string]string{"TOKEN": "token"}
+	secret := func(value string) {
+		f.write(t, "secret", `{"data":{"TOKEN":"`+base64.StdEncoding.EncodeToString([]byte(value))+`"}}`)
+	}
+	manifest := func(more, target string) { // not part of the build's folder, so only what it says counts
+		f.write(t, "shop/ploceus.yaml", "name: shop\nbuild: {service: {args: [FROM_ENV, A=$TOKEN"+more+"], target: "+target+"}}\ndeploy: [echo]\n")
+	}
+	f.write(t, "shop/.dockerignore", "ploceus.yaml\n")
+	t.Setenv("FROM_ENV", "1")
+	t.Setenv("DOCKER_DEFAULT_PLATFORM", "linux/amd64")
+	secret("one")
+	manifest("", "one")
+	for _, step := range []struct {
+		name   string
+		change func()
+		want   int
+	}{
+		{"the first deploy", func() {}, 1},
+		{"the same again", func() {}, 0},
+		{"another argument", func() { manifest(", B=2", "one") }, 1},
+		{"another target", func() { manifest(", B=2", "two") }, 1},
+		{"another value in the environment", func() { t.Setenv("FROM_ENV", "2") }, 1},
+		{"that value set to nothing", func() { t.Setenv("FROM_ENV", "") }, 1},
+		{"that value not set at all", func() {
+			if err := os.Unsetenv("FROM_ENV"); err != nil {
+				t.Fatal(err)
+			}
+		}, 1},
+		{"another value in the vault", func() { secret("two") }, 1},
+		{"another platform", func() { t.Setenv("DOCKER_DEFAULT_PLATFORM", "linux/arm64") }, 1},
+	} {
+		step.change()
+		if got := built(t, f, dir, Options{}); got != step.want {
+			t.Errorf("%s: %d builds", step.name, got)
+		}
+	}
+}
+
+// Catches: a reuse that renews the age of the image, so that whoever deploys daily never gets a newer base image.
+func TestAReusedImageKeepsItsAge(t *testing.T) {
+	f := fakeCluster(t)
+	dir := running(t, f)
+	deployed(t, f, dir, Options{})
+	recorded := func() kube.Repo {
+		t.Helper()
+		repos, err := f.k.Repos()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return repos["shop"]
+	}
+	repo := recorded()
+	build := repo.Builds["service"]
+	build.At = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	repo.Builds["service"] = build
+	if err := f.k.RecordRepo("shop", &repo); err != nil {
+		t.Fatal(err)
+	}
+	if n, after := built(t, f, dir, Options{}), recorded().Builds["service"]; n != 0 || after != build {
+		t.Errorf("%d builds, %+v became %+v", n, build, after)
+	}
+}

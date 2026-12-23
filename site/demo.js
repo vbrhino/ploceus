@@ -159,7 +159,9 @@ function deploy(env, r, ref) {
   if (r.needs.some(n => sharedParts.includes(n))) todo.push([0, "infra shared: " + sharedParts.join(", ")]);
   if (woken) todo.push([0.3, "==> Wake what this needs"]);
   todo.push([0, () => !scaled(env).some(w => w.infra ? needsPart(r.name, w) && (w.queued || w.waking) : w.repo === r.name && w.queued)]);
-  todo.push([0.3, "==> Build service"], [0.7, "#1 load build definition from Dockerfile"], [1.2, "#5 [build 2/3] COPY . ."], [1.6, "#6 [build 3/3] RUN make"], [2, "#8 pushing " + image + ":dev"],
+  const build = same ? [[0.1, "same source as the last build, so not built again; ploceus deploy --build builds anyway"]]
+    : [[0.7, "#1 load build definition from Dockerfile"], [1.2, "#5 [build 2/3] COPY . ."], [1.6, "#6 [build 3/3] RUN make"], [2, "#8 pushing " + image + ":dev"]];
+  todo.push([0.3, "==> Build service"], ...build,
     [0.8, "==> Start the deploy commands"], [0.4, "==> Set the image"], [0, "+ cd k8s && kustomize edit set image service=${PLOCEUS_BUILD_SERVICE_IMAGE}"],
     [0.6, "==> Apply"], [0, "+ kubectl apply -k k8s"], ...apps.flatMap(a => [[0.2, `service/${a} ${same ? "unchanged" : "configured"}`], [0, `deployment.apps/${a} ${same ? "unchanged" : "configured"}`]]),
     [0.2, () => { env.deploys[r.name].applied = true; same ? env.repos[r.name].at = iso(Date.now()) : putRepo(env, r, ref, Date.now(), 5000, attempt.commit); }], [0, "==> Wait until it runs"],

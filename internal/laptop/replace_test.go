@@ -609,10 +609,13 @@ func TestReplaceAndGiveBack(t *testing.T) {
 			if _, err := prepareReplace(k, io.Discard, "shop", []string{"sh"}, nil); err == nil || !strings.Contains(err.Error(), "since 20") {
 				t.Errorf("a second session: %v", err)
 			}
-			if err := lease.RefuseReplaced(k, "store"); err == nil || !strings.Contains(err.Error(), "shop runs on laptop") {
+			state := kube.State{}
+			state.Workloads, _ = k.Workloads()
+			state.Repos, _ = k.Repos()
+			if err := lease.RefuseReplaced(state, "store"); err == nil || !strings.Contains(err.Error(), "shop runs on laptop") {
 				t.Errorf("deploy over a replaced workload: %v", err)
 			}
-			if err := lease.RefuseReplaced(k, "other"); err != nil {
+			if err := lease.RefuseReplaced(state, "other"); err != nil {
 				t.Errorf("deploy of another repo: %v", err)
 			}
 		}

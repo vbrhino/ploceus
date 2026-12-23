@@ -15,6 +15,14 @@ type Repo struct {
 	Created   string   `json:"created"`
 	Manifest  string   `json:"manifest"`
 	Resources []string `json:"resources"`
+	// What the last image of every entry under build was made from. Only who may change the environment can write it.
+	Builds map[string]Build `json:"builds,omitempty"`
+}
+
+type Build struct {
+	Source string `json:"source"` // empty when nobody knows what is in the image
+	Digest string `json:"digest"`
+	At     string `json:"at"`
 }
 
 func (k Cluster) Repos() (map[string]Repo, error) {
@@ -22,8 +30,12 @@ func (k Cluster) Repos() (map[string]Repo, error) {
 	if err := k.Get(&cm, "configmap", ReposState); err != nil {
 		return nil, err
 	}
+	return readRepos(cm.Data)
+}
+
+func readRepos(data map[string]string) (map[string]Repo, error) {
 	all := map[string]Repo{}
-	for name, raw := range cm.Data {
+	for name, raw := range data {
 		var r Repo
 		if err := json.Unmarshal([]byte(raw), &r); err != nil {
 			return nil, fmt.Errorf("%s/%s: %w", ReposState, name, err)
@@ -54,6 +66,7 @@ func (k Cluster) RecordRepo(name string, record *Repo) error {
 const (
 	InfraState = "ploceus-infra"
 	InfraKey   = "_applied"
+	InfraLock  = "ploceus-infra-lock"
 )
 
 // Needs is what one repo declares in ploceus.yaml under infra. No version means: the latest release.
@@ -75,12 +88,16 @@ type Applied struct {
 
 func (k Cluster) Infra() (map[string]Needs, Applied, error) {
 	var cm struct{ Data map[string]string }
+	if err := k.Get(&cm, "configmap", InfraState); err != nil {
+		return nil, Applied{}, err
+	}
+	return readInfra(cm.Data)
+}
+
+func readInfra(data map[string]string) (map[string]Needs, Applied, error) {
 	var current Applied
 	consumers := map[string]Needs{}
-	if err := k.Get(&cm, "configmap", InfraState); err != nil {
-		return nil, current, err
-	}
-	for key, raw := range cm.Data {
+	for key, raw := range data {
 		var n Needs
 		var err error
 		if key == InfraKey {
@@ -93,6 +110,60 @@ func (k Cluster) Infra() (map[string]Needs, Applied, error) {
 		}
 	}
 	return consumers, current, nil
+}
+
+// State is what a deploy decides on, read with one call.
+type State struct {
+	Repos     map[string]Repo
+	Consumers map[string]Needs // nil, as Applied is empty, when the record of the infra can't be read
+	Applied   Applied
+	InfraBusy bool // somebody holds the lock on infra
+	Workloads []Workload
+}
+
+func (k Cluster) State() (State, error) {
+	var l struct{ Items []json.RawMessage }
+	var s State
+	if err := k.Get(&l, "configmaps,deployments,statefulsets"); err != nil {
+		return s, err
+	}
+	data := map[string]map[string]string{}
+	for _, raw := range l.Items {
+		var o struct {
+			Kind     string
+			Metadata struct{ Name string }
+			Data     map[string]string
+		}
+		if err := json.Unmarshal(raw, &o); err != nil {
+			return s, err
+		}
+		if o.Kind == "ConfigMap" {
+			data[o.Metadata.Name] = o.Data
+			continue
+		}
+		var w Workload
+		if err := json.Unmarshal(raw, &w); err != nil {
+			return s, err
+		}
+		s.Workloads = append(s.Workloads, w)
+	}
+	repos, found := data[ReposState] // empty is fine, missing is not
+	if !found {
+		return s, fmt.Errorf("the environment has no ConfigMap %s", ReposState)
+	}
+	var err error
+	if s.Repos, err = readRepos(repos); err != nil {
+		return s, err
+	}
+	_, s.InfraBusy = data[InfraLock]
+	// A repository without infra deploys also when this record is broken; whoever needs it reads it again and says why.
+	if infra, found := data[InfraState]; found {
+		consumers, applied, err := readInfra(infra)
+		if err == nil {
+			s.Consumers, s.Applied = consumers, applied
+		}
+	}
+	return s, nil
 }
 
 func (k Cluster) RecordInfra(repo string, mine *Needs, state Applied) error {

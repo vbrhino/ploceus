@@ -180,11 +180,12 @@ assert.match((await ask("jobs/" + id + "?from=0")).text, /note: orders-worker: n
 assert.deepEqual((await apps()).filter(x => x.noProbe).map(x => x.name), ["orders-worker"]); // Catches: a demo that shows no note or no mark.
 assert.deepEqual([(await env(ns)).deploys.orders.state, (await env(ns)).deploys.orders.applied], ["done", true]);
 assert((await apps()).every(x => x.ready === 1));
-// A second deploy of the same branch skips the wait, another branch does not.
+// A second deploy of the same branch skips the build and the wait, another branch does not.
 for (const [ref, skips] of [["main", true], ["other", false]]) {
   const { id } = await ask("environments/" + ns, { action: "deploy", repo: "orders", ref });
   await pass(90, async () => !(await ask("jobs/" + id + "?from=0")).running);
-  assert.equal((await ask("jobs/" + id + "?from=0")).text.includes("already run"), skips, ref);
+  const { text } = await ask("jobs/" + id + "?from=0");
+  assert.deepEqual([text.includes("not built again"), text.includes("already run")], [skips, skips], ref);
 }
 // Catches: a demo without times after a deploy or a wake.
 const measured = await env(ns);

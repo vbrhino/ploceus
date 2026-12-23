@@ -36,6 +36,7 @@ const usage = `ploceus <command> [args] [flags]
   check  <dir>...                       is this ploceus.yaml valid?
   deploy <dir>  -n <ns>                 infra it needs first, then build, push and run the deploy section
       [--ref branch]                    another branch than the working copy; HEAD is the last commit
+      [--build]                         build, also when the source is the same
       [--until-eof]                     stop after the step it is in when stdin closes, for programs that start it
   push   [dir] [-n ns] [--watch]        deploy the last commit of this repo; --watch does it for every new commit
   connect -n <ns>                       every service of the environment on localhost
@@ -92,6 +93,7 @@ func dispatch(args []string, out io.Writer) error {
 	yes := fs.Bool("yes", false, "")
 	dep := deploy.Options{}
 	fs.StringVar(&dep.Ref, "ref", "", "")
+	fs.BoolVar(&dep.Build, "build", false, "")
 	untilEOF := fs.Bool("until-eof", false, "")
 	readOnly := fs.Bool("read-only", false, "")
 	version := fs.String("version", "", "")

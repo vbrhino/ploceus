@@ -218,12 +218,12 @@ func TestACancelEndsTheWaitForTheLock(t *testing.T) {
 	f := fakeCluster(t)
 	stops(t).Store(true)
 	since := kube.Now()
-	f.put(infraLock, "since", since)
+	f.put(kube.InfraLock, "since", since)
 	done := make(chan error, 1)
 	go func() { _, err := lock(f.k, "shop"); done <- err }()
 	select {
 	case err := <-done:
-		if held, _ := f.load(infraLock); !errors.Is(err, stop.ErrStopped) || held.Data["since"] != since {
+		if held, _ := f.load(kube.InfraLock); !errors.Is(err, stop.ErrStopped) || held.Data["since"] != since {
 			t.Errorf("%v, %v", err, held.Data)
 		}
 	case <-time.After(10 * time.Second):
@@ -456,11 +456,12 @@ func TestReasonOfAFailedToolHoldsNoOutput(t *testing.T) {
 	k := kube.Cluster{NS: "alpha"}
 	_, patch := k.Run(nil, "patch")
 	_, show := resolve(k, nil)
+	_, build := buildImage(k, dir, "alpha/app", buildSpec{}, nil)
 	for want, err := range map[string]error{
 		"kubectl patch failed":          fmt.Errorf("infra: %w", patch),
 		"the infra chart can't be read": show,
 		"Helm can't roll out the infra": rollOut(k, chart{}, nil, nil),
-		"docker buildx create failed":   (&manifest{}).buildImage(k, "app", buildSpec{}, nil),
+		"docker buildx create failed":   build,
 	} {
 		if got := reasonOf(err, nil); got != want {
 			t.Errorf("%q, want %q", got, want)

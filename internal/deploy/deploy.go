@@ -24,6 +24,9 @@ import (
 
 // deployScript works on a copy, because the deploy commands rewrite k8s files in place.
 const deployScript = `set -euo pipefail
+for image in $1; do # before anything is printed: the exit code then says that these have to be built again
+  [ "$(curl -sI -m 5 -o /dev/null -w '%{http_code}' -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' "$image")" = 200 ] || exit 88
+done; shift
 mkdir -p /work && cd /work
 tar -C /src --exclude=./.git --exclude=node_modules --exclude=target -cf - . | tar -xf -
 export PLOCEUS_ENV=/tmp/ploceus.env; touch "$PLOCEUS_ENV"
@@ -34,7 +37,12 @@ while [ $# -gt 0 ]; do
   bash -eo pipefail -c "$c"
 done`
 
+const imageGoneCode = 88 // as in deployScript
+
+var errImageGone = errors.New("the registry doesn't have the last image any more")
+
 type Options struct {
+	Build bool   // also when the source is the same
 	Ref   string // what to deploy; empty is the working copy
 	label string // the name to show for it, when that differs
 }
@@ -124,26 +132,25 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt
 	if len(m.issues) > 0 {
 		return errors.New(strings.Join(m.issues, "; "))
 	}
-	if err := lease.RefuseReplaced(k, m.name); err != nil {
-		return err
-	}
 	if stopAsked() { // a deploy that is cancelled wakes nothing
 		return stop.ErrStopped
 	}
-	if err := k.Touch(); err != nil {
+	if err := k.Touch(); err != nil { // before reading: from here on the janitor leaves the environment awake
 		return err
 	}
-	repos, err := k.Repos()
+	state, err := m.look(k)
 	if err != nil {
 		return err
 	}
-	wakeFor := m.name // only this repo and the infra; what else sleeps can go on sleeping
-	if _, known := repos[m.name]; !known {
-		wakeFor = wake.InfraOnly
-	}
-	woken, err := wake.Request(k, wakeFor)
-	if err != nil {
-		return err
+	woken, waiting := 0, slices.ContainsFunc(state.Workloads, wake.Unsettled)
+	if waiting {
+		wakeFor := m.name // only this repo and the infra; what else sleeps can go on sleeping
+		if _, known := state.Repos[m.name]; !known {
+			wakeFor = wake.InfraOnly
+		}
+		if woken, err = wake.Request(k, wakeFor); err != nil {
+			return err
+		}
 	}
 	vars, err := variables(k)
 	if err != nil {
@@ -154,34 +161,80 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt
 	vars["PLOCEUS_GIT_COMMIT"] = commit
 	fmt.Fprintf(output, "%d images, %d deploy commands\n", len(m.build), len(m.deploy))
 	a.infra = true
-	if err := m.ensureInfra(k, vars); err != nil {
+	changed, err := m.ensureInfra(k, state, vars)
+	if err != nil {
 		return err
 	}
 	a.infra = false
-	if err := m.awaitNeeds(k, woken); err != nil {
+	if waiting || changed { // else nothing is queued or starting
+		if err := m.awaitNeeds(k, woken); err != nil {
+			return err
+		}
+	}
+	last := state.Repos[m.name].Builds
+	if o.Build {
+		last = nil
+	}
+	builds, state, log, err := m.release(k, vars, a, last) // the state is read again: building takes a while
+	if err != nil {
 		return err
 	}
-	for _, name := range slices.Sorted(maps.Keys(m.build)) {
+	step("Wait until it runs") // before the record: writing it is no part of the last command
+	created, resources := kube.Now(), appliedResources(log)
+	if known := state.Repos[m.name].Created; known != "" {
+		created = known
+	}
+	if err := k.RecordRepo(m.name, &kube.Repo{Commit: commit, Ref: o.shown(), Created: created, At: kube.Now(),
+		Manifest: m.text, Resources: resources, Builds: builds}); err != nil {
+		return err
+	}
+	a.applied = true
+	after, same := alreadyRuns(k, state.Workloads, resources)
+	warnUnprobed(output, after, resources)
+	if !stopAsked() && same {
+		fmt.Fprintln(output, "no deployment or statefulset changed, and they already run")
+		return nil
+	}
+	return awaitReady(k, output, resources)
+}
+
+// look reads what a deploy decides on, and refuses one that would start a second version beside a laptop.
+func (m *manifest) look(k kube.Cluster) (kube.State, error) {
+	state, err := k.State()
+	if err != nil {
+		return state, err
+	}
+	return state, lease.RefuseReplaced(state, m.name)
+}
+
+// release builds what changed and runs the deploy commands. An image that the registry lost is built again.
+func (m *manifest) release(k kube.Cluster, vars map[string]string, a *attempt, last map[string]kube.Build) (builds map[string]kube.Build, state kube.State, printed string, err error) {
+	for ; ; last = nil { // without the last ones nothing is reused, so there is no third round
+		var reused []string
+		if builds, reused, err = m.images(k, vars, last); err != nil {
+			return nil, state, "", err
+		}
 		if stopAsked() {
-			return stop.ErrStopped
+			return nil, state, "", stop.ErrStopped
 		}
-		step("Build " + name)
-		if err := m.buildImage(k, name, m.build[name], vars); err != nil {
-			return fmt.Errorf("build %s: %w", name, err)
+		state, printed, err = m.runCommands(k, vars, a, reused)
+		if !errors.Is(err, errImageGone) {
+			return builds, state, printed, err
 		}
+		fmt.Fprintf(output, "%v, so it is built again\n", err)
 	}
-	if stopAsked() {
-		return stop.ErrStopped
-	}
-	if err := lease.RefuseReplaced(k, m.name); err != nil { // building takes a while
-		return err
-	}
+}
+
+// runCommands runs the deploy section. It returns the environment as it was right before, and what the commands printed.
+func (m *manifest) runCommands(k kube.Cluster, vars map[string]string, a *attempt, reused []string) (state kube.State, printed string, err error) {
 	step("Start the deploy commands")
-	before, _ := k.Workloads() // unreadable: nothing counts as unchanged
-	if err := a.stillOurs(); err != nil {
-		return err
+	if state, err = m.look(k); err != nil {
+		return state, "", err
 	}
-	args := []string{"bash", "-c", deployScript, "deploy"}
+	if err := a.stillOurs(); err != nil {
+		return state, "", err
+	}
+	args := []string{"bash", "-c", deployScript, "deploy", strings.Join(reused, " ")}
 	for i, command := range m.deploy {
 		args = append(args, m.deployNames[i], command)
 	}
@@ -189,25 +242,13 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt
 	cmd := toolbox(k, []string{"-v", m.dir + ":/src:ro"}, vars, args...)
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(output, &log, watch), output
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("deploy command%s: %w", m.failedStep(log.String()), err)
+		var exit *exec.ExitError
+		if len(reused) > 0 && log.Len() == 0 && errors.As(err, &exit) && exit.ExitCode() == imageGoneCode {
+			return state, "", errImageGone
+		}
+		return state, "", fmt.Errorf("deploy command%s: %w", m.failedStep(log.String()), err)
 	}
-	step("Wait until it runs") // before the record: writing it is no part of the last command
-	created, resources := kube.Now(), appliedResources(log.String())
-	if repos, err := k.Repos(); err == nil && repos[m.name].Created != "" {
-		created = repos[m.name].Created
-	}
-	if err := k.RecordRepo(m.name, &kube.Repo{Commit: commit, Ref: o.shown(), Created: created, At: kube.Now(),
-		Manifest: m.text, Resources: resources}); err != nil {
-		return err
-	}
-	a.applied = true
-	after, _ := k.Workloads() // unreadable: nothing to warn about, and nothing counts as unchanged
-	warnUnprobed(output, after, resources)
-	if !stopAsked() && alreadyRuns(k, before, after, resources) {
-		fmt.Fprintln(output, "no deployment or statefulset changed, and they already run")
-		return nil
-	}
-	return awaitReady(k, output, resources)
+	return state, log.String(), nil
 }
 
 // awaitNeeds waits for what this deploy needs, also when somebody else woke it. Without an infra section and with nothing
@@ -261,47 +302,107 @@ func variables(k kube.Cluster) (map[string]string, error) {
 	return vars, nil
 }
 
+// images gives every entry under build its image. It builds, unless the last one here was made from the same source;
+// those also come back as addresses to look up in the registry, which only the cluster network reaches.
+func (m *manifest) images(k kube.Cluster, vars map[string]string, last map[string]kube.Build) (all map[string]kube.Build, reused []string, err error) {
+	all = map[string]kube.Build{}
+	for _, name := range slices.Sorted(maps.Keys(m.build)) {
+		if stopAsked() {
+			return nil, nil, stop.ErrStopped
+		}
+		step("Build " + name)
+		b, repo := m.build[name], k.NS+"/"+strings.ToLower(m.name)+"-"+strings.ToLower(name)
+		args, context := b.expand(vars), filepath.Join(m.dir, b.context)
+		how := append([]string{builder, registry, repo, b.target, b.dockerfile, os.Getenv("DOCKER_DEFAULT_PLATFORM"), os.Getenv("SOURCE_DATE_EPOCH")}, inherited(args)...)
+		source, err := fingerprint(context, b, how)
+		if err != nil {
+			source = "" // the builder tells when something is wrong with it
+		}
+		build := last[name]
+		if reusable(build, source, time.Now()) {
+			fmt.Fprintln(output, "same source as the last build, so not built again; ploceus deploy --build builds anyway")
+			reused = append(reused, registryURL()+"/v2/"+repo+"/manifests/"+build.Digest)
+		} else {
+			digest, err := buildImage(k, context, repo, b, args)
+			if err != nil {
+				return nil, nil, fmt.Errorf("build %s: %w", name, err)
+			}
+			build = kube.Build{Digest: digest, At: kube.Now()}
+			// Somebody may have saved a file while it was built: then nobody knows what is in the image.
+			if again, err := fingerprint(context, b, how); err == nil && again == source {
+				build.Source = source
+			}
+		}
+		all[name] = build
+		prefix := "PLOCEUS_BUILD_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_"
+		vars[prefix+"REGISTRY"], vars[prefix+"REPOSITORY"], vars[prefix+"SHA"] = registry, repo, build.Digest
+		vars[prefix+"IMAGE"] = registry + "/" + repo + "@" + build.Digest
+	}
+	return all, reused, nil
+}
+
+func (b buildSpec) expand(vars map[string]string) (args []string) {
+	for _, a := range b.args {
+		args = append(args, os.Expand(a, func(v string) string { return vars[v] }))
+	}
+	return args
+}
+
+// inherited gives an argument without a value the one that docker takes from the environment. One that isn't set there
+// stays without: docker then leaves it out, which is something else than empty.
+func inherited(args []string) (all []string) {
+	for _, a := range args {
+		if value, set := os.LookupEnv(a); set && !strings.Contains(a, "=") {
+			a += "=" + value
+		}
+		all = append(all, a)
+	}
+	return all
+}
+
+func registryURL() string {
+	if config.Env("PLOCEUS_PLAIN_HTTP", "true") == "true" {
+		return "http://" + registry
+	}
+	return "https://" + registry
+}
+
 // buildImage builds on the cluster and exports the image by digest: unchanged content means no new rollout.
-func (m *manifest) buildImage(k kube.Cluster, name string, b buildSpec, vars map[string]string) error {
-	repo := k.NS + "/" + strings.ToLower(m.name) + "-" + strings.ToLower(name)
+func buildImage(k kube.Cluster, context, repo string, b buildSpec, values []string) (digest string, err error) {
 	meta := filepath.Join(config.Home(), fmt.Sprintf("build-%d.json", os.Getpid()))
 	defer os.Remove(meta)
 	environ := append(k.Environ(), "BUILDX_CONFIG="+filepath.Join(config.Home(), "buildx"))
 	create := exec.Command("docker", "buildx", "create", "--name", "ploceus", "--driver", "remote", builder)
 	create.Env = environ
 	if out, err := create.CombinedOutput(); err != nil && !strings.Contains(string(out), "existing instance") {
-		return kube.Quoted{Summary: "docker buildx create failed", Text: string(out)}
+		return "", kube.Quoted{Summary: "docker buildx create failed", Text: string(out)}
 	}
-	context := filepath.Join(m.dir, b.context)
 	args := []string{"buildx", "--builder", "ploceus", "build", context, "-f", filepath.Join(context, b.dockerfile),
 		"--provenance=false", "--metadata-file", meta, "--progress=plain",
 		"--output", "type=image,push=true,name=" + registry + "/" + repo + ":dev"}
 	if b.target != "" {
 		args = append(args, "--target", b.target)
 	}
-	for _, a := range b.args {
-		args = append(args, "--build-arg", os.Expand(a, func(v string) string { return vars[v] }))
+	for _, a := range values {
+		args = append(args, "--build-arg", a)
 	}
 	cmd := exec.Command("docker", args...)
 	cmd.Env = environ
 	if err := stream(cmd); err != nil {
-		return err
+		return "", err
 	}
 	raw, err := os.ReadFile(meta)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var result struct {
 		Digest string `json:"containerimage.digest"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return fmt.Errorf("build result: %w", err)
+		return "", fmt.Errorf("build result: %w", err)
 	}
 	if result.Digest == "" {
-		return errors.New("no digest in build result")
+		return "", errors.New("no digest in build result")
 	}
-	prefix := "PLOCEUS_BUILD_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_"
-	vars[prefix+"REGISTRY"], vars[prefix+"REPOSITORY"], vars[prefix+"SHA"] = registry, repo, result.Digest
-	vars[prefix+"IMAGE"] = registry + "/" + repo + "@" + result.Digest
-	return nil
+	return result.Digest, nil
 }

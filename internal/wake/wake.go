@@ -318,6 +318,11 @@ func Run() error {
 	}
 }
 
+// Unsettled says whether Request or Await has anything to do for this workload.
+func Unsettled(w kube.Workload) bool {
+	return w.Asleep() || w.Waking() || w.Metadata.Annotations[kube.StayKey] != ""
+}
+
 // Request queues the sleeping workloads of one repo and the infra it needs, or of the whole environment.
 func Request(k kube.Cluster, repo string) (int, error) {
 	use, err := ReadInfraUse(k) // when that fails, the whole environment can still wake: every service then waits for all infra

@@ -9,9 +9,11 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -24,7 +26,6 @@ import (
 )
 
 const (
-	infraLock   = "ploceus-infra-lock"
 	requiresKey = "ploceus.dev/requires"
 	helmTimeout = 10 * time.Minute
 	lockExpiry  = wake.Timeout + helmTimeout + 5*time.Minute // a deploy can wait and roll out inside the lock
@@ -98,20 +99,20 @@ func lock(k kube.Cluster, repo string) (func(), error) {
 		if stopAsked() { // another deploy can hold it for half an hour
 			return nil, stop.ErrStopped
 		}
-		_, err := k.Run(nil, "create", "configmap", infraLock, "--from-literal=by="+repo, "--from-literal=since="+kube.Now())
+		_, err := k.Run(nil, "create", "configmap", kube.InfraLock, "--from-literal=by="+repo, "--from-literal=since="+kube.Now())
 		if err == nil {
-			return func() { _, _ = k.Run(nil, "delete", "configmap", infraLock, "--ignore-not-found") }, nil
+			return func() { _, _ = k.Run(nil, "delete", "configmap", kube.InfraLock, "--ignore-not-found") }, nil
 		}
 		if !strings.Contains(err.Error(), "already exists") {
 			return nil, err
 		}
 		var held struct{ Data map[string]string }
-		if k.Get(&held, "configmap", infraLock) != nil {
+		if k.Get(&held, "configmap", kube.InfraLock) != nil {
 			continue // released in the meantime
 		}
 		since, _ := time.Parse(time.RFC3339, held.Data["since"])
 		if time.Since(since) > lockExpiry {
-			_, _ = k.Run(nil, "delete", "configmap", infraLock, "--ignore-not-found")
+			_, _ = k.Run(nil, "delete", "configmap", kube.InfraLock, "--ignore-not-found")
 			continue
 		}
 		if attempt == 0 {
@@ -123,12 +124,36 @@ func lock(k kube.Cluster, repo string) (func(), error) {
 
 // ensureInfra brings the environment's shared infra to what all its repos need together, before this repo is deployed.
 // A repo that says nothing about infra changes nothing; "needs: []" gives up what it asked for earlier.
-func (m *manifest) ensureInfra(k kube.Cluster, vars map[string]string) error {
+// It says whether the infra may have changed: what is up to date is seen without the lock and without a write.
+func (m *manifest) ensureInfra(k kube.Cluster, s kube.State, vars map[string]string) (changed bool, err error) {
 	if m.infra == nil {
-		return nil
+		return false, nil
 	}
 	step("Prepare infra")
-	return applyInfra(k, m.name, m.infra, vars)
+	mine, registered := s.Consumers[m.name]
+	// Without the list of workloads there is something to write, and behind a lock somebody is changing it.
+	if registered && !s.InfraBusy && s.Applied.Workloads != nil && reflect.DeepEqual(mine, *m.infra) {
+		c, next, _, err := decideInfra(k, s.Consumers, s.Applied)
+		if err != nil {
+			return false, err
+		}
+		if sameInfra(s.Applied, next) {
+			upToDate(c, next)
+			sayShared(next.Shared)
+			return false, nil
+		}
+	}
+	return true, applyInfra(k, m.name, m.infra, vars)
+}
+
+func upToDate(c chart, next kube.Applied) {
+	fmt.Fprintf(output, "infra %s: up to date (%s)\n", c.Version, strings.Join(next.Components, ", "))
+}
+
+func sayShared(shared []string) {
+	if len(shared) > 0 {
+		fmt.Fprintf(output, "infra shared: %s\n", strings.Join(shared, ", "))
+	}
 }
 
 func applyInfra(k kube.Cluster, repo string, mine *kube.Needs, vars map[string]string) error {
@@ -162,7 +187,7 @@ func applyInfra(k kube.Cluster, repo string, mine *kube.Needs, vars map[string]s
 	}
 	components, shared := next.Components, next.Shared
 	if sameInfra(current, next) {
-		fmt.Fprintf(output, "infra %s: up to date (%s)\n", c.Version, strings.Join(components, ", "))
+		upToDate(c, next)
 	} else {
 		if mine != nil { // Helm may set replicas, and that would pass the wake queue
 			if err := wake.Await(k, output, wake.QueuedInfra); err != nil {
@@ -193,15 +218,18 @@ func applyInfra(k kube.Cluster, repo string, mine *kube.Needs, vars map[string]s
 			fmt.Fprintf(output, "infra: services will wait for all of it, because its parts can't be read: %v\n", err)
 		}
 	}
-	if len(shared) > 0 {
-		fmt.Fprintf(output, "infra shared: %s\n", strings.Join(shared, ", "))
-	}
+	sayShared(shared)
 	return k.RecordInfra(repo, mine, next)
 }
 
 // decideInfra works out what all repos need together and what is shared of it: the chart, the state to reach and the aliases.
 func decideInfra(k kube.Cluster, consumers map[string]kube.Needs, current kube.Applied) (c chart, next kube.Applied, aliases []string, err error) {
+	var running map[string][]string
+	var unshared error
+	var beside sync.WaitGroup
+	beside.Go(func() { running, unshared = sharedInstalled(k) })
 	c, err = resolve(k, consumers)
+	beside.Wait()
 	if err != nil {
 		return c, next, nil, err
 	}
@@ -209,9 +237,8 @@ func decideInfra(k kube.Cluster, consumers map[string]kube.Needs, current kube.A
 	if err != nil {
 		return c, next, nil, err
 	}
-	running, err := sharedInstalled(k)
-	if err != nil {
-		return c, next, nil, err
+	if unshared != nil {
+		return c, next, nil, unshared
 	}
 	components, shared := split(components, consumers, running)
 	for _, name := range shared {

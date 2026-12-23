@@ -194,3 +194,21 @@ func TestWakeRetriesWhenAWorkloadChangedMeanwhile(t *testing.T) {
 		t.Errorf("a conflict must be tried again, saw %d patches", got)
 	}
 }
+
+// Catches: a deploy that skips the wake request although there is something for it to do, such as a mark that keeps a
+// service asleep after it is given back.
+func TestWhatIsUnsettled(t *testing.T) {
+	for name, c := range map[string]struct {
+		annotations string
+		want        bool
+	}{
+		"asleep":      {`"` + kube.ReplicasKey + `":"1"`, true},
+		"waking":      {`"` + kube.WakingKey + `":"x"`, true},
+		"stay asleep": {`"` + kube.StayKey + `":"true"`, true},
+		"awake":       {``, false},
+	} {
+		if got := Unsettled(workloadOf(t, `{"metadata":{"annotations":{`+c.annotations+`}}}`)); got != c.want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
+}

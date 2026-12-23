@@ -54,6 +54,15 @@ service() {
   is "an unchanged deploy succeeds without waiting" "$?$(grep -c 'no deployment or statefulset changed, and they already run' "$T/deploy3-$R.log")" 01
   is "a deploy says what took the time, its commands included, and it adds up" "$(awk '/^took /{t=$2} /^ +[0-9.]+ s  /{s+=$1} / s  Fill in the image/{n++} END{d=s-t; print n, (t>0 && d<0.05 && d>-0.05)}' "$T/deploy3-$R.log")" "1 1"
 
+  # The last digit: the registry was asked and has it. Without it every deploy would build again and nobody would notice.
+  is "the same source isn't built again, a changed one is" "$(grep -c 'not built again' "$T/deploy2-$R.log")$(grep -c 'not built again' "$T/deploy3-$R.log")$(grep -c "registry doesn't have" "$T/deploy3-$R.log")" 010
+  # The registry refuses deletions, so the record gets a digest that it can't have.
+  kubectl -n "$ns" patch cm ploceus-repos --type=merge -p "$(kubectl -n "$ns" get cm ploceus-repos -o json | jq -c --arg d "sha256:$(printf '0%.0s' $(seq 64))" '{data:{hello:(.data.hello|fromjson|.builds.service.digest=$d|tojson)}}')" >/dev/null
+  $P deploy "$src" -n "$ns" > "$T/deploy4-$R.log" 2>&1
+  is "an image that is gone from the registry is built again" "$?$(grep -c "registry doesn't have" "$T/deploy4-$R.log")" 01
+  $P deploy "$src" -n "$ns" --build > "$T/deploy5-$R.log" 2>&1
+  is "--build builds the same source" "$?$(grep -c 'not built again' "$T/deploy5-$R.log")" 00
+
   local before killed; before=$(kubectl -n "$ns" get cm ploceus-repos -o jsonpath='{.data.hello}')
   last() { kubectl -n "$ns" get cm ploceus-deploys -o jsonpath="{.data.$1}"; }
   printf 'name: hello\ndeploy:\n  - name: Break dummy-token-from-mock-vault\n    command: echo "$DEMO_TOKEN"; exit 4\n' > "$src/ploceus.yaml"
@@ -578,7 +587,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=18 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=14 ui=34 mcp=31 cleanup=2; do
+for e in service=21 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=14 ui=34 mcp=31 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,cleanup}.out | grep -E '^(PASS|FAIL)'

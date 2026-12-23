@@ -98,6 +98,35 @@ func (f fake) calls() string {
 	return string(b)
 }
 
+// read gives what a test wrote in a file of the fake, nothing when it didn't.
+func (f fake) read(name string) string {
+	b, _ := os.ReadFile(f.path(name))
+	return string(b)
+}
+
+func (f fake) write(t *testing.T, name, text string) {
+	t.Helper()
+	if err := os.WriteFile(f.path(name), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// list is every ConfigMap, followed by the workloads.
+func (f fake) list() {
+	var items []string
+	files, _ := filepath.Glob(f.path("cm-*"))
+	for _, file := range files {
+		name := strings.TrimPrefix(filepath.Base(file), "cm-")
+		cm, _ := f.load(name)
+		raw, _ := json.Marshal(map[string]any{"kind": "ConfigMap", "metadata": map[string]string{"name": name}, "data": cm.Data})
+		items = append(items, string(raw))
+	}
+	if workloads := f.read("workloads"); workloads != "" {
+		items = append(items, workloads)
+	}
+	fmt.Printf(`{"items":[%s]}`, strings.Join(items, ","))
+}
+
 func (f fake) load(name string) (cm configMap, ok bool) {
 	raw, err := os.ReadFile(f.path("cm-" + name))
 	return cm, err == nil && json.Unmarshal(raw, &cm) == nil
@@ -141,10 +170,10 @@ func fail(message string) {
 
 func (f fake) kubectl(args []string) {
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") { // --request-timeout and -n
-		args = args[1:]
-		if len(args) > 0 && args[0] == "alpha" {
+		if args[0] == "-n" {
 			args = args[1:]
 		}
+		args = args[1:]
 	}
 	line := strings.Join(args, " ")
 	lock, err := os.OpenFile(f.path("lock"), os.O_CREATE|os.O_RDWR, 0o600)
@@ -165,7 +194,11 @@ func (f fake) kubectl(args []string) {
 		}
 		fmt.Print(string(now))
 	case strings.HasPrefix(line, "get -o json deployments,statefulsets"):
-		fmt.Print(`{"items":[]}`)
+		fmt.Printf(`{"items":[%s]}`, f.read("workloads"))
+	case line == "get -o json configmaps,deployments,statefulsets":
+		f.list()
+	case line == "get -o json pods":
+		fmt.Printf(`{"items":[%s]}`, f.read("pods"))
 	case strings.HasPrefix(line, "create configmap "):
 		if _, ok := f.load(args[2]); ok {
 			fail(`Error from server (AlreadyExists): configmaps "` + args[2] + `" already exists`)
@@ -174,6 +207,10 @@ func (f fake) kubectl(args []string) {
 			fail("Error from server (Forbidden)")
 		}
 		f.store(args[2], configMap{})
+	case line == "get -o json secret ploceus-variables":
+		fmt.Print(f.read("secret"))
+	case strings.HasPrefix(line, "delete configmap "):
+		f.unflag("cm-" + args[2])
 	case strings.HasPrefix(line, "get -o json configmap "):
 		if args[4] == kube.TimesState && f.flagged("unreadable") {
 			fail("Error from server (Forbidden)")
