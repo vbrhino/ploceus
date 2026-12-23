@@ -24,7 +24,7 @@ run_janitor() {
     [ -n "$(kubectl -n ploceus-system get job "$1" -o jsonpath='{.status.succeeded}{.status.failed}')" ] && break; sleep 1
   done
   local log; log=$(kubectl -n ploceus-system logs "job/$1" 2>&1)
-  if grep -q "$2: \|Error from server\|panic" <<<"$log"; then bad "janitor $1: $log"; fi
+  if grep -qE "^(error: )?$2: |Error from server|panic" <<<"$log"; then bad "janitor $1: $log"; fi
   [ -n "$(kubectl -n ploceus-system get job "$1" -o jsonpath='{.status.succeeded}{.status.failed}')" ] || bad "janitor $1 did not finish"
 }
 
