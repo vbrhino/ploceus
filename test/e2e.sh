@@ -173,7 +173,7 @@ mcp() {
   call catalog search hell; local dir; dir=$(get '.repositories[0].dir')
   is "an agent finds the checkout" "$dir" "$d/hello"
   call environments; is "and the environment" "$(get ".environments[]|select(.name==\"$ns\").owner")" alice
-  call deploy dir "$dir" namespace "$ns" ref HEAD; is "deploys the last commit" "$(get .state)" done
+  call deploy dir "$dir" namespace "$ns" ref HEAD; is "deploys the last commit" "$(get .state)" "done"
   call status namespace "$ns"
   local url; url=$(get '.workloads[]|select(.name=="hello").url')
   until_is "status gives the address, which serves that commit" "echo \"$(get '.repositories[0].ref') \$(curl -s -m 5 $url)\"" "main v1 dummy-token-from-mock-vault"
