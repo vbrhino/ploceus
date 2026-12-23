@@ -25,6 +25,7 @@ Ploceus gives every developer their own environment, and lets them wake only as 
 | **One command to deploy** | Your repository and only the infra it asks for. Or one click in the catalog. |
 | **A cluster that stays up** | Idle environments sleep. They wake through a queue that looks at what the nodes really use, and tells you why you wait. |
 | **Your laptop in the loop** | Run one service locally in place of the one in the cluster. It gets the real traffic, and the rest stays where it is. |
+| **Ready for coding agents** | An [MCP server](docs/guide.md#coding-agents) to deploy, read logs, sleep and wake. |
 | **No forgotten environments** | What nobody uses is deleted, after a warning of three days. |
 | **Little to approve** | Self-hosted, no agent on the nodes, no database, and a controller that can't read pods or secrets. |
 

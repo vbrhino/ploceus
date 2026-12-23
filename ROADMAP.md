@@ -13,11 +13,11 @@ From a tool for one developer to a platform that a whole organisation shares. No
 | Stage | Result | For whom |
 |:---|:---|:---|
 | **Today** | Environments that sleep, wake in a queue and clean up; a service on your laptop | One developer, a local cluster |
-| **1. Solid ground** | Code with clear borders, and failures that explain themselves | Contributors |
+| **1. Solid ground** | Code with clear borders, failures that explain themselves, and an MCP server that agents work with fluently | Contributors, and coding agents on a laptop |
 | **2. In the cluster** | One installation with one address, on any cluster | A small team that trusts each other |
 | **3. Login, teams and admins** | Everybody signs in, is approved, and can do only what the role allows | An organisation with several teams |
 | **4. Every day** | Works from an IDE, syncs files, grows the cluster when needed | Developers who use it all day |
-| **5. Automation** | Environments for pull requests, tests and agents | CI and coding agents |
+| **5. Automation** | Environments for pull requests, tests and agents | CI, and coding agents anywhere |
 
 ## How it fits together
 
@@ -26,6 +26,7 @@ flowchart LR
   A["1.1 Packages"] --> B["2.1 Server in the cluster"]
   A --> C["2.2 Deploy as a job"]
   F["1.2 Clear failures"] --> C
+  F --> Q["1.3 MCP server"]
   B --> C
   C --> D["2.3 Install anywhere"]
   B --> E["3.1 Login and approval"]
@@ -40,12 +41,14 @@ flowchart LR
   R --> N["5.1 Pull requests"]
   K --> N
   N --> O["5.2 Tests"]
-  R --> P["5.3 Coding agents"]
+  R --> P["5.3 Agents anywhere"]
+  Q --> P
 ```
 
 - **The server (2.1) carries the rest.** Login has no use while everybody runs the UI with admin credentials on a laptop.
 - **Login before teams, teams before the admin interface.** First who you are, then what you may do, then a place to manage it.
 - **2.3 and 3.3 together make it ready for a team.** A cluster that others can reach is only opened when login works.
+- **Agents come in two steps.** First an MCP server on the laptop, with the credentials of the developer (1.3). Later one in the cluster, with login and limits (5.3).
 - **4.1 and 4.2 only wait for 1.1.** They can go on next to stages 2 and 3.
 - **Stage 5 multiplies the load**, so it needs the queue (4.2) and the limits per team (3.2).
 
@@ -72,6 +75,16 @@ Every step is one pull request, works by itself and leaves the end-to-end checks
 | 1.2.1 | Remember the last deploy of every repository, failed ones too | |
 | 1.2.2 | Pod events and the reason of a crash in the UI | 1.2.1 |
 | 1.2.3 | Warn about a workload that can't say when it is ready | |
+
+**1.3 MCP server** · [#21](https://github.com/vbrhino/ploceus/issues/21)
+
+| Step | What | Needs |
+|:---|:---|:---|
+| 1.3.1 | Tools for a whole working day, with answers as data | |
+| 1.3.2 | Say which tools change something; a mode that only reads | 1.3.1 |
+| 1.3.3 | Start, follow and cancel a deploy, without one long call | 1.3.1, 1.2.1 |
+| 1.3.4 | One tool that explains why something doesn't work | 1.2.2 |
+| 1.3.5 | An end-to-end check that uses nothing but MCP | 1.3.3, 1.3.4 |
 
 ### 2. In the cluster
 
@@ -167,7 +180,15 @@ sign in with GitHub ──► waiting ──► approved ──► member of a t
 |:---|:---|:---|
 | 5.1 · [#18](https://github.com/vbrhino/ploceus/issues/18) | An environment per pull request; code from a fork gets no secrets | 2.3, 3.2.5, 4.2 |
 | 5.2 · [#19](https://github.com/vbrhino/ploceus/issues/19) | Tests in an environment, with the report in the UI | 5.1 |
-| 5.3 · [#20](https://github.com/vbrhino/ploceus/issues/20) | Environments for coding agents, with an end time | 3.2.3 |
+
+**5.3 Agents anywhere** · [#20](https://github.com/vbrhino/ploceus/issues/20)
+
+| Step | What | Needs |
+|:---|:---|:---|
+| 5.3.1 | MCP at the address of the server, with the login of Ploceus | 1.3, 2.1.3, 3.1.5 |
+| 5.3.2 | A person gives an agent chosen environments, to read or to change, until an end time | 5.3.1, 3.2.3 |
+| 5.3.3 | An environment for one task, within the limits of the team | 5.3.2, 3.2.5 |
+| 5.3.4 | The audit log names the agent and the person; stop an agent at once | 5.3.2, 2.1.4 |
 
 ## Decisions to make
 
@@ -178,6 +199,7 @@ sign in with GitHub ──► waiting ──► approved ──► member of a t
 | 3.2.1 | Can a person be in several teams? | Yes, with a role per team |
 | 3.2.2 | May a member open the environment of a teammate? | See it, not change it, unless the owner shares it |
 | 3.2.3 | How does a developer reach the cluster? | Short-lived credentials for the own environments, never a shared account |
+| 5.3.2 | May an agent delete an environment? | Only one that was made for its task |
 
 ## Not planned
 

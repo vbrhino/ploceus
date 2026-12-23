@@ -4,6 +4,7 @@
 - [The infra chart](#the-infra-chart)
 - [Work on your own machine](#work-on-your-own-machine)
 - [Sleep, wake and delete](#sleep-wake-and-delete)
+- [Coding agents](#coding-agents)
 - [Settings](#settings)
 
 `ploceus` without arguments lists every command.
@@ -95,6 +96,18 @@ ploceus env create demo --owner me --delete-after 30d             # for one envi
 - The announcement comes `--warning` before the end.
 - After a shorter `--delete-after`, every environment still gets its full warning first.
 - `env create` on an environment that exists, without times, makes it follow the policy again.
+
+## Coding agents
+
+`ploceus mcp` is an [MCP](https://modelcontextprotocol.io) server on stdio. Most agents take a configuration like this:
+
+```json
+{"mcpServers": {"ploceus": {"command": "/path/to/ploceus", "args": ["mcp"]}}}
+```
+
+An agent can check a `ploceus.yaml`, deploy, read status and logs, and let an environment sleep or wake. It works with your credentials for that environment. Deleting is not offered.
+
+A deploy runs the commands in the repository, and logs can hold text from strangers. Let the agent ask before it deploys code that you don't know.
 
 ## Settings
 
