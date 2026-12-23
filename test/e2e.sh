@@ -173,7 +173,7 @@ mcp() {
   export PLOCEUS_CONFIG=$d/config.yaml # only here: a group has a shell of its own
   serve "$d"
   ask tools/list '{}'
-  is "deleting is not offered" "$(get '.result.tools|map(.name)|join(" ")')" "catalog check environments status events logs deploy follow cancel restart wake sleep"
+  is "deleting is not offered" "$(get '.result.tools|map(.name)|join(" ")')" "catalog check environments status explain events logs deploy follow cancel restart wake sleep"
   call catalog search hell; local dir; dir=$(get '.repositories[0].dir')
   is "an agent finds the checkout" "$dir" "$d/hello"
   call environments; is "and the environment" "$(get ".environments[]|select(.name==\"$ns\").owner")" alice
@@ -187,7 +187,7 @@ mcp() {
   call logs namespace "$ns" workload none; is "an error says what to do" "$(get .error | grep -c 'status lists')" 1
   exec 3>&- 4<&-; wait "$S"; is "the server ends with its client" $? 0
   serve "$d" --read-only; ask tools/list '{}'
-  is "read-only lists only tools that read" "$(get '.result.tools|map(select(.annotations.readOnlyHint|not))|length') $(get '.result.tools|length')" "0 6"
+  is "read-only lists only tools that read" "$(get '.result.tools|map(select(.annotations.readOnlyHint|not))|length') $(get '.result.tools|length')" "0 7"
   call sleep namespace "$ns"; is "and refuses the others" "$(get .error | grep -c 'only reads') $(replicas "$ns")" "1 hello=1 "
   exec 3>&- 4<&-; wait "$S"
   mkdir "$d/stuck"; printf 'name: stuck\ndeploy:\n  - kubectl apply -f k8s.yaml\n' > "$d/stuck/ploceus.yaml"
@@ -216,6 +216,33 @@ Y
   until_is "cancel leaves room for the next deploy" "ended" "null false" 60; sleep 3
   kill -9 "$S"; wait "$S" 2>/dev/null; exec 3>&- 4<&-
   until_is "a deploy ends with its server, also after kill -9" "ended" "stopped before the end true" 60
+  kubectl -n "$ns" apply -f - >/dev/null <<'Y'
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: no-image}
+spec: {selector: {matchLabels: {a: no-image}}, template: {metadata: {labels: {a: no-image}}, spec: {containers: [{name: c, image: "registry.local:5000/not-here:1"}]}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: crash}
+spec: {selector: {matchLabels: {a: crash}}, template: {metadata: {labels: {a: crash}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sh, -c, "echo 'fatal: no table orders'; exit 3"]}]}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: full}
+spec: {selector: {matchLabels: {a: full}}, template: {metadata: {labels: {a: full}}, spec: {containers: [{name: c, image: "registry.k8s.io/pause:3.10", resources: {requests: {cpu: "1000"}, limits: {cpu: "1000"}}}]}}}
+Y
+  mkdir "$d/lacking"; printf 'name: lacking\ninfra: {needs: [radis]}\ndeploy:\n  - kubectl get pods\n' > "$d/lacking/ploceus.yaml"
+  serve "$d"; call deploy dir "$d/lacking" namespace "$ns"; id=$(get .id); until_call .state failed follow id "$id"
+  cause() { until_call ".problems[]|select(.of==\"$1\")|.cause" "$2" explain namespace "$ns"; is "explain names $3" "$(get ".problems[]|select(.of==\"$1\")|.cause")" "$2"; }
+  cause lacking missing_infra "infra that doesn't exist"
+  cause no-image image "a wrong image"
+  cause full no_room "a full node"
+  cause crash crash "a crash"
+  is "with the line that tells, in a limited size" "$(get '.problems[]|select(.of=="crash").log' | grep -c 'fatal: no table orders') $([ ${#A} -le 12000 ] && echo ok)" "1 ok"
+  call explain namespace "$ns" workload hello
+  is "and nothing of a neighbour" "$(get '[.problems[].of|select(.=="crash" or .=="full" or .=="no-image" or .=="lacking")]|length')" 0
+  exec 3>&- 4<&-; wait "$S"
   is "nothing but answers on stdout" "$(jq -s 'map(select(.jsonrpc=="2.0" and has("id")))|length' "$d/lines")" "$(grep -c '' "$d/lines")"
   $P env delete "$ns" --yes >/dev/null
 }
@@ -529,7 +556,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=17 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=33 mcp=20 cleanup=2; do
+for e in service=17 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=33 mcp=26 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,cleanup}.out | grep -E '^(PASS|FAIL)'

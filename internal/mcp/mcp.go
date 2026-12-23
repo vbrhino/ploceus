@@ -12,6 +12,7 @@ import (
 	"os"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/vbrhino/ploceus/internal/kube"
@@ -31,9 +32,9 @@ const (
 	versionKey = "io.modelcontextprotocol/protocolVersion"
 )
 
-const instructions = "Development environments on Kubernetes. Find a repository with catalog and an environment with environments; deploy; follow it until it ends; then status."
+const instructions = "Development environments on Kubernetes. Find a repository with catalog and an environment with environments; deploy; follow it until it ends; then status. When something doesn't run, ask explain."
 
-const readOnlyInstructions = "Development environments on Kubernetes, to look at only. Find a repository with catalog and an environment with environments; then status."
+const readOnlyInstructions = "Development environments on Kubernetes, to look at only. Find a repository with catalog and an environment with environments; then status. When something doesn't run, ask explain."
 
 var serverInfo = map[string]any{"name": "ploceus", "version": "0.1"}
 
@@ -267,9 +268,28 @@ func (s *server) call(ctx context.Context, r request) (result map[string]any, wr
 	}
 	text := encode(data)
 	if len(text) > maxAnswer {
-		return complete(failed(refusal("the answer is too large; ask for one workload or fewer lines")), stateless), nil
+		return complete(failed(tooLarge(s.tools[i])), stateless), nil
 	}
 	return complete(map[string]any{"structuredContent": json.RawMessage(text), "content": block(text), "isError": false}, stateless), nil
+}
+
+// narrowing says for an optional argument what it does for an answer that is too large.
+var narrowing = []struct{ argument, advice string }{
+	{"workload", "ask for one workload"}, {"lines", "ask for fewer lines"}, {"search", "search for part of a name"},
+}
+
+func tooLarge(t tool) refusal {
+	var can []string
+	for _, n := range narrowing {
+		_, has := t.InputSchema["properties"].(map[string]any)[n.argument]
+		if has && !slices.Contains(t.InputSchema["required"].([]string), n.argument) {
+			can = append(can, n.advice)
+		}
+	}
+	if len(can) == 0 {
+		return "the answer is too large, and this tool has no argument that narrows it"
+	}
+	return refusal("the answer is too large; " + strings.Join(can, " or "))
 }
 
 // refusal is an error in our own words. Every other error may quote text from outside.

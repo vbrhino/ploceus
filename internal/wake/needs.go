@@ -76,6 +76,12 @@ func (u InfraUse) ofService(w kube.Workload, live []string) []string {
 	return u.ofRepo(owners[0], live)
 }
 
+// Waits tells which of the infra deployments and statefulsets a service needs, all of them when that isn't clear.
+func (u InfraUse) Waits(service kube.Workload, infra []string) func(kube.Workload) bool {
+	needed := u.ofService(service, infra)
+	return func(w kube.Workload) bool { return among(w, needed) }
+}
+
 // partOf says whether these resources include the workload, or the one it stands in for.
 func partOf(w kube.Workload, resources []string) bool {
 	return slices.Contains(resources, kube.ResourceName(w.Kind, w.Metadata.Name)) || standsForOne(w, resources)

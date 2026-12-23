@@ -99,10 +99,13 @@ case "$*" in
   *"get -o json deployments,statefulsets"*) cat workloads;;
   *"get -o json jobs"*) cat jobs;;
   *" logs deployment/gone "*) echo 'Error from server (NotFound): deployments.apps "gone" not found' >&2; exit 1;;
+  *" logs once-a-1 "*--previous*) echo "previous terminated container not found" >&2; exit 1;;
   *" logs deployment/early "*) echo "container is waiting to start" >&2; exit 1;;
   *"get -o json events"*) cat events;;
   *"get -o json namespaces"*) cat namespaces;;
   *"get -o json configmaps"*) cat empty;;
+  *"get -o json configmap ploceus-repos"*) cat repos 2>/dev/null || cat cm;;
+  *"get -o json configmap ploceus-infra"*) cat infra 2>/dev/null || cat cm;;
   *"get -o json configmap"*) cat cm;;
   *"get job"*) exit 1;;
   *" logs "*) cat logs;;
@@ -154,6 +157,7 @@ type reply struct {
 		ProtocolVersion   string
 		SupportedVersions []string
 		ResultType        string
+		Instructions      string
 	}
 	Error *protocolError
 }
@@ -246,7 +250,8 @@ func examples() map[string][]string {
 	home := os.Getenv("PLOCEUS_HOME")
 	return map[string][]string{
 		"catalog": {`{}`, `{"search":"zz"}`}, "check": {`{"dir":"` + home + `/shop"}`, `{"dir":"` + home + `/valid"}`}, "environments": {`{}`}, "status": {`{"namespace":"alpha"}`},
-		"events": {`{"namespace":"alpha"}`, `{"namespace":"alpha","workload":"none"}`}, "logs": {`{"namespace":"alpha","workload":"shop","lines":5}`},
+		"explain": {`{"namespace":"alpha"}`, `{"namespace":"alpha","workload":"shop"}`},
+		"events":  {`{"namespace":"alpha"}`, `{"namespace":"alpha","workload":"none"}`}, "logs": {`{"namespace":"alpha","workload":"shop","lines":5}`},
 		"restart": {`{"namespace":"alpha","workload":"shop"}`}, "wake": {`{"namespace":"alpha"}`}, "sleep": {`{"namespace":"alpha"}`},
 		"deploy": {`{"dir":"` + home + `/shop","namespace":"alpha"}`},
 	}
@@ -317,7 +322,7 @@ func TestReadOnlyChangesNothing(t *testing.T) {
 	for _, l := range c.read().Result.Tools {
 		listed = append(listed, l.Name)
 	}
-	reading := strings.Fields("catalog check environments status events logs")
+	reading := strings.Fields("catalog check environments status explain events logs")
 	if !slices.Equal(listed, reading) {
 		t.Errorf("listed %v", listed)
 	}
@@ -341,6 +346,24 @@ func TestReadOnlyChangesNothing(t *testing.T) {
 	}
 }
 
+// Catches: an agent that isn't pointed to explain, and one that only may look and is told to deploy.
+func TestTheInstructions(t *testing.T) {
+	cluster(t)
+	for _, readOnly := range []bool{false, true} {
+		c := connect(t, readOnly)
+		for method, params := range map[string]string{
+			"initialize":      `{"protocolVersion":"2025-06-18"}`,
+			"server/discover": `{"_meta":{"io.modelcontextprotocol/protocolVersion":"` + modern + `","io.modelcontextprotocol/clientCapabilities":{}}}`,
+		} {
+			c.send(`{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":` + params + `}`)
+			got := c.read().Result.Instructions
+			if !strings.Contains(got, "explain") || readOnly && (strings.Contains(got, "deploy") || strings.Contains(got, "follow")) {
+				t.Errorf("%s, read-only %v: %q", method, readOnly, got)
+			}
+		}
+	}
+}
+
 // Catches: a hint that is wrong or missing, which a client reads as destructive or not idempotent.
 func TestEveryToolSaysWhatItChanges(t *testing.T) {
 	cluster(t)
@@ -351,7 +374,7 @@ func TestEveryToolSaysWhatItChanges(t *testing.T) {
 		return map[string]bool{"readOnlyHint": false, "destructiveHint": destructive, "idempotentHint": idempotent}
 	}
 	want := map[string]map[string]bool{
-		"catalog": read, "check": read, "environments": read, "status": read, "events": read, "logs": read,
+		"catalog": read, "check": read, "environments": read, "status": read, "explain": read, "events": read, "logs": read,
 		"follow": read, "cancel": change(true, true),
 		"wake": change(false, true), "deploy": change(true, false), "restart": change(true, false), "sleep": change(true, true),
 	}
@@ -498,7 +521,12 @@ func TestAFailureSaysWhatToDo(t *testing.T) {
 	says("sleep", `{"namespace":"gamma"}`, "environments lists")
 	says("restart", `{"namespace":"alpha","workload":"none"}`, "status lists them")
 	says("logs", `{"namespace":"alpha","workload":"--all"}`, "status lists them")
+	says("explain", `{"namespace":"alpha","workload":"none"}`, "status lists them")
 	says("wake", `{"namespace":"alpha","repository":"none"}`, "status lists the repositories")
+	if err := os.Remove(filepath.Join(home, "catalog.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	says("catalog", `{}`, "catalog.yaml; create the file, or correct catalogs in the settings and start this server again")
 	if err := os.Remove(filepath.Join(home, "admin.yaml")); err != nil {
 		t.Fatal(err)
 	}
@@ -629,6 +657,48 @@ func TestEventsOfAWorkloadComeNewestFirst(t *testing.T) {
 		}
 		if got := strings.Join(objects, " "); got != want {
 			t.Errorf("%q: %s", workload, got)
+		}
+	}
+}
+
+// Catches: events of api-gateway, or of a job, given for api.
+func TestEventsLeaveOutALongerName(t *testing.T) {
+	cluster(t)
+	var events, names []string
+	for _, object := range []string{"api-7d9-x", "api", "api-gateway-5f8-y", "api-gateway", "api-migrate-z"} {
+		events = append(events, `{"involvedObject":{"kind":"Pod","name":"`+object+`"}}`)
+	}
+	for _, name := range []string{"api", "api-gateway", "api-migrate"} {
+		names = append(names, `{"metadata":{"name":"`+name+`"}}`)
+	}
+	put(t, "events", `{"items":[`+strings.Join(events, ",")+`]}`)
+	put(t, "all", `{"items":[`+strings.Join(names, ",")+`]}`)
+	c := connect(t, false)
+	var got []string
+	for _, e := range data[eventsAnswer](c, "events", `{"namespace":"alpha","workload":"api"}`).Events {
+		got = append(got, e.Object)
+	}
+	if s := strings.Join(got, " "); s != "Pod/api-7d9-x Pod/api" {
+		t.Error(s)
+	}
+}
+
+// Catches: advice to narrow with an argument that the tool doesn't have, or that must be given anyway.
+func TestATooLargeAnswerNamesWhatTheToolHas(t *testing.T) {
+	cluster(t)
+	c := connect(t, false)
+	long := strings.Repeat(`"`, 30_000)
+	put(t, "logs", long)
+	put(t, "events", `{"items":[`+strings.TrimSuffix(strings.Repeat(`{"message":`+mustJSON(strings.Repeat("\x01", 300))+`,"involvedObject":{"name":"shop"}},`, maxItems), ",")+`]}`)
+	put(t, "namespaces", `{"items":[{"metadata":{"name":`+mustJSON(long)+`,"labels":{"ploceus.dev/env":"true"}}}]}`)
+	for tool, want := range map[string]string{
+		"logs":         "the answer is too large; ask for fewer lines",
+		"events":       "the answer is too large; ask for one workload",
+		"environments": "the answer is too large, and this tool has no argument that narrows it",
+	} {
+		arguments := map[string]string{"logs": `{"namespace":"alpha","workload":"shop"}`, "events": `{"namespace":"alpha"}`, "environments": `{}`}[tool]
+		if r := c.call(tool, arguments); !r.Result.IsError || r.Result.Content[0].Text != want {
+			t.Errorf("%s: %.200v", tool, r)
 		}
 	}
 }

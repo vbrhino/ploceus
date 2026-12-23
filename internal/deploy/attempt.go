@@ -43,6 +43,7 @@ type attempt struct {
 	ahead   time.Duration // the clock of the cluster minus ours
 	ended   bool
 	applied bool
+	infra   bool // it is preparing the infra
 	secrets []string
 	quiet   func() // ends the beating and waits for it
 }
@@ -160,7 +161,7 @@ func (a *attempt) end(err error) {
 	a.quiet()
 	a.ended, a.record.Applied = true, a.applied
 	if err != nil {
-		a.record.Reason = reasonOf(err, a.secrets)
+		a.record.Reason, a.record.Infra = reasonOf(err, a.secrets), a.infra && !stopAsked()
 	}
 	if err := a.save(); err != nil {
 		fmt.Fprintf(output, "note: the environment doesn't keep the result of this deploy: %v\n", err)

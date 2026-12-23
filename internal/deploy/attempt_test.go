@@ -157,6 +157,35 @@ func deployable(t *testing.T, f fake) (dir string) {
 	return f.path("shop")
 }
 
+// Catches: missing infra that the record doesn't name, and a cancel or a later step named as missing infra.
+func TestTheRecordSaysWhenTheInfraFailed(t *testing.T) {
+	for name, c := range map[string]struct {
+		infra           string
+		cancelled, want bool
+	}{
+		"while preparing the infra": {"infra: {needs: [radis]}\n", false, true},
+		"cancelled during that":     {"infra: {needs: [radis]}\n", true, false},
+		"in a later step":           {"", false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fakeCluster(t)
+			stops(t)
+			stopAsked = func() bool { return c.cancelled && f.flagged("ran") } // while docker runs
+			dir := deployable(t, f)
+			f.put(kube.InfraState, kube.InfraKey, `{}`)
+			for file, text := range map[string]string{"docker": "#!/bin/sh\ntouch \"" + f.path("ran") + "\"\nexit 1\n", "shop/ploceus.yaml": "name: shop\n" + c.infra + "deploy: [echo]\n"} {
+				if err := os.WriteFile(f.path(file), []byte(text), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := Run(dir, "alpha", Options{})
+			if got := kube.ParseAttempt(f.entry("shop")); err == nil || !f.flagged("ran") || got.Ended == "" || got.Infra != c.want {
+				t.Errorf("%v: %+v", err, got)
+			}
+		})
+	}
+}
+
 // Catches: a deploy that was taken over before the beat noticed runs its commands over those of the newer one.
 func TestATakenOverDeployAppliesNothing(t *testing.T) {
 	f := fakeCluster(t)

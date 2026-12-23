@@ -97,6 +97,7 @@ type Environment struct {
 type Deploy struct {
 	State   string `json:"state"`
 	Reason  string `json:"reason"`
+	Infra   bool   `json:"-"` // it failed while it prepared the infra
 	Applied bool   `json:"applied"`
 	Commit  string `json:"commit"`
 	Ref     string `json:"ref"`
@@ -107,7 +108,7 @@ type Deploy struct {
 func deploysOf(k kube.Cluster, attempts map[string]kube.Attempt) map[string]Deploy {
 	views, states := map[string]Deploy{}, deploy.States(k, attempts)
 	for repo, a := range attempts {
-		views[repo] = Deploy{states[repo], a.Reason, a.Applied, a.Commit, a.Ref, a.Started, a.Ended}
+		views[repo] = Deploy{states[repo], a.Reason, a.Infra, a.Applied, a.Commit, a.Ref, a.Started, a.Ended}
 	}
 	return views
 }

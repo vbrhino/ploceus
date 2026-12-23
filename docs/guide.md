@@ -156,6 +156,7 @@ ploceus env create demo --owner me --delete-after 30d             # for one envi
 | Tools | |
 |---|---|
 | `catalog`, `check` | which repositories there are, where their checkout is, and whether its `ploceus.yaml` is valid |
+| `explain` | why something doesn't run: the causes in order, what to do, and the telling log lines, in one answer of at most 12 KB |
 | `environments`, `status`, `events`, `logs` | what exists, what runs at which address, and what Kubernetes and the services say about it |
 | `deploy` | the files of a checkout as they are now, or a branch or commit with `ref`; `HEAD` is the last commit |
 | `follow`, `cancel` | `deploy` answers at once with an id; `follow` gives what is new and how it ended, `cancel` stops it after the step it is in |

@@ -12,6 +12,9 @@ import (
 
 const crashLimit = 5 // restarts after which waiting longer makes no sense
 
+// Shortage is why a pod has no node when the nodes are full, and not merely unfit for it.
+const Shortage = "Shortage"
+
 type Pod struct {
 	Metadata struct {
 		Name              string
@@ -54,6 +57,8 @@ type Trouble struct {
 	State    string `json:"state"`  // for a list: No node, Can't start, Crashing, Not ready
 	Reason   string `json:"reason"` // one line
 	Hopeless bool   `json:"-"`      // waiting longer makes no sense for a deploy
+	// Where it is, for who looks further: the word of Kubernetes or Shortage, and the container whose log tells more.
+	Why, Pod, Container string `json:"-"`
 }
 
 func (p Pod) Trouble() Trouble {
@@ -62,7 +67,11 @@ func (p Pod) Trouble() Trouble {
 	}
 	for _, c := range p.Status.Conditions {
 		if c.Type == "PodScheduled" && c.Status == "False" {
-			return Trouble{State: "No node", Reason: fmt.Sprintf("%s has no node: %s", p.Metadata.Name, c.Message)}
+			t := Trouble{State: "No node", Reason: fmt.Sprintf("%s has no node: %s", p.Metadata.Name, c.Message)}
+			if strings.Contains(c.Message, "Insufficient ") || strings.Contains(c.Message, "Too many pods") {
+				t.Why = Shortage
+			}
+			return t
 		}
 	}
 	for _, c := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
@@ -70,14 +79,15 @@ func (p Pod) Trouble() Trouble {
 			continue
 		}
 		if w := c.State.Waiting; w != nil && slices.Contains([]string{"ErrImagePull", "ImagePullBackOff", "InvalidImageName", "CreateContainerConfigError", "CreateContainerError"}, w.Reason) {
-			return Trouble{State: "Can't start", Reason: fmt.Sprintf("%s cannot start: %s %s", p.Metadata.Name, w.Reason, w.Message)}
+			return Trouble{State: "Can't start", Reason: fmt.Sprintf("%s cannot start: %s %s", p.Metadata.Name, w.Reason, w.Message), Why: w.Reason}
 		}
 		last := c.LastState.Terminated
 		if last == nil && c.State.Terminated != nil && c.State.Terminated.ExitCode != 0 {
 			last = c.State.Terminated
 		}
 		if last != nil && last.ExitCode != 0 {
-			return Trouble{"Crashing", fmt.Sprintf("%s crashed %d times: %s", p.Metadata.Name, max(c.RestartCount, 1), whyEnded(last.Reason, last.ExitCode)), c.RestartCount >= crashLimit}
+			return Trouble{State: "Crashing", Reason: fmt.Sprintf("%s crashed %d times: %s", p.Metadata.Name, max(c.RestartCount, 1), whyEnded(last.Reason, last.ExitCode)),
+				Hopeless: c.RestartCount >= crashLimit, Pod: p.Metadata.Name, Container: c.Name}
 		}
 	}
 	return Trouble{}

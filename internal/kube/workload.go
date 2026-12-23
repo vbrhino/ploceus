@@ -169,3 +169,13 @@ func (k Cluster) Logs(name string, lines int) (string, error) {
 	}
 	return k.Run(nil, "logs", kind+"/"+name, "--tail="+strconv.Itoa(lines), "--all-containers", "--all-pods", "--prefix", "--timestamps")
 }
+
+// CrashLog gives what a container wrote before it ended the last time, or writes now when it didn't end yet.
+func (k Cluster) CrashLog(pod, container string) string {
+	args := []string{"logs", pod, "-c", container, "--tail=500"}
+	text, err := k.Run(nil, append(args, "--previous")...)
+	if err != nil {
+		text, _ = k.Run(nil, args...) // without it there is just less to tell
+	}
+	return text
+}

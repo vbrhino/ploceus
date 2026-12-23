@@ -150,6 +150,7 @@ func (s *server) allTools() []tool {
 		define("check", "Is the ploceus.yaml of a checkout valid?", reads, check),
 		define("environments", "All environments. Only a person can create or delete one", reads, environments),
 		define("status", "What runs in an environment, at which address, and from which commit", reads, status),
+		define("explain", "Why something in an environment doesn't run: the causes in order, with what to do and the telling log lines. Ask this first when a deploy fails", reads, explain),
 		define("events", "What Kubernetes reports about an environment, newest first", reads, events),
 		define("logs", "Last log lines of a workload, of all its pods", reads, logs),
 		define("deploy", "Build a checkout and roll it out. Answers at once with an id; use follow. Runs the commands in its ploceus.yaml on this machine", renewed, s.deploy),
@@ -182,6 +183,10 @@ func catalog(in inCatalog) (catalogAnswer, error) {
 		}
 	}
 	a.Repositories, a.More = first(a.Repositories)
+	var file *os.PathError
+	if errors.Is(err, os.ErrNotExist) && errors.As(err, &file) {
+		err = refusal(fmt.Sprintf("there is no catalog %s; create the file, or correct catalogs in the settings and start this server again", file.Path))
+	}
 	return a, err
 }
 
@@ -270,16 +275,43 @@ func events(in inEvents) (eventsAnswer, error) {
 	if err != nil {
 		return eventsAnswer{}, err
 	}
+	var names []string
+	if in.Workload != "" {
+		if names, err = workloadNames(k, in.Workload); err != nil {
+			return eventsAnswer{}, err
+		}
+	}
 	all, err := k.Events()
 	a := eventsAnswer{Events: []event{}}
 	for _, e := range all {
 		name := e.InvolvedObject.Name
-		if in.Workload == "" || name == in.Workload || strings.HasPrefix(name, in.Workload+"-") {
+		if in.Workload == "" || ownerOf(name, names) == in.Workload {
 			a.Events = append(a.Events, event{e.At(), e.Type == "Warning", e.InvolvedObject.Kind + "/" + name, max(e.Count, 1), short(e.Reason + ": " + e.Message)})
 		}
 	}
 	a.Events, a.More = first(a.Events)
 	return a, err
+}
+
+// workloadNames lists the deployments, statefulsets and jobs, and the one that is asked for, which may be gone.
+func workloadNames(k kube.Cluster, asked string) ([]string, error) {
+	var l struct{ Items []kube.Workload }
+	err := k.Get(&l, "deployments,statefulsets,jobs")
+	names := []string{asked}
+	for _, w := range l.Items {
+		names = append(names, w.Metadata.Name)
+	}
+	return names, err
+}
+
+// ownerOf picks the workload that an object is named after. The longest wins: api-gateway-1 is not of api.
+func ownerOf(object string, names []string) (owner string) {
+	for _, n := range names {
+		if (object == n || strings.HasPrefix(object, n+"-")) && len(n) > len(owner) {
+			owner = n
+		}
+	}
+	return owner
 }
 
 func logs(in inLogs) (logsAnswer, error) {

@@ -147,9 +147,11 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt
 	vars["PLOCEUS_NAMESPACE"], vars["PLOCEUS_NAME"], vars["PLOCEUS_DOMAIN"] = k.NS, m.name, config.Domain
 	vars["PLOCEUS_GIT_COMMIT"] = commit
 	fmt.Fprintf(output, "%d images, %d deploy commands\n", len(m.build), len(m.deploy))
+	a.infra = true
 	if err := m.ensureInfra(k, vars); err != nil {
 		return err
 	}
+	a.infra = false
 	if err := m.awaitNeeds(k, woken); err != nil {
 		return err
 	}
