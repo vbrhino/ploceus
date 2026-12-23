@@ -4,24 +4,25 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/vbrhino/ploceus/internal/kube"
 	"sigs.k8s.io/yaml"
 )
 
-// infraUse tells which infra a repository or a service waits for: names as in resourceName. Nil means that this isn't
+// infraUse tells which infra a repository or a service waits for: names as in kube.ResourceName. Nil means that this isn't
 // clear, and then it is all infra of the environment.
 type infraUse struct {
-	repos     map[string]repoRecord
-	consumers map[string]needs
+	repos     map[string]kube.Repo
+	consumers map[string]kube.Needs
 	workloads map[string][]string
 }
 
 // readInfraUse fails only when it can't read which repositories are deployed.
-func readInfraUse(k kube) (infraUse, error) {
-	repos, err := k.repos()
+func readInfraUse(k kube.Cluster) (infraUse, error) {
+	repos, err := k.Repos()
 	if err != nil {
 		return infraUse{}, err
 	}
-	consumers, current, err := k.infra()
+	consumers, current, err := k.Infra()
 	if err != nil {
 		return infraUse{repos: repos}, nil //nolint:nilerr // unclear, so services wait for all infra
 	}
@@ -54,7 +55,7 @@ func (u infraUse) of(components, live []string) []string {
 // then it isn't clear which version runs.
 func (u infraUse) ofRepo(repo string, live []string) []string {
 	var m struct {
-		Infra needs `json:"infra"`
+		Infra kube.Needs `json:"infra"`
 	}
 	if yaml.Unmarshal([]byte(u.repos[repo].Manifest), &m) != nil || !slices.Equal(m.Infra.Needs, u.consumers[repo].Needs) {
 		return nil
@@ -62,7 +63,7 @@ func (u infraUse) ofRepo(repo string, live []string) []string {
 	return u.of(m.Infra.Needs, live)
 }
 
-func (u infraUse) ofService(w workload, live []string) []string {
+func (u infraUse) ofService(w kube.Workload, live []string) []string {
 	var owners []string
 	for _, repo := range slices.Sorted(maps.Keys(u.repos)) {
 		if partOf(w, u.repos[repo].Resources) {
@@ -76,36 +77,36 @@ func (u infraUse) ofService(w workload, live []string) []string {
 }
 
 // partOf says whether these resources include the workload, or the one it stands in for.
-func partOf(w workload, resources []string) bool {
-	return slices.Contains(resources, resourceName(w.Kind, w.Metadata.Name)) || standsForOne(w, resources)
+func partOf(w kube.Workload, resources []string) bool {
+	return slices.Contains(resources, kube.ResourceName(w.Kind, w.Metadata.Name)) || standsForOne(w, resources)
 }
 
 // among says whether this infra is in what infraUse found.
-func among(w workload, needed []string) bool {
-	return needed == nil || slices.Contains(needed, resourceName(w.Kind, w.Metadata.Name))
+func among(w kube.Workload, needed []string) bool {
+	return needed == nil || slices.Contains(needed, kube.ResourceName(w.Kind, w.Metadata.Name))
 }
 
-func infraNames(all []workload) (names []string) {
+func infraNames(all []kube.Workload) (names []string) {
 	for _, w := range all {
-		if w.infra() {
-			names = append(names, resourceName(w.Kind, w.Metadata.Name))
+		if w.Infra() {
+			names = append(names, kube.ResourceName(w.Kind, w.Metadata.Name))
 		}
 	}
 	return names
 }
 
-func everything(all []workload) []workload { return all }
+func everything(all []kube.Workload) []kube.Workload { return all }
 
-func queuedInfra(all []workload) []workload {
-	return slices.DeleteFunc(all, func(w workload) bool { return !w.infra() || !w.queued() })
+func queuedInfra(all []kube.Workload) []kube.Workload {
+	return slices.DeleteFunc(all, func(w kube.Workload) bool { return !w.Infra() || !w.Queued() })
 }
 
 // ofWake picks what "wake <repo>" waits for.
-func (u infraUse) ofWake(repo string) func([]workload) []workload {
-	return func(all []workload) []workload {
+func (u infraUse) ofWake(repo string) func([]kube.Workload) []kube.Workload {
+	return func(all []kube.Workload) []kube.Workload {
 		needed := u.ofRepo(repo, infraNames(all))
-		return slices.DeleteFunc(all, func(w workload) bool {
-			if w.infra() {
+		return slices.DeleteFunc(all, func(w kube.Workload) bool {
+			if w.Infra() {
 				return !among(w, needed)
 			}
 			return !partOf(w, u.repos[repo].Resources)
@@ -115,17 +116,17 @@ func (u infraUse) ofWake(repo string) func([]workload) []workload {
 
 // ofDeploy picks what a deploy waits for before it builds: the infra that the new manifest needs. Its own services only
 // have to leave the queue, because one that keeps crashing may be what this deploy repairs.
-func (u infraUse) ofDeploy(repo string, infra *needs) func([]workload) []workload {
-	return func(all []workload) []workload {
+func (u infraUse) ofDeploy(repo string, infra *kube.Needs) func([]kube.Workload) []kube.Workload {
+	return func(all []kube.Workload) []kube.Workload {
 		var needed []string
 		if infra != nil {
 			needed = u.of(infra.Needs, infraNames(all))
 		}
-		return slices.DeleteFunc(all, func(w workload) bool {
-			if w.infra() {
+		return slices.DeleteFunc(all, func(w kube.Workload) bool {
+			if w.Infra() {
 				return !among(w, needed)
 			}
-			return !w.queued() || !partOf(w, u.repos[repo].Resources)
+			return !w.Queued() || !partOf(w, u.repos[repo].Resources)
 		})
 	}
 }

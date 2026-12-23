@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/vbrhino/ploceus/internal/kube"
 	"sigs.k8s.io/yaml"
 )
 
@@ -20,7 +21,7 @@ type manifest struct {
 	deploy      []string
 	deployNames []string
 	text        string
-	infra       *needs // nil when the repo says nothing about infra
+	infra       *kube.Needs // nil when the repo says nothing about infra
 	dev         map[string]map[string]any
 	issues      []string
 }
@@ -82,7 +83,7 @@ func (m *manifest) issue(format string, args ...any) {
 func (m *manifest) parseInfra(value any) {
 	raw, err := yaml.Marshal(value)
 	if err == nil {
-		m.infra = &needs{}
+		m.infra = &kube.Needs{}
 		err = yaml.UnmarshalStrict(raw, m.infra)
 	}
 	switch {

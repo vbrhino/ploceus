@@ -1,0 +1,135 @@
+package kube
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+)
+
+const (
+	ReplicasKey = "ploceus.dev/replicas"
+	AwakeLabel  = "ploceus.dev/keep-awake"
+)
+
+const InfraRelease = "infra"
+
+const (
+	ReplacedKey = "ploceus.dev/replaced-by"
+	SessionKey  = "ploceus.dev/session"
+	StayKey     = "ploceus.dev/stay-asleep" // on W: the environment sleeps, so don't start W when it returns
+	DevLabel    = "ploceus.dev/dev"         // on dev-W and its pods: the name of W
+)
+
+func (w Workload) ReplacedBy() string { return w.Metadata.Annotations[ReplacedKey] }
+
+func (w Workload) Session() string { return w.Metadata.Annotations[SessionKey] }
+
+func (w Workload) Stands() string { return w.Metadata.Labels[DevLabel] } // the workload it stands in for
+
+type Container struct {
+	Name      string
+	Resources struct{ Requests, Limits map[string]string }
+}
+
+type Workload struct {
+	Kind     string
+	Metadata struct {
+		Name, Namespace, UID, ResourceVersion string
+		Generation                            int
+		Labels                                map[string]string
+		Annotations                           map[string]string
+	}
+	Spec struct {
+		Replicas *int
+		Template struct {
+			Spec struct {
+				Containers []Container
+			}
+		}
+	}
+	Status struct {
+		ObservedGeneration, Replicas, ReadyReplicas, UpdatedReplicas int
+		CurrentRevision, UpdateRevision                              string
+	}
+}
+
+func (w Workload) Replicas() int {
+	if w.Spec.Replicas == nil {
+		return 1
+	}
+	return *w.Spec.Replicas
+}
+
+func (k Cluster) Workloads() ([]Workload, error) {
+	var l struct{ Items []Workload }
+	err := k.Get(&l, "deployments,statefulsets")
+	return l.Items, err
+}
+
+func ResourceName(kind, name string) string {
+	switch kind {
+	case "Job":
+		return "job.batch/" + name
+	case "PersistentVolumeClaim":
+		return "persistentvolumeclaim/" + name
+	}
+	return strings.ToLower(kind) + ".apps/" + name
+}
+
+const (
+	QueuedKey  = "ploceus.dev/wake-requested"
+	WakingKey  = "ploceus.dev/waking"
+	MessageKey = "ploceus.dev/wake-message"
+	NeedsKey   = "ploceus.dev/wake-needs" // the value of wake-requested it belongs to, then the infra to wait for
+)
+
+func (w Workload) ID() string { return w.Metadata.Namespace + "/" + w.Kind + "/" + w.Metadata.Name }
+
+func (w Workload) Infra() bool {
+	return w.Metadata.Annotations["meta.helm.sh/release-name"] == InfraRelease
+}
+
+func (w Workload) Queued() bool { return w.Metadata.Annotations[QueuedKey] != "" && w.Asleep() }
+
+func (w Workload) Waking() bool { return w.Metadata.Annotations[WakingKey] != "" }
+
+func (w Workload) Asleep() bool {
+	return w.Metadata.Annotations[ReplicasKey] != "" && w.ReplacedBy() == ""
+}
+
+// ErrChanged means somebody else changed the workload since it was read: read again and decide again.
+var ErrChanged = errors.New("changed in the meantime")
+
+// UntilSettled repeats an idempotent pass over the workloads as long as some of them changed under its hands.
+func UntilSettled(pass func() (int, error)) (int, error) {
+	total := 0
+	for attempt := 1; ; attempt++ {
+		n, err := pass()
+		total += n
+		if !errors.Is(err, ErrChanged) || attempt == 10 {
+			return total, err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func (k Cluster) Annotate(w Workload, annotations map[string]any, replicas *int) error {
+	change := map[string]any{"metadata": map[string]any{"annotations": annotations, "resourceVersion": w.Metadata.ResourceVersion}}
+	if replicas != nil {
+		change["spec"] = map[string]any{"replicas": *replicas}
+	}
+	return k.Patch(w, "merge", change)
+}
+
+func (k Cluster) Patch(w Workload, how string, change map[string]any) error {
+	raw, err := json.Marshal(change)
+	if err != nil {
+		return err
+	}
+	_, err = k.In(w.Metadata.Namespace).Run(nil, "patch", w.Kind, w.Metadata.Name, "--type="+how, "-p", string(raw))
+	if err != nil && strings.Contains(err.Error(), "Conflict") {
+		return ErrChanged
+	}
+	return err
+}

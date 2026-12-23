@@ -8,9 +8,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
-func workloadOf(t *testing.T, text string) (w workload) {
+func workloadOf(t *testing.T, text string) (w kube.Workload) {
 	t.Helper()
 	if err := json.Unmarshal([]byte(text), &w); err != nil {
 		t.Fatal(err)
@@ -81,10 +83,10 @@ func TestPlanUsesMeasuredMemory(t *testing.T) {
 	}
 	room := []node{{name: "a", memTotal: 2000, cpuTotal: 8}}
 	big, small := workloadOf(t, sleeper("a", `{}`, seen("900"))), workloadOf(t, sleeper("a", `{}`, seen("100")))
-	if p := planWake([]workload{big}, room, 4, start); len(p.release) != 0 {
+	if p := planWake([]kube.Workload{big}, room, 4, start); len(p.release) != 0 {
 		t.Error("a workload known to be big must wait for room")
 	}
-	if p := planWake([]workload{small}, room, 4, start); len(p.release) != 1 {
+	if p := planWake([]kube.Workload{small}, room, 4, start); len(p.release) != 1 {
 		t.Error("a workload known to be small fits")
 	}
 }
@@ -172,7 +174,7 @@ func TestMemoryIsExplained(t *testing.T) {
 }
 
 // fakeCluster answers kubectl with one file per kind of read and logs every call; refuse is shell for a patch.
-func fakeCluster(t *testing.T, refuse string, replies map[string]string) (k kube, calls func() []string) {
+func fakeCluster(t *testing.T, refuse string, replies map[string]string) (k kube.Cluster, calls func() []string) {
 	t.Helper()
 	dir := t.TempDir()
 	script := "#!/bin/sh\necho \"$*\" >> " + dir + "/calls\ncase \"$*\" in\n"
@@ -188,7 +190,7 @@ func fakeCluster(t *testing.T, refuse string, replies map[string]string) (k kube
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	return kube{}, func() []string {
+	return kube.Cluster{}, func() []string {
 		b, _ := os.ReadFile(dir + "/calls")
 		_ = os.Remove(dir + "/calls")
 		return strings.Split(strings.TrimSpace(string(b)), "\n")
@@ -275,10 +277,10 @@ func TestStartSetsRequestsInTheSamePatch(t *testing.T) {
 			t.Fatalf("want one strategic patch: %q", got)
 		}
 		c := change(t, got[0])
-		if c.Metadata.ResourceVersion != "7" || c.Spec.Replicas != 2 || c.Metadata.Annotations[wakingKey] == nil || c.Metadata.Annotations[givenKey] == nil {
+		if c.Metadata.ResourceVersion != "7" || c.Spec.Replicas != 2 || c.Metadata.Annotations[kube.WakingKey] == nil || c.Metadata.Annotations[givenKey] == nil {
 			t.Errorf("incomplete: %s", got[0])
 		}
-		if gone, ok := c.Metadata.Annotations[replicasKey]; !ok || gone != nil {
+		if gone, ok := c.Metadata.Annotations[kube.ReplicasKey]; !ok || gone != nil {
 			t.Errorf("still marked asleep: %s", got[0])
 		}
 		if want := `[map[name:app resources:map[requests:map[memory:102399Ki]]]]`; c.Spec.Template == nil || fmt.Sprint(c.Spec.Template.Spec.Containers) != want {

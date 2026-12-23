@@ -7,15 +7,16 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 // Components that environments can use together run once, in their own namespace. An environment reaches them through a
 // service with the same short name, so applications need no other configuration.
 const (
-	sharedNS    = "ploceus-shared"
 	sharedState = "ploceus-shared"
 	sharedKey   = "ploceus.dev/shared" // chart annotation: component=service[,service], separated by whitespace
-	aliasLabel  = "ploceus.dev/shared-alias"
+
 )
 
 // shareable maps each component the chart allows to share to its services.
@@ -29,10 +30,10 @@ func (c chart) shareable() map[string][]string {
 }
 
 // sharedInstalled reports what runs centrally: component -> services. Nothing installed is not an error.
-func sharedInstalled(k kube) (map[string][]string, error) {
+func sharedInstalled(k kube.Cluster) (map[string][]string, error) {
 	var cm struct{ Data map[string]string }
 	running := map[string][]string{}
-	if err := k.in(sharedNS).get(&cm, "configmap", sharedState); err != nil {
+	if err := k.In(kube.SharedNS).Get(&cm, "configmap", sharedState); err != nil {
 		if strings.Contains(err.Error(), "NotFound") || strings.Contains(err.Error(), "Forbidden") {
 			return running, nil
 		}
@@ -42,7 +43,7 @@ func sharedInstalled(k kube) (map[string][]string, error) {
 }
 
 // split divides the needed components: what runs centrally is shared, unless a repo here asks for its own copy.
-func split(components []string, consumers map[string]needs, running map[string][]string) (own, shared []string) {
+func split(components []string, consumers map[string]kube.Needs, running map[string][]string) (own, shared []string) {
 	own = []string{} // stored as [], not null
 	for _, name := range components {
 		private := slices.ContainsFunc(slices.Sorted(maps.Keys(consumers)), func(repo string) bool { return slices.Contains(consumers[repo].Own, name) })
@@ -55,16 +56,16 @@ func split(components []string, consumers map[string]needs, running map[string][
 	return own, shared
 }
 
-func dropAliases(k kube, keep []string) error {
+func dropAliases(k kube.Cluster, keep []string) error {
 	var l struct {
 		Items []struct{ Metadata struct{ Name string } }
 	}
-	if err := k.get(&l, "services", "-l", aliasLabel+"=true"); err != nil {
+	if err := k.Get(&l, "services", "-l", kube.AliasLabel+"=true"); err != nil {
 		return err
 	}
 	for _, s := range l.Items {
 		if !slices.Contains(keep, s.Metadata.Name) {
-			if _, err := k.run(nil, "delete", "service", s.Metadata.Name, "--ignore-not-found"); err != nil {
+			if _, err := k.Run(nil, "delete", "service", s.Metadata.Name, "--ignore-not-found"); err != nil {
 				return err
 			}
 		}
@@ -72,12 +73,12 @@ func dropAliases(k kube, keep []string) error {
 	return nil
 }
 
-func applyAliases(k kube, services []string) error {
+func applyAliases(k kube.Cluster, services []string) error {
 	var items []any
 	for _, name := range services {
 		items = append(items, map[string]any{"apiVersion": "v1", "kind": "Service",
-			"metadata": map[string]any{"name": name, "labels": map[string]string{aliasLabel: "true"}},
-			"spec":     map[string]any{"type": "ExternalName", "externalName": name + "." + sharedNS + ".svc.cluster.local"}})
+			"metadata": map[string]any{"name": name, "labels": map[string]string{kube.AliasLabel: "true"}},
+			"spec":     map[string]any{"type": "ExternalName", "externalName": name + "." + kube.SharedNS + ".svc.cluster.local"}})
 	}
 	if len(items) == 0 {
 		return nil
@@ -86,21 +87,21 @@ func applyAliases(k kube, services []string) error {
 	if err != nil {
 		return err
 	}
-	_, err = k.run(raw, "apply", "-f", "-")
+	_, err = k.Run(raw, "apply", "-f", "-")
 	return err
 }
 
 // sharedInstall is for whoever runs the cluster: it installs everything the chart marks as shareable, once.
 func sharedInstall(out io.Writer, version string) error {
-	k, err := admin()
+	k, err := kube.Admin()
 	if err != nil {
 		return err
 	}
-	k = k.in(sharedNS)
+	k = k.In(kube.SharedNS)
 	if !versionRule.MatchString(version) {
 		return fmt.Errorf("invalid version %q", version)
 	}
-	c, err := resolve(k, map[string]needs{sharedNS: {Version: version}})
+	c, err := resolve(k, map[string]kube.Needs{kube.SharedNS: {Version: version}})
 	if err != nil {
 		return err
 	}
@@ -108,7 +109,7 @@ func sharedInstall(out io.Writer, version string) error {
 	if len(services) == 0 {
 		return fmt.Errorf("infra %s marks nothing as shareable (%s)", c.Version, sharedKey)
 	}
-	components, err := c.expand(map[string]needs{sharedNS: {Needs: slices.Sorted(maps.Keys(services))}})
+	components, err := c.expand(map[string]kube.Needs{kube.SharedNS: {Needs: slices.Sorted(maps.Keys(services))}})
 	if err != nil {
 		return err
 	}
@@ -129,7 +130,7 @@ func sharedInstall(out io.Writer, version string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := k.run(state, "apply", "-f", "-"); err != nil {
+	if _, err := k.Run(state, "apply", "-f", "-"); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "shared infra %s: %s\n", c.Version, strings.Join(components, ", "))

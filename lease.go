@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 // A command on a laptop can take the place of a workload W. Two versions must never run at once, and W always comes back.
@@ -17,12 +19,8 @@ import (
 // Only one session can create dev-W, and only its owner may stop W. The laptop kills its command when it couldn't renew
 // for killAfter. The waker takes dev-W away when the heartbeat stood still for the longer leaseTime, and only then W returns.
 const (
-	replacedKey  = "ploceus.dev/replaced-by"
-	sessionKey   = "ploceus.dev/session"
 	heartbeatKey = "ploceus.dev/heartbeat"
-	releasedKey  = "ploceus.dev/released"    // on dev-W: the session that has ended, so its W may return
-	stayKey      = "ploceus.dev/stay-asleep" // on W: the environment sleeps, so don't start W when it returns
-	devLabel     = "ploceus.dev/dev"         // on dev-W and its pods: the name of W
+	releasedKey  = "ploceus.dev/released" // on dev-W: the session that has ended, so its W may return
 
 	stopAfter = 45 * time.Second
 	killAfter = 55 * time.Second
@@ -36,18 +34,14 @@ func overdue(age time.Duration) (stop, kill bool) { return age >= stopAfter, age
 
 func devName(name string) string { return "dev-" + name }
 
-func (w workload) replacedBy() string { return w.Metadata.Annotations[replacedKey] }
-func (w workload) session() string    { return w.Metadata.Annotations[sessionKey] }
-func (w workload) stands() string     { return w.Metadata.Labels[devLabel] } // the workload it stands in for
-
 // standsForOne says whether the workload it stands in for is among these resources.
-func standsForOne(w workload, resources []string) bool {
-	return w.stands() != "" && (slices.Contains(resources, resourceName("Deployment", w.stands())) || slices.Contains(resources, resourceName("StatefulSet", w.stands())))
+func standsForOne(w kube.Workload, resources []string) bool {
+	return w.Stands() != "" && (slices.Contains(resources, kube.ResourceName("Deployment", w.Stands())) || slices.Contains(resources, kube.ResourceName("StatefulSet", w.Stands())))
 }
 
 // empty means scaled to zero, and the cluster has acted on it.
-func empty(w workload) bool {
-	return w.replicas() == 0 && w.Status.Replicas == 0 && w.Status.ObservedGeneration >= w.Metadata.Generation
+func empty(w kube.Workload) bool {
+	return w.Replicas() == 0 && w.Status.Replicas == 0 && w.Status.ObservedGeneration >= w.Metadata.Generation
 }
 
 // newSession says since when and where, so others can see who holds a workload; the last part makes it unique.
@@ -64,43 +58,43 @@ func describeSession(id string) string {
 
 // change is one patch; it only succeeds when the workload is still as it was read.
 type change struct {
-	workload
+	kube.Workload
 	annotations map[string]any
 	replicas    *int
 }
 
-func apply(k kube, c change) error { return k.annotate(c.workload, c.annotations, c.replicas) }
+func apply(k kube.Cluster, c change) error { return k.Annotate(c.Workload, c.annotations, c.replicas) }
 
 // takeOver stops W for a session.
-func takeOver(w workload, session string) change {
-	count, a := strconv.Itoa(w.replicas()), w.Metadata.Annotations
+func takeOver(w kube.Workload, session string) change {
+	count, a := strconv.Itoa(w.Replicas()), w.Metadata.Annotations
 	var stay any
-	if a[replicasKey] != "" { // asleep: zero is not the count to go back to
-		count = a[replicasKey]
-		if a[queuedKey] == "" {
+	if a[kube.ReplicasKey] != "" { // asleep: zero is not the count to go back to
+		count = a[kube.ReplicasKey]
+		if a[kube.QueuedKey] == "" {
 			stay = "true"
 		}
 	}
-	return change{w, map[string]any{replacedKey: session, replicasKey: count, stayKey: stay, queuedKey: nil, messageKey: nil, wakingKey: nil}, new(int)}
+	return change{w, map[string]any{kube.ReplacedKey: session, kube.ReplicasKey: count, kube.StayKey: stay, kube.QueuedKey: nil, kube.MessageKey: nil, kube.WakingKey: nil}, new(int)}
 }
 
 // letGo ends the session of a dev-W: nothing of it runs any more and it holds no place in the wake queue.
-func letGo(d workload) change {
-	a := map[string]any{sessionKey: nil, heartbeatKey: nil, replicasKey: nil, queuedKey: nil, messageKey: nil, wakingKey: nil}
-	if d.session() != "" {
-		a[releasedKey] = d.session()
+func letGo(d kube.Workload) change {
+	a := map[string]any{kube.SessionKey: nil, heartbeatKey: nil, kube.ReplicasKey: nil, kube.QueuedKey: nil, kube.MessageKey: nil, kube.WakingKey: nil}
+	if d.Session() != "" {
+		a[releasedKey] = d.Session()
 	}
 	return change{d, a, new(int)}
 }
 
 // giveBack returns W to the cluster. The waker starts it, unless the environment sleeps.
-func giveBack(w workload, now time.Time) change {
-	a := map[string]any{replacedKey: nil, stayKey: nil}
+func giveBack(w kube.Workload, now time.Time) change {
+	a := map[string]any{kube.ReplacedKey: nil, kube.StayKey: nil}
 	switch {
-	case w.replicas() != 0: // somebody scaled it up already
-		a[replicasKey] = nil
-	case w.Metadata.Annotations[stayKey] == "":
-		a[queuedKey], a[messageKey] = now.UTC().Format(time.RFC3339), "waits for its turn"
+	case w.Replicas() != 0: // somebody scaled it up already
+		a[kube.ReplicasKey] = nil
+	case w.Metadata.Annotations[kube.StayKey] == "":
+		a[kube.QueuedKey], a[kube.MessageKey] = now.UTC().Format(time.RFC3339), "waits for its turn"
 	}
 	return change{w, a, nil}
 }
@@ -113,48 +107,48 @@ type sightings map[string]struct {
 
 // planLeases decides what the waker does about sessions. now is a moment after all was read: a heartbeat may have come in
 // just before. seen carries over to the next round; a restarted waker starts counting again.
-func planLeases(all []workload, seen sightings, now time.Time) (changes []change) {
+func planLeases(all []kube.Workload, seen sightings, now time.Time) (changes []change) {
 	before := map[string]time.Time{}
 	for key, s := range seen {
 		before[key+"\n"+s.state] = s.since
 	}
 	clear(seen)
-	still := func(w workload, state string) bool { // unchanged for a whole lease
-		since, known := before[w.id()+"\n"+state]
+	still := func(w kube.Workload, state string) bool { // unchanged for a whole lease
+		since, known := before[w.ID()+"\n"+state]
 		if !known {
 			since = now
 		}
-		s := seen[w.id()]
+		s := seen[w.ID()]
 		s.state, s.since = state, since
-		seen[w.id()] = s
+		seen[w.ID()] = s
 		return now.Sub(since) >= leaseTime
 	}
-	stands := map[string]*workload{}
+	stands := map[string]*kube.Workload{}
 	for i, d := range all {
-		if d.stands() == "" {
+		if d.Stands() == "" {
 			continue
 		}
-		stands[d.Metadata.Namespace+"/"+d.stands()] = &all[i]
-		if d.session() == "" && d.replicas() == 0 && d.Metadata.Annotations[replicasKey] == "" {
+		stands[d.Metadata.Namespace+"/"+d.Stands()] = &all[i]
+		if d.Session() == "" && d.Replicas() == 0 && d.Metadata.Annotations[kube.ReplicasKey] == "" {
 			continue
 		}
-		if still(d, "session "+d.session()+" "+d.Metadata.Annotations[heartbeatKey]) {
+		if still(d, "session "+d.Session()+" "+d.Metadata.Annotations[heartbeatKey]) {
 			changes = append(changes, letGo(d))
 		}
 	}
 	for _, w := range all {
-		if w.replacedBy() == "" {
+		if w.ReplacedBy() == "" {
 			continue
 		}
 		d := stands[w.Metadata.Namespace+"/"+w.Metadata.Name]
 		switch {
-		case d != nil && d.session() == w.replacedBy():
-		case d != nil && d.session() == "" && d.Metadata.Annotations[releasedKey] == w.replacedBy():
+		case d != nil && d.Session() == w.ReplacedBy():
+		case d != nil && d.Session() == "" && d.Metadata.Annotations[releasedKey] == w.ReplacedBy():
 			if empty(*d) {
 				changes = append(changes, giveBack(w, now))
 			}
-		case still(w, "alone "+w.replacedBy()): // its laptop may still run, and the lists aren't read at one moment
-			if d == nil || d.session() != "" || empty(*d) {
+		case still(w, "alone "+w.ReplacedBy()): // its laptop may still run, and the lists aren't read at one moment
+			if d == nil || d.Session() != "" || empty(*d) {
 				changes = append(changes, giveBack(w, now))
 			}
 		}
@@ -162,10 +156,10 @@ func planLeases(all []workload, seen sightings, now time.Time) (changes []change
 	return changes
 }
 
-func tendLeases(k kube, all []workload, seen sightings) error {
+func tendLeases(k kube.Cluster, all []kube.Workload, seen sightings) error {
 	var failures []error
 	for _, c := range planLeases(all, seen, time.Now()) {
-		if err := apply(k, c); !errors.Is(err, errChanged) { // changed: the next round decides again
+		if err := apply(k, c); !errors.Is(err, kube.ErrChanged) { // changed: the next round decides again
 			failures = append(failures, err)
 		}
 	}
@@ -197,15 +191,15 @@ type holder struct {
 
 // next says what the laptop does now, from what it just read: W, dev-W and how many pods of each are left. Repeating it
 // is safe after any failure, also when a write arrived but its answer didn't.
-func (h *holder) next(w, d *workload, podsW, podsD int) (move, error) {
-	mine := d != nil && d.session() == h.session
-	held := w != nil && w.replacedBy() == h.session
+func (h *holder) next(w, d *kube.Workload, podsW, podsD int) (move, error) {
+	mine := d != nil && d.Session() == h.session
+	held := w != nil && w.ReplacedBy() == h.session
 	h.made = h.made || mine
 	if h.ending {
 		switch {
 		case mine:
 			return clearDev, nil
-		case d != nil && d.session() == "" && d.Metadata.Annotations[releasedKey] == h.session:
+		case d != nil && d.Session() == "" && d.Metadata.Annotations[releasedKey] == h.session:
 			if podsD > 0 || !empty(*d) {
 				return waitForPods, nil
 			}
@@ -220,9 +214,9 @@ func (h *holder) next(w, d *workload, podsW, podsD int) (move, error) {
 	switch {
 	case w == nil:
 		return 0, fmt.Errorf("%s is gone: %w", h.name, errLost)
-	case w.replacedBy() != "" && !held:
+	case w.ReplacedBy() != "" && !held:
 		return 0, replacedError(*w)
-	case d != nil && d.stands() != h.name:
+	case d != nil && d.Stands() != h.name:
 		return 0, fmt.Errorf("%s is the name of another workload", devName(h.name))
 	case mine && held:
 		if err := h.check(w, d, true); err != nil {
@@ -238,42 +232,42 @@ func (h *holder) next(w, d *workload, podsW, podsD int) (move, error) {
 		return 0, errLost
 	case d == nil:
 		return createDev, nil
-	case d.session() != "":
-		return 0, fmt.Errorf("%s is being replaced %s", h.name, describeSession(d.session()))
+	case d.Session() != "":
+		return 0, fmt.Errorf("%s is being replaced %s", h.name, describeSession(d.Session()))
 	}
 	return claimDev, nil
 }
 
 // check says whether a session may be renewed.
-func (h *holder) check(w, d *workload, taken bool) error {
+func (h *holder) check(w, d *kube.Workload, taken bool) error {
 	switch {
-	case d == nil || d.session() != h.session:
+	case d == nil || d.Session() != h.session:
 		return errLost
-	case taken && (w == nil || w.replacedBy() != h.session):
+	case taken && (w == nil || w.ReplacedBy() != h.session):
 		return errLost
-	case taken && w.replicas() != 0:
+	case taken && w.Replicas() != 0:
 		return fmt.Errorf("%s was started in the cluster by somebody: %w", h.name, errLost)
 	}
 	return nil
 }
 
-func replacedError(w workload) error {
+func replacedError(w kube.Workload) error {
 	return fmt.Errorf("%s runs %s; end that command (Ctrl-C) first. If that laptop is gone, %s returns by itself after about a minute",
-		w.Metadata.Name, describeSession(w.replacedBy()), w.Metadata.Name)
+		w.Metadata.Name, describeSession(w.ReplacedBy()), w.Metadata.Name)
 }
 
 // refuseReplaced protects a workload on a laptop from a deploy, which would start a second version.
-func refuseReplaced(k kube, repo string) error {
-	repos, err := k.repos()
+func refuseReplaced(k kube.Cluster, repo string) error {
+	repos, err := k.Repos()
 	if err != nil {
 		return err
 	}
-	all, err := k.workloads()
+	all, err := k.Workloads()
 	if err != nil {
 		return err
 	}
 	for _, w := range all {
-		if w.replacedBy() != "" && slices.Contains(repos[repo].Resources, resourceName(w.Kind, w.Metadata.Name)) {
+		if w.ReplacedBy() != "" && slices.Contains(repos[repo].Resources, kube.ResourceName(w.Kind, w.Metadata.Name)) {
 			return replacedError(w)
 		}
 	}

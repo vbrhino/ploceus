@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/vbrhino/ploceus/internal/config"
 	"sigs.k8s.io/yaml"
 )
 
@@ -32,7 +33,7 @@ type catalogItem struct {
 func loadCatalog() ([]catalogItem, error) {
 	logins := registryLogins()
 	items := []catalogItem{}
-	for _, file := range cfg.Catalogs {
+	for _, file := range config.Current.Catalogs {
 		raw, err := os.ReadFile(file)
 		if err != nil {
 			return nil, err
@@ -49,7 +50,7 @@ func loadCatalog() ([]catalogItem, error) {
 		}
 		for _, r := range doc.Repos {
 			item := catalogItem{Name: r.Name, Repository: strings.TrimSuffix(r.Repository, ".git"), Needs: []string{}}
-			item.dir = filepath.Join(cfg.Repos, filepath.Base(item.Repository))
+			item.dir = filepath.Join(config.Current.Repos, filepath.Base(item.Repository))
 			if r.Path != "" {
 				item.dir = filepath.Join(filepath.Dir(file), r.Path)
 			}
@@ -95,7 +96,7 @@ func (i *catalogItem) inspect(logins map[string]bool) {
 		raw, _ := os.ReadFile(filepath.Join(i.dir, b.context, b.dockerfile))
 		sources += "\n" + string(raw)
 	}
-	for _, host := range cfg.LoginRequired {
+	for _, host := range config.Current.LoginRequired {
 		if strings.Contains(sources, host+"/") && !logins[host] {
 			i.Blocker = "Needs a login for " + host
 		}
@@ -158,7 +159,7 @@ func checkout(dir, ref string) (path, commit string, err error) {
 		return "", "", errors.New("unknown ref " + ref)
 	}
 	commit = strings.TrimSpace(string(raw))
-	parent, err := os.MkdirTemp(home(), "src-")
+	parent, err := os.MkdirTemp(config.Home(), "src-")
 	if err != nil {
 		return "", "", err
 	}

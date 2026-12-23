@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/config"
 )
 
 const generateHost = "ploceus.dev/generate-host"
@@ -49,7 +51,7 @@ func mutate(ns string, obj map[string]any, storageClass string) (ops []operation
 			prefix = fmt.Sprint(meta["name"])
 		}
 		for i := range list(spec["rules"]) {
-			ops = append(ops, operation{"add", fmt.Sprintf("/spec/rules/%d/host", i), prefix + "-" + ns + "." + domain})
+			ops = append(ops, operation{"add", fmt.Sprintf("/spec/rules/%d/host", i), prefix + "-" + ns + "." + config.Domain})
 		}
 	case "PersistentVolumeClaim":
 		if spec["storageClassName"] != storageClass {
@@ -60,7 +62,7 @@ func mutate(ns string, obj map[string]any, storageClass string) (ops []operation
 }
 
 func webhook() error {
-	storageClass := env("PLOCEUS_STORAGE_CLASS", "ploceus")
+	storageClass := config.Env("PLOCEUS_STORAGE_CLASS", "ploceus")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "ok") })
 	mux.HandleFunc("/mutate", func(w http.ResponseWriter, r *http.Request) {

@@ -1,4 +1,4 @@
-package main
+package config
 
 import (
 	"errors"
@@ -10,8 +10,8 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// config holds what differs per installation. It lives outside the project, so company names never end up in it.
-type config struct {
+// Config holds what differs per installation. It lives outside the project, so company names never end up in it.
+type Config struct {
 	Repos         string            `json:"repos"`         // folder that holds the checkouts
 	Catalogs      []string          `json:"catalogs"`      // files that list the repos
 	InfraChart    string            `json:"infraChart"`    // oci:// address of the shared infra chart
@@ -21,20 +21,20 @@ type config struct {
 	Variables     map[string]string `json:"variables"`     // variable name -> key in the secret store
 }
 
-var cfg config
+var Current Config
 
-func loadConfig() error {
+func Load() error {
 	user, _ := os.UserHomeDir()
-	file := env("PLOCEUS_CONFIG", filepath.Join(user, ".config", "ploceus", "config.yaml"))
-	cfg = config{}
+	file := Env("PLOCEUS_CONFIG", filepath.Join(user, ".config", "ploceus", "config.yaml"))
+	Current = Config{}
 	raw, err := os.ReadFile(file)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := yaml.UnmarshalStrict(raw, &cfg); err != nil {
+	if err := yaml.UnmarshalStrict(raw, &Current); err != nil {
 		return fmt.Errorf("%s: %w", file, err)
 	}
-	if len(cfg.Variables) > 0 && cfg.SecretStore == "" {
+	if len(Current.Variables) > 0 && Current.SecretStore == "" {
 		return fmt.Errorf("%s: variables need a secretStore", file)
 	}
 	expand := func(p string) string {
@@ -43,16 +43,16 @@ func loadConfig() error {
 		}
 		return p
 	}
-	cfg.Repos, cfg.InfraValues = expand(cfg.Repos), expand(cfg.InfraValues)
-	for i := range cfg.Catalogs {
-		cfg.Catalogs[i] = expand(cfg.Catalogs[i])
+	Current.Repos, Current.InfraValues = expand(Current.Repos), expand(Current.InfraValues)
+	for i := range Current.Catalogs {
+		Current.Catalogs[i] = expand(Current.Catalogs[i])
 	}
-	if len(cfg.Catalogs) == 0 {
-		cfg.Catalogs = []string{filepath.Join(filepath.Dir(home()), "local", "catalog.yaml")}
+	if len(Current.Catalogs) == 0 {
+		Current.Catalogs = []string{filepath.Join(filepath.Dir(Home()), "local", "catalog.yaml")}
 	}
-	cfg.InfraChart = env("PLOCEUS_INFRA_CHART", cfg.InfraChart)
-	if cfg.InfraChart == "" {
-		cfg.InfraChart = "oci://registry.local:5000/demo/demo-infra"
+	Current.InfraChart = Env("PLOCEUS_INFRA_CHART", Current.InfraChart)
+	if Current.InfraChart == "" {
+		Current.InfraChart = "oci://registry.local:5000/demo/demo-infra"
 	}
 	return nil
 }

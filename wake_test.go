@@ -7,11 +7,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 // cluster simulates nodes on which every started workload really uses memory, whatever it requested.
 type cluster struct {
-	work  []workload
+	work  []kube.Workload
 	nodes []node
 	real  float64 // MiB each start really takes
 	took  map[string]time.Time
@@ -21,13 +23,13 @@ func newCluster(envs, apps int, nodes ...node) *cluster {
 	c := &cluster{nodes: nodes, real: 600, took: map[string]time.Time{}}
 	for e := range envs {
 		for i := range apps + 1 {
-			var w workload
+			var w kube.Workload
 			zero := 0
 			w.Kind, w.Spec.Replicas = "Deployment", &zero
 			w.Metadata.Namespace, w.Metadata.Name = fmt.Sprintf("env%d", e), fmt.Sprintf("app%d", i)
-			w.Metadata.Annotations = map[string]string{replicasKey: "1", queuedKey: start.Add(time.Duration(e) * time.Second).Format(time.RFC3339)}
+			w.Metadata.Annotations = map[string]string{kube.ReplicasKey: "1", kube.QueuedKey: start.Add(time.Duration(e) * time.Second).Format(time.RFC3339)}
 			if i == 0 {
-				w.Metadata.Name, w.Metadata.Annotations["meta.helm.sh/release-name"] = "db", infraRelease
+				w.Metadata.Name, w.Metadata.Annotations["meta.helm.sh/release-name"] = "db", kube.InfraRelease
 			}
 			c.work = append(c.work, w)
 		}
@@ -45,7 +47,7 @@ func (c *cluster) run(t *testing.T, slots, rounds int) (simultaneous int, fulles
 		starting := 0
 		for i := range c.work {
 			w := &c.work[i]
-			if at, ok := c.took[w.id()]; ok && now.Sub(at) >= 20*time.Second {
+			if at, ok := c.took[w.ID()]; ok && now.Sub(at) >= 20*time.Second {
 				w.Status.ReadyReplicas = 1
 			} else if ok {
 				starting++
@@ -53,21 +55,21 @@ func (c *cluster) run(t *testing.T, slots, rounds int) (simultaneous int, fulles
 		}
 		last = planWake(c.work, c.nodes, slots, now)
 		for _, s := range last.settled {
-			delete(c.find(s.id()).Metadata.Annotations, wakingKey)
+			delete(c.find(s.ID()).Metadata.Annotations, kube.WakingKey)
 		}
 		for _, s := range last.release {
-			w, one := c.find(s.id()), 1
+			w, one := c.find(s.ID()), 1
 			w.Spec.Replicas = &one
-			w.Metadata.Annotations = map[string]string{wakingKey: now.Format(time.RFC3339), "meta.helm.sh/release-name": w.Metadata.Annotations["meta.helm.sh/release-name"]}
-			c.took[w.id()] = now
+			w.Metadata.Annotations = map[string]string{kube.WakingKey: now.Format(time.RFC3339), "meta.helm.sh/release-name": w.Metadata.Annotations["meta.helm.sh/release-name"]}
+			c.took[w.ID()] = now
 			starting++
 			for i := range c.nodes { // the scheduler looks at requests, so take the first node
 				c.nodes[i].memUsed += c.real
 				break
 			}
-			if !w.infra() {
+			if !w.Infra() {
 				if db := c.find(w.Metadata.Namespace + "/Deployment/db"); db.Status.ReadyReplicas == 0 {
-					t.Fatalf("%s started before its database was ready", w.id())
+					t.Fatalf("%s started before its database was ready", w.ID())
 				}
 			}
 		}
@@ -79,9 +81,9 @@ func (c *cluster) run(t *testing.T, slots, rounds int) (simultaneous int, fulles
 	return simultaneous, fullest, last
 }
 
-func (c *cluster) find(id string) *workload {
+func (c *cluster) find(id string) *kube.Workload {
 	for i := range c.work {
-		if c.work[i].id() == id {
+		if c.work[i].ID() == id {
 			return &c.work[i]
 		}
 	}
@@ -110,7 +112,7 @@ func TestWakeStormStaysWithinSlotsAndRoom(t *testing.T) {
 
 func TestWakeIsFairAndCareful(t *testing.T) {
 	c := newCluster(3, 1, node{name: "a", memTotal: 100000, cpuTotal: 8})
-	if p := planWake(c.work, c.nodes, 1, start); len(p.release) != 1 || p.release[0].id() != "env0/Deployment/db" {
+	if p := planWake(c.work, c.nodes, 1, start); len(p.release) != 1 || p.release[0].ID() != "env0/Deployment/db" {
 		t.Errorf("first come, first served, infra first: %+v", p.release)
 	}
 	if p := planWake(c.work, nil, 4, start); len(p.release) != 1 {
@@ -120,7 +122,7 @@ func TestWakeIsFairAndCareful(t *testing.T) {
 	if p := planWake(c.work, hot, 4, start); len(p.release) != 0 || !strings.Contains(p.messages["env0/Deployment/db"], "88% CPU") {
 		t.Errorf("busy CPU must hold: %d released, %q", len(p.release), p.messages["env0/Deployment/db"])
 	}
-	c.find("env0/Deployment/db").Metadata.Annotations = map[string]string{wakingKey: start.Format(time.RFC3339), "meta.helm.sh/release-name": infraRelease}
+	c.find("env0/Deployment/db").Metadata.Annotations = map[string]string{kube.WakingKey: start.Format(time.RFC3339), "meta.helm.sh/release-name": kube.InfraRelease}
 	one := 1
 	c.find("env0/Deployment/db").Spec.Replicas = &one
 	if p := planWake(c.work, c.nodes, 1, start.Add(time.Minute)); len(p.release) != 0 {
@@ -156,11 +158,11 @@ func TestQueueTakesInfraBeforeServices(t *testing.T) {
 		}
 		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 		use := infraUse{
-			repos:     map[string]repoRecord{"shop": {Manifest: "infra: {needs: [cache]}", Resources: []string{"deployment.apps/api"}}},
-			consumers: map[string]needs{"shop": {Needs: []string{"cache"}}},
+			repos:     map[string]kube.Repo{"shop": {Manifest: "infra: {needs: [cache]}", Resources: []string{"deployment.apps/api"}}},
+			consumers: map[string]kube.Needs{"shop": {Needs: []string{"cache"}}},
 			workloads: map[string][]string{"cache": {"deployment.apps/redis"}, "sql": {"statefulset.apps/postgres"}},
 		}
-		_, err := queue(kube{ns: "alpha"}, "", use, "now")
+		_, err := queue(kube.Cluster{NS: "alpha"}, "", use, "now")
 		raw, _ := os.ReadFile(filepath.Join(dir, "patched"))
 		if got := strings.ReplaceAll(strings.TrimSpace(string(raw)), "\n", ","); got != c.want || (err != nil) != (c.broken != "nothing") {
 			t.Errorf("%s: changed %q, err %v", name, got, err)

@@ -7,9 +7,9 @@ import (
 	"io"
 	"strings"
 	"time"
-)
 
-const deleteAtKey = "delete-at"
+	"github.com/vbrhino/ploceus/internal/kube"
+)
 
 type activityMap struct {
 	Metadata struct{ Namespace, ResourceVersion string }
@@ -23,14 +23,14 @@ type lifetime struct {
 	kept                               bool
 }
 
-func readLifetime(p policy, n namespace, data map[string]string) (lifetime, error) {
-	l := lifetime{kept: n.Metadata.Labels[keepLabel] == "true"}
+func readLifetime(p policy, n kube.Namespace, data map[string]string) (lifetime, error) {
+	l := lifetime{kept: n.Metadata.Labels[kube.KeepLabel] == "true"}
 	var errs [3]error
 	l.last, errs[0] = time.Parse(time.RFC3339, data["last"])
 	p, errs[1] = p.of(n)
 	l.sleepAfter, l.warning = p.sleepAfter, min(p.warning, p.deleteAfter)
 	l.announceAfter = p.sleepAfter + p.deleteAfter - l.warning
-	if text, ok := data[deleteAtKey]; ok {
+	if text, ok := data[kube.DeleteAtKey]; ok {
 		l.deleteAt, errs[2] = time.Parse(time.RFC3339, text)
 	}
 	return l, errors.Join(errs[:]...)
@@ -63,9 +63,9 @@ func (l lifetime) next(now time.Time) verdict {
 	return s
 }
 
-func tend(out io.Writer, k kube, p policy, n namespace) error {
+func tend(out io.Writer, k kube.Cluster, p policy, n kube.Namespace) error {
 	var cm activityMap
-	if err := k.get(&cm, "configmap", activity); err != nil {
+	if err := k.Get(&cm, "configmap", kube.Activity); err != nil {
 		return err
 	}
 	l, err := readLifetime(p, n, cm.Data)
@@ -81,62 +81,62 @@ func tend(out io.Writer, k kube, p policy, n namespace) error {
 		failures = append(failures, setDeleteAt(k, cm, nil))
 	} else if !s.announce.IsZero() {
 		at := s.announce.UTC().Format(time.RFC3339)
-		fmt.Fprintf(out, "announce %s (idle %s): delete after %s\n", k.ns, idle, at)
+		fmt.Fprintf(out, "announce %s (idle %s): delete after %s\n", k.NS, idle, at)
 		failures = append(failures, setDeleteAt(k, cm, at))
 	}
-	if len(failures) > 0 && errors.Is(failures[0], errChanged) { // somebody is active; the next round decides again
-		fmt.Fprintf(out, "keep %s: changed in the meantime\n", k.ns)
+	if len(failures) > 0 && errors.Is(failures[0], kube.ErrChanged) { // somebody is active; the next round decides again
+		fmt.Fprintf(out, "keep %s: changed in the meantime\n", k.NS)
 		return nil
 	}
 	if s.sleep {
 		count, err := sleep(k, func() bool { // somebody may have come back since the list was read
 			var again activityMap
-			return k.get(&again, "configmap", activity) == nil && again.Data["last"] == cm.Data["last"]
+			return k.Get(&again, "configmap", kube.Activity) == nil && again.Data["last"] == cm.Data["last"]
 		})
-		fmt.Fprintf(out, "sleep %s (idle %s): %d workloads\n", k.ns, idle, count)
+		fmt.Fprintf(out, "sleep %s (idle %s): %d workloads\n", k.NS, idle, count)
 		failures = append(failures, err)
 	}
 	return errors.Join(failures...)
 }
 
 // expire reads everything again right before deleting: somebody may have come back, or decided to keep the environment.
-func expire(k kube, out io.Writer, seen activityMap, idle time.Duration) error {
-	var n namespace
+func expire(k kube.Cluster, out io.Writer, seen activityMap, idle time.Duration) error {
+	var n kube.Namespace
 	var cm activityMap
 	p, err := readPolicy(k)
-	if err := errors.Join(err, k.in("").get(&n, "namespace", k.ns), k.get(&cm, "configmap", activity)); err != nil {
+	if err := errors.Join(err, k.In("").Get(&n, "namespace", k.NS), k.Get(&cm, "configmap", kube.Activity)); err != nil {
 		return err
 	}
 	l, err := readLifetime(p, n, cm.Data)
 	if err != nil {
 		return err
 	}
-	if cm.Metadata.ResourceVersion != seen.Metadata.ResourceVersion || !n.managed() || !l.next(time.Now()).delete {
-		fmt.Fprintf(out, "keep %s: changed in the meantime\n", k.ns)
+	if cm.Metadata.ResourceVersion != seen.Metadata.ResourceVersion || !n.Managed() || !l.next(time.Now()).delete {
+		fmt.Fprintf(out, "keep %s: changed in the meantime\n", k.NS)
 		return nil
 	}
-	fmt.Fprintf(out, "delete %s (idle %s)\n", k.ns, idle)
-	_, err = k.in("").run(nil, "delete", "namespace", k.ns, "--wait=false")
+	fmt.Fprintf(out, "delete %s (idle %s)\n", k.NS, idle)
+	_, err = k.In("").Run(nil, "delete", "namespace", k.NS, "--wait=false")
 	return err
 }
 
 // setDeleteAt changes nothing when there was activity since cm was read.
-func setDeleteAt(k kube, cm activityMap, at any) error {
-	raw, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": cm.Metadata.ResourceVersion}, "data": map[string]any{deleteAtKey: at}})
+func setDeleteAt(k kube.Cluster, cm activityMap, at any) error {
+	raw, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": cm.Metadata.ResourceVersion}, "data": map[string]any{kube.DeleteAtKey: at}})
 	if err != nil {
 		return err
 	}
-	_, err = k.run(nil, "patch", "configmap", activity, "--type=merge", "-p", string(raw))
+	_, err = k.Run(nil, "patch", "configmap", kube.Activity, "--type=merge", "-p", string(raw))
 	if err != nil && strings.Contains(err.Error(), "Conflict") {
-		return errChanged
+		return kube.ErrChanged
 	}
 	return err
 }
 
 // deletions returns when each announced environment will be deleted.
-func deletions(k kube, p policy, envs []namespace) (map[string]time.Time, error) {
+func deletions(k kube.Cluster, p policy, envs []kube.Namespace) (map[string]time.Time, error) {
 	var all struct{ Items []activityMap }
-	if err := k.get(&all, "configmaps", "--all-namespaces", "--field-selector", "metadata.name="+activity); err != nil {
+	if err := k.Get(&all, "configmaps", "--all-namespaces", "--field-selector", "metadata.name="+kube.Activity); err != nil {
 		return nil, err
 	}
 	data := map[string]map[string]string{}
@@ -153,11 +153,11 @@ func deletions(k kube, p policy, envs []namespace) (map[string]time.Time, error)
 }
 
 func envExtend(out io.Writer, ns string) error {
-	k, err := developer(ns)
+	k, err := kube.Developer(ns)
 	if err != nil {
 		return err
 	}
-	if err := k.touch(); err != nil {
+	if err := k.Touch(); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "%s extended: its idle time starts again now\n", ns)

@@ -6,10 +6,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 // fakeInfra stands in for kubectl and docker. The first reads of the workloads show busy, later ones nothing.
-func fakeInfra(t *testing.T, busy string, reads int, upgrade string) (k kube, said *bytes.Buffer, calls func() string) {
+func fakeInfra(t *testing.T, busy string, reads int, upgrade string) (k kube.Cluster, said *bytes.Buffer, calls func() string) {
 	t.Helper()
 	dir := t.TempDir()
 	log := `#!/bin/sh
@@ -34,10 +37,10 @@ esac`
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	t.Setenv("PLOCEUS_HOME", dir)
 	said = &bytes.Buffer{}
-	oldCfg, oldOutput := cfg, output
-	cfg, output = config{InfraChart: "demo"}, said
-	t.Cleanup(func() { cfg, output = oldCfg, oldOutput })
-	return kube{ns: "alpha"}, said, func() string { b, _ := os.ReadFile(dir + "/calls"); return string(b) }
+	oldCfg, oldOutput := config.Current, output
+	config.Current, output = config.Config{InfraChart: "demo"}, said
+	t.Cleanup(func() { config.Current, output = oldCfg, oldOutput })
+	return kube.Cluster{NS: "alpha"}, said, func() string { b, _ := os.ReadFile(dir + "/calls"); return string(b) }
 }
 
 const startingRedis = `{"kind":"Deployment","metadata":{"name":"redis","annotations":{"ploceus.dev/waking":"x","meta.helm.sh/release-name":"infra"}},"spec":{"replicas":1}}`
@@ -46,7 +49,7 @@ const startingRedis = `{"kind":"Deployment","metadata":{"name":"redis","annotati
 func TestRolloutWaitsForQueuedInfra(t *testing.T) {
 	queued := `{"kind":"Deployment","metadata":{"name":"redis","annotations":{"ploceus.dev/wake-requested":"x","ploceus.dev/replicas":"1","meta.helm.sh/release-name":"infra"}},"spec":{"replicas":0}}`
 	k, _, calls := fakeInfra(t, queued, 1, "true")
-	if err := applyInfra(k, "shop", &needs{Needs: []string{"redis", "db"}}, nil); err != nil {
+	if err := applyInfra(k, "shop", &kube.Needs{Needs: []string{"redis", "db"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	before, _, found := strings.Cut(calls(), " upgrade ")
@@ -58,7 +61,7 @@ func TestRolloutWaitsForQueuedInfra(t *testing.T) {
 // A rollout that fails or is killed leaves new workloads, so the old list may miss what a component now requires.
 func TestAnUnfinishedRolloutLeavesNoList(t *testing.T) {
 	k, _, calls := fakeInfra(t, "", 0, "exit 1")
-	if err := applyInfra(k, "shop", &needs{Needs: []string{"redis", "db"}}, nil); err == nil {
+	if err := applyInfra(k, "shop", &kube.Needs{Needs: []string{"redis", "db"}}, nil); err == nil {
 		t.Fatal("the rollout failed")
 	}
 	before, after, _ := strings.Cut(calls(), " upgrade ")
@@ -75,10 +78,10 @@ func TestAnUnfinishedRolloutLeavesNoList(t *testing.T) {
 // A deploy that queued nothing: it must still wait for its own infra, and never for that of others without a section.
 func TestADeployThatQueuedNothing(t *testing.T) {
 	for name, c := range map[string]struct {
-		infra *needs
+		infra *kube.Needs
 		waits bool
 	}{
-		"somebody else woke what it needs": {&needs{Needs: []string{"redis"}}, true},
+		"somebody else woke what it needs": {&kube.Needs{Needs: []string{"redis"}}, true},
 		"no infra section":                 {nil, false},
 	} {
 		k, said, _ := fakeInfra(t, startingRedis, 1, "true")

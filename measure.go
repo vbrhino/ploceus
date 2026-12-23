@@ -8,6 +8,9 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 // Workloads without a memory request look free to the scheduler, so many of them end up on one node. The waker therefore
@@ -24,13 +27,8 @@ const (
 	podSuffix = 5 // random characters at the end of the name of a Deployment's pod
 )
 
-type container struct {
-	Name      string
-	Resources struct{ Requests, Limits map[string]string }
-}
-
 // decode reads a JSON annotation; one that is missing or damaged counts as empty.
-func decode[V any](w workload, key string) map[string]V {
+func decode[V any](w kube.Workload, key string) map[string]V {
 	found := map[string]V{}
 	if json.Unmarshal([]byte(w.Metadata.Annotations[key]), &found) != nil {
 		return map[string]V{}
@@ -38,17 +36,17 @@ func decode[V any](w workload, key string) map[string]V {
 	return found
 }
 
-func measured(w workload) map[string]float64 { return decode[float64](w, measuredKey) }
+func measured(w kube.Workload) map[string]float64 { return decode[float64](w, measuredKey) }
 
 // ownRequest tells whether the owner of the workload wrote the memory request of this container.
-func ownRequest(w workload, c container) bool {
+func ownRequest(w kube.Workload, c kube.Container) bool {
 	request, set := c.Resources.Requests["memory"]
 	given := decode[string](w, givenKey)[c.Name]
 	return set && (given == "" || quantity(request) != quantity(given))
 }
 
 // expected is the memory one container will take, in MiB. An owner's request that turned out too low doesn't count.
-func expected(w workload, c container) float64 {
+func expected(w kube.Workload, c kube.Container) float64 {
 	request, used := quantity(c.Resources.Requests["memory"])/(1<<20), measured(w)[c.Name]
 	switch {
 	case used > 0 && !ownRequest(w, c):
@@ -74,7 +72,7 @@ func requestFor(measured, limit float64) string {
 }
 
 // missingRequests returns what Ploceus asks for containers whose owner doesn't say what they need.
-func missingRequests(w workload) (containers []map[string]any, given map[string]string) {
+func missingRequests(w kube.Workload) (containers []map[string]any, given map[string]string) {
 	given = map[string]string{}
 	measured := measured(w)
 	for _, c := range w.Spec.Template.Spec.Containers {
@@ -88,10 +86,10 @@ func missingRequests(w workload) (containers []map[string]any, given map[string]
 }
 
 // startWorkload releases a workload. Missing memory requests go in the same patch, so they don't cause a second rollout.
-func startWorkload(k kube, w workload, annotations map[string]any, count int) error {
+func startWorkload(k kube.Cluster, w kube.Workload, annotations map[string]any, count int) error {
 	containers, given := missingRequests(w)
-	if len(containers) == 0 || env("PLOCEUS_MEASURED_REQUESTS", "on") == "off" {
-		return k.annotate(w, annotations, &count)
+	if len(containers) == 0 || config.Env("PLOCEUS_MEASURED_REQUESTS", "on") == "off" {
+		return k.Annotate(w, annotations, &count)
 	}
 	record, err := json.Marshal(given)
 	if err != nil {
@@ -102,15 +100,15 @@ func startWorkload(k kube, w workload, annotations map[string]any, count int) er
 		with[key] = value
 	}
 	// Strategic, because a merge patch would replace the containers instead of adding to them.
-	err = k.patch(w, "strategic", map[string]any{
+	err = k.Patch(w, "strategic", map[string]any{
 		"metadata": map[string]any{"annotations": with, "resourceVersion": w.Metadata.ResourceVersion},
 		"spec":     map[string]any{"replicas": count, "template": map[string]any{"spec": map[string]any{"containers": containers}}},
 	})
-	if err == nil || errors.Is(err, errChanged) {
+	if err == nil || errors.Is(err, kube.ErrChanged) {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "%s starts without measured requests: %v\n", w.id(), err)
-	return k.annotate(w, annotations, &count)
+	fmt.Fprintf(os.Stderr, "%s starts without measured requests: %v\n", w.ID(), err)
+	return k.Annotate(w, annotations, &count)
 }
 
 type podUse struct {
@@ -124,7 +122,7 @@ type podUse struct {
 	}
 }
 
-// workload returns the workload.id() a pod belongs to, from the labels and the name its controller gave it. That saves the
+// workload returns the Workload.ID() a pod belongs to, from the labels and the name its controller gave it. That saves the
 // right to read pods. Anything that doesn't fit exactly, such as a long name that was cut off, belongs to nothing.
 func (p podUse) workload() string {
 	m := p.Metadata
@@ -165,7 +163,7 @@ func highest(use []podUse) map[string]map[string]float64 {
 
 // raised merges new peaks into what is remembered, for the containers the workload has now, and tells whether that is
 // worth a write.
-func raised(w workload, peaks map[string]float64) (map[string]float64, bool) {
+func raised(w kube.Workload, peaks map[string]float64) (map[string]float64, bool) {
 	old, next, worth := measured(w), map[string]float64{}, false
 	for _, c := range w.Spec.Template.Spec.Containers {
 		if m := max(old[c.Name], peaks[c.Name]); m > 0 {
@@ -177,8 +175,8 @@ func raised(w workload, peaks map[string]float64) (map[string]float64, bool) {
 }
 
 // measure takes one sample.
-func measure(k kube) error {
-	raw, err := k.run(nil, "get", "--raw", "/apis/metrics.k8s.io/v1beta1/pods") // no flags: with --request-timeout kubectl ignores the service account
+func measure(k kube.Cluster) error {
+	raw, err := k.Run(nil, "get", "--raw", "/apis/metrics.k8s.io/v1beta1/pods") // no flags: with --request-timeout kubectl ignores the service account
 	if err != nil {
 		if strings.Contains(err.Error(), "could not find the requested resource") || strings.Contains(err.Error(), "NotFound") {
 			return nil // this cluster has no metrics
@@ -193,7 +191,7 @@ func measure(k kube) error {
 	if len(peaks) == 0 {
 		return nil
 	}
-	envs, err := k.environments()
+	envs, err := k.Environments()
 	if err != nil {
 		return err
 	}
@@ -201,21 +199,21 @@ func measure(k kube) error {
 	for _, n := range envs {
 		managed[n.Metadata.Name] = n.Metadata.DeletionTimestamp == nil
 	}
-	var l struct{ Items []workload }
-	if err := k.get(&l, "deployments,statefulsets", "-A"); err != nil {
+	var l struct{ Items []kube.Workload }
+	if err := k.Get(&l, "deployments,statefulsets", "-A"); err != nil {
 		return err
 	}
 	var failures []error
 	for _, w := range l.Items {
-		memory, worth := raised(w, peaks[w.id()])
+		memory, worth := raised(w, peaks[w.ID()])
 		if !managed[w.Metadata.Namespace] || !worth {
 			continue
 		}
 		record, err := json.Marshal(memory)
 		if err == nil {
-			err = k.annotate(w, map[string]any{measuredKey: string(record)}, nil)
+			err = k.Annotate(w, map[string]any{measuredKey: string(record)}, nil)
 		}
-		if err != nil && !errors.Is(err, errChanged) { // the next sample is soon
+		if err != nil && !errors.Is(err, kube.ErrChanged) { // the next sample is soon
 			failures = append(failures, err)
 		}
 	}
@@ -223,7 +221,7 @@ func measure(k kube) error {
 }
 
 // describeMemory says for the UI what each container asks for and what it was seen to use.
-func describeMemory(w workload) string {
+func describeMemory(w kube.Workload) string {
 	var parts []string
 	for _, c := range w.Spec.Template.Spec.Containers {
 		request := "no request"
@@ -241,7 +239,7 @@ func describeMemory(w workload) string {
 	return strings.Join(parts, "; ")
 }
 
-func keepMeasuring(k kube) {
+func keepMeasuring(k kube.Cluster) {
 	for {
 		if err := measure(k); err != nil {
 			fmt.Fprintln(os.Stderr, "error: measuring memory:", err)

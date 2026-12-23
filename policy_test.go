@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 func TestPeriods(t *testing.T) {
@@ -42,11 +44,11 @@ func TestEnvironmentFollowsThePolicyUnlessItHasOwnTimes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var n namespace
+	var n kube.Namespace
 	if got, err := p.of(n); err != nil || got != p {
 		t.Errorf("no own times: %s, %v", got, err)
 	}
-	n.Metadata.Annotations = map[string]string{delAnnotation: "30d"}
+	n.Metadata.Annotations = map[string]string{kube.DeleteAnnotation: "30d"}
 	if got, err := p.of(n); err != nil || got.deleteAfter != 30*day || got.sleepAfter != 2*time.Hour {
 		t.Errorf("own delete-after: %s, %v", got, err)
 	}
@@ -54,7 +56,7 @@ func TestEnvironmentFollowsThePolicyUnlessItHasOwnTimes(t *testing.T) {
 
 // A policy that is unreadable, or that became longer while the janitor ran, never deletes.
 func TestJanitorHoldsBackWithoutAClearPolicy(t *testing.T) {
-	due := map[string]string{"last": stamp(time.Now().Add(-9 * day)), deleteAtKey: stamp(time.Now().Add(-time.Hour))}
+	due := map[string]string{"last": stamp(time.Now().Add(-9 * day)), kube.DeleteAtKey: stamp(time.Now().Add(-time.Hour))}
 	plain := aged(nil, nil)
 	plain.Metadata.Annotations = nil
 	for name, c := range map[string]struct {
@@ -82,7 +84,7 @@ func TestJanitorHoldsBackWithoutAClearPolicy(t *testing.T) {
 		if c.policy != "" {
 			_ = os.WriteFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "policy"), []byte(c.policy), 0o600)
 		}
-		if err := tend(io.Discard, kube{ns: "alpha"}, defaultPolicy, plain); (err != nil) != c.fails || strings.Contains(calls(), "delete namespace alpha") != c.deleted {
+		if err := tend(io.Discard, kube.Cluster{NS: "alpha"}, defaultPolicy, plain); (err != nil) != c.fails || strings.Contains(calls(), "delete namespace alpha") != c.deleted {
 			t.Errorf("%s right before deleting: err %v\n%s", name, err, calls())
 		}
 	}

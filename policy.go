@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 // The policy holds for every environment without times of its own. Only a cluster admin can write to its namespace.
@@ -100,9 +102,9 @@ func period(d time.Duration) string {
 	return text
 }
 
-func policyData(k kube) (map[string]string, error) {
+func policyData(k kube.Cluster) (map[string]string, error) {
 	var cm struct{ Data map[string]string }
-	err := k.in(platformNS).get(&cm, "configmap", policyName)
+	err := k.In(platformNS).Get(&cm, "configmap", policyName)
 	if err != nil && strings.Contains(err.Error(), "NotFound") {
 		return nil, nil
 	}
@@ -110,7 +112,7 @@ func policyData(k kube) (map[string]string, error) {
 }
 
 // readPolicy fails on anything it can't read, so that a mistake never deletes an environment too early.
-func readPolicy(k kube) (policy, error) {
+func readPolicy(k kube.Cluster) (policy, error) {
 	data, err := policyData(k)
 	if err != nil {
 		return policy{}, err
@@ -123,9 +125,9 @@ func readPolicy(k kube) (policy, error) {
 }
 
 // of returns the policy for one environment: an admin can give it other times.
-func (p policy) of(n namespace) (policy, error) {
+func (p policy) of(n kube.Namespace) (policy, error) {
 	own := map[string]string{}
-	for name, key := range map[string]string{"sleep-after": sleepAnnotation, "delete-after": delAnnotation} {
+	for name, key := range map[string]string{"sleep-after": kube.SleepAnnotation, "delete-after": kube.DeleteAnnotation} {
 		if text, ok := n.Metadata.Annotations[key]; ok {
 			own[name] = text
 		}
@@ -134,7 +136,7 @@ func (p policy) of(n namespace) (policy, error) {
 }
 
 func policyShow(out io.Writer) error {
-	k, err := admin()
+	k, err := kube.Admin()
 	if err != nil {
 		return err
 	}
@@ -150,7 +152,7 @@ func policySet(out io.Writer, changes map[string]string) error {
 	if len(changes) == 0 {
 		return errors.New("policy set needs --sleep-after, --delete-after or --warning")
 	}
-	k, err := admin()
+	k, err := kube.Admin()
 	if err != nil {
 		return err
 	}
@@ -175,7 +177,7 @@ func policySet(out io.Writer, changes map[string]string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := k.run(doc, "apply", "-f", "-"); err != nil {
+	if _, err := k.Run(doc, "apply", "-f", "-"); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, p)

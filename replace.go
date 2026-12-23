@@ -21,6 +21,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 const relayState = "ploceus-relay" // ConfigMap in the shared namespace that names the image of the relay
@@ -58,7 +60,7 @@ type original struct {
 
 // selector finds the pods of the original, not those of its stand-in.
 func (o original) selector() string {
-	all := []string{"!" + devLabel}
+	all := []string{"!" + kube.DevLabel}
 	for _, key := range slices.Sorted(maps.Keys(o.Spec.Selector.MatchLabels)) {
 		all = append(all, key+"="+o.Spec.Selector.MatchLabels[key])
 	}
@@ -133,7 +135,7 @@ func (s servicePort) inside(named []containerPort) int {
 
 // replacement is one run of a local command in the place of a workload.
 type replacement struct {
-	kube
+	kube.Cluster
 	holder
 	original
 	out     io.Writer
@@ -159,10 +161,10 @@ func addPort(ports map[int]int, text string) error {
 	return nil
 }
 
-func pick(all []workload, name string) (w, d *workload) {
+func pick(all []kube.Workload, name string) (w, d *kube.Workload) {
 	for i, o := range all {
 		switch {
-		case o.Metadata.Name == name && o.stands() == "":
+		case o.Metadata.Name == name && o.Stands() == "":
 			w = &all[i]
 		case o.Metadata.Name == devName(name) && o.Kind == "Deployment":
 			d = &all[i]
@@ -172,20 +174,20 @@ func pick(all []workload, name string) (w, d *workload) {
 }
 
 // prepareReplace refuses what can't work before anything changes.
-func prepareReplace(k kube, out io.Writer, name string, command []string, moved map[int]int) (*replacement, error) {
-	k.steady = true
+func prepareReplace(k kube.Cluster, out io.Writer, name string, command []string, moved map[int]int) (*replacement, error) {
+	k.Steady = true
 	host, _ := os.Hostname()
 	unique := make([]byte, 8)
 	if _, err := rand.Read(unique); err != nil {
 		return nil, err
 	}
-	r := &replacement{kube: k, out: out, holder: holder{name: name, session: newSession(time.Now(), cmp.Or(host, "unknown"), hex.EncodeToString(unique))}}
+	r := &replacement{Cluster: k, out: out, holder: holder{name: name, session: newSession(time.Now(), cmp.Or(host, "unknown"), hex.EncodeToString(unique))}}
 	path, err := exec.LookPath(command[0])
 	if err != nil {
 		return nil, err
 	}
 	command[0] = path // the variables of the workload may hold another PATH
-	all, err := k.workloads()
+	all, err := k.Workloads()
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +195,7 @@ func prepareReplace(k kube, out io.Writer, name string, command []string, moved 
 	same := 0
 	var names []string
 	for _, o := range all {
-		if o.stands() == "" {
+		if o.Stands() == "" {
 			names = append(names, o.Metadata.Name)
 		}
 		if o.Metadata.Name == name {
@@ -202,29 +204,29 @@ func prepareReplace(k kube, out io.Writer, name string, command []string, moved 
 	}
 	switch {
 	case w == nil:
-		return nil, fmt.Errorf("%q does not run in %s; choose one of %s", name, k.ns, strings.Join(names, ", "))
+		return nil, fmt.Errorf("%q does not run in %s; choose one of %s", name, k.NS, strings.Join(names, ", "))
 	case same > 1:
 		return nil, fmt.Errorf("%s is both a Deployment and a StatefulSet; that can't be replaced", name)
-	case w.infra():
+	case w.Infra():
 		return nil, fmt.Errorf("%s is infra, which others in the environment use; it can't be replaced", name)
-	case w.replacedBy() != "":
+	case w.ReplacedBy() != "":
 		return nil, replacedError(*w)
 	case len(devName(name)) > 63:
 		return nil, fmt.Errorf("%s is too long a name: its stand-in is called %s and 63 characters is the limit", name, devName(name))
 	}
-	if err := k.get(&r.original, w.Kind, name); err != nil {
+	if err := k.Get(&r.original, w.Kind, name); err != nil {
 		return nil, err
 	}
 	var services struct{ Items []service }
-	if err := k.get(&services, "services"); err != nil {
+	if err := k.Get(&services, "services"); err != nil {
 		return nil, err
 	}
 	var cm struct{ Data map[string]string }
-	if err := k.in(sharedNS).get(&cm, "configmap", relayState); err != nil {
+	if err := k.In(kube.SharedNS).Get(&cm, "configmap", relayState); err != nil {
 		return nil, fmt.Errorf("the image of the relay: %w", err)
 	}
 	if cm.Data["image"] == "" {
-		return nil, fmt.Errorf("ConfigMap %s in %s doesn't say which image the relay has", relayState, sharedNS)
+		return nil, fmt.Errorf("ConfigMap %s in %s doesn't say which image the relay has", relayState, kube.SharedNS)
 	}
 	r.image, r.listen = cm.Data["image"], r.ports(services.Items)
 	return r, r.assignPorts(services.Items, moved, isFree)
@@ -262,10 +264,10 @@ func (r *replacement) assignPorts(services []service, moved map[int]int, free fu
 }
 
 // standIn is dev-W: a relay with the labels and ports of the original, so its services find it.
-func (r *replacement) standIn(w workload, version string) map[string]any {
-	labels := map[string]string{devLabel: r.name}
+func (r *replacement) standIn(w kube.Workload, version string) map[string]any {
+	labels := map[string]string{kube.DevLabel: r.name}
 	maps.Copy(labels, r.original.Spec.Template.Metadata.Labels)
-	mine := map[string]string{devLabel: r.name}
+	mine := map[string]string{kube.DevLabel: r.name}
 	args := []string{"relay", strconv.Itoa(r.control)}
 	ports := []any{}
 	low := false
@@ -281,13 +283,13 @@ func (r *replacement) standIn(w workload, version string) map[string]any {
 	if low {
 		security["sysctls"] = []any{map[string]any{"name": "net.ipv4.ip_unprivileged_port_start", "value": "0"}}
 	}
-	meta := map[string]any{"name": devName(r.name), "annotations": map[string]string{sessionKey: r.session, heartbeatKey: "1"}}
+	meta := map[string]any{"name": devName(r.name), "annotations": map[string]string{kube.SessionKey: r.session, heartbeatKey: "1"}}
 	if version != "" {
 		meta["resourceVersion"] = version
 	}
-	own := map[string]string{devLabel: r.name}
-	if v := w.Metadata.Labels[awakeLabel]; v != "" {
-		own[awakeLabel] = v
+	own := map[string]string{kube.DevLabel: r.name}
+	if v := w.Metadata.Labels[kube.AwakeLabel]; v != "" {
+		own[kube.AwakeLabel] = v
 	}
 	meta["labels"] = own
 	return map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta,
@@ -302,16 +304,16 @@ func (r *replacement) standIn(w workload, version string) map[string]any {
 }
 
 // look reads the workloads before the pods: a pod that starts in between is still seen.
-func (r *replacement) look() (w, d *workload, podsW, podsD int, err error) {
-	all, err := r.workloads()
+func (r *replacement) look() (w, d *kube.Workload, podsW, podsD int, err error) {
+	all, err := r.Workloads()
 	if err != nil {
 		return nil, nil, 0, 0, err
 	}
 	w, d = pick(all, r.name)
 	left := func(selector string) (count int) {
-		var l struct{ Items []pod }
+		var l struct{ Items []kube.Pod }
 		if err == nil {
-			err = r.get(&l, "pods", "-l", selector)
+			err = r.Get(&l, "pods", "-l", selector)
 		}
 		for _, p := range l.Items {
 			if p.Status.Phase != "Succeeded" && p.Status.Phase != "Failed" { // nothing runs in those any more
@@ -320,19 +322,19 @@ func (r *replacement) look() (w, d *workload, podsW, podsD int, err error) {
 		}
 		return count
 	}
-	podsW, podsD = left(r.selector()), left(devLabel+"="+r.name)
+	podsW, podsD = left(r.selector()), left(kube.DevLabel+"="+r.name)
 	return w, d, podsW, podsD, err
 }
 
-func (r *replacement) do(m move, w, d *workload) error {
+func (r *replacement) do(m move, w, d *kube.Workload) error {
 	create := func(verb, version string) error {
 		raw, err := json.Marshal(r.standIn(*w, version))
 		if err != nil {
 			return err
 		}
-		_, err = r.kube.run(raw, verb, "-f", "-")
+		_, err = r.Cluster.Run(raw, verb, "-f", "-")
 		if err != nil && (strings.Contains(err.Error(), "already exists") || strings.Contains(err.Error(), "Conflict") || strings.Contains(err.Error(), "NotFound")) {
-			return errChanged
+			return kube.ErrChanged
 		}
 		return err
 	}
@@ -342,14 +344,14 @@ func (r *replacement) do(m move, w, d *workload) error {
 	case claimDev:
 		return create("replace", d.Metadata.ResourceVersion)
 	case stopOriginal:
-		return apply(r.kube, takeOver(*w, r.session))
+		return apply(r.Cluster, takeOver(*w, r.session))
 	case clearDev:
-		return apply(r.kube, letGo(*d))
+		return apply(r.Cluster, letGo(*d))
 	case deleteDev:
-		_, err := r.kube.run(nil, "delete", "deployment", devName(r.name), "--ignore-not-found", "--wait=false")
+		_, err := r.Cluster.Run(nil, "delete", "deployment", devName(r.name), "--ignore-not-found", "--wait=false")
 		return err
 	case restoreOriginal:
-		return apply(r.kube, giveBack(*w, time.Now()))
+		return apply(r.Cluster, giveBack(*w, time.Now()))
 	}
 	return nil
 }
@@ -388,7 +390,7 @@ func (r *replacement) advance(ctx context.Context, until move) error {
 		}
 		pause := 500 * time.Millisecond
 		switch {
-		case err == nil || errors.Is(err, errChanged):
+		case err == nil || errors.Is(err, kube.ErrChanged):
 			failures = 0
 		case errors.Is(err, errLost):
 			return err
@@ -416,7 +418,7 @@ func (r *replacement) lastRenewal() time.Time {
 func (r *replacement) renew(taken bool) error {
 	for try := 0; ; try++ {
 		sent := time.Now()
-		all, err := r.workloads()
+		all, err := r.Workloads()
 		if err != nil {
 			return err
 		}
@@ -425,8 +427,8 @@ func (r *replacement) renew(taken bool) error {
 			return err
 		}
 		n, _ := strconv.Atoi(d.Metadata.Annotations[heartbeatKey])
-		err = r.annotate(*d, map[string]any{heartbeatKey: strconv.Itoa(n + 1)}, nil)
-		if errors.Is(err, errChanged) && try < 5 {
+		err = r.Annotate(*d, map[string]any{heartbeatKey: strconv.Itoa(n + 1)}, nil)
+		if errors.Is(err, kube.ErrChanged) && try < 5 {
 			continue
 		}
 		if err != nil {
@@ -507,7 +509,7 @@ func (r *replacement) run(ctx context.Context, command, environ []string) (err e
 	connected := make(chan struct{})
 	busy.Go(func() { r.tunnel(tunnel, l, connected) })
 	defer disconnect()
-	quiet := r.narrate(r.out)
+	quiet := r.Narrate(r.out)
 	select {
 	case <-connected:
 	case <-ctx.Done():
@@ -649,11 +651,11 @@ func (r *replacement) tunnel(ctx context.Context, l *laptopEnd, connected chan s
 // forward starts one port-forward and returns the address it listens on, or nothing when no relay runs.
 func (r *replacement) forward(ctx context.Context) (address string, stop func(), ended chan struct{}) {
 	ended = make(chan struct{})
-	var l struct{ Items []pod }
-	if err := r.get(&l, "pods", "-l", devLabel+"="+r.name); err != nil {
+	var l struct{ Items []kube.Pod }
+	if err := r.Get(&l, "pods", "-l", kube.DevLabel+"="+r.name); err != nil {
 		return "", func() {}, ended
 	}
-	var p pod
+	var p kube.Pod
 	for _, o := range l.Items {
 		if o.Status.Phase == "Running" && o.Metadata.DeletionTimestamp == nil && o.Metadata.CreationTimestamp >= p.Metadata.CreationTimestamp {
 			p = o
@@ -663,9 +665,9 @@ func (r *replacement) forward(ctx context.Context) (address string, stop func(),
 		return "", func() {}, ended
 	}
 	child, cancel := context.WithCancel(ctx)
-	plain := r.kube
-	plain.steady = false // it has to last
-	c := plain.command("port-forward", "--address", "127.0.0.1", "pod/"+p.Metadata.Name, ":"+strconv.Itoa(r.control))
+	plain := r.Cluster
+	plain.Steady = false // it has to last
+	c := plain.Command("port-forward", "--address", "127.0.0.1", "pod/"+p.Metadata.Name, ":"+strconv.Itoa(r.control))
 	cmd := exec.CommandContext(child, c.Path, c.Args[1:]...)
 	cmd.Env, cmd.SysProcAttr = c.Env, &syscall.SysProcAttr{Setpgid: true}
 	var wait func() error

@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 func git(dir string, args ...string) (string, error) {
@@ -17,7 +20,7 @@ func git(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(raw)), err
 }
 
-func rememberedFile() string { return filepath.Join(home(), "push.json") }
+func rememberedFile() string { return filepath.Join(config.Home(), "push.json") }
 
 func remembered() map[string]string {
 	all := map[string]string{}
@@ -29,7 +32,7 @@ func remembered() map[string]string {
 
 // defaultEnvironment is the one this folder was last pushed to, or the only one there is.
 func defaultEnvironment(root string) (string, error) {
-	files, err := filepath.Glob(filepath.Join(home(), "*.toolbox.yaml"))
+	files, err := filepath.Glob(filepath.Join(config.Home(), "*.toolbox.yaml"))
 	if err != nil {
 		return "", err
 	}
@@ -70,7 +73,7 @@ func push(out io.Writer, dir, ns string, watch bool) error {
 			return err
 		}
 	}
-	if _, err := developer(ns); err != nil {
+	if _, err := kube.Developer(ns); err != nil {
 		return err
 	}
 	all := remembered()

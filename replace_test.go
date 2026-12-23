@@ -21,6 +21,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 // The test program also plays the other programs: kubectl, the guard, ploceus itself and the app on the laptop.
@@ -188,7 +190,7 @@ func (f *laptopCluster) put(o map[string]any) {
 	f.objects[strings.ToLower(o["kind"].(string))+"/"+object(o["metadata"])["name"].(string)] = o
 }
 
-func (f *laptopCluster) workload(name string) (w workload, found bool) {
+func (f *laptopCluster) workload(name string) (w kube.Workload, found bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, kind := range []string{"deployment/", "statefulset/"} {
@@ -248,7 +250,7 @@ func (f *laptopCluster) controllers() {
 			for key, v := range object(object(object(spec["template"])["metadata"])["labels"]) {
 				p.labels[key] = v.(string)
 			}
-			if p.labels[devLabel] != "" {
+			if p.labels[kube.DevLabel] != "" {
 				f.relay(p)
 			}
 			f.pods = append(f.pods, p)
@@ -549,16 +551,16 @@ func (f *laptopCluster) replacedAndServed(t *testing.T, s *session) {
 	eventually(t, "answer from the laptop", func() bool { return f.ask("you") == "local hi you" })
 	w, _ := f.workload("shop")
 	d, _ := f.workload("dev-shop")
-	if w.replicas() != 0 || w.Metadata.Annotations[replicasKey] != "2" || w.replacedBy() == "" || w.replacedBy() != d.session() || f.running("shop") != 0 {
-		t.Fatalf("not replaced: %d replicas, %v", w.replicas(), w.Metadata.Annotations)
+	if w.Replicas() != 0 || w.Metadata.Annotations[kube.ReplicasKey] != "2" || w.ReplacedBy() == "" || w.ReplacedBy() != d.Session() || f.running("shop") != 0 {
+		t.Fatalf("not replaced: %d replicas, %v", w.Replicas(), w.Metadata.Annotations)
 	}
 }
 
 func (f *laptopCluster) returned(t *testing.T, queued bool) {
 	t.Helper()
 	w, _ := f.workload("shop")
-	if w.replacedBy() != "" || w.Metadata.Annotations[replicasKey] != "2" || w.queued() != queued || w.replicas() != 0 {
-		t.Errorf("not given back: %d replicas, %v", w.replicas(), w.Metadata.Annotations)
+	if w.ReplacedBy() != "" || w.Metadata.Annotations[kube.ReplicasKey] != "2" || w.Queued() != queued || w.Replicas() != 0 {
+		t.Errorf("not given back: %d replicas, %v", w.Replicas(), w.Metadata.Annotations)
 	}
 }
 
@@ -585,7 +587,7 @@ func TestReplaceAndGiveBack(t *testing.T) {
 			f.mu.Unlock()
 			eventually(t, "answer through a new port-forward", func() bool { return f.ask("still") == "local hi still" })
 
-			k := kube{config: "x", ns: "alpha"}
+			k := kube.Cluster{Config: "x", NS: "alpha"}
 			if _, err := prepareReplace(k, io.Discard, "shop", []string{"sh"}, nil); err == nil || !strings.Contains(err.Error(), "since 20") {
 				t.Errorf("a second session: %v", err)
 			}
@@ -624,7 +626,7 @@ func TestAKilledSessionStopsItsCommandAndTheWakerGivesBack(t *testing.T) {
 	kubectl, _ := exec.LookPath("kubectl")
 	eventually(t, "end of its port-forwards", func() bool { return exec.Command("pgrep", "-f", kubectl+" .*port-forward").Run() != nil })
 
-	k, seen := kube{config: "x", ns: "alpha"}, sightings{}
+	k, seen := kube.Cluster{Config: "x", NS: "alpha"}, sightings{}
 	round := func() {
 		if err := wakeRound(k, 4, time.Now(), seen); err != nil && !strings.Contains(err.Error(), "unknown call") { // no metrics here
 			t.Error(err)
@@ -632,14 +634,14 @@ func TestAKilledSessionStopsItsCommandAndTheWakerGivesBack(t *testing.T) {
 	}
 	round()
 	round()
-	if d, _ := f.workload("dev-shop"); d.session() == "" {
+	if d, _ := f.workload("dev-shop"); d.Session() == "" {
 		t.Fatal("taken away before the lease ended")
 	}
 	for id, s := range seen {
 		s.since = s.since.Add(-leaseTime)
 		seen[id] = s
 	}
-	eventually(t, "original in the queue or running", func() bool { round(); w, _ := f.workload("shop"); return w.replacedBy() == "" })
+	eventually(t, "original in the queue or running", func() bool { round(); w, _ := f.workload("shop"); return w.ReplacedBy() == "" })
 	eventually(t, "original", func() bool { round(); return f.running("shop") == 2 })
 }
 
@@ -651,7 +653,7 @@ func TestTheOriginalWaitsForAProgramThatEscaped(t *testing.T) {
 	_ = s.cmd.Process.Signal(os.Interrupt)
 	eventually(t, "explanation", func() bool { return strings.Contains(s.text(), "still listens on") })
 	time.Sleep(2 * time.Second)
-	if w, _ := f.workload("shop"); w.replacedBy() == "" || !s.appRuns() {
+	if w, _ := f.workload("shop"); w.ReplacedBy() == "" || !s.appRuns() {
 		t.Errorf("given back while the program runs: %v", w.Metadata.Annotations)
 	}
 	raw, _ := os.ReadFile(file)
@@ -685,8 +687,8 @@ func TestACommandStopsWhenTheOriginalIsStartedByHand(t *testing.T) {
 		if err == nil {
 			t.Error("it ended without saying why")
 		}
-		if w, _ := f.workload("shop"); s.appRuns() || w.replacedBy() != "" || w.replicas() != 1 || w.Metadata.Annotations[replicasKey] != "" {
-			t.Errorf("app runs %t, %d replicas, %v", s.appRuns(), w.replicas(), w.Metadata.Annotations)
+		if w, _ := f.workload("shop"); s.appRuns() || w.ReplacedBy() != "" || w.Replicas() != 1 || w.Metadata.Annotations[kube.ReplicasKey] != "" {
+			t.Errorf("app runs %t, %d replicas, %v", s.appRuns(), w.Replicas(), w.Metadata.Annotations)
 		}
 	case <-time.After(40 * time.Second):
 		t.Fatal("the command goes on")
@@ -695,9 +697,9 @@ func TestACommandStopsWhenTheOriginalIsStartedByHand(t *testing.T) {
 
 func TestSleepAndWakeAroundAReplacedWorkload(t *testing.T) {
 	f := newFakeCluster(t, "Deployment")
-	k := kube{config: "x", ns: "alpha"}
-	r := &replacement{kube: k, holder: holder{name: "shop", session: newSession(start, "here", "1")}, out: io.Discard}
-	if err := k.get(&r.original, "deployment", "shop"); err != nil {
+	k := kube.Cluster{Config: "x", NS: "alpha"}
+	r := &replacement{Cluster: k, holder: holder{name: "shop", session: newSession(start, "here", "1")}, out: io.Discard}
+	if err := k.Get(&r.original, "deployment", "shop"); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.advance(context.Background(), holds); err != nil {
@@ -706,16 +708,16 @@ func TestSleepAndWakeAroundAReplacedWorkload(t *testing.T) {
 	if n, err := sleep(k, nil); n != 2 || err != nil { // db and dev-shop
 		t.Errorf("sleep: %d, %v", n, err)
 	}
-	if w, _ := f.workload("shop"); w.replacedBy() == "" || w.Metadata.Annotations[stayKey] == "" {
+	if w, _ := f.workload("shop"); w.ReplacedBy() == "" || w.Metadata.Annotations[kube.StayKey] == "" {
 		t.Errorf("asleep: %v", w.Metadata.Annotations)
 	}
 	if n, err := requestWake(k, "store"); n != 2 || err != nil {
 		t.Errorf("waking the repo of the original wakes its stand-in and infra: %d, %v", n, err)
 	}
-	if d, _ := f.workload("dev-shop"); !d.queued() {
+	if d, _ := f.workload("dev-shop"); !d.Queued() {
 		t.Errorf("dev-shop: %v", d.Metadata.Annotations)
 	}
-	if w, _ := f.workload("shop"); w.queued() || w.Metadata.Annotations[queuedKey] != "" || w.Metadata.Annotations[stayKey] != "" {
+	if w, _ := f.workload("shop"); w.Queued() || w.Metadata.Annotations[kube.QueuedKey] != "" || w.Metadata.Annotations[kube.StayKey] != "" {
 		t.Errorf("woken: %v", w.Metadata.Annotations)
 	}
 	if _, err := sleep(k, nil); err != nil {
@@ -733,7 +735,7 @@ func TestSleepAndWakeAroundAReplacedWorkload(t *testing.T) {
 
 func TestReplaceRefusesBeforeItChangesAnything(t *testing.T) {
 	f := newFakeCluster(t, "Deployment")
-	k := kube{config: "x", ns: "alpha"}
+	k := kube.Cluster{Config: "x", NS: "alpha"}
 	f.add("Deployment", strings.Repeat("a", 60), `{"metadata":{"generation":1},"spec":{"replicas":0},"status":{}}`)
 	taken, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -792,7 +794,7 @@ func TestStandIn(t *testing.T) {
 	if got := r.selector(); got != "!ploceus.dev/dev,app=shop,tier notin (x,y)" {
 		t.Errorf("selector %q", got)
 	}
-	raw, _ := json.Marshal(r.standIn(workload{}, "7"))
+	raw, _ := json.Marshal(r.standIn(kube.Workload{}, "7"))
 	for _, want := range []string{`"resourceVersion":"7"`, `"matchLabels":{"ploceus.dev/dev":"shop"}`, `"labels":{"app":"shop","ploceus.dev/dev":"shop","team":"a"}`,
 		`{"containerPort":80,"name":"web"}`, `"automountServiceAccountToken":false`, `"runAsNonRoot":true`, `"drop":["ALL"]`, `ip_unprivileged_port_start`, `"type":"Recreate"`} {
 		if !strings.Contains(string(raw), want) {

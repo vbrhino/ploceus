@@ -21,6 +21,9 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 // Connect makes every service of an environment reachable on localhost, so a service can run on the developer's own
@@ -41,7 +44,7 @@ type connection struct {
 	Ports map[string]int `json:"ports"` // "redis:6379" -> port on localhost
 }
 
-func connectFile(ns string) string { return filepath.Join(home(), "connect", ns+".json") }
+func connectFile(ns string) string { return filepath.Join(config.Home(), "connect", ns+".json") }
 
 func readConnection(ns string) (c connection) {
 	if raw, err := os.ReadFile(connectFile(ns)); err == nil {
@@ -133,31 +136,31 @@ func (p endpointPod) target(s servicePort) int {
 
 type endpoint struct {
 	name string
-	kube
+	kube.Cluster
 	service
 }
 
 // endpoints lists the services of an environment; what runs centrally is looked up there.
-func endpoints(k kube) ([]endpoint, error) {
+func endpoints(k kube.Cluster) ([]endpoint, error) {
 	var own struct{ Items []service }
-	if err := k.get(&own, "services"); err != nil {
+	if err := k.Get(&own, "services"); err != nil {
 		return nil, err
 	}
 	var shared struct{ Items []service }
-	if slices.ContainsFunc(own.Items, func(s service) bool { return s.Metadata.Labels[aliasLabel] == "true" }) {
-		if err := k.in(sharedNS).get(&shared, "services"); err != nil {
+	if slices.ContainsFunc(own.Items, func(s service) bool { return s.Metadata.Labels[kube.AliasLabel] == "true" }) {
+		if err := k.In(kube.SharedNS).Get(&shared, "services"); err != nil {
 			return nil, err
 		}
 	}
 	var found []endpoint
 	for _, s := range own.Items {
 		at := k
-		if s.Metadata.Labels[aliasLabel] == "true" {
+		if s.Metadata.Labels[kube.AliasLabel] == "true" {
 			i := slices.IndexFunc(shared.Items, func(c service) bool { return c.Metadata.Name == s.Metadata.Name })
 			if i < 0 {
 				continue
 			}
-			s, at = shared.Items[i], k.in(sharedNS)
+			s, at = shared.Items[i], k.In(kube.SharedNS)
 		}
 		s.Spec.Ports = slices.DeleteFunc(slices.Clone(s.Spec.Ports), func(p servicePort) bool { return p.Protocol != "" && p.Protocol != "TCP" })
 		if len(s.Spec.Selector) > 0 && len(s.Spec.Ports) > 0 {
@@ -222,7 +225,7 @@ func assign(all []endpoint, before map[string]int, free func(int) bool) map[stri
 
 // forwarder keeps one kubectl port-forward per service alive, on a pod that is ready.
 type forwarder struct {
-	kube
+	kube.Cluster
 	ports map[string]int
 	here  map[string]int // like ports, for services that a command on this machine answers itself
 	log   io.Writer
@@ -238,17 +241,17 @@ type tunnel struct {
 func (f *forwarder) sync(ctx context.Context, all []endpoint) error {
 	pods := map[string][]endpointPod{}
 	for _, e := range all {
-		if _, ok := pods[e.ns]; !ok {
+		if _, ok := pods[e.NS]; !ok {
 			var l struct{ Items []endpointPod }
-			if err := e.get(&l, "pods"); err != nil {
+			if err := e.Get(&l, "pods"); err != nil {
 				return err
 			}
-			pods[e.ns] = l.Items
+			pods[e.NS] = l.Items
 		}
 	}
 	for _, e := range all {
 		var ready []endpointPod
-		for _, p := range pods[e.ns] {
+		for _, p := range pods[e.NS] {
 			matches := p.ready()
 			for key, value := range e.Spec.Selector {
 				matches = matches && p.Metadata.Labels[key] == value
@@ -286,7 +289,7 @@ func (f *forwarder) sync(ctx context.Context, all []endpoint) error {
 			continue
 		}
 		child, stop := context.WithCancel(ctx)
-		cmd := e.command(args...)
+		cmd := e.Command(args...)
 		run := exec.CommandContext(child, cmd.Path, cmd.Args[1:]...)
 		run.Env = cmd.Env
 		run.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // Ctrl-C reaches us first
@@ -304,7 +307,7 @@ func (f *forwarder) sync(ctx context.Context, all []endpoint) error {
 
 // refresh follows the environment: services that were deployed or removed since, and pods that were replaced.
 func (f *forwarder) refresh(ctx context.Context, all *[]endpoint, c *connection) error {
-	latest, err := endpoints(f.kube)
+	latest, err := endpoints(f.Cluster)
 	if err != nil {
 		return err
 	}
@@ -330,7 +333,7 @@ func (f *forwarder) refresh(ctx context.Context, all *[]endpoint, c *connection)
 			mine[port] = true
 		}
 		f.ports = assign(latest, f.ports, func(p int) bool { return !uses(f.here, p) && (mine[p] || isFree(p)) })
-		if err := (connection{PID: c.PID, Ports: f.ports}).write(f.ns); err != nil {
+		if err := (connection{PID: c.PID, Ports: f.ports}).write(f.NS); err != nil {
 			return err
 		}
 		for _, key := range after {
@@ -362,11 +365,11 @@ func (f *forwarder) close() {
 }
 
 // openConnection starts forwarding and returns once every service that runs answers on localhost. What is in here stays out.
-func openConnection(k kube, ctx context.Context, out io.Writer, here map[string]int) (connection, func(), error) {
-	if c := readConnection(k.ns); c.alive() {
+func openConnection(k kube.Cluster, ctx context.Context, out io.Writer, here map[string]int) (connection, func(), error) {
+	if c := readConnection(k.NS); c.alive() {
 		return c, func() {}, nil // somebody on this machine already keeps it open
 	}
-	if err := k.touch(); err != nil {
+	if err := k.Touch(); err != nil {
 		return connection{}, nil, err
 	}
 	all, err := endpoints(k)
@@ -375,13 +378,13 @@ func openConnection(k kube, ctx context.Context, out io.Writer, here map[string]
 	}
 	all = elsewhere(all, here)
 	free := func(p int) bool { return !uses(here, p) && isFree(p) }
-	c := connection{PID: os.Getpid(), Ports: assign(all, readConnection(k.ns).Ports, free)}
-	f := &forwarder{kube: k, ports: c.Ports, here: here, log: out, on: map[string]*tunnel{}}
+	c := connection{PID: os.Getpid(), Ports: assign(all, readConnection(k.NS).Ports, free)}
+	f := &forwarder{Cluster: k, ports: c.Ports, here: here, log: out, on: map[string]*tunnel{}}
 	if err := f.sync(ctx, all); err != nil {
 		f.close()
 		return c, nil, err
 	}
-	if err := c.write(k.ns); err != nil {
+	if err := c.write(k.NS); err != nil {
 		f.close()
 		return c, nil, err
 	}
@@ -408,7 +411,7 @@ func openConnection(k kube, ctx context.Context, out io.Writer, here map[string]
 				fmt.Fprintln(out, "connection:", err)
 			}
 			if time.Since(touched) > 10*time.Minute { // working against an environment is using it
-				_ = k.touch()
+				_ = k.Touch()
 				touched = time.Now()
 			}
 		}
@@ -417,16 +420,16 @@ func openConnection(k kube, ctx context.Context, out io.Writer, here map[string]
 		cancel()
 		busy.Wait()
 		f.close()
-		_ = connection{Ports: f.ports}.write(k.ns)
+		_ = connection{Ports: f.ports}.write(k.NS)
 	}, nil
 }
 
-func wakeAll(k kube, out io.Writer) error {
+func wakeAll(k kube.Cluster, out io.Writer) error {
 	n, err := requestWake(k, "")
 	if err != nil || n == 0 {
 		return err
 	}
-	fmt.Fprintf(out, "waking %s first\n", k.ns)
+	fmt.Fprintf(out, "waking %s first\n", k.NS)
 	return awaitWake(k, out, everything)
 }
 
@@ -435,7 +438,7 @@ func interruptible() (context.Context, context.CancelFunc) {
 }
 
 func connect(out io.Writer, ns string) error {
-	k, err := developer(ns)
+	k, err := kube.Developer(ns)
 	if err != nil {
 		return err
 	}
@@ -526,7 +529,7 @@ type containerEnv struct {
 }
 
 // environmentOf reads the variables a workload gets in the cluster. What only exists inside a pod is reported, not guessed.
-func environmentOf(k kube, workload string) (vars map[string]string, skipped []string, err error) {
+func environmentOf(k kube.Cluster, workload string) (vars map[string]string, skipped []string, err error) {
 	var l struct {
 		Items []struct {
 			Metadata struct {
@@ -540,13 +543,13 @@ func environmentOf(k kube, workload string) (vars map[string]string, skipped []s
 			}
 		}
 	}
-	if err := k.get(&l, "deployments,statefulsets"); err != nil {
+	if err := k.Get(&l, "deployments,statefulsets"); err != nil {
 		return nil, nil, err
 	}
 	var names []string
 	var c *containerEnv
 	for _, w := range l.Items {
-		if w.Metadata.Labels[devLabel] != "" {
+		if w.Metadata.Labels[kube.DevLabel] != "" {
 			continue
 		}
 		names = append(names, w.Metadata.Name)
@@ -555,7 +558,7 @@ func environmentOf(k kube, workload string) (vars map[string]string, skipped []s
 		}
 	}
 	if c == nil {
-		return nil, nil, fmt.Errorf("%q does not run in %s; choose one of %s", workload, k.ns, strings.Join(names, ", "))
+		return nil, nil, fmt.Errorf("%q does not run in %s; choose one of %s", workload, k.NS, strings.Join(names, ", "))
 	}
 	cache := map[string]map[string]string{}
 	source := func(kind, name string, optional bool) (map[string]string, error) {
@@ -563,7 +566,7 @@ func environmentOf(k kube, workload string) (vars map[string]string, skipped []s
 			return data, nil
 		}
 		var o struct{ Data map[string]string }
-		if err := k.get(&o, kind, name); err != nil {
+		if err := k.Get(&o, kind, name); err != nil {
 			if optional && strings.Contains(err.Error(), "NotFound") {
 				return nil, nil
 			}
@@ -636,7 +639,7 @@ func runLocal(out io.Writer, ns, workload, envFile string, command []string, rep
 	if workload == "" || len(command) == 0 && envFile == "" {
 		return errors.New("use: ploceus run <workload> -n <ns> -- <command>, or --env-file <file> for an IDE")
 	}
-	k, err := developer(ns)
+	k, err := kube.Developer(ns)
 	if err != nil {
 		return err
 	}
@@ -684,7 +687,7 @@ func runLocal(out io.Writer, ns, workload, envFile string, command []string, rep
 			return err
 		}
 	}
-	jar := filepath.Join(home(), "connect", "names.jar")
+	jar := filepath.Join(config.Home(), "connect", "names.jar")
 	if err := os.WriteFile(jar, namesJar, 0o600); err != nil {
 		return err
 	}

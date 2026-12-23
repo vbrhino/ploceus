@@ -2,20 +2,15 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"regexp"
 	"slices"
-	"strings"
-	"syscall"
+
+	"github.com/vbrhino/ploceus/internal/config"
 )
 
 const usage = `ploceus <command> [args] [flags]
@@ -48,123 +43,10 @@ const usage = `ploceus <command> [args] [flags]
   janitor | waker | webhook | relay             run inside the cluster`
 
 var (
-	nsPattern    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
-	domain       = env("PLOCEUS_DOMAIN", "ploceus.localhost")
-	httpPort     = env("PLOCEUS_HTTP_PORT", ":18088")
-	registry     = env("PLOCEUS_REGISTRY", "registry.local:5000")
-	builder      = env("PLOCEUS_BUILDKIT", "tcp://127.0.0.1:18034")
-	toolboxImage = env("PLOCEUS_TOOLBOX", "alpine/k8s:1.34.1")
+	registry     = config.Env("PLOCEUS_REGISTRY", "registry.local:5000")
+	builder      = config.Env("PLOCEUS_BUILDKIT", "tcp://127.0.0.1:18034")
+	toolboxImage = config.Env("PLOCEUS_TOOLBOX", "alpine/k8s:1.34.1")
 )
-
-func env(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
-}
-
-func home() string {
-	if v := os.Getenv("PLOCEUS_HOME"); v != "" {
-		return v
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return ".state"
-	}
-	if real, err := filepath.EvalSymlinks(exe); err == nil { // the command may be linked into a folder on the PATH
-		exe = real
-	}
-	return filepath.Join(filepath.Dir(exe), ".state")
-}
-
-func inCluster() bool { return os.Getenv("KUBERNETES_SERVICE_HOST") != "" }
-
-// kube talks to the API server with one identity: a developer (namespace) or the admin.
-type kube struct {
-	config, ns string
-	steady     bool // calls end in time, and Ctrl-C doesn't interrupt them
-}
-
-func admin() (kube, error) { return open("admin", "") }
-
-func developer(ns string) (kube, error) {
-	if !nsPattern.MatchString(ns) {
-		return kube{}, fmt.Errorf("invalid or missing namespace %q (use -n)", ns)
-	}
-	return open(ns, ns)
-}
-
-// open refuses every API server that is not on this machine.
-func open(identity, ns string) (kube, error) {
-	if inCluster() {
-		return kube{ns: ns}, nil
-	}
-	k := kube{config: filepath.Join(home(), identity+".yaml"), ns: ns}
-	if _, err := os.Stat(k.config); err != nil {
-		return k, fmt.Errorf("no credentials for %q: %w", identity, err)
-	}
-	server, err := k.run(nil, "config", "view", "--minify", "-o", "jsonpath={.clusters[0].cluster.server}")
-	if err != nil {
-		return k, err
-	}
-	u, err := url.Parse(server)
-	if err != nil || u.Hostname() != "127.0.0.1" {
-		return k, fmt.Errorf("refusing non-local API server %q", server)
-	}
-	return k, nil
-}
-
-func (k kube) in(ns string) kube { k.ns = ns; return k }
-
-func (k kube) command(args ...string) *exec.Cmd {
-	if k.ns != "" {
-		args = append([]string{"-n", k.ns}, args...)
-	}
-	if k.steady {
-		args = append([]string{"--request-timeout=8s"}, args...)
-	}
-	cmd := exec.Command("kubectl", args...)
-	if k.steady {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	}
-	cmd.Env = k.environ()
-	return cmd
-}
-
-func (k kube) run(stdin []byte, args ...string) (string, error) {
-	cmd := k.command(args...)
-	cmd.Stdin = bytes.NewReader(stdin)
-	var out, errs bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errs
-	if err := cmd.Run(); err != nil {
-		return out.String(), fmt.Errorf("kubectl %s: %s", args[0], strings.TrimSpace(errs.String()))
-	}
-	return out.String(), nil
-}
-
-func (k kube) get(into any, args ...string) error {
-	out, err := k.run(nil, append([]string{"get", "-o", "json"}, args...)...)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal([]byte(out), into)
-}
-
-// environ drops proxies and any other cluster configuration.
-func (k kube) environ() []string {
-	var keep []string
-	for _, kv := range os.Environ() {
-		key := strings.ToUpper(strings.SplitN(kv, "=", 2)[0])
-		if key == "KUBECONFIG" || strings.HasSuffix(key, "_PROXY") {
-			continue
-		}
-		keep = append(keep, kv)
-	}
-	if k.config != "" {
-		keep = append(keep, "KUBECONFIG="+k.config)
-	}
-	return keep
-}
 
 func stream(cmd *exec.Cmd) error {
 	cmd.Stdout, cmd.Stderr = output, output
@@ -236,7 +118,7 @@ func dispatch(args []string, out io.Writer) error {
 	if len(pos) > 0 && pos[0] == "relay" {
 		return relayMain(pos[1:])
 	}
-	if err := loadConfig(); err != nil {
+	if err := config.Load(); err != nil {
 		return err
 	}
 	arg := func(i int) string {

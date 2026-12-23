@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 // world simulates a cluster, its waker and laptops, one second at a time. Every write goes through the same decisions and
@@ -15,7 +17,7 @@ type world struct {
 	*rand.Rand
 	t          time.Time
 	kind       string // of W
-	objects    map[string]*workload
+	objects    map[string]*kube.Workload
 	version    int
 	pods       map[string]int         // running, per workload
 	ending     map[string][]time.Time // stopping, but still running until then
@@ -59,9 +61,9 @@ type operationInFlight struct {
 }
 
 func newWorld(seed uint64, kind string) *world {
-	w := &world{Rand: rand.New(rand.NewPCG(seed, 7)), t: start, kind: kind, objects: map[string]*workload{}, pods: map[string]int{}, ending: map[string][]time.Time{}, seen: sightings{}}
+	w := &world{Rand: rand.New(rand.NewPCG(seed, 7)), t: start, kind: kind, objects: map[string]*kube.Workload{}, pods: map[string]int{}, ending: map[string][]time.Time{}, seen: sightings{}}
 	two := 2
-	o := &workload{Kind: kind}
+	o := &kube.Workload{Kind: kind}
 	o.Metadata.Name, o.Metadata.Namespace, o.Metadata.Generation, o.Spec.Replicas = "shop", "alpha", 1, &two
 	o.Metadata.Annotations = map[string]string{}
 	w.put(o)
@@ -69,13 +71,13 @@ func newWorld(seed uint64, kind string) *world {
 	return w
 }
 
-func (w *world) put(o *workload) {
+func (w *world) put(o *kube.Workload) {
 	w.version++
 	o.Metadata.ResourceVersion = strconv.Itoa(w.version)
 	w.objects[o.Metadata.Name] = o
 }
 
-func (w *world) read(name string) *workload {
+func (w *world) read(name string) *kube.Workload {
 	o := w.objects[name]
 	if o == nil {
 		return nil
@@ -92,7 +94,7 @@ func (w *world) apply(c change) error {
 		return fmt.Errorf("NotFound")
 	}
 	if o.Metadata.ResourceVersion != c.Metadata.ResourceVersion {
-		return errChanged
+		return kube.ErrChanged
 	}
 	for key, v := range c.annotations {
 		if v == nil {
@@ -114,7 +116,7 @@ func (w *world) controllers() {
 	for _, name := range []string{"shop", "dev-shop"} {
 		o, want := w.objects[name], 0
 		if o != nil {
-			want = o.replicas()
+			want = o.Replicas()
 		}
 		for w.pods[name] > want {
 			w.pods[name]--
@@ -163,11 +165,11 @@ func (w *world) waker() {
 	}
 	first := w.read("dev-shop") // deployments are listed before statefulsets
 	finish := func() {
-		var all []workload
+		var all []kube.Workload
 		if w.kind == "Deployment" {
 			first = w.read("dev-shop")
 		}
-		for _, o := range []*workload{first, w.read("shop")} {
+		for _, o := range []*kube.Workload{first, w.read("shop")} {
 			if o != nil {
 				all = append(all, *o)
 			}
@@ -176,10 +178,10 @@ func (w *world) waker() {
 			later(func() { _ = w.apply(c) })
 		}
 		for _, o := range all {
-			if o.queued() {
-				count, _ := strconv.Atoi(o.Metadata.Annotations[replicasKey])
+			if o.Queued() {
+				count, _ := strconv.Atoi(o.Metadata.Annotations[kube.ReplicasKey])
 				later(func() {
-					_ = w.apply(change{o, map[string]any{replicasKey: nil, queuedKey: nil, messageKey: nil}, &count})
+					_ = w.apply(change{o, map[string]any{kube.ReplicasKey: nil, kube.QueuedKey: nil, kube.MessageKey: nil}, &count})
 				})
 			}
 		}
@@ -295,17 +297,17 @@ func (w *world) laptop(l *laptop) {
 	ignore := func(error) {}
 	create := func() error {
 		if now := w.objects["dev-shop"]; now != nil && (d == nil || now.Metadata.ResourceVersion != d.Metadata.ResourceVersion) {
-			return errChanged
+			return kube.ErrChanged
 		} else if now == nil && d != nil {
 			return fmt.Errorf("NotFound")
 		}
-		one, n := 1, &workload{Kind: "Deployment"}
+		one, n := 1, &kube.Workload{Kind: "Deployment"}
 		n.Metadata.Name, n.Metadata.Namespace, n.Metadata.Generation, n.Spec.Replicas = "dev-shop", "alpha", 1, &one
 		if d != nil {
 			n.Metadata.Generation = d.Metadata.Generation + 1
 		}
-		n.Metadata.Labels = map[string]string{devLabel: "shop"}
-		n.Metadata.Annotations = map[string]string{sessionKey: l.session, heartbeatKey: "1"}
+		n.Metadata.Labels = map[string]string{kube.DevLabel: "shop"}
+		n.Metadata.Annotations = map[string]string{kube.SessionKey: l.session, heartbeatKey: "1"}
 		w.put(n)
 		return nil
 	}
@@ -333,16 +335,16 @@ func (w *world) user(sleep bool) {
 		o := w.read(name)
 		switch {
 		case o == nil:
-		case sleep && o.replacedBy() != "":
-			_ = w.apply(change{*o, map[string]any{stayKey: "true"}, nil})
-		case sleep && o.queued():
-			_ = w.apply(change{*o, map[string]any{queuedKey: nil}, nil})
-		case sleep && o.replicas() > 0:
-			_ = w.apply(change{*o, map[string]any{replicasKey: strconv.Itoa(o.replicas())}, new(int)})
-		case !sleep && o.Metadata.Annotations[stayKey] != "":
-			_ = w.apply(change{*o, map[string]any{stayKey: nil}, nil})
-		case !sleep && o.asleep() && !o.queued():
-			_ = w.apply(change{*o, map[string]any{queuedKey: w.t.Format(time.RFC3339)}, nil})
+		case sleep && o.ReplacedBy() != "":
+			_ = w.apply(change{*o, map[string]any{kube.StayKey: "true"}, nil})
+		case sleep && o.Queued():
+			_ = w.apply(change{*o, map[string]any{kube.QueuedKey: nil}, nil})
+		case sleep && o.Replicas() > 0:
+			_ = w.apply(change{*o, map[string]any{kube.ReplicasKey: strconv.Itoa(o.Replicas())}, new(int)})
+		case !sleep && o.Metadata.Annotations[kube.StayKey] != "":
+			_ = w.apply(change{*o, map[string]any{kube.StayKey: nil}, nil})
+		case !sleep && o.Asleep() && !o.Queued():
+			_ = w.apply(change{*o, map[string]any{kube.QueuedKey: w.t.Format(time.RFC3339)}, nil})
 		}
 	}
 }
@@ -380,11 +382,11 @@ func (w *world) settle() string {
 	if w.asleep {
 		want = 0
 	}
-	if o.replacedBy() != "" || o.replicas() != want || w.asleep && (o.Metadata.Annotations[replicasKey] != "2" || o.queued()) || !w.asleep && o.asleep() {
-		return fmt.Sprintf("W did not come back: replicas %d (want %d), %v", o.replicas(), want, o.Metadata.Annotations)
+	if o.ReplacedBy() != "" || o.Replicas() != want || w.asleep && (o.Metadata.Annotations[kube.ReplicasKey] != "2" || o.Queued()) || !w.asleep && o.Asleep() {
+		return fmt.Sprintf("W did not come back: replicas %d (want %d), %v", o.Replicas(), want, o.Metadata.Annotations)
 	}
-	if d := w.objects["dev-shop"]; d != nil && (d.replicas() != 0 || d.session() != "") {
-		return fmt.Sprintf("dev-W is still there: %d, %v", d.replicas(), d.Metadata.Annotations)
+	if d := w.objects["dev-shop"]; d != nil && (d.Replicas() != 0 || d.Session() != "") {
+		return fmt.Sprintf("dev-W is still there: %d, %v", d.Replicas(), d.Metadata.Annotations)
 	}
 	return ""
 }
@@ -487,37 +489,37 @@ func TestTheWakerCountsOnItsOwnClock(t *testing.T) {
 	w := newWorld(1, "StatefulSet")
 	original, none := *w.read("shop"), 0
 	original.Spec.Replicas = &none
-	original.Metadata.Annotations = map[string]string{replacedKey: "new", replicasKey: "2"}
-	dev := func(session, beat, released string) workload {
-		d := workload{Kind: "Deployment"}
+	original.Metadata.Annotations = map[string]string{kube.ReplacedKey: "new", kube.ReplicasKey: "2"}
+	dev := func(session, beat, released string) kube.Workload {
+		d := kube.Workload{Kind: "Deployment"}
 		one := 1
 		d.Metadata.Name, d.Metadata.Namespace, d.Spec.Replicas = "dev-shop", "alpha", &one
 		if session == "" {
 			d.Spec.Replicas = &none
 		}
-		d.Metadata.Labels = map[string]string{devLabel: "shop"}
-		d.Metadata.Annotations = map[string]string{sessionKey: session, heartbeatKey: beat, releasedKey: released}
+		d.Metadata.Labels = map[string]string{kube.DevLabel: "shop"}
+		d.Metadata.Annotations = map[string]string{kube.SessionKey: session, heartbeatKey: beat, releasedKey: released}
 		return d
 	}
 	seen := sightings{}
-	plan := func(second int, all ...workload) []change {
+	plan := func(second int, all ...kube.Workload) []change {
 		return planLeases(all, seen, start.Add(time.Duration(second)*time.Second))
 	}
 	for _, c := range []struct {
 		name    string
 		second  int
-		all     []workload
+		all     []kube.Workload
 		changes int
 	}{
-		{"first sight", 0, []workload{original, dev("new", "1", "")}, 0},
-		{"another heartbeat, whatever its value", 59, []workload{original, dev("new", "0", "")}, 0},
-		{"not yet a whole lease", 118, []workload{original, dev("new", "0", "")}, 0},
-		{"a whole lease", 119, []workload{original, dev("new", "0", "")}, 1},
-		{"the session on dev-W has ended", 120, []workload{original, dev("", "", "new")}, 1},
-		{"dev-W was read before the new session began", 121, []workload{original, dev("", "", "old")}, 0},
-		{"dev-W gone, but its laptop may still be there", 200, []workload{original}, 1},
-		{"seen in between", 201, []workload{original, dev("new", "5", "")}, 0},
-		{"so counting starts again", 262, []workload{original}, 0},
+		{"first sight", 0, []kube.Workload{original, dev("new", "1", "")}, 0},
+		{"another heartbeat, whatever its value", 59, []kube.Workload{original, dev("new", "0", "")}, 0},
+		{"not yet a whole lease", 118, []kube.Workload{original, dev("new", "0", "")}, 0},
+		{"a whole lease", 119, []kube.Workload{original, dev("new", "0", "")}, 1},
+		{"the session on dev-W has ended", 120, []kube.Workload{original, dev("", "", "new")}, 1},
+		{"dev-W was read before the new session began", 121, []kube.Workload{original, dev("", "", "old")}, 0},
+		{"dev-W gone, but its laptop may still be there", 200, []kube.Workload{original}, 1},
+		{"seen in between", 201, []kube.Workload{original, dev("new", "5", "")}, 0},
+		{"so counting starts again", 262, []kube.Workload{original}, 0},
 	} {
 		if got := plan(c.second, c.all...); len(got) != c.changes {
 			t.Errorf("%s: %d changes, want %d", c.name, len(got), c.changes)

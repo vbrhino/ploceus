@@ -16,6 +16,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+
+	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 // deployScript works on a copy, because the deploy commands rewrite k8s files in place.
@@ -45,10 +48,10 @@ func (o deployOptions) shown() string {
 // output receives everything a deploy prints; deploy also copies it to a log file for the UI.
 var output io.Writer = os.Stdout
 
-func step(name string) { fmt.Fprintf(output, "==> %s %s\n", now(), name) }
+func step(name string) { fmt.Fprintf(output, "==> %s %s\n", kube.Now(), name) }
 
 func deployLog(ns, repo string) string {
-	return filepath.Join(home(), "logs", ns, filepath.Base(repo)+".log")
+	return filepath.Join(config.Home(), "logs", ns, filepath.Base(repo)+".log")
 }
 
 // stopping is set by Ctrl-C or a kill. A deploy then ends after the step it is in, so locks and copies are cleaned up.
@@ -83,7 +86,7 @@ func deploy(dir, ns string, o deployOptions) error {
 	if err != nil {
 		return err
 	}
-	k, err := developer(ns)
+	k, err := kube.Developer(ns)
 	if err != nil {
 		return err
 	}
@@ -99,14 +102,14 @@ func deploy(dir, ns string, o deployOptions) error {
 	output = io.MultiWriter(os.Stdout, log)
 	err = m.deployTo(k, commit, o)
 	if err != nil {
-		fmt.Fprintf(log, "error: %v\n==> %s Failed\n", err, now()) // main prints the error itself
+		fmt.Fprintf(log, "error: %v\n==> %s Failed\n", err, kube.Now()) // main prints the error itself
 		return err
 	}
 	step("Done")
 	return nil
 }
 
-func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
+func (m *manifest) deployTo(k kube.Cluster, commit string, o deployOptions) error {
 	step("Read manifest")
 	if len(m.issues) > 0 {
 		return errors.New(strings.Join(m.issues, "; "))
@@ -114,10 +117,10 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 	if err := refuseReplaced(k, m.name); err != nil {
 		return err
 	}
-	if err := k.touch(); err != nil {
+	if err := k.Touch(); err != nil {
 		return err
 	}
-	repos, err := k.repos()
+	repos, err := k.Repos()
 	if err != nil {
 		return err
 	}
@@ -133,7 +136,7 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 	if err != nil {
 		return err
 	}
-	vars["PLOCEUS_NAMESPACE"], vars["PLOCEUS_NAME"], vars["PLOCEUS_DOMAIN"] = k.ns, m.name, domain
+	vars["PLOCEUS_NAMESPACE"], vars["PLOCEUS_NAME"], vars["PLOCEUS_DOMAIN"] = k.NS, m.name, config.Domain
 	vars["PLOCEUS_GIT_COMMIT"] = commit
 	fmt.Fprintf(output, "%d images, %d deploy commands\n", len(m.build), len(m.deploy))
 	if err := m.ensureInfra(k, vars); err != nil {
@@ -161,18 +164,18 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 	for i, command := range m.deploy {
 		args = append(args, m.deployNames[i], command)
 	}
-	before, _ := k.workloads() // unreadable: nothing counts as unchanged
+	before, _ := k.Workloads() // unreadable: nothing counts as unchanged
 	var log bytes.Buffer
 	cmd := toolbox(k, []string{"-v", m.dir + ":/src:ro"}, vars, args...)
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(output, &log), output
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("deploy command: %w", err)
 	}
-	created, resources := now(), appliedResources(log.String())
-	if repos, err := k.repos(); err == nil && repos[m.name].Created != "" {
+	created, resources := kube.Now(), appliedResources(log.String())
+	if repos, err := k.Repos(); err == nil && repos[m.name].Created != "" {
 		created = repos[m.name].Created
 	}
-	if err := k.recordRepo(m.name, &repoRecord{Commit: commit, Ref: o.shown(), Created: created, At: now(),
+	if err := k.RecordRepo(m.name, &kube.Repo{Commit: commit, Ref: o.shown(), Created: created, At: kube.Now(),
 		Manifest: m.text, Resources: resources}); err != nil {
 		return err
 	}
@@ -186,7 +189,7 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 
 // awaitNeeds waits for what this deploy needs, also when somebody else woke it. Without an infra section and with nothing
 // queued here it doesn't: a neighbour's broken infra must not block this deploy.
-func (m *manifest) awaitNeeds(k kube, woken int) error {
+func (m *manifest) awaitNeeds(k kube.Cluster, woken int) error {
 	if woken == 0 && m.infra == nil {
 		return nil
 	}
@@ -201,11 +204,11 @@ func (m *manifest) awaitNeeds(k kube, woken int) error {
 }
 
 // toolbox runs a command in the image that holds kubectl, kustomize, helm and envsubst, with the developer's credentials.
-func toolbox(k kube, mounts []string, vars map[string]string, command ...string) *exec.Cmd {
-	args := []string{"run", "--rm", "--network", env("PLOCEUS_NETWORK", "ploceus"),
-		"-v", strings.TrimSuffix(k.config, ".yaml") + ".toolbox.yaml:/kubeconfig:ro", "-e", "KUBECONFIG=/kubeconfig"}
+func toolbox(k kube.Cluster, mounts []string, vars map[string]string, command ...string) *exec.Cmd {
+	args := []string{"run", "--rm", "--network", config.Env("PLOCEUS_NETWORK", "ploceus"),
+		"-v", strings.TrimSuffix(k.Config, ".yaml") + ".toolbox.yaml:/kubeconfig:ro", "-e", "KUBECONFIG=/kubeconfig"}
 	args = append(args, mounts...)
-	environ := k.environ()
+	environ := k.Environ()
 	for name, value := range vars { // values travel through the environment, not the process list
 		args = append(args, "-e", name)
 		environ = append(environ, name+"="+value)
@@ -216,13 +219,13 @@ func toolbox(k kube, mounts []string, vars map[string]string, command ...string)
 }
 
 // variables reads the secret that External Secrets fills from the vault.
-func variables(k kube) (map[string]string, error) {
+func variables(k kube.Cluster) (map[string]string, error) {
 	vars := map[string]string{}
-	if len(cfg.Variables) == 0 {
+	if len(config.Current.Variables) == 0 {
 		return vars, nil
 	}
 	var s struct{ Data map[string]string }
-	if err := k.get(&s, "secret", "ploceus-variables"); err != nil {
+	if err := k.Get(&s, "secret", "ploceus-variables"); err != nil {
 		return nil, err
 	}
 	for name, v := range s.Data {
@@ -236,11 +239,11 @@ func variables(k kube) (map[string]string, error) {
 }
 
 // buildImage builds on the cluster and exports the image by digest: unchanged content means no new rollout.
-func (m *manifest) buildImage(k kube, name string, b buildSpec, vars map[string]string) error {
-	repo := k.ns + "/" + strings.ToLower(m.name) + "-" + strings.ToLower(name)
-	meta := filepath.Join(home(), fmt.Sprintf("build-%d.json", os.Getpid()))
+func (m *manifest) buildImage(k kube.Cluster, name string, b buildSpec, vars map[string]string) error {
+	repo := k.NS + "/" + strings.ToLower(m.name) + "-" + strings.ToLower(name)
+	meta := filepath.Join(config.Home(), fmt.Sprintf("build-%d.json", os.Getpid()))
 	defer os.Remove(meta)
-	environ := append(k.environ(), "BUILDX_CONFIG="+filepath.Join(home(), "buildx"))
+	environ := append(k.Environ(), "BUILDX_CONFIG="+filepath.Join(config.Home(), "buildx"))
 	create := exec.Command("docker", "buildx", "create", "--name", "ploceus", "--driver", "remote", builder)
 	create.Env = environ
 	if out, err := create.CombinedOutput(); err != nil && !strings.Contains(string(out), "existing instance") {

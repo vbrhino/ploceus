@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vbrhino/ploceus/internal/kube"
 	"sigs.k8s.io/yaml"
 )
 
@@ -18,10 +19,10 @@ const day = 24 * time.Hour
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
-func aged(labels map[string]string, annotations map[string]string) namespace {
-	var n namespace
-	n.Metadata.Name, n.Metadata.Labels = "alpha", map[string]string{envLabel: "true"}
-	n.Metadata.Annotations = map[string]string{sleepAnnotation: "8h", delAnnotation: "424h"} // announced after 15 days, deleted after 18
+func aged(labels map[string]string, annotations map[string]string) kube.Namespace {
+	var n kube.Namespace
+	n.Metadata.Name, n.Metadata.Labels = "alpha", map[string]string{kube.EnvLabel: "true"}
+	n.Metadata.Annotations = map[string]string{kube.SleepAnnotation: "8h", kube.DeleteAnnotation: "424h"} // announced after 15 days, deleted after 18
 	for k, v := range labels {
 		n.Metadata.Labels[k] = v
 	}
@@ -55,23 +56,23 @@ func TestDeletionIsAlwaysAnnouncedFirst(t *testing.T) {
 		"no janitor for a week, announced":     {last: ago(25 * day), deleteAt: ago(7 * day), want: verdict{delete: true}},
 		"active again, announcement left":      {last: ago(time.Hour), deleteAt: in(day), want: verdict{withdraw: true}},
 		"announcement of an earlier idle time": {last: ago(16 * day), deleteAt: ago(20 * day), want: announce(72 * time.Hour)},
-		"warning period became longer":         {last: ago(19 * day), deleteAt: ago(day), warning: 10 * day, annotations: map[string]string{delAnnotation: "30d"}, want: verdict{sleep: true, withdraw: true}},
-		"delete-after became longer":           {last: ago(19 * day), deleteAt: ago(day), annotations: map[string]string{delAnnotation: "720h"}, want: verdict{sleep: true, withdraw: true}},
+		"warning period became longer":         {last: ago(19 * day), deleteAt: ago(day), warning: 10 * day, annotations: map[string]string{kube.DeleteAnnotation: "30d"}, want: verdict{sleep: true, withdraw: true}},
+		"delete-after became longer":           {last: ago(19 * day), deleteAt: ago(day), annotations: map[string]string{kube.DeleteAnnotation: "720h"}, want: verdict{sleep: true, withdraw: true}},
 		"clock ran ahead":                      {last: in(time.Hour)},
-		"deletion follows sleep at once":       {last: ago(9 * time.Hour), annotations: map[string]string{delAnnotation: "3d"}, want: announce(72 * time.Hour)},
-		"warning can't outlast the sleep":      {last: ago(9 * time.Hour), annotations: map[string]string{delAnnotation: "24h"}, want: announce(day)},
-		"never deleted":                        {last: ago(999 * day), annotations: map[string]string{delAnnotation: "never"}, want: verdict{sleep: true}},
-		"never sleeps":                         {last: ago(999 * day), annotations: map[string]string{sleepAnnotation: "never"}},
+		"deletion follows sleep at once":       {last: ago(9 * time.Hour), annotations: map[string]string{kube.DeleteAnnotation: "3d"}, want: announce(72 * time.Hour)},
+		"warning can't outlast the sleep":      {last: ago(9 * time.Hour), annotations: map[string]string{kube.DeleteAnnotation: "24h"}, want: announce(day)},
+		"never deleted":                        {last: ago(999 * day), annotations: map[string]string{kube.DeleteAnnotation: "never"}, want: verdict{sleep: true}},
+		"never sleeps":                         {last: ago(999 * day), annotations: map[string]string{kube.SleepAnnotation: "never"}},
 		"kept":                                 {last: ago(99 * day), kept: true},
 		"kept after its announcement":          {last: ago(99 * day), deleteAt: ago(day), kept: true},
 	} {
 		n := aged(nil, c.annotations)
 		if c.kept {
-			n.Metadata.Labels[keepLabel] = "true"
+			n.Metadata.Labels[kube.KeepLabel] = "true"
 		}
 		data := map[string]string{"last": c.last}
 		if c.deleteAt != "" {
-			data[deleteAtKey] = c.deleteAt
+			data[kube.DeleteAtKey] = c.deleteAt
 		}
 		p := defaultPolicy
 		if c.warning > 0 {
@@ -100,7 +101,7 @@ func TestAnAnnouncementHoldsUntilItsTime(t *testing.T) {
 			if !announced.IsZero() {
 				t.Fatalf("announced again at %s", now)
 			}
-			announced, data[deleteAtKey] = now, stamp(v.announce)
+			announced, data[kube.DeleteAtKey] = now, stamp(v.announce)
 		}
 	}
 	if warned := deleted.Sub(announced); announced.IsZero() || warned < 72*time.Hour || warned > 73*time.Hour {
@@ -115,11 +116,11 @@ func TestUnreadableValuesGiveNoVerdict(t *testing.T) {
 	}{
 		"last":              {nil, map[string]string{"last": "nonsense"}},
 		"no last":           {nil, nil},
-		"delete-at":         {nil, map[string]string{"last": old, deleteAtKey: "soon"}},
-		"empty delete-at":   {nil, map[string]string{"last": old, deleteAtKey: ""}},
-		"delete-after":      {map[string]string{delAnnotation: "x"}, map[string]string{"last": old}},
-		"zero delete-after": {map[string]string{delAnnotation: "0s"}, map[string]string{"last": old}},
-		"sleep-after":       {map[string]string{sleepAnnotation: ""}, map[string]string{"last": old}},
+		"delete-at":         {nil, map[string]string{"last": old, kube.DeleteAtKey: "soon"}},
+		"empty delete-at":   {nil, map[string]string{"last": old, kube.DeleteAtKey: ""}},
+		"delete-after":      {map[string]string{kube.DeleteAnnotation: "x"}, map[string]string{"last": old}},
+		"zero delete-after": {map[string]string{kube.DeleteAnnotation: "0s"}, map[string]string{"last": old}},
+		"sleep-after":       {map[string]string{kube.SleepAnnotation: ""}, map[string]string{"last": old}},
 	} {
 		if l, err := readLifetime(defaultPolicy, aged(nil, c.annotations), c.data); err == nil {
 			t.Errorf("%s was accepted: %+v", name, l)
@@ -128,7 +129,7 @@ func TestUnreadableValuesGiveNoVerdict(t *testing.T) {
 }
 
 // expiring fakes a cluster with one environment. Later reads of the activity get the last given version.
-func expiring(t *testing.T, now namespace, patch string, activities ...map[string]string) (calls func() string) {
+func expiring(t *testing.T, now kube.Namespace, patch string, activities ...map[string]string) (calls func() string) {
 	t.Helper()
 	dir := t.TempDir()
 	write := func(name string, v any) {
@@ -141,7 +142,7 @@ func expiring(t *testing.T, now namespace, patch string, activities ...map[strin
 		}
 	}
 	item := func(i int) map[string]any {
-		return map[string]any{"metadata": map[string]any{"name": activity, "namespace": "alpha", "resourceVersion": string(rune('1' + i))}, "data": activities[i]}
+		return map[string]any{"metadata": map[string]any{"name": kube.Activity, "namespace": "alpha", "resourceVersion": string(rune('1' + i))}, "data": activities[i]}
 	}
 	for i := range activities {
 		if activities[i] != nil { // nil: this read fails
@@ -178,12 +179,12 @@ esac`
 
 func TestDeletesOnlyWhenNothingChangedSinceReading(t *testing.T) {
 	now := time.Now()
-	due := map[string]string{"last": stamp(now.Add(-19 * day)), deleteAtKey: stamp(now.Add(-time.Hour))}
+	due := map[string]string{"last": stamp(now.Add(-19 * day)), kube.DeleteAtKey: stamp(now.Add(-time.Hour))}
 	active := map[string]string{"last": stamp(now)}
 	plain := aged(nil, nil)
-	foreign := aged(map[string]string{envLabel: "false"}, nil)
+	foreign := aged(map[string]string{kube.EnvLabel: "false"}, nil)
 	for name, c := range map[string]struct {
-		later   namespace
+		later   kube.Namespace
 		second  map[string]string
 		deleted bool
 		fails   bool
@@ -191,23 +192,23 @@ func TestDeletesOnlyWhenNothingChangedSinceReading(t *testing.T) {
 		"nothing changed":     {later: plain, second: nil, deleted: true},
 		"used meanwhile":      {later: plain, second: active},
 		"rewritten meanwhile": {later: plain, second: due},
-		"kept meanwhile":      {later: aged(map[string]string{keepLabel: "true"}, nil)},
-		"longer meanwhile":    {later: aged(nil, map[string]string{delAnnotation: "720h"})},
+		"kept meanwhile":      {later: aged(map[string]string{kube.KeepLabel: "true"}, nil)},
+		"longer meanwhile":    {later: aged(nil, map[string]string{kube.DeleteAnnotation: "720h"})},
 		"no longer ours":      {later: foreign},
-		"unreadable":          {later: aged(nil, map[string]string{delAnnotation: "x"}), fails: true},
+		"unreadable":          {later: aged(nil, map[string]string{kube.DeleteAnnotation: "x"}), fails: true},
 	} {
 		reads := []map[string]string{due}
 		if c.second != nil {
 			reads = append(reads, c.second)
 		}
 		calls := expiring(t, c.later, "true", reads...)
-		err := tend(io.Discard, kube{ns: "alpha"}, defaultPolicy, plain)
+		err := tend(io.Discard, kube.Cluster{NS: "alpha"}, defaultPolicy, plain)
 		if got := strings.Contains(calls(), "delete namespace alpha"); got != c.deleted || (err != nil) != c.fails {
 			t.Errorf("%s: deleted %t, err %v\n%s", name, got, err, calls())
 		}
 	}
 	calls := expiring(t, plain, "true", due, nil)
-	if err := tend(io.Discard, kube{ns: "alpha"}, defaultPolicy, plain); err == nil || strings.Contains(calls(), "delete") {
+	if err := tend(io.Discard, kube.Cluster{NS: "alpha"}, defaultPolicy, plain); err == nil || strings.Contains(calls(), "delete") {
 		t.Errorf("a failed second read must keep the environment: %v\n%s", err, calls())
 	}
 }
@@ -215,24 +216,24 @@ func TestDeletesOnlyWhenNothingChangedSinceReading(t *testing.T) {
 func TestAnnounceAlsoSleepsAndYieldsToActivity(t *testing.T) {
 	idle := map[string]string{"last": stamp(time.Now().Add(-16 * day))}
 	calls := expiring(t, aged(nil, nil), "true", idle)
-	if err := tend(io.Discard, kube{ns: "alpha"}, defaultPolicy, aged(nil, nil)); err != nil {
+	if err := tend(io.Discard, kube.Cluster{NS: "alpha"}, defaultPolicy, aged(nil, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if got := calls(); !strings.Contains(got, `"delete-at":"20`) || !strings.Contains(got, `"resourceVersion":"1"`) || !strings.Contains(got, "patch Deployment web") || strings.Contains(got, "delete namespace") {
 		t.Errorf("want a versioned announcement and sleep:\n%s", got)
 	}
 	calls = expiring(t, aged(nil, nil), `echo "Error from server (Conflict): modified" >&2; exit 1`, idle)
-	if err := tend(io.Discard, kube{ns: "alpha"}, defaultPolicy, aged(nil, nil)); err != nil || strings.Contains(calls(), "patch Deployment") {
+	if err := tend(io.Discard, kube.Cluster{NS: "alpha"}, defaultPolicy, aged(nil, nil)); err != nil || strings.Contains(calls(), "patch Deployment") {
 		t.Errorf("activity during the announcement: err %v\n%s", err, calls())
 	}
-	calls = expiring(t, aged(nil, nil), "true", map[string]string{"last": stamp(time.Now()), deleteAtKey: stamp(time.Now().Add(day))})
-	if err := tend(io.Discard, kube{ns: "alpha"}, defaultPolicy, aged(nil, nil)); err != nil || !strings.Contains(calls(), `"delete-at":null`) {
+	calls = expiring(t, aged(nil, nil), "true", map[string]string{"last": stamp(time.Now()), kube.DeleteAtKey: stamp(time.Now().Add(day))})
+	if err := tend(io.Discard, kube.Cluster{NS: "alpha"}, defaultPolicy, aged(nil, nil)); err != nil || !strings.Contains(calls(), `"delete-at":null`) {
 		t.Errorf("an announcement left behind must go: err %v\n%s", err, calls())
 	}
 }
 
 func TestJanitorSkipsKeptEnvironments(t *testing.T) {
-	calls := expiring(t, aged(map[string]string{keepLabel: "true"}, nil), "true", map[string]string{"last": "2020-01-01T00:00:00Z"})
+	calls := expiring(t, aged(map[string]string{kube.KeepLabel: "true"}, nil), "true", map[string]string{"last": "2020-01-01T00:00:00Z"})
 	if err := janitor(io.Discard); err != nil || strings.Contains(calls(), "patch") || strings.Contains(calls(), "delete") {
 		t.Errorf("err %v\n%s", err, calls())
 	}
@@ -256,15 +257,15 @@ func TestEveryActivityCallsTheDeletionOff(t *testing.T) {
 func TestListAndUIShowAnAnnouncedDeletion(t *testing.T) {
 	last, at := time.Now().Add(-16*day), time.Now().Add(2*day)
 	for name, c := range map[string]struct {
-		n     namespace
+		n     kube.Namespace
 		data  map[string]string
 		shown bool
 	}{
-		"announced":     {aged(nil, nil), map[string]string{"last": stamp(last), deleteAtKey: stamp(at)}, true},
+		"announced":     {aged(nil, nil), map[string]string{"last": stamp(last), kube.DeleteAtKey: stamp(at)}, true},
 		"not announced": {aged(nil, nil), map[string]string{"last": stamp(last)}, false},
-		"out of date":   {aged(nil, nil), map[string]string{"last": stamp(time.Now()), deleteAtKey: stamp(at)}, false},
-		"kept":          {aged(map[string]string{keepLabel: "true"}, nil), map[string]string{"last": stamp(last), deleteAtKey: stamp(at)}, false},
-		"unreadable":    {aged(nil, nil), map[string]string{"last": stamp(last), deleteAtKey: "<b>"}, false},
+		"out of date":   {aged(nil, nil), map[string]string{"last": stamp(time.Now()), kube.DeleteAtKey: stamp(at)}, false},
+		"kept":          {aged(map[string]string{kube.KeepLabel: "true"}, nil), map[string]string{"last": stamp(last), kube.DeleteAtKey: stamp(at)}, false},
+		"unreadable":    {aged(nil, nil), map[string]string{"last": stamp(last), kube.DeleteAtKey: "<b>"}, false},
 	} {
 		expiring(t, c.n, "true", c.data)
 		var out strings.Builder
@@ -300,7 +301,7 @@ func TestJanitorMayOnlyPatchTheActivity(t *testing.T) {
 		}
 		for _, r := range role.Rules {
 			if slices.Contains(r.Resources, "configmaps") {
-				seen = slices.Equal(r.ResourceNames, []string{activity}) && slices.Equal(r.Verbs, []string{"get", "patch"})
+				seen = slices.Equal(r.ResourceNames, []string{kube.Activity}) && slices.Equal(r.Verbs, []string{"get", "patch"})
 			}
 			if slices.Contains(r.Resources, "namespaces") && !slices.Equal(r.Verbs, []string{"get", "list", "delete"}) {
 				t.Errorf("namespaces: %v", r.Verbs)

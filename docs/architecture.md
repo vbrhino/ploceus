@@ -16,7 +16,9 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | webhook | `webhook.go` |
 | | relay, one per replaced service | `relay.go` |
 
-Read from a repository: `manifest.go`, `catalog.go`. The infra chart: `infra.go`, `shared.go`. Which infra a service waits for: `needs.go`. When is it ready: `ready.go`. Settings: `config.go`.
+Read from a repository: `manifest.go`, `catalog.go`. The infra chart: `infra.go`, `shared.go`. Which infra a service waits for: `needs.go`. When is it ready: `ready.go`.
+
+Shared by all of these: `internal/config` (settings), `internal/kube` (calling `kubectl`, what it reads, annotation keys, the state in ConfigMaps).
 
 ## Rules
 

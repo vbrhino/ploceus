@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 // fakeKubectl puts a kubectl on the PATH that logs its arguments and answers "get namespace" as told.
@@ -29,7 +32,7 @@ esac`
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	t.Setenv("PLOCEUS_HOME", dir)
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
-	cfg = config{}
+	config.Current = config.Config{}
 	return func() string { b, _ := os.ReadFile(dir + "/calls"); return string(b) }
 }
 
@@ -118,7 +121,7 @@ func TestManifest(t *testing.T) {
 func TestWebhookFillsHostAndStorageClass(t *testing.T) {
 	ingress := map[string]any{"kind": "Ingress", "metadata": map[string]any{"name": "shop", "annotations": map[string]any{generateHost: "true"}},
 		"spec": map[string]any{"rules": []any{map[string]any{}}}}
-	if ops := mutate("alpha", ingress, "ploceus"); len(ops) != 1 || ops[0].Value != "shop-alpha."+domain {
+	if ops := mutate("alpha", ingress, "ploceus"); len(ops) != 1 || ops[0].Value != "shop-alpha."+config.Domain {
 		t.Errorf("ingress: %+v", ops)
 	}
 	claim := map[string]any{"kind": "PersistentVolumeClaim", "spec": map[string]any{"storageClassName": "other"}}
@@ -129,7 +132,7 @@ func TestWebhookFillsHostAndStorageClass(t *testing.T) {
 
 func TestSplitSharesUnlessARepoWantsItsOwn(t *testing.T) {
 	running := map[string][]string{"jaeger": {"jaeger"}, "flags": {"flags"}}
-	consumers := map[string]needs{"a": {Needs: []string{"redis", "jaeger", "flags"}}, "b": {Needs: []string{"flags"}, Own: []string{"flags"}}}
+	consumers := map[string]kube.Needs{"a": {Needs: []string{"redis", "jaeger", "flags"}}, "b": {Needs: []string{"flags"}, Own: []string{"flags"}}}
 	own, shared := split([]string{"flags", "jaeger", "redis"}, consumers, running)
 	if strings.Join(own, ",") != "flags,redis" || strings.Join(shared, ",") != "jaeger" {
 		t.Errorf("own %v, shared %v", own, shared)
@@ -144,7 +147,7 @@ func TestSplitSharesUnlessARepoWantsItsOwn(t *testing.T) {
 
 func TestWakeRetriesWhenAWorkloadChangedMeanwhile(t *testing.T) {
 	calls := fakeKubectl(t, environment("alice"))
-	k, err := developer("alpha")
+	k, err := kube.Developer("alpha")
 	if err != nil {
 		t.Fatal(err)
 	}

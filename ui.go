@@ -19,6 +19,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 //go:embed ui
@@ -160,12 +163,12 @@ type environmentSummary struct {
 }
 
 func (u *ui) environments(w http.ResponseWriter, _ *http.Request) {
-	k, err := admin()
+	k, err := kube.Admin()
 	if err != nil {
 		reply(w, nil, err)
 		return
 	}
-	found, err := k.environments()
+	found, err := k.Environments()
 	if err != nil {
 		reply(w, nil, err)
 		return
@@ -181,14 +184,14 @@ func (u *ui) environments(w http.ResponseWriter, _ *http.Request) {
 		if n.Metadata.DeletionTimestamp != nil {
 			continue
 		}
-		e := environmentSummary{Name: n.Metadata.Name, Owner: n.Metadata.Labels[ownerLabel], Persistent: n.Metadata.Labels[keepLabel] == "true"}
+		e := environmentSummary{Name: n.Metadata.Name, Owner: n.Metadata.Labels[kube.OwnerLabel], Persistent: n.Metadata.Labels[kube.KeepLabel] == "true"}
 		if times, wrong := p.of(n); wrong == nil {
 			e.SleepAfter, e.DeleteAfter = period(times.sleepAfter), period(times.deleteAfter)
 		}
 		if at, ok := ends[e.Name]; ok {
 			e.DeleteAt = at.UTC().Format(time.RFC3339)
 			var claims struct{ Items []struct{} }
-			err = errors.Join(err, k.in(e.Name).get(&claims, "persistentvolumeclaims"))
+			err = errors.Join(err, k.In(e.Name).Get(&claims, "persistentvolumeclaims"))
 			e.Volumes = len(claims.Items)
 		}
 		list = append(list, e)
@@ -215,11 +218,11 @@ type workloadView struct {
 }
 
 type environmentView struct {
-	Last      string                `json:"last"`
-	Infra     applied               `json:"infra"`
-	Workloads []workloadView        `json:"workloads"`
-	Repos     map[string]repoRecord `json:"repos"`
-	Local     localView             `json:"local"`
+	Last      string               `json:"last"`
+	Infra     kube.Applied         `json:"infra"`
+	Workloads []workloadView       `json:"workloads"`
+	Repos     map[string]kube.Repo `json:"repos"`
+	Local     localView            `json:"local"`
 }
 
 // localView says which services are on localhost, and whether this UI or a command in a terminal keeps them there.
@@ -230,17 +233,17 @@ type localView struct {
 }
 
 func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
-	k, err := developer(r.PathValue("ns"))
+	k, err := kube.Developer(r.PathValue("ns"))
 	if err != nil {
 		reply(w, nil, err)
 		return
 	}
 	var all struct{ Items []json.RawMessage }
-	if err := k.get(&all, "deployments,statefulsets,jobs,persistentvolumeclaims,ingresses,configmaps"); err != nil {
+	if err := k.Get(&all, "deployments,statefulsets,jobs,persistentvolumeclaims,ingresses,configmaps"); err != nil {
 		reply(w, nil, err)
 		return
 	}
-	view := environmentView{Workloads: []workloadView{}, Repos: map[string]repoRecord{}}
+	view := environmentView{Workloads: []workloadView{}, Repos: map[string]kube.Repo{}}
 	urls := map[string]string{}
 	for _, raw := range all.Items {
 		var o struct {
@@ -267,7 +270,7 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if json.Unmarshal(raw, &o) != nil || o.Metadata.Labels[devLabel] != "" {
+		if json.Unmarshal(raw, &o) != nil || o.Metadata.Labels[kube.DevLabel] != "" {
 			continue
 		}
 		switch o.Kind {
@@ -275,19 +278,19 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 			for _, rule := range o.Spec.Rules {
 				for _, p := range rule.HTTP.Paths {
 					if rule.Host != "" && urls[p.Backend.Service.Name] == "" {
-						urls[p.Backend.Service.Name] = "http://" + rule.Host + httpPort
+						urls[p.Backend.Service.Name] = "http://" + rule.Host + config.HTTPPort
 					}
 				}
 			}
 		case "ConfigMap":
 			switch o.Metadata.Name {
-			case activity:
+			case kube.Activity:
 				view.Last = o.Data["last"]
-			case infraState:
-				_ = json.Unmarshal([]byte(o.Data[infraKey]), &view.Infra)
-			case reposState:
+			case kube.InfraState:
+				_ = json.Unmarshal([]byte(o.Data[kube.InfraKey]), &view.Infra)
+			case kube.ReposState:
 				for repo, record := range o.Data {
-					var r repoRecord
+					var r kube.Repo
 					if json.Unmarshal([]byte(record), &r) == nil {
 						view.Repos[repo] = r
 					}
@@ -310,7 +313,7 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 			}
 			memory := ""
 			if o.Kind == "Deployment" || o.Kind == "StatefulSet" {
-				var full workload
+				var full kube.Workload
 				if json.Unmarshal(raw, &full) == nil {
 					memory = describeMemory(full)
 				}
@@ -320,62 +323,52 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 				wanted = *o.Spec.Replicas
 			}
 			laptop := ""
-			if by := o.Metadata.Annotations[replacedKey]; by != "" {
+			if by := o.Metadata.Annotations[kube.ReplacedKey]; by != "" {
 				laptop = describeSession(by)
 			}
 			view.Workloads = append(view.Workloads, workloadView{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: o.Status.ReadyReplicas, Wanted: wanted, Memory: memory,
-				Queued: queuedReason(o.Metadata.Annotations), Waking: o.Metadata.Annotations[wakingKey] != "",
-				Laptop: laptop, Asleep: o.Metadata.Annotations[replicasKey] != "" && laptop == "", Infra: o.Metadata.Annotations["meta.helm.sh/release-name"] == infraRelease})
+				Queued: queuedReason(o.Metadata.Annotations), Waking: o.Metadata.Annotations[kube.WakingKey] != "",
+				Laptop: laptop, Asleep: o.Metadata.Annotations[kube.ReplicasKey] != "" && laptop == "", Infra: o.Metadata.Annotations["meta.helm.sh/release-name"] == kube.InfraRelease})
 		}
 	}
 	for i := range view.Workloads {
 		w := &view.Workloads[i]
 		w.URL = urls[w.Name]
 		for _, repo := range slices.Sorted(maps.Keys(view.Repos)) {
-			if slices.Contains(view.Repos[repo].Resources, resourceName(w.Kind, w.Name)) {
+			if slices.Contains(view.Repos[repo].Resources, kube.ResourceName(w.Kind, w.Name)) {
 				w.Repo = repo
 			}
 		}
 	}
-	c := readConnection(k.ns)
+	c := readConnection(k.NS)
 	view.Local = localView{On: c.alive(), Here: c.PID == os.Getpid(), Ports: c.Ports}
 	slices.SortFunc(view.Workloads, func(a, b workloadView) int { return strings.Compare(a.Name, b.Name) })
 	reply(w, view, nil)
 }
 
 func queuedReason(a map[string]string) string {
-	if a[queuedKey] == "" || a[replicasKey] == "" || a[replacedKey] != "" {
+	if a[kube.QueuedKey] == "" || a[kube.ReplicasKey] == "" || a[kube.ReplacedKey] != "" {
 		return ""
 	}
-	return a[messageKey]
-}
-
-func resourceName(kind, name string) string {
-	switch kind {
-	case "Job":
-		return "job.batch/" + name
-	case "PersistentVolumeClaim":
-		return "persistentvolumeclaim/" + name
-	}
-	return strings.ToLower(kind) + ".apps/" + name
+	return a[kube.MessageKey]
 }
 
 // yaml shows one resource; the allowlist keeps secrets out of the browser.
 func (u *ui) yaml(w http.ResponseWriter, r *http.Request) {
 	kind, name := r.PathValue("kind"), r.PathValue("name")
-	k, err := developer(r.PathValue("ns"))
-	if err != nil || !nsPattern.MatchString(name) && len(name) < 40 ||
+	k, err := kube.Developer(r.PathValue("ns"))
+	if err != nil || !kube.NamePattern.MatchString(name) && len(name) < 40 ||
 		!slices.Contains([]string{"Deployment", "StatefulSet", "Job", "PersistentVolumeClaim"}, kind) || strings.HasPrefix(name, "-") {
 		http.Error(w, "unknown resource", http.StatusBadRequest)
 		return
 	}
-	text, err := k.run(nil, "get", resourceName(kind, name), "-o", "yaml")
+	text, err := k.Run(nil, "get", kube.ResourceName(kind, name), "-o", "yaml")
 	reply(w, map[string]string{"output": text}, err)
 }
 
 // deployLog returns the last deploy of a repo, also when it was started from the command line.
 func (u *ui) deployLog(w http.ResponseWriter, r *http.Request) {
-	if !nsPattern.MatchString(r.PathValue("ns")) {
+	if !kube.NamePattern.MatchString(r.PathValue("ns")) {
 		http.Error(w, "unknown namespace", http.StatusBadRequest)
 		return
 	}
@@ -391,13 +384,13 @@ func (u *ui) act(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Action, Owner, Repo, Ref, Confirm, Workload string
 	}
-	if !nsPattern.MatchString(ns) || json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in) != nil {
+	if !kube.NamePattern.MatchString(ns) || json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in) != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
 	switch in.Action {
 	case "create":
-		if !nsPattern.MatchString(in.Owner) {
+		if !kube.NamePattern.MatchString(in.Owner) {
 			http.Error(w, "invalid owner", http.StatusBadRequest)
 			return
 		}
@@ -419,7 +412,7 @@ func (u *ui) act(w http.ResponseWriter, r *http.Request) {
 	case "connect", "disconnect":
 		reply(w, map[string]string{}, u.link(ns, in.Action == "connect"))
 	case "restart":
-		if !nsPattern.MatchString(in.Workload) {
+		if !kube.NamePattern.MatchString(in.Workload) {
 			http.Error(w, "invalid workload", http.StatusBadRequest)
 			return
 		}
@@ -465,7 +458,7 @@ func (u *ui) link(ns string, on bool) error {
 	if end != nil {
 		return nil
 	}
-	k, err := developer(ns)
+	k, err := kube.Developer(ns)
 	if err != nil {
 		return err
 	}
