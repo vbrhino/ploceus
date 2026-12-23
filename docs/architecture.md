@@ -8,7 +8,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 
 | Runs | Role | Files |
 |---|---|---|
-| On your machine | command line | `main.go`, `workloads.go`, `deploy.go`, `push.go`, `destroy.go`, `internal/lifetime` |
+| On your machine | command line | `main.go`, `workloads.go`, `internal/deploy` (deploy, push, destroy), `internal/lifetime` |
 | | web UI, MCP server | `ui.go`, `ui/`, `mcp.go` |
 | | connection to the cluster | `connect.go`, `spring.go`, `replace.go`, with the helper processes `guard.go` and `reaper.go` |
 | In the cluster | waker | `internal/wake` (queue, measured memory), `internal/lease` (who runs a replaced service) |
@@ -16,7 +16,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | webhook | `internal/webhook` |
 | | relay, one per replaced service | `internal/relay` (both ends of its protocol) |
 
-Read from a repository: `manifest.go`, `catalog.go`. The infra chart: `infra.go`, `shared.go`. Which infra a service waits for: `internal/wake`. When is it ready: `ready.go`.
+In `internal/deploy`: what is read from a repository (manifest, catalog), the infra chart (infra, shared infra) and when a deploy is ready. Which infra a service waits for: `internal/wake`.
 
 Shared by all of these: `internal/config` (settings), `internal/kube` (calling `kubectl`, what it reads, annotation keys, the state in ConfigMaps), `internal/lease` (the plan of both sides of a replaced service), `internal/stop` (Ctrl-C was asked for). Shared by tests: `internal/kubetest` (a fake `kubectl` and port-forward).
 

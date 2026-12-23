@@ -1,4 +1,4 @@
-package main
+package deploy
 
 import (
 	"errors"
@@ -155,7 +155,7 @@ func (m *manifest) parseDeploy(value any) {
 	}
 }
 
-func check(out io.Writer, dirs []string) error {
+func Check(out io.Writer, dirs []string) error {
 	ok := 0
 	for _, dir := range dirs {
 		m, err := load(dir)

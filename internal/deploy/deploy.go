@@ -1,4 +1,4 @@
-package main
+package deploy
 
 import (
 	"bytes"
@@ -33,33 +33,44 @@ while [ $# -gt 0 ]; do
   bash -eo pipefail -c "$c"
 done`
 
-type deployOptions struct {
-	ref   string // what to deploy; empty is the working copy
+type Options struct {
+	Ref   string // what to deploy; empty is the working copy
 	label string // the name to show for it, when that differs
 }
 
-func (o deployOptions) shown() string {
+func (o Options) shown() string {
 	if o.label != "" {
 		return o.label
 	}
-	return o.ref
+	return o.Ref
 }
 
-// output receives everything a deploy prints; deploy also copies it to a log file for the UI.
+var (
+	registry     = config.Env("PLOCEUS_REGISTRY", "registry.local:5000")
+	builder      = config.Env("PLOCEUS_BUILDKIT", "tcp://127.0.0.1:18034")
+	toolboxImage = config.Env("PLOCEUS_TOOLBOX", "alpine/k8s:1.34.1")
+)
+
+func stream(cmd *exec.Cmd) error {
+	cmd.Stdout, cmd.Stderr = output, output
+	return cmd.Run()
+}
+
+// output receives everything a deploy prints; Run also copies it to a log file for the UI.
 var output io.Writer = os.Stdout
 
 func step(name string) { fmt.Fprintf(output, "==> %s %s\n", kube.Now(), name) }
 
-func deployLog(ns, repo string) string {
+func LogFile(ns, repo string) string {
 	return filepath.Join(config.Home(), "logs", ns, filepath.Base(repo)+".log")
 }
 
-func deploy(dir, ns string, o deployOptions) error {
+func Run(dir, ns string, o Options) error {
 	defer stop.Gently()()
 	raw, _ := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
 	commit := strings.TrimSpace(string(raw))
-	if o.ref != "" {
-		copied, at, err := checkout(dir, o.ref)
+	if o.Ref != "" {
+		copied, at, err := checkout(dir, o.Ref)
 		if err != nil {
 			return err
 		}
@@ -74,7 +85,7 @@ func deploy(dir, ns string, o deployOptions) error {
 	if err != nil {
 		return err
 	}
-	file := deployLog(ns, m.name)
+	file := LogFile(ns, m.name)
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return err
 	}
@@ -93,7 +104,7 @@ func deploy(dir, ns string, o deployOptions) error {
 	return nil
 }
 
-func (m *manifest) deployTo(k kube.Cluster, commit string, o deployOptions) error {
+func (m *manifest) deployTo(k kube.Cluster, commit string, o Options) error {
 	step("Read manifest")
 	if len(m.issues) > 0 {
 		return errors.New(strings.Join(m.issues, "; "))

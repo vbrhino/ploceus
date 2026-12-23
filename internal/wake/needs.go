@@ -81,7 +81,7 @@ func partOf(w kube.Workload, resources []string) bool {
 	return slices.Contains(resources, kube.ResourceName(w.Kind, w.Metadata.Name)) || standsForOne(w, resources)
 }
 
-// among says whether this infra is in what infraUse found.
+// among says whether this infra is in what InfraUse found.
 func among(w kube.Workload, needed []string) bool {
 	return needed == nil || slices.Contains(needed, kube.ResourceName(w.Kind, w.Metadata.Name))
 }

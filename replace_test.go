@@ -183,7 +183,7 @@ func (f *laptopCluster) add(kind, name, raw string) {
 		f.t.Fatal(err)
 	}
 	o["kind"] = kind
-	object(o["metadata"])["name"], object(o["metadata"])["namespace"] = name, "alpha"
+	fields(o["metadata"])["name"], fields(o["metadata"])["namespace"] = name, "alpha"
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.put(o)
@@ -191,8 +191,8 @@ func (f *laptopCluster) add(kind, name, raw string) {
 
 func (f *laptopCluster) put(o map[string]any) {
 	f.version++
-	object(o["metadata"])["resourceVersion"] = strconv.Itoa(f.version)
-	f.objects[strings.ToLower(o["kind"].(string))+"/"+object(o["metadata"])["name"].(string)] = o
+	fields(o["metadata"])["resourceVersion"] = strconv.Itoa(f.version)
+	f.objects[strings.ToLower(o["kind"].(string))+"/"+fields(o["metadata"])["name"].(string)] = o
 }
 
 func (f *laptopCluster) workload(name string) (w kube.Workload, found bool) {
@@ -236,7 +236,7 @@ func (f *laptopCluster) controllers() {
 		if o["kind"] != "Deployment" && o["kind"] != "StatefulSet" {
 			continue
 		}
-		meta, spec := object(o["metadata"]), object(o["spec"])
+		meta, spec := fields(o["metadata"]), fields(o["spec"])
 		name, want := meta["name"].(string), int(spec["replicas"].(float64))
 		active, ready := 0, 0
 		for _, p := range f.pods {
@@ -252,7 +252,7 @@ func (f *laptopCluster) controllers() {
 		for ; active < want; active++ {
 			f.version++
 			p := &fakePod{name: fmt.Sprintf("%s-%d", name, f.version), owner: name, labels: map[string]string{}, created: time.Now(), ready: func() bool { return true }, close: func() {}}
-			for key, v := range object(object(object(spec["template"])["metadata"])["labels"]) {
+			for key, v := range fields(fields(fields(spec["template"])["metadata"])["labels"]) {
 				p.labels[key] = v.(string)
 			}
 			if p.labels[kube.DevLabel] != "" {
@@ -344,7 +344,7 @@ func (f *laptopCluster) answer(args []string, in []byte, pid int) (string, error
 		if err := json.Unmarshal([]byte(flags["-p"]), &p); err != nil {
 			return "", err
 		}
-		if v := object(p["metadata"])["resourceVersion"]; v != nil && v != object(o["metadata"])["resourceVersion"] {
+		if v := fields(p["metadata"])["resourceVersion"]; v != nil && v != fields(o["metadata"])["resourceVersion"] {
 			return "", fmt.Errorf("(Conflict)")
 		}
 		before := fmt.Sprint(o["spec"])
@@ -356,17 +356,17 @@ func (f *laptopCluster) answer(args []string, in []byte, pid int) (string, error
 		if err := json.Unmarshal(in, &o); err != nil {
 			return "", err
 		}
-		old := f.objects["deployment/"+object(o["metadata"])["name"].(string)]
-		object(o["metadata"])["namespace"], object(o["metadata"])["generation"], o["status"] = "alpha", 1.0, map[string]any{}
+		old := f.objects["deployment/"+fields(o["metadata"])["name"].(string)]
+		fields(o["metadata"])["namespace"], fields(o["metadata"])["generation"], o["status"] = "alpha", 1.0, map[string]any{}
 		switch {
 		case rest[0] == "create" && old != nil:
 			return "", fmt.Errorf("(AlreadyExists): already exists")
 		case rest[0] == "replace" && old == nil:
 			return "", fmt.Errorf("(NotFound)")
-		case rest[0] == "replace" && object(old["metadata"])["resourceVersion"] != object(o["metadata"])["resourceVersion"]:
+		case rest[0] == "replace" && fields(old["metadata"])["resourceVersion"] != fields(o["metadata"])["resourceVersion"]:
 			return "", fmt.Errorf("(Conflict)")
 		case rest[0] == "replace":
-			object(o["metadata"])["generation"] = object(old["metadata"])["generation"].(float64) + 1
+			fields(o["metadata"])["generation"] = fields(old["metadata"])["generation"].(float64) + 1
 		}
 		f.put(o)
 		return "", nil
@@ -392,10 +392,12 @@ func (f *laptopCluster) answer(args []string, in []byte, pid int) (string, error
 
 func (f *laptopCluster) bump(o map[string]any, before string) {
 	if fmt.Sprint(o["spec"]) != before {
-		object(o["metadata"])["generation"] = object(o["metadata"])["generation"].(float64) + 1
+		fields(o["metadata"])["generation"] = fields(o["metadata"])["generation"].(float64) + 1
 	}
 	f.put(o)
 }
+
+func fields(v any) map[string]any { o, _ := v.(map[string]any); return o }
 
 func merge(into, patch map[string]any) {
 	for key, v := range patch {
@@ -408,7 +410,7 @@ func merge(into, patch map[string]any) {
 			if _, known := into[key].(map[string]any); !known {
 				into[key] = map[string]any{}
 			}
-			merge(object(into[key]), child)
+			merge(fields(into[key]), child)
 		}
 	}
 }
@@ -676,7 +678,7 @@ func TestACommandStopsWhenTheOriginalIsStartedByHand(t *testing.T) {
 	f.byHand = true
 	o := f.objects["deployment/shop"]
 	before := fmt.Sprint(o["spec"])
-	object(o["spec"])["replicas"] = 1.0
+	fields(o["spec"])["replicas"] = 1.0
 	f.bump(o, before)
 	f.mu.Unlock()
 	select {

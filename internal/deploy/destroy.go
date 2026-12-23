@@ -1,4 +1,4 @@
-package main
+package deploy
 
 import (
 	"errors"
@@ -25,8 +25,8 @@ func appliedResources(log string) []string {
 	return found
 }
 
-// destroy removes what the repo's last deploy applied, then the infra nobody else needs. Volumes stay.
-func destroy(out io.Writer, name, ns string) error {
+// Destroy removes what the repo's last deploy applied, then the infra nobody else needs. Volumes stay.
+func Destroy(out io.Writer, name, ns string) error {
 	k, err := kube.Developer(ns)
 	if err != nil {
 		return err
@@ -71,7 +71,7 @@ func destroy(out io.Writer, name, ns string) error {
 	return errors.Join(k.Touch(), applyInfra(k, name, nil, vars))
 }
 
-func restart(out io.Writer, name, ns string) error {
+func Restart(out io.Writer, name, ns string) error {
 	k, err := kube.Developer(ns)
 	if err != nil {
 		return err

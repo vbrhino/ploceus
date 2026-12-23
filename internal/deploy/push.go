@@ -1,4 +1,4 @@
-package main
+package deploy
 
 import (
 	"encoding/json"
@@ -31,8 +31,8 @@ func remembered() map[string]string {
 	return all
 }
 
-// defaultEnvironment is the one this folder was last pushed to, or the only one there is.
-func defaultEnvironment(root string) (string, error) {
+// DefaultEnvironment is the one this folder was last pushed to, or the only one there is.
+func DefaultEnvironment(root string) (string, error) {
 	files, err := filepath.Glob(filepath.Join(config.Home(), "*.toolbox.yaml"))
 	if err != nil {
 		return "", err
@@ -52,7 +52,7 @@ func defaultEnvironment(root string) (string, error) {
 	return "", fmt.Errorf("which environment? add -n <ns>; it is remembered for this folder. Available: %s", strings.Join(names, ", "))
 }
 
-func repoRoot(dir string) (string, error) {
+func RepoRoot(dir string) (string, error) {
 	if dir == "" {
 		dir = "."
 	}
@@ -63,14 +63,14 @@ func repoRoot(dir string) (string, error) {
 	return root, nil
 }
 
-// push deploys the last commit of a checkout. With watch it goes on doing that for every new commit.
-func push(out io.Writer, dir, ns string, watch bool) error {
-	root, err := repoRoot(dir)
+// Push deploys the last commit of a checkout. With watch it goes on doing that for every new commit.
+func Push(out io.Writer, dir, ns string, watch bool) error {
+	root, err := RepoRoot(dir)
 	if err != nil {
 		return err
 	}
 	if ns == "" {
-		if ns, err = defaultEnvironment(root); err != nil {
+		if ns, err = DefaultEnvironment(root); err != nil {
 			return err
 		}
 	}
@@ -124,7 +124,7 @@ func pushCommit(out io.Writer, root, ns, commit string) error {
 		branch = commit[:7]
 	}
 	started := time.Now()
-	if err := deploy(root, ns, deployOptions{ref: commit, label: branch}); err != nil {
+	if err := Run(root, ns, Options{Ref: commit, label: branch}); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "%s runs in %s after %s\n", strings.Fields(subject)[0], ns, time.Since(started).Round(time.Second))

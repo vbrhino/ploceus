@@ -1,4 +1,4 @@
-package main
+package deploy
 
 import (
 	"encoding/json"
@@ -91,8 +91,8 @@ func applyAliases(k kube.Cluster, services []string) error {
 	return err
 }
 
-// sharedInstall is for whoever runs the cluster: it installs everything the chart marks as shareable, once.
-func sharedInstall(out io.Writer, version string) error {
+// InstallShared is for whoever runs the cluster: it installs everything the chart marks as shareable, once.
+func InstallShared(out io.Writer, version string) error {
 	k, err := kube.Admin()
 	if err != nil {
 		return err

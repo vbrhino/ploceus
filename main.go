@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/relay"
 	"github.com/vbrhino/ploceus/internal/wake"
@@ -45,17 +46,6 @@ const usage = `ploceus <command> [args] [flags]
   destroy <repo>  -n <ns>               remove a repo and the infra only it needed; volumes stay
   mcp                                   MCP server on stdio
   janitor | waker | webhook | relay             run inside the cluster`
-
-var (
-	registry     = config.Env("PLOCEUS_REGISTRY", "registry.local:5000")
-	builder      = config.Env("PLOCEUS_BUILDKIT", "tcp://127.0.0.1:18034")
-	toolboxImage = config.Env("PLOCEUS_TOOLBOX", "alpine/k8s:1.34.1")
-)
-
-func stream(cmd *exec.Cmd) error {
-	cmd.Stdout, cmd.Stderr = output, output
-	return cmd.Run()
-}
 
 // parse accepts flags before, between and after positional arguments.
 func parse(fs *flag.FlagSet, args []string) ([]string, error) {
@@ -95,8 +85,8 @@ func dispatch(args []string, out io.Writer) error {
 	}
 	off := fs.Bool("off", false, "")
 	yes := fs.Bool("yes", false, "")
-	dep := deployOptions{}
-	fs.StringVar(&dep.ref, "ref", "", "")
+	dep := deploy.Options{}
+	fs.StringVar(&dep.Ref, "ref", "", "")
 	version := fs.String("version", "", "")
 	noWait := fs.Bool("no-wait", false, "")
 	addr := fs.String("addr", "127.0.0.1:18090", "")
@@ -151,18 +141,18 @@ func dispatch(args []string, out io.Writer) error {
 	case "policy set":
 		return lifetime.SetPolicy(out, times)
 	case "shared install":
-		return sharedInstall(out, *version)
+		return deploy.InstallShared(out, *version)
 	case "check":
-		return check(out, pos[1:])
+		return deploy.Check(out, pos[1:])
 	case "deploy":
-		return deploy(arg(1), *ns, dep)
+		return deploy.Run(arg(1), *ns, dep)
 	case "push":
-		return push(out, arg(1), *ns, *watch)
+		return deploy.Push(out, arg(1), *ns, *watch)
 	case "connect", "run":
 		if *ns == "" {
-			root, err := repoRoot("")
+			root, err := deploy.RepoRoot("")
 			if err == nil {
-				*ns, err = defaultEnvironment(root)
+				*ns, err = deploy.DefaultEnvironment(root)
 			}
 			if err != nil {
 				return errors.New("which environment? add -n <ns>")
@@ -179,9 +169,9 @@ func dispatch(args []string, out io.Writer) error {
 	case "sleep", "wake":
 		return sleepWake(out, *ns, verb, arg(1), !*noWait)
 	case "destroy":
-		return destroy(out, arg(1), *ns)
+		return deploy.Destroy(out, arg(1), *ns)
 	case "restart":
-		return restart(out, arg(1), *ns)
+		return deploy.Restart(out, arg(1), *ns)
 	case "ui":
 		return serveUI(*addr)
 	case "mcp":

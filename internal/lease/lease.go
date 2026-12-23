@@ -17,7 +17,7 @@ import (
 //	dev-W  gets W's traffic; ploceus.dev/session names the same session, ploceus.dev/heartbeat rises while the laptop lives
 //
 // Only one session can create dev-W, and only its owner may stop W. The laptop kills its command when it couldn't renew
-// for killAfter. The waker takes dev-W away when the heartbeat stood still for the longer leaseTime, and only then W returns.
+// for killAfter. The waker takes dev-W away when the heartbeat stood still for the longer Duration, and only then W returns.
 const (
 	HeartbeatKey = "ploceus.dev/heartbeat"
 	releasedKey  = "ploceus.dev/released" // on dev-W: the session that has ended, so its W may return

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/lease"
 	"github.com/vbrhino/ploceus/internal/lifetime"
@@ -46,7 +47,7 @@ func status(out io.Writer, ns string) error {
 	if err != nil {
 		return err
 	}
-	if err := infraStatus(k, out); err != nil {
+	if err := deploy.InfraStatus(k, out); err != nil {
 		return err
 	}
 	all, err := k.Workloads()

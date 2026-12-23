@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/lease"
 	"github.com/vbrhino/ploceus/internal/lifetime"
@@ -129,21 +130,21 @@ func reply(w http.ResponseWriter, v any, err error) {
 }
 
 func (u *ui) catalog(w http.ResponseWriter, _ *http.Request) {
-	items, err := loadCatalog()
+	items, err := deploy.Catalog()
 	reply(w, items, err)
 }
 
-func findItem(name string) (catalogItem, error) {
-	items, err := loadCatalog()
+func findItem(name string) (deploy.Item, error) {
+	items, err := deploy.Catalog()
 	if err != nil {
-		return catalogItem{}, err
+		return deploy.Item{}, err
 	}
 	for _, i := range items {
 		if i.Name == name {
 			return i, nil
 		}
 	}
-	return catalogItem{}, fmt.Errorf("%q is not in the catalog", name)
+	return deploy.Item{}, fmt.Errorf("%q is not in the catalog", name)
 }
 
 func (u *ui) branches(w http.ResponseWriter, r *http.Request) {
@@ -152,7 +153,7 @@ func (u *ui) branches(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil, err)
 		return
 	}
-	reply(w, branches(item.dir), nil)
+	reply(w, deploy.Branches(item.Dir), nil)
 }
 
 type environmentSummary struct {
@@ -375,7 +376,7 @@ func (u *ui) deployLog(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown namespace", http.StatusBadRequest)
 		return
 	}
-	raw, err := os.ReadFile(deployLog(r.PathValue("ns"), r.PathValue("repo")))
+	raw, err := os.ReadFile(deploy.LogFile(r.PathValue("ns"), r.PathValue("repo")))
 	if err != nil {
 		raw = nil
 	}
@@ -497,9 +498,9 @@ func (u *ui) deploy(w http.ResponseWriter, ns, repo, ref string) {
 		http.Error(w, item.Blocker, http.StatusConflict)
 		return
 	}
-	args := []string{"deploy", item.dir, "-n", ns}
+	args := []string{"deploy", item.Dir, "-n", ns}
 	if ref != "" {
-		if !slices.Contains(branches(item.dir), ref) {
+		if !slices.Contains(deploy.Branches(item.Dir), ref) {
 			http.Error(w, "unknown branch", http.StatusBadRequest)
 			return
 		}

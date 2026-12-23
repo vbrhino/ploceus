@@ -1,0 +1,41 @@
+package deploy
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestManifest(t *testing.T) {
+	read := func(text string) *manifest {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "ploceus.yaml"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m, err := load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if m := read("name: a"); m.infra != nil || len(m.issues) > 0 {
+		t.Errorf("no infra section must stay unknown, got %+v %v", m.infra, m.issues)
+	}
+	if m := read("infra: {needs: []}"); m.infra == nil || len(m.infra.Needs) != 0 || len(m.issues) > 0 {
+		t.Errorf("empty needs must be an explicit choice, got %+v %v", m.infra, m.issues)
+	}
+	for text, want := range map[string]string{
+		"infra: {version: 1.0.0}":             "infra has no needs",
+		"infra: {needs: [a], extra: 1}":       "extra",
+		"infra: {needs: [a], version: 'x;y'}": "invalid infra version",
+		"external: {}":                        `"external" is not supported`,
+	} {
+		if m := read(text); !strings.Contains(strings.Join(m.issues, " "), want) {
+			t.Errorf("%s: want %q, got %v", text, want, m.issues)
+		}
+	}
+	if _, err := load(t.TempDir()); err == nil || !strings.Contains(err.Error(), "no ploceus.yaml") {
+		t.Errorf("missing manifest: %v", err)
+	}
+}

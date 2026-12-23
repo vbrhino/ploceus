@@ -1,4 +1,4 @@
-package main
+package deploy
 
 import (
 	"bytes"
@@ -149,5 +149,20 @@ func TestComponentsMapToWorkloads(t *testing.T) {
 	want := "map[db-seed:[statefulset.apps/db] jaeger:[] postgres:[statefulset.apps/db] redis:[deployment.apps/redis-main deployment.apps/redis-exporter] report:[statefulset.apps/db]]"
 	if err != nil || fmt.Sprint(got) != want || got["jaeger"] == nil {
 		t.Errorf("%v %v", got, err)
+	}
+}
+
+func TestSplitSharesUnlessARepoWantsItsOwn(t *testing.T) {
+	running := map[string][]string{"jaeger": {"jaeger"}, "flags": {"flags"}}
+	consumers := map[string]kube.Needs{"a": {Needs: []string{"redis", "jaeger", "flags"}}, "b": {Needs: []string{"flags"}, Own: []string{"flags"}}}
+	own, shared := split([]string{"flags", "jaeger", "redis"}, consumers, running)
+	if strings.Join(own, ",") != "flags,redis" || strings.Join(shared, ",") != "jaeger" {
+		t.Errorf("own %v, shared %v", own, shared)
+	}
+	if own, _ := split(nil, consumers, running); own == nil {
+		t.Error("no components must be stored as an empty list, not null")
+	}
+	if own, shared = split([]string{"jaeger"}, consumers, nil); len(own) != 1 || shared != nil {
+		t.Errorf("without a central install everything is own: %v %v", own, shared)
 	}
 }

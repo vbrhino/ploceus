@@ -1,4 +1,4 @@
-package main
+package deploy
 
 import (
 	"encoding/json"
@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-type catalogItem struct {
+type Item struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	Owner       string   `json:"owner"`
@@ -25,14 +25,14 @@ type catalogItem struct {
 	Needs       []string `json:"needs"`
 	Version     string   `json:"version"`
 	Blocker     string   `json:"blocker"`
-	dir         string
+	Dir         string   `json:"-"`
 }
 
-// loadCatalog reads files like: repos: [{name: shop, path: ../shop}, {name: web, repository: https://...}].
+// Catalog reads files like: repos: [{name: shop, path: ../shop}, {name: web, repository: https://...}].
 // A path is relative to the file; without one the checkout is looked up in the repos folder.
-func loadCatalog() ([]catalogItem, error) {
+func Catalog() ([]Item, error) {
 	logins := registryLogins()
-	items := []catalogItem{}
+	items := []Item{}
 	for _, file := range config.Current.Catalogs {
 		raw, err := os.ReadFile(file)
 		if err != nil {
@@ -49,10 +49,10 @@ func loadCatalog() ([]catalogItem, error) {
 			return nil, fmt.Errorf("%s: %w", file, err)
 		}
 		for _, r := range doc.Repos {
-			item := catalogItem{Name: r.Name, Repository: strings.TrimSuffix(r.Repository, ".git"), Needs: []string{}}
-			item.dir = filepath.Join(config.Current.Repos, filepath.Base(item.Repository))
+			item := Item{Name: r.Name, Repository: strings.TrimSuffix(r.Repository, ".git"), Needs: []string{}}
+			item.Dir = filepath.Join(config.Current.Repos, filepath.Base(item.Repository))
 			if r.Path != "" {
-				item.dir = filepath.Join(filepath.Dir(file), r.Path)
+				item.Dir = filepath.Join(filepath.Dir(file), r.Path)
 			}
 			item.inspect(logins)
 			items = append(items, item)
@@ -62,8 +62,8 @@ func loadCatalog() ([]catalogItem, error) {
 	return items, nil
 }
 
-func (i *catalogItem) inspect(logins map[string]bool) {
-	if _, err := os.Stat(i.dir); err != nil {
+func (i *Item) inspect(logins map[string]bool) {
+	if _, err := os.Stat(i.Dir); err != nil {
 		i.Blocker = "Not checked out locally"
 		return
 	}
@@ -71,11 +71,11 @@ func (i *catalogItem) inspect(logins map[string]bool) {
 		Metadata struct{ Description string }
 		Spec     struct{ Owner string }
 	}
-	if raw, err := os.ReadFile(filepath.Join(i.dir, "catalog-info.yaml")); err == nil {
+	if raw, err := os.ReadFile(filepath.Join(i.Dir, "catalog-info.yaml")); err == nil {
 		_ = yaml.Unmarshal([]byte(strings.SplitN(string(raw), "\n---", 2)[0]), &info)
 	}
 	i.Description, i.Owner = info.Metadata.Description, filepath.Base("/"+info.Spec.Owner)
-	m, err := load(i.dir)
+	m, err := load(i.Dir)
 	if err != nil {
 		i.Blocker = err.Error()
 		return
@@ -93,7 +93,7 @@ func (i *catalogItem) inspect(logins map[string]bool) {
 	}
 	sources := strings.Join(m.deploy, "\n")
 	for _, b := range m.build {
-		raw, _ := os.ReadFile(filepath.Join(i.dir, b.context, b.dockerfile))
+		raw, _ := os.ReadFile(filepath.Join(i.Dir, b.context, b.dockerfile))
 		sources += "\n" + string(raw)
 	}
 	for _, host := range config.Current.LoginRequired {
@@ -133,8 +133,8 @@ func registryLogins() map[string]bool {
 	return hosts
 }
 
-// branches lists what is already fetched; it does not contact the remote.
-func branches(dir string) []string {
+// Branches lists what is already fetched; it does not contact the remote.
+func Branches(dir string) []string {
 	out, err := exec.Command("git", "-C", dir, "for-each-ref", "--sort=-committerdate", "--count=40",
 		"--format=%(refname:short)", "refs/heads", "refs/remotes/origin").Output()
 	list := []string{}

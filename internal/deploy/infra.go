@@ -1,4 +1,4 @@
-package main
+package deploy
 
 import (
 	"errors"
@@ -337,7 +337,7 @@ func helm(k kube.Cluster, mounts []string, args ...string) *exec.Cmd {
 	return toolbox(k, mounts, nil, append([]string{"helm", "--namespace", k.NS}, args...)...)
 }
 
-func infraStatus(k kube.Cluster, out io.Writer) error {
+func InfraStatus(k kube.Cluster, out io.Writer) error {
 	consumers, current, err := k.Infra()
 	if err != nil || current.Version == "" {
 		return err

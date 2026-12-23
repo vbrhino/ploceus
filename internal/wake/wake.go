@@ -58,7 +58,7 @@ func isReady(w kube.Workload) bool {
 }
 
 // needsOf returns the infra this workload waits for; nil is all of it. A list from another request doesn't count: an older
-// waker leaves it behind, and an older command line or giveBack queues without one.
+// waker leaves it behind, and an older command line or lease.GiveBack queues without one.
 func needsOf(w kube.Workload) []string {
 	f := strings.Fields(w.Metadata.Annotations[kube.NeedsKey])
 	if len(f) == 0 || f[0] != w.Metadata.Annotations[kube.QueuedKey] {
