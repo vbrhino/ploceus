@@ -13,10 +13,10 @@ From a tool for one developer to a platform that a whole organisation shares. No
 | Stage | Result | For whom |
 |:---|:---|:---|
 | **Today** | Environments that sleep, wake in a queue and clean up; a service on your laptop | One developer, a local cluster |
-| **1. Solid ground** | Code with clear borders, failures that explain themselves, and an MCP server that agents work with fluently | Contributors, and coding agents on a laptop |
+| **1. Solid ground** | Code with clear borders, no needless waiting, failures that explain themselves, and an MCP server that agents work with fluently | Contributors, and coding agents on a laptop |
 | **2. In the cluster** | One installation with one address, on any cluster | A small team that trusts each other |
 | **3. Login, teams and admins** | Everybody signs in, is approved, and can do only what the role allows | An organisation with several teams |
-| **4. Every day** | Works from an IDE, syncs files, grows the cluster when needed | Developers who use it all day |
+| **4. Every day** | Fast, for a price that an admin sets; works from an IDE, syncs files, grows the cluster when needed | Developers who use it all day |
 | **5. Automation** | Environments for pull requests, tests and agents | CI, and coding agents anywhere |
 
 ## How it fits together
@@ -27,6 +27,8 @@ flowchart LR
   A --> C["2.2 Deploy as a job"]
   F["1.2 Clear failures"] --> C
   F --> Q["1.3 MCP server"]
+  S["1.4 Faster for free"] --> T["4.5 Faster for a price"]
+  K --> T
   B --> C
   C --> D["2.3 Install anywhere"]
   B --> E["3.1 Login and approval"]
@@ -49,6 +51,7 @@ flowchart LR
 - **Login before teams, teams before the admin interface.** First who you are, then what you may do, then a place to manage it.
 - **2.3 and 3.3 together make it ready for a team.** A cluster that others can reach is only opened when login works.
 - **Agents come in two steps.** First an MCP server on the laptop, with the credentials of the developer (1.3). Later one in the cluster, with login and limits (5.3).
+- **Speed comes in two steps.** First stop the waiting that has no use, for free (1.4). Then buy more speed with memory, disk or CPU, where an admin finds it worth the price (4.5).
 - **4.1 and 4.2 only wait for 1.1.** They can go on next to stages 2 and 3.
 - **Stage 5 multiplies the load**, so it needs the queue (4.2) and the limits per team (3.2).
 
@@ -85,6 +88,16 @@ Every step is one pull request, works by itself and leaves the end-to-end checks
 | 1.3.3 | Start, follow and cancel a deploy, without one long call | 1.3.1, 1.2.1 |
 | 1.3.4 | One tool that explains why something doesn't work | 1.2.2 |
 | 1.3.5 | An end-to-end check that uses nothing but MCP | 1.3.3, 1.3.4 |
+
+**1.4 Faster, without extra cost** · [#23](https://github.com/vbrhino/ploceus/issues/23)
+
+| Step | What | Needs |
+|:---|:---|:---|
+| 1.4.1 | Show per step where the time of a deploy or wake went | |
+| 1.4.2 | Nothing changed and it already runs: done at once | |
+| 1.4.3 | A service waits only for the infra its own repository needs | |
+| 1.4.4 | Don't build the same source twice | 1.4.1 |
+| 1.4.5 | A check that fails when deploying or waking gets clearly slower | 1.4.1 |
 
 ### 2. In the cluster
 
@@ -173,6 +186,29 @@ sign in with GitHub ──► waiting ──► approved ──► member of a t
 | 4.2 · [#15](https://github.com/vbrhino/ploceus/issues/15) | The queue asks an autoscaler for a node; a load test with fifty environments | 1.1 |
 | 4.3 · [#16](https://github.com/vbrhino/ploceus/issues/16) | Sync files to a container in the cluster, for what can't run on a laptop | 4.1 |
 | 4.4 · [#17](https://github.com/vbrhino/ploceus/issues/17) | Opening the address of a sleeping service wakes it | 2.1 |
+
+**4.5 Faster, for a price that an admin sets** · [#24](https://github.com/vbrhino/ploceus/issues/24)
+
+Off by default. The UI shows what each option costs and saves. When a node gets full, these give way first.
+
+| Step | What | Costs | Needs |
+|:---|:---|:---|:---|
+| 4.5.1 | Pull images to the nodes beforehand | disk | 1.4.1 |
+| 4.5.2 | Light sleep: chosen infra stays awake longer than the services | memory | 1.4.3 |
+| 4.5.3 | Extra CPU while a service starts | a short peak | 1.4.1 |
+| 4.5.4 | Spares: environments with infra ready, handed out on request | memory and volumes | 4.2, 3.2.5 |
+| 4.5.5 | Price and gain of every option, from measurements | | 4.5.1 |
+
+**4.6 Small things that help** · [#25](https://github.com/vbrhino/ploceus/issues/25)
+
+| Step | What | Needs |
+|:---|:---|:---|
+| 4.6.1 | Wake before work: at a set hour, spread by the queue | |
+| 4.6.2 | Compare two environments: commits, infra and which variables differ | |
+| 4.6.3 | A message in a chat for a deletion, a failed deploy or a request | 1.2.1 |
+| 4.6.4 | What sleeping saves, per team and over time | |
+| 4.6.5 | A button "Open in Ploceus" for the README of a repository | 2.1.3 |
+| 4.6.6 | Variables per person and per team | 3.2.1 |
 
 ### 5. Automation
 
