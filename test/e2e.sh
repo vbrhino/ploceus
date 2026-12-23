@@ -43,8 +43,11 @@ service() {
   until_is "generated hostname serves v1, vault secret arrives" "curl -s -m 2 $url" "v1 dummy-token-from-mock-vault"
   is "deploy left the source untouched" "$(diff -r -x version test/fixture "$src" && echo same)" same
   echo v2 > "$src/version"
-  $P deploy "$src" -n "$ns" > "$T/deploy2-$R.log" 2>&1; is "redeploy" $? 0
+  $P deploy "$src" -n "$ns" > "$T/deploy2-$R.log" 2>&1
+  is "a changed redeploy succeeds and waits" "$?$(grep -c 'already run' "$T/deploy2-$R.log")" 00
   until_is "new code is served" "curl -s -m 2 $url" "v2 dummy-token-from-mock-vault"
+  $P deploy "$src" -n "$ns" > "$T/deploy3-$R.log" 2>&1
+  is "an unchanged deploy succeeds without waiting" "$?$(grep -c 'no deployment or statefulset changed, and they already run' "$T/deploy3-$R.log")" 01
 
   mkdir -p "$T/crash-$R"
   printf 'name: crash\ndeploy:\n  - kubectl create deployment crash --image=busybox:1.37 -- sh -c "exit 3"\n' > "$T/crash-$R/ploceus.yaml"
@@ -353,7 +356,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=7 lifecycle=10 expiry=20 infra=13 pins=8 shared=12 wake=10 laptop=7 replace=14 ui=24 cleanup=2; do
+for e in service=8 lifecycle=10 expiry=20 infra=13 pins=8 shared=12 wake=10 laptop=7 replace=14 ui=24 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,cleanup}.out | grep -E '^(PASS|FAIL)'

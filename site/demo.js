@@ -118,6 +118,8 @@ function deploy(env, r, ref) {
   const mine = w => w.infra || w.repo === r.name;
   const away = own(env, r.name).find(w => w.laptop);
   touch(env);
+  // A branch doesn't move in the demo, so the same one is the same commit. The working copy ("") may differ.
+  const same = !!ref && env.repos[r.name]?.ref === ref && own(env, r.name).every(w => !w.asleep && !waiting(w));
   const todo = [[0.2, "==> Read manifest"]];
   if (away) {
     todo.push([1, `error: ${away.name} runs ${away.laptop}; end that command (Ctrl-C) first. If that laptop is gone, ${away.name} returns by itself after about a minute`],
@@ -133,9 +135,10 @@ function deploy(env, r, ref) {
   if (r.needs.some(n => sharedParts.includes(n))) todo.push([0, "infra shared: " + sharedParts.join(", ")]);
   todo.push([0.3, "==> Build service"], [0.7, "#1 load build definition from Dockerfile"], [1.2, "#5 [build 2/3] COPY . ."], [1.6, "#6 [build 3/3] RUN make"], [2, "#8 pushing " + image + ":dev"],
     [0.8, "==> Set the image"], [0, "+ cd k8s && kustomize edit set image service=${PLOCEUS_BUILD_SERVICE_IMAGE}"],
-    [0.6, "==> Apply"], [0, "+ kubectl apply -k k8s"], ...apps.flatMap(a => [[0.2, `service/${a} configured`], [0, `deployment.apps/${a} configured`]]),
-    [0.2, () => putRepo(env, r, ref, Date.now(), 5000)],
-    [0, "==> Wait until it runs"], [0.3, "waiting for " + apps.join(", ")], [0, () => !own(env, r.name).some(waiting)], [1, "==> Done"]);
+    [0.6, "==> Apply"], [0, "+ kubectl apply -k k8s"], ...apps.flatMap(a => [[0.2, `service/${a} ${same ? "unchanged" : "configured"}`], [0, `deployment.apps/${a} ${same ? "unchanged" : "configured"}`]]),
+    [0.2, () => { same ? env.repos[r.name].at = iso(Date.now()) : putRepo(env, r, ref, Date.now(), 5000); }], [0, "==> Wait until it runs"],
+    ...(same ? [[0, "no deployment or statefulset changed, and they already run"]] : [[0.3, "waiting for " + apps.join(", ")], [0, () => !own(env, r.name).some(waiting)]]),
+    [1, "==> Done"]);
   return { id: job.id };
 }
 function destroy(env, name) {

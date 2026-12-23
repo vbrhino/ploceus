@@ -160,6 +160,7 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 	for i, command := range m.deploy {
 		args = append(args, m.deployNames[i], command)
 	}
+	before, _ := k.workloads() // unreadable: nothing counts as unchanged
 	var log bytes.Buffer
 	cmd := k.toolbox([]string{"-v", m.dir + ":/src:ro"}, vars, args...)
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(output, &log), output
@@ -175,6 +176,10 @@ func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
 		return err
 	}
 	step("Wait until it runs")
+	if !stopping.Load() && k.alreadyRuns(before, resources) {
+		fmt.Fprintln(output, "no deployment or statefulset changed, and they already run")
+		return nil
+	}
 	return k.awaitReady(output, resources)
 }
 

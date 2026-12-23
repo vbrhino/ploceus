@@ -11,10 +11,10 @@ import (
 type workload struct {
 	Kind     string
 	Metadata struct {
-		Name, Namespace, ResourceVersion string
-		Generation                       int
-		Labels                           map[string]string
-		Annotations                      map[string]string
+		Name, Namespace, UID, ResourceVersion string
+		Generation                            int
+		Labels                                map[string]string
+		Annotations                           map[string]string
 	}
 	Spec struct {
 		Replicas *int

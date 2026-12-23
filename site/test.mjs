@@ -59,4 +59,10 @@ const { id } = await ask("environments/" + ns, { action: "deploy", repo: "orders
 await pass(90, async () => !(await ask("jobs/" + id + "?from=0")).running);
 assert.match((await ask("jobs/" + id + "?from=0")).text, /==> \S+ Done\n$/);
 assert((await apps()).every(x => x.ready === 1));
+// A second deploy of the same branch skips the wait, another branch does not.
+for (const [ref, skips] of [["main", true], ["other", false]]) {
+  const { id } = await ask("environments/" + ns, { action: "deploy", repo: "orders", ref });
+  await pass(90, async () => !(await ask("jobs/" + id + "?from=0")).running);
+  assert.equal((await ask("jobs/" + id + "?from=0")).text.includes("already run"), skips, ref);
+}
 console.log(`ok: ${calls} calls, ${actions.size} actions (${[...actions].join(", ")})`);

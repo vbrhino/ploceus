@@ -29,6 +29,8 @@ deploy:
 
 `ploceus check <dir>` tells whether it is valid.
 
+When no Deployment or StatefulSet changed, nothing restarts; to have pods pick up a changed ConfigMap, put a hash of it in its name, as kustomize's `configMapGenerator` does.
+
 | In the deploy commands | |
 |---|---|
 | `PLOCEUS_BUILD_<NAME>_IMAGE` | the image that was built |

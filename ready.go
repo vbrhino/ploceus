@@ -34,6 +34,7 @@ type containerStatus struct {
 	RestartCount int
 	State        struct {
 		Waiting    *struct{ Reason, Message string }
+		Running    *struct{ StartedAt string }
 		Terminated *struct {
 			Reason   string
 			ExitCode int
@@ -137,6 +138,96 @@ func newest(pods []pod, workload string) (found pod) {
 		}
 	}
 	return found
+}
+
+// steady means every container of a pod is ready, never restarted and has been running longer than steadyFor.
+func (p pod) steady(now time.Time) bool {
+	if p.Metadata.DeletionTimestamp != nil || len(p.Status.ContainerStatuses) == 0 {
+		return false
+	}
+	for _, c := range p.Status.InitContainerStatuses { // a sidecar keeps running, the others have finished
+		if t := c.State.Terminated; t != nil && t.ExitCode == 0 {
+			continue
+		}
+		if !c.steady(now) {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(p.Status.ContainerStatuses, func(c containerStatus) bool { return !c.steady(now) })
+}
+
+func (c containerStatus) steady(now time.Time) bool {
+	// One that restarted before may be crash looping, and only watching tells.
+	if !c.Ready || c.RestartCount > 0 || c.State.Running == nil {
+		return false
+	}
+	started, err := time.Parse(time.RFC3339, c.State.Running.StartedAt)
+	return err == nil && now.Sub(started) > steadyFor
+}
+
+// undisturbed means a deploy changed no workload it applied, and all of them already ran steadily.
+func undisturbed(before, after []workload, pods []pod, resources []string, now time.Time) bool {
+	found := false
+	for _, r := range resources {
+		if !strings.HasPrefix(r, "deployment.apps/") && !strings.HasPrefix(r, "statefulset.apps/") {
+			continue
+		}
+		same := func(w workload) bool { return resourceName(w.Kind, w.Metadata.Name) == r }
+		i, j := slices.IndexFunc(before, same), slices.IndexFunc(after, same)
+		if i < 0 || j < 0 {
+			return false
+		}
+		was, w := before[i], after[j]
+		if w.Metadata.UID != was.Metadata.UID || w.Metadata.Generation != was.Metadata.Generation {
+			return false
+		}
+		if w.replicas() == 0 {
+			continue
+		}
+		if !was.settled() || !w.settled() {
+			return false
+		}
+		running := 0
+		for _, p := range pods {
+			// The prefix can take a neighbour's pod along; it then has to be steady too. settled counts our own.
+			if !strings.HasPrefix(p.Metadata.Name, w.Metadata.Name+"-") || p.Status.Phase == "Succeeded" {
+				continue
+			}
+			if !p.steady(now) {
+				return false
+			}
+			running++
+		}
+		if running < w.replicas() {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// alreadyRuns reads the cluster for undisturbed. What can't be read is not skipped: the deploy then waits.
+func (k kube) alreadyRuns(before []workload, resources []string) bool {
+	after, err := k.workloads()
+	if err != nil {
+		return false
+	}
+	now, err := k.clusterTime()
+	if err != nil {
+		return false
+	}
+	var l struct{ Items []pod }
+	return k.get(&l, "pods") == nil && undisturbed(before, after, l.Items, resources, now)
+}
+
+// clusterTime is the time where startedAt comes from; the clock of a laptop can be far off.
+func (k kube) clusterTime() (time.Time, error) {
+	// The server stamps what it would create, and creates nothing.
+	out, err := k.run(nil, "create", "configmap", "ploceus-clock", "--dry-run=server", "-o", "jsonpath={.metadata.creationTimestamp}")
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339, out)
 }
 
 // awaitReady waits until what a deploy applied really runs. It gives up early when a pod of it keeps crashing.
