@@ -40,7 +40,7 @@ const waiting = w => w.ready < w.wanted;
 const names = list => list.map(w => w.name).join(", ");
 
 function newEnv(name, owner, at = Date.now()) {
-  return envs[name] = { name, owner, last: at, persistent: false, deleteAt: 0, repos: {}, logs: {}, workloads: [], components: [], shared: [], linked: false };
+  return envs[name] = { name, owner, last: at, persistent: false, deleteAt: 0, repos: {}, deploys: {}, logs: {}, workloads: [], components: [], shared: [], linked: false };
 }
 function touch(env) { env.last = Date.now(); env.deleteAt = 0; }
 
@@ -61,10 +61,10 @@ function putParts(env, needs, at, startsIn) {
   env.shared = sharedParts.filter(n => env.shared.includes(n) || needs.includes(n));
   env.components.sort();
 }
-function putRepo(env, r, ref, at, startsIn) {
+function putRepo(env, r, ref, at, startsIn, commit = hex(40)) {
   for (const [name, size] of Object.entries(r.apps))
     put(env, name, { repo: r.name, size, port: 8080, url: /-(api|worker)$|^mail$/.test(name) ? "" : `http://${name}-${env.name}.${domain}` }, at, startsIn);
-  env.repos[r.name] = { commit: hex(40), ref, at: iso(at), created: env.repos[r.name]?.created || iso(at), manifest: manifest(r), resources: Object.keys(r.apps).map(n => "deployment.apps/" + n) };
+  env.repos[r.name] = { commit, ref, at: iso(at), created: env.repos[r.name]?.created || iso(at), manifest: manifest(r), resources: Object.keys(r.apps).map(n => "deployment.apps/" + n) };
 }
 
 /* Sleeping and waking, by the rules of internal/wake/wake.go: infra first, then in order and only while there is room. */
@@ -94,10 +94,11 @@ function tick(env) {
 }
 
 /* A job is a list of [seconds to wait, line or action]. An action that returns false is tried again. */
-function start(env, name, kind, todo) {
+function start(env, name, kind, todo, attempt) {
   if (jobs.some(j => j.running && j.repo === name && j.ns === env.name)) throw new Error("this repo already has a running job here");
   const job = { id: jobs.length + 1, repo: name, ns: env.name, kind, running: true, failed: false, text: "", at: Date.now(), todo };
   jobs.push(job);
+  if (kind === "deploy") env.deploys[name] = { state: "running", reason: "", applied: false, commit: "", ref: "", started: iso(Date.now()), ended: "", ...attempt };
   return { id: job.id };
 }
 function advance(job) {
@@ -114,7 +115,9 @@ function advance(job) {
     job.todo.shift();
   }
   if (!env || !job.todo.length) job.running = false;
-  if (env && job.kind === "deploy") env.logs[job.repo] = job.text;
+  if (!env || job.kind !== "deploy") return;
+  env.logs[job.repo] = job.text;
+  if (!job.running) Object.assign(env.deploys[job.repo], { ended: iso(job.at), state: job.failed ? "failed" : "done", reason: job.failed ? /^error: (.*)$/m.exec(job.text)[1] : "" });
 }
 function deploy(env, r, ref) {
   const mine = w => w.infra || w.repo === r.name;
@@ -122,13 +125,13 @@ function deploy(env, r, ref) {
   touch(env);
   // A branch doesn't move in the demo, so the same one is the same commit. The working copy ("") may differ.
   const same = !!ref && env.repos[r.name]?.ref === ref && own(env, r.name).every(w => !w.asleep && !waiting(w));
-  const todo = [[0.2, "==> Read manifest"]];
+  const todo = [[0.2, "==> Read manifest"]], attempt = { ref, commit: same ? env.repos[r.name].commit : hex(40) };
   if (away) {
     todo.push([1, `error: ${away.name} runs ${away.laptop}; end that command (Ctrl-C) first. If that laptop is gone, ${away.name} returns by itself after about a minute`],
       [0, "==> Failed"], [0, job => { job.failed = true; }]);
-    return start(env, r.name, "deploy", todo);
+    return start(env, r.name, "deploy", todo, attempt);
   }
-  const job = start(env, r.name, "deploy", todo);
+  const job = start(env, r.name, "deploy", todo, attempt);
   const woken = wake(env, mine);
   const missing = r.needs.filter(n => parts[n] && !env.components.includes(n)), all = [...env.components, ...missing].sort().join(", ");
   const image = `registry.local:5000/${env.name}/${r.name}-service`, apps = Object.keys(r.apps);
@@ -141,7 +144,7 @@ function deploy(env, r, ref) {
   todo.push([0.3, "==> Build service"], [0.7, "#1 load build definition from Dockerfile"], [1.2, "#5 [build 2/3] COPY . ."], [1.6, "#6 [build 3/3] RUN make"], [2, "#8 pushing " + image + ":dev"],
     [0.8, "==> Set the image"], [0, "+ cd k8s && kustomize edit set image service=${PLOCEUS_BUILD_SERVICE_IMAGE}"],
     [0.6, "==> Apply"], [0, "+ kubectl apply -k k8s"], ...apps.flatMap(a => [[0.2, `service/${a} ${same ? "unchanged" : "configured"}`], [0, `deployment.apps/${a} ${same ? "unchanged" : "configured"}`]]),
-    [0.2, () => { same ? env.repos[r.name].at = iso(Date.now()) : putRepo(env, r, ref, Date.now(), 5000); }], [0, "==> Wait until it runs"],
+    [0.2, () => { env.deploys[r.name].applied = true; same ? env.repos[r.name].at = iso(Date.now()) : putRepo(env, r, ref, Date.now(), 5000, attempt.commit); }], [0, "==> Wait until it runs"],
     ...(same ? [[0, "no deployment or statefulset changed, and they already run"]] : [[0.3, "waiting for " + apps.join(", ")], [0, () => !own(env, r.name).some(waiting)]]),
     [1, "==> Done"]);
   return { id: job.id };
@@ -150,6 +153,7 @@ function destroy(env, name) {
   const gone = own(env, name);
   return start(env, name, "destroy", [...gone.map(w => [0.8, `deployment.apps "${w.name}" deleted`]), [0.6, () => {
     delete env.repos[name];
+    delete env.deploys[name];
     const needs = Object.keys(env.repos).flatMap(n => repos.find(r => r.name === n).needs);
     env.components = env.components.filter(c => needs.includes(c));
     env.shared = env.shared.filter(c => needs.includes(c));
@@ -188,7 +192,7 @@ const shown = w => ({ name: w.name, kind: w.kind, ready: w.ready || 0, wanted: w
   queued: w.queued || "", waking: !!w.waking, laptop: w.laptop || "", created: iso(w.created), updated: iso(w.updated),
   memory: w.size ? `${w.name} requests ${w.size} MiB${w.infra ? "" : " (set by Ploceus)"}, used up to ${Math.round(w.size * 0.8)} MiB` : "" });
 const view = e => ({ last: iso(e.last), infra: { chart: "", version: e.components.length ? version : "", components: e.components, shared: e.shared },
-  workloads: e.workloads.map(shown), repos: e.repos, local: { on: e.linked, here: e.linked, ports: e.linked ? ports(e) : {} } });
+  workloads: e.workloads.map(shown), repos: e.repos, deploys: e.deploys, local: { on: e.linked, here: e.linked, ports: e.linked ? ports(e) : {} } });
 
 const actions = {
   create: (env, { ns, owner }) => { if (envs[ns] && envs[ns].owner !== owner) throw new Error(`environment "${ns}" belongs to ${envs[ns].owner}`); touch(envs[ns] || newEnv(ns, owner)); },
@@ -216,7 +220,7 @@ function answer(path, query, body) {
   if (body) return;
   if (root === "catalog") return catalog;
   if (root === "branches") return repos.find(r => r.name === query.get("repo"))?.branches || [];
-  if (root === "jobs" && !name) return jobs.map(({ id, repo, ns, kind, running, failed }) => ({ id, repo, ns, kind, running, failed }));
+  if (root === "jobs" && !name) return jobs.map(({ id, repo, ns, kind, running, failed, text }) => ({ id, repo, ns, kind, running, failed, began: text.includes("==> ") }));
   const job = root === "jobs" && jobs[name - 1];
   if (job) return { running: job.running, failed: job.failed, next: job.text.length, text: job.text.slice(Number(query.get("from"))) };
   if (root !== "environments") return;
@@ -248,6 +252,7 @@ function seed(name, age, idle, deployed) {
     putParts(env, r.needs, now - age, 0);
     putRepo(env, r, ref, at, 0);
     env.repos[n].created = iso(now - age);
+    env.deploys[n] = { state: "done", reason: "", applied: true, commit: env.repos[n].commit, ref, started: iso(at - minute), ended: iso(at) };
     env.logs[n] = [[60, "Read manifest", "1 images, 2 deploy commands"], [58, "Prepare infra", `infra ${version}: up to date (${env.components.join(", ")})`], [55, "Build service", "#8 pushing registry.local:5000/" + name + "/" + n + "-service:dev"],
       [14, "Set the image", "+ cd k8s && kustomize edit set image service=${PLOCEUS_BUILD_SERVICE_IMAGE}"], [12, "Apply", Object.keys(r.apps).map(a => `deployment.apps/${a} configured`).join("\n")],
       [10, "Wait until it runs", "waiting for " + Object.keys(r.apps).join(", ")], [0, "Done", ""]].map(([s, step, text]) => `==> ${iso(at - s * 1000)} ${step}\n${text}\n`).join("");
@@ -257,6 +262,9 @@ function seed(name, age, idle, deployed) {
 }
 const dev = seed("sam-dev", 6 * day, 4 * minute, [["orders", "feature/split-delivery", 3 * hour], ["shop", "main", 26 * hour]]);
 Object.assign(dev.workloads.find(w => w.name === "orders-api"), { ready: 0, wanted: 0, laptop: `on laptop sam-laptop since ${iso(Date.now() - 40 * minute)}` });
+// A failed deploy leaves what ran.
+dev.deploys.shop = { state: "failed", reason: 'deploy command "Apply": exit status 1', applied: false, commit: hex(40), ref: "feature/checkout", started: iso(Date.now() - 21 * minute), ended: iso(Date.now() - 20 * minute) };
+dev.logs.shop = `==> ${iso(Date.now() - 21 * minute)} Read manifest\n1 images, 2 deploy commands\n==> ${iso(Date.now() - 20 * minute)} Apply\n+ kubectl apply -k k8s\nerror: no objects passed to apply\nerror: deploy command "Apply": exit status 1\n==> ${iso(Date.now() - 20 * minute)} Failed\n`;
 const old = seed("sam-test", 40 * day, 16 * day, [["reports", "main", 16 * day]]);
 sleep(old);
 old.deleteAt = Date.now() + 2 * day;

@@ -20,6 +20,26 @@ const pass = async (seconds, until) => { // as the UI does: ask, wait, ask again
 };
 const env = ns => ask("environments/" + ns), ns = "sam-test";
 
+// The tree on the left and what it says of a deploy, by app.js itself, from what the demo answers.
+const piece = (from, to) => app.slice(app.indexOf(from), app.indexOf(to)), state = { jobs: [] }, model = vm.createContext({ state });
+vm.runInContext(piece("function ago(", "function route(") + piece("/* Model", "/* Namespace page */"), model);
+const node = name => model.tree("sam-dev").find(x => x.name === name), says = name => [node(name).status[1], ...node(name).children.map(c => c.status[1])].join(", ");
+state.view = await env("sam-dev");
+assert.equal(says("shop"), "Deploy failed, Running, Running");
+assert.match(model.deployNews(node("shop").deploy, node("shop").record), /^The last deploy \(feature\/checkout \w{7}\) failed 20 minutes ago: deploy command "Apply".*\nThe version below/);
+state.jobs = [{ repo: "orders", ns: "sam-dev", kind: "deploy", running: false, failed: true, began: true }];
+assert.equal(node("orders").status[1], "On a laptop"); // a deploy from elsewhere came after the failed one of this UI
+state.jobs[0].began = false;
+assert.equal(node("orders").status[1], "Failed"); // one that failed before it began is nowhere else
+state.view.deploys.search = { ...state.view.deploys.shop, state: "unfinished" };
+assert.equal(says("search"), "Deploy unfinished"); // never deployed before
+Object.assign(state.view.deploys.search, { state: "failed", applied: true });
+assert.equal(says("search"), "Not fully removed"); // applied, and no record of what runs
+assert.match(model.deployNews(node("shop").deploy && { ...node("shop").deploy, applied: true }, node("shop").record), /was applied, but ended with an error [^\n]*$/);
+for (const w of state.view.workloads) if (w.repo === "shop") w.asleep = true;
+assert.equal(says("shop"), "Sleeping, Sleeping, Sleeping"); // the detail still tells of the failure
+state.jobs = [];
+
 // Every api(...) in app.js, with sample values for the variables it uses. An unknown variable fails too: add it here.
 assert.equal(app.match(/\bfetch\(/g).length, 1, "app.js must only fetch in api()");
 await ask("environments/sam-dev", { action: "deploy", repo: "shop", ref: "main" });
@@ -65,6 +85,7 @@ assert(reasons.has("waits for postgres"), [...reasons].join());
 const { id } = await ask("environments/" + ns, { action: "deploy", repo: "orders", ref: "main" });
 await pass(90, async () => !(await ask("jobs/" + id + "?from=0")).running);
 assert.match((await ask("jobs/" + id + "?from=0")).text, /==> \S+ Done\n$/);
+assert.deepEqual([(await env(ns)).deploys.orders.state, (await env(ns)).deploys.orders.applied], ["done", true]);
 assert((await apps()).every(x => x.ready === 1));
 // A second deploy of the same branch skips the wait, another branch does not.
 for (const [ref, skips] of [["main", true], ["other", false]]) {

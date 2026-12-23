@@ -50,6 +50,9 @@ func status(out io.Writer, ns string) error {
 	if err := deploy.InfraStatus(k, out); err != nil {
 		return err
 	}
+	if err := deploy.RepoStatus(k, out); err != nil {
+		return err
+	}
 	all, err := k.Workloads()
 	if err != nil {
 		return err

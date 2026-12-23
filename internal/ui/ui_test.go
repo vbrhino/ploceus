@@ -97,3 +97,16 @@ esac`
 		t.Errorf("%+v", got.Workloads)
 	}
 }
+
+// Catches: a job that fails before its deploy begins hides behind an older result, or an old job hides a newer one.
+func TestListJobsSaysWhetherADeployBegan(t *testing.T) {
+	early, late := &job{}, &job{}
+	_, _ = early.Write([]byte("unknown ref feature\n"))
+	_, _ = late.Write([]byte("==> 2030-01-01T00:00:00Z Read manifest\n"))
+	res := httptest.NewRecorder()
+	(&ui{jobs: []*job{early, late}}).listJobs(res, nil)
+	var got []struct{ Began bool }
+	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || len(got) != 2 || got[0].Began || !got[1].Began {
+		t.Errorf("%v: %s", err, res.Body)
+	}
+}

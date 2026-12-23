@@ -95,7 +95,9 @@ func Run(dir, ns string, o Options) error {
 	}
 	defer log.Close()
 	output = io.MultiWriter(os.Stdout, log)
-	err = m.deployTo(k, commit, o)
+	a := begin(k, m.name, commit, o.shown())
+	err = m.deployTo(k, commit, o, a)
+	a.end(err)
 	if err != nil {
 		fmt.Fprintf(log, "error: %v\n==> %s Failed\n", err, kube.Now()) // main prints the error itself
 		return err
@@ -104,7 +106,7 @@ func Run(dir, ns string, o Options) error {
 	return nil
 }
 
-func (m *manifest) deployTo(k kube.Cluster, commit string, o Options) error {
+func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt) error {
 	step("Read manifest")
 	if len(m.issues) > 0 {
 		return errors.New(strings.Join(m.issues, "; "))
@@ -131,6 +133,7 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options) error {
 	if err != nil {
 		return err
 	}
+	a.secrets = slices.Collect(maps.Values(vars)) // before our own are added
 	vars["PLOCEUS_NAMESPACE"], vars["PLOCEUS_NAME"], vars["PLOCEUS_DOMAIN"] = k.NS, m.name, config.Domain
 	vars["PLOCEUS_GIT_COMMIT"] = commit
 	fmt.Fprintf(output, "%d images, %d deploy commands\n", len(m.build), len(m.deploy))
@@ -164,7 +167,7 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options) error {
 	cmd := toolbox(k, []string{"-v", m.dir + ":/src:ro"}, vars, args...)
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(output, &log), output
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("deploy command: %w", err)
+		return fmt.Errorf("deploy command%s: %w", m.failedStep(log.String()), err)
 	}
 	created, resources := kube.Now(), appliedResources(log.String())
 	if repos, err := k.Repos(); err == nil && repos[m.name].Created != "" {
@@ -174,6 +177,7 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options) error {
 		Manifest: m.text, Resources: resources}); err != nil {
 		return err
 	}
+	a.applied = true
 	step("Wait until it runs")
 	if !stop.Asked() && alreadyRuns(k, before, resources) {
 		fmt.Fprintln(output, "no deployment or statefulset changed, and they already run")
@@ -242,7 +246,7 @@ func (m *manifest) buildImage(k kube.Cluster, name string, b buildSpec, vars map
 	create := exec.Command("docker", "buildx", "create", "--name", "ploceus", "--driver", "remote", builder)
 	create.Env = environ
 	if out, err := create.CombinedOutput(); err != nil && !strings.Contains(string(out), "existing instance") {
-		return fmt.Errorf("%s", out)
+		return kube.Quoted{Summary: "docker buildx create failed", Text: string(out)}
 	}
 	context := filepath.Join(m.dir, b.context)
 	args := []string{"buildx", "--builder", "ploceus", "build", context, "-f", filepath.Join(context, b.dockerfile),

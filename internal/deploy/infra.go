@@ -254,11 +254,14 @@ func resolve(k kube.Cluster, consumers map[string]kube.Needs) (chart, error) {
 			return c, fmt.Errorf("no infra version satisfies %s", pins(consumers))
 		}
 		if exit != nil {
-			return c, fmt.Errorf("infra chart: %s", strings.TrimSpace(string(exit.Stderr)))
+			return c, kube.Quoted{Summary: "the infra chart can't be read", Text: "infra chart: " + strings.TrimSpace(string(exit.Stderr))}
 		}
 		return c, err
 	}
-	return c, yaml.Unmarshal(out, &c)
+	if err := yaml.Unmarshal(out, &c); err != nil { // quotes what Helm printed
+		return c, kube.Quoted{Summary: "the infra chart can't be read", Text: "infra chart: " + err.Error()}
+	}
+	return c, nil
 }
 
 func rollOut(k kube.Cluster, c chart, components []string, vars map[string]string) error {
@@ -291,11 +294,12 @@ func rollOut(k kube.Cluster, c chart, components []string, vars map[string]strin
 	out, err := cmd.CombinedOutput()
 	quiet()
 	if err != nil {
-		text := strings.TrimSpace(string(out))
+		failure := kube.Quoted{Summary: "Helm can't roll out the infra", Text: strings.TrimSpace(string(out))}
 		if why, _ := k.Troubles(); len(why) > 0 {
-			text += "; " + strings.Join(why, "; ")
+			failure.Summary += "; " + strings.Join(why, "; ")
+			failure.Text += "; " + strings.Join(why, "; ")
 		}
-		return errors.New(text)
+		return failure
 	}
 	return nil
 }

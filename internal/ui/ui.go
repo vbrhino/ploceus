@@ -225,11 +225,33 @@ type workloadView struct {
 }
 
 type environmentView struct {
-	Last      string               `json:"last"`
-	Infra     kube.Applied         `json:"infra"`
-	Workloads []workloadView       `json:"workloads"`
-	Repos     map[string]kube.Repo `json:"repos"`
-	Local     localView            `json:"local"`
+	Last      string                `json:"last"`
+	Infra     kube.Applied          `json:"infra"`
+	Workloads []workloadView        `json:"workloads"`
+	Repos     map[string]kube.Repo  `json:"repos"`
+	Deploys   map[string]deployView `json:"deploys"`
+	Local     localView             `json:"local"`
+
+	attempts map[string]kube.Attempt
+}
+
+// deployView is the last deploy of a repo, from whichever machine it was started.
+type deployView struct {
+	State   string `json:"state"`
+	Reason  string `json:"reason"`
+	Applied bool   `json:"applied"`
+	Commit  string `json:"commit"`
+	Ref     string `json:"ref"`
+	Started string `json:"started"`
+	Ended   string `json:"ended"`
+}
+
+func deployViews(k kube.Cluster, attempts map[string]kube.Attempt) map[string]deployView {
+	views, states := map[string]deployView{}, deploy.States(k, attempts)
+	for repo, a := range attempts {
+		views[repo] = deployView{states[repo], a.Reason, a.Applied, a.Commit, a.Ref, a.Started, a.Ended}
+	}
+	return views
 }
 
 // localView says which services are on localhost, and whether this UI or a command in a terminal keeps them there.
@@ -281,6 +303,7 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 	for _, raw := range all.Items {
 		view.read(raw, urls)
 	}
+	view.Deploys = deployViews(k, view.attempts)
 	for i := range view.Workloads {
 		w := &view.Workloads[i]
 		w.URL = urls[w.Name]
@@ -317,6 +340,8 @@ func (view *environmentView) read(raw json.RawMessage, urls map[string]string) {
 			view.Last = o.Data["last"]
 		case kube.InfraState:
 			_ = json.Unmarshal([]byte(o.Data[kube.InfraKey]), &view.Infra)
+		case kube.DeploysState:
+			view.attempts = kube.ReadAttempts(o.Data)
 		case kube.ReposState:
 			for repo, record := range o.Data {
 				var r kube.Repo
@@ -556,7 +581,8 @@ func (u *ui) listJobs(w http.ResponseWriter, _ *http.Request) {
 	list := []map[string]any{}
 	for _, j := range u.jobs {
 		j.mu.Lock()
-		list = append(list, map[string]any{"id": j.ID, "repo": j.Repo, "ns": j.NS, "kind": j.Kind, "running": j.Running, "failed": j.Failed})
+		list = append(list, map[string]any{"id": j.ID, "repo": j.Repo, "ns": j.NS, "kind": j.Kind, "running": j.Running, "failed": j.Failed,
+			"began": bytes.Contains(j.log.Bytes(), []byte("==> "))}) // from there on the environment knows it
 		j.mu.Unlock()
 	}
 	reply(w, list, nil)

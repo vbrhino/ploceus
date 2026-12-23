@@ -49,12 +49,28 @@ service() {
   $P deploy "$src" -n "$ns" > "$T/deploy3-$R.log" 2>&1
   is "an unchanged deploy succeeds without waiting" "$?$(grep -c 'no deployment or statefulset changed, and they already run' "$T/deploy3-$R.log")" 01
 
+  local before killed; before=$(kubectl -n "$ns" get cm ploceus-repos -o jsonpath='{.data.hello}')
+  last() { kubectl -n "$ns" get cm ploceus-deploys -o jsonpath="{.data.$1}"; }
+  printf 'name: hello\ndeploy:\n  - name: Break dummy-token-from-mock-vault\n    command: echo "$DEMO_TOKEN"; exit 4\n' > "$src/ploceus.yaml"
+  $P deploy "$src" -n "$ns" > "$T/broken-$R.log" 2>&1
+  is "a failed deploy is remembered, without its output" "$?$(last hello | jq -r '" \(.reason)"')" '1 deploy command "Break ***": exit status 4'
+  is "and the record of what runs stays the same" "$(kubectl -n "$ns" get cm ploceus-repos -o jsonpath='{.data.hello}')" "$before"
+  is "status tells what runs and what failed" "$($P status -n "$ns" | grep -cE '^hello: (.*, deployed 20|last deploy failed 20.*exit status 4; the log is on the machine that deployed$)')" 2
+  mkdir -p "$T/killed-$R"; printf 'name: killed\ndeploy:\n  - sleep 60\n' > "$T/killed-$R/ploceus.yaml"
+  $P deploy "$T/killed-$R" -n "$ns" >/dev/null 2>&1 & killed=$!
+  until_is "a deploy that goes on says so" "$P status -n $ns | grep -c '^killed: deploying since'" 1
+  kill -9 $killed; wait $killed 2>/dev/null
+  kubectl -n "$ns" patch cm ploceus-deploys --type=merge -p "$(last killed | jq -c '{data: {killed: (.seen = "2020-01-01T00:00:00Z" | tojson)}}')" >/dev/null
+  is "one that was killed doesn't go on for ever" "$($P status -n "$ns" | grep -c '^killed: last deploy started .* never ended')" 1
+  $P destroy killed -n "$ns" >/dev/null; is "destroy forgets a deploy that never succeeded" "$?$(last killed)" 0
+
   mkdir -p "$T/crash-$R"
   printf 'name: crash\ndeploy:\n  - kubectl create deployment crash --image=busybox:1.37 -- sh -c "exit 3"\n' > "$T/crash-$R/ploceus.yaml"
   $P deploy "$T/crash-$R" -n "$ns" > "$T/crash-$R.log" 2>&1 & local crash=$!
   for _ in $(seq 30); do grep -q 'exit code 3' "$T/crash-$R.log" && break; sleep 1; done
   is "a crashing app is not reported as done, and the cause is named" "$(grep -c 'exit code 3' "$T/crash-$R.log" | sed 's/[1-9][0-9]*/yes/')$(grep -c Done "$T/crash-$R.log")" yes0
   kill $crash 2>/dev/null; wait $crash 2>/dev/null
+  is "a deploy that is stopped closes its record" "$(last crash | jq -r '"\(.ended != null) \(.reason)"')" "true stopped before the end"
   $P env delete "$ns" --yes >/dev/null; is "env delete" $? 0
 }
 
@@ -304,6 +320,7 @@ ui() {
   deploy_ui '{"action":"deploy","repo":"shop","ref":"main"}' "deploy a branch"
   until_is "branch content is served, not the working copy" "curl -s -m 2 $host" "demo-api runs on Ploceus"
   is "environment shows repo, branch, infra and URL" "$(curl -s "$base/api/environments/$ns" | jq -r '"\(.repos.shop.ref) \(.infra.components|join(",")) \(.workloads[]|select(.name=="demo-api").url)"')" "main redis ${host%/}"
+  is "a deploy from the UI is remembered like any other" "$(curl -s "$base/api/environments/$ns" | jq -r '.deploys.shop | "\(.state) \(.ref) \(.applied)"')" "done main true"
   deploy_ui '{"action":"deploy","repo":"shop"}' "deploy the working copy"
   until_is "working copy is served" "curl -s -m 2 $host" "demo-api WORKING COPY"
   is "workload is linked to its repo" "$(curl -s "$base/api/environments/$ns" | jq -r '[.workloads[]|select(.repo=="shop").name]|join(",")')" demo-api
@@ -314,6 +331,7 @@ ui() {
   is "restart a workload" "$(post '{"action":"restart","workload":"demo-api"}')" 200
   is "destroy needs confirmation" "$(post '{"action":"destroy","repo":"shop"}')" 400
   deploy_ui '{"action":"destroy","repo":"shop","confirm":"shop"}' "destroy the repo"
+  is "destroy forgets its last deploy" "$(kubectl -n "$ns" get cm ploceus-deploys -o jsonpath='{.data.shop}')" ""
   is "repo and the infra only it needed are gone" "$(kubectl -n "$ns" get deploy,svc,ingress -o name | tr '\n' ' ')$(infra_of "$ns")" "1.4.0 "
   is "checkout untouched" "$(git -C "$d" status --porcelain | tr -d ' ')" MDockerfile
   local confirm="{\"action\":\"delete\",\"confirm\":\"$ns\"}" # outside $(...): bash 3.2 would brace-expand it
@@ -363,7 +381,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=8 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=24 cleanup=2; do
+for e in service=15 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=10 laptop=7 replace=14 ui=26 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,cleanup}.out | grep -E '^(PASS|FAIL)'

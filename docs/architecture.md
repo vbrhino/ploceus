@@ -16,7 +16,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | webhook | `internal/webhook` |
 | | relay, one per replaced service | `internal/relay` (both ends of its protocol) |
 
-In `internal/deploy`: what is read from a repository (manifest, catalog), the infra chart (infra, shared infra) and when a deploy is ready. Which infra a service waits for: `internal/wake`.
+In `internal/deploy`: what is read from a repository (manifest, catalog), the infra chart (infra, shared infra), when a deploy is ready, and how the last deploy ended. Which infra a service waits for: `internal/wake`.
 
 Shared by all of these: `internal/config` (settings), `internal/kube` (calling `kubectl`, what it reads, annotation keys, the state in ConfigMaps), `internal/lease` (the plan of both sides of a replaced service), `internal/stop` (Ctrl-C was asked for). Shared by tests: `internal/kubetest` (a fake `kubectl` and port-forward).
 

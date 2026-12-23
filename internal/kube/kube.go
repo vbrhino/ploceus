@@ -72,13 +72,19 @@ func (k Cluster) Command(args ...string) *exec.Cmd {
 	return cmd
 }
 
+// Quoted is an error with the output of a command in it. That output can hold anything, so where an error is kept,
+// only the summary is.
+type Quoted struct{ Summary, Text string }
+
+func (q Quoted) Error() string { return q.Text }
+
 func (k Cluster) Run(stdin []byte, args ...string) (string, error) {
 	cmd := k.Command(args...)
 	cmd.Stdin = bytes.NewReader(stdin)
 	var out, errs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	if err := cmd.Run(); err != nil {
-		return out.String(), fmt.Errorf("kubectl %s: %s", args[0], strings.TrimSpace(errs.String()))
+		return out.String(), Quoted{"kubectl " + args[0] + " failed", fmt.Sprintf("kubectl %s: %s", args[0], strings.TrimSpace(errs.String()))}
 	}
 	return out.String(), nil
 }
@@ -89,6 +95,16 @@ func (k Cluster) Get(into any, args ...string) error {
 		return err
 	}
 	return json.Unmarshal([]byte(out), into)
+}
+
+// Time is that of the cluster; the clock of a laptop can be far off.
+func (k Cluster) Time() (time.Time, error) {
+	// The server stamps what it would create, and creates nothing.
+	out, err := k.Run(nil, "create", "configmap", "ploceus-clock", "--dry-run=server", "-o", "jsonpath={.metadata.creationTimestamp}")
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339, out)
 }
 
 // Environ drops proxies and any other cluster configuration.

@@ -50,6 +50,7 @@ input::placeholder{color:var(--soft)}
 .pane .opts{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:10px 22px;border-bottom:1px solid var(--line);color:var(--soft);font-size:13px}.pane .opts label{display:flex;align-items:center;gap:8px}.pane .opts select{min-height:32px}
 .scroll{flex:1 1 0;overflow:auto;padding:14px 22px;font:13px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .scroll .t{color:#9A9080}.scroll .p{color:#E3C27C}.scroll .c{color:#A9CF92}
+.why{margin:0 22px 14px;padding:10px 14px;background:var(--deep);border-left:3px solid var(--bad);border-radius:0 9px 9px 0;white-space:pre-line}
 /* deploy timeline */
 .run{position:relative;font:14px/1.45 var(--sans);padding-left:34px;margin:0}
 .run::before{content:"";position:absolute;left:10px;top:26px;bottom:-8px;width:2px;background:var(--line)}.run:last-child::before{display:none}

@@ -111,22 +111,12 @@ func alreadyRuns(k kube.Cluster, before []kube.Workload, resources []string) boo
 	if err != nil {
 		return false
 	}
-	now, err := clusterTime(k)
+	now, err := k.Time()
 	if err != nil {
 		return false
 	}
 	var l struct{ Items []kube.Pod }
 	return k.Get(&l, "pods") == nil && undisturbed(before, after, l.Items, resources, now)
-}
-
-// clusterTime is the time where startedAt comes from; the clock of a laptop can be far off.
-func clusterTime(k kube.Cluster) (time.Time, error) {
-	// The server stamps what it would create, and creates nothing.
-	out, err := k.Run(nil, "create", "configmap", "ploceus-clock", "--dry-run=server", "-o", "jsonpath={.metadata.creationTimestamp}")
-	if err != nil {
-		return time.Time{}, err
-	}
-	return time.Parse(time.RFC3339, out)
 }
 
 // awaitReady waits until what a deploy applied really runs. It gives up early when a pod of it keeps crashing.

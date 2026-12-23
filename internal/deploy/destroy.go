@@ -35,9 +35,16 @@ func Destroy(out io.Writer, name, ns string) error {
 	if err != nil {
 		return err
 	}
-	record, ok := repos[name]
-	if !ok {
+	entry, err := k.AttemptEntry(name)
+	if err != nil {
+		return err
+	}
+	record, runs := repos[name]
+	if !runs && entry == "" {
 		return fmt.Errorf("%q is not deployed in %s", name, ns)
+	}
+	if !runs && !kube.ParseAttempt(entry).Applied { // an applied one without a record is a removal that stopped halfway
+		fmt.Fprintf(out, "no deployed version of %s is on record here; what its commands made before they failed stays\n", name)
 	}
 	var mine []string
 	for _, r := range record.Resources {
@@ -68,7 +75,24 @@ func Destroy(out io.Writer, name, ns string) error {
 		return err
 	}
 	vars["PLOCEUS_NAMESPACE"] = ns
-	return errors.Join(k.Touch(), applyInfra(k, name, nil, vars))
+	if err := errors.Join(k.Touch(), applyInfra(k, name, nil, vars)); err != nil {
+		return err
+	}
+	return forget(k, name, entry) // last, so that a destroy that stopped halfway can be repeated
+}
+
+// forget removes the entry that destroy found, also when its deploy renewed it since. One of a later deploy stays.
+func forget(k kube.Cluster, name, entry string) (err error) {
+	started := kube.ParseAttempt(entry).Started
+	for range 5 {
+		if err = k.ForgetAttempt(name, entry); !errors.Is(err, kube.ErrChanged) {
+			return err
+		}
+		if entry, err = k.AttemptEntry(name); err != nil || kube.ParseAttempt(entry).Started != started {
+			return err
+		}
+	}
+	return kube.ErrChanged
 }
 
 func Restart(out io.Writer, name, ns string) error {

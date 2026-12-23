@@ -4,6 +4,14 @@
 
 All state is in the cluster, on the objects themselves. There is no database, and no agent on the nodes.
 
+## The last deploy
+
+What runs of a repository is in the ConfigMap `ploceus-repos`: commit, manifest and what was applied. `destroy` and `wake` go by it, and only a deploy whose commands succeeded changes it. How the last deploy ended is in `ploceus-deploys`.
+
+A deploy renews its entry every 30 seconds, by the clock of the cluster. After two minutes without that it no longer counts as running.
+
+Of two deploys of one repository the one that started last keeps the entry. `destroy` removes it, unless another deploy started since `destroy` began.
+
 ## The wake queue
 
 A team that wakes everything at once overloads the nodes. So waking is a request, and the **waker** decides when a workload starts:

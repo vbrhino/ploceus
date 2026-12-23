@@ -1,6 +1,7 @@
 # Guide
 
 - [Describe a repository](#describe-a-repository)
+- [When a deploy fails](#when-a-deploy-fails)
 - [The infra chart](#the-infra-chart)
 - [Work on your own machine](#work-on-your-own-machine)
 - [Sleep, wake and delete](#sleep-wake-and-delete)
@@ -39,6 +40,22 @@ When no Deployment or StatefulSet changed, nothing restarts; to have pods pick u
 | `PLOCEUS_ENV` | a file; `NAME=value` lines in it reach the next commands |
 
 An Ingress with the annotation `ploceus.dev/generate-host: "true"` gets the address `http://<name>-<namespace>.<domain>`.
+
+## When a deploy fails
+
+The environment remembers how the last deploy of every repository ended, also one from the command line or from a colleague. The UI and `ploceus status` show it.
+
+| It says | Meaning |
+|---|---|
+| Deploying | it goes on, on some machine. One that was killed shows this for up to two minutes, and can't be deployed again or removed from the UI until then |
+| Deploy failed | it ended with this error; the version that is shown is the last one that was applied |
+| Deploy unfinished | it was killed, or its machine lost the cluster; deploy again to finish it |
+
+The reason holds no output of your commands and no values of variables. The whole log is on the machine that deployed.
+
+"Not fully removed" means that `destroy` goes on elsewhere or stopped halfway; run it again.
+
+`ploceus destroy` also works for a repository whose first deploy failed. What its commands had already made stays.
 
 ## The infra chart
 
