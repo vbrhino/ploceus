@@ -12,6 +12,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/deploy"
+	"github.com/vbrhino/ploceus/internal/laptop"
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/relay"
 	"github.com/vbrhino/ploceus/internal/wake"
@@ -94,7 +95,7 @@ func dispatch(args []string, out io.Writer) error {
 	envFile := fs.String("env-file", "", "")
 	replace := fs.Bool("replace", false, "")
 	ports := map[int]int{}
-	fs.Func("port", "", func(s string) error { return addPort(ports, s) })
+	fs.Func("port", "", func(s string) error { return laptop.AddPort(ports, s) })
 	var command []string
 	if i := slices.Index(args, "--"); i >= 0 {
 		args, command = args[:i], args[i+1:]
@@ -104,10 +105,10 @@ func dispatch(args []string, out io.Writer) error {
 		return err
 	}
 	if len(pos) > 0 && pos[0] == "guard" {
-		return guardMain(command)
+		return laptop.GuardMain(command)
 	}
 	if len(pos) > 0 && pos[0] == "reaper" {
-		return reaperMain(os.Stdin)
+		return laptop.ReaperMain(os.Stdin)
 	}
 	if len(pos) > 0 && pos[0] == "relay" {
 		return relay.Main(pos[1:])
@@ -159,9 +160,9 @@ func dispatch(args []string, out io.Writer) error {
 			}
 		}
 		if verb == "connect" {
-			return connect(out, *ns)
+			return laptop.Connect(out, *ns)
 		}
-		return runLocal(out, *ns, arg(1), *envFile, command, *replace, ports)
+		return laptop.Run(out, *ns, arg(1), *envFile, command, *replace, ports)
 	case "status":
 		return status(out, *ns)
 	case "logs":

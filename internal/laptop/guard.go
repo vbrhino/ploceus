@@ -1,4 +1,4 @@
-package main
+package laptop
 
 import (
 	"bufio"
@@ -20,7 +20,7 @@ import (
 //
 //	fd 3  a line per successful renewal: when it was sent, in Unix milliseconds
 //	fd 4  one line back: the process group of the command
-func guardMain(command []string) error {
+func GuardMain(command []string) error {
 	in, out := os.NewFile(3, "renewals"), os.NewFile(4, "group")
 	syscall.CloseOnExec(3)
 	syscall.CloseOnExec(4)

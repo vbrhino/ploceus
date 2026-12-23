@@ -1,9 +1,10 @@
-package main
+package laptop
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -37,13 +38,13 @@ func TestMain(m *testing.M) {
 	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "cli":
-			os.Args = append(os.Args[:1], os.Args[2:]...)
-			main()
-			os.Exit(0)
-		case "guard", "reaper":
-			main()
-			os.Exit(0)
+		case "cli": // cli <port> <command>: run shop --replace --port 8080:<port>
+			port, _ := strconv.Atoi(os.Args[2])
+			exit(Run(os.Stdout, "alpha", "shop", "", os.Args[3:], true, map[int]int{8080: port}))
+		case "guard":
+			exit(GuardMain(os.Args[3:]))
+		case "reaper":
+			exit(ReaperMain(os.Stdin))
 		case "testapp":
 			if slices.Contains(os.Args, "stubborn") {
 				signal.Ignore(syscall.SIGTERM)
@@ -56,6 +57,19 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(m.Run())
+}
+
+// exit ends as the command line does.
+func exit(err error) {
+	if err == nil {
+		os.Exit(0)
+	}
+	var ended *exec.ExitError
+	if os.Args[1] == "guard" && errors.As(err, &ended) {
+		os.Exit(max(ended.ExitCode(), 1))
+	}
+	fmt.Fprintln(os.Stderr, "error:", err)
+	os.Exit(1)
 }
 
 // testApp answers with "local" and what it got, after the other side finished sending.
@@ -491,7 +505,7 @@ func (f *laptopCluster) replaceWith(t *testing.T, trap, how string) *session {
 	exe, _ := os.Executable()
 	s := &session{port: freePort(t), log: &bytes.Buffer{}, mu: &sync.Mutex{}, done: make(chan error, 1)}
 	port := strconv.Itoa(s.port)
-	s.cmd = exec.Command(exe, "cli", "run", "shop", "--replace", "--port", "8080:"+port, "-n", "alpha", "--",
+	s.cmd = exec.Command(exe, "cli", port,
 		"sh", "-c", trap+`"$0" testapp `+port+how+` & wait; wait`, exe)
 	w := lockedWriter{s.mu, s.log}
 	s.cmd.Stdout, s.cmd.Stderr, s.cmd.Dir = w, w, t.TempDir()
@@ -757,7 +771,7 @@ func TestReplaceRefusesBeforeItChangesAnything(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if err := runLocal(io.Discard, "alpha", "shop", "", nil, true, nil); err == nil {
+	if err := Run(io.Discard, "alpha", "shop", "", nil, true, nil); err == nil {
 		t.Error("without a command nobody can say when the original may return")
 	}
 	f.mu.Lock()

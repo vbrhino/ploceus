@@ -1,4 +1,4 @@
-package main
+package laptop
 
 import (
 	"context"
@@ -40,14 +40,14 @@ const (
 //go:embed names/names.jar
 var namesJar []byte
 
-type connection struct {
+type Connection struct {
 	PID   int            `json:"pid"`
 	Ports map[string]int `json:"ports"` // "redis:6379" -> port on localhost
 }
 
 func connectFile(ns string) string { return filepath.Join(config.Home(), "connect", ns+".json") }
 
-func readConnection(ns string) (c connection) {
+func ReadConnection(ns string) (c Connection) {
 	if raw, err := os.ReadFile(connectFile(ns)); err == nil {
 		_ = json.Unmarshal(raw, &c)
 	}
@@ -57,9 +57,9 @@ func readConnection(ns string) (c connection) {
 	return c
 }
 
-func (c connection) alive() bool { return c.PID > 0 && syscall.Kill(c.PID, 0) == nil }
+func (c Connection) Alive() bool { return c.PID > 0 && syscall.Kill(c.PID, 0) == nil }
 
-func (c connection) write(ns string) error {
+func (c Connection) write(ns string) error {
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return err
@@ -307,7 +307,7 @@ func (f *forwarder) sync(ctx context.Context, all []endpoint) error {
 }
 
 // refresh follows the environment: services that were deployed or removed since, and pods that were replaced.
-func (f *forwarder) refresh(ctx context.Context, all *[]endpoint, c *connection) error {
+func (f *forwarder) refresh(ctx context.Context, all *[]endpoint, c *Connection) error {
 	latest, err := endpoints(f.Cluster)
 	if err != nil {
 		return err
@@ -334,7 +334,7 @@ func (f *forwarder) refresh(ctx context.Context, all *[]endpoint, c *connection)
 			mine[port] = true
 		}
 		f.ports = assign(latest, f.ports, func(p int) bool { return !uses(f.here, p) && (mine[p] || isFree(p)) })
-		if err := (connection{PID: c.PID, Ports: f.ports}).write(f.NS); err != nil {
+		if err := (Connection{PID: c.PID, Ports: f.ports}).write(f.NS); err != nil {
 			return err
 		}
 		for _, key := range after {
@@ -365,21 +365,21 @@ func (f *forwarder) close() {
 	}
 }
 
-// openConnection starts forwarding and returns once every service that runs answers on localhost. What is in here stays out.
-func openConnection(k kube.Cluster, ctx context.Context, out io.Writer, here map[string]int) (connection, func(), error) {
-	if c := readConnection(k.NS); c.alive() {
+// Open starts forwarding and returns once every service that runs answers on localhost. What is in here stays out.
+func Open(k kube.Cluster, ctx context.Context, out io.Writer, here map[string]int) (Connection, func(), error) {
+	if c := ReadConnection(k.NS); c.Alive() {
 		return c, func() {}, nil // somebody on this machine already keeps it open
 	}
 	if err := k.Touch(); err != nil {
-		return connection{}, nil, err
+		return Connection{}, nil, err
 	}
 	all, err := endpoints(k)
 	if err != nil {
-		return connection{}, nil, err
+		return Connection{}, nil, err
 	}
 	all = elsewhere(all, here)
 	free := func(p int) bool { return !uses(here, p) && isFree(p) }
-	c := connection{PID: os.Getpid(), Ports: assign(all, readConnection(k.NS).Ports, free)}
+	c := Connection{PID: os.Getpid(), Ports: assign(all, ReadConnection(k.NS).Ports, free)}
 	f := &forwarder{Cluster: k, ports: c.Ports, here: here, log: out, on: map[string]*tunnel{}}
 	if err := f.sync(ctx, all); err != nil {
 		f.close()
@@ -421,7 +421,7 @@ func openConnection(k kube.Cluster, ctx context.Context, out io.Writer, here map
 		cancel()
 		busy.Wait()
 		f.close()
-		_ = connection{Ports: f.ports}.write(k.NS)
+		_ = Connection{Ports: f.ports}.write(k.NS)
 	}, nil
 }
 
@@ -438,21 +438,21 @@ func interruptible() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
-func connect(out io.Writer, ns string) error {
+func Connect(out io.Writer, ns string) error {
 	k, err := kube.Developer(ns)
 	if err != nil {
 		return err
 	}
 	ctx, stop := interruptible()
 	defer stop()
-	if c := readConnection(ns); c.alive() {
+	if c := ReadConnection(ns); c.Alive() {
 		printPorts(out, c)
 		return fmt.Errorf("%s is already connected by process %d", ns, c.PID)
 	}
 	if err := wakeAll(k, out); err != nil {
 		return err
 	}
-	c, closeAll, err := openConnection(k, ctx, out, nil)
+	c, closeAll, err := Open(k, ctx, out, nil)
 	if err != nil {
 		return err
 	}
@@ -463,7 +463,7 @@ func connect(out io.Writer, ns string) error {
 	return nil
 }
 
-func printPorts(out io.Writer, c connection) {
+func printPorts(out io.Writer, c Connection) {
 	for _, key := range slices.Sorted(maps.Keys(c.Ports)) {
 		name, port, _ := strings.Cut(key, ":")
 		note := ""
@@ -634,9 +634,9 @@ func environmentOf(k kube.Cluster, workload string) (vars map[string]string, ski
 	return vars, skipped, nil
 }
 
-// runLocal starts a command on this machine with the variables of a workload, against the rest of the environment.
+// Run starts a command on this machine with the variables of a workload, against the rest of the environment.
 // With replace the command also takes the workload's place; ports says where it listens when that isn't the same port.
-func runLocal(out io.Writer, ns, workload, envFile string, command []string, replace bool, ports map[int]int) error {
+func Run(out io.Writer, ns, workload, envFile string, command []string, replace bool, ports map[int]int) error {
 	if workload == "" || len(command) == 0 && envFile == "" {
 		return errors.New("use: ploceus run <workload> -n <ns> -- <command>, or --env-file <file> for an IDE")
 	}
@@ -664,7 +664,7 @@ func runLocal(out io.Writer, ns, workload, envFile string, command []string, rep
 	if err != nil {
 		return err
 	}
-	c, closeAll, err := openConnection(k, context.WithoutCancel(ctx), out, here) // the command still needs it while it stops
+	c, closeAll, err := Open(k, context.WithoutCancel(ctx), out, here) // the command still needs it while it stops
 	if err != nil {
 		return err
 	}

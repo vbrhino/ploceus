@@ -1,4 +1,4 @@
-package main
+package laptop
 
 import (
 	"bufio"
@@ -54,8 +54,8 @@ func startReaped(cmd *exec.Cmd) (wait func() error, err error) {
 	}, nil
 }
 
-// reaperMain reads a process id per line; a negative one has ended by itself.
-func reaperMain(in io.Reader) error {
+// ReaperMain reads a process id per line; a negative one has ended by itself.
+func ReaperMain(in io.Reader) error {
 	signal.Ignore(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	running := map[int]bool{}
 	for lines := bufio.NewScanner(in); lines.Scan(); {

@@ -10,7 +10,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 |---|---|---|
 | On your machine | command line | `main.go`, `workloads.go`, `internal/deploy` (deploy, push, destroy), `internal/lifetime` |
 | | web UI, MCP server | `ui.go`, `ui/`, `mcp.go` |
-| | connection to the cluster | `connect.go`, `spring.go`, `replace.go`, with the helper processes `guard.go` and `reaper.go` |
+| | connection to the cluster | `internal/laptop` (connect, run, replace), with its helper processes guard and reaper |
 | In the cluster | waker | `internal/wake` (queue, measured memory), `internal/lease` (who runs a replaced service) |
 | | janitor | `internal/lifetime` (environments, policy, sleeping, deleting) |
 | | webhook | `internal/webhook` |

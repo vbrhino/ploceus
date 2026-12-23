@@ -14,15 +14,18 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/laptop"
 	"github.com/vbrhino/ploceus/internal/lease"
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/wake"
@@ -66,7 +69,7 @@ func serveUI(addr string) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := interruptible()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	u := &ui{exe: exe, ctx: ctx, links: map[string]func(){}}
 	static, err := fs.Sub(uiFiles, "ui")
@@ -344,8 +347,8 @@ func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	c := readConnection(k.NS)
-	view.Local = localView{On: c.alive(), Here: c.PID == os.Getpid(), Ports: c.Ports}
+	c := laptop.ReadConnection(k.NS)
+	view.Local = localView{On: c.Alive(), Here: c.PID == os.Getpid(), Ports: c.Ports}
 	slices.SortFunc(view.Workloads, func(a, b workloadView) int { return strings.Compare(a.Name, b.Name) })
 	reply(w, view, nil)
 }
@@ -469,10 +472,10 @@ func (u *ui) link(ns string, on bool) error {
 	if _, err := wake.Request(k, ""); err != nil {
 		return err
 	}
-	if readConnection(ns).alive() {
+	if laptop.ReadConnection(ns).Alive() {
 		return nil
 	}
-	_, end, err = openConnection(k, u.ctx, os.Stderr, nil)
+	_, end, err = laptop.Open(k, u.ctx, os.Stderr, nil)
 	if err == nil {
 		u.links[ns] = end
 	}

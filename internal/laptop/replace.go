@@ -1,4 +1,4 @@
-package main
+package laptop
 
 import (
 	"bufio"
@@ -152,7 +152,7 @@ type replacement struct {
 	command *guarded
 }
 
-func addPort(ports map[int]int, text string) error {
+func AddPort(ports map[int]int, text string) error {
 	inside, local, _ := strings.Cut(text, ":")
 	from, err1 := strconv.Atoi(inside)
 	to, err2 := strconv.Atoi(local)
