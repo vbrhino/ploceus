@@ -1,0 +1,465 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const state = { envs: [], items: [], view: null, jobs: [], filter: "", tab: "logs" };
+
+/* Building blocks. Everything from the cluster or a repo is set as text, never as HTML. */
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) k.includes("-") || k === "role" ? node.setAttribute(k, v) : node[k] = v;
+  node.append(...children.flat().filter(c => c !== null && c !== undefined && c !== false && c !== ""));
+  return node;
+}
+const shapes = { search: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5 21 21", more: "M5 12h.01M12 12h.01M19 12h.01", close: "M6 6l12 12M18 6 6 18" };
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true"); path.setAttribute("d", shapes[name]);
+  svg.append(path);
+  return svg;
+}
+const button = (text, name, onclick, props = {}) => el("button", { type: "button", onclick, ...props }, name && icon(name), text);
+const dot = kind => el("span", { className: "dot " + kind });
+const badge = ([kind, text]) => el("span", { className: "pill" }, dot(kind), text);
+const searchBox = (placeholder, oninput, id = "") => el("div", { className: "search" }, icon("search"), el("input", { id, type: "search", placeholder, "aria-label": placeholder, oninput: e => oninput(e.target.value.trim().toLowerCase()) }));
+
+async function api(path, body) {
+  const res = await fetch("/api/" + path, body && { method: "POST", headers: { "X-Ploceus": "1" }, body: JSON.stringify(body) });
+  if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
+  return res.json();
+}
+const nsPath = (ns, rest = "") => "environments/" + encodeURIComponent(ns) + rest;
+const act = (ns, body) => api(nsPath(ns), body);
+
+let errorTimer;
+function fail(error) {
+  clearTimeout(errorTimer);
+  $("error").textContent = error ? error.message : "";
+  $("error").hidden = !error;
+  if (error) errorTimer = setTimeout(() => fail(null), 12000);
+}
+const guarded = action => async event => {
+  event?.preventDefault?.();
+  const b = event?.submitter || (event?.currentTarget?.tagName === "BUTTON" ? event.currentTarget : null);
+  if (b) b.disabled = true;
+  fail(null);
+  try { await action(event); } catch (e) { $("dialog").close(); $("sheet").close(); fail(e); } finally { if (b) b.disabled = false; }
+};
+
+const hours = text => Number(/^(\d+)h/.exec(text || "")?.[1] || 0);
+const later = (iso, h) => new Date(new Date(iso).getTime() + h * 36e5).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+function ago(iso) {
+  const s = Math.max(0, (Date.now() - new Date(iso)) / 1000);
+  if (s < 60) return "just now";
+  const [n, unit] = s < 3600 ? [s / 60, "minute"] : s < 86400 ? [s / 3600, "hour"] : [s / 86400, "day"];
+  return unit === "day" && n < 2 ? "yesterday" : `${Math.floor(n)} ${unit}${Math.floor(n) === 1 ? "" : "s"} ago`;
+}
+function route() {
+  const [, page, ns, ...key] = location.hash.split("/").map(decodeURIComponent);
+  return { page: page || "", ns, key: key.join("/") };
+}
+const go = (ns, key = "") => { location.hash = "#/ns/" + encodeURIComponent(ns) + (key && "/" + key.split("/").map(encodeURIComponent).join("/")); };
+const last = () => { const n = localStorage.getItem("ns"); return state.envs.some(e => e.name === n) ? n : state.envs[0]?.name; };
+
+/* Model: the tree on the left */
+const kinds = { PersistentVolumeClaim: "Volume" };
+function workloadStatus(w) {
+  if (w.kind === "Job") return [{ Completed: "ok", Failed: "bad" }[w.phase] || "wait", w.phase];
+  if (w.kind === "PersistentVolumeClaim") return w.phase === "Bound" ? ["ok", "Bound"] : ["wait", w.phase];
+  if (w.queued) return ["wait", "Queued"];
+  if (w.asleep) return ["", "Sleeping"];
+  if (w.wanted === 0) return ["", "Scaled to 0"];
+  return w.ready >= w.wanted ? ["ok", "Running"] : ["wait", "Starting"];
+}
+function tree(ns) {
+  const latest = {}; // a volume of a StatefulSet is called <claim>-<StatefulSet>-<number>
+  const v = { ...state.view, workloads: state.view.workloads.map(w => {
+    if (w.kind !== "PersistentVolumeClaim" || w.repo || w.infra) return w;
+    const owner = state.view.workloads.find(s => s.kind === "StatefulSet" && /-\d+$/.test(w.name) && w.name.replace(/-\d+$/, "").endsWith("-" + s.name));
+    return owner ? { ...w, repo: owner.repo, infra: owner.infra } : w;
+  }).sort((a, b) => (a.kind === "PersistentVolumeClaim") - (b.kind === "PersistentVolumeClaim")) };
+  for (const j of state.jobs) if (j.ns === ns) latest[j.repo] = j;
+  const names = new Set([...Object.keys(v.repos), ...Object.values(latest).filter(j => j.running || (j.failed && j.kind === "deploy")).map(j => j.repo)]);
+  const leaf = w => ({ key: w.kind + "/" + w.name, name: w.name, kind: kinds[w.kind] || w.kind, status: workloadStatus(w), w });
+  const nodes = [...names].sort().map(name => {
+    const job = latest[name], children = v.workloads.filter(w => w.repo === name).map(leaf);
+    const status = job?.running ? ["wait", job.kind === "destroy" ? "Removing" : "Deploying"] : job?.failed ? ["bad", "Failed"]
+      : children.length && children.every(c => c.status[1] === "Sleeping") ? ["", "Sleeping"] : children.some(c => c.status[0] === "wait") ? ["wait", "Starting"] : ["ok", "Live"];
+    return { key: "env/" + name, name, kind: "Repo", status, job, record: v.repos[name], children };
+  });
+  const infra = v.workloads.filter(w => w.infra && !w.repo).map(leaf);
+  if (infra.length) nodes.push({ key: "infra", name: "Infra", kind: "Version " + v.infra.version, children: infra,
+    status: infra.some(c => c.status[0] === "wait") ? ["wait", "Starting"] : infra.every(c => c.status[1] === "Sleeping") ? ["", "Sleeping"] : ["ok", "Live"] });
+  return nodes.concat(v.workloads.filter(w => !w.infra && !w.repo).map(leaf));
+}
+const find = (nodes, key) => nodes.flatMap(n => [n, ...(n.children || [])]).find(n => n.key === key);
+
+/* Namespace page */
+function namespacePage(ns) {
+  if (!$("ns") || $("ns").dataset.ns !== ns) {
+    state.filter = "";
+    $("app").replaceChildren(el("div", { id: "ns", "data-ns": ns },
+      el("section", { id: "tree", "aria-label": "Repos and resources" }, searchBox("Filter", q => { state.filter = q; drawTree(ns); }), el("div", { id: "rows" })),
+      el("section", { id: "right" }, el("div", { id: "wake", role: "status", hidden: true }), el("article", { id: "detail" }))));
+    $("nshead").dataset.stamp = "";
+    $("actions").replaceChildren(button("Deploy repo", "", () => deploySheet(ns), { className: "primary" }),
+      el("div", { className: "menuwrap" }, button("", "more", () => toggleMenu(ns), { id: "more", "aria-label": "Environment actions", "aria-expanded": "false" })));
+    detail.shown = "";
+  }
+  drawHead(ns);
+  if ($("drawer").dataset.panel === "local" && localStamp() !== $("drawer").dataset.stamp) redrawLocal();
+  drawWake(ns);
+  drawTree(ns);
+  detail(ns);
+}
+
+/* The wake band says what an environment waits for, until everything runs. */
+function drawWake(ns) {
+  const all = state.view.workloads.filter(w => ["Deployment", "StatefulSet"].includes(w.kind));
+  const queued = all.filter(w => w.queued), starting = all.filter(w => w.waking && w.ready < w.wanted), asleep = all.filter(w => w.asleep && !w.queued);
+  const reason = (queued.find(w => !w.queued.startsWith("waits for")) || queued[0])?.queued || "";
+  const run = action => guarded(async () => { await act(ns, { action }); await refresh(); });
+  const [title, text, button_] = queued.length + starting.length
+    ? [starting.length ? `Waking: ${starting.map(w => w.name).join(", ")} starting` : "Waiting for room in the cluster", queued.length ? `${queued.length} still queued: ${reason}. You can close this page.` : "Almost there.", button("Cancel, back to sleep", "", run("sleep"))]
+    : asleep.length ? [asleep.length === all.length ? "Sleeping" : `${asleep.length} of ${all.length} sleeping`, "Volumes are kept.", button("Wake", "", run("wake"), { className: "primary" })] : [];
+  const stamp = JSON.stringify([title, text]);
+  if ($("wake").dataset.stamp === stamp) return;
+  $("wake").dataset.stamp = stamp;
+  $("wake").hidden = !title;
+  $("wake").replaceChildren(...(title ? [el("div", {}, el("b", { textContent: title }), el("span", { className: "soft", textContent: text })), button_] : []));
+}
+
+function drawHead(ns) {
+  const info = state.envs.find(e => e.name === ns), scaled = state.view.workloads.filter(w => w.wanted || w.asleep);
+  const asleep = scaled.some(w => w.asleep);
+  const stamp = JSON.stringify([state.envs, asleep]);
+  if ($("nshead").dataset.stamp === stamp) return;
+  $("nshead").dataset.stamp = stamp;
+  $("nshead").replaceChildren(el("select", { "aria-label": "Environment", onchange: e => e.target.value === "+" ? (e.target.value = ns, newDialog()) : go(e.target.value) },
+      state.envs.map(e => el("option", { value: e.name, textContent: e.name, selected: e.name === ns })), el("option", { value: "+", textContent: "New environment..." })),
+    asleep ? badge(["", "Sleeping"]) : "", !info?.persistent ? "" : el("span", { className: "pill", textContent: "Kept", title: "Never sleeps and is never deleted automatically" }));
+}
+
+function drawTree(ns) {
+  const nodes = tree(ns), selected = route().key || nodes[0]?.key;
+  const hit = n => (n.name + " " + n.kind).toLowerCase().includes(state.filter);
+  const pick = (n, className, ...content) => el("button", { type: "button", className: "pick " + className, "data-key": n.key, "aria-current": String(n.key === selected), onclick: () => go(ns, n.key) }, content);
+  // The head only names the group. Every part shows its own state, so the head adds only what the parts can't tell.
+  const head = n => pick(n, "head", el("b", { textContent: n.name }), el("small", { textContent: n.record ? n.record.ref || "Working copy" : n.kind }),
+    (n.job?.running || n.job?.failed || !n.children.length) && el("span", { className: "state" }, dot(n.status[0]), n.status[1]));
+  const part = n => pick(n, "part", dot(n.status[0]), el("b", { textContent: n.name }), el("small", { textContent: n.status[0] === "ok" ? n.kind : n.status[1] }));
+  const cards = nodes.filter(n => hit(n) || n.children?.some(hit)).map(n => {
+    if (!n.children) return el("div", { className: "nest" }, part(n));
+    return el("div", { className: "nest" }, head(n), n.children.filter(c => hit(n) || hit(c)).map(part));
+  });
+  const focus = document.activeElement?.closest?.("#rows") && document.activeElement.dataset.key;
+  $("rows").replaceChildren(...(cards.length ? cards : nodes.length ? [el("p", { className: "soft", textContent: "Nothing matches this filter." })] : []));
+  if (focus) [...$("rows").querySelectorAll(".pick")].find(b => b.dataset.key === focus)?.focus();
+}
+
+function toggleMenu(ns) {
+  const close = () => { $("menu")?.remove(); $("more")?.setAttribute("aria-expanded", "false"); };
+  if ($("menu")) return close();
+  const info = state.envs.find(e => e.name === ns), asleep = state.view.workloads.some(w => w.asleep);
+  const run = action => guarded(async () => { close(); await act(ns, { action }); await refresh(); });
+  $("more").setAttribute("aria-expanded", "true");
+  $("more").after(el("div", { id: "menu" }, asleep ? button("Wake", "", run("wake")) : button("Sleep", "", run("sleep")),
+    info.persistent ? button("Stop keeping", "", run("unpersist")) : button("Keep forever", "", run("persist")),
+    button("New environment", "", () => { close(); newDialog(); }), button("Delete environment", "", () => { close(); deleteDialog(ns); }, { className: "danger" })));
+  setTimeout(() => document.addEventListener("click", e => { if (!e.target.closest(".menuwrap")) close(); }, { once: true }));
+}
+
+/* Detail panel */
+let token = 0;
+function detail(ns) {
+  const nodes = tree(ns), node = find(nodes, route().key) || nodes[0], box = $("detail");
+  const stamp = JSON.stringify([ns, node && { ...node, children: node.children?.map(c => [c.key, c.w.url]) }, state.tab]);
+  if (stamp === detail.shown) return;
+  const same = detail.key === ns + "/" + node?.key + "/" + state.tab + "/" + (node?.job?.id || "") + "/" + (node?.record?.at || "");
+  detail.shown = stamp;
+  if (!node) {
+    detail.key = "";
+    const info = state.envs.find(e => e.name === ns);
+    box.replaceChildren(el("div", { className: "empty" }, el("h2", { textContent: "This nest is still empty" }),
+      el("p", { textContent: `Pick a repository from the catalog to start.${info?.persistent ? "" : ` Without activity this environment is deleted on ${later(state.view.last, hours(info?.deleteAfter))}.`}` }), button("Deploy repo", "", () => deploySheet(ns), { className: "primary" })));
+    return;
+  }
+  detail.key = ns + "/" + node.key + "/" + state.tab + "/" + (node.job?.id || "") + "/" + (node.record?.at || "");
+  const w = node.w, env = node.key.startsWith("env/"), busy = node.job?.running, item = env && state.items.find(i => i.name === node.name);
+  const actions = env ? [item && !item.blocker && button("Deploy again", "", () => deploySheet(ns, node.name, node.record?.ref), { disabled: !!busy }),
+      node.record && button("Remove", "", () => destroyDialog(ns, node.name), { disabled: !!busy })]
+    : w && ["Deployment", "StatefulSet"].includes(w.kind) ? [!w.asleep && button("Restart", "", guarded(async () => { await act(ns, { action: "restart", workload: w.name }); await refresh(); }))] : [];
+  const urls = (env ? node.children.map(c => c.w.url) : [w?.url]).filter(Boolean);
+  const facts = [urls.length && ["Open", urls.map(u => el("a", { href: u, target: "_blank", rel: "noopener", textContent: u }))],
+    item?.repository && ["Source", [el("a", { href: item.repository, target: "_blank", rel: "noopener", textContent: item.repository })]],
+    node.record && ["Version", [node.record.ref || "Working copy"]], node.record?.commit && ["Commit", [node.record.commit.slice(0, 7)]],
+    w && ["Deployment", "StatefulSet"].includes(w.kind) && ["Replicas", [`${w.ready}/${w.wanted}`]],
+    node.key === "infra" && ["Version", [state.view.infra.version]], node.key === "infra" && ["Parts", [state.view.infra.components.join(", ") || "none"]],
+    node.key === "infra" && state.view.infra.shared?.length > 0 && ["Shared", [state.view.infra.shared.join(", ") + " (one copy for all environments)"]],
+    (node.record?.created || w?.created) && ["Created", [ago(node.record?.created || w.created)]], (node.record?.at || w?.updated) && ["Updated", [ago(node.record?.at || w.updated)]]].filter(Boolean);
+  const tabs = node.key === "infra" || w?.kind === "PersistentVolumeClaim" ? (w ? ["yaml"] : []) : ["logs", "yaml"];
+  const tab = tabs.includes(state.tab) ? state.tab : tabs[0];
+  const pane = same && box.querySelector(".pane") || el("div", { className: "pane" });
+  box.replaceChildren(el("header", {}, el("h2", { textContent: node.name }), badge(node.status), actions.some(Boolean) && el("div", { className: "do" }, actions)),
+    el("dl", { className: "facts" }, facts.map(([t, d]) => el("div", {}, el("dt", { textContent: t }), el("dd", {}, d)))),
+    tabs.length ? el("div", { className: "tabs", role: "tablist" }, tabs.map(t => button(t === "logs" ? "Logs" : "YAML", "", () => { state.tab = t; detail(ns); }, { role: "tab", "aria-selected": String(t === tab) }))) : "",
+    tabs.length ? pane : "");
+  if (same || !tabs.length) return;
+  const mine = ++token, live = () => mine === token && pane.isConnected;
+  const load = tab === "yaml" ? env ? showText(pane, async () => node.record?.manifest || "") : showText(pane, async () => (await api(nsPath(ns, `/yaml/${w.kind}/${encodeURIComponent(w.name)}`))).output)
+    : env ? deployLogs(pane, ns, node, live) : workloadLogs(pane, ns, w, live);
+  load.catch(e => { if (live()) pane.replaceChildren(el("div", { className: "empty", textContent: e.message })); });
+}
+
+async function showText(pane, get) {
+  const text = await get();
+  pane.replaceChildren(el("div", { className: "scroll", tabIndex: 0, textContent: text || "Nothing to show yet." }));
+}
+
+// A deploy log is a list of steps: "==> <time> <name>", closed by Done or Failed.
+function steps(text) {
+  const list = [];
+  for (const line of text.split("\n")) {
+    const m = /^==> (\S+) (.*)$/.exec(line);
+    if (m) list.push({ at: m[1], name: m[2], lines: [] });
+    else if (line && list.length) list.at(-1).lines.push(line);
+    else if (line) list.push({ at: "", name: "Start", lines: [line] });
+  }
+  const closed = ["Done", "Failed"].includes(list.at(-1)?.name) ? list.pop() : null, end = closed?.name || "", endAt = closed?.at;
+  return { list, end, endAt };
+}
+
+const took = (from, to) => { const s = Math.round((new Date(to) - new Date(from)) / 1000); return !from || !to || s < 0 ? "" : s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
+
+async function deployLogs(pane, ns, node, live) {
+  const box = el("div", { className: "scroll", tabIndex: 0 }), opened = new Map();
+  pane.replaceChildren(box);
+  let text = "", drawn = null;
+  for (let from = 0, running = true; running && live();) {
+    if (node.job) {
+      const j = await api(`jobs/${node.job.id}?from=${from}`);
+      text += j.text; from = j.next; running = j.running;
+      if (!running && j.failed && !text.includes("Failed")) text += `\n==> ${new Date().toISOString()} Failed`;
+    } else { text = (await api(nsPath(ns, "/deploylog/" + encodeURIComponent(node.name)))).output; running = false; }
+    if (!live()) return;
+    if (text !== drawn) {
+      drawn = text;
+      const { list, end, endAt } = steps(text), bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+      box.replaceChildren(...(list.length ? list.map((s, i) => {
+        const now = i === list.length - 1, kind = now && end === "Failed" ? "bad" : now && running ? "wait" : "ok";
+        const d = el("details", { className: "run " + kind, open: opened.get(i) ?? (kind !== "ok") },
+          el("summary", { "data-n": String(i + 1), onclick: () => opened.set(i, !d.open) }, el("b", { textContent: s.name }), el("time", { textContent: took(s.at, list[i + 1]?.at || endAt) })),
+          el("pre", { textContent: s.lines.join("\n") || "No output." }));
+        return d;
+      }) : [el("p", { className: "soft", textContent: running ? "Starting" : "No deploy log on this machine." })]));
+      if (bottom && running) box.scrollTop = box.scrollHeight;
+    }
+    if (running) await new Promise(r => setTimeout(r, 700));
+  }
+  if (node.job && live()) refresh().catch(fail);
+}
+
+async function workloadLogs(pane, ns, w, live) {
+  const box = el("div", { className: "scroll", tabIndex: 0 });
+  const stamps = el("input", { type: "checkbox", checked: localStorage.getItem("stamps") !== "off" });
+  const pod = el("select", { "aria-label": "Pod" }), container = el("select", { "aria-label": "Container" });
+  let lines = [], drawn = "";
+  const fill = (select, all, names) => {
+    const keep = select.value;
+    select.replaceChildren(el("option", { value: "", textContent: all }), ...[...new Set(names)].map(n => el("option", { value: n, textContent: n, selected: n === keep })));
+  };
+  const draw = () => {
+    const bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    const rows = lines.filter(l => (!pod.value || l.pod === pod.value) && (!container.value || l.container === container.value));
+    box.replaceChildren(...(rows.length ? rows.map(l => el("div", {}, stamps.checked && l.at && el("span", { className: "t", textContent: l.at.slice(0, 22).replace("T", " ") + "  " }),
+      l.pod && el("span", { className: "p", textContent: l.pod + "  " }), l.container && el("span", { className: "c", textContent: l.container + "  " }), l.text)) : ["No output."]));
+    if (bottom) box.scrollTop = box.scrollHeight;
+  };
+  stamps.onchange = () => { localStorage.setItem("stamps", stamps.checked ? "on" : "off"); draw(); };
+  pod.onchange = container.onchange = draw;
+  pane.replaceChildren(el("div", { className: "opts" }, el("label", {}, stamps, "Timestamps"), el("label", {}, "Pod:", pod), el("label", {}, "Container:", container)), box);
+  while (live()) {
+    if (!document.hidden) {
+      const { output } = await api(nsPath(ns, "/logs/" + encodeURIComponent(w.name)));
+      if (!live()) return;
+      if (output !== drawn || !box.childNodes.length) {
+        drawn = output;
+        lines = output.split("\n").filter(Boolean).map(line => {
+          const m = /^\[pod\/([^/]+)\/([^\]]+)\] (\d{4}-\S+) ?(.*)$/.exec(line);
+          return m ? { pod: m[1], container: m[2], at: m[3], text: m[4] } : { text: line };
+        });
+        fill(pod, "All pods", lines.map(l => l.pod).filter(Boolean)); fill(container, "All containers", lines.map(l => l.container).filter(Boolean));
+        draw();
+      }
+    }
+    await new Promise(r => setTimeout(r, 3000));
+  }
+}
+
+/* Choosing a repo to deploy: the catalog left, its options right */
+const repoRow = (i, props = {}, extra) => el(props.onclick ? "button" : "div", { className: "item" + (i.blocker ? " off" : ""), ...(props.onclick ? { type: "button" } : {}), ...props },
+  el("div", {}, el("b", { textContent: i.name }), i.description && el("span", { textContent: i.description }), i.blocker && el("span", { textContent: i.blocker })), extra || "");
+
+function deploySheet(ns, preset, ref) {
+  if (!ns) return newDialog();
+  let chosen = null, query = "";
+  const submit = el("button", { type: "submit", className: "primary", textContent: "Deploy", disabled: true });
+  const list = el("div", { className: "list" }), options = el("div", { className: "options" }, el("p", { className: "soft", textContent: "Choose a repo on the left." }));
+  const branch = el("select", {});
+  const target = el("select", {}, state.envs.map(e => el("option", { value: e.name, textContent: e.name, selected: e.name === ns })));
+  const draw = () => {
+    const ready = state.items.filter(i => !i.blocker), hits = ready.filter(i => (i.name + " " + i.description).toLowerCase().includes(query));
+    list.replaceChildren(...hits.map(i => repoRow(i, { onclick: () => choose(i), "aria-pressed": String(i === chosen) })),
+      el("p", { className: "soft", textContent: `${state.items.length - ready.length} other repos can't be deployed yet. The catalog says why.` }));
+  };
+  const choose = item => {
+    chosen = item; submit.disabled = false;
+    draw();
+    branch.replaceChildren(el("option", { value: "", textContent: "Working copy" }));
+    api("branches?repo=" + encodeURIComponent(item.name)).then(names => { if (chosen === item) branch.append(...names.map(b => el("option", { value: b, textContent: b, selected: b === ref }))); }).catch(fail);
+    options.replaceChildren(el("h2", { textContent: item.name }), el("label", {}, "Environment", target), el("label", {}, "Version", branch),
+      item.needs.length ? el("p", { className: "soft", textContent: "Prepared first: " + item.needs.join(", ") + (item.version ? ` (${item.version})` : "") }) : "");
+    submit.focus();
+  };
+  $("sheet").replaceChildren(el("form", { onsubmit: guarded(async () => {
+    const to = target.value, name = chosen.name;
+    await act(to, { action: "deploy", repo: name, ref: branch.value });
+    state.tab = "logs";
+    closePanel();
+    $("sheet").close();
+    go(to, "env/" + name);
+    await refresh();
+  }) }, el("h2", { textContent: "Deploy a repo" }), el("div", { className: "two" }, el("div", { className: "choose" }, searchBox("Search repos", q => { query = q; draw(); }), list), options),
+    el("div", { className: "foot" }, button("Cancel", "", () => $("sheet").close()), submit)));
+  draw();
+  $("sheet").showModal();
+  const item = state.items.find(i => i.name === preset && !i.blocker);
+  if (item) choose(item);
+}
+
+/* Small dialogs */
+function dialog(title, submit, onsubmit, ...content) {
+  $("dialog").replaceChildren(el("form", { onsubmit: guarded(async e => { await onsubmit?.(e); $("dialog").close(); await refresh(); }) },
+    el("h2", { textContent: title }), ...content,
+    el("div", { className: "foot" }, button(submit ? "Cancel" : "Close", "", () => $("dialog").close()), submit && el("button", { type: "submit", className: submit[1], textContent: submit[0] }))));
+  $("dialog").showModal();
+}
+function destroyDialog(ns, repo) {
+  dialog(`Remove ${repo}?`, ["Remove", "danger"], async () => { state.tab = "logs"; await act(ns, { action: "destroy", repo, confirm: repo }); },
+    el("p", { textContent: `Removes everything this repository deployed in ${ns}, plus infra that no other repository here needs. Volumes stay.` }));
+}
+function deleteDialog(ns) {
+  const typed = el("input", { autocomplete: "off", required: true });
+  dialog(`Delete environment ${ns}?`, ["Delete", "danger"], async () => { await act(ns, { action: "delete", confirm: typed.value }); location.hash = "#/"; },
+    el("p", { textContent: "Removes every repo and volume in it. This can't be undone." }), el("label", {}, `Type ${ns} to confirm`, typed));
+}
+function newDialog() {
+  const rule = { required: true, pattern: "[a-z0-9]([a-z0-9\\-]{0,38}[a-z0-9])?", title: "Lowercase letters, digits and hyphens", autocomplete: "off" };
+  const name = el("input", rule), owner = el("input", { ...rule, value: localStorage.getItem("owner") || "" });
+  dialog("New environment", ["Create", "primary"], async () => {
+    await act(name.value, { action: "create", owner: owner.value });
+    localStorage.setItem("owner", owner.value);
+    go(name.value);
+  }, el("label", {}, "Name", name), el("label", {}, "Owner", owner), el("p", { className: "soft", textContent: "Lowercase letters, digits and hyphens." }));
+}
+/* Panels slide over the environment, which stays exactly where it is. */
+let opener = null;
+function openPanel(name) {
+  if ($("drawer").dataset.panel === name) return closePanel();
+  if (!$("drawer").dataset.panel) opener = document.activeElement;
+  $("drawer").dataset.panel = name;
+  $("drawer").replaceChildren(...panels[name]());
+  $("drawer").dataset.stamp = localStamp();
+  $("drawer").setAttribute("aria-label", $("drawer").querySelector("h1").textContent);
+  $("drawer").scrollTop = 0;
+  showPanel(name);
+  ($("drawer").querySelector("input") || $("drawer")).focus({ preventScroll: true });
+}
+const localStamp = () => JSON.stringify([route().ns, state.view?.local]);
+function redrawLocal() {
+  $("drawer").dataset.stamp = localStamp();
+  $("drawer").replaceChildren(...panels.local());
+  $("drawer").focus({ preventScroll: true });
+}
+function closePanel() {
+  if (!$("drawer").dataset.panel) return;
+  delete $("drawer").dataset.panel;
+  showPanel("");
+  opener?.focus?.({ preventScroll: true });
+}
+function showPanel(name) {
+  document.body.classList.toggle("panel", !!name);
+  $("drawer").inert = !name;
+  $("app").inert = !!name;
+  for (const b of document.querySelectorAll("[data-panel]")) if (b.tagName === "BUTTON") b.setAttribute("aria-expanded", String(b.dataset.panel === name));
+}
+const panelHead = title => el("div", { className: "top" }, el("h1", { textContent: title }), button("", "close", closePanel, { className: "round", "aria-label": "Close" }));
+const panels = {
+  catalog() {
+    const list = el("div", { className: "list" }), count = el("p", { className: "soft" });
+    const draw = q => {
+      const hits = state.items.filter(i => (i.name + " " + i.description + " " + i.needs.join(" ")).toLowerCase().includes(q));
+      count.textContent = `${hits.length} of ${state.items.length} repositories, ${hits.filter(i => !i.blocker).length} ready to deploy`;
+      list.replaceChildren(...hits.map(i => {
+        const row = repoRow(i, {}, i.blocker ? "" : button("Deploy", "", () => deploySheet(route().ns || last(), i.name), { "aria-label": "Deploy " + i.name }));
+        row.children[0].append(...[i.needs.length && "Infra: " + i.needs.join(", ")].filter(Boolean).map(t => el("span", { textContent: t })));
+        return row;
+      }));
+    };
+    draw("");
+    return [panelHead("Catalog"), searchBox("Search repos", draw), count, list];
+  },
+  local() {
+    const ns = route().ns, view = state.view, title = panelHead("Work on your own machine");
+    if (!ns || !view) return [title, el("p", { className: "soft", textContent: "Create an environment first." })];
+    const { on, here, ports } = view.local, block = (t, note, c) => [el("h2", { textContent: t }), el("p", { className: "soft", textContent: note }), el("pre", { textContent: c })];
+    const toggle = action => guarded(async () => { await act(ns, { action }); await refresh(); });
+    const service = view.workloads.find(w => w.repo && w.kind === "Deployment")?.name || "<workload>";
+    return [title,
+      el("div", { className: "switch" }, el("div", {}, el("b", { textContent: on ? `${ns} is on localhost` : `Put ${ns} on localhost` }),
+        el("span", { className: "soft", textContent: on ? here ? "Until you disconnect or stop the UI. Services that restart come back by themselves." : "Connected from a terminal." : "Every service gets its own port on this machine. Sleeping services wake first." })),
+        on ? here && button("Disconnect", "", toggle("disconnect")) : button("Connect", "", toggle("connect"), { className: "primary" })),
+      on && el("dl", { className: "ports" }, Object.entries(ports).sort().map(([key, port]) => el("div", {}, el("dt", { textContent: key }),
+        el("dd", {}, el("code", { textContent: `localhost:${port}` }), button("Copy", "", async e => { const b = e.currentTarget; await navigator.clipboard.writeText(`localhost:${port}`); b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy"; }, 1500); }, { "aria-label": `Copy the address of ${key}` }))))),
+      ...block("Run a service here", "It gets the variables it has in the environment, with localhost addresses. For an IDE, use --env-file <file> instead of a command.", `ploceus run ${service} -n ${ns} -- <command>`),
+      ...block("Send your last commit", "Add --watch to send every new commit. Run it in the folder of the repo.", `ploceus push -n ${ns}`)].filter(Boolean);
+  },
+  help() {
+    const ns = route().ns || last() || "<namespace>", block = (t, c) => [el("h2", { textContent: t }), el("pre", { textContent: c })];
+    return [panelHead("Help"), el("p", { className: "soft", textContent: "Everything in this UI is also a command." }),
+      ...block("Deploy a repository", `ploceus deploy <folder> -n ${ns}`), ...block("Status", `ploceus status -n ${ns}`),
+      ...block("Use it from an AI agent (MCP over stdio)", "ploceus mcp")];
+  },
+};
+function emptyPage() {
+  $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: "No environments yet" }),
+    el("p", { textContent: "An environment is your own place to run repos together." }), button("New environment", "", newDialog, { className: "primary" }))));
+}
+
+/* Routing and polling */
+let turn = 0, drawnPage = "";
+async function refresh() {
+  const mine = ++turn, { page, ns } = route();
+  const [envs, jobs] = await Promise.all([api("environments"), api("jobs")]);
+  if (mine !== turn) return;
+  Object.assign(state, { envs, jobs });
+  if (page !== "ns" || !envs.some(e => e.name === ns)) {
+    if (last()) { history.replaceState(null, "", "#/ns/" + encodeURIComponent(last())); return refresh(); }
+    history.replaceState(null, "", "#/");
+  }
+  const at = route();
+  if (at.page === "ns") {
+    const view = await api(nsPath(at.ns));
+    if (mine !== turn) return;
+    state.view = view;
+    localStorage.setItem("ns", at.ns);
+    namespacePage(at.ns);
+  } else if (drawnPage !== at.page || !$("app").childNodes.length) { $("nshead").replaceChildren(); $("actions").replaceChildren(); emptyPage(); }
+  drawnPage = at.page;
+  document.title = (at.ns || "Environments") + " - Ploceus";
+}
+
+for (const b of document.querySelectorAll("#bar [data-panel]")) b.onclick = () => openPanel(b.dataset.panel);
+$("scrim").onclick = closePanel;
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("dialog").open && !$("sheet").open) closePanel(); });
+window.onhashchange = () => { if (route().page === "ns" && state.view && $("ns")?.dataset.ns === route().ns) { drawTree(route().ns); detail(route().ns); } refresh().catch(fail); };
+guarded(async () => { state.items = await api("catalog"); await refresh(); })();
+setInterval(() => { if (!document.hidden && !$("dialog").open && !$("sheet").open && !$("menu")) refresh().catch(fail); }, 3000);

@@ -1,0 +1,10 @@
+postgres: {enabled: false, service: postgres, port: 5432}
+redis: {enabled: false, service: redis, port: 6379}
+rabbitmq: {enabled: false, service: rabbitmq, port: 5672}
+activemq: {enabled: false, service: activemq, port: 61616}
+opensearch: {enabled: false, service: opensearch, port: 9200}
+flagd: {enabled: false, service: flagd, port: 8080}
+jaeger: {enabled: false, service: jaeger, port: 4317}
+keycloak: {enabled: false, service: keycloak, port: 8080}
+mocks: {enabled: false, service: mocks, port: 8080}
+db-seed: {enabled: false, job: true, service: db-seed, waitFor: postgres 5432}

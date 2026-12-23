@@ -1,0 +1,531 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed ui
+var uiFiles embed.FS
+
+// job is one deploy started from the browser.
+type job struct {
+	ID      int    `json:"id"`
+	Repo    string `json:"repo"`
+	NS      string `json:"ns"`
+	Kind    string `json:"kind"`
+	Running bool   `json:"running"`
+	Failed  bool   `json:"failed"`
+	mu      sync.Mutex
+	log     bytes.Buffer
+}
+
+func (j *job) Write(p []byte) (int, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.log.Write(p)
+}
+
+type ui struct {
+	exe   string
+	mu    sync.Mutex
+	jobs  []*job
+	ctx   context.Context
+	links map[string]func() // environments this UI keeps on localhost, with how to end that
+}
+
+func serveUI(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host != "127.0.0.1" {
+		return fmt.Errorf("the UI only listens on 127.0.0.1, not %q", addr)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	ctx, stop := interruptible()
+	defer stop()
+	u := &ui{exe: exe, ctx: ctx, links: map[string]func(){}}
+	static, err := fs.Sub(uiFiles, "ui")
+	if err != nil {
+		return err
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /", http.FileServerFS(static))
+	mux.HandleFunc("GET /api/catalog", u.catalog)
+	mux.HandleFunc("GET /api/branches", u.branches)
+	mux.HandleFunc("GET /api/environments", u.environments)
+	mux.HandleFunc("GET /api/environments/{ns}", u.environment)
+	mux.HandleFunc("GET /api/environments/{ns}/logs/{name}", func(w http.ResponseWriter, r *http.Request) {
+		u.run(w, "logs", r.PathValue("name"), "-n", r.PathValue("ns"))
+	})
+	mux.HandleFunc("GET /api/environments/{ns}/yaml/{kind}/{name}", u.yaml)
+	mux.HandleFunc("GET /api/environments/{ns}/deploylog/{repo}", u.deployLog)
+	mux.HandleFunc("POST /api/environments/{ns}", u.act)
+	mux.HandleFunc("GET /api/jobs", u.listJobs)
+	mux.HandleFunc("GET /api/jobs/{id}", u.jobLog)
+	fmt.Printf("Ploceus UI: http://%s\n", addr)
+	server := &http.Server{Addr: addr, Handler: guard(addr, mux), ReadHeaderTimeout: 5 * time.Second}
+	go func() { <-ctx.Done(); server.Close() }()
+	err = server.ListenAndServe()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, end := range u.links {
+		end()
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+// guard keeps other websites out: a fixed Host stops DNS rebinding, the custom header stops cross-site posts.
+func guard(addr string, next http.Handler) http.Handler {
+	_, port, _ := net.SplitHostPort(addr)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != addr && r.Host != "localhost:"+port {
+			http.Error(w, "unknown host", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet && r.Header.Get("X-Ploceus") != "1" {
+			http.Error(w, "missing header", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func reply(w http.ResponseWriter, v any, err error) {
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (u *ui) catalog(w http.ResponseWriter, _ *http.Request) {
+	items, err := loadCatalog()
+	reply(w, items, err)
+}
+
+func findItem(name string) (catalogItem, error) {
+	items, err := loadCatalog()
+	if err != nil {
+		return catalogItem{}, err
+	}
+	for _, i := range items {
+		if i.Name == name {
+			return i, nil
+		}
+	}
+	return catalogItem{}, fmt.Errorf("%q is not in the catalog", name)
+}
+
+func (u *ui) branches(w http.ResponseWriter, r *http.Request) {
+	item, err := findItem(r.URL.Query().Get("repo"))
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	reply(w, branches(item.dir), nil)
+}
+
+type environmentSummary struct {
+	Name        string `json:"name"`
+	Owner       string `json:"owner"`
+	SleepAfter  string `json:"sleepAfter"`
+	DeleteAfter string `json:"deleteAfter"`
+	Persistent  bool   `json:"persistent"`
+}
+
+func (u *ui) environments(w http.ResponseWriter, _ *http.Request) {
+	k, err := admin()
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	found, err := environments(k)
+	list := []environmentSummary{}
+	for _, n := range found {
+		if n.Metadata.DeletionTimestamp == nil {
+			list = append(list, environmentSummary{n.Metadata.Name, n.Metadata.Labels["ploceus.dev/owner"],
+				n.Metadata.Annotations[sleepAnnotation], n.Metadata.Annotations[delAnnotation], n.Metadata.Labels[keepLabel] == "true"})
+		}
+	}
+	reply(w, list, err)
+}
+
+type workloadView struct {
+	Name    string `json:"name"`
+	Ready   int    `json:"ready"`
+	Wanted  int    `json:"wanted"`
+	Asleep  bool   `json:"asleep"`
+	Infra   bool   `json:"infra"`
+	URL     string `json:"url"`
+	Repo    string `json:"repo"`
+	Kind    string `json:"kind"`
+	Created string `json:"created"`
+	Updated string `json:"updated"`
+	Queued  string `json:"queued"` // why it still waits
+	Waking  bool   `json:"waking"`
+	Phase   string `json:"phase"` // jobs and volumes
+}
+
+type environmentView struct {
+	Last      string                `json:"last"`
+	Infra     applied               `json:"infra"`
+	Workloads []workloadView        `json:"workloads"`
+	Repos     map[string]repoRecord `json:"repos"`
+	Local     localView             `json:"local"`
+}
+
+// localView says which services are on localhost, and whether this UI or a command in a terminal keeps them there.
+type localView struct {
+	On    bool           `json:"on"`
+	Here  bool           `json:"here"`
+	Ports map[string]int `json:"ports"`
+}
+
+func (u *ui) environment(w http.ResponseWriter, r *http.Request) {
+	k, err := developer(r.PathValue("ns"))
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	var all struct{ Items []json.RawMessage }
+	if err := k.get(&all, "deployments,statefulsets,jobs,persistentvolumeclaims,ingresses,configmaps"); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	view := environmentView{Workloads: []workloadView{}, Repos: map[string]repoRecord{}}
+	urls := map[string]string{}
+	for _, raw := range all.Items {
+		var o struct {
+			Kind     string
+			Metadata struct {
+				Name, CreationTimestamp string
+				Annotations             map[string]string
+			}
+			Status struct {
+				ReadyReplicas, Succeeded, Failed int
+				Phase                            string
+				Conditions                       []struct{ Type, LastUpdateTime string }
+			}
+			Data map[string]string
+			Spec struct {
+				Replicas *int
+				Rules    []struct {
+					Host string
+					HTTP struct {
+						Paths []struct {
+							Backend struct{ Service struct{ Name string } }
+						}
+					}
+				}
+			}
+		}
+		if json.Unmarshal(raw, &o) != nil {
+			continue
+		}
+		switch o.Kind {
+		case "Ingress":
+			for _, rule := range o.Spec.Rules {
+				for _, p := range rule.HTTP.Paths {
+					if rule.Host != "" && urls[p.Backend.Service.Name] == "" {
+						urls[p.Backend.Service.Name] = "http://" + rule.Host + httpPort
+					}
+				}
+			}
+		case "ConfigMap":
+			switch o.Metadata.Name {
+			case activity:
+				view.Last = o.Data["last"]
+			case infraState:
+				_ = json.Unmarshal([]byte(o.Data[infraKey]), &view.Infra)
+			case reposState:
+				for repo, record := range o.Data {
+					var r repoRecord
+					if json.Unmarshal([]byte(record), &r) == nil {
+						view.Repos[repo] = r
+					}
+				}
+			}
+		default:
+			phase, updated := o.Status.Phase, o.Metadata.CreationTimestamp
+			if o.Kind == "Job" {
+				phase = "Running"
+				if o.Status.Succeeded > 0 {
+					phase = "Completed"
+				} else if o.Status.Failed > 0 {
+					phase = "Failed"
+				}
+			}
+			for _, c := range o.Status.Conditions {
+				if c.Type == "Progressing" && c.LastUpdateTime != "" {
+					updated = c.LastUpdateTime
+				}
+			}
+			wanted := 1
+			if o.Spec.Replicas != nil {
+				wanted = *o.Spec.Replicas
+			}
+			view.Workloads = append(view.Workloads, workloadView{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: o.Status.ReadyReplicas, Wanted: wanted,
+				Queued: queuedReason(o.Metadata.Annotations), Waking: o.Metadata.Annotations[wakingKey] != "",
+				Asleep: o.Metadata.Annotations[replicasKey] != "", Infra: o.Metadata.Annotations["meta.helm.sh/release-name"] == infraRelease})
+		}
+	}
+	for i := range view.Workloads {
+		w := &view.Workloads[i]
+		w.URL = urls[w.Name]
+		for _, repo := range sorted(view.Repos) {
+			if slices.Contains(view.Repos[repo].Resources, resourceName(w.Kind, w.Name)) {
+				w.Repo = repo
+			}
+		}
+	}
+	c := readConnection(k.ns)
+	view.Local = localView{On: c.alive(), Here: c.PID == os.Getpid(), Ports: c.Ports}
+	slices.SortFunc(view.Workloads, func(a, b workloadView) int { return strings.Compare(a.Name, b.Name) })
+	reply(w, view, nil)
+}
+
+func queuedReason(a map[string]string) string {
+	if a[queuedKey] == "" || a[replicasKey] == "" {
+		return ""
+	}
+	return a[messageKey]
+}
+
+func resourceName(kind, name string) string {
+	switch kind {
+	case "Job":
+		return "job.batch/" + name
+	case "PersistentVolumeClaim":
+		return "persistentvolumeclaim/" + name
+	}
+	return strings.ToLower(kind) + ".apps/" + name
+}
+
+// yaml shows one resource; the allowlist keeps secrets out of the browser.
+func (u *ui) yaml(w http.ResponseWriter, r *http.Request) {
+	kind, name := r.PathValue("kind"), r.PathValue("name")
+	k, err := developer(r.PathValue("ns"))
+	if err != nil || !nsPattern.MatchString(name) && len(name) < 40 ||
+		!slices.Contains([]string{"Deployment", "StatefulSet", "Job", "PersistentVolumeClaim"}, kind) || strings.HasPrefix(name, "-") {
+		http.Error(w, "unknown resource", http.StatusBadRequest)
+		return
+	}
+	text, err := k.run(nil, "get", resourceName(kind, name), "-o", "yaml")
+	reply(w, map[string]string{"output": text}, err)
+}
+
+// deployLog returns the last deploy of a repo, also when it was started from the command line.
+func (u *ui) deployLog(w http.ResponseWriter, r *http.Request) {
+	if !nsPattern.MatchString(r.PathValue("ns")) {
+		http.Error(w, "unknown namespace", http.StatusBadRequest)
+		return
+	}
+	raw, err := os.ReadFile(deployLog(r.PathValue("ns"), r.PathValue("repo")))
+	if err != nil {
+		raw = nil
+	}
+	reply(w, map[string]string{"output": string(raw)}, nil)
+}
+
+func (u *ui) act(w http.ResponseWriter, r *http.Request) {
+	ns := r.PathValue("ns")
+	var in struct {
+		Action, Owner, Repo, Ref, Confirm, Workload string
+	}
+	if !nsPattern.MatchString(ns) || json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in) != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	switch in.Action {
+	case "create":
+		if !nsPattern.MatchString(in.Owner) {
+			http.Error(w, "invalid owner", http.StatusBadRequest)
+			return
+		}
+		u.run(w, "env", "create", ns, "--owner", in.Owner)
+	case "persist":
+		u.run(w, "env", "persist", ns)
+	case "unpersist":
+		u.run(w, "env", "persist", ns, "--off")
+	case "sleep":
+		u.run(w, "sleep", "-n", ns)
+	case "wake":
+		args := []string{"wake", "-n", ns, "--no-wait"}
+		if in.Repo != "" && !strings.HasPrefix(in.Repo, "-") {
+			args = append(args, in.Repo)
+		}
+		u.run(w, args...)
+	case "connect", "disconnect":
+		reply(w, map[string]string{}, u.link(ns, in.Action == "connect"))
+	case "restart":
+		if !nsPattern.MatchString(in.Workload) {
+			http.Error(w, "invalid workload", http.StatusBadRequest)
+			return
+		}
+		u.run(w, "restart", in.Workload, "-n", ns)
+	case "destroy":
+		if in.Confirm != in.Repo || strings.HasPrefix(in.Repo, "-") {
+			http.Error(w, "confirm the repo to destroy", http.StatusBadRequest)
+			return
+		}
+		u.start(w, ns, in.Repo, "destroy", "destroy", in.Repo, "-n", ns)
+	case "delete":
+		if in.Confirm != ns {
+			http.Error(w, "type the name of the environment to confirm", http.StatusBadRequest)
+			return
+		}
+		u.mu.Lock()
+		linked := u.links[ns] != nil
+		u.mu.Unlock()
+		if linked {
+			_ = u.link(ns, false)
+		}
+		u.run(w, "env", "delete", ns, "--yes")
+	case "deploy":
+		u.deploy(w, ns, in.Repo, in.Ref)
+	default:
+		http.Error(w, "unknown action", http.StatusBadRequest)
+	}
+}
+
+// link puts an environment on localhost for as long as the UI runs, or ends that. Services that sleep follow once awake.
+func (u *ui) link(ns string, on bool) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	end := u.links[ns]
+	if !on {
+		if end == nil {
+			return errors.New("this connection was made in a terminal; end it there with Ctrl-C")
+		}
+		delete(u.links, ns)
+		end()
+		return nil
+	}
+	if end != nil {
+		return nil
+	}
+	k, err := developer(ns)
+	if err != nil {
+		return err
+	}
+	if _, err := k.requestWake(""); err != nil {
+		return err
+	}
+	if readConnection(ns).alive() {
+		return nil
+	}
+	_, end, err = k.openConnection(u.ctx, os.Stderr)
+	if err == nil {
+		u.links[ns] = end
+	}
+	return err
+}
+
+func (u *ui) run(w http.ResponseWriter, args ...string) {
+	out, err := exec.Command(u.exe, args...).CombinedOutput()
+	if err != nil {
+		http.Error(w, string(out), http.StatusBadGateway)
+		return
+	}
+	reply(w, map[string]string{"output": string(out)}, nil)
+}
+
+func (u *ui) deploy(w http.ResponseWriter, ns, repo, ref string) {
+	item, err := findItem(repo)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	if item.Blocker != "" {
+		http.Error(w, item.Blocker, http.StatusConflict)
+		return
+	}
+	args := []string{"deploy", item.dir, "-n", ns}
+	if ref != "" {
+		if !slices.Contains(branches(item.dir), ref) {
+			http.Error(w, "unknown branch", http.StatusBadRequest)
+			return
+		}
+		args = append(args, "--ref", ref)
+	}
+	u.start(w, ns, repo, "deploy", args...)
+}
+
+// start runs one background job per repo and namespace at a time.
+func (u *ui) start(w http.ResponseWriter, ns, repo, kind string, args ...string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, j := range u.jobs {
+		j.mu.Lock()
+		busy := j.Running && j.Repo == repo && j.NS == ns
+		j.mu.Unlock()
+		if busy {
+			http.Error(w, "this repo already has a running job here", http.StatusConflict)
+			return
+		}
+	}
+	j := &job{ID: len(u.jobs) + 1, Repo: repo, NS: ns, Kind: kind, Running: true}
+	u.jobs = append(u.jobs, j)
+	go func() {
+		cmd := exec.Command(u.exe, args...)
+		cmd.Stdout, cmd.Stderr = j, j
+		err := cmd.Run()
+		j.mu.Lock()
+		j.Running, j.Failed = false, err != nil
+		j.mu.Unlock()
+	}()
+	reply(w, map[string]int{"id": j.ID}, nil)
+}
+
+func (u *ui) listJobs(w http.ResponseWriter, _ *http.Request) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	list := []map[string]any{}
+	for _, j := range u.jobs {
+		j.mu.Lock()
+		list = append(list, map[string]any{"id": j.ID, "repo": j.Repo, "ns": j.NS, "kind": j.Kind, "running": j.Running, "failed": j.Failed})
+		j.mu.Unlock()
+	}
+	reply(w, list, nil)
+}
+
+func (u *ui) jobLog(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.Atoi(r.PathValue("id"))
+	from, _ := strconv.Atoi(r.URL.Query().Get("from"))
+	u.mu.Lock()
+	if id < 1 || id > len(u.jobs) {
+		u.mu.Unlock()
+		http.NotFound(w, r)
+		return
+	}
+	j := u.jobs[id-1]
+	u.mu.Unlock()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	text := j.log.Bytes()
+	from = min(max(from, 0), len(text))
+	reply(w, map[string]any{"running": j.Running, "failed": j.Failed, "next": len(text), "text": string(text[from:])}, nil)
+}

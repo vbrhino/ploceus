@@ -1,0 +1,9 @@
+# Secret store stand-in with dummy values, for environments only.
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata: {name: demo-vault}
+spec:
+  conditions: [{namespaceSelector: {matchLabels: {ploceus.dev/env: "true"}}}]
+  provider:
+    fake:
+      data: [{key: demo-token, value: dummy-token-from-mock-vault}]

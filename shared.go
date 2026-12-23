@@ -1,0 +1,136 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+)
+
+// Components that environments can use together run once, in their own namespace. An environment reaches them through a
+// service with the same short name, so applications need no other configuration.
+const (
+	sharedNS    = "ploceus-shared"
+	sharedState = "ploceus-shared"
+	sharedKey   = "ploceus.dev/shared" // chart annotation: component=service[,service], separated by whitespace
+	aliasLabel  = "ploceus.dev/shared-alias"
+)
+
+// shareable maps each component the chart allows to share to its services.
+func (c chart) shareable() map[string][]string {
+	all := map[string][]string{}
+	for _, rule := range strings.Fields(c.Annotations[sharedKey]) {
+		name, services, _ := strings.Cut(rule, "=")
+		all[name] = strings.Split(services, ",")
+	}
+	return all
+}
+
+// sharedInstalled reports what runs centrally: component -> services. Nothing installed is not an error.
+func (k kube) sharedInstalled() (map[string][]string, error) {
+	var cm struct{ Data map[string]string }
+	running := map[string][]string{}
+	if err := k.in(sharedNS).get(&cm, "configmap", sharedState); err != nil {
+		if strings.Contains(err.Error(), "NotFound") || strings.Contains(err.Error(), "Forbidden") {
+			return running, nil
+		}
+		return nil, err
+	}
+	return running, json.Unmarshal([]byte(cm.Data["components"]), &running)
+}
+
+// split divides the needed components: what runs centrally is shared, unless a repo here asks for its own copy.
+func split(components []string, consumers map[string]needs, running map[string][]string) (own, shared []string) {
+	own = []string{} // stored as [], not null
+	for _, name := range components {
+		private := slices.ContainsFunc(sorted(consumers), func(repo string) bool { return slices.Contains(consumers[repo].Own, name) })
+		if _, ok := running[name]; ok && !private {
+			shared = append(shared, name)
+		} else {
+			own = append(own, name)
+		}
+	}
+	return own, shared
+}
+
+func (k kube) dropAliases(keep []string) error {
+	var l struct {
+		Items []struct{ Metadata struct{ Name string } }
+	}
+	if err := k.get(&l, "services", "-l", aliasLabel+"=true"); err != nil {
+		return err
+	}
+	for _, s := range l.Items {
+		if !slices.Contains(keep, s.Metadata.Name) {
+			if _, err := k.run(nil, "delete", "service", s.Metadata.Name, "--ignore-not-found"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (k kube) applyAliases(services []string) error {
+	var items []any
+	for _, name := range services {
+		items = append(items, map[string]any{"apiVersion": "v1", "kind": "Service",
+			"metadata": map[string]any{"name": name, "labels": map[string]string{aliasLabel: "true"}},
+			"spec":     map[string]any{"type": "ExternalName", "externalName": name + "." + sharedNS + ".svc.cluster.local"}})
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "List", "items": items})
+	if err != nil {
+		return err
+	}
+	_, err = k.run(raw, "apply", "-f", "-")
+	return err
+}
+
+// sharedInstall is for whoever runs the cluster: it installs everything the chart marks as shareable, once.
+func sharedInstall(out io.Writer, version string) error {
+	k, err := admin()
+	if err != nil {
+		return err
+	}
+	k = k.in(sharedNS)
+	if !versionRule.MatchString(version) {
+		return fmt.Errorf("invalid version %q", version)
+	}
+	c, err := k.resolve(map[string]needs{sharedNS: {Version: version}})
+	if err != nil {
+		return err
+	}
+	services := c.shareable()
+	if len(services) == 0 {
+		return fmt.Errorf("infra %s marks nothing as shareable (%s)", c.Version, sharedKey)
+	}
+	components, err := c.expand(map[string]needs{sharedNS: {Needs: sorted(services)}})
+	if err != nil {
+		return err
+	}
+	for _, name := range components {
+		if _, ok := services[name]; !ok {
+			return fmt.Errorf("%q is needed by a shared component but isn't shareable itself", name)
+		}
+	}
+	if err := k.rollOut(c, components, nil); err != nil {
+		return fmt.Errorf("shared infra: %w", err)
+	}
+	raw, err := json.Marshal(services)
+	if err != nil {
+		return err
+	}
+	state, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": sharedState},
+		"data": map[string]string{"version": c.Version, "components": string(raw)}})
+	if err != nil {
+		return err
+	}
+	if _, err := k.run(state, "apply", "-f", "-"); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "shared infra %s: %s\n", c.Version, strings.Join(components, ", "))
+	return nil
+}

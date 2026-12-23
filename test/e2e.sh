@@ -1,0 +1,298 @@
+#!/usr/bin/env bash
+# End-to-end proof against the local cluster. Independent groups run in parallel, each in its own namespace.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+export KUBECONFIG=$PWD/.state/admin.yaml
+P=./ploceus; T=$PWD/.state/test; R=$RANDOM; mkdir -p "$T"
+export PLOCEUS_CONFIG=$T/config-$R.yaml
+printf 'secretStore: demo-vault\nvariables: {DEMO_TOKEN: demo-token}\n' > "$PLOCEUS_CONFIG"
+
+ok()   { echo "PASS [$G] $1"; }
+bad()  { echo "FAIL [$G] $1"; }
+is()   { if [ $# -ne 3 ]; then bad "$1: broken check, $# arguments"; return; fi; if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got '$2', want '$3'"; fi; }
+until_is() { local got; for _ in $(seq "${4:-40}"); do got=$(eval "$2" 2>/dev/null); [ "$got" = "$3" ] && break; sleep 1; done; is "$1" "$got" "$3"; }
+replicas() { kubectl -n "$1" get deploy,sts -o jsonpath='{range .items[*]}{.metadata.name}={.spec.replicas} {end}'; }
+idle_since() { kubectl -n "$1" patch cm ploceus-activity --type=merge -p "{\"data\":{\"last\":\"$2\"}}" >/dev/null; }
+# A run counts when it finished and handled this namespace; another group's broken environment may fail the job.
+run_janitor() {
+  kubectl -n ploceus-system create job "$1" --from=cronjob/janitor >/dev/null
+  for _ in $(seq 30); do
+    [ -n "$(kubectl -n ploceus-system get job "$1" -o jsonpath='{.status.succeeded}{.status.failed}')" ] && break; sleep 1
+  done
+  local log; log=$(kubectl -n ploceus-system logs "job/$1" 2>&1)
+  if grep -q "$2: \|Error from server\|panic" <<<"$log"; then bad "janitor $1: $log"; fi
+  [ -n "$(kubectl -n ploceus-system get job "$1" -o jsonpath='{.status.succeeded}{.status.failed}')" ] || bad "janitor $1 did not finish"
+}
+
+# A repo that rewrites its own k8s files, uses a vault variable and a generated host.
+fixture() {
+  mkdir -p "$1"; cp -R test/fixture/. "$1/"; echo v1 > "$1/version"
+}
+
+service() {
+  G=service; local ns=svc-$R src=$T/src-$R url
+  fixture "$src"
+  url=http://hello-$ns.ploceus.localhost:18088/
+  $P env create "$ns" --owner alice >/dev/null || bad "env create"
+
+  $P deploy "$src" -n "$ns" > "$T/deploy1-$R.log" 2>&1; is "first deploy" $? 0
+  until_is "generated hostname serves v1, vault secret arrives" "curl -s -m 2 $url" "v1 dummy-token-from-mock-vault"
+  is "deploy left the source untouched" "$(diff -r -x version test/fixture "$src" && echo same)" same
+  echo v2 > "$src/version"
+  $P deploy "$src" -n "$ns" > "$T/deploy2-$R.log" 2>&1; is "redeploy" $? 0
+  until_is "new code is served" "curl -s -m 2 $url" "v2 dummy-token-from-mock-vault"
+
+  mkdir -p "$T/crash-$R"
+  printf 'name: crash\ndeploy:\n  - kubectl create deployment crash --image=busybox:1.37 -- sh -c "exit 3"\n' > "$T/crash-$R/ploceus.yaml"
+  $P deploy "$T/crash-$R" -n "$ns" > "$T/crash-$R.log" 2>&1 & local crash=$!
+  for i in $(seq 30); do grep -q 'exit code 3' "$T/crash-$R.log" && break; sleep 1; done
+  is "a crashing app is not reported as done, and the cause is named" "$(grep -c 'exit code 3' "$T/crash-$R.log" | sed 's/[1-9][0-9]*/yes/')$(grep -c Done "$T/crash-$R.log")" yes0
+  kill $crash 2>/dev/null; wait $crash 2>/dev/null
+  $P env delete "$ns" --yes >/dev/null; is "env delete" $? 0
+}
+
+lifecycle() {
+  G=lifecycle; local ns=life-$R other=other-$R
+  $P env create "$ns" --owner alice --sleep-after 1h >/dev/null; $P env create "$other" --owner bob >/dev/null
+  local dev="kubectl --kubeconfig .state/$ns.yaml"
+  is "developer can deploy in own namespace" "$($dev auth can-i create deployments -n "$ns")" yes
+  is "developer cannot read a colleague's secrets" "$($dev auth can-i get secrets -n "$other" 2>/dev/null)" no
+  is "developer cannot change limits or own labels" "$($dev auth can-i patch resourcequota -n "$ns" 2>/dev/null)$($dev auth can-i patch namespace/"$ns" 2>/dev/null)" nono
+  is "privileged pod refused" "$($dev -n "$ns" run evil --image=busybox --privileged 2>&1 | grep -c 'violates PodSecurity')" 1
+  $dev -n "$ns" apply -f - >/dev/null <<'Y'
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: two}
+spec: {replicas: 2, selector: {matchLabels: {a: two}}, template: {metadata: {labels: {a: two}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: registry.k8s.io/pause:3.10}]}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: zero}
+spec: {replicas: 0, selector: {matchLabels: {a: zero}}, template: {metadata: {labels: {a: zero}}, spec: {containers: [{name: c, image: registry.k8s.io/pause:3.10}]}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: keep, labels: {ploceus.dev/keep-awake: "true"}}
+spec: {selector: {matchLabels: {a: keep}}, template: {metadata: {labels: {a: keep}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: registry.k8s.io/pause:3.10}]}}}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  serviceName: db
+  selector: {matchLabels: {a: db}}
+  template:
+    metadata: {labels: {a: db}}
+    spec:
+      terminationGracePeriodSeconds: 0
+      containers: [{name: c, image: busybox, command: [sh, -c, "test -f /d/x || echo data > /d/x; sleep 99999"], volumeMounts: [{name: d, mountPath: /d}]}]
+  volumeClaimTemplates: [{metadata: {name: d}, spec: {accessModes: [ReadWriteOnce], storageClassName: default-retain, resources: {requests: {storage: 1Mi}}}}]
+Y
+  kubectl -n "$ns" rollout status sts/db --timeout=60s >/dev/null; is "volume runs although its storage class was rewritten" $? 0
+  is "storage class is enforced" "$(kubectl -n "$ns" get pvc -o jsonpath='{.items[0].spec.storageClassName}')" ploceus
+  kubectl -n "$ns" exec db-0 -- sh -c 'echo survived > /d/x'
+  run_janitor "active-$R" "$ns"; is "active environment stays awake" "$(replicas "$ns")" "keep=1 two=2 zero=0 db=1 "
+  idle_since "$ns" "$(date -u -v-2H +%FT%TZ)"
+  run_janitor "sleep-$R" "$ns"; is "idle environment sleeps, persistent workload stays" "$(replicas "$ns")" "keep=1 two=0 zero=0 db=0 "
+  run_janitor "again-$R" "$ns"; $P wake -n "$ns" >/dev/null
+  is "wake restores exact counts, also after a second sleep run" "$(replicas "$ns")" "keep=1 two=2 zero=0 db=1 "
+  until_is "volume data survives sleep" "kubectl -n $ns exec db-0 -- cat /d/x" survived
+  $P env delete "$ns" --yes >/dev/null & $P env delete "$other" --yes >/dev/null & wait
+}
+
+expiry() {
+  G=expiry; local old=old-$R broken=broken-$R foreign=foreign-$R
+  $P env create "$old" --owner alice >/dev/null; $P env create "$broken" --owner bob >/dev/null; kubectl create ns "$foreign" >/dev/null
+  $P env create "kept-$R" --owner alice >/dev/null; $P env persist "kept-$R" >/dev/null; idle_since "kept-$R" 2020-01-01T00:00:00Z
+  idle_since "$old" 2020-01-01T00:00:00Z; idle_since "$broken" nonsense
+  kubectl -n "$foreign" create cm ploceus-activity --from-literal=last=2020-01-01T00:00:00Z >/dev/null
+  kubectl -n ploceus-system create job "expire-$R" --from=cronjob/janitor >/dev/null
+  until_is "expired environment is deleted" "kubectl get ns $old --no-headers 2>&1 | grep -c NotFound" 1 60
+  is "persistent environment is never deleted" "$(kubectl get ns "kept-$R" -o jsonpath='{.status.phase}')" Active
+  is "unreadable activity never deletes" "$(kubectl get ns "$broken" -o jsonpath='{.status.phase}')" Active
+  is "namespace without label is ignored" "$(kubectl get ns "$foreign" -o jsonpath='{.status.phase}')" Active
+  is "CLI refuses foreign namespace" "$($P env delete "$foreign" --yes 2>&1 | grep -c 'is not a Ploceus environment')" 1
+  is "CLI cannot take over a foreign namespace" "$($P env create "$foreign" --owner alice 2>&1 | grep -c 'is not a Ploceus environment')" 1
+  is "CLI cannot take over a colleague" "$($P env create "kept-$R" --owner bob 2>&1 | grep -c 'belongs to alice')" 1
+  sed 's#https://127.0.0.1:16443#https://cluster.example.com#' ".state/$broken.yaml" > ".state/remote-$R.yaml"
+  grep -q 'refusing non-local' <<<"$($P status -n "remote-$R" 2>&1)" && ok "CLI refuses a non-local cluster" || bad "CLI refuses a non-local cluster"
+  rm -f ".state/remote-$R.yaml"
+  local reply; reply=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"wake\",\"arguments\":{\"namespace\":\"$broken\"}}}" | $P mcp)
+  is "MCP lists tools and runs wake" "$(jq -rs '"\(.[1].result.tools|length) \(.[2].result.isError)"' <<<"$reply")" "6 false"
+  $P env delete "$broken" --yes >/dev/null; $P env delete "kept-$R" --yes >/dev/null; kubectl delete ns "$foreign" >/dev/null
+}
+
+# repo <name> <needs> [version]: records whether infra was ready at the moment its own deploy ran.
+repo() {
+  local d=$T/repos-$R/$G/$1; mkdir -p "$d"
+  { printf 'name: %s\n' "$1"
+    case $2 in "") ;; none) printf 'infra: {needs: []}\n';; *) printf 'infra:\n  needs: [%s]\n%s' "$2" "${3:+  version: \"$3\"
+}${4:+  own: [$4]
+}";; esac
+    printf 'deploy:\n  - kubectl create configmap app-%s --from-literal=ready="$(kubectl get deploy -o jsonpath="{range .items[*]}{.metadata.name}={.status.readyReplicas} {end}")" --dry-run=client -o yaml | kubectl apply -f -\n' "$1"; } > "$d/ploceus.yaml"
+}
+roll() { $P deploy "$T/repos-$R/$G/$1" -n "$2" 2>&1; }
+infra_of() { kubectl -n "$1" get cm ploceus-infra -o jsonpath='{.data._applied}' | jq -r '"\(.version) \(.components|join(","))"'; }
+revision() { kubectl -n "$1" get secret -l owner=helm,name=infra -o json | jq '[.items[].metadata.labels.version|tonumber]|max'; }
+export_chart() { export PLOCEUS_INFRA_CHART=oci://registry.local:5000/$1/demo-infra; }
+
+infra() {
+  G=infra; local ns=infra-$R rev log; export_chart "infra-$R"
+  ./local/publish-infra.sh "infra-$R" 1.3.1 1.4.0 1.99.0-rc.1; is "publish infra versions" $? 0
+  $P env create "$ns" --owner alice >/dev/null
+  repo a "db-seed, redis"; repo b rabbitmq; repo c activemq; repo plain ""
+  roll plain "$ns" >/dev/null; is "repo without an infra section deploys without infra" "$?$(infra_of "$ns" 2>/dev/null)" 0
+  roll a "$ns" > "$T/infra-a-$R.log"; is "first deploy" $? 0
+  is "latest release, only what is needed, chart rule adds the database" "$(infra_of "$ns")" "1.4.0 db-seed,postgres,redis"
+  is "infra was ready before the repo's own deploy" "$(kubectl -n "$ns" get cm app-a -o jsonpath='{.data.ready}')" "postgres=1 redis=1 "
+  roll b "$ns" >/dev/null & roll c "$ns" >/dev/null & wait
+  is "two simultaneous deploys keep everyone's needs" "$(infra_of "$ns")" "1.4.0 activemq,db-seed,postgres,rabbitmq,redis"
+  is "all of it really runs" "$(kubectl -n "$ns" get deploy -o name | wc -l | tr -d ' ')" 4
+  rev=$(revision "$ns"); roll a "$ns" >/dev/null; is "nothing changed, infra untouched" "$(revision "$ns")" "$rev"
+  repo c ""; roll c "$ns" >/dev/null; is "no infra section leaves running infra alone" "$(infra_of "$ns")" "1.4.0 activemq,db-seed,postgres,rabbitmq,redis"
+  repo c none; roll c "$ns" >/dev/null; is "needs: [] gives the component up" "$(infra_of "$ns")" "1.4.0 db-seed,postgres,rabbitmq,redis"
+  ./local/publish-infra.sh "infra-$R" 1.5.0; roll b "$ns" >/dev/null
+  is "new release is picked up" "$(infra_of "$ns" | cut -d' ' -f1)" 1.5.0
+  repo d redis 1.3.1; log=$(roll d "$ns"); is "older pin does not downgrade running infra" "$?$(grep -c 'downgrading can damage' <<<"$log")" 11
+  roll a "$ns" >/dev/null; is "refused repo leaves no trace" "$?$(kubectl -n "$ns" get cm app-d 2>&1 | grep -c NotFound)" 01
+  $P env delete "$ns" --yes >/dev/null
+}
+
+pins() {
+  G=pins; local ns=pins-$R log; export_chart "pins-$R"
+  ./local/publish-infra.sh "pins-$R" 1.3.0 1.3.1 1.4.0
+  $P env create "$ns" --owner bob >/dev/null
+  repo fixed redis 1.3.1; repo free activemq; repo range redis "~1.3"; repo clash redis ">=1.4"; repo typo radis
+  roll fixed "$ns" >/dev/null; is "deploy right after env create" $? 0; is "pinned version is used" "$(infra_of "$ns")" "1.3.1 redis"
+  roll free "$ns" >/dev/null; is "unpinned repo follows the pin of a neighbour" "$(infra_of "$ns")" "1.3.1 activemq,redis"
+  roll range "$ns" >/dev/null; is "compatible range is accepted" "$?$(infra_of "$ns" | cut -d' ' -f1)" 01.3.1
+  log=$(roll clash "$ns"); is "conflicting pins are refused and named" "$?$(grep -c 'clash (>=1.4), fixed (1.3.1)' <<<"$log")" 11
+  log=$(roll typo "$ns"); is "unknown component is refused with the choices" "$?$(grep -c 'does not have; available: .*activemq.*redis' <<<"$log")" 11
+  $P destroy free -n "$ns" >/dev/null; is "destroy keeps infra that others need" "$?$(infra_of "$ns")" "01.3.1 redis"
+  is "status names who needs what" "$($P status -n "$ns" | grep -c 'fixed needs redis (1.3.1)')" 1
+  $P env delete "$ns" --yes >/dev/null
+}
+
+# Shared infra is one per cluster, so this group uses the standard chart like the demo does.
+shared() {
+  G=shared; local ns=shr-$R other=shr2-$R dev
+  is "admin installs the shareable parts once" "$($P shared install | sed 's/ [0-9.]*:/:/')" "shared infra: flagd, jaeger, keycloak, mocks"
+  is "it lands in its own namespace" "$(kubectl get deploy -A -l '!x' -o json | jq -r '[.items[]|select(.metadata.name=="keycloak").metadata.namespace]|join(",")')" ploceus-shared
+  $P env create "$ns" --owner alice >/dev/null & $P env create "$other" --owner bob >/dev/null & wait
+  repo a "redis, jaeger, flagd"; repo b "jaeger, flagd" "" "flagd"
+  roll a "$ns" >/dev/null; is "first environment deploys" $? 0; roll b "$other" >/dev/null; is "second environment deploys" $? 0
+  is "shared parts don't run in the environment" "$(kubectl -n "$ns" get deploy -o name)" deployment.apps/redis
+  is "a repo can ask for its own copy" "$(kubectl -n "$other" get deploy -o name)" deployment.apps/flagd
+  kubectl -n "$ns" run probe --image=busybox --restart=Never -- sh -c 'nc -z -w 5 jaeger 4317 && nc -z -w 5 flagd 8080 && nc -z -w 5 redis 6379 && echo reached' >/dev/null
+  until_is "short names reach shared and own parts" "kubectl -n $ns logs probe" reached 30
+  dev="kubectl --kubeconfig .state/$ns.yaml -n ploceus-shared"
+  is "developer cannot touch or read shared infra" "$($dev auth can-i delete deployments 2>/dev/null)$($dev auth can-i get secrets 2>/dev/null)$($dev auth can-i patch configmap/ploceus-shared 2>/dev/null)" nonono
+  repo a "redis, jaeger, flagd" "" "jaeger"; roll a "$ns" >/dev/null
+  is "from shared to own copy" "$?$(kubectl -n "$ns" get deploy,svc jaeger -o jsonpath='{.items[*].kind} {.items[1].spec.type}')" "0Deployment Service ClusterIP"
+  repo a "redis, jaeger, flagd"; roll a "$ns" >/dev/null
+  is "and back to shared" "$?$(kubectl -n "$ns" get svc jaeger -o jsonpath='{.spec.type}')$(kubectl -n "$ns" get deploy jaeger 2>&1 | grep -c NotFound)" "0ExternalName1"
+  $P sleep -n "$ns" >/dev/null; is "shared infra stays up when an environment sleeps" "$(kubectl -n ploceus-shared get deploy jaeger -o jsonpath='{.status.readyReplicas}')" 1
+  $P destroy a -n "$ns" >/dev/null; is "destroy removes the redirects too" "$?$(kubectl -n "$ns" get svc -o name)" 0
+  $P env delete "$ns" --yes >/dev/null & $P env delete "$other" --yes >/dev/null & wait
+}
+
+wake() {
+  G=wake; local ns=wake-$R i states=""
+  $P env create "$ns" --owner alice >/dev/null
+  $P deploy local/demo/demo-api -n "$ns" >/dev/null 2>&1; $P deploy local/demo/demo-web -n "$ns" >/dev/null 2>&1; is "two repos deployed" $? 0
+  $P sleep -n "$ns" >/dev/null; is "all asleep" "$(replicas "$ns")" "demo-api=0 demo-web=0 postgres=0 rabbitmq=0 redis=0 "
+  $P wake demo-api -n "$ns" > "$T/wake-$R.log"; is "wake one repo" $? 0
+  is "its infra wakes, the other repo sleeps on" "$(replicas "$ns")" "demo-api=1 demo-web=0 postgres=1 rabbitmq=1 redis=1 "
+  is "the app started after its infra was ready" "$(kubectl -n "$ns" get pods -o json | jq -r '([.items[]|select(.metadata.name|test("postgres|rabbitmq|redis")).status.conditions[]|select(.type=="Ready").lastTransitionTime]|max) <= (.items[]|select(.metadata.name|startswith("demo-api")).metadata.creationTimestamp)')" true
+  is "the wait was explained" "$(grep -c 'demo-api (waits for' "$T/wake-$R.log" | sed 's/[1-9][0-9]*/yes/')" yes
+  $P sleep -n "$ns" >/dev/null
+  $P deploy local/demo/demo-web -n "$ns" > "$T/wake2-$R.log" 2>&1; is "deploy into a sleeping environment waits for infra" "$?$(grep -c 'Wake what this needs' "$T/wake2-$R.log")$(replicas "$ns")" "01demo-api=0 demo-web=1 postgres=1 rabbitmq=1 redis=1 "
+  $P wake -n "$ns" --no-wait >/dev/null; $P sleep -n "$ns" >/dev/null; sleep 5
+  is "sleep cancels a queued wake" "$(replicas "$ns")" "demo-api=0 demo-web=0 postgres=0 rabbitmq=0 redis=0 "
+  $P env delete "$ns" --yes >/dev/null
+}
+
+laptop() {
+  G=laptop; local ns=loc-$R d=$T/loc-$R/app pid i port seen
+  mkdir -p "$d"; cp -R local/demo/demo-api/. "$d/"; sed -i '' 's/^name: .*/name: mine/; s/needs: .*/needs: [redis]/' "$d/ploceus.yaml"
+  sed -i '' 's|containers: \[{name: service,|containers: [{name: service, env: [{name: CACHE, value: "http://redis:6379/x"}, {name: OWN, value: "http://demo-api:8080"}],|' "$d/k8s/app.yaml"
+  commit() { git -C "$d" add -A; git -C "$d" reset -q -- not-committed 2>/dev/null; git -C "$d" -c user.name=t -c user.email=t@localhost commit -qm "$1"; }
+  git -C "$d" init -q -b topic; commit one; echo x > "$d/not-committed"
+  $P env create "$ns" --owner alice >/dev/null
+  $P push "$d" -n "$ns" > "$T/push-$R.log" 2>&1; is "push the last commit" "$?$(grep -c '1 uncommitted files stay behind' "$T/push-$R.log")" 01
+  is "the branch and commit are recorded" "$(kubectl -n "$ns" get cm ploceus-repos -o jsonpath='{.data.mine}' | jq -r '"\(.ref) \(.commit)"')" "topic $(git -C "$d" rev-parse HEAD)"
+  $P push "$d" --watch > "$T/watch-$R.log" 2>&1 & pid=$!   # no -n: the environment is remembered
+  for i in $(seq 40); do grep -q 'waiting for the next' "$T/watch-$R.log" && break; sleep 1; done
+  sed -i '' 's/runs on Ploceus/SECOND/' "$d/Dockerfile"; commit two
+  until_is "a new commit goes by itself" "curl -s -m 2 http://demo-api-$ns.ploceus.localhost:18088/" "demo-api SECOND" 40
+  kill $pid; wait $pid 2>/dev/null
+  $P connect -n "$ns" > "$T/connect-$R.log" 2>&1 & pid=$!
+  for i in $(seq 40); do grep -q 'is on localhost' "$T/connect-$R.log" && break; sleep 1; done
+  port=$(jq -r '.ports["demo-api:8080"]' ".state/connect/$ns.json")
+  is "a service answers on localhost, and 8080 stays free" "$(curl -s -m 3 "localhost:$port")$([ "$port" = 8080 ] && echo taken)" "demo-api SECOND"
+  kubectl -n "$ns" delete pod -l app=demo-api --wait=true >/dev/null 2>&1
+  until_is "the connection survives a replaced pod" "curl -s -m 2 localhost:$port" "demo-api SECOND" 30
+  seen=$($P run demo-api -n "$ns" -- sh -c 'echo "$(curl -s -m 3 "$OWN") $CACHE"' 2>/dev/null | tail -1)
+  is "a local command gets the variables with localhost addresses" "$seen" "demo-api SECOND http://localhost:$(jq -r '.ports["redis:6379"]' ".state/connect/$ns.json")/x"
+  kill -INT $pid; wait $pid 2>/dev/null; is "nothing stays behind" "$(pgrep -f "port-forward.*$ns" | wc -l | tr -d ' ')$(curl -s -m 2 -o /dev/null -w '%{http_code}' "localhost:$port")" 0000
+  $P env delete "$ns" --yes >/dev/null; rm -f ".state/connect/$ns.json"
+}
+
+ui() {
+  G=ui; local ns=ui-$R d=$T/ui-$R/shop port base pid id host
+  mkdir -p "$d"; cp -R local/demo/demo-api/. "$d/"
+  sed -i '' 's/^name: .*/name: shop/; s/needs: .*/needs: [redis]/' "$d/ploceus.yaml"
+  git -C "$d" init -q -b main; git -C "$d" add -A; git -C "$d" -c user.name=t -c user.email=t@localhost commit -qm x
+  sed -i '' 's/runs on Ploceus/WORKING COPY/' "$d/Dockerfile"
+  printf 'repos:\n  - {name: shop, path: shop}\n  - {name: gone, repository: https://github.com/x/not-here-at-all}\n' > "$T/ui-$R/catalog.yaml"
+  port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'); base=http://127.0.0.1:$port
+  { cat "$PLOCEUS_CONFIG"; echo "catalogs: [$T/ui-$R/catalog.yaml]"; } > "$T/ui-$R/config.yaml"
+  PLOCEUS_CONFIG=$T/ui-$R/config.yaml $P ui --addr "127.0.0.1:$port" >/dev/null 2>&1 & pid=$!
+  until_is "catalog shows needed infra and why a repo is blocked" \
+    "curl -s $base/api/catalog | jq -r '[.[]|\"\(.name):\(.needs|join(\",\")):\(.blocker)\"]|join(\" \")'" "shop:redis: gone::Not checked out locally" 10
+  post() { curl -s -o "$T/ui-$R/reply" -w '%{http_code}' -H 'X-Ploceus: 1' -d "$1" "$base/api/environments/$ns"; }
+  is "other websites cannot post" "$(curl -s -o /dev/null -w '%{http_code}' -d '{"action":"create","owner":"x"}' "$base/api/environments/$ns")" 403
+  is "foreign host name is refused" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "$base/api/catalog")" 403
+  is "UI refuses to listen on the network" "$($P ui --addr 0.0.0.0:0 2>&1 | grep -c 'only listens on 127.0.0.1')" 1
+  is "create environment" "$(post '{"action":"create","owner":"alice"}')" 200
+  is "blocked repo is refused" "$(post '{"action":"deploy","repo":"gone"}')" 409
+  is "unknown branch is refused" "$(post '{"action":"deploy","repo":"shop","ref":"--output=x"}')" 400
+  deploy_ui() { post "$1" >/dev/null; id=$(jq -r .id "$T/ui-$R/reply"); until_is "$2" "curl -s $base/api/jobs/$id | jq -r '\"\(.running) \(.failed)\"'" "false false" 60; }
+  host=http://demo-api-$ns.ploceus.localhost:18088/
+  deploy_ui '{"action":"deploy","repo":"shop","ref":"main"}' "deploy a branch"
+  until_is "branch content is served, not the working copy" "curl -s -m 2 $host" "demo-api runs on Ploceus"
+  is "environment shows repo, branch, infra and URL" "$(curl -s "$base/api/environments/$ns" | jq -r '"\(.repos.shop.ref) \(.infra.components|join(",")) \(.workloads[]|select(.name=="demo-api").url)"')" "main redis ${host%/}"
+  deploy_ui '{"action":"deploy","repo":"shop"}' "deploy the working copy"
+  until_is "working copy is served" "curl -s -m 2 $host" "demo-api WORKING COPY"
+  is "workload is linked to its repo" "$(curl -s "$base/api/environments/$ns" | jq -r '[.workloads[]|select(.repo=="shop").name]|join(",")')" demo-api
+  is "deploy log has a step per action" "$(curl -s "$base/api/environments/$ns/deploylog/shop" | jq -r .output | grep '^==> ' | cut -d' ' -f3- | sed -n '1,3p;$p' | tr '\n' ',')" "Read manifest,Prepare infra,Build service,Done,"
+  curl -s "$base/api/environments/$ns/logs/demo-api" | jq -r .output > "$T/ui-$R/logs"
+  is "workload logs name pod and container on every line" "$(grep -c . "$T/ui-$R/logs" | sed 's/^0$/none/')" "$(grep -c '^\[pod/demo-api-.*/service\] 20' "$T/ui-$R/logs")"
+  is "YAML of a workload, never of a secret" "$(curl -s "$base/api/environments/$ns/yaml/Deployment/demo-api" | jq -r .output | grep -c '^kind: Deployment')$(curl -s -o /dev/null -w '%{http_code}' "$base/api/environments/$ns/yaml/Secret/ploceus-variables")" 1400
+  is "restart a workload" "$(post '{"action":"restart","workload":"demo-api"}')" 200
+  is "destroy needs confirmation" "$(post '{"action":"destroy","repo":"shop"}')" 400
+  deploy_ui '{"action":"destroy","repo":"shop","confirm":"shop"}' "destroy the repo"
+  is "repo and the infra only it needed are gone" "$(kubectl -n "$ns" get deploy,svc,ingress -o name | tr '\n' ' ')$(infra_of "$ns")" "1.4.0 "
+  is "checkout untouched" "$(git -C "$d" status --porcelain | tr -d ' ')" MDockerfile
+  local confirm="{\"action\":\"delete\",\"confirm\":\"$ns\"}" # outside $(...): bash 3.2 would brace-expand it
+  is "delete refuses without the typed name" "$(post '{"action":"delete","confirm":"x"}')" 400
+  is "delete with the typed name" "$(post "$confirm")" 200
+  is "namespace is really gone" "$(kubectl get ns "$ns" 2>&1 | grep -c NotFound)" 1
+  kill $pid
+}
+
+left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }
+start=$SECONDS
+rm -f "$T"/*.out
+for g in service lifecycle expiry infra pins shared wake laptop ui; do $g > "$T/$g.out" 2>&1 & done; wait
+G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
+# A group that stops halfway prints no FAIL, so the number of checks is fixed.
+for e in service=7 lifecycle=10 expiry=9 infra=13 pins=8 shared=12 wake=8 laptop=7 ui=24 cleanup=2; do
+  G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
+done
+cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,ui,cleanup}.out | grep -E '^(PASS|FAIL)'
+grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,ui,cleanup}.out | head -20
+echo "$(grep -h ^PASS "$T"/*.out | wc -l | tr -d ' ') passed, $(grep -h ^FAIL "$T"/*.out | wc -l | tr -d ' ') failed, $((SECONDS-start))s (run $R)"
+! grep -q ^FAIL "$T"/*.out

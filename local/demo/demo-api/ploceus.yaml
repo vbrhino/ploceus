@@ -1,0 +1,10 @@
+name: demo-api
+infra:
+  needs: [postgres, redis]
+build:
+  service: {context: .}
+deploy:
+  - name: Set the image
+    command: cd k8s && kustomize edit set image service=${PLOCEUS_BUILD_SERVICE_IMAGE}
+  - name: Apply
+    command: kubectl apply -k k8s

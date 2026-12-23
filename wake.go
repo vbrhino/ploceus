@@ -1,0 +1,412 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Waking is a request, not an action. The CLI marks sleeping workloads as queued; one controller in the cluster releases
+// them a few at a time, infra first, and only while a node really has room. All state is on the workloads themselves:
+//
+//	asleep    replicas 0, ploceus.dev/replicas remembers the count
+//	queued    asleep + ploceus.dev/wake-requested, with the reason for waiting in ploceus.dev/wake-message
+//	starting  released + ploceus.dev/waking, until every replica is ready
+const (
+	queuedKey  = "ploceus.dev/wake-requested"
+	wakingKey  = "ploceus.dev/waking"
+	messageKey = "ploceus.dev/wake-message"
+
+	infraOnly = "*infra" // not a valid repo name
+
+	wakeTick     = 2 * time.Second
+	stuckAfter   = 10 * time.Minute // a start that takes longer no longer holds a slot
+	wakeTimeout  = 15 * time.Minute
+	memoryLimit  = 0.85 // of what a node can allocate, measured use plus starts in flight
+	cpuLimit     = 0.80
+	unknownStart = 512 // MiB, for workloads that don't say what they need
+)
+
+type node struct {
+	name                       string
+	memUsed, memTotal          float64 // MiB
+	cpuUsed, cpuTotal, pending float64 // cores; MiB promised to starts in flight
+}
+
+func (n node) free() float64 {
+	if n.cpuTotal > 0 && n.cpuUsed/n.cpuTotal > cpuLimit {
+		return 0
+	}
+	return n.memTotal*memoryLimit - n.memUsed - n.pending
+}
+
+func (w workload) id() string { return w.Metadata.Namespace + "/" + w.Kind + "/" + w.Metadata.Name }
+func (w workload) infra() bool {
+	return w.Metadata.Annotations["meta.helm.sh/release-name"] == infraRelease
+}
+func (w workload) queued() bool  { return w.Metadata.Annotations[queuedKey] != "" && w.asleep() }
+func (w workload) waking() bool  { return w.Metadata.Annotations[wakingKey] != "" }
+func (w workload) asleep() bool  { return w.Metadata.Annotations[replicasKey] != "" }
+func (w workload) isReady() bool { return w.replicas() == 0 || w.Status.ReadyReplicas >= w.replicas() }
+
+// memory is what a start is expected to take: the requests of all replicas, in MiB.
+func (w workload) memory() float64 {
+	total := 0.0
+	for _, c := range w.Spec.Template.Spec.Containers {
+		m := quantity(c.Resources.Requests["memory"]) / (1 << 20)
+		if m == 0 {
+			m = unknownStart
+		}
+		total += m
+	}
+	count := w.replicas()
+	if n, err := strconv.Atoi(w.Metadata.Annotations[replicasKey]); err == nil {
+		count = n
+	}
+	return total * float64(count)
+}
+
+// quantity reads a Kubernetes quantity such as 512Mi, 2Gi, 250m or 1500000n.
+func quantity(s string) float64 {
+	units := []struct {
+		suffix string
+		factor float64
+	}{{"Ki", 1 << 10}, {"Mi", 1 << 20}, {"Gi", 1 << 30}, {"Ti", 1 << 40}, {"n", 1e-9}, {"u", 1e-6}, {"m", 1e-3}, {"k", 1e3}, {"M", 1e6}, {"G", 1e9}}
+	for _, u := range units {
+		if v, ok := strings.CutSuffix(s, u.suffix); ok {
+			n, _ := strconv.ParseFloat(v, 64)
+			return n * u.factor
+		}
+	}
+	n, _ := strconv.ParseFloat(s, 64)
+	return n
+}
+
+type wakePlan struct {
+	release  []workload
+	settled  []workload        // ready, so no longer "starting"
+	messages map[string]string // why a queued workload still waits
+}
+
+// planWake decides what may start now. Environments are served in the order they asked; without measurements only one
+// workload starts at a time.
+func planWake(all []workload, nodes []node, slots int, now time.Time) wakePlan {
+	p := wakePlan{messages: map[string]string{}}
+	if len(nodes) == 0 {
+		slots = 1
+	}
+	nodes = slices.Clone(nodes)
+	roomiest := func() *node {
+		var best *node
+		for i := range nodes {
+			if best == nil || nodes[i].free() > best.free() {
+				best = &nodes[i]
+			}
+		}
+		return best
+	}
+	reserve := func(w workload) {
+		if n := roomiest(); n != nil {
+			n.pending += w.memory()
+		}
+	}
+	queue := map[string][]workload{} // namespace -> queued workloads
+	since := map[string]string{}
+	blockers := map[string][]string{} // infra that is not ready yet
+	for _, w := range all {
+		ns := w.Metadata.Namespace
+		switch {
+		case w.waking() && w.isReady():
+			p.settled = append(p.settled, w)
+		case w.waking():
+			started, _ := time.Parse(time.RFC3339, w.Metadata.Annotations[wakingKey])
+			if now.Sub(started) < stuckAfter {
+				slots--
+				reserve(w)
+			}
+			if w.infra() {
+				blockers[ns] = append(blockers[ns], w.Metadata.Name)
+			}
+		case w.queued():
+			queue[ns] = append(queue[ns], w)
+			if at := w.Metadata.Annotations[queuedKey]; since[ns] == "" || at < since[ns] {
+				since[ns] = at
+			}
+			if w.infra() {
+				blockers[ns] = append(blockers[ns], w.Metadata.Name)
+			}
+		}
+	}
+	order := sorted(queue)
+	slices.SortStableFunc(order, func(a, b string) int { return strings.Compare(since[a], since[b]) })
+	full := "" // once the first in line has to wait for room, nobody overtakes
+	for position, ns := range order {
+		waiting := queue[ns]
+		slices.SortStableFunc(waiting, func(a, b workload) int {
+			if a.infra() != b.infra() {
+				if a.infra() {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.Metadata.Name, b.Metadata.Name)
+		})
+		for _, w := range waiting {
+			if !w.infra() && len(blockers[ns]) > 0 {
+				p.messages[w.id()] = "waits for " + strings.Join(blockers[ns], ", ")
+				continue
+			}
+			if n := roomiest(); full == "" && n != nil && n.free() < max(w.memory(), 1) {
+				full = fmt.Sprintf("no node has room: %s needs %.0f MiB, the emptiest node (%s) is at %.0f%% memory and %.0f%% CPU",
+					w.Metadata.Name, w.memory(), n.name, 100*(n.memUsed+n.pending)/n.memTotal, 100*n.cpuUsed/n.cpuTotal)
+			}
+			switch {
+			case full != "":
+				p.messages[w.id()] = full
+			case slots <= 0 && position > 0:
+				p.messages[w.id()] = fmt.Sprintf("in line behind %d other environments", position)
+			case slots <= 0:
+				p.messages[w.id()] = "waits until other workloads have started"
+			default:
+				slots--
+				reserve(w)
+				p.release = append(p.release, w)
+			}
+		}
+	}
+	return p
+}
+
+// errChanged means somebody else changed the workload since it was read: read again and decide again.
+var errChanged = errors.New("changed in the meantime")
+
+// untilSettled repeats an idempotent pass over the workloads as long as some of them changed under its hands.
+func untilSettled(pass func() (int, error)) (int, error) {
+	total := 0
+	for attempt := 1; ; attempt++ {
+		n, err := pass()
+		total += n
+		if !errors.Is(err, errChanged) || attempt == 10 {
+			return total, err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func (k kube) annotate(w workload, annotations map[string]any, replicas *int) error {
+	change := map[string]any{"metadata": map[string]any{"annotations": annotations, "resourceVersion": w.Metadata.ResourceVersion}}
+	if replicas != nil {
+		change["spec"] = map[string]any{"replicas": *replicas}
+	}
+	raw, err := json.Marshal(change)
+	if err != nil {
+		return err
+	}
+	_, err = k.in(w.Metadata.Namespace).run(nil, "patch", w.Kind, w.Metadata.Name, "--type=merge", "-p", string(raw))
+	if err != nil && strings.Contains(err.Error(), "Conflict") {
+		return errChanged
+	}
+	return err
+}
+
+// nodes returns measured use per schedulable node, or nothing when the cluster has no metrics.
+func (k kube) nodes() ([]node, error) {
+	var l struct {
+		Items []struct {
+			Metadata struct{ Name string }
+			Spec     struct{ Unschedulable bool }
+			Status   struct {
+				Allocatable map[string]string
+				Conditions  []struct{ Type, Status string }
+			}
+		}
+	}
+	if err := k.get(&l, "nodes"); err != nil {
+		return nil, err
+	}
+	raw, err := k.run(nil, "get", "--raw", "/apis/metrics.k8s.io/v1beta1/nodes")
+	if err != nil {
+		return nil, nil
+	}
+	var m struct {
+		Items []struct {
+			Metadata struct{ Name string }
+			Usage    map[string]string
+		}
+	}
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return nil, err
+	}
+	usage := map[string]map[string]string{}
+	for _, i := range m.Items {
+		usage[i.Metadata.Name] = i.Usage
+	}
+	var found []node
+	for _, i := range l.Items {
+		u, measured := usage[i.Metadata.Name]
+		healthy := measured && !i.Spec.Unschedulable
+		for _, c := range i.Status.Conditions {
+			healthy = healthy && (c.Type == "Ready") == (c.Status == "True")
+		}
+		if healthy {
+			found = append(found, node{name: i.Metadata.Name, memUsed: quantity(u["memory"]) / (1 << 20), memTotal: quantity(i.Status.Allocatable["memory"]) / (1 << 20),
+				cpuUsed: quantity(u["cpu"]), cpuTotal: quantity(i.Status.Allocatable["cpu"])})
+		}
+	}
+	if len(found) == 0 && len(m.Items) > 0 { // measured, but every node is cordoned or under pressure
+		return []node{{name: "none available", memTotal: 1, memUsed: 1, cpuTotal: 1, cpuUsed: 1}}, nil
+	}
+	return found, nil
+}
+
+func (k kube) wakeRound(slots int, now time.Time) error {
+	envs, err := environments(k)
+	if err != nil {
+		return err
+	}
+	managed := map[string]bool{}
+	for _, n := range envs {
+		managed[n.Metadata.Name] = n.Metadata.DeletionTimestamp == nil
+	}
+	var l struct{ Items []workload }
+	if err := k.get(&l, "deployments,statefulsets", "-A"); err != nil {
+		return err
+	}
+	all := slices.DeleteFunc(l.Items, func(w workload) bool { return !managed[w.Metadata.Namespace] || !w.queued() && !w.waking() })
+	if len(all) == 0 {
+		return nil
+	}
+	nodes, err := k.nodes()
+	if err != nil {
+		return err
+	}
+	p := planWake(all, nodes, slots, now)
+	var failures []error
+	for _, w := range p.settled {
+		failures = append(failures, k.annotate(w, map[string]any{wakingKey: nil}, nil))
+	}
+	for _, w := range p.release {
+		count, err := strconv.Atoi(w.Metadata.Annotations[replicasKey])
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", w.id(), err))
+			continue
+		}
+		fmt.Printf("%s start %s\n", now.UTC().Format(time.RFC3339), w.id())
+		failures = append(failures, k.annotate(w, map[string]any{replicasKey: nil, queuedKey: nil, messageKey: nil, wakingKey: now.UTC().Format(time.RFC3339)}, &count))
+	}
+	for _, w := range all {
+		if m := p.messages[w.id()]; m != "" && m != w.Metadata.Annotations[messageKey] {
+			failures = append(failures, k.annotate(w, map[string]any{messageKey: m}, nil))
+		}
+	}
+	failures = slices.DeleteFunc(failures, func(err error) bool { return errors.Is(err, errChanged) }) // the next round is soon
+	return errors.Join(failures...)
+}
+
+func waker() error {
+	k, err := admin()
+	if err != nil {
+		return err
+	}
+	slots, err := strconv.Atoi(env("PLOCEUS_WAKE_SLOTS", "4"))
+	if err != nil || slots < 1 {
+		return errors.New("PLOCEUS_WAKE_SLOTS must be a positive number")
+	}
+	for {
+		if err := k.wakeRound(slots, time.Now()); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+		}
+		time.Sleep(wakeTick)
+	}
+}
+
+// requestWake queues the sleeping workloads of one repo and the infra it needs, or of the whole environment.
+func (k kube) requestWake(repo string) (int, error) {
+	var mine []string
+	if repo != "" && repo != infraOnly {
+		repos, err := k.repos()
+		if err != nil {
+			return 0, err
+		}
+		if _, ok := repos[repo]; !ok {
+			return 0, fmt.Errorf("%q is not deployed in %s", repo, k.ns)
+		}
+		mine = repos[repo].Resources
+	}
+	at := time.Now().UTC().Format(time.RFC3339)
+	return untilSettled(func() (int, error) { return k.queue(repo, mine, at) })
+}
+
+func (k kube) queue(repo string, mine []string, at string) (int, error) {
+	all, err := k.workloads()
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	var failures []error
+	for _, w := range all {
+		if repo != "" && !w.infra() && !slices.Contains(mine, resourceName(w.Kind, w.Metadata.Name)) {
+			continue
+		}
+		if !w.asleep() || w.queued() {
+			continue
+		}
+		if err := k.annotate(w, map[string]any{queuedKey: at, messageKey: "waits for its turn"}, nil); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		count++
+	}
+	return count, errors.Join(failures...)
+}
+
+// awaitWake reports progress until nothing this environment asked for is queued or starting.
+func (k kube) awaitWake(out io.Writer) error {
+	said, deadline := "", time.Now().Add(wakeTimeout)
+	for {
+		if stopping.Load() {
+			return errStopped
+		}
+		all, err := k.workloads()
+		if err != nil {
+			return err
+		}
+		var starting, queued []string
+		reason := ""
+		for _, w := range all {
+			switch {
+			case w.queued():
+				queued = append(queued, w.Metadata.Name)
+				if m := w.Metadata.Annotations[messageKey]; reason == "" || !strings.HasPrefix(m, "waits for") {
+					reason = m
+				}
+			case w.waking() && !w.isReady():
+				starting = append(starting, w.Metadata.Name)
+			}
+		}
+		if len(starting)+len(queued) == 0 {
+			return nil
+		}
+		line := ""
+		if len(starting) > 0 {
+			line = "starting " + strings.Join(starting, ", ") + "  "
+		}
+		if len(queued) > 0 {
+			line += fmt.Sprintf("queued %s (%s)", strings.Join(queued, ", "), reason)
+		}
+		if line != said {
+			fmt.Fprintln(out, strings.TrimSpace(line))
+			said = line
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("not awake after %s: %s", wakeTimeout, strings.TrimSpace(line))
+		}
+		time.Sleep(time.Second)
+	}
+}

@@ -1,0 +1,4 @@
+apiVersion: v2
+name: standin
+description: Light replacement for one infra component - same service name and port, no real product
+version: 1.0.0

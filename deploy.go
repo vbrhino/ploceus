@@ -1,0 +1,250 @@
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+)
+
+// deployScript works on a copy, because the deploy commands rewrite k8s files in place.
+const deployScript = `set -euo pipefail
+mkdir -p /work && cd /work
+tar -C /src --exclude=./.git --exclude=node_modules --exclude=target -cf - . | tar -xf -
+export PLOCEUS_ENV=/tmp/ploceus.env; touch "$PLOCEUS_ENV"
+while [ $# -gt 0 ]; do
+  echo "==> $(date -u +%FT%TZ) $1"; c=$2; shift 2
+  echo "+ $c"
+  set -a; . "$PLOCEUS_ENV"; set +a
+  bash -eo pipefail -c "$c"
+done`
+
+type deployOptions struct {
+	ref   string // what to deploy; empty is the working copy
+	label string // the name to show for it, when that differs
+}
+
+func (o deployOptions) shown() string {
+	if o.label != "" {
+		return o.label
+	}
+	return o.ref
+}
+
+// output receives everything a deploy prints; deploy also copies it to a log file for the UI.
+var output io.Writer = os.Stdout
+
+func step(name string) { fmt.Fprintf(output, "==> %s %s\n", now(), name) }
+
+func deployLog(ns, repo string) string {
+	return filepath.Join(home(), "logs", ns, filepath.Base(repo)+".log")
+}
+
+// stopping is set by Ctrl-C or a kill. A deploy then ends after the step it is in, so locks and copies are cleaned up.
+var stopping atomic.Bool
+
+var errStopped = errors.New("stopped")
+
+func stopGently() func() {
+	asked := make(chan os.Signal, 1)
+	signal.Notify(asked, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		for range asked {
+			stopping.Store(true)
+		}
+	}()
+	return func() { signal.Stop(asked); close(asked) }
+}
+
+func deploy(dir, ns string, o deployOptions) error {
+	defer stopGently()()
+	raw, _ := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+	commit := strings.TrimSpace(string(raw))
+	if o.ref != "" {
+		copied, at, err := checkout(dir, o.ref)
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(filepath.Dir(copied))
+		dir, commit = copied, at
+	}
+	m, err := load(dir)
+	if err != nil {
+		return err
+	}
+	k, err := developer(ns)
+	if err != nil {
+		return err
+	}
+	file := deployLog(ns, m.name)
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	log, err := os.OpenFile(file, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	output = io.MultiWriter(os.Stdout, log)
+	err = m.deployTo(k, commit, o)
+	if err != nil {
+		fmt.Fprintf(log, "error: %v\n==> %s Failed\n", err, now()) // main prints the error itself
+		return err
+	}
+	step("Done")
+	return nil
+}
+
+func (m *manifest) deployTo(k kube, commit string, o deployOptions) error {
+	step("Read manifest")
+	if len(m.issues) > 0 {
+		return errors.New(strings.Join(m.issues, "; "))
+	}
+	if err := k.touch(); err != nil {
+		return err
+	}
+	repos, err := k.repos()
+	if err != nil {
+		return err
+	}
+	wakeFor := m.name // only this repo and the infra; what else sleeps can go on sleeping
+	if _, known := repos[m.name]; !known {
+		wakeFor = infraOnly
+	}
+	if n, err := k.requestWake(wakeFor); err != nil {
+		return err
+	} else if n > 0 {
+		step("Wake what this needs")
+		if err := k.awaitWake(output); err != nil {
+			return err
+		}
+	}
+	vars, err := k.variables()
+	if err != nil {
+		return err
+	}
+	vars["PLOCEUS_NAMESPACE"], vars["PLOCEUS_NAME"], vars["PLOCEUS_DOMAIN"] = k.ns, m.name, domain
+	vars["PLOCEUS_GIT_COMMIT"] = commit
+	fmt.Fprintf(output, "%d images, %d deploy commands\n", len(m.build), len(m.deploy))
+	if err := m.ensureInfra(k, vars); err != nil {
+		return err
+	}
+	for _, name := range sorted(m.build) {
+		if stopping.Load() {
+			return errStopped
+		}
+		step("Build " + name)
+		if err := m.buildImage(k, name, m.build[name], vars); err != nil {
+			return fmt.Errorf("build %s: %w", name, err)
+		}
+	}
+	if stopping.Load() {
+		return errStopped
+	}
+	args := []string{"bash", "-c", deployScript, "deploy"}
+	for i, command := range m.deploy {
+		args = append(args, m.deployNames[i], command)
+	}
+	var log bytes.Buffer
+	cmd := k.toolbox([]string{"-v", m.dir + ":/src:ro"}, vars, args...)
+	cmd.Stdout, cmd.Stderr = io.MultiWriter(output, &log), output
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("deploy command: %w", err)
+	}
+	created, resources := now(), appliedResources(log.String())
+	if repos, err := k.repos(); err == nil && repos[m.name].Created != "" {
+		created = repos[m.name].Created
+	}
+	if err := k.recordRepo(m.name, &repoRecord{Commit: commit, Ref: o.shown(), Created: created, At: now(),
+		Manifest: m.text, Resources: resources}); err != nil {
+		return err
+	}
+	step("Wait until it runs")
+	return k.awaitReady(output, resources)
+}
+
+// toolbox runs a command in the image that holds kubectl, kustomize, helm and envsubst, with the developer's credentials.
+func (k kube) toolbox(mounts []string, vars map[string]string, command ...string) *exec.Cmd {
+	args := []string{"run", "--rm", "--network", env("PLOCEUS_NETWORK", "ploceus"),
+		"-v", strings.TrimSuffix(k.config, ".yaml") + ".toolbox.yaml:/kubeconfig:ro", "-e", "KUBECONFIG=/kubeconfig"}
+	args = append(args, mounts...)
+	environ := k.environ()
+	for name, value := range vars { // values travel through the environment, not the process list
+		args = append(args, "-e", name)
+		environ = append(environ, name+"="+value)
+	}
+	cmd := exec.Command("docker", append(append(args, toolboxImage), command...)...)
+	cmd.Env = environ
+	return cmd
+}
+
+// variables reads the secret that External Secrets fills from the vault.
+func (k kube) variables() (map[string]string, error) {
+	vars := map[string]string{}
+	if len(cfg.Variables) == 0 {
+		return vars, nil
+	}
+	var s struct{ Data map[string]string }
+	if err := k.get(&s, "secret", "ploceus-variables"); err != nil {
+		return nil, err
+	}
+	for name, v := range s.Data {
+		b, err := base64.StdEncoding.DecodeString(v)
+		if err != nil {
+			return nil, err
+		}
+		vars[name] = string(b)
+	}
+	return vars, nil
+}
+
+// buildImage builds on the cluster and exports the image by digest: unchanged content means no new rollout.
+func (m *manifest) buildImage(k kube, name string, b buildSpec, vars map[string]string) error {
+	repo := k.ns + "/" + strings.ToLower(m.name) + "-" + strings.ToLower(name)
+	meta := filepath.Join(home(), fmt.Sprintf("build-%d.json", os.Getpid()))
+	defer os.Remove(meta)
+	environ := append(k.environ(), "BUILDX_CONFIG="+filepath.Join(home(), "buildx"))
+	create := exec.Command("docker", "buildx", "create", "--name", "ploceus", "--driver", "remote", builder)
+	create.Env = environ
+	if out, err := create.CombinedOutput(); err != nil && !strings.Contains(string(out), "existing instance") {
+		return fmt.Errorf("%s", out)
+	}
+	context := filepath.Join(m.dir, b.context)
+	args := []string{"buildx", "--builder", "ploceus", "build", context, "-f", filepath.Join(context, b.dockerfile),
+		"--provenance=false", "--metadata-file", meta, "--progress=plain",
+		"--output", "type=image,push=true,name=" + registry + "/" + repo + ":dev"}
+	if b.target != "" {
+		args = append(args, "--target", b.target)
+	}
+	for _, a := range b.args {
+		args = append(args, "--build-arg", os.Expand(a, func(v string) string { return vars[v] }))
+	}
+	cmd := exec.Command("docker", args...)
+	cmd.Env = environ
+	if err := stream(cmd); err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(meta)
+	if err != nil {
+		return err
+	}
+	var result struct {
+		Digest string `json:"containerimage.digest"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil || result.Digest == "" {
+		return fmt.Errorf("no digest in build result: %v", err)
+	}
+	prefix := "PLOCEUS_BUILD_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_"
+	vars[prefix+"REGISTRY"], vars[prefix+"REPOSITORY"], vars[prefix+"SHA"] = registry, repo, result.Digest
+	vars[prefix+"IMAGE"] = registry + "/" + repo + "@" + result.Digest
+	return nil
+}

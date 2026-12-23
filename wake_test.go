@@ -1,0 +1,138 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// cluster simulates nodes on which every started workload really uses memory, whatever it requested.
+type cluster struct {
+	work  []workload
+	nodes []node
+	real  float64 // MiB each start really takes
+	took  map[string]time.Time
+}
+
+func newCluster(envs, apps int, nodes ...node) *cluster {
+	c := &cluster{nodes: nodes, real: 600, took: map[string]time.Time{}}
+	for e := range envs {
+		for i := range apps + 1 {
+			var w workload
+			zero := 0
+			w.Kind, w.Spec.Replicas = "Deployment", &zero
+			w.Metadata.Namespace, w.Metadata.Name = fmt.Sprintf("env%d", e), fmt.Sprintf("app%d", i)
+			w.Metadata.Annotations = map[string]string{replicasKey: "1", queuedKey: start.Add(time.Duration(e) * time.Second).Format(time.RFC3339)}
+			if i == 0 {
+				w.Metadata.Name, w.Metadata.Annotations["meta.helm.sh/release-name"] = "db", infraRelease
+			}
+			c.work = append(c.work, w)
+		}
+	}
+	return c
+}
+
+var start = time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC)
+
+// run plays the plan for a while; a start is ready after 20 seconds. It returns the most simultaneous starts and the fullest node.
+func (c *cluster) run(t *testing.T, slots, rounds int) (simultaneous int, fullest float64, last wakePlan) {
+	t.Helper()
+	for r := range rounds {
+		now := start.Add(time.Duration(r) * 5 * time.Second)
+		starting := 0
+		for i := range c.work {
+			w := &c.work[i]
+			if at, ok := c.took[w.id()]; ok && now.Sub(at) >= 20*time.Second {
+				w.Status.ReadyReplicas = 1
+			} else if ok {
+				starting++
+			}
+		}
+		last = planWake(c.work, c.nodes, slots, now)
+		for _, s := range last.settled {
+			delete(c.find(s.id()).Metadata.Annotations, wakingKey)
+		}
+		for _, s := range last.release {
+			w, one := c.find(s.id()), 1
+			w.Spec.Replicas = &one
+			w.Metadata.Annotations = map[string]string{wakingKey: now.Format(time.RFC3339), "meta.helm.sh/release-name": w.Metadata.Annotations["meta.helm.sh/release-name"]}
+			c.took[w.id()] = now
+			starting++
+			for i := range c.nodes { // the scheduler looks at requests, so take the first node
+				c.nodes[i].memUsed += c.real
+				break
+			}
+			if !w.infra() {
+				if db := c.find(w.Metadata.Namespace + "/Deployment/db"); db.Status.ReadyReplicas == 0 {
+					t.Fatalf("%s started before its database was ready", w.id())
+				}
+			}
+		}
+		simultaneous = max(simultaneous, starting)
+		for _, n := range c.nodes {
+			fullest = max(fullest, n.memUsed/n.memTotal)
+		}
+	}
+	return simultaneous, fullest, last
+}
+
+func (c *cluster) find(id string) *workload {
+	for i := range c.work {
+		if c.work[i].id() == id {
+			return &c.work[i]
+		}
+	}
+	panic(id)
+}
+
+func TestWakeStormStaysWithinSlotsAndRoom(t *testing.T) {
+	big := newCluster(20, 4, node{name: "a", memTotal: 100000, cpuTotal: 8})
+	simultaneous, _, _ := big.run(t, 4, 400)
+	if len(big.took) != 100 || simultaneous != 4 {
+		t.Errorf("room for all: %d of 100 started, %d at once (want 4)", len(big.took), simultaneous)
+	}
+
+	small := newCluster(20, 4, node{name: "a", memTotal: 8192, cpuTotal: 8, memUsed: 3000})
+	_, fullest, last := small.run(t, 4, 400)
+	if len(small.took) == 0 || len(small.took) == 100 || fullest > 1 {
+		t.Errorf("small node: %d started, fullest %.0f%%", len(small.took), 100*fullest)
+	}
+	for _, m := range last.messages {
+		if !strings.Contains(m, "no node has room") && !strings.HasPrefix(m, "waits for db") {
+			t.Errorf("unclear reason: %q", m)
+		}
+	}
+	t.Logf("small node: %d of 100 started, fullest %.0f%%; starting all at once would need %.0f%%", len(small.took), 100*fullest, 100*(3000+100*small.real)/8192)
+}
+
+func TestWakeIsFairAndCareful(t *testing.T) {
+	c := newCluster(3, 1, node{name: "a", memTotal: 100000, cpuTotal: 8})
+	if p := planWake(c.work, c.nodes, 1, start); len(p.release) != 1 || p.release[0].id() != "env0/Deployment/db" {
+		t.Errorf("first come, first served, infra first: %+v", p.release)
+	}
+	if p := planWake(c.work, nil, 4, start); len(p.release) != 1 {
+		t.Errorf("without measurements one at a time, got %d", len(p.release))
+	}
+	hot := []node{{name: "a", memTotal: 100000, cpuTotal: 8, cpuUsed: 7}}
+	if p := planWake(c.work, hot, 4, start); len(p.release) != 0 || !strings.Contains(p.messages["env0/Deployment/db"], "88% CPU") {
+		t.Errorf("busy CPU must hold: %d released, %q", len(p.release), p.messages["env0/Deployment/db"])
+	}
+	c.find("env0/Deployment/db").Metadata.Annotations = map[string]string{wakingKey: start.Format(time.RFC3339), "meta.helm.sh/release-name": infraRelease}
+	one := 1
+	c.find("env0/Deployment/db").Spec.Replicas = &one
+	if p := planWake(c.work, c.nodes, 1, start.Add(time.Minute)); len(p.release) != 0 {
+		t.Errorf("the only slot is taken, got %+v", p.release)
+	}
+	if p := planWake(c.work, c.nodes, 1, start.Add(stuckAfter)); len(p.release) != 1 || p.release[0].Metadata.Namespace != "env1" {
+		t.Errorf("a stuck start must not block other environments: %+v", p.release)
+	}
+}
+
+func TestQuantity(t *testing.T) {
+	for text, want := range map[string]float64{"512Mi": 512 << 20, "2Gi": 2 << 30, "250m": 0.25, "1500000000n": 1.5, "3": 3, "": 0} {
+		if got := quantity(text); got != want {
+			t.Errorf("%q = %v, want %v", text, got, want)
+		}
+	}
+}

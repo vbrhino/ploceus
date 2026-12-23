@@ -1,0 +1,109 @@
+# Namespace for infra that all environments use together; developers may only see what runs there.
+apiVersion: v1
+kind: Namespace
+metadata: {name: ploceus-shared}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: shared-state, namespace: ploceus-shared}
+rules:
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-shared], verbs: [get]}
+  - {apiGroups: [""], resources: [services, pods], verbs: [get, list]}
+  - {apiGroups: [""], resources: [pods/portforward], verbs: [get, create]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: shared-state, namespace: ploceus-shared}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: shared-state}
+subjects: [{apiGroup: rbac.authorization.k8s.io, kind: Group, name: "system:serviceaccounts"}]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: janitor, namespace: ploceus-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: ploceus-janitor}
+rules:
+  - {apiGroups: [""], resources: [namespaces], verbs: [get, list, delete]}
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity], verbs: [get]}
+  - {apiGroups: [apps], resources: [deployments, statefulsets], verbs: [get, list, patch]}
+  - {apiGroups: ["", metrics.k8s.io], resources: [nodes], verbs: [get, list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: ploceus-janitor}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: ploceus-janitor}
+subjects: [{kind: ServiceAccount, name: janitor, namespace: ploceus-system}]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: janitor, namespace: ploceus-system}
+spec:
+  schedule: "*/10 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          serviceAccountName: janitor
+          restartPolicy: Never
+          containers:
+            - {name: janitor, image: PLOCEUS_IMAGE, args: [janitor], env: [{name: HOME, value: /tmp}], resources: {limits: {memory: 256Mi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: waker, namespace: ploceus-system}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: waker}}
+  template:
+    metadata: {labels: {app: waker}}
+    spec:
+      serviceAccountName: janitor
+      containers:
+        - {name: waker, image: PLOCEUS_IMAGE, args: [waker], env: [{name: HOME, value: /tmp}], resources: {requests: {memory: 64Mi}, limits: {memory: 256Mi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: webhook, namespace: ploceus-system}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: webhook}}
+  template:
+    metadata: {labels: {app: webhook}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: webhook
+          image: PLOCEUS_IMAGE
+          args: [webhook]
+          env: [{name: PLOCEUS_DOMAIN, value: ploceus.localhost}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8443, scheme: HTTPS}, periodSeconds: 2}
+          resources: {requests: {memory: 16Mi}, limits: {memory: 64Mi}}
+          volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
+      volumes: [{name: tls, secret: {secretName: webhook-tls, defaultMode: 0444}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: webhook, namespace: ploceus-system}
+spec: {selector: {app: webhook}, ports: [{port: 443, targetPort: 8443}]}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata: {name: ploceus}
+webhooks:
+  - name: mutate.ploceus.dev
+    admissionReviewVersions: [v1]
+    sideEffects: None
+    failurePolicy: Fail
+    timeoutSeconds: 5
+    namespaceSelector: {matchLabels: {ploceus.dev/env: "true"}}
+    clientConfig: {service: {name: webhook, namespace: ploceus-system, path: /mutate}, caBundle: CA_BUNDLE}
+    rules:
+      - {apiGroups: [networking.k8s.io], apiVersions: [v1], resources: [ingresses], operations: [CREATE, UPDATE]}
+      - {apiGroups: [""], apiVersions: [v1], resources: [persistentvolumeclaims], operations: [CREATE]}

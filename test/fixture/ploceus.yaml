@@ -1,0 +1,7 @@
+name: hello
+build:
+  service: {context: .}
+deploy:
+  - name: Fill in the image and the token
+    command: cd k8s && envsubst < app.yaml > app.tmp && mv app.tmp app.yaml
+  - kubectl apply -f k8s

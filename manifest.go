@@ -1,0 +1,189 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+
+	"sigs.k8s.io/yaml"
+)
+
+type manifest struct {
+	dir         string
+	name        string
+	build       map[string]buildSpec
+	deploy      []string
+	deployNames []string
+	text        string
+	infra       *needs // nil when the repo says nothing about infra
+	dev         map[string]map[string]any
+	issues      []string
+}
+
+type buildSpec struct {
+	context, dockerfile, target string
+	args                        []string
+}
+
+func load(dir string) (*manifest, error) {
+	if dir == "" {
+		return nil, errors.New("missing project directory")
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "ploceus.yaml"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("no ploceus.yaml in %s", filepath.Base(dir))
+	}
+	if err != nil {
+		return nil, err
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("ploceus.yaml: %w", err)
+	}
+	m := &manifest{dir: dir, name: filepath.Base(dir), build: map[string]buildSpec{}, dev: map[string]map[string]any{}}
+	if s, ok := doc["name"].(string); ok {
+		m.name = s
+	}
+	m.text = string(raw)
+	for key, value := range doc {
+		switch key {
+		case "name":
+		case "infra":
+			m.parseInfra(value)
+		case "build":
+			m.parseBuild(value)
+		case "deploy":
+			m.parseDeploy(value)
+		case "dev":
+			for name, spec := range object(value) {
+				m.dev[name] = object(spec)
+			}
+		default:
+			m.issue("section %q is not supported", key)
+		}
+	}
+	sort.Strings(m.issues)
+	return m, nil
+}
+
+func (m *manifest) issue(format string, args ...any) {
+	m.issues = append(m.issues, fmt.Sprintf(format, args...))
+}
+
+func (m *manifest) parseInfra(value any) {
+	raw, err := yaml.Marshal(value)
+	if err == nil {
+		m.infra = &needs{}
+		err = yaml.UnmarshalStrict(raw, m.infra)
+	}
+	switch {
+	case err != nil:
+		m.issue("infra: %v", err)
+	case m.infra.Needs == nil:
+		m.issue("infra has no needs; use needs: [] to drop everything")
+	case slices.ContainsFunc(m.infra.Own, func(name string) bool { return !slices.Contains(m.infra.Needs, name) }):
+		m.issue("infra.own may only name components that are also in needs")
+	case !versionRule.MatchString(m.infra.Version):
+		m.issue("invalid infra version %q", m.infra.Version)
+	}
+}
+
+func (m *manifest) parseBuild(value any) {
+	for name, spec := range object(value) {
+		b := buildSpec{context: ".", dockerfile: "Dockerfile"}
+		if s, ok := spec.(string); ok {
+			b.context = s
+		}
+		for key, v := range object(spec) {
+			switch key {
+			case "context":
+				b.context = fmt.Sprint(v)
+			case "dockerfile":
+				b.dockerfile = fmt.Sprint(v)
+			case "target":
+				b.target = fmt.Sprint(v)
+			case "args":
+				for k, a := range object(v) {
+					b.args = append(b.args, fmt.Sprintf("%s=%v", k, a))
+				}
+				for _, a := range list(v) {
+					b.args = append(b.args, fmt.Sprint(a))
+				}
+				sort.Strings(b.args)
+			default:
+				m.issue("build.%s.%s is not supported", name, key)
+			}
+		}
+		m.build[name] = b
+	}
+}
+
+func (m *manifest) parseDeploy(value any) {
+	commands := list(value)
+	for key, v := range object(value) {
+		switch key {
+		case "commands":
+			commands = list(v)
+		default:
+			m.issue("deploy.%s is not supported", key)
+		}
+	}
+	for _, c := range commands {
+		line, ok := c.(string)
+		if !ok {
+			line, ok = object(c)["command"].(string)
+		}
+		if !ok {
+			m.issue("deploy command %v is not supported", c)
+			continue
+		}
+		name, ok := object(c)["name"].(string)
+		if !ok {
+			name = strings.SplitN(line, "\n", 2)[0]
+		}
+		m.deploy, m.deployNames = append(m.deploy, line), append(m.deployNames, name)
+	}
+}
+
+func check(out io.Writer, dirs []string) error {
+	ok := 0
+	for _, dir := range dirs {
+		m, err := load(dir)
+		if err != nil {
+			fmt.Fprintf(out, "ERROR %s: %v\n", dir, err)
+			continue
+		}
+		verdict := "OK   "
+		if len(m.issues) == 0 {
+			ok++
+		} else {
+			verdict = "FIX  "
+		}
+		fmt.Fprintf(out, "%s %s (build %d, deploy %d, dev %d) %s\n", verdict, filepath.Base(m.dir),
+			len(m.build), len(m.deploy), len(m.dev), strings.Join(m.issues, "; "))
+	}
+	fmt.Fprintf(out, "%d of %d can be deployed\n", ok, len(dirs))
+	return nil
+}
+
+func object(v any) map[string]any { o, _ := v.(map[string]any); return o }
+func list(v any) []any            { l, _ := v.([]any); return l }
+
+func without(o map[string]any, key string) map[string]any {
+	c := map[string]any{}
+	for k, v := range o {
+		if k != key {
+			c[k] = v
+		}
+	}
+	return c
+}

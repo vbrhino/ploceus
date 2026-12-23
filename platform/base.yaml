@@ -1,0 +1,54 @@
+apiVersion: v1
+kind: Namespace
+metadata: {name: ploceus-system}
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: ploceus}
+provisioner: rancher.io/local-path
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: buildkit, namespace: ploceus-system}
+data:
+  buildkitd.toml: |
+    [registry."registry.local:5000"]
+      http = true
+    [worker.oci]
+      gc = true
+      maxUsedSpace = "10GB"
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: buildkit, namespace: ploceus-system}
+spec:
+  serviceName: buildkit
+  selector: {matchLabels: {app: buildkit}}
+  template:
+    metadata: {labels: {app: buildkit}}
+    spec:
+      hostAliases: [{ip: 172.30.77.10, hostnames: [registry.local]}]
+      containers:
+        - name: buildkit
+          image: moby/buildkit:v0.27.0
+          args: [--addr, "tcp://0.0.0.0:1234", --addr, "unix:///run/buildkit/buildkitd.sock"]
+          securityContext: {privileged: true}
+          readinessProbe: {exec: {command: [buildctl, debug, workers]}, periodSeconds: 3}
+          resources: {requests: {memory: 128Mi}, limits: {memory: 1Gi}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/buildkit}
+            - {name: cache, mountPath: /var/lib/buildkit}
+      volumes: [{name: config, configMap: {name: buildkit}}]
+  volumeClaimTemplates:
+    - metadata: {name: cache}
+      spec: {accessModes: [ReadWriteOnce], storageClassName: ploceus, resources: {requests: {storage: 10Gi}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: buildkit, namespace: ploceus-system}
+spec:
+  type: NodePort
+  selector: {app: buildkit}
+  ports: [{port: 1234, nodePort: 31234}]

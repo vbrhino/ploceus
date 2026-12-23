@@ -1,0 +1,3 @@
+repos:
+  - {name: demo-api, path: demo/demo-api}
+  - {name: demo-web, path: demo/demo-web}

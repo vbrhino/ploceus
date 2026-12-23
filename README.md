@@ -1,0 +1,80 @@
+# Ploceus
+
+Development environments on plain Kubernetes. Every developer gets namespaces of their own, every repository says what it needs, and waking up a team doesn't bring the cluster down.
+
+> **Early.** It runs against a local cluster only and refuses any other API server. There is no login or multi-user UI yet. Commands and the manifest can still change.
+
+## What it does
+
+- **Deploy a repository** from the command line or a web catalog: infra first, then build in the cluster, then your own deploy commands. It reports "Done" only when the application really runs, and names the cause when it doesn't.
+- **Infra on demand.** A repository lists what it needs; only that is installed, in the latest or a pinned version. Parts that environments can use together run once for everyone.
+- **Sleep and wake.** Idle environments sleep. Waking goes through one queue for the whole cluster: infra first, a few at a time, and only while a node has room by measured use. You see why you wait.
+- **Work on your own machine.** Every service of an environment on `localhost`, and your service running locally with the variables it has in the cluster.
+- **Small permissions.** No agent on the nodes. A developer's credentials reach their own namespace and the shared infra, nothing else.
+
+## Try it
+
+You need Docker with about 4 GB of memory, Go, `kubectl`, `helm`, `jq` and `openssl`.
+
+```bash
+git clone https://github.com/vbrhino/ploceus && cd ploceus
+./local/up.sh                                  # a local cluster in Docker, with a registry
+./ploceus env create demo --owner me
+./ploceus deploy local/demo/demo-api -n demo
+./ploceus deploy local/demo/demo-web -n demo
+./ploceus status -n demo                       # shows the addresses
+./ploceus ui                                   # http://127.0.0.1:18090
+./local/down.sh                                # removes the cluster and everything in it
+```
+
+## ploceus.yaml
+
+```yaml
+name: shop
+infra:
+  needs: [postgres, redis]     # components of your infra chart
+build:
+  service: {context: .}
+deploy:
+  - name: Set the image
+    command: cd k8s && kustomize edit set image service=${PLOCEUS_BUILD_SERVICE_IMAGE}
+  - name: Apply
+    command: kubectl apply -k k8s
+```
+
+Ingress hosts get a name by themselves: `http://<name>-<namespace>.<domain>`. The infra chart is a normal Helm chart in which every component can be switched on by itself; [demo-infra](local/infra/demo-infra) is an example.
+
+## Every day
+
+| Goal | Command |
+|---|---|
+| Deploy the last commit | `ploceus push -n demo` |
+| Do that for every new commit | `ploceus push --watch` |
+| All services on localhost | `ploceus connect -n demo` |
+| Run a service here, against the environment | `ploceus run demo-api -n demo -- <command>` |
+| The same from an IDE | `ploceus run demo-api -n demo --env-file .env` |
+| Sleep, wake | `ploceus sleep -n demo`, `ploceus wake -n demo` |
+
+`run` translates addresses in the variables and in the Spring configuration of the repository to `localhost`. On Java 18 and later, services are also found by their own name.
+
+## Settings
+
+`~/.config/ploceus/config.yaml`, or the file in `PLOCEUS_CONFIG`:
+
+```yaml
+catalogs: [~/work/catalog.yaml]                # files that list the repositories
+infraChart: oci://registry.example/infra/chart
+secretStore: vault                             # ClusterSecretStore for the variables
+variables: {API_TOKEN: api-token}              # variable: key in that store
+```
+
+## Tests
+
+```bash
+go test ./...
+./test/e2e.sh        # against the local cluster
+```
+
+## License
+
+[Apache License 2.0](LICENSE)

@@ -1,0 +1,20 @@
+apiVersion: v2
+name: demo-infra
+description: Example of a shared infra chart; every component can be switched on by itself
+version: 1.4.0
+annotations:
+  # What a component needs itself. Separate rules by whitespace, targets by comma.
+  ploceus.dev/requires: db-seed=postgres
+  # What environments can use together without disturbing each other: component=service[,service].
+  ploceus.dev/shared: jaeger=jaeger keycloak=keycloak mocks=mocks flagd=flagd
+dependencies:
+  - {name: standin, alias: postgres, version: 1.0.0, repository: "file://../standin", condition: postgres.enabled}
+  - {name: standin, alias: redis, version: 1.0.0, repository: "file://../standin", condition: redis.enabled}
+  - {name: standin, alias: rabbitmq, version: 1.0.0, repository: "file://../standin", condition: rabbitmq.enabled}
+  - {name: standin, alias: activemq, version: 1.0.0, repository: "file://../standin", condition: activemq.enabled}
+  - {name: standin, alias: opensearch, version: 1.0.0, repository: "file://../standin", condition: opensearch.enabled}
+  - {name: standin, alias: flagd, version: 1.0.0, repository: "file://../standin", condition: flagd.enabled}
+  - {name: standin, alias: jaeger, version: 1.0.0, repository: "file://../standin", condition: jaeger.enabled}
+  - {name: standin, alias: keycloak, version: 1.0.0, repository: "file://../standin", condition: keycloak.enabled}
+  - {name: standin, alias: mocks, version: 1.0.0, repository: "file://../standin", condition: mocks.enabled}
+  - {name: standin, alias: db-seed, version: 1.0.0, repository: "file://../standin", condition: db-seed.enabled}

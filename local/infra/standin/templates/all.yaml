@@ -1,0 +1,30 @@
+{{- if .Values.job }}
+apiVersion: batch/v1
+kind: Job
+metadata: {name: {{ .Values.service }}-{{ .Release.Revision }}}
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers: [{name: job, image: busybox, command: [sh, -c, "until nc -z {{ .Values.waitFor }}; do sleep 1; done"]}]
+{{- else }}
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: {{ .Values.service }}}
+spec:
+  selector: {matchLabels: {app: {{ .Values.service }}}}
+  template:
+    metadata: {labels: {app: {{ .Values.service }}}}
+    spec:
+      terminationGracePeriodSeconds: 0
+      containers:
+        - name: standin
+          image: busybox
+          command: [httpd, -f, -p, "{{ .Values.port }}"]
+          readinessProbe: {tcpSocket: {port: {{ .Values.port }}}, initialDelaySeconds: 3, periodSeconds: 1}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ .Values.service }}}
+spec: {selector: {app: {{ .Values.service }}}, ports: [{port: {{ .Values.port }}}]}
+{{- end }}

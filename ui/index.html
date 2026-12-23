@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Ploceus</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header id="bar">
+  <a class="logo" href="#/"><img src="icon.svg" alt="" width="30" height="30">Ploceus</a>
+  <div id="nshead"></div>
+  <nav aria-label="Panels">
+    <button type="button" data-panel="catalog" aria-expanded="false" aria-controls="drawer">Catalog</button>
+    <button type="button" data-panel="local" aria-expanded="false" aria-controls="drawer">Local</button>
+    <button type="button" data-panel="help" aria-expanded="false" aria-controls="drawer">Help</button>
+  </nav>
+  <div id="actions"></div>
+</header>
+<div id="app"></div>
+<div id="scrim"></div>
+<aside id="drawer" tabindex="-1" inert></aside>
+<p id="error" role="alert" hidden></p>
+<dialog id="dialog"></dialog>
+<dialog id="sheet"></dialog>
+</body>
+</html>
