@@ -8,6 +8,10 @@ import (
 // schemaOf describes a Go type as JSON Schema, so what a tool says and what it answers can't drift apart. A field
 // without omitempty is required; the tags doc and enum explain it.
 func schemaOf(t reflect.Type) map[string]any {
+	if t == reflect.TypeFor[outside]() {
+		text := map[string]any{"outside_text": map[string]any{"type": "string"}}
+		return map[string]any{"type": "object", "properties": text, "required": []string{"outside_text"}, "additionalProperties": false}
+	}
 	switch t.Kind() {
 	case reflect.Pointer:
 		return schemaOf(t.Elem())

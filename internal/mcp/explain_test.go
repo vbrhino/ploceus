@@ -169,6 +169,22 @@ func TestExplainOfOneWorkloadLeavesOutInfraItDoesNotNeed(t *testing.T) {
 	}
 }
 
+// Catches: the sentence of kubectl about a removed container shown as the log, also when neither log can be read.
+func TestExplainGivesTheLinesRightAfterACrash(t *testing.T) {
+	cluster(t)
+	var objects []string
+	for _, name := range []string{"ended", "lost"} {
+		objects = append(objects, `{"kind":"Deployment","metadata":{"name":"`+name+`","uid":"`+name+`"},"spec":{"replicas":1},"status":{}}`,
+			`{"kind":"Pod","metadata":{"name":"`+name+`-a-1","ownerReferences":[{"uid":"`+name+`"}]},"status":{"containerStatuses":[{"name":"c","restartCount":1,"state":{"terminated":{"exitCode":1}}}]}}`)
+	}
+	put(t, "all", `{"items":[`+strings.Join(objects, ",")+`]}`)
+	put(t, "logs", "fatal: no table orders\n")
+	got, err := explain(inExplain{Namespace: "alpha"})
+	if err != nil || len(got.Problems) != 2 || got.Problems[0].Log != "fatal: no table orders" || got.Problems[1].Log != "" {
+		t.Errorf("%v %+v", err, got.Problems)
+	}
+}
+
 // published is a schema as a client reads it.
 func published(t *testing.T, schema map[string]any) (read map[string]any) {
 	t.Helper()

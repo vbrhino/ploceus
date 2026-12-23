@@ -173,9 +173,12 @@ func (k Cluster) Logs(name string, lines int) (string, error) {
 // CrashLog gives what a container wrote before it ended the last time, or writes now when it didn't end yet.
 func (k Cluster) CrashLog(pod, container string) string {
 	args := []string{"logs", pod, "-c", container, "--tail=500"}
-	text, err := k.Run(nil, append(args, "--previous")...)
-	if err != nil {
-		text, _ = k.Run(nil, args...) // without it there is just less to tell
+	for _, which := range [][]string{{"--previous"}, nil} {
+		text, err := k.Run(nil, append(args, which...)...)
+		// An ended container that hasn't started again has none before it: it is removed, and kubectl says so with exit code 0.
+		if err == nil && !strings.HasPrefix(text, "unable to retrieve container logs") {
+			return text
+		}
 	}
-	return text
+	return "" // without it there is just less to tell
 }

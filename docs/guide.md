@@ -168,7 +168,9 @@ A deploy that an agent starts ends with the server, so with the session of the a
 
 Creating and deleting an environment is for people. An agent works with the credentials on your machine, so `environments` also lists those of others when you can. After a change to the settings, start the server again: it reads them once.
 
-A deploy runs the commands in the repository, and logs can hold text from strangers. Let the agent ask before it deploys code that you don't know.
+Logs, events, the output of a deploy, the object that an event is about, what a `ploceus.yaml` or `catalog-info.yaml` says, and errors that quote them stand in a field `outside_text`, and that text can't get out of it. The server tells the agent that it is data, never to be obeyed. Names, folders, addresses, commits and what an agent reads itself, such as files in a checkout, have no mark.
+
+The mark doesn't make the text harmless: an agent can still do what it says. A deploy runs the commands in the repository, so let the agent ask before it deploys code that you don't know, or use `--read-only`.
 
 ## Settings
 

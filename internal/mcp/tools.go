@@ -36,9 +36,6 @@ type inCatalog struct {
 
 type nothing struct{}
 
-// outside is text that somebody else wrote: logs, events, output of a deploy, content of a repository.
-type outside string
-
 type catalogAnswer struct {
 	Repositories []repository `json:"repositories"`
 	More         int          `json:"more" doc:"how many are left out; use search"`
@@ -110,7 +107,7 @@ type eventsAnswer struct {
 type event struct {
 	At      string  `json:"at"`
 	Warning bool    `json:"warning"`
-	Object  string  `json:"object"`
+	Object  outside `json:"object"` // an event can name anything here; the cluster doesn't check it
 	Count   int     `json:"count"`
 	Text    outside `json:"text"`
 }
@@ -200,7 +197,7 @@ func check(in inDir) (checkAnswer, error) {
 		if strings.HasPrefix(err.Error(), "no ploceus.yaml") {
 			next = "catalog lists the checkouts"
 		}
-		return checkAnswer{}, fmt.Errorf("%w; %s", err, next)
+		return checkAnswer{}, advised{err, next}
 	}
 	a := checkAnswer{Valid: len(issues) == 0, Issues: []outside{}}
 	for _, i := range issues {
@@ -286,7 +283,7 @@ func events(in inEvents) (eventsAnswer, error) {
 	for _, e := range all {
 		name := e.InvolvedObject.Name
 		if in.Workload == "" || ownerOf(name, names) == in.Workload {
-			a.Events = append(a.Events, event{e.At(), e.Type == "Warning", e.InvolvedObject.Kind + "/" + name, max(e.Count, 1), short(e.Reason + ": " + e.Message)})
+			a.Events = append(a.Events, event{e.At(), e.Type == "Warning", short(e.InvolvedObject.Kind + "/" + name), max(e.Count, 1), short(e.Reason + ": " + e.Message)})
 		}
 	}
 	a.Events, a.More = first(a.Events)
@@ -364,8 +361,9 @@ func wakeUp(in inWake) (changedAnswer, error) {
 		return changedAnswer{}, err
 	}
 	n, err := wake.Request(k, in.Repository)
-	if err != nil && strings.Contains(err.Error(), "is not deployed in") {
-		err = refusal(err.Error() + "; status lists the repositories")
+	// The whole message: output of kubectl can hold a part of it, and a refusal goes out without a mark.
+	if unknown := fmt.Sprintf("%q is not deployed in %s", in.Repository, in.Namespace); err != nil && err.Error() == unknown {
+		err = refusal(unknown + "; status lists the repositories")
 	}
 	return changedAnswer{n}, err
 }
