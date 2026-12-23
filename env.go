@@ -82,7 +82,7 @@ func envCreate(out io.Writer, ns, owner string, own map[string]string) error {
 	if len(cfg.Variables) == 0 {
 		return finish(out, k, ns, owner, p)
 	}
-	if _, err := k.in(ns).run(nil, "wait", "--for=condition=Ready", "externalsecret/ploceus-variables", "--timeout=60s"); err != nil {
+	if _, err := k.in(ns).run(nil, "wait", "--for=condition=Ready", "externalsecret/ploceus-variables", "--timeout=150s"); err != nil {
 		return fmt.Errorf("vault variables did not arrive: %w", err)
 	}
 	return finish(out, k, ns, owner, p)

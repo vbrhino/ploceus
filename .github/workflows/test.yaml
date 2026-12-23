@@ -55,7 +55,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: cover-e2e, path: .state/cover, include-hidden-files: true, retention-days: 1}
       - if: failure()
-        run: docker exec ploceus-k3s kubectl get pods,events -A | tail -150
+        run: docker exec ploceus-k3s sh -c "kubectl get pods,externalsecrets,events -A | tail -150; kubectl -n external-secrets logs deploy/external-secrets --tail=60"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: e2e-output, path: .state/test/*.out, include-hidden-files: true, retention-days: 7}

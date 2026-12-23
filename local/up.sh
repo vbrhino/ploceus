@@ -24,7 +24,7 @@ kubectl get nodes
 
 kubectl apply -f platform/base.yaml >/dev/null
 helm upgrade --install external-secrets external-secrets --repo https://charts.external-secrets.io --version 3.0.0 \
-  -n external-secrets --create-namespace --set webhook.create=true --wait --timeout 4m >/dev/null &
+  -n external-secrets --create-namespace --set webhook.create=true --set concurrent=5 --wait --timeout 4m >/dev/null &
 eso=$!
 kubectl -n ploceus-system rollout status statefulset/buildkit --timeout=180s
 
