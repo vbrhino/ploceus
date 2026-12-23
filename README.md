@@ -30,24 +30,13 @@ Ploceus gives every developer their own environment, and lets them wake only as 
 
 ![Ploceus on your machine deploys, sleeps and wakes your environment in the cluster. Traffic for one service comes to your machine, the other services are on localhost.](site/how-it-works.svg)
 
-## Compared to Okteto
+## Why not something else?
 
-Okteto comes closest, and does more today. The difference: Ploceus is open source as a whole, including everything that runs in your cluster.
-
-| | Okteto | Ploceus |
-|---|---|---|
-| **Command line** | Open source, Apache 2.0 | Open source, Apache 2.0 |
-| **Platform in the cluster**: UI, builds, sleep, cleanup | Licence key; free up to 5 users, then per seat | Open source, Apache 2.0, no limit on users |
-| **On the nodes** | A daemonset, which can be turned off | Nothing |
-| **Working on a service** | In the cluster, your files are synced to it | On your laptop, with the real traffic |
-| **Waking up** | Also by opening the address | Through a queue that waits until a node has room |
-| **Sleep and cleanup** | Yes, set by an admin | Yes, set by an admin |
-| **Single sign-on, file sync, tests, previews per pull request** | Yes | [Not yet](ROADMAP.md) |
-| **Maturity** | Used in production | Early, local clusters only |
-
-**Other tools** solve a part of it. Telepresence, mirrord and Gefyra connect your laptop to an environment that already exists. Tilt, Skaffold and DevSpace give one developer a fast build loop.
-
-<sub>From the public documentation in December 2026. Corrections are welcome. Okteto is a trademark of its owner; Ploceus is not affiliated with it.</sub>
+| | |
+|---|---|
+| **Okteto** | comes closest and does more today, such as previews per pull request, file sync and single sign-on. Its command line is open source, its platform needs a licence. Ploceus is open source as a whole. |
+| **Telepresence, mirrord, Gefyra** | connect your laptop to an environment. Ploceus also creates it, fills it and cleans it up. |
+| **Tilt, Skaffold, DevSpace** | give one developer a fast build loop. Ploceus also protects the cluster that the team shares. |
 
 ## Try it
 
