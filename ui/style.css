@@ -24,7 +24,7 @@ input::placeholder{color:var(--soft)}
 /* top bar */
 #bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 20px;padding:12px 24px;background:var(--raised);border-bottom:1px solid var(--line)}
 .logo{display:flex;align-items:center;gap:10px;color:var(--text);font-size:18px;font-weight:700;text-decoration:none}
-#nshead{display:flex;align-items:center;gap:10px}#nshead select{font-weight:600;max-width:260px}
+#nshead{display:flex;align-items:center;gap:10px;min-width:0;max-width:100%}#nshead select{font-weight:600;max-width:min(260px,100%)}
 #nshead:empty,#actions:empty{display:none}
 #bar nav{display:flex;gap:4px;margin-left:auto}#bar nav button{border-color:transparent;background:none;color:var(--soft)}#bar nav button:hover{color:var(--text)}#bar nav button[aria-expanded=true]{color:var(--text);background:var(--sel)}
 #actions{display:flex;gap:8px}

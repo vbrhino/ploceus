@@ -49,7 +49,7 @@ service() {
   mkdir -p "$T/crash-$R"
   printf 'name: crash\ndeploy:\n  - kubectl create deployment crash --image=busybox:1.37 -- sh -c "exit 3"\n' > "$T/crash-$R/ploceus.yaml"
   $P deploy "$T/crash-$R" -n "$ns" > "$T/crash-$R.log" 2>&1 & local crash=$!
-  for i in $(seq 30); do grep -q 'exit code 3' "$T/crash-$R.log" && break; sleep 1; done
+  for _ in $(seq 30); do grep -q 'exit code 3' "$T/crash-$R.log" && break; sleep 1; done
   is "a crashing app is not reported as done, and the cause is named" "$(grep -c 'exit code 3' "$T/crash-$R.log" | sed 's/[1-9][0-9]*/yes/')$(grep -c Done "$T/crash-$R.log")" yes0
   kill $crash 2>/dev/null; wait $crash 2>/dev/null
   $P env delete "$ns" --yes >/dev/null; is "env delete" $? 0

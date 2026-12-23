@@ -2,15 +2,53 @@ name: test
 on:
   push: {branches: [main]}
   pull_request:
+  schedule: [{cron: "17 5 * * 1"}] # new vulnerabilities and base images show up without a commit
 permissions: {contents: read}
+concurrency: {group: "test-${{ github.ref }}", cancel-in-progress: true}
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod}
+      - run: git ls-files '*.sh' | xargs shellcheck -S warning
       - run: test -z "$(gofmt -l .)"
+      - run: go mod tidy -diff
       - run: go vet ./...
-      - run: go test ./...
-      - run: go test -race -short ./...
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix: {flags: ["", "-race -short"]}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - run: go test ${{ matrix.flags }} ./...
+  vulnerabilities:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with: {go-version-file: go.mod}
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env: {PLOCEUS_K3S_MEMORY: 10g}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - run: ./local/up.sh
+      - run: ./test/e2e.sh
+      - if: failure()
+        run: docker exec ploceus-k3s kubectl get pods,events -A | tail -150
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: e2e-output, path: .state/test/*.out, include-hidden-files: true, retention-days: 7}

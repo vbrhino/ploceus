@@ -1,0 +1,262 @@
+"use strict";
+/* Answers the API of ui.go from memory, for the demo. Time only moves when the UI asks something. */
+(() => {
+const minute = 60e3, hour = 60 * minute, day = 24 * hour;
+const iso = t => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
+const version = "1.4.0", domain = "ploceus.localhost:18088", sharedParts = ["keycloak"];
+
+// Ports and memory (MiB). The queue below assumes that every app asks more than the 4% a full node has left.
+const parts = { postgres: [5432, 256], redis: [6379, 64], rabbitmq: [5672, 192], opensearch: [9200, 900] };
+const repo = (name, description, needs, apps, branches = ["main"]) => ({ name, description, needs, apps, branches });
+const repos = [
+  repo("shop", "Web shop and its API", ["postgres", "redis", "keycloak"], { "shop-api": 512, "shop-web": 384 }, ["main", "feature/checkout"]),
+  repo("orders", "Takes and handles orders", ["postgres", "rabbitmq"], { "orders-api": 512, "orders-worker": 448 }, ["main", "feature/split-delivery"]),
+  repo("payments", "Payments and refunds", ["postgres", "rabbitmq"], { payments: 512 }, ["main", "fix/refund-rounding"]),
+  repo("reports", "Daily sales reports", ["postgres"], { reports: 640 }),
+  repo("search", "Product search", ["opensearch"], { search: 512 }, ["main", "feature/synonyms"]),
+  repo("mail", "Sends mail for the other services", ["rabbitmq"], { mail: 384 }),
+];
+const blocked = [["warehouse", "Not checked out locally"], ["handbook", "ploceus.yaml has no deploy section"]]
+  .map(([name, blocker]) => ({ name, blocker, description: "", owner: "", repository: "", needs: [], version: "" }));
+const catalog = [...repos.map(({ name, description, needs }) => ({ name, description, needs, owner: "", repository: "", version: "", blocker: "" })), ...blocked];
+const manifest = r => `name: ${r.name}
+infra:
+  needs: [${r.needs.join(", ")}]
+build:
+  service: {context: .}
+deploy:
+  - name: Set the image
+    command: cd k8s && kustomize edit set image service=\${PLOCEUS_BUILD_SERVICE_IMAGE}
+  - name: Apply
+    command: kubectl apply -k k8s
+`;
+
+const envs = {}, jobs = [];
+const hex = n => Array.from({ length: n }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+const byName = (a, b) => a.name < b.name ? -1 : 1;
+const scaled = env => env.workloads.filter(w => w.kind !== "PersistentVolumeClaim");
+const own = (env, name) => env.workloads.filter(w => w.repo === name);
+const waiting = w => w.ready < w.wanted;
+const names = list => list.map(w => w.name).join(", ");
+
+function newEnv(name, owner, at = Date.now()) {
+  return envs[name] = { name, owner, last: at, persistent: false, deleteAt: 0, repos: {}, logs: {}, workloads: [], components: [], shared: [], linked: false };
+}
+function touch(env) { env.last = Date.now(); env.deleteAt = 0; }
+
+function put(env, name, more, at, startsIn) {
+  let w = env.workloads.find(x => x.name === name);
+  if (!w) env.workloads.push(w = { name, kind: "Deployment", infra: false, repo: "", url: "", phase: "", laptop: "", queued: "", waking: false, asleep: false, created: at, ...more });
+  Object.assign(w, { updated: at, wanted: 1, ready: 0, readyAt: at + startsIn, pod: hex(5) });
+  env.workloads.sort(byName);
+}
+function putParts(env, needs, at, startsIn) {
+  for (const name of needs.filter(n => parts[n] && !env.components.includes(n))) {
+    const volume = name === "postgres" || name === "opensearch";
+    put(env, name, { infra: true, kind: volume ? "StatefulSet" : "Deployment", size: parts[name][1], port: parts[name][0] }, at, startsIn);
+    if (volume && !env.workloads.some(w => w.name === `data-${name}-0`))
+      env.workloads.push({ name: `data-${name}-0`, kind: "PersistentVolumeClaim", phase: "Bound", created: at, updated: at });
+    env.components.push(name);
+  }
+  env.shared = sharedParts.filter(n => env.shared.includes(n) || needs.includes(n));
+  env.components.sort();
+}
+function putRepo(env, r, ref, at, startsIn) {
+  for (const [name, size] of Object.entries(r.apps))
+    put(env, name, { repo: r.name, size, port: 8080, url: /-(api|worker)$|^mail$/.test(name) ? "" : `http://${name}-${env.name}.${domain}` }, at, startsIn);
+  env.repos[r.name] = { commit: hex(40), ref, at: iso(at), created: env.repos[r.name]?.created || iso(at), manifest: manifest(r), resources: Object.keys(r.apps).map(n => "deployment.apps/" + n) };
+}
+
+/* Sleeping and waking, by the rules of wake.go: infra first, then in order and only while there is room. */
+function sleep(env) {
+  for (const w of scaled(env)) if (!w.laptop) Object.assign(w, { asleep: true, queued: "", waking: false, wanted: 0, ready: 0 });
+}
+function wake(env, only = () => true) {
+  const queue = scaled(env).filter(w => w.asleep && !w.queued && only(w));
+  for (const w of queue) Object.assign(w, { queued: "waits for its turn", queuedAt: Date.now() });
+  return queue.length;
+}
+function tick(env) {
+  const now = Date.now(), all = scaled(env);
+  for (const w of all) if (waiting(w) && now >= w.readyAt) Object.assign(w, { ready: w.wanted, waking: false });
+  const blockers = all.filter(w => w.infra && (w.queued || w.waking));
+  let busy = all.some(w => !w.infra && w.waking), full = "";
+  for (const w of all.filter(w => w.queued && now - w.queuedAt > 2500).sort((a, b) => b.infra - a.infra)) {
+    if (!w.infra && blockers.length) w.queued = "waits for " + names(blockers);
+    else if (!w.infra && busy) w.queued = full ||= `no node has room: ${w.name} needs ${w.size} MiB, the emptiest node (node-1) is at 81% memory and 38% CPU`;
+    else {
+      Object.assign(w, { asleep: false, queued: "", waking: true, wanted: 1, updated: now, readyAt: now + (w.infra ? 5500 : 4500), pod: hex(5) });
+      busy ||= !w.infra;
+    }
+  }
+}
+
+/* A job is a list of [seconds to wait, line or action]. An action that returns false is tried again. */
+function start(env, name, kind, todo) {
+  if (jobs.some(j => j.running && j.repo === name && j.ns === env.name)) throw new Error("this repo already has a running job here");
+  const job = { id: jobs.length + 1, repo: name, ns: env.name, kind, running: true, failed: false, text: "", at: Date.now(), todo };
+  jobs.push(job);
+  return { id: job.id };
+}
+function advance(job) {
+  const env = envs[job.ns];
+  while (job.running && job.todo.length && Date.now() >= job.at + job.todo[0][0] * 1000) {
+    const [wait, what] = job.todo[0];
+    if (typeof what === "function") {
+      if (!env || what(job) === false) break;
+      job.at = Math.max(job.at + wait * 1000, Date.now());
+    } else {
+      job.at += wait * 1000;
+      job.text += what.replace(/^==>/, "==> " + iso(job.at)) + "\n";
+    }
+    job.todo.shift();
+  }
+  if (!env || !job.todo.length) job.running = false;
+  if (env && job.kind === "deploy") env.logs[job.repo] = job.text;
+}
+function deploy(env, r, ref) {
+  const mine = w => w.infra || w.repo === r.name;
+  const away = own(env, r.name).find(w => w.laptop);
+  touch(env);
+  const todo = [[0.2, "==> Read manifest"]];
+  if (away) {
+    todo.push([1, `error: ${away.name} runs ${away.laptop}; end that command (Ctrl-C) first. If that laptop is gone, ${away.name} returns by itself after about a minute`],
+      [0, "==> Failed"], [0, job => { job.failed = true; }]);
+    return start(env, r.name, "deploy", todo);
+  }
+  const job = start(env, r.name, "deploy", todo);
+  if (wake(env, mine)) todo.push([0.3, "==> Wake what this needs"], [0, () => !scaled(env).some(w => mine(w) && (w.queued || w.waking))]);
+  const missing = r.needs.filter(n => parts[n] && !env.components.includes(n)), all = [...env.components, ...missing].sort().join(", ");
+  const image = `registry.local:5000/${env.name}/${r.name}-service`, apps = Object.keys(r.apps);
+  todo.push([0.8, "1 images, 2 deploy commands"], [0, "==> Prepare infra"], [0.4, `infra ${version}: ${missing.length ? "rolling out " + all : `up to date (${all})`}`],
+    [0, () => putParts(env, r.needs, Date.now(), 4000)], [0, () => !scaled(env).some(w => w.infra && waiting(w))]);
+  if (r.needs.some(n => sharedParts.includes(n))) todo.push([0, "infra shared: " + sharedParts.join(", ")]);
+  todo.push([0.3, "==> Build service"], [0.7, "#1 load build definition from Dockerfile"], [1.2, "#5 [build 2/3] COPY . ."], [1.6, "#6 [build 3/3] RUN make"], [2, "#8 pushing " + image + ":dev"],
+    [0.8, "==> Set the image"], [0, "+ cd k8s && kustomize edit set image service=${PLOCEUS_BUILD_SERVICE_IMAGE}"],
+    [0.6, "==> Apply"], [0, "+ kubectl apply -k k8s"], ...apps.flatMap(a => [[0.2, `service/${a} configured`], [0, `deployment.apps/${a} configured`]]),
+    [0.2, () => putRepo(env, r, ref, Date.now(), 5000)],
+    [0, "==> Wait until it runs"], [0.3, "waiting for " + apps.join(", ")], [0, () => !own(env, r.name).some(waiting)], [1, "==> Done"]);
+  return { id: job.id };
+}
+function destroy(env, name) {
+  const gone = own(env, name);
+  return start(env, name, "destroy", [...gone.map(w => [0.8, `deployment.apps "${w.name}" deleted`]), [0.6, () => {
+    delete env.repos[name];
+    const needs = Object.keys(env.repos).flatMap(n => repos.find(r => r.name === n).needs);
+    env.components = env.components.filter(c => needs.includes(c));
+    env.shared = env.shared.filter(c => needs.includes(c));
+    env.workloads = env.workloads.filter(w => !gone.includes(w) && !(w.infra && !env.components.includes(w.name))); // volumes stay
+    touch(env);
+  }]]);
+}
+
+function ports(env) {
+  const list = {};
+  let spare = 18100; // 8080 stays free for the service you run yourself
+  for (const w of scaled(env)) list[`${w.name}:${w.port}`] = w.port === 8080 ? spare++ : w.port;
+  return list;
+}
+const said = {
+  postgres: ["checkpoint starting: time", "checkpoint complete: wrote 14 buffers"], redis: ["Background saving started", "DB saved on disk"],
+  rabbitmq: ["accepting AMQP connection", "connection authenticated"], opensearch: ["cluster health is GREEN", "refreshed index products"],
+  "orders-worker": ["order 1042 handled in 38 ms", "waiting for messages", "order 1043 handled in 41 ms"], mail: ["queue is empty", "sent order confirmation"],
+};
+function logs(w) {
+  if (!w.ready) return "";
+  const pod = w.kind === "StatefulSet" ? w.name + "-0" : `${w.name}-7d9f6c5b8-${w.pod}`, every = 7000, from = Math.max(w.updated, Date.now() - 20 * every);
+  const lines = said[w.name] || ["GET /health 200 1 ms", "GET /products 200 12 ms", "POST /cart 201 19 ms", "GET /products/17 200 8 ms"];
+  const line = (t, text) => `[pod/${pod}/${w.name}] ${new Date(t).toISOString()} ${text}`;
+  const out = [line(from, w.updated === from ? "started" : lines[0])];
+  for (let n = Math.ceil(from / every); n * every <= Date.now(); n++) out.push(line(n * every + n % 9 * 37, lines[n % lines.length]));
+  return out.join("\n");
+}
+const yaml = (env, kind, w) => kind === "PersistentVolumeClaim"
+  ? `apiVersion: v1\nkind: ${kind}\nmetadata:\n  name: ${w.name}\n  namespace: ${env.name}\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 1Gi\nstatus:\n  phase: Bound\n`
+  : `apiVersion: apps/v1\nkind: ${kind}\nmetadata:\n  name: ${w.name}\n  namespace: ${env.name}\nspec:\n  replicas: ${w.wanted}\n  selector:\n    matchLabels:\n      app: ${w.name}\n  template:\n    metadata:\n      labels:\n        app: ${w.name}\n    spec:\n      containers:\n      - name: ${w.name}\n        ports:\n        - containerPort: ${w.port}\n        resources:\n          requests:\n            memory: ${w.size}Mi\nstatus:\n  readyReplicas: ${w.ready}\n`;
+
+const summary = e => ({ name: e.name, owner: e.owner, sleepAfter: "8h0m0s", deleteAfter: "360h0m0s", persistent: e.persistent,
+  deleteAt: e.deleteAt ? iso(e.deleteAt) : "", volumes: e.deleteAt ? e.workloads.filter(w => w.kind === "PersistentVolumeClaim").length : 0 });
+const shown = w => ({ name: w.name, kind: w.kind, ready: w.ready || 0, wanted: w.wanted ?? 1, asleep: !!w.asleep, infra: !!w.infra, url: w.url || "", repo: w.repo || "", phase: w.phase,
+  queued: w.queued || "", waking: !!w.waking, laptop: w.laptop || "", created: iso(w.created), updated: iso(w.updated),
+  memory: w.size ? `${w.name} requests ${w.size} MiB${w.infra ? "" : " (set by Ploceus)"}, used up to ${Math.round(w.size * 0.8)} MiB` : "" });
+const view = e => ({ last: iso(e.last), infra: { chart: "", version: e.components.length ? version : "", components: e.components, shared: e.shared },
+  workloads: e.workloads.map(shown), repos: e.repos, local: { on: e.linked, here: e.linked, ports: e.linked ? ports(e) : {} } });
+
+const actions = {
+  create: (env, { ns, owner }) => { if (envs[ns] && envs[ns].owner !== owner) throw new Error(`environment "${ns}" belongs to ${envs[ns].owner}`); touch(envs[ns] || newEnv(ns, owner)); },
+  persist: env => { touch(env); env.persistent = true; },
+  unpersist: env => { touch(env); env.persistent = false; },
+  extend: touch,
+  sleep,
+  wake: env => { touch(env); wake(env); },
+  connect: env => { touch(env); wake(env); env.linked = true; },
+  disconnect: env => { env.linked = false; },
+  restart: (env, { workload }) => { touch(env); Object.assign(env.workloads.find(w => w.name === workload), { ready: 0, updated: Date.now(), readyAt: Date.now() + 4000, pod: hex(5) }); },
+  destroy: (env, { repo }) => destroy(env, repo),
+  delete: (env, { ns, confirm }) => { if (confirm !== ns) throw new Error("type the name of the environment to confirm"); delete envs[ns]; },
+  deploy: (env, { repo, ref }) => deploy(env, repos.find(r => r.name === repo), ref),
+};
+
+function answer(path, query, body) {
+  for (const env of Object.values(envs)) tick(env);
+  for (const job of jobs) if (job.running) advance(job);
+  const [root, name, sub, a, b] = path.split("/").map(decodeURIComponent), env = envs[name];
+  if (root === "environments" && name && !sub && body) {
+    if (!actions[body.action] || (!env && body.action !== "create")) throw new Error("unknown action");
+    return actions[body.action](env, { ...body, ns: name }) || { output: "" };
+  }
+  if (body) return;
+  if (root === "catalog") return catalog;
+  if (root === "branches") return repos.find(r => r.name === query.get("repo"))?.branches || [];
+  if (root === "jobs" && !name) return jobs.map(({ id, repo, ns, kind, running, failed }) => ({ id, repo, ns, kind, running, failed }));
+  const job = root === "jobs" && jobs[name - 1];
+  if (job) return { running: job.running, failed: job.failed, next: job.text.length, text: job.text.slice(Number(query.get("from"))) };
+  if (root !== "environments") return;
+  if (!name) return Object.values(envs).sort(byName).map(summary);
+  if (!env) return;
+  if (!sub) return view(env);
+  if (sub === "deploylog") return { output: env.logs[a] || "" };
+  const w = env.workloads.find(x => x.name === (sub === "yaml" ? b : a));
+  if (w && sub === "logs") return { output: logs(w) };
+  if (w && sub === "yaml") return { output: yaml(env, a, w) };
+}
+
+const network = globalThis.fetch;
+globalThis.fetch = async (target, init) => {
+  if (!String(target).startsWith("/api/")) return network(target, init);
+  const [path, query] = target.slice(5).split("?");
+  await new Promise(r => setTimeout(r, 60));
+  try {
+    const found = answer(path, new URLSearchParams(query), init?.body && JSON.parse(init.body));
+    return found === undefined ? new Response("the demo has no answer for " + path, { status: 404 }) : Response.json(found);
+  } catch (e) { return new Response(e.message, { status: 502 }); }
+};
+
+/* What the visitor finds */
+function seed(name, age, idle, deployed) {
+  const now = Date.now(), env = newEnv(name, "sam", now - idle);
+  for (const [n, ref, ago] of deployed) {
+    const r = repos.find(x => x.name === n), at = now - ago;
+    putParts(env, r.needs, now - age, 0);
+    putRepo(env, r, ref, at, 0);
+    env.repos[n].created = iso(now - age);
+    env.logs[n] = [[60, "Read manifest", "1 images, 2 deploy commands"], [58, "Prepare infra", `infra ${version}: up to date (${env.components.join(", ")})`], [55, "Build service", "#8 pushing registry.local:5000/" + name + "/" + n + "-service:dev"],
+      [14, "Set the image", "+ cd k8s && kustomize edit set image service=${PLOCEUS_BUILD_SERVICE_IMAGE}"], [12, "Apply", Object.keys(r.apps).map(a => `deployment.apps/${a} configured`).join("\n")],
+      [10, "Wait until it runs", "waiting for " + Object.keys(r.apps).join(", ")], [0, "Done", ""]].map(([s, step, text]) => `==> ${iso(at - s * 1000)} ${step}\n${text}\n`).join("");
+  }
+  tick(env);
+  return env;
+}
+const dev = seed("sam-dev", 6 * day, 4 * minute, [["orders", "feature/split-delivery", 3 * hour], ["shop", "main", 26 * hour]]);
+Object.assign(dev.workloads.find(w => w.name === "orders-api"), { ready: 0, wanted: 0, laptop: `on laptop sam-laptop since ${iso(Date.now() - 40 * minute)}` });
+const old = seed("sam-test", 40 * day, 16 * day, [["reports", "main", 16 * day]]);
+sleep(old);
+old.deleteAt = Date.now() + 2 * day;
+seed("showcase", 90 * day, 2 * day, [["shop", "main", 9 * day], ["search", "main", 12 * day]]).persistent = true;
+
+globalThis.document?.addEventListener("click", e => {
+  if (!e.target.closest?.(`a[href*="${domain}"]`)) return;
+  e.preventDefault();
+  globalThis.fail(new Error("This is a demo: nothing runs at that address."));
+});
+})();

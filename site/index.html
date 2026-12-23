@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="Development environments on plain Kubernetes, with sleep, a wake queue and infra on demand. Open source.">
+<title>Ploceus - development environments on plain Kubernetes</title>
+<link rel="icon" href="icon.svg">
+<style>
+:root{color-scheme:dark;--ground:#171512;--raised:#211E19;--deep:#100E0C;--hover:#2A261F;--line:#3D372D;--text:#F3EEE4;--soft:#B8AE9C;
+  --accent:#F5B83D;--on-accent:#221803;--sans:system-ui,-apple-system,"Segoe UI",sans-serif;--mono:ui-monospace,"SF Mono",Menlo,monospace}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:1080px;padding:0 24px;background:var(--ground);color:var(--text);font:400 16px/1.55 var(--sans)}
+h1,h2,h3,p,pre{margin:0}h1{font-size:clamp(28px,5vw,42px);line-height:1.15;letter-spacing:-.015em;text-wrap:balance}h2{font-size:24px}h3{font-size:18px;line-height:1.35}
+p{max-width:66ch}.soft{color:var(--soft)}
+a{color:var(--accent)}:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+header,footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px 24px;padding:18px 0}
+header a:not(.logo){color:var(--soft)}header a:hover{color:var(--text)}
+.logo{display:flex;align-items:center;gap:10px;margin-right:auto;color:var(--text);font-size:18px;font-weight:700;text-decoration:none}
+main{display:grid;gap:64px;padding:40px 0 56px}main>*{min-width:0}
+.intro,.try{display:grid;gap:18px;justify-items:start}.intro>p:first-of-type{font-size:18px}
+.do{display:flex;flex-wrap:wrap;gap:10px}
+.button{display:inline-flex;align-items:center;min-height:42px;padding:0 20px;border:1px solid var(--line);border-radius:21px;background:var(--raised);color:var(--text);font-weight:600;text-decoration:none}
+.button:hover{background:var(--hover);border-color:var(--soft)}.button.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}.button.primary:hover{filter:brightness(1.08)}
+.button:focus-visible{border-radius:21px}
+figure{margin:0}figure a{display:block;border-radius:14px}figure img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:14px}figcaption{margin-top:10px;color:var(--soft);font-size:14px}
+section>article{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.9fr);gap:12px 40px;padding:26px 0;border-top:1px solid var(--line)}
+article>div{display:grid;gap:14px;min-width:0}
+pre{width:100%;padding:14px 18px;overflow-x:auto;background:var(--deep);border:1px solid var(--line);border-radius:10px;font:13.5px/1.65 var(--mono)}pre.wrap{white-space:pre-wrap;overflow-wrap:anywhere}
+code{font:.92em var(--mono)}
+footer{border-top:1px solid var(--line);color:var(--soft);font-size:14px}
+@media(max-width:700px){body{padding:0 16px}main{gap:48px;padding-top:24px}section>article{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<header>
+  <a class="logo" href="./"><img src="icon.svg" alt="" width="30" height="30">Ploceus</a>
+  <a href="demo/">Demo</a>
+  <a href="https://github.com/vbrhino/ploceus">GitHub</a>
+</header>
+<main>
+  <div class="intro">
+    <h1>Development environments on plain Kubernetes</h1>
+    <p>For teams that develop against more services than fit on one laptop. Every developer gets namespaces of their own, every repository says what it needs, and waking up a team doesn't bring the cluster down.</p>
+    <div class="do"><a class="button primary" href="demo/">Open the demo</a><a class="button" href="https://github.com/vbrhino/ploceus">Source on GitHub</a></div>
+    <p class="soft">Ploceus is early. It runs against a local cluster only and refuses any other API server. There is no login or multi-user UI yet, and commands can still change.</p>
+  </div>
+
+  <figure>
+    <a href="demo/"><img src="ui.png" width="2560" height="1560" alt="The Ploceus UI: an environment that wakes up. The infra runs, one service is starting, the others are queued with the reason, and one runs on a laptop."></a>
+    <figcaption>The demo is this UI with made-up data. It runs in your browser only.</figcaption>
+  </figure>
+
+  <section aria-label="What it does">
+    <article>
+      <h3>Waking waits for room</h3>
+      <div>
+        <p>Idle environments sleep. Waking goes through one queue for the whole cluster: infra first, a few at a time, and only while a node has room by measured use. You see why you wait.</p>
+        <pre class="wrap">no node has room: orders-worker needs 448 MiB, the emptiest node (node-1) is at 81% memory and 38% CPU</pre>
+      </div>
+    </article>
+    <article>
+      <h3>One service on your laptop, the rest in the cluster</h3>
+      <div>
+        <p>Your service runs locally with the variables it has in the cluster. With <code>--replace</code> its traffic comes to your machine and it stops in the cluster, so messages aren't handled twice. It comes back when your command ends, or after about a minute when your laptop disappears.</p>
+        <pre class="wrap">ploceus run orders-api --replace -n demo -- &lt;command&gt;</pre>
+      </div>
+    </article>
+    <article>
+      <h3>Only the infra a repository asks for</h3>
+      <div>
+        <p>A repository lists its needs in <code>ploceus.yaml</code>. Only those parts of your own Helm chart are installed. Parts that environments can use together run once for everyone.</p>
+        <pre>infra:
+  needs: [postgres, redis]</pre>
+      </div>
+    </article>
+    <article>
+      <h3>No silent deletion</h3>
+      <div>
+        <p>An environment that isn't used for a long time is deleted, but only after a warning of three days. Extending it, or any other use, calls it off.</p>
+        <pre class="wrap">ploceus env extend demo</pre>
+      </div>
+    </article>
+  </section>
+
+  <div class="try">
+    <h2>Try it</h2>
+    <p>You need Docker with about 4 GB of memory, Go, <code>kubectl</code>, <code>helm</code>, <code>jq</code> and <code>openssl</code>. The cluster runs in Docker on your own machine.</p>
+    <pre tabindex="0" aria-label="Commands to try Ploceus">git clone https://github.com/vbrhino/ploceus &amp;&amp; cd ploceus
+./local/up.sh                                  # a local cluster in Docker
+./ploceus env create demo --owner me
+./ploceus deploy local/demo/demo-api -n demo
+./ploceus deploy local/demo/demo-web -n demo
+./ploceus ui                                   # http://127.0.0.1:18090
+./local/down.sh                                # removes the cluster and everything in it</pre>
+    <p class="soft">The <a href="https://github.com/vbrhino/ploceus#readme">README</a> has the manifest, the daily commands and the settings.</p>
+  </div>
+</main>
+<footer>Open source under the Apache License 2.0.</footer>
+</body>
+</html>

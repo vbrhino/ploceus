@@ -1,0 +1,62 @@
+// Fails when ui/app.js asks the API something that the demo doesn't answer. An argument: another app.js to check.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
+const app = process.argv[2] ? readFileSync(process.argv[2], "utf8") : read("../ui/app.js");
+
+let now = Date.now();
+Date.now = () => now;
+vm.runInThisContext(read("demo.js"));
+const ask = async (path, body) => {
+  const res = await fetch("/api/" + path, body && { method: "POST", body: JSON.stringify(body) });
+  assert(res.ok, `${body?.action || ""} ${path}: ${res.status} ${res.ok || await res.text()}`);
+  return res.json();
+};
+const pass = async (seconds, until) => { // as the UI does: ask, wait, ask again
+  for (; seconds > 0 && !await until(); seconds--) now += 1000;
+  assert(seconds > 0, "took too long: " + until);
+};
+const env = ns => ask("environments/" + ns), ns = "sam-test";
+
+// Every api(...) in app.js, with sample values for the variables it uses. An unknown variable fails too: add it here.
+assert.equal(app.match(/\bfetch\(/g).length, 1, "app.js must only fetch in api()");
+await ask("environments/sam-dev", { action: "deploy", repo: "shop", ref: "main" });
+const w = { kind: "Deployment", name: "shop-web" };
+const sample = { ns: "sam-dev", w, node: { name: "shop", job: { id: 1 } }, item: { name: "shop" }, at: { ns: "sam-dev" }, from: 0, body: undefined, encodeURIComponent };
+sample.nsPath = (name, rest = "") => "environments/" + name + rest;
+let calls = 0;
+for (const { index } of app.matchAll(/(?<!function )\bapi\(/g)) {
+  let end = index + 4;
+  for (let depth = 1; depth; end++) depth += { "(": 1, ")": -1 }[app[end]] || 0;
+  const args = app.slice(index + 4, end - 1);
+  let path;
+  try { [path] = vm.runInNewContext(`[${args}]`, sample); } catch (e) { assert.fail(`can't check api(${args}): ${e.message}`); }
+  await ask(path);
+  calls++;
+}
+
+// Every action: written out, or given to a helper such as run("sleep").
+const helpers = [...app.matchAll(/const (\w+) = action =>/g)].map(m => m[1] + "\\(");
+const actions = new Set([...app.matchAll(new RegExp(`(?:\\baction: |(?<!\\.)\\b(?:${helpers.join("|")}))"(\\w+)"`, "g"))].map(m => m[1]));
+assert(calls > 5 && actions.size > 5, "found too few calls in app.js");
+const last = ["destroy", "delete"];
+for (const action of [...actions].filter(a => !last.includes(a)).concat(last.filter(a => actions.has(a)))) {
+  await ask("environments/showcase", { action, owner: "sam", repo: "search", ref: "", workload: "search", confirm: action === "delete" ? "showcase" : "search" });
+  await pass(90, async () => (await ask("jobs")).every(j => !j.running));
+}
+
+// The flows a visitor sees.
+const apps = async () => (await env(ns)).workloads.filter(x => x.kind !== "PersistentVolumeClaim");
+await ask("environments/" + ns, { action: "extend" });
+assert((await ask("environments")).every(e => !e.deleteAt));
+await ask("environments/" + ns, { action: "wake" });
+const reasons = new Set();
+await pass(60, async () => { const all = await apps(); all.forEach(x => reasons.add(x.queued)); return all.every(x => x.ready === 1); });
+assert(reasons.has("waits for postgres"), [...reasons].join());
+const { id } = await ask("environments/" + ns, { action: "deploy", repo: "orders", ref: "main" });
+await pass(90, async () => !(await ask("jobs/" + id + "?from=0")).running);
+assert.match((await ask("jobs/" + id + "?from=0")).text, /==> \S+ Done\n$/);
+assert((await apps()).every(x => x.ready === 1));
+console.log(`ok: ${calls} calls, ${actions.size} actions (${[...actions].join(", ")})`);

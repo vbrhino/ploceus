@@ -1,8 +1,14 @@
 # Ploceus
 
+[![test](https://github.com/vbrhino/ploceus/actions/workflows/test.yaml/badge.svg)](https://github.com/vbrhino/ploceus/actions/workflows/test.yaml)
+
 Development environments on plain Kubernetes. Every developer gets namespaces of their own, every repository says what it needs, and waking up a team doesn't bring the cluster down.
 
 > **Early.** It runs against a local cluster only and refuses any other API server. There is no login or multi-user UI yet. Commands and the manifest can still change.
+
+**[Click through the demo](https://vbrhino.github.io/ploceus/demo/)**: the real UI with made-up data, in your browser.
+
+[![The Ploceus UI](site/ui.png)](https://vbrhino.github.io/ploceus/demo/)
 
 ## What it does
 
@@ -73,12 +79,24 @@ secretStore: vault                             # ClusterSecretStore for the vari
 variables: {API_TOKEN: api-token}              # variable: key in that store
 ```
 
-## Tests
+## How it works
 
-```bash
-go test ./...
-./test/e2e.sh        # against the local cluster
 ```
+your machine                          cluster
+  ploceus CLI / UI ── kubectl ──────►  namespace per environment: your services, their infra
+     │  run --replace ◄── tunnel ────  relay in place of your service
+     │                                 ploceus-shared: infra for everyone
+     └─ build ──────────────────────►  ploceus-system: BuildKit, and
+                                         waker    starts what is queued, takes back what a laptop left
+                                         janitor  puts idle environments to sleep, warns, deletes
+                                         webhook  ingress hosts and storage classes
+```
+
+All state is in the cluster, on the objects themselves. There is no database.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md) for vulnerabilities. The name comes from a genus of weaver birds, which build their nests together.
 
 ## License
 
