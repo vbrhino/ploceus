@@ -354,9 +354,22 @@ func (k kube) queue(repo string, mine []string, at string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	count := 0
+	// Infra first, and no service when that fails: the waker may look halfway, and must not see a service without its infra.
+	slices.SortStableFunc(all, func(a, b workload) int {
+		switch {
+		case a.infra() == b.infra():
+			return 0
+		case a.infra():
+			return -1
+		}
+		return 1
+	})
+	count, infraFailed := 0, false
 	var failures []error
 	for _, w := range all {
+		if infraFailed && !w.infra() {
+			break
+		}
 		if repo != "" && !w.infra() && !slices.Contains(mine, resourceName(w.Kind, w.Metadata.Name)) && !w.standsForOne(mine) {
 			continue
 		}
@@ -371,6 +384,7 @@ func (k kube) queue(repo string, mine []string, at string) (int, error) {
 		}
 		if err := k.annotate(w, map[string]any{queuedKey: at, messageKey: "waits for its turn"}, nil); err != nil {
 			failures = append(failures, err)
+			infraFailed = infraFailed || w.infra()
 			continue
 		}
 		count++

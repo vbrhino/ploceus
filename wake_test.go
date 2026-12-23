@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -133,6 +135,30 @@ func TestQuantity(t *testing.T) {
 	for text, want := range map[string]float64{"512Mi": 512 << 20, "2Gi": 2 << 30, "250m": 0.25, "1500000000n": 1.5, "3": 3, "": 0} {
 		if got := quantity(text); got != want {
 			t.Errorf("%q = %v, want %v", text, got, want)
+		}
+	}
+}
+
+// The waker may look between two of these changes. A service that is queued before its infra would start without it.
+func TestQueueTakesInfraBeforeServices(t *testing.T) {
+	list := `{"items":[
+		{"kind":"Deployment","metadata":{"name":"api","annotations":{"ploceus.dev/replicas":"1"}},"spec":{"replicas":0}},
+		{"kind":"Deployment","metadata":{"name":"redis","annotations":{"ploceus.dev/replicas":"1","meta.helm.sh/release-name":"infra"}},"spec":{"replicas":0}},
+		{"kind":"StatefulSet","metadata":{"name":"postgres","annotations":{"ploceus.dev/replicas":"1","meta.helm.sh/release-name":"infra"}},"spec":{"replicas":0}}]}`
+	for name, c := range map[string]struct{ broken, want string }{
+		"all goes well":      {"nothing", "Deployment redis,StatefulSet postgres,Deployment api"},
+		"infra can't change": {"StatefulSet postgres", "Deployment redis,StatefulSet postgres"},
+	} {
+		dir := t.TempDir()
+		script := "#!/bin/sh\ncase \"$*\" in\n  *\"get -o json\"*) cat <<'J'\n" + list + "\nJ\n  ;;\n  *patch*) echo \"$2 $3\" >> " + dir + "/patched; case \"$*\" in *\"" + c.broken + "\"*) echo refused >&2; exit 1;; esac;;\nesac\n"
+		if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		_, err := kube{ns: "alpha"}.queue("", nil, "now")
+		raw, _ := os.ReadFile(filepath.Join(dir, "patched"))
+		if got := strings.ReplaceAll(strings.TrimSpace(string(raw)), "\n", ","); got != c.want || (err != nil) != (c.broken != "nothing") {
+			t.Errorf("%s: changed %q, err %v", name, got, err)
 		}
 	}
 }
