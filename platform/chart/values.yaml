@@ -1,0 +1,33 @@
+# What differs per cluster has no value here and has to be given. A Secret is named, never filled: whoever reads the
+# release reads these values.
+
+image: ""  # the image of Ploceus, by digest: registry/name@sha256:...
+domain: "" # services get <name>-<namespace>.<domain>
+port: ""   # of the ingress controller, such as ":8080", for the addresses that are shown; empty for port 80
+
+storage:
+  class: ""       # storage class of all volumes. It can't change after the installation
+  provisioner: "" # makes that class; empty: the class exists
+
+registry:
+  address: ""     # host:port, without a scheme. The nodes and the builder reach it by this name
+  insecure: false # plain http
+  hostAliases: [] # names that the pods which build have to be told, such as [{ip: 10.0.0.1, hostnames: [registry]}]
+
+certificates:
+  webhook:
+    secret: webhook-tls # a Secret of type kubernetes.io/tls in ploceus-system, for webhook.ploceus-system.svc
+    ca: ""              # the certificate of its authority, PEM: --set-file certificates.webhook.ca=ca.pem
+  builder:
+    secret: buildkit-tls # a Secret in ploceus-system with ca.pem, cert.pem and key.pem
+    fingerprint: ""      # of cert.pem there: other certificates then make a new builder
+
+builder:
+  nodePort: 0 # 30000 to 32767 to reach the builder from outside the cluster; 0: inside only
+
+network:
+  pods: "" # the address range of the pods, such as 10.244.0.0/16: deploy commands may not reach it
+
+# The settings of new environments and of deploys, as in ~/.config/ploceus/config.yaml: secretStore, variables,
+# infraChart. Without infraChart it is oci://registry.local:5000/demo/demo-infra.
+environments: {}

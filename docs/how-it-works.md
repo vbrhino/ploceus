@@ -95,4 +95,4 @@ The NetworkPolicy `ploceus-environment` lets the pods of an environment in from 
 | Job of a deploy | admin in its one environment, and like every account connect to the shared infra |
 | Invited person | open a port-forward to the server, and like every account connect to the shared infra |
 
-The exact rules are in [platform/](../platform) and [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). [SECURITY.md](../SECURITY.md) lists what to know before you use it.
+The exact rules are in [platform/chart/templates/](../platform/chart/templates) and [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). [SECURITY.md](../SECURITY.md) lists what to know before you use it.

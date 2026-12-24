@@ -7,7 +7,7 @@ Bugs and ideas are welcome as an [issue](https://github.com/vbrhino/ploceus/issu
 ```bash
 ./local/up.sh        # local cluster; run it again to roll out your change
 go test ./...
-./test/e2e.sh        # about six minutes, in namespaces of its own
+./test/e2e.sh        # about five minutes, in namespaces of its own
 ./test/speed.sh      # deploy and wake within their limits; on a quiet machine
 go test ./internal/api -update   # writes docs/api.md, after a change of the API
 ```
@@ -34,7 +34,7 @@ Once, in the settings of the repository, in this order:
 
 Each release:
 
-1. Bump the Go version in the workflow and BuildKit in `.github/release.sh` and `platform/base.yaml` if there is a patch. `local/up.sh` gives the server the version of `base.yaml`.
+1. Bump the Go version in the workflow and BuildKit in `.github/release.sh` and `platform/chart/templates/builder.yaml` if there is a patch.
 2. On a commit of `main`: `git tag -a <tag> -m <tag> && git push origin <tag>`. A tag is `v0.x.y` or `v1.x.y`, with an optional `-suffix` for a candidate. Once it is pushed, the binaries can be downloaded from the run for a day, also without approval.
 3. Read the run, then approve it. The image and the attestations are public from here, the attestations for good.
 4. Check the draft release, then publish it.

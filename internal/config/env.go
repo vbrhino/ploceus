@@ -6,12 +6,21 @@ import (
 )
 
 var (
-	Domain   = Env("PLOCEUS_DOMAIN", "ploceus.localhost")
-	HTTPPort = Env("PLOCEUS_HTTP_PORT", ":18088")
+	Domain = Env("PLOCEUS_DOMAIN", "ploceus.localhost")
+	// Empty is a setting of its own: the ingress controller listens on port 80.
+	HTTPPort = set("PLOCEUS_HTTP_PORT", ":18088")
 )
 
 func Env(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+// set is Env, where an empty value counts too.
+func set(key, fallback string) string {
+	if v, ok := os.LookupEnv(key); ok {
 		return v
 	}
 	return fallback

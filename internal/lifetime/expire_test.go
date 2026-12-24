@@ -174,7 +174,7 @@ func TestJanitorSkipsKeptEnvironments(t *testing.T) {
 }
 
 func TestJanitorMayOnlyPatchTheActivity(t *testing.T) {
-	raw, err := os.ReadFile("../../platform/ploceus.yaml")
+	raw, err := os.ReadFile("../../platform/chart/templates/ploceus.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,10 @@ func TestJanitorMayOnlyPatchTheActivity(t *testing.T) {
 			Metadata struct{ Name string }
 			Rules    []struct{ Resources, ResourceNames, Verbs []string }
 		}
-		if err := yaml.Unmarshal([]byte(doc), &role); err != nil || role.Kind != "ClusterRole" || role.Metadata.Name != "ploceus-janitor" {
+		if err := yaml.Unmarshal([]byte(doc), &role); err != nil {
+			t.Fatal(err)
+		}
+		if role.Kind != "ClusterRole" || role.Metadata.Name != "ploceus-janitor" {
 			continue
 		}
 		for _, r := range role.Rules {

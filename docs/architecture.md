@@ -47,7 +47,7 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 5. **When in doubt, do nothing.** What can't be read never leads to sleeping or deleting.
 6. **An order that someone can see halfway is part of the design.** The waker may look between any two writes.
 7. **Kubernetes through `kubectl`.** It brings its own login and version rules, and every call can be repeated by hand.
-8. **The least permissions.** They are in [platform/](../platform) and, for an environment, in [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). A test guards them.
+8. **The least permissions.** They are in [platform/chart/templates/](../platform/chart/templates) and, for an environment, in [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). A test guards them. A file there that gives rights is plain YAML, with expressions inside quotes only and no `if` or loop, so that the tests read it without Helm.
 9. **Few dependencies.** The standard library first. A new module needs a reason in the pull request.
 10. **The API is one table.** A new path or action is a row in `Routes`, and [api.md](api.md) is written from it.
 11. **Who may what is decided in `allowed`**, in `internal/api`, and nowhere else.
@@ -63,4 +63,5 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 | `test/e2e.sh` | the behaviour in a real cluster, one group per subject |
 | `test/speed.sh` | an unchanged deploy and a wake stay within a limit |
 | `site/test.mjs` | the demo knows everything the UI asks |
+| `platform/chart_test.go` | the settings of the chart arrive, wrong ones are refused, an upgrade keeps what people made, and the local scripts install with it |
 | `test/release_test.go` | a release has every platform and its attestations, and only an approved tag on `main` publishes, when switched on |

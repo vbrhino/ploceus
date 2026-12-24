@@ -1,0 +1,11 @@
+# A class of its own, so that volumes of environments land where the admin wants them. Without a provisioner it exists.
+{{- if .Values.storage.provisioner }}
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ .Values.storage.class | quote }}
+  annotations: {helm.sh/resource-policy: keep}
+provisioner: {{ .Values.storage.provisioner | quote }}
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+{{- end }}

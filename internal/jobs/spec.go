@@ -28,7 +28,7 @@ func Configured() bool {
 func FromEnv() (Settings, error) {
 	s := Settings{Image: config.Env("PLOCEUS_JOB_IMAGE", ""), Builder: config.Env("PLOCEUS_BUILDCTL_IMAGE", ""), Env: map[string]string{}}
 	if !Configured() {
-		return s, errors.New("the server has no settings for deploys; a cluster admin makes the ConfigMap server-deploys in ploceus-system and restarts the server")
+		return s, errors.New("the server has no settings for deploys; a cluster admin installs Ploceus again with its chart, which makes the ConfigMap server-deploys, and restarts the server")
 	}
 	if raw := config.Env("PLOCEUS_HOST_ALIASES", ""); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &s.Aliases); err != nil {

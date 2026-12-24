@@ -1,0 +1,18 @@
+# The settings of the server, for the variables of new environments, and a copy for the pods of its deploys.
+{{- range list "ploceus-system" "ploceus-builds" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-config, namespace: {{ . }}}
+data:
+  config.yaml: |
+    {{- toYaml $.Values.environments | nindent 4 }}
+{{- end }}
+---
+# What its deploys need: buildctl comes with the image of the builder, and their pods have to be told the registry's name.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: server-deploys, namespace: ploceus-system}
+data:
+  PLOCEUS_BUILDCTL_IMAGE: {{ include "ploceus.buildkit" . | quote }}
+  PLOCEUS_HOST_ALIASES: {{ toJson .Values.registry.hostAliases | quote }}

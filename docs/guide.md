@@ -1,6 +1,7 @@
 # Guide
 
 - [Install a release](#install-a-release)
+- [Install with the chart](#install-with-the-chart)
 - [Describe a repository](#describe-a-repository)
 - [When a deploy fails](#when-a-deploy-fails)
 - [The infra chart](#the-infra-chart)
@@ -25,7 +26,7 @@ gh attestation verify ploceus-linux-amd64 -R vbrhino/ploceus \
   --signer-workflow vbrhino/ploceus/.github/workflows/release.yaml --source-ref refs/tags/<tag> --deny-self-hosted-runners
 ```
 
-For the image, run `docker login ghcr.io`, then the same command with `oci://ghcr.io/vbrhino/ploceus@sha256:<digest>` instead of the file. The digest is in the notes of the release; `docker pull ghcr.io/vbrhino/ploceus@sha256:<digest>` fetches it. `local/up.sh` installs its own build; this image can be checked and pulled, not installed. With `-R` alone, any workflow of the repository passes.
+For the image, run `docker login ghcr.io`, then the same command with `oci://ghcr.io/vbrhino/ploceus@sha256:<digest>` instead of the file. The digest is in the notes of the release; `docker pull ghcr.io/vbrhino/ploceus@sha256:<digest>` fetches it. `local/up.sh` installs its own build; [the chart](#install-with-the-chart) takes this image by its digest. With `-R` alone, any workflow of the repository passes.
 
 ```bash
 chmod +x ploceus-linux-amd64
@@ -34,6 +35,55 @@ chmod +x ploceus-linux-amd64
 
 - The macOS binaries are not notarized. After a download in a browser, run `xattr -d com.apple.quarantine ploceus-darwin-arm64`.
 - The binary keeps `.state` beside itself, unless `PLOCEUS_HOME` names another folder; builds need the folder `builder` of `local/up.sh` in it. It looks for `local/catalog.yaml` next to that folder, unless your settings name catalogs.
+
+## Install with the chart
+
+`platform/chart` holds everything that Ploceus runs in a cluster. `local/up.sh` installs it for you, with [local/values.yaml](../local/values.yaml). A cluster admin installs it from a checkout; it is not published. The command line works with a local cluster only.
+
+The cluster needs Kubernetes 1.30, an ingress controller, network policies and a registry that the nodes can read. Build the image from a checkout and push it there:
+
+```bash
+CGO_ENABLED=0 GOOS=linux go build -o platform/ploceus-linux ./cmd/ploceus
+docker build platform -t registry.example:443/ploceus:1
+docker push registry.example:443/ploceus:1            # says the digest
+```
+
+The namespace and the Secrets come first; the chart names them and never holds them. `webhook.pem` is a certificate for `webhook.ploceus-system.svc`, and `ca.pem`, `cert.pem` and `key.pem` are an authority and a server certificate for `buildkit.ploceus-system`. The builder asks who connects for a certificate of the same authority; that one goes to `ploceus-builds`, which the chart makes.
+
+```bash
+kubectl create namespace ploceus-system
+kubectl -n ploceus-system create secret tls webhook-tls --cert=webhook.pem --key=webhook-key.pem
+kubectl -n ploceus-system create secret generic buildkit-tls --from-file=ca.pem --from-file=cert.pem --from-file=key.pem
+```
+
+A file with what differs per cluster, `values.yaml`. [platform/chart/values.yaml](../platform/chart/values.yaml) explains every setting; a missing or unknown one is refused.
+
+```yaml
+image: registry.example:443/ploceus@sha256:<digest>
+domain: dev.example
+storage: {class: ploceus, provisioner: rancher.io/local-path}   # leave provisioner out for a class that exists
+registry: {address: "registry.example:443"}
+network: {pods: 10.244.0.0/16}
+certificates:
+  builder: {fingerprint: "<openssl x509 -noout -fingerprint -sha256 -in cert.pem | cut -d= -f2>"}   # another one restarts the builder
+environments:
+  secretStore: vault
+  variables: {API_TOKEN: api-token}
+  infraChart: oci://registry.example:443/infra/chart
+```
+
+```bash
+helm upgrade --install ploceus platform/chart -n ploceus-system -f values.yaml --set-file certificates.webhook.ca=webhook-ca.pem
+kubectl -n ploceus-builds create secret generic builder-client --from-file=ca.pem --from-file=cert.pem=client.pem --from-file=key.pem=client-key.pem
+kubectl -n ploceus-system rollout status statefulset/server
+helm -n ploceus-system test ploceus --logs     # "closed": this cluster enforces network policies
+```
+
+- Run `helm test` after the server is ready: one that isn't there looks as closed as one behind a policy.
+- The server answers only after the API server refused what each of its two admission policies forbids. Until then it isn't ready, and its log names the policy.
+- Upgrade with the same command and the same file. Never uninstall to upgrade, and don't let Helm roll back or clean up after a failed run: both delete what people made.
+- `storage.class` can't change after the installation.
+- A server whose image didn't start stays stuck, also after a good upgrade: `kubectl -n ploceus-system delete pod server-0`.
 
 ## Describe a repository
 
@@ -218,7 +268,7 @@ These work only on your own machine, or for a cluster admin:
 | Services on localhost, run a service | `ploceus connect -n demo`, `ploceus run` |
 | Get the credentials of an environment made on the server, for `deploy`, `connect` and `run` | `ploceus env create demo --owner <who>`, by a cluster admin. If it has times of its own, add `--sleep-after` and `--delete-after`, or it follows the policy again |
 
-- An environment that the server makes follows the policy and gets the variables of the server's settings, the ConfigMap `ploceus-config` in `ploceus-system`. The server reads it when it starts. It makes no credentials.
+- An environment that the server makes follows the policy and gets the variables of the server's settings: `environments` in the values of the [chart](#install-with-the-chart). An upgrade with other ones restarts the server. It makes no credentials.
 - The server can touch environments only. The API server itself refuses it any other namespace, a namespace without Pod Security `baseline`, and a role for anybody but the accounts it is for: that of the developers of an environment, and that of its deploys, whose name ends in the UID of the environment. That needs Kubernetes 1.30 or newer.
 
 The server shows the YAML of a workload without the values of its variables.
@@ -329,12 +379,7 @@ A deploy is one Job in `ploceus-builds`. What differs from a deploy from your ma
 
 Build arguments can be read in the image, on a laptop too: give a secret to the deploy commands instead.
 
-For a cluster admin who installs without `local/up.sh`, the server needs:
-
-| Where | What |
-|---|---|
-| ConfigMap `server-deploys` in `ploceus-system` | `PLOCEUS_BUILDCTL_IMAGE`: the image of the builder. `PLOCEUS_HOST_ALIASES`, optional: names its pods have to be told, as JSON of `hostAliases`. Without this ConfigMap the page starts no deploys. The server reads it when it starts: `kubectl -n ploceus-system rollout restart statefulset/server` |
-| ConfigMap `ploceus-config` in `ploceus-builds` | the settings, as in `ploceus-system` |
+The chart gives the server what its Jobs need: the ConfigMap `server-deploys` in `ploceus-system`, and the settings as `ploceus-config` in `ploceus-builds`. Change them in the values file and upgrade.
 
 ## Sleep, wake and delete
 

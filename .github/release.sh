@@ -4,7 +4,7 @@
 #   release.sh image <flag>...      the image from dist/; the buildx flags choose platforms and output
 set -euo pipefail
 cd "$(dirname "$0")/.."
-BUILDKIT=moby/buildkit:v0.27.0@sha256:054d632d0d7e94b11cdc6048674773499a5170cf7d8ce0c326daaff6be43c8e0 # version as in platform/base.yaml
+BUILDKIT=moby/buildkit:v0.27.0@sha256:054d632d0d7e94b11cdc6048674773499a5170cf7d8ce0c326daaff6be43c8e0 # version as in platform/chart/templates/builder.yaml
 
 binaries() {
   rm -rf dist && mkdir dist

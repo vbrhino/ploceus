@@ -1,0 +1,21 @@
+# "helm test ploceus": some clusters ignore network policies without a word, and then every pod reaches the server.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: network-check
+  namespace: ploceus-system
+  annotations: {helm.sh/hook: test, helm.sh/hook-delete-policy: before-hook-creation}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 65534, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: check
+      image: "{{ .Values.image }}"
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      command: [sh, -c]
+      args:
+        - |
+          curl -sk -m 5 -o /dev/null https://webhook/healthz || { echo "this pod can't reach anything"; exit 1; }
+          curl -s -m 5 -o /dev/null http://server:8080/healthz; got=$?
+          case $got in 7|28) echo "closed";; 0) echo "this cluster ignores network policies: every pod can reach the server"; exit 1;; *) echo "curl: $got"; exit 1;; esac

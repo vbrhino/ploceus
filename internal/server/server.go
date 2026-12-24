@@ -29,9 +29,21 @@ func Run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	web := &http.Server{Addr: ":8080", Handler: pages, ReadHeaderTimeout: 5 * time.Second}
+	return serve(ctx, web, log, 2*time.Second)
+}
+
+// serve works and listens once the fence stands, and until ctx ends.
+func serve(ctx context.Context, web *http.Server, log *audit.Log, every time.Duration) error {
+	k, err := kube.Admin()
+	if err != nil {
+		return err
+	}
+	if !fence(ctx, k, every, os.Stderr) {
+		return nil
+	}
 	go log.Keep(ctx)
 	go jobs.Tend(ctx, os.Stderr)
-	web := &http.Server{Addr: ":8080", Handler: pages, ReadHeaderTimeout: 5 * time.Second}
 	failed := make(chan error, 1)
 	go func() { failed <- web.ListenAndServe() }()
 	select {

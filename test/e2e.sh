@@ -170,7 +170,7 @@ Y
 
   # The builder: what is refused has an allowed call or an open port beside it, so a broken probe doesn't pass.
   kubectl -n "$ns" create secret generic builder-client --from-file=.state/builder/ca.pem --from-file=.state/builder/cert.pem --from-file=.state/builder/key.pem >/dev/null
-  local bk; bk=$(grep -oE 'moby/buildkit:v[0-9.]+' platform/base.yaml) # one place for the version
+  local bk; bk=$(grep -oE 'moby/buildkit:v[0-9.]+' platform/chart/templates/builder.yaml) # one place for the version
   sed "s#BUILDKIT_IMAGE#$bk#" <<'Y' | kubectl -n "$ns" apply -f - >/dev/null
 apiVersion: v1
 kind: Pod
@@ -725,9 +725,6 @@ Y
   is "a change is in the audit log, with a name that nobody checked" "$(audited | grep -c "$person (not checked).*sleep.*done")" 1
   post '{"action":"restart","workload":"not-there"}' >/dev/null
   is "one that failed is there too, without the reason" "$(audited | grep -c 'restart.*not-there  *-  *failed$')" 1
-  local image; image=$(kubectl -n ploceus-system get statefulset server -o jsonpath='{.spec.template.spec.containers[0].image}')
-  kubectl apply -f <(sed "s#PLOCEUS_IMAGE#$image#" platform/server.yaml) >/dev/null
-  is "installing again keeps the log" "$(audited | grep -c 'sleep.*done')" 1
   is "a developer of an environment can't read the log" "$(as ".state/$ns.yaml" get configmap/ploceus-audit-0 -n ploceus-system)" no
 
   local made=made-$R env='"ploceus.dev/env":"true"' psa='"pod-security.kubernetes.io/enforce":"baseline"'
@@ -1010,6 +1007,20 @@ null" 180
   kubectl delete ns "$gns" >/dev/null; $P env delete "$other" --yes >/dev/null; rm -rf "${d:?}/home"
 }
 
+# The chart on a cluster that has it. Alone, after the others: Helm refuses a second upgrade beside the first, and the
+# log that it has to keep holds their changes.
+chart() {
+  G=chart; local before log
+  platform() { kubectl -n ploceus-system get deploy,sts,cronjob,svc,pvc -o json | jq -r '.items[]|"\(.kind)/\(.metadata.name) \(.metadata.uid) \(.metadata.generation)"'; kubectl -n ploceus-system get pod buildkit-0 -o jsonpath='{.metadata.uid}{"\n"}'; }
+  entries() { kubectl -n ploceus-system get cm -l ploceus.dev/audit=true -o json | jq -cS '[.items[].data|select(.)]'; }
+  is "nothing of Ploceus runs beside the chart" "$(kubectl -n ploceus-system get deploy,sts,cronjob,svc -l 'app.kubernetes.io/managed-by!=Helm' -o name)" ""
+  before=$(platform); log=$(entries); ./local/chart.sh upgrade >/dev/null
+  is "installing again changes nothing" "$?$(diff <(echo "$before") <(platform))" 0
+  # Entries first: an empty log would stay the same too.
+  is "installing again keeps the log" "$([ "$log" != '[]' ] && [ "$(entries)" = "$log" ] && echo kept)" kept
+  is "the check on network policies passes here" "$(./local/chart.sh test 2>&1 | grep -c '^closed')" 1
+}
+
 left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }
 start=$SECONDS
 rm -f "$T"/*.out
@@ -1019,12 +1030,13 @@ fetch > "$T/fetch.out" 2>&1 & with_server="$with_server $!"
 # shellcheck disable=SC2086
 wait $with_server
 jobs_ > "$T/jobs.out" 2>&1; wait
+chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=22 lifecycle=18 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=35 mcp=31 server=38 fetch=6 jobs=25 cleanup=2; do
+for e in service=22 lifecycle=18 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=35 mcp=31 server=37 fetch=6 jobs=25 chart=4 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
-cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,jobs,cleanup}.out | grep -E '^(PASS|FAIL)'
-grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,jobs,cleanup}.out | head -20
+cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,jobs,chart,cleanup}.out | grep -E '^(PASS|FAIL)'
+grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,jobs,chart,cleanup}.out | head -20
 echo "$(grep -h ^PASS "$T"/*.out | wc -l | tr -d ' ') passed, $(grep -h ^FAIL "$T"/*.out | wc -l | tr -d ' ') failed, $((SECONDS-start))s (run $R)"
 ! grep -q ^FAIL "$T"/*.out

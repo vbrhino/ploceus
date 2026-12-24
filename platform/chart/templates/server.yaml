@@ -6,6 +6,7 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: ploceus-people
+  annotations: {helm.sh/resource-policy: keep}
   labels: {pod-security.kubernetes.io/enforce: restricted}
 ---
 apiVersion: v1
@@ -106,73 +107,73 @@ rules:
 # The audit log, a ring that the server writes. No data here: installing again then leaves the entries alone.
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-0, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-0, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-1, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-1, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-2, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-2, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-3, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-3, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-4, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-4, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-5, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-5, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-6, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-6, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-7, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-7, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-8, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-8, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-9, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-9, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-10, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-10, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-11, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-11, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-12, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-12, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-13, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-13, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-14, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-14, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-audit-15, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+metadata: {name: ploceus-audit-15, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 # The repositories that the server lists: an admin writes a key per repository. No data here: installing again then
 # leaves them alone.
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-catalog, namespace: ploceus-system}
+metadata: {name: ploceus-catalog, namespace: ploceus-system, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -229,20 +230,27 @@ spec:
   serviceName: server
   selector: {matchLabels: {app: server}}
   template:
-    metadata: {labels: {app: server}}
+    metadata:
+      labels: {app: server}
+      # It reads its settings when it starts: other ones make a new pod.
+      annotations: {checksum/settings: '{{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}'}
     spec:
       serviceAccountName: server
       securityContext: {runAsNonRoot: true, runAsUser: 65534, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: server
-          image: PLOCEUS_IMAGE
+          image: "{{ .Values.image }}"
           args: [server]
           env:
             - {name: HOME, value: /tmp}
             - {name: PLOCEUS_HOME, value: /tmp/state}
             - {name: PLOCEUS_KUBECONFIG, value: /etc/ploceus/config}
             - {name: PLOCEUS_CONFIG, value: /etc/ploceus-config/config.yaml}
-            - {name: PLOCEUS_JOB_IMAGE, value: PLOCEUS_IMAGE} # what the containers of its deploys run
+            - {name: PLOCEUS_JOB_IMAGE, value: "{{ .Values.image }}"} # what the containers of its deploys run
+            - {name: PLOCEUS_DOMAIN, value: "{{ .Values.domain }}"}
+            - {name: PLOCEUS_HTTP_PORT, value: "{{ .Values.port }}"}
+            - {name: PLOCEUS_REGISTRY, value: "{{ .Values.registry.address }}"}
+            - {name: PLOCEUS_PLAIN_HTTP, value: "{{ .Values.registry.insecure }}"}
           # What else its deploys need, which differs per installation. Without it the server starts none.
           envFrom: [{configMapRef: {name: server-deploys, optional: true}}]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}

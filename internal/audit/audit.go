@@ -30,7 +30,7 @@ const (
 	stamp        = "20060102T150405.000Z"
 )
 
-// Name is that of one ConfigMap of the ring. platform/server.yaml makes them.
+// Name is that of one ConfigMap of the ring. platform/chart/templates/server.yaml makes them.
 func Name(i int) string { return "ploceus-audit-" + strconv.Itoa(i) }
 
 // Entry is one change that somebody asked for. Every field is chosen on its own: no body, output or error text.

@@ -64,14 +64,18 @@ builder_secret() { # <namespace> <name> <certificate> <key>
   kubectl -n "$1" create secret generic "$2" --from-file=ca.pem="$B/ca.pem" --from-file=cert.pem="$B/$3" \
     --from-file=key.pem="$B/$4" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 }
-kubectl create namespace ploceus-system --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+kubectl get namespace ploceus-system >/dev/null 2>&1 || kubectl create namespace ploceus-system >/dev/null
+# The builder needs its Secret before it starts, and the chart is rendered with the certificate of the webhook.
 builder_secret ploceus-system buildkit-tls daemon.pem daemon-key.pem
-# The builder reads its certificates when it starts: other ones give a new pod.
-sed "s#BUILDER_CERTIFICATE#$(openssl x509 -noout -fingerprint -sha256 -in "$B/daemon.pem" | cut -d= -f2)#" platform/base.yaml |
-  kubectl apply -f - >/dev/null
+if [ ! -f "$S/tls.crt" ]; then
+  openssl req -x509 -newkey rsa:2048 -nodes -days 365 -keyout "$S/tls.key" -out "$S/tls.crt" \
+    -subj /CN=webhook.ploceus-system.svc -addext subjectAltName=DNS:webhook.ploceus-system.svc 2>/dev/null
+fi
 helm upgrade --install external-secrets external-secrets --repo https://charts.external-secrets.io --version 3.0.0 \
   -n external-secrets --create-namespace --set webhook.create=true --set concurrent=5 --wait --timeout 4m >/dev/null &
 eso=$!
+# The builder first: it builds the image that the rest of the chart needs.
+./local/chart.sh template --show-only templates/storage.yaml --show-only templates/builder.yaml | kubectl apply -f - >/dev/null
 kubectl -n ploceus-system rollout status statefulset/buildkit --timeout=180s
 
 go build ${PLOCEUS_COVER:+-cover} -o ploceus ./cmd/ploceus   # with coverage in CI
@@ -83,31 +87,27 @@ docker buildx create --name ploceus-tls --driver remote --driver-opt "cacert=$B/
   --driver-opt "key=$B/key.pem" tcp://127.0.0.1:18034 >/dev/null
 docker buildx --builder ploceus-tls build platform --provenance=false --metadata-file "$S/image.json" \
   --output type=image,push=true,name=registry.local:5000/ploceus/ploceus:dev --progress=quiet
-image=registry.local:5000/ploceus/ploceus@$(jq -r '."containerimage.digest"' "$S/image.json")
 
-if [ ! -f "$S/tls.crt" ]; then
-  openssl req -x509 -newkey rsa:2048 -nodes -days 365 -keyout "$S/tls.key" -out "$S/tls.crt" \
-    -subj /CN=webhook.ploceus-system.svc -addext subjectAltName=DNS:webhook.ploceus-system.svc 2>/dev/null
-fi
+# Killed halfway, Helm refuses every next run. This removes only its note, no object.
+kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)' >/dev/null
+# With the caBundle, not before the build: a run that stops there leaves the webhook as it is.
 kubectl -n ploceus-system create secret tls webhook-tls --cert="$S/tls.crt" --key="$S/tls.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-sed "s#PLOCEUS_IMAGE#$image#; s#CA_BUNDLE#$(base64 < "$S/tls.crt" | tr -d '\n')#" platform/ploceus.yaml | kubectl apply -f - >/dev/null
-# The settings of the server, for the variables of new environments. It reads them when it starts.
-config() { # <namespace>
-  kubectl -n "$1" create configmap ploceus-config --from-literal=config.yaml=$'secretStore: demo-vault\nvariables: {DEMO_TOKEN: demo-token}\n' \
-    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-}
-config ploceus-system
-# What its deploys need: buildctl comes with the image of the builder, and their pods have to be told the registry's name.
-kubectl -n ploceus-system create configmap server-deploys --from-literal=PLOCEUS_BUILDCTL_IMAGE="$(grep -oE 'moby/buildkit:v[0-9.]+' platform/base.yaml)" \
-  --from-literal=PLOCEUS_HOST_ALIASES='[{"ip":"172.30.77.10","hostnames":["registry.local"]}]' --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-sed "s#PLOCEUS_IMAGE#$image#" platform/server.yaml | kubectl apply -f - >/dev/null
-sed "s#POD_CIDR#10.42.0.0/16#" platform/builds.yaml | kubectl apply -f - >/dev/null   # the pods of k3s
+./local/chart.sh upgrade >/dev/null
+# A StatefulSet doesn't replace a pod that never got ready, not even with a good image. Only that pod is deleted.
+server() { kubectl -n ploceus-system get "$1" -o jsonpath="$2"; }
+for _ in $(seq 30); do # until the revision is that of this upgrade
+  [ "$(server sts/server '{.status.observedGeneration}')" = "$(server sts/server '{.metadata.generation}')" ] && break
+  sleep 1
+done
+if [ "$(server pod/server-0 '{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = False ] &&
+  [ "$(server pod/server-0 '{.metadata.labels.controller-revision-hash}')" != "$(server sts/server '{.status.updateRevision}')" ]; then
+  kubectl -n ploceus-system delete pod server-0 --wait=false >/dev/null
+fi
 builder_secret ploceus-builds builder-client cert.pem key.pem
-config ploceus-builds   # for the pods of its deploys
 wait $eso
-kubectl apply -f platform/vault.yaml >/dev/null
+kubectl apply -f local/vault.yaml >/dev/null
 kubectl -n ploceus-system rollout status deployment/webhook --timeout=120s
 kubectl -n ploceus-system rollout status deployment/waker --timeout=60s >/dev/null
-kubectl -n ploceus-system rollout status statefulset/server --timeout=60s >/dev/null
+kubectl -n ploceus-system rollout status statefulset/server --timeout=120s >/dev/null
 ./local/publish-infra.sh demo 1.4.0
 echo "Ploceus is up: http://<name>-<namespace>.ploceus.localhost:18088"

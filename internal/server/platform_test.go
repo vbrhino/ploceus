@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -31,23 +32,28 @@ type object struct {
 	Data     map[string]string
 }
 
-// objects gives those of a file in platform/.
+// templates is the chart. Its files with rights are plain YAML, so that they are read here as they stand.
+const templates = "../../platform/chart/templates/"
+
+var withRights = []string{"builds.yaml", "ploceus.yaml", "server.yaml"}
+
+// objects gives those of a file with rights.
 func objects(t *testing.T, file string) (all []object) {
-	raw, err := os.ReadFile("../../platform/" + file)
+	raw, err := os.ReadFile(templates + file)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, doc := range strings.Split(string(raw), "\n---\n") {
 		var o object
 		if err := yaml.Unmarshal([]byte(doc), &o); err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s: %v", file, err)
 		}
 		all = append(all, o)
 	}
 	return all
 }
 
-// platform gives the objects of a file in platform/, by kind and name.
+// platform gives the objects of a file with rights, by kind and name.
 func platform(t *testing.T, file string) map[string]object {
 	all := map[string]object{}
 	for _, o := range objects(t, file) {
@@ -59,14 +65,38 @@ func platform(t *testing.T, file string) map[string]object {
 // binding is one way the account of the server gets rights.
 type binding struct{ kind, namespace, role string }
 
-// everything gives all objects of all files in platform/.
+// rights are words of what gives rights or lets something reach the server.
+var rights = regexp.MustCompile(`rbac\.authorization\.k8s\.io|NetworkPolicy|admissionregistration|kind: *(ServiceAccount|Ingress)\b|app: *server\b`)
+
+// everything gives all objects with rights. It fails on any other file that is installed and may hold one: that file
+// would not be read here.
 func everything(t *testing.T) (all []object) {
-	files, err := filepath.Glob("../../platform/*.yaml")
-	if err != nil || len(files) < 3 {
-		t.Fatalf("%v %v", err, files)
+	var others []string
+	for _, pattern := range []string{templates + "*", templates + "*/*", "../../local/*.yaml"} {
+		files, err := filepath.Glob(pattern)
+		if err != nil || len(files) == 0 {
+			t.Fatalf("%s: %v %v", pattern, err, files)
+		}
+		others = append(others, files...)
 	}
-	for _, file := range files {
-		all = append(all, objects(t, filepath.Base(file))...)
+	for _, file := range others {
+		info, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.IsDir() || filepath.Dir(file) == filepath.Clean(templates) && slices.Contains(withRights, filepath.Base(file)) {
+			continue
+		}
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found := rights.Find(raw); found != nil {
+			t.Errorf("%s holds %q: it belongs in one of %v, which these tests read", file, found, withRights)
+		}
+	}
+	for _, file := range withRights {
+		all = append(all, objects(t, file)...)
 	}
 	return all
 }
@@ -316,23 +346,37 @@ func selectsServer(selector any) bool {
 	return true
 }
 
-// Catches: rights that are there before their fence, or a fence that is open: another account, fewer operations, a failure
-// that lets through, or a binding that only warns.
-func TestThePolicyStandsBeforeTheRole(t *testing.T) {
+// Catches: a fence that is open: another account, fewer operations, a failure that lets through, a binding that only
+// warns, or a policy that the server doesn't wait for.
+func TestThePolicyFencesTheServer(t *testing.T) {
 	all := objects(t, "server.yaml")
 	index := func(kind, name string) int {
 		return slices.IndexFunc(all, func(o object) bool { return o.Kind == kind && o.Metadata.Name == name })
 	}
 	bound := platform(t, "server.yaml")["ClusterRoleBinding ploceus-server"].Subjects[0]
 	account := `request.userInfo.username == "system:serviceaccount:` + bound.Namespace + ":" + bound.Name + `"`
-	role := index("ClusterRole", "ploceus-server")
-	for name, covers := range map[string]string{
+	covered := map[string]string{
 		"ploceus-server-namespaces":   `[{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE","UPDATE","DELETE"],"resources":["namespaces"]}]`,
 		"ploceus-server-rolebindings": `[{"apiGroups":["rbac.authorization.k8s.io"],"apiVersions":["v1"],"operations":["CREATE","UPDATE"],"resources":["rolebindings"]}]`,
-	} {
+	}
+	var awaited, installed []string
+	for _, f := range fences {
+		awaited = append(awaited, f.policy)
+	}
+	for _, o := range everything(t) {
+		if o.Kind == "ValidatingAdmissionPolicy" {
+			installed = append(installed, o.Metadata.Name)
+		}
+	}
+	slices.Sort(awaited)
+	slices.Sort(installed)
+	if want := slices.Sorted(maps.Keys(covered)); !slices.Equal(installed, want) || !slices.Equal(awaited, want) {
+		t.Errorf("installed %v, awaited %v", installed, awaited)
+	}
+	for name, covers := range covered {
 		policy, binding := index("ValidatingAdmissionPolicy", name), index("ValidatingAdmissionPolicyBinding", name)
-		if policy < 0 || binding < 0 || policy > role || binding > role {
-			t.Errorf("%s: policy %d, binding %d, role %d", name, policy, binding, role)
+		if policy < 0 || binding < 0 {
+			t.Errorf("%s: policy %d, binding %d", name, policy, binding)
 			continue
 		}
 		var spec struct {
@@ -354,8 +398,7 @@ func TestThePolicyStandsBeforeTheRole(t *testing.T) {
 	}
 }
 
-// Catches: a server without its settings, so that its environments get no variables: no mount, another path, or a
-// ConfigMap that the local cluster doesn't write before the server starts.
+// Catches: a server without its settings, so that its environments get no variables: no mount, or another path.
 func TestThePodOfTheServerHasItsSettings(t *testing.T) {
 	raw, err := json.Marshal(pod(t))
 	if err != nil {
@@ -365,14 +408,6 @@ func TestThePodOfTheServerHasItsSettings(t *testing.T) {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("no %s in %s", want, raw)
 		}
-	}
-	up, err := os.ReadFile("../../local/up.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	written := strings.Index(string(up), "create configmap ploceus-config --from-literal=config.yaml=")
-	if written < 0 || written > strings.Index(string(up), "platform/server.yaml") {
-		t.Error("local/up.sh doesn't write ploceus-config before the server")
 	}
 }
 
@@ -386,7 +421,7 @@ func TestTheCatalogIsInstalledEmpty(t *testing.T) {
 }
 
 // Catches: the pods that fetch reaching the services of environments or the keys of a cloud, something reaching them, a
-// pod with rights on its node, or a cluster that is installed without any of it.
+// pod with rights on its node.
 func TestThePodsThatBuildAreFencedIn(t *testing.T) {
 	all := platform(t, "builds.yaml")
 	if labels := all["Namespace ploceus-builds"].Metadata.Labels; labels["pod-security.kubernetes.io/enforce"] != "restricted" {
@@ -398,14 +433,10 @@ func TestThePodsThatBuildAreFencedIn(t *testing.T) {
 	}
 	want := `{"egress":[{"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],"to":[{"namespaceSelector":{},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},` +
 		`{"to":[{"namespaceSelector":{"matchLabels":{"ploceus.dev/git":"true"}}}]},` +
-		`{"ports":[{"port":1234,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-system"}},"podSelector":{"matchLabels":{"app":"buildkit"}}}]},{"to":[{"ipBlock":{"cidr":"0.0.0.0/0","except":["POD_CIDR","169.254.0.0/16"]}}]}],` +
+		`{"ports":[{"port":1234,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-system"}},"podSelector":{"matchLabels":{"app":"buildkit"}}}]},{"to":[{"ipBlock":{"cidr":"0.0.0.0/0","except":["{{ .Values.network.pods }}","169.254.0.0/16"]}}]}],` +
 		`"podSelector":{},"policyTypes":["Ingress","Egress"]}`
 	if string(raw) != want || all["NetworkPolicy builds"].Metadata.Namespace != "ploceus-builds" {
 		t.Errorf("%s", raw)
-	}
-	up, err := os.ReadFile("../../local/up.sh")
-	if err != nil || !strings.Contains(string(up), `sed "s#POD_CIDR#10.42.0.0/16#" platform/builds.yaml | kubectl apply`) {
-		t.Errorf("local/up.sh doesn't install it: %v", err)
 	}
 }
 
@@ -482,31 +513,15 @@ func TestTheAccountOfJobsIsBoundByTheWholeName(t *testing.T) {
 	}
 }
 
-// Catches: a server whose deploys have no settings, so that it starts none; another version of buildctl than the builder
-// that it asks; or pods that miss the settings of the installation.
+// Catches: a server whose deploys have no settings, so that it starts none, or containers of another image than its own.
 func TestTheDeploysOfTheServerHaveTheirSettings(t *testing.T) {
-	read := func(file string) string {
-		raw, err := os.ReadFile("../../" + file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(raw)
-	}
 	raw, err := json.Marshal(pod(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`{"name":"PLOCEUS_JOB_IMAGE","value":"PLOCEUS_IMAGE"}`, `"envFrom":[{"configMapRef":{"name":"server-deploys","optional":true}}]`} {
+	for _, want := range []string{`"image":"{{ .Values.image }}"`, `{"name":"PLOCEUS_JOB_IMAGE","value":"{{ .Values.image }}"}`, `"envFrom":[{"configMapRef":{"name":"server-deploys","optional":true}}]`} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("no %s in %s", want, raw)
 		}
-	}
-	up := read("local/up.sh")
-	written := strings.Index(up, "create configmap server-deploys --from-literal=PLOCEUS_BUILDCTL_IMAGE=\"$(grep -oE 'moby/buildkit:v[0-9.]+' platform/base.yaml)\"")
-	if written < 0 || written > strings.Index(up, "platform/server.yaml") {
-		t.Error("local/up.sh doesn't give the server the image of the builder before it starts")
-	}
-	if made := strings.Index(up, "config ploceus-builds "); made < strings.Index(up, "platform/builds.yaml |") {
-		t.Error("local/up.sh doesn't write the settings of the pods after their namespace")
 	}
 }

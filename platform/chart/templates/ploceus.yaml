@@ -1,7 +1,7 @@
 # Namespace for infra that all environments use together; developers may only see what runs there.
 apiVersion: v1
 kind: Namespace
-metadata: {name: ploceus-shared}
+metadata: {name: ploceus-shared, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -20,7 +20,7 @@ subjects: [{apiGroup: rbac.authorization.k8s.io, kind: Group, name: "system:serv
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: ploceus-relay, namespace: ploceus-shared}
-data: {image: PLOCEUS_IMAGE}
+data: {image: "{{ .Values.image }}"}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -71,7 +71,7 @@ spec:
           serviceAccountName: janitor
           restartPolicy: Never
           containers:
-            - {name: janitor, image: PLOCEUS_IMAGE, args: [janitor], env: [{name: HOME, value: /tmp}], resources: {limits: {memory: 256Mi}}}
+            - {name: janitor, image: "{{ .Values.image }}", args: [janitor], env: [{name: HOME, value: /tmp}], resources: {limits: {memory: 256Mi}}}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -85,7 +85,7 @@ spec:
     spec:
       serviceAccountName: janitor
       containers:
-        - {name: waker, image: PLOCEUS_IMAGE, args: [waker], env: [{name: HOME, value: /tmp}, {name: PLOCEUS_MEASURED_REQUESTS, value: "on"}], resources: {requests: {memory: 64Mi}, limits: {memory: 256Mi}}}
+        - {name: waker, image: "{{ .Values.image }}", args: [waker], env: [{name: HOME, value: /tmp}, {name: PLOCEUS_MEASURED_REQUESTS, value: "on"}], resources: {requests: {memory: 64Mi}, limits: {memory: 256Mi}}}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -99,13 +99,13 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: webhook
-          image: PLOCEUS_IMAGE
+          image: "{{ .Values.image }}"
           args: [webhook]
-          env: [{name: PLOCEUS_DOMAIN, value: ploceus.localhost}]
+          env: [{name: PLOCEUS_DOMAIN, value: "{{ .Values.domain }}"}, {name: PLOCEUS_STORAGE_CLASS, value: "{{ .Values.storage.class }}"}]
           readinessProbe: {httpGet: {path: /healthz, port: 8443, scheme: HTTPS}, periodSeconds: 2}
           resources: {requests: {memory: 16Mi}, limits: {memory: 64Mi}}
           volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
-      volumes: [{name: tls, secret: {secretName: webhook-tls, defaultMode: 0444}}]
+      volumes: [{name: tls, secret: {secretName: "{{ .Values.certificates.webhook.secret }}", defaultMode: 0444}}]
 ---
 apiVersion: v1
 kind: Service
@@ -122,7 +122,7 @@ webhooks:
     failurePolicy: Fail
     timeoutSeconds: 5
     namespaceSelector: {matchLabels: {ploceus.dev/env: "true"}}
-    clientConfig: {service: {name: webhook, namespace: ploceus-system, path: /mutate}, caBundle: CA_BUNDLE}
+    clientConfig: {service: {name: webhook, namespace: ploceus-system, path: /mutate}, caBundle: "{{ .Values.certificates.webhook.ca | b64enc }}"}
     rules:
       - {apiGroups: [networking.k8s.io], apiVersions: [v1], resources: [ingresses], operations: [CREATE, UPDATE]}
       - {apiGroups: [""], apiVersions: [v1], resources: [persistentvolumeclaims], operations: [CREATE]}

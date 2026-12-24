@@ -1,0 +1,81 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "image": {"type": "string", "pattern": "^[^@ ]+@sha256:[0-9a-f]{64}$"},
+    "domain": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"},
+    "port": {"type": "string", "pattern": "^(:[0-9]{1,5})?$"},
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "class": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"},
+        "provisioner": {"type": "string"}
+      }
+    },
+    "registry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "address": {"type": "string", "pattern": "^[A-Za-z0-9.-]+:[0-9]{1,5}$"},
+        "insecure": {"type": "boolean"},
+        "hostAliases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ip", "hostnames"],
+            "properties": {"ip": {"type": "string"}, "hostnames": {"type": "array", "items": {"type": "string"}}}
+          }
+        }
+      }
+    },
+    "certificates": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "webhook": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "secret": {"type": "string", "minLength": 1},
+            "ca": {
+              "type": "string",
+              "$comment": "Only 'not': the message of a failed pattern quotes the value, which may be a key",
+              "not": {"anyOf": [{"pattern": "PRIVATE KEY"}, {"not": {"pattern": "^-----BEGIN CERTIFICATE-----"}}]}
+            }
+          }
+        },
+        "builder": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "secret": {"type": "string", "minLength": 1},
+            "fingerprint": {"type": "string", "pattern": "^[0-9A-Fa-f:]*$"}
+          }
+        }
+      }
+    },
+    "builder": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"nodePort": {"type": "integer", "anyOf": [{"const": 0}, {"minimum": 30000, "maximum": 32767}]}}
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"pods": {"type": "string", "pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$"}}
+    },
+    "environments": {
+      "type": "object",
+      "additionalProperties": false,
+      "dependencies": {"variables": ["secretStore"]},
+      "properties": {
+        "secretStore": {"type": "string", "minLength": 1},
+        "variables": {"type": "object", "additionalProperties": {"type": "string"}},
+        "infraChart": {"type": "string", "pattern": "^oci://"}
+      }
+    }
+  }
+}

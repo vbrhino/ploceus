@@ -156,3 +156,13 @@ func TestTheVolumesHoldWhatTheirNamesSay(t *testing.T) {
 		t.Errorf("%v\n%s", got, raw)
 	}
 }
+
+// Catches: a server without settings that starts Jobs with no image, or whose admin isn't told what makes the settings and
+// that the server reads them only when it starts.
+func TestWithoutSettingsNoDeploysStart(t *testing.T) {
+	t.Setenv("PLOCEUS_JOB_IMAGE", "image")
+	t.Setenv("PLOCEUS_BUILDCTL_IMAGE", "")
+	if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "with its chart, which makes the ConfigMap server-deploys, and restarts the server") {
+		t.Errorf("err %v", err)
+	}
+}

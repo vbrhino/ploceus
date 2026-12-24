@@ -1,0 +1,5 @@
+apiVersion: v2
+name: ploceus
+description: Everything that Ploceus runs in a cluster
+version: 0.0.0 # not published: install from a checkout
+kubeVersion: ">=1.30.0-0" # admission policies

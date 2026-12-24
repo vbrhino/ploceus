@@ -1,0 +1,13 @@
+# The chart of Ploceus on the local cluster. local/chart.sh adds the image and the certificates.
+domain: ploceus.localhost
+port: ":18088"
+storage: {class: ploceus, provisioner: rancher.io/local-path}
+registry:
+  address: registry.local:5000
+  insecure: true
+  hostAliases: [{ip: 172.30.77.10, hostnames: [registry.local]}]
+builder: {nodePort: 31234}
+network: {pods: 10.42.0.0/16} # the pods of k3s
+environments:
+  secretStore: demo-vault
+  variables: {DEMO_TOKEN: demo-token}
