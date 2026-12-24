@@ -42,6 +42,7 @@ func (s *Service) Routes() []Route {
 	}
 	onLaptop := func(r Route) Route { r.Laptop = true; return r }
 	open := func(who Access, r Route) Route { r.Who = who; return r }
+	admins := func(r Route) Route { r.GlobalAdmin = true; return r }
 	signing := func(path, about string) Route { return Route{Method: http.MethodPost, Path: path, About: about} }
 	rows := []Route{
 		route(open(Anybody, get("/api/place", "Where this runs, and what works there")), s.place),
@@ -49,6 +50,8 @@ func (s *Service) Routes() []Route {
 		route(open(Anybody, signing("/api/session", "End a sign-in with what the provider gave: the token of a session")), s.newSession),
 		route(open(SignedIn, signing("/api/signout", "End the session")), s.signOut),
 		route(open(SignedIn, get("/api/me", "Who is signed in")), s.me),
+		route(admins(get("/api/people", "Who waits to be let in, the longest first")), s.waiting),
+		route(admins(Route{Method: http.MethodPost, Path: "/api/people/{key}", Action: "approve", About: "Let in who waits", Changes: true}), s.approve),
 		route(get("/api/catalog", "Repositories that can be deployed"), s.catalog),
 		route(onLaptop(get("/api/branches", "Branches of a repository")), s.branches),
 		route(get("/api/environments", "All environments"), s.environments),
@@ -91,6 +94,8 @@ func (s *Service) Routes() []Route {
 				rows[i] = s.inItsOwnTime(rows[i])
 			case strings.Contains(rows[i].Path, "{ns}"):
 				rows[i] = s.inEnvironmentOnly(rows[i])
+			case strings.Contains(rows[i].Path, "{key}"):
+				rows[i] = s.ofAPerson(rows[i])
 			}
 		}
 	}

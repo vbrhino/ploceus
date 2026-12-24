@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -63,8 +64,8 @@ func (d Directory) Who(issuer, token string, now time.Time) (Person, bool) {
 	return Person{}, false
 }
 
-// NewSession lets an approved person in: it keeps the hash of a new token on their object, with the name they have now,
-// and gives the token.
+// NewSession lets in who is approved or waits: it keeps the hash of a new token on their object, with the name they have
+// now, and gives the token. Who is unknown starts to wait.
 func NewSession(k kube.Cluster, issuer, subject, login string, now time.Time) (string, error) {
 	var secret [32]byte
 	_, _ = rand.Read(secret[:]) // it never fails
@@ -75,10 +76,18 @@ func NewSession(k kube.Cluster, issuer, subject, login string, now time.Time) (s
 			return nil, ErrNoAdmin
 		}
 		p, known := d.People[key]
-		if !known || p.State != Approved {
+		var request map[string]string
+		if !known {
+			p = Person{Key: key, Issuer: issuer, Subject: subject}
+			var err error
+			if request, err = transition(d, p, ask, "", now); err != nil {
+				return nil, err
+			}
+		} else if p.State != Approved && p.State != Waiting {
 			return nil, ErrNotApproved
 		}
 		write, err := p.keep(now, append(p.Sessions, Session{hashOf(token), now.Add(sessionLife).UTC()}))
+		maps.Copy(write.Fields, request)
 		write.Fields["login"] = shown(login)
 		return []Write{write}, err
 	})

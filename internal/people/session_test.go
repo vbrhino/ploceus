@@ -67,13 +67,12 @@ func TestABadTokenIsNobody(t *testing.T) {
 	}
 }
 
-// Catches: somebody who gets a session without being approved, or before there is an admin of this provider.
-func TestOnlyAnApprovedPersonGetsASession(t *testing.T) {
+// Catches: a session for who is blocked or refused, or before there is an admin of this provider.
+func TestWhoGetsNoSession(t *testing.T) {
 	for name, c := range map[string]struct {
 		in   cluster
 		want error
 	}{
-		"waiting":                 {standing(Waiting), ErrNotApproved},
 		"blocked":                 {standing(Blocked), ErrNotApproved},
 		"refused":                 {standing(Refused), ErrNotApproved},
 		"a typo":                  {standing("Approved"), ErrNotApproved},
@@ -86,13 +85,8 @@ func TestOnlyAnApprovedPersonGetsASession(t *testing.T) {
 			t.Errorf("%s: %q %v, %d writes", name, token, err, state().Writes)
 		}
 	}
-	// A stranger leaves nothing behind.
-	k, state, _ := fake(t, standing(Approved))
-	if _, err := NewSession(k, GitHub, "666", "eve", now); !errors.Is(err, ErrNotApproved) || state().Writes != 0 {
-		t.Error(err, state().Writes)
-	}
 	// The admins of GitHub can't sign in once the provider is another one, so they are none.
-	k, _, _ = fake(t, standing(Approved))
+	k, _, _ := fake(t, standing(Approved))
 	if _, err := NewSession(k, "http://stand-in.test", "1001", "alice", now); !errors.Is(err, ErrNoAdmin) {
 		t.Error(err)
 	}

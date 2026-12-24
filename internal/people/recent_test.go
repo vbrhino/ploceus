@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -59,32 +60,31 @@ func TestTheDirectoryIsAtMostTwoSecondsOld(t *testing.T) {
 // Catches: every request that starts its own kubectl, and an answer of before a change that is kept after it, so that a
 // session that was ended still counts.
 func TestOneReadAtATimeAndNoneFromBeforeAChange(t *testing.T) {
-	var n atomic.Int32
-	release := make(chan struct{})
-	c := &Cache{Load: func() (Directory, error) {
-		i := n.Add(1)
-		if i == 1 {
-			<-release
+	synctest.Test(t, func(t *testing.T) {
+		var n atomic.Int32
+		release := make(chan struct{})
+		c := &Cache{Load: func() (Directory, error) {
+			i := n.Add(1)
+			if i == 1 {
+				<-release
+			}
+			return Directory{Problems: make([]string, i)}, nil
+		}}
+		var wg sync.WaitGroup
+		for range 10 {
+			wg.Go(func() { _, _ = c.Read() })
 		}
-		return Directory{Problems: make([]string, i)}, nil
-	}}
-	var wg sync.WaitGroup
-	for range 10 {
-		wg.Go(func() { _, _ = c.Read() })
-	}
-	for n.Load() == 0 {
-		time.Sleep(time.Millisecond)
-	}
-	time.Sleep(50 * time.Millisecond) // the others wait by now, or they ask themselves
-	asked := n.Load()
-	c.drop() // something changed while the read ran
-	close(release)
-	wg.Wait()
-	if asked != 1 {
-		t.Error("ten asked,", asked, "questions")
-	}
-	before := n.Load()
-	if d, _ := c.Read(); n.Load() != before+1 || len(d.Problems) != int(before)+1 {
-		t.Error("kept what was read before the change", n.Load(), len(d.Problems))
-	}
+		synctest.Wait() // every one of the ten is blocked: waiting for the read, or asking by itself
+		asked := n.Load()
+		c.drop() // something changed while the read ran
+		close(release)
+		wg.Wait()
+		if asked != 1 {
+			t.Error("ten asked,", asked, "questions")
+		}
+		before := n.Load()
+		if d, _ := c.Read(); n.Load() != before+1 || len(d.Problems) != int(before)+1 {
+			t.Error("kept what was read before the change", n.Load(), len(d.Problems))
+		}
+	})
 }

@@ -67,11 +67,14 @@ func bare(s *Service, method, path, body, session string) *httptest.ResponseReco
 
 // each calls every row of the table, with a body that it takes.
 func each(s *Service, call func(r Route, method, path, body string)) {
-	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1")
+	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1", "{key}", bea)
 	for _, r := range s.Routes() {
 		body := ""
 		if r.Method == http.MethodPost {
 			body = `{"action":"` + r.Action + `"}`
+			if r.Action == "approve" {
+				body = `{"action":"approve","login":"eve"}`
+			}
 			if r.Path == "/api/session" {
 				body = `{"code":"c","state":"s","key":"k"}`
 			}
@@ -247,9 +250,10 @@ func readSettings(t *testing.T, provider string) func() (login.Settings, error) 
 // Catches: a sign-in offered on a laptop, where there is nobody to be, and a page that can't say who it is there.
 func TestALaptopHasNoSignIn(t *testing.T) {
 	s := &Service{Laptop: &laptop{}}
-	for _, c := range [][2]string{{"/api/login", "{}"}, {"/api/session", `{"code":"c","state":"s","key":"k"}`}, {"/api/signout", "{}"}} {
-		if res := ask(s, "POST", c[0], c[1]); res.Code != 409 || res.Body.String() != "there is no sign-in on your own machine\n" {
-			t.Errorf("%s: %d %s", c[0], res.Code, res.Body)
+	for _, c := range [][3]string{{"POST", "/api/login", "{}"}, {"POST", "/api/session", `{"code":"c","state":"s","key":"k"}`}, {"POST", "/api/signout", "{}"},
+		{"GET", "/api/people", ""}, {"POST", "/api/people/" + bea, `{"action":"approve","login":"eve"}`}} {
+		if res := ask(s, c[0], c[1], c[2]); res.Code != 409 || res.Body.String() != "there is no sign-in on your own machine\n" {
+			t.Errorf("%s: %d %s", c[1], res.Code, res.Body)
 		}
 	}
 	if res := ask(s, "GET", "/api/me", ""); res.Code != 200 || strings.TrimSpace(res.Body.String()) != `{"login":""}` {
@@ -267,5 +271,134 @@ func TestARowWithoutADoorIsClosed(t *testing.T) {
 	Mux(rows).ServeHTTP(res, httptest.NewRequest("GET", "/api/environments", nil))
 	if res.Code != 503 {
 		t.Errorf("%d %s", res.Code, res.Body)
+	}
+}
+
+// Catches: a row that checks "signed in" in place of "approved", a refusal that looks at what was asked first, and a
+// stranger who fills the log with what they may not.
+func TestWhoWaitsCanDoNothing(t *testing.T) {
+	calls := cluster(t)
+	for _, state := range []string{people.Waiting, "a typo"} {
+		log := &notes{}
+		s := with(func(d *people.Directory) {
+			p := d.People[bea]
+			p.State = state
+			d.People[bea] = p
+			d.People["x"] = people.Person{Key: "x", Issuer: issuer, State: people.Approved}
+			d.Admins = map[string]bool{"x": true}
+		}, log)
+		var open []string
+		each(s, func(r Route, method, path, body string) {
+			const refusal = "you aren't approved for this installation; ask an admin\n"
+			if res := bare(s, method, path, body, "Bearer "+token); res.Code != http.StatusForbidden || res.Body.String() != refusal {
+				open = append(open, r.Path)
+			}
+		})
+		if want := []string{"/api/place", "/api/login", "/api/session", "/api/signout", "/api/me"}; !slices.Equal(open, want) {
+			t.Errorf("%s may call %v", state, open)
+		}
+		if made := calls(); state == people.Waiting && (len(log.entries) != 0 || strings.Contains(made, "get -o json namespace")) {
+			t.Errorf("%s: written down %+v, asked %s", state, log.entries, made)
+		}
+	}
+}
+
+// Catches: names of admins or environments, or anything else, told to who waits.
+func TestMeTellsAStrangerNothing(t *testing.T) {
+	cluster(t)
+	s := with(func(d *people.Directory) {
+		p := d.People[bea]
+		p.State, p.Asked = people.Waiting, "2030-05-06T07:00:00Z"
+		d.People[bea] = p
+		d.People["x"] = people.Person{Key: "x", Issuer: issuer, State: people.Approved}
+		d.Admins = map[string]bool{"x": true}
+	}, &notes{})
+	res := bare(s, "GET", "/api/me", "", "Bearer "+token)
+	if want := `{"login":"bea","state":"waiting","since":"2030-05-06T07:00:00Z"}` + "\n"; res.Code != 200 || res.Body.String() != want {
+		t.Errorf("%d %s", res.Code, res.Body)
+	}
+}
+
+// Catches: anything that isn't a key going to kubectl, and names of people that aren't there pushing into the log.
+func TestOnlyAPersonCanBeApproved(t *testing.T) {
+	calls := cluster(t)
+	log := &notes{}
+	s := signed(&Service{Audit: log})
+	for path, status := range map[string]int{"/api/people/--all": 400, "/api/people/" + strings.Repeat("0", 20): 404} {
+		if res := send(s, change{path, `{"action":"approve","login":"eve"}`}); res.Code != status {
+			t.Errorf("%s: %d %s", path, res.Code, res.Body)
+		}
+	}
+	if made := calls(); made != "" || len(log.entries) != 0 {
+		t.Errorf("calls %s, log %+v", made, log.entries)
+	}
+}
+
+// Catches: an approval that fails and tells what the cluster said, or says that it is done.
+func TestAnApprovalThatCantBeWritten(t *testing.T) {
+	cluster(t, `*"get -o json configmaps"*) echo 'MARK: no list' >&2; exit 1;;`)
+	res := send(withEve(signed(&Service{Audit: &notes{}})), change{"/api/people/" + eve, `{"action":"approve","login":"eve"}`})
+	if res.Code != 503 || res.Body.String() != "the approval can't be written down; try again\n" {
+		t.Errorf("%d %s", res.Code, res.Body)
+	}
+}
+
+// Catches: a list without what tells two alike names apart, a link to github.com for an account of another provider, and
+// people in it who don't wait.
+func TestTheListOfWhoWaits(t *testing.T) {
+	cluster(t)
+	for _, provider := range []string{people.GitHub, issuer} {
+		s := withEve(signed(&Service{}))
+		d, err := s.People.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for key, p := range d.People {
+			p.Issuer, p.Asked = provider, "2030-05-06T07:00:00Z"
+			d.People[key] = p
+		}
+		s.Login = func() (login.Settings, error) { return login.Settings{Issuer: provider}, nil }
+		want := `[{"key":"` + eve + `","name":"eve","number":"666","state":"waiting","since":"2030-05-06T07:00:00Z"`
+		if provider == people.GitHub {
+			want += `,"profile":"https://github.com/eve"`
+		}
+		if res := bare(s, "GET", "/api/people", "", "Bearer "+token); res.Code != 200 || res.Body.String() != want+"}]\n" {
+			t.Errorf("%s: %d %s", provider, res.Code, res.Body)
+		}
+	}
+}
+
+// Catches: the advice to add the first admin by name only, where the provider can't be asked for the number, and the other
+// way around.
+func TestNoAdminSaysWhatToRun(t *testing.T) {
+	cluster(t)
+	for provider, want := range map[string]string{
+		people.GitHub: "No admin has been named yet: ploceus people add <name> --admin\n",
+		issuer:        "No admin has been named yet: ploceus people add <name> --id <number> --issuer " + issuer + " --admin\n",
+	} {
+		s := signed(&Service{})
+		s.Login = func() (login.Settings, error) {
+			return login.Settings{Issuer: provider, Address: "http://example.com"}, nil
+		}
+		s.People = &people.Cache{Load: func() (people.Directory, error) { return people.Directory{}, nil }}
+		if res := bare(s, "POST", "/api/login", "{}", ""); res.Code != 503 || res.Body.String() != want {
+			t.Errorf("%s: %d %s", provider, res.Code, res.Body)
+		}
+	}
+}
+
+// Catches: rows that share a path, asked about by the laxest of them before the body says which one is meant.
+func TestTheStrictestOfAPathAsks(t *testing.T) {
+	var needs []Access
+	door := func(_ *http.Request, need Access) (Person, error) {
+		needs = append(needs, need)
+		return Person{}, Problem{http.StatusUnauthorized, "no"}
+	}
+	for _, order := range [][2]Access{{Approved, Anybody}, {Anybody, Approved}, {Anybody, SignedIn}} {
+		rows := []Route{{Method: "GET", Path: "/x", Who: order[0], door: door}, {Method: "GET", Path: "/x", Who: order[1], door: door}}
+		Mux(rows).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/x", nil))
+	}
+	if want := []Access{Approved, Approved, SignedIn}; !slices.Equal(needs, want) {
+		t.Errorf("asked for %v", needs)
 	}
 }

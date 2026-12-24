@@ -76,6 +76,12 @@ func (c *Cache) NewSession(issuer, subject, login string, now time.Time) (string
 	return NewSession(c.K, issuer, subject, login, now)
 }
 
+// Approve is that of this package, after which the next read asks again.
+func (c *Cache) Approve(key, login, by string, now time.Time) error {
+	defer c.drop()
+	return Approve(c.K, key, login, by, now)
+}
+
 // SignOut is that of this package, after which the next read asks again.
 func (c *Cache) SignOut(token string, now time.Time) error {
 	defer c.drop()

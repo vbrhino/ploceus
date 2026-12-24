@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -141,8 +142,13 @@ type Write struct {
 	version    string // empty: make it
 }
 
+// The server is one process. Without this two who ask at once would both find room for one more.
+var changing sync.Mutex
+
 // Change reads, lets decide choose, and writes; on a conflict all three again. decide has no side effects.
 func Change(k kube.Cluster, decide func(Directory) ([]Write, error)) error {
+	changing.Lock()
+	defer changing.Unlock()
 	var last string
 	_, err := kube.UntilSettled(func() (int, error) {
 		d, err := Read(k)

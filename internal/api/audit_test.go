@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/vbrhino/ploceus/internal/audit"
+	"github.com/vbrhino/ploceus/internal/people"
 )
 
 // notes is a log that keeps what it is told, and marks in the calls of the fake kubectl when.
@@ -74,9 +75,24 @@ func served() *Service { return signed(&Service{Audit: &notes{}}) }
 // changing matches the calls by which kubectl changes something.
 var changing = regexp.MustCompile(`(^| )(patch|apply|delete|label|annotate|create|rollout restart) `)
 
-// changes are the changes of the server, each with a body that it accepts, and a fake cluster in which each does something.
-func changes(t *testing.T) (map[string]string, func() string) {
-	calls := cluster(t, append(noBeta, `*"get -o json job d0123456789-1"*) echo '{"metadata":{"name":"d0123456789-1","labels":{"ploceus.dev/environment":"alpha","ploceus.dev/environment-uid":"1234abcd-0000"},"annotations":{}}}';;`,
+// eve is the key of somebody who waits.
+var eve = people.Key(issuer, "666")
+
+// withEve is that server, where eve waits.
+func withEve(s *Service) *Service {
+	d := directory()
+	d.People[eve] = people.Person{Key: eve, Issuer: issuer, Subject: "666", Login: "eve", State: people.Waiting}
+	s.People = &people.Cache{Load: func() (people.Directory, error) { return d, nil }}
+	return s
+}
+
+type change struct{ path, body string }
+
+// changes are the changes of the server, each with its path and a body that it accepts, and a fake cluster in which each
+// does something.
+func changes(t *testing.T) (map[string]change, func() string) {
+	calls := cluster(t, append(noBeta,
+		`*"get -o json configmaps -l ploceus.dev/people"*) echo '{"items":[{"metadata":{"name":"person-`+eve+`","resourceVersion":"1","labels":{"ploceus.dev/people":"person"}},"data":{"issuer":"`+issuer+`","subject":"666","login":"eve","state":"waiting"}}]}';;`, `*"get -o json job d0123456789-1"*) echo '{"metadata":{"name":"d0123456789-1","labels":{"ploceus.dev/environment":"alpha","ploceus.dev/environment-uid":"1234abcd-0000"},"annotations":{}}}';;`,
 		`*"get -o json namespaces -l"*) echo '{"items":[{"metadata":{"name":"alpha","uid":"1234abcd-0000"}}]}';;`,
 		`*"get -o json deployments,statefulsets"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1}}]}';;`,
 		`*"get -o json configmap ploceus-catalog"*) printf '%s' '{"data":{"shop":"{repository: https://git.example/team/shop, branch: main}"}}';;`,
@@ -84,7 +100,7 @@ func changes(t *testing.T) (map[string]string, func() string) {
 		`*"get -o json configmap ploceus-repos"*) echo '{"data":{"shop":"{}"}}';;`)...)
 	t.Setenv("PLOCEUS_JOB_IMAGE", "registry.local:5000/ploceus/ploceus")
 	t.Setenv("PLOCEUS_BUILDCTL_IMAGE", "moby/buildkit")
-	bodies := map[string]string{}
+	all := map[string]change{}
 	for _, r := range (signed(&Service{})).Routes() {
 		if !r.Changes || r.Laptop {
 			continue
@@ -103,10 +119,22 @@ func changes(t *testing.T) (map[string]string, func() string) {
 			body = `{"action":"destroy","repo":"shop","confirm":"shop"}`
 		case "cancel":
 			body = `{"action":"cancel","job":"d0123456789-1"}`
+		case "approve":
+			body = `{"action":"approve","login":"eve"}`
 		}
-		bodies[r.Action] = body
+		ns := "alpha"
+		if r.Action == "create" {
+			ns = "beta"
+		}
+		all[r.Action] = change{strings.NewReplacer("{ns}", ns, "{key}", eve).Replace(r.Path), body}
 	}
-	return bodies, calls
+	return all, calls
+}
+
+func send(s *Service, c change) *httptest.ResponseRecorder {
+	res := httptest.NewRecorder()
+	Mux(s.Routes()).ServeHTTP(res, request("POST", c.path, strings.NewReader(c.body)))
+	return res
 }
 
 func post(s *Service, ns, body string) *httptest.ResponseRecorder {
@@ -119,21 +147,24 @@ func post(s *Service, ns, body string) *httptest.ResponseRecorder {
 // Catches: a change of the table without a trace, or one that is written down only after it happened.
 func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 	bodies, calls := changes(t)
-	for action, body := range bodies {
+	for action, c := range bodies {
 		log := &notes{marks: true}
-		ns := "alpha"
-		if action == "create" {
-			ns = "beta"
-		}
-		res := post(signed(&Service{Audit: log}), ns, body)
+		res := send(withEve(signed(&Service{Audit: log})), c)
 		made := strings.Split(calls(), "\n")
 		begin, end := slices.Index(made, "BEGIN"), slices.Index(made, "END")
 		first := slices.IndexFunc(made, changing.MatchString)
 		if res.Code != 200 || begin < 0 || first < begin || end < first {
 			t.Errorf("%s: %d %s, calls %q", action, res.Code, res.Body, made)
 		}
+		ns := "alpha"
+		if action == "create" {
+			ns = "beta"
+		}
 		want := audit.Entry{Who: "bea", ID: bea, Checked: true, Action: action, Env: ns, Outcome: "done"}
 		want.What = map[string]string{"create": "bob", "restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1"}[action]
+		if action == "approve" {
+			want.Env, want.What, want.Detail = "", "eve", eve
+		}
 		if len(log.entries) != 1 || log.entries[0] != want {
 			t.Errorf("%s: %+v", action, log.entries)
 		}
@@ -143,13 +174,9 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 // Catches: a change that goes on while the log is full, missing or not there at all.
 func TestNothingChangesWithoutALog(t *testing.T) {
 	bodies, calls := changes(t)
-	for action, body := range bodies {
-		ns := "alpha"
-		if action == "create" {
-			ns = "beta"
-		}
+	for action, c := range bodies {
 		for _, s := range []*Service{signed(signed(&Service{})), signed(&Service{Audit: &notes{broken: errors.New("etcd is full")}})} {
-			res := post(s, ns, body)
+			res := send(withEve(s), c)
 			if made := calls(); res.Code != 503 || !strings.Contains(res.Body.String(), "nothing was changed") || slices.ContainsFunc(strings.Split(made, "\n"), changing.MatchString) {
 				t.Errorf("%s: %d %s, calls %s", action, res.Code, res.Body, made)
 			}
@@ -217,7 +244,7 @@ func TestAnEntryHoldsOnlyWhatIsTagged(t *testing.T) {
 			rows = append(rows, r)
 		}
 	}
-	chosen := []string{"owner", "repo", "workload", "ref", "job"}
+	chosen := []string{"owner", "repo", "workload", "ref", "job", "login"}
 	var seen []string
 	for _, r := range rows {
 		body := `{"action":"` + r.Action + `"`

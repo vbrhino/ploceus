@@ -268,7 +268,8 @@ An invitation opens the way to the server, and [signing in](#signing-in) says wh
 |---|---|
 | Cluster admin, once per person | `ploceus server invite bea > bea.yaml` |
 | The invited person | save that file as `server_key.yaml` in the folder of the credentials (`.state` beside `ploceus`, or `PLOCEUS_HOME`), then `ploceus ui --cluster`, which serves the page at `http://127.0.0.1:18091` |
-| Cluster admin, once per person | [`ploceus people add <github name>`](#who-is-let-in) |
+| The invited person | sign in on the page, which [asks to be let in](#asking-to-be-let-in) |
+| A global admin, once per person | approve on the page, under "Waiting" |
 
 - The key is valid for 30 days. It opens a port-forward to the server and nothing in any environment; like every account in the cluster it may also connect to the shared infra.
 - To take it back: `kubectl -n ploceus-people delete serviceaccount bea`.
@@ -299,17 +300,17 @@ ploceus audit -n demo --since 7d     # one environment, the last week
 | In the log | Not in the log |
 |---|---|
 | when, the name, the action, the environment | secrets, variables, output, why something failed |
-| the owner, repository, workload or Job that the action is about | what can't happen on the server: wrong input, an environment that isn't there, what needs a laptop |
+| the owner, repository, workload or Job that the action is about, or the person who asked or was approved | what can't happen on the server: wrong input, an environment that isn't there, what needs a laptop |
 | `asked`, `done`, `refused` or `failed` | what is done with a key of your own: `deploy`, `kubectl`, the other commands. The audit log of Kubernetes covers that |
 | | what the commands of a repository do in a deploy from the server |
 | | what the janitor and the waker do by themselves |
-| | signing in and out: see the output of the server |
+| | signing in and out, apart from the first time: see the output of the server |
 
 - The name is the one somebody signed in with. An entry that says `(not checked)` holds a name that nobody checked.
 - When the log can't be written, the server changes nothing and says why. An entry that stays on `asked` is a change that the server didn't see the end of.
 - It outlives the environment. It keeps at least the last 7500 entries, unless they are old: once a day, a part of the log whose newest entry is older than 90 days is emptied.
 - After 100 refused changes within an hour, one entry counts the rest.
-- The output of the server has the same entries, as lines of JSON with `"log":"audit"`. Signing in and out, and a sign-in that is refused, are in the output only: not in the log, and `ploceus audit` doesn't show them.
+- The output of the server has the same entries, as lines of JSON with `"log":"audit"`. Signing in and out, a sign-in that is refused and what somebody who waits tries are not in the log, so `ploceus audit` doesn't show them; signing in and out, and a refused sign-in, are in the output.
 
 An environment that was made without the server's rights in it says so on its page. An admin adds them:
 
@@ -319,7 +320,7 @@ kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-e
 
 ### Who is let in
 
-Who installs names the people who may use this installation, starting with a global admin. Until there is one, nobody signs in.
+Who installs names a first global admin. Until there is one, nobody signs in. Everybody else [asks](#asking-to-be-let-in), or is added with the command.
 
 ```bash
 ploceus people add octocat --admin         # shows number, name and age of the account at GitHub
@@ -334,9 +335,22 @@ ploceus people                             # who is on the list
 - After an interruption, run it again. It doesn't lift a block.
 - An account that was renamed keeps what it may; run `add` again to show the new name.
 
+### Asking to be let in
+
+Whoever signs in for the first time waits. Their page shows their name, since when they wait and "Sign out", and the server answers them nothing else. It opens by itself once they are approved, without a new sign-in while their session lasts, which is 12 hours.
+
+A global admin sees "Waiting" at the top of the page: everybody who waits, with the number of their account at the provider, and a button "Approve". A name can be chosen to look like that of somebody else, so check the number. At GitHub the name links to the profile.
+
+> **Whoever is approved can do all that the server can, in every environment.** There are no teams or roles yet; only approving is for global admins.
+
+- At most 50 wait. Who comes after that reads "Too many people are waiting" until one is approved. Who has an object already, approved or waiting, signs in as before.
+- A request stays until somebody approves it, or a cluster admin removes it: `kubectl -n ploceus-people delete configmap person-<key>`.
+- An approval is refused when the list shows an old name, when somebody else approved already, and when the account is still named in the ConfigMap `admins`: it would make them a global admin.
+- `ploceus people add` approves somebody who waits, too.
+
 ### Signing in
 
-The server asks every question for a session, apart from where it runs and the two steps of signing in. GitHub says who somebody is; the list above says who gets a session. Without the settings, without a global admin, or when the list can't be read, the server answers nothing else.
+The server asks every question for a session, apart from where it runs and the two steps of signing in. GitHub says who somebody is; the list above says what they may. Who waits or is approved gets a session. Without the settings, without a global admin, or when the list can't be read, the server answers nothing else.
 
 > **The server has no address of its own yet, so only the stand-in of the local cluster signs in.** GitHub sends a code to any port of `127.0.0.1`, so a program on the machine of whoever signs in could receive it. GitHub sign-in needs an address with a name, never `127.0.0.1` or `localhost`, and Ploceus refuses those with GitHub.
 
@@ -353,7 +367,7 @@ login:
   organisations: [my-org]               # optional: only active members of one of these
 ```
 
-**On the local cluster** `local/up.sh` has set all this up with the stand-in. Run `ploceus ui --cluster`, open the page, and sign in as `alice`, number `1001`: the first global admin. Others are let in with the number and the provider, as the stand-in is not asked for them:
+**On the local cluster** `local/up.sh` has set all this up with the stand-in. Run `ploceus ui --cluster`, open the page, and sign in as `alice`, number `1001`: the first global admin. Others sign in under a number of their own and wait, or are added with the number and the provider, as the stand-in is not asked for them:
 
 ```bash
 ploceus people add bea --id 1002 --issuer http://login.ploceus.localhost:18088

@@ -15,6 +15,8 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `POST /api/session` |  | body `code`, `state`, `key` | [Session](#session) | anybody | End a sign-in with what the provider gave: the token of a session |
 | `POST /api/signout` |  |  | empty object | signed in | End the session |
 | `GET /api/me` |  |  | [Me](#me) | signed in | Who is signed in |
+| `GET /api/people` |  |  | list of [Applicant](#applicant) | global admin | Who waits to be let in, the longest first |
+| `POST /api/people/{key}` | `approve` | path `key`; body `login` | empty object | changes, global admin | Let in who waits |
 | `GET /api/catalog` |  |  | list of [Item](#item) |  | Repositories that can be deployed |
 | `GET /api/branches` |  | query `repo` | list of string | laptop | Branches of a repository |
 | `GET /api/environments` |  |  | list of [Summary](#summary) |  | All environments |
@@ -63,6 +65,19 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | Field | Type | |
 |---|---|---|
 | `login` | string | empty on your own machine |
+| `state` | string | may be left out; of who isn't approved, such as waiting; who is waiting may only ask this and sign out |
+| `since` | string | may be left out; when they asked to be let in |
+
+### Applicant
+
+| Field | Type | |
+|---|---|---|
+| `key` | string |  |
+| `name` | string | at the provider; it can be chosen to look like that of somebody else |
+| `number` | string | of the account at the provider; it never changes |
+| `state` | string |  |
+| `since` | string |  |
+| `profile` | string | may be left out; their page at GitHub |
 
 ### Item
 

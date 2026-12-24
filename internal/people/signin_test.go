@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -33,10 +34,29 @@ type installation struct {
 	server  *http.ServeMux
 	state   func() people.FakeCluster
 	out     *bytes.Buffer
+	ring    *ringed
 
 	mu sync.Mutex
 	// What went over the line to the provider: the address of each exchange, and every token it gave.
 	exchanged, tokens []string
+}
+
+// ringed is the audit log with a ring in memory: the fake cluster holds people only.
+type ringed struct {
+	*audit.Log
+	entries []audit.Entry
+}
+
+func (r *ringed) Begin(e audit.Entry) (string, error) {
+	e.Outcome = "asked"
+	r.entries = append(r.entries, e)
+	r.Note(e)
+	return "", nil
+}
+
+func (r *ringed) End(_ string, e audit.Entry) {
+	r.entries[len(r.entries)-1] = e
+	r.Note(e)
 }
 
 func installed(t *testing.T, c func(issuer string) people.FakeCluster) *installation {
@@ -73,7 +93,8 @@ func installed(t *testing.T, c func(issuer string) people.FakeCluster) *installa
 	}
 	k, state, _ := people.Fake(t, c(provider.URL))
 	in.state = state
-	log := audit.New(in.out)
+	log := &ringed{Log: audit.New(in.out)}
+	in.ring = log
 	in.service = func() *api.Service {
 		return &api.Service{Audit: log, People: &people.Cache{K: k}, Login: func() (login.Settings, error) {
 			return login.Read(filepath.Join(dir, "login.yaml"), filepath.Join(dir, "client-secret"))
@@ -233,6 +254,16 @@ func TestTheRedirectAddressIsFixed(t *testing.T) {
 	}
 }
 
+// waits is what me answers of who waits.
+func (in *installation) waits(session, login string) {
+	in.t.Helper()
+	status, body := in.me(session)
+	var me struct{ Login, State, Since string }
+	if err := json.Unmarshal([]byte(body), &me); err != nil || status != 200 || me.Login != login || me.State != "waiting" || me.Since == "" {
+		in.t.Error(status, body)
+	}
+}
+
 // Catches: rights that go by name: a person who was renamed and is out, or somebody who took their old name and is in.
 func TestARenamedAccount(t *testing.T) {
 	in := installed(t, admin())
@@ -241,10 +272,81 @@ func TestARenamedAccount(t *testing.T) {
 		t.Error(status, body)
 	}
 	before := in.state().Writes
-	status, body, got := in.finish(in.approve("alice:2002"))
-	want := "alice isn't approved for this installation; ask an admin to run: ploceus people add alice --id 2002 --issuer " + in.issuer + "\n"
-	if status != 403 || got != "" || body != want || in.state().Writes != before {
+	other := in.signIn("alice:2002")
+	in.waits(other, "alice")
+	if status, body := in.as(other, "GET", here, "/api/environments", ""); status != 403 || in.state().Writes != before+1 {
 		t.Errorf("%d %q, %d writes", status, body, in.state().Writes-before)
+	}
+	key := people.Key(in.issuer, "2002")
+	want := audit.Entry{Who: "alice", ID: key, Checked: true, Action: "ask", What: "alice", Detail: key, Outcome: "done"}
+	if len(in.ring.entries) != 1 || in.ring.entries[0] != want {
+		t.Errorf("%+v", in.ring.entries)
+	}
+}
+
+// Catches: a page that can't go on after the approval, somebody who lets themself in, an approved person who approves
+// without being an admin, and a second admin who isn't told.
+func TestFromAskingToApproved(t *testing.T) {
+	in := installed(t, admin())
+	alice, eve := in.signIn("alice:1001"), in.signIn("eve:666")
+	bob := in.signIn("bob:2")
+	in.waits(eve, "eve")
+	approve := func(session, number, login string) (int, string) {
+		return in.as(session, "POST", here, "/api/people/"+people.Key(in.issuer, number), `{"action":"approve","login":"`+login+`"}`)
+	}
+	if status, body := approve(eve, "666", "eve"); status != 403 {
+		t.Error("lets themself in", status, body)
+	}
+	status, body := in.as(alice, "GET", here, "/api/people", "")
+	if status != 200 || !strings.Contains(body, `"name":"eve","number":"666"`) || !strings.Contains(body, `"name":"bob","number":"2"`) || strings.Contains(body, "alice") {
+		t.Error(status, body)
+	}
+	if status, body := approve(alice, "666", "eve"); status != 200 {
+		t.Fatal(status, body)
+	}
+	if status, body := in.me(eve); status != 200 || body != `{"login":"eve"}` {
+		t.Error("after the approval", status, body)
+	}
+	const only = "only a global admin may see who waits and approve\n"
+	if status, body := approve(eve, "2", "bob"); status != 403 || body != only {
+		t.Error("approved without being admin", status, body)
+	}
+	if status, body := in.as(eve, "GET", here, "/api/people", ""); status != 403 || body != only {
+		t.Error(status, body)
+	}
+	in.waits(bob, "bob")
+	if status, body := approve(alice, "666", "eve"); status != 400 || !strings.HasPrefix(body, "eve was approved by alice on 2") {
+		t.Error("twice", status, body)
+	}
+}
+
+// Catches: a list without end, colleagues who are locked out by a full one, and strangers who push the rest out of the log
+// by asking when it is full.
+func TestTheListIsFull(t *testing.T) {
+	var fifty []people.Stored
+	for i := range 50 {
+		fifty = append(fifty, people.Stored{Data: map[string]string{"subject": strconv.Itoa(100 + i), "login": "w" + strconv.Itoa(i), "state": people.Waiting}})
+	}
+	in := installed(t, admin(fifty...))
+	status, body, session := in.finish(in.approve("eve:666"))
+	if status != 503 || body != "Too many people are waiting. Ask an admin to look at the requests.\n" || session != "" || in.state().Writes != 0 || len(in.ring.entries) != 0 {
+		t.Error(status, body, in.state().Writes, in.ring.entries)
+	}
+	in.signIn("alice:1001")
+	if status, body := in.me(in.signIn("w0:100")); status != 200 || body != `{"login":"w0","state":"waiting"}` {
+		t.Error("who waits already", status, body)
+	}
+}
+
+// Catches: a request that is made without a trace when the log can't be written.
+func TestNoRequestWithoutALog(t *testing.T) {
+	in := installed(t, admin())
+	s := in.service()
+	s.Audit = nil
+	in.server = api.Mux(s.Routes())
+	status, body, session := in.finish(in.approve("eve:666"))
+	if status != 503 || session != "" || in.state().Writes != 0 {
+		t.Error(status, body, in.state().Writes)
 	}
 }
 
@@ -255,7 +357,7 @@ func TestNobodyBeforeTheFirstAdmin(t *testing.T) {
 		delete(c.Objects, "admins")
 		return c
 	})
-	const want = "No admin has been named yet: ploceus people add <name> --admin\n"
+	want := "No admin has been named yet: ploceus people add <name> --id <number> --issuer " + in.issuer + " --admin\n"
 	if status, body := in.as("", "POST", here, "/api/login", "{}"); status != 503 || body != want {
 		t.Error(status, body)
 	}
@@ -277,7 +379,7 @@ func TestNobodyBeforeTheFirstAdmin(t *testing.T) {
 
 // Catches: a secret, a code, a key, a token of the provider or a session in a log or an error.
 func TestNoSecretInTheOutput(t *testing.T) {
-	in := installed(t, admin())
+	in := installed(t, admin(people.Stored{Data: map[string]string{"subject": "13", "login": "mallory", "state": people.Blocked}}))
 	read, write, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -291,8 +393,12 @@ func TestNoSecretInTheOutput(t *testing.T) {
 	if status != 200 {
 		t.Fatal(status)
 	}
-	stranger := in.approve("eve:666")
-	for _, try := range []attempt{a, stranger, {code: "CODE-made-up", state: a.state, key: a.key}, {code: a.code, state: "STATE-made-up", key: "KEY-made-up"}} {
+	stranger, blocked := in.approve("eve:666"), in.approve("mallory:13")
+	status, _, waiting := in.finish(stranger)
+	if status != 200 {
+		t.Fatal(status)
+	}
+	for _, try := range []attempt{a, stranger, blocked, {code: "CODE-made-up", state: a.state, key: a.key}, {code: a.code, state: "STATE-made-up", key: "KEY-made-up"}} {
 		_, body, _ := in.finish(try)
 		said = append(said, body)
 	}
@@ -305,8 +411,9 @@ func TestNoSecretInTheOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := in.out.String() + string(errs) + strings.Join(said, "")
-	secret, _ := strings.CutPrefix(session, people.Key(in.issuer, "1001")+".")
-	for _, value := range append([]string{"SECRET-of-the-client", secret, a.code, a.key, stranger.code, stranger.key, "CODE-made-up", "KEY-made-up", "STATE-made-up"}, in.tokens...) {
+	_, secret, _ := strings.Cut(session, ".")
+	_, theirs, _ := strings.Cut(waiting, ".")
+	for _, value := range append([]string{"SECRET-of-the-client", secret, theirs, a.code, a.key, blocked.code, blocked.key, stranger.code, stranger.key, "CODE-made-up", "KEY-made-up", "STATE-made-up"}, in.tokens...) {
 		// Its start: the log cuts long names.
 		if value == "" || strings.Contains(all, value[:min(len(value), 16)]) {
 			t.Errorf("%q in %s", value, all)

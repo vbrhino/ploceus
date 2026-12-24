@@ -97,13 +97,42 @@ async function signedIn() {
     signedOut(returned ? "Not signed in" : "");
     return false;
   }
-  state.me = await api("me");
-  $("who").replaceChildren(el("span", { className: "soft", textContent: state.me.login }), button("Sign out", "", guarded(async () => {
-    await api("signout", {});
-    localStorage.removeItem("session");
-    signedOut("");
-  })));
+  return approved();
+}
+// Who is signed in, asked again until the server can say and they are approved: after that the page goes on by itself.
+// Waiting takes hours, so only the end of the session stops this; a sleeping laptop or a lost connection doesn't.
+async function approved() {
+  for (;;) {
+    try {
+      state.me = await api("me");
+      $("who").replaceChildren(el("span", { className: "soft", textContent: state.me.login }), button("Sign out", "", guarded(async () => {
+        await api("signout", {});
+        localStorage.removeItem("session");
+        signedOut("");
+      })));
+      if (!state.me.state) break;
+      waitingPage();
+    } catch (e) {
+      if (e.status === 401) return false; // the page asks to sign in by now
+      fail(e);
+    }
+    await new Promise(r => setTimeout(r, 10000));
+    if (state.signedOut) return false;
+  }
+  if (state.waiting) {
+    state.waiting = false;
+    document.querySelector("#bar nav").hidden = false;
+    $("app").replaceChildren();
+  }
   return true;
+}
+function waitingPage() {
+  const { login, state: standing, since } = state.me;
+  const text = standing === "waiting" ? `${login}, you asked to be let in on ${new Date(since).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}. An admin has to approve you. This page goes on by itself then.`
+    : "You aren't approved for this installation; ask an admin.";
+  state.waiting = true;
+  document.querySelector("#bar nav").hidden = true;
+  $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: standing === "waiting" ? "Waiting for approval" : "Not approved" }), el("p", { textContent: text, role: "status" }))));
 }
 
 const later = (iso, h) => new Date(new Date(iso).getTime() + h * 36e5).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -569,6 +598,14 @@ function showPanel(name) {
 }
 const panelHead = title => el("div", { className: "top" }, el("h1", { textContent: title }), button("", "close", closePanel, { className: "round", "aria-label": "Close" }));
 const panels = {
+  waiting() {
+    const rows = (state.requests || []).map(p => el("div", { className: "item" }, el("div", {},
+      el("b", {}, p.profile ? el("a", { href: p.profile, target: "_blank", rel: "noopener", textContent: p.name }) : p.name),
+      el("span", { textContent: `Account number ${p.number}, asked ${new Date(p.since).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` })),
+      button("Approve", "", guarded(async () => { await api("people/" + encodeURIComponent(p.key), { action: "approve", login: p.name }); await requests(); }), { className: "primary", "aria-label": "Approve " + p.name })));
+    return [panelHead("Waiting"), el("p", { className: "soft", textContent: "Whoever is approved can do everything here, in every environment. A name can look like that of somebody else: check the number." }),
+      rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is waiting." })];
+  },
   catalog() {
     const list = el("div", { className: "list" }), count = el("p", { className: "soft" });
     const draw = q => {
@@ -618,6 +655,22 @@ const panels = {
       ...block("Use it from an AI agent (MCP over stdio)", "ploceus mcp")];
   },
 };
+// Who waits, for a global admin of the server. Who isn't one is told once, and the page doesn't ask again.
+async function requests() {
+  if (!state.cluster || state.notAdmin) return;
+  let list;
+  try { list = await api("people"); } catch (e) {
+    if (e.status !== 403) throw e;
+    state.notAdmin = true;
+    return;
+  }
+  $("asking").hidden = false;
+  $("asking").textContent = list.length ? `Waiting (${list.length})` : "Waiting";
+  const stamp = JSON.stringify(list);
+  if (stamp === state.requestsStamp) return;
+  Object.assign(state, { requests: list, requestsStamp: stamp });
+  if ($("drawer").dataset.panel === "waiting") $("drawer").replaceChildren(...panels.waiting());
+}
 function emptyPage() {
   $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: "No environments yet" }),
     el("p", { textContent: "An environment is your own place to run repos together." }), button("New environment", "", newDialog, { className: "primary" }))));
@@ -626,7 +679,8 @@ function emptyPage() {
 /* Routing and polling */
 let turn = 0, drawnPage = "";
 async function refresh() {
-  if (state.signedOut) return;
+  if (state.signedOut || state.waiting) return;
+  requests().catch(fail);
   const mine = ++turn, { page, ns } = route();
   const [envs, jobs] = await Promise.all([api("environments"), api("jobs")]);
   if (mine !== turn) return;

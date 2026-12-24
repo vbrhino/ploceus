@@ -740,12 +740,24 @@ Y
   is "a call with a time limit in the pod reaches the API server" "$(kubectl -n ploceus-system exec server-0 -- sh -c 'KUBECONFIG=$PLOCEUS_KUBECONFIG kubectl --request-timeout=8s get namespace ploceus-system -o name')" namespace/ploceus-system
   is "an invited person can't read who is approved" "$(as "$home/server_key.yaml" get configmaps -n ploceus-people)" no
   is "without a session the server says nothing" "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/environments")" 401
-  start=$(begin "$base")
-  is "a stranger gets no session" "$(redeem "$base" "$start" "$(approved "$start" eve:666)" | grep -c "^eve isn't approved")" 1
+  # New accounts with numbers of this run: they are removed again, so that the list of who waits never fills up.
+  local eve=66$R bob=67$R eves bobs
+  # as_of <session> <path> [curl arguments]: the status of what that session asks.
+  as_of() { local s=$1 path=$2; shift 2; curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $s" -H 'X-Ploceus: 1' "$@" "$base/api/$path"; }
+  start=$(begin "$base"); eves=$(redeem "$base" "$start" "$(approved "$start" "eve-$R:$eve")" | jq -r .session)
+  is "a stranger can call nothing" "$(as_of "$eves" environments) $(as_of "$eves" jobs) $(as_of "$eves" people)" "403 403 403"
   start=$(begin "$base"); back=$(approved "$start" alice:1001); token=$(redeem "$base" "$start" "$back" | jq -r .session)
   is "somebody who is approved signs in through the stand-in" "$(got "$base/api/me" | jq -r .login)" alice
   is "the same code again gives no session" "$(redeem "$base" "$start" "$back" | grep -c '"session"')" 0
   is "an invited person sees the environments" "$(got "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").owner")" alice
+  start=$(begin "$base"); bobs=$(redeem "$base" "$start" "$(approved "$start" "bob-$R:$bob")" | jq -r .session)
+  local approval="{\"action\":\"approve\",\"login\":\"bob-$R\"}"
+  is "somebody new waits" "$(curl -s -H "Authorization: Bearer $bobs" "$base/api/me" | jq -r .state) $(as_of "$bobs" environments)" "waiting 403"
+  is "and can't approve himself" "$(as_of "$bobs" "people/${bobs%%.*}" -d "$approval")" 403
+  is "an admin approves him" "$(as_of "$token" "people/${bobs%%.*}" -d "$approval")" 200
+  is "and his session sees the environments, without a new sign-in" "$(curl -s -H "Authorization: Bearer $bobs" "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").owner")" alice
+  kubectl -n ploceus-people get configmaps -o json | jq -r ".items[]|select(.data.subject==\"$eve\" or .data.subject==\"$bob\").metadata.name" |
+    xargs kubectl -n ploceus-people delete configmap >/dev/null
   is "with a key for nothing else" "$(as "$home/server_key.yaml" get pods -n ploceus-system)$(as "$home/server_key.yaml" get secrets -n "$ns")$(as "$home/server_key.yaml" create pods --subresource=portforward -n ploceus-system)" nonono
   is "a developer of an environment can't open the server" "$(as ".state/$ns.yaml" create pods/server-0 --subresource=portforward -n ploceus-system)" no
   # The neighbour first: a pod that reaches nothing would pass too.
@@ -1185,7 +1197,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=43 fetch=6 jobs=28 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=47 fetch=6 jobs=28 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

@@ -32,7 +32,7 @@ const signInsAtOnce = 4
 // they are known, for the log.
 func (s *Service) door(r *http.Request, need Access) (Person, error) {
 	if s.Laptop != nil || need == Anybody {
-		return Person{}, nil
+		return Person{Admin: s.Laptop != nil}, nil
 	}
 	settings, err := s.settings()
 	if err != nil {
@@ -52,17 +52,25 @@ func (s *Service) door(r *http.Request, need Access) (Person, error) {
 		return Person{}, signIn
 	}
 	if !d.HasAdmin(settings.Issuer) {
-		return Person{}, noAdmin()
+		return Person{}, noAdmin(settings.Issuer)
 	}
-	who := Person{p.Key, p.Login}
+	who := Person{Key: p.Key, Login: p.Login, Admin: d.Admins[p.Key]}
+	if p.State != people.Approved {
+		who.State, who.Since = p.State, p.Asked
+	}
 	if need == Approved && p.State != people.Approved {
 		return who, Problem{http.StatusForbidden, "you aren't approved for this installation; ask an admin"}
 	}
 	return who, nil
 }
 
-func noAdmin() error {
-	return Problem{http.StatusServiceUnavailable, "No admin has been named yet: ploceus people add <name> --admin"}
+// noAdmin says what who installs runs. Only GitHub can be asked for the number of a name.
+func noAdmin(issuer string) error {
+	command := "ploceus people add <name>"
+	if issuer != people.GitHub {
+		command += " --id <number> --issuer " + issuer
+	}
+	return Problem{http.StatusServiceUnavailable, "No admin has been named yet: " + command + " --admin"}
 }
 
 // settings are those of sign-in; without them the server is closed.
@@ -113,6 +121,8 @@ type Session struct {
 // Me is who is signed in.
 type Me struct {
 	Login string `json:"login" doc:"empty on your own machine"`
+	State string `json:"state,omitempty" doc:"of who isn't approved, such as waiting; who is waiting may only ask this and sign out"`
+	Since string `json:"since,omitempty" doc:"when they asked to be let in"`
 }
 
 // onlyHere refuses what a laptop has no use for.
@@ -141,7 +151,7 @@ func (s *Service) signIn(ctx context.Context, _ None) (SignIn, error) {
 		return SignIn{}, err
 	}
 	if !d.HasAdmin(settings.Issuer) {
-		return SignIn{}, noAdmin()
+		return SignIn{}, noAdmin(settings.Issuer)
 	}
 	provider, err := settings.Provider()
 	if err != nil {
@@ -178,10 +188,13 @@ func (s *Service) newSession(ctx context.Context, in inSession) (Session, error)
 		return Session{}, err
 	}
 	key := people.Key(who.Issuer, who.Subject)
-	token, err := s.People.NewSession(who.Issuer, who.Subject, who.Login, time.Now())
+	token, err := s.openSession(who)
 	switch {
 	case errors.Is(err, people.ErrNoAdmin):
-		return Session{}, noAdmin()
+		return Session{}, noAdmin(settings.Issuer)
+	case errors.Is(err, people.ErrFull):
+		s.note("session", "refused", who.Login, key)
+		return Session{}, Problem{http.StatusServiceUnavailable, "Too many people are waiting. Ask an admin to look at the requests."}
 	case errors.Is(err, people.ErrNotApproved):
 		s.note("session", "refused", who.Login, key)
 		return Session{}, Problem{http.StatusForbidden, askAnAdmin(who)}
@@ -192,6 +205,35 @@ func (s *Service) newSession(ctx context.Context, in inSession) (Session, error)
 	}
 	s.note("session", "done", who.Login, key)
 	return Session{token}, nil
+}
+
+// openSession writes a session. A first one is a request to be let in, which is written down like every change: before it
+// happens. Who finds the list full isn't, so that strangers can't push the rest out of the log.
+func (s *Service) openSession(who login.Identity) (string, error) {
+	d, err := s.directory()
+	if err != nil {
+		return "", err
+	}
+	if !d.Asks(who.Issuer, who.Subject) {
+		return s.People.NewSession(who.Issuer, who.Subject, who.Login, time.Now())
+	}
+	var log Log = noLog{}
+	if s.Audit != nil {
+		log = s.Audit
+	}
+	key := people.Key(who.Issuer, who.Subject)
+	e := audit.Entry{Who: who.Login, ID: key, Checked: true, Action: "ask", What: who.Login, Detail: key}
+	begun, err := log.Begin(e)
+	if err != nil {
+		return "", fmt.Errorf("the audit log can't be written: %w", err)
+	}
+	token, err := s.People.NewSession(who.Issuer, who.Subject, who.Login, time.Now())
+	e.Outcome = "done"
+	if err != nil {
+		e.Outcome = "failed"
+	}
+	log.End(begun, e)
+	return token, err
 }
 
 // askAnAdmin tells a stranger what an admin runs. Only GitHub can be asked for the number of a name.
@@ -218,5 +260,5 @@ func (s *Service) signOut(ctx context.Context, _ None) (Empty, error) {
 
 func (s *Service) me(ctx context.Context, _ None) (Me, error) {
 	a, _ := ctx.Value(askedKey{}).(asked)
-	return Me{a.who.Login}, nil
+	return Me{a.who.Login, a.who.State, a.who.Since}, nil
 }

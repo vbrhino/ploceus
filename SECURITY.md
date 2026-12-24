@@ -5,7 +5,8 @@ Report a vulnerability [privately on GitHub](https://github.com/vbrhino/ploceus/
 Ploceus is early and made for a local cluster. Know this before you use it:
 
 - The web UI on your machine has no login. It listens on `127.0.0.1` only; don't expose it.
-- The server in the cluster asks for a session: whoever signed in and is approved can do all it can do, in every environment. It is reached with an invitation or with admin rights in the cluster. A network policy keeps every pod out; a cluster that ignores network policies lets them in, and the session is then all that stops them.
+- The server in the cluster asks for a session: whoever signed in and is approved can do all it can do, in every environment; only approving others is for global admins. It is reached with an invitation or with admin rights in the cluster. A network policy keeps every pod out; a cluster that ignores network policies lets them in, and the session is then all that stops them.
+- Whoever has an account at the provider and reaches the server can ask to be let in. Until a global admin approves, they can see their own name and sign out. At most 50 wait; a stranger with many accounts can fill that list, which keeps others from asking and locks out nobody who has an object.
 - The local cluster signs in through a stand-in that checks nobody: whoever reaches the server there can sign in as anybody who is approved. Never use it for another installation.
 - GitHub sends a code to any port of `127.0.0.1`, whatever port is registered. Ploceus therefore refuses a loopback address with a provider over https: sign-in with GitHub needs an address with a name.
 - A session is a secret that the browser keeps for 12 hours at most. Whoever can read the storage of the page, or takes it over, has it. The server keeps only its hash.

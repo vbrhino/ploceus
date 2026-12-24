@@ -45,6 +45,9 @@ func Describe(routes []Route) string {
 		if r.Who != Approved {
 			marks = append(marks, map[Access]string{SignedIn: "signed in", Anybody: "anybody"}[r.Who])
 		}
+		if r.GlobalAdmin {
+			marks = append(marks, "global admin")
+		}
 		action := ""
 		if r.Action != "" {
 			action = "`" + r.Action + "`"

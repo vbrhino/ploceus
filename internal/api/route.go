@@ -21,6 +21,7 @@ type Route struct {
 	Changes      bool   // changes something
 	Laptop       bool   // needs the machine of the person who asks
 	Who          Access // of the server: who may ask. Left out, an approved person
+	GlobalAdmin  bool   // of the server: only a global admin may
 	door         func(*http.Request, Access) (Person, error)
 	in, out      reflect.Type
 	read         func(r *http.Request, body json.RawMessage) (call, error)

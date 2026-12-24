@@ -101,7 +101,15 @@ The server writes an entry before a change and writes it again with the outcome,
 
 The page asks the server to start. The server makes a key, gives it to the page, and gives the address of GitHub with a `state` and a PKCE challenge that both follow from the key. So it keeps nothing: the code that GitHub sends back counts only together with the key of the tab that started, and a link that somebody else made signs nobody in. GitHub sends the code to the address of the settings, whatever the request says.
 
-The server exchanges the code, asks GitHub for the number and the name of the account, and drops the token of GitHub. A person is the provider and that number; the name is only shown. An approved person gets a session: random, and kept as its SHA-256 hash in the ConfigMap of the person in `ploceus-people`. The server reads that list at most every two seconds, and never answers from an older one.
+The server exchanges the code, asks GitHub for the number and the name of the account, and drops the token of GitHub. A person is the provider and that number; the name is only shown. Somebody unknown is written down as waiting, at most 50 at a time.
+
+```
+first sign-in ──► waiting ──► approved          (a global admin, on the page or with "ploceus people add")
+                  may ask who they are,
+                  and sign out
+```
+
+A person in the state `blocked` or `refused`, or in one that means nothing, gets no session. Who waits or is approved gets a session: random, and kept as its SHA-256 hash in the ConfigMap of the person in `ploceus-people`. The server reads that list at most every two seconds, and never answers from an older one.
 
 ## A service on your laptop
 

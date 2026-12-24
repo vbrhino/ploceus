@@ -9,10 +9,15 @@ import (
 	"strings"
 
 	"github.com/vbrhino/ploceus/internal/audit"
+	"github.com/vbrhino/ploceus/internal/people"
 )
 
 // Person is who asks: the key and the name of whoever signed in. On a laptop there is no sign-in, and both are empty.
-type Person struct{ Key, Login string }
+type Person struct {
+	Key, Login   string
+	State, Since string // of who isn't approved: their state, and since when they asked
+	Admin        bool   // a global admin; on a laptop whoever it is
+}
 
 // asked is what a function of the table needs to know of the request.
 type asked struct {
@@ -48,7 +53,8 @@ func enter(rows []Route, r *http.Request) (any, error) {
 		return nil, Problem{http.StatusServiceUnavailable, "sign-in is off: this server has none"}
 	}
 	who, refusal := need.door(r, need.Who)
-	if refusal != nil && who.Key == "" {
+	// Who waits is a stranger: nothing is read, asked of the cluster or written down for them.
+	if refusal != nil && (who.Key == "" || who.State == people.Waiting) {
 		return nil, refusal
 	}
 	row, c, err := read(rows, r)
@@ -117,6 +123,11 @@ func logged(ctx context.Context, log Log, e audit.Entry, run func(context.Contex
 	return v, err
 }
 
-// allowed is the only place that decides about rights. Whoever the door let in may do everything.
-// It is a variable for the test that proves that nothing goes around it.
-var allowed = func(Person, Route, string) error { return nil }
+// allowed is the only place that decides about rights. Whoever the door let in may do everything, apart from what takes
+// a global admin. It is a variable for the test that proves that nothing goes around it.
+var allowed = func(who Person, row Route, _ string) error {
+	if row.GlobalAdmin && !who.Admin {
+		return Problem{http.StatusForbidden, "only a global admin may see who waits and approve"}
+	}
+	return nil
+}

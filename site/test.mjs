@@ -265,12 +265,13 @@ Object.assign(model, { el: element });
 model.$ = () => box; // as before
 
 // Signing in, by app.js itself, in a page that only keeps what it is told.
-const visit = async (search, { session, key, answer = {}, held } = {}) => {
+const visit = async (search, { session, key, answer = {}, held, wait = () => {} } = {}) => {
   const kept = map => ({ getItem: k => map.get(k) ?? null, setItem: (k, v) => map.set(k, v), removeItem: k => map.delete(k) });
   const local = new Map(session ? [["session", session]] : []), tab = new Map(key ? [["key", key]] : []), nodes = {}, sent = [], steps = [];
   const nav = {}, page = vm.createContext({
     state: { cluster: true }, turn: 0, URLSearchParams, Error, el: element, button: (text, _, onclick) => Object.assign(element("button", { textContent: text }), { onclick }),
-    $: id => id === "menu" ? null : nodes[id] ||= Object.assign(element("div"), { dataset: {}, close() {} }), document: { querySelector: () => nav }, closePanel() {}, clearTimeout() {}, setTimeout() {},
+    $: id => id === "menu" ? null : nodes[id] ||= Object.assign(element("div"), { dataset: {}, close() {} }), document: { querySelector: () => nav }, closePanel() {}, clearTimeout() {},
+    setTimeout: (next, ms) => wait(next, ms, { said: () => said(), page }),
     localStorage: kept(local), sessionStorage: kept(tab),
     location: { search, pathname: "/", hash: "#/ns/a", assign: url => steps.push("to " + url) },
     history: { replaceState: (_, __, url) => steps.push("address " + url) },
@@ -278,15 +279,16 @@ const visit = async (search, { session, key, answer = {}, held } = {}) => {
       steps.push("ask " + path);
       sent.push([path, init.headers.Authorization, init.body]);
       if (held && path === "/api/session") await held;
-      const usual = { place: { cluster: true, deploys: true }, catalog: [], jobs: [], environments: [] }[path.slice(5)] || { login: "bea", session: "new", url: "https://gh.test", key: "k2" };
+      const usual = { place: { cluster: true, deploys: true }, catalog: [], jobs: [], environments: [], people: [] }[path.slice(5)] || { login: "bea", session: "new", url: "https://gh.test", key: "k2" };
       const needs = ["environments", "jobs"].includes(path.slice(5)) && !init.headers.Authorization;
+      if (answer[path.slice(5)] instanceof Error) throw answer[path.slice(5)];
       const [status, body] = answer[path.slice(5)] || (needs ? [401, "sign in first"] : [200, usual]);
       return { ok: status === 200, status, json: async () => body, text: async () => String(body) };
     },
   });
   vm.runInContext(piece("async function api(", "const nsPath") + piece("let errorTimer", "const guarded") + piece("const guarded", "/* Signing in") + piece("/* Signing in", "const later ="), page);
-  const on = held !== undefined || await page.signedIn().catch(() => false);
   const said = () => [nodes.app, nodes.who].flatMap(e => e ? texts(e) : []).join("|");
+  const on = held !== undefined || await page.signedIn().catch(() => false);
   return { page, on, sent, steps, local, tab, nav, nodes, said };
 };
 // Catches: a code that stays in the address, or is still there when the page asks something.
@@ -330,9 +332,9 @@ const boot = async (search, key) => {
   const v = await visit(search, { key, held });
   const nodes = v.page.$, settle = () => new Promise(r => setTimeout(r, 5));
   Object.assign(v.page, { document: { hidden: false, querySelector: () => v.nav }, $: id => id === "menu" ? null : Object.assign(nodes(id), { childNodes: [] }),
-    route: () => ({ page: "" }), last: () => undefined, emptyPage: () => drawn++, namespacePage() {}, history: { replaceState() {} }, window: {}, drawTree() {}, detail() {},
+    route: () => ({ page: "" }), last: () => undefined, requests: async () => {}, emptyPage: () => drawn++, namespacePage() {}, history: { replaceState() {} }, window: {}, drawTree() {}, detail() {},
     setInterval: f => { tick = f; } });
-  vm.runInContext(piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar') + app.slice(app.indexOf("async function start()")), v.page);
+  vm.runInContext(piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar') + piece("window.onhashchange", "async function start()") + app.slice(app.indexOf("async function start()")), v.page);
   await settle();
   return { v, release: async () => { release(); await settle(); }, tick: async () => { tick(); await settle(); }, drawn: () => drawn };
 };
@@ -342,18 +344,47 @@ await b.release();
 assert.deepEqual([!!b.v.page.state.signedOut, b.drawn(), b.v.local.get("session")], [false, 1, "new"]);
 await b.tick();
 assert.equal(b.drawn(), 1 + 1, "the page doesn't go on asking"); // or the check above proves nothing
+// Catches: the poll or a change of the address asking for environments while the page waits for approval.
+b.v.page.state.waiting = true;
+const sentBefore = b.v.sent.length;
+await b.tick();
+b.v.page.window.onhashchange();
+await b.tick();
+assert.equal(b.v.sent.length, sentBefore, "asks while waiting");
 b = await boot("", undefined);
 const asked_ = b.v.sent.length;
 await b.tick();
 assert.equal(b.v.sent.length, asked_, "asks while nobody is signed in");
 
+// Catches: one 503 leaving the page without the name and "Sign out", a page that doesn't say that it waits, one that asks
+// anything else meanwhile, and one that needs a new sign-in or keeps the waiting text after the approval.
+const answers_ = { me: [503, "who may sign in can't be read; try again"] }, seen = [];
+const nextAnswers = [[200, { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z" }], [200, { login: "bea" }]];
+v = await visit("", { session: "s", answer: answers_, wait: (next, ms, { said }) => { if (ms !== 10000 || !nextAnswers.length) return; seen.push(said()); answers_.me = nextAnswers.shift(); next(); } });
+assert.deepEqual([v.on, v.sent.map(s => s[0]).join(), v.nav.hidden, v.page.state.waiting], [true, "/api/me,/api/me,/api/me", false, false]);
+assert(seen[1].includes("Waiting for approval|bea, you asked to be let in on 2 Jan") && seen[1].includes("bea|Sign out"), seen[1]);
+assert(v.said().includes("bea|Sign out") && !v.said().includes("Waiting for approval"), v.said());
+// Catches: a page that waits for good after a lost connection or a gateway's error, though it says that it goes on.
+const flaky = { me: [200, { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z" }] };
+const then_ = [new Error("Failed to fetch"), [502, "no server"], [200, { login: "bea" }]];
+v = await visit("", { session: "s", answer: flaky, wait: (next, ms) => { if (ms !== 10000 || !then_.length) return; flaky.me = then_.shift(); next(); } });
+assert.deepEqual([v.on, v.sent.length, v.page.state.waiting], [true, 4, false]);
+// Catches: who was blocked reading that they wait for an approval, and that the page goes on by itself.
+let toBlocked; // asserted outside: what is thrown in there, the page catches
+v = await visit("", { session: "s", answer: { me: [200, { login: "bea", state: "blocked" }] },
+  wait: (next, ms, { said, page }) => { if (ms === 10000) { toBlocked = said(); page.signedOut(""); next(); } } });
+assert(toBlocked.includes("Not approved|You aren't approved for this installation; ask an admin."), toBlocked);
+// Catches: a page that goes on asking after "Sign out" while it waits.
+v = await visit("", { session: "s", answer: { me: [200, { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z" }] },
+  wait: (next, ms, { page }) => { if (ms === 10000) { page.signedOut(""); next(); } } });
+assert.deepEqual([v.on, v.sent.length, v.nav.hidden], [false, 1, true]);
 assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(app), "text from the cluster may only be set as text");
 
 // Every api(...) in app.js, with sample values for the variables it uses. An unknown variable fails too: add it here.
 assert.equal(app.match(/\bfetch\(/g).length, 1, "app.js must only fetch in api()");
 await ask("environments/sam-dev", { action: "deploy", repo: "shop", ref: "main" });
 const w = { kind: "Deployment", name: "shop-web" };
-const sample = { ns: "sam-dev", w, node: { name: "shop", job: { id: 1 } }, item: { name: "shop" }, at: { ns: "sam-dev" }, from: 0, body: undefined, encodeURIComponent };
+const sample = { ns: "sam-dev", p: { key: "0123456789abcdef0123", name: "sam" }, w, node: { name: "shop", job: { id: 1 } }, item: { name: "shop" }, at: { ns: "sam-dev" }, from: 0, body: undefined, encodeURIComponent };
 sample.nsPath = (name, rest = "") => "environments/" + name + rest;
 let calls = 0;
 for (const { index } of app.matchAll(/(?<!function )\bapi\(/g)) {
@@ -384,7 +415,7 @@ const actions = new Set([...app.matchAll(new RegExp(`(?:\\baction: |(?<!\\.)\\b(
 assert(calls > 5 && actions.size > 5, "found too few calls in app.js");
 const last = ["destroy", "delete"];
 for (const action of [...actions].filter(a => !last.includes(a) && a !== "cancel").concat(last.filter(a => actions.has(a)))) {
-  await ask("environments/showcase", { action, owner: "sam", repo: "search", ref: "", workload: "search", confirm: action === "delete" ? "showcase" : "search" });
+  await ask(action === "approve" ? "people/0123456789abcdef0123" : "environments/showcase", { action, owner: "sam", repo: "search", ref: "", workload: "search", confirm: action === "delete" ? "showcase" : "search" });
   await pass(90, async () => (await ask("jobs")).every(j => !j.running));
 }
 
@@ -451,4 +482,28 @@ const logsTab = vm.createContext({
 vm.runInContext(piece("async function workloadLogs", "/* Choosing a repo"), logsTab);
 await logsTab.workloadLogs(pane, ns, { name: "web" }, () => drawn.length < 2);
 assert.deepEqual(drawn, ["web sleeps", "up"]);
+// Catches: a list of who waits that shows no number or link, a button that approves somebody else or sends another name,
+// and a page that goes on asking for the list when it was told that this is no admin.
+const nodes = {}, posted = [], waiter = { key: "0123456789abcdef0123", name: "eve", number: "666", state: "waiting", since: "2026-01-02T03:04:05Z", profile: "https://github.com/eve" };
+let listed_ = async () => [waiter];
+const adminPage = vm.createContext({
+  state: { cluster: true }, el: element, button: (text, _, onclick) => Object.assign(element("button", { textContent: text }), { onclick }),
+  panelHead: title => element("h1", { textContent: title }), guarded: f => f, fail: () => {}, $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {} }),
+  api: async (path, body) => { posted.push([path, body && JSON.stringify(body)]); return body ? {} : listed_(); },
+});
+vm.runInContext(piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()"), adminPage);
+await adminPage.requests();
+const list_ = vm.runInContext("panels.waiting()", adminPage);
+assert.deepEqual([nodes.asking.hidden, nodes.asking.textContent], [false, "Waiting (1)"]);
+assert.match(list_.flatMap(texts).join("|"), /eve\|Account number 666, asked 2 Jan.*\|Approve/);
+const card = list_.at(-1).children[0];
+assert.equal(card.children[0].children[0].children[0].href, "https://github.com/eve");
+posted.length = 0;
+await card.children[1].onclick();
+assert.deepEqual(posted[0], ["people/0123456789abcdef0123", '{"action":"approve","login":"eve"}']);
+listed_ = async () => { throw Object.assign(new Error("no"), { status: 403 }); };
+posted.length = 0;
+await adminPage.requests();
+await adminPage.requests();
+assert.equal(posted.length, 1, "asks again after a 403");
 console.log(`ok: ${calls} calls, ${actions.size} actions (${[...actions].join(", ")})`);

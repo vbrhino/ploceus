@@ -257,6 +257,10 @@ function answer(path, query, body) {
     if (!actions[body.action] || (!env && body.action !== "create")) throw new Error("unknown action");
     return actions[body.action](env, { ...body, ns: name }) || { output: "" };
   }
+  if (root === "people") { // the demo is a laptop: nobody waits there
+    if (body && body.action !== "approve") throw new Error("unknown action");
+    return body ? {} : [];
+  }
   if (body) return;
   if (root === "place") return { cluster: false, deploys: true }; // the demo is the UI on a laptop
   if (root === "me") return { login: "" }; // where there is nobody to sign in
