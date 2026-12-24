@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"slices"
 
 	"github.com/vbrhino/ploceus/internal/checkout"
@@ -54,7 +55,18 @@ const usage = `ploceus <command> [args] [flags]
   logs | restart <workload>  -n <ns>
   destroy <repo>  -n <ns>               remove a repo and the infra only it needed; volumes stay
   mcp [--read-only]                     MCP server on stdio; with --read-only an agent can look and change nothing
-  server | janitor | waker | webhook | relay    run inside the cluster`
+  server | janitor | waker | webhook | relay    run inside the cluster
+  version                               which build this is`
+
+// printVersion prints what Go stamped on the build: the tag, or a pseudo-version of a checkout.
+func printVersion(out io.Writer) error {
+	v := "unknown"
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		v = info.Main.Version
+	}
+	_, err := fmt.Fprintln(out, "ploceus", v)
+	return err
+}
 
 // parse accepts flags before, between and after positional arguments.
 func parse(fs *flag.FlagSet, args []string) ([]string, error) {
@@ -123,6 +135,9 @@ func dispatch(args []string, out io.Writer) error {
 	}
 	if len(pos) > 0 && pos[0] == "relay" {
 		return relay.Main(pos[1:])
+	}
+	if len(pos) > 0 && pos[0] == "version" { // a broken config doesn't stop it
+		return printVersion(out)
 	}
 	if err := config.Load(); err != nil {
 		return err

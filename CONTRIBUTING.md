@@ -21,6 +21,24 @@ A pull request runs the same checks.
 - **Never two versions, never lost data.** When in doubt the code leaves an environment alone.
 - **Few words.** Comments say what isn't obvious.
 
+## Release
+
+`.github/workflows/release.yaml` builds on every pull request and on `main`. It publishes only while releases are switched on.
+
+Once, in the settings of the repository, in this order:
+
+1. Environments: new environment `release`, with a required reviewer (*Prevent self-review* off if you approve your own tags), deployment limited to tags `v*`. A run creates a missing environment **without** protection, so this comes first.
+2. Rules: a tag ruleset on `v*`: only admins create, nobody updates or deletes. Advised.
+3. Variables of Actions: `RELEASES` = `on`. Without it a tag is built and nothing is published.
+4. After the first run: check that the package `ploceus` is public. A public package can't be made private again.
+
+Each release:
+
+1. Bump the Go version in the workflow and BuildKit in `.github/release.sh` and `platform/base.yaml` if there is a patch.
+2. On a commit of `main`: `git tag -a <tag> -m <tag> && git push origin <tag>`. A tag is `v0.x.y` or `v1.x.y`, with an optional `-suffix` for a candidate. Once it is pushed, the binaries can be downloaded from the run for a day, also without approval.
+3. Read the run, then approve it. The image and the attestations are public from here, the attestations for good.
+4. Check the draft release, then publish it.
+
 ## Where things are
 
 [Architecture](docs/architecture.md) says which file does what, and the rules the code follows. [Review guidelines](docs/review.md) say what a reviewer looks for, a person or an AI.

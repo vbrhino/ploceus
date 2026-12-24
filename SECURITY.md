@@ -1,6 +1,6 @@
 # Security
 
-Report a vulnerability [privately on GitHub](https://github.com/vbrhino/ploceus/security/advisories/new), not in an issue. Only the latest commit on `main` is supported.
+Report a vulnerability [privately on GitHub](https://github.com/vbrhino/ploceus/security/advisories/new), not in an issue. Only the latest commit on `main` is supported. [Check what you downloaded](docs/guide.md#install-a-release) before you run it.
 
 Ploceus is early and made for a local cluster. Know this before you use it:
 

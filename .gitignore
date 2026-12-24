@@ -1,3 +1,4 @@
 .state/
 /ploceus
-platform/ploceus-linux
+platform/ploceus-linux*
+/dist/

@@ -2,6 +2,8 @@ package main
 
 import (
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -21,5 +23,18 @@ func TestEveryActivityCallsTheDeletionOff(t *testing.T) {
 		if err := act(); err != nil || !strings.Contains(calls(), `"delete-at":null`) {
 			t.Errorf("%s: err %v\n%s", name, err, calls())
 		}
+	}
+}
+
+// A broken config stops the command that says which build this is.
+func TestVersionNeedsNoConfig(t *testing.T) {
+	broken := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(broken, []byte("repos: ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PLOCEUS_CONFIG", broken)
+	var out strings.Builder
+	if err := dispatch([]string{"version"}, &out); err != nil || !strings.HasPrefix(out.String(), "ploceus ") {
+		t.Errorf("err %v, out %q", err, out.String())
 	}
 }

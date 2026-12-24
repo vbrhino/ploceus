@@ -2,3 +2,4 @@ version: 2
 updates:
   - {package-ecosystem: gomod, directory: /, schedule: {interval: monthly}}
   - {package-ecosystem: github-actions, directory: /, schedule: {interval: monthly}, groups: {actions: {patterns: ["*"]}}}
+  - {package-ecosystem: docker, directory: /platform, schedule: {interval: monthly}}

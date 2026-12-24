@@ -1,0 +1,78 @@
+name: release
+# Builds on every pull request and on main. Publishes only for a tag v* that a person pushed, after approval,
+# and only while the repository variable RELEASES is "on".
+on:
+  push: {branches: [main], tags: ["v*"]}
+  pull_request:
+permissions: {contents: read}
+concurrency: {group: "release-${{ github.ref }}", cancel-in-progress: "${{ !startsWith(github.ref, 'refs/tags/') }}"}
+env: {GO_VERSION: 1.27.1}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 0} # the version comes from the tags
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          [[ $GITHUB_REF_NAME =~ ^v[01]\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "not a version: $GITHUB_REF_NAME; push a tag v0.x.y or v1.x.y, with an optional -suffix, on a commit of main"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "the tag is not on main; tag a commit of main with a new version"; exit 1; }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version: "${{ env.GO_VERSION }}", cache: false}
+      - run: ./.github/release.sh binaries
+      - run: |
+          ./.github/release.sh image --platform linux/amd64,linux/arm64 --metadata-file "$RUNNER_TEMP/image.json" \
+            --output "type=oci,dest=$RUNNER_TEMP/image.tar,oci-mediatypes=true,rewrite-timestamp=true"
+          echo "image $(jq -r '."containerimage.digest"' "$RUNNER_TEMP/image.json")" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The image starts
+        run: |
+          ./.github/release.sh image --platform linux/amd64 --load -t ploceus:smoke
+          docker run --rm ploceus:smoke version
+      - if: startsWith(github.ref, 'refs/tags/') && vars.RELEASES == 'on' # the artifact is public before any approval
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: dist, path: dist, if-no-files-found: error, retention-days: 1}
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.RELEASES == 'on'
+    needs: build
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {contents: write, packages: write, id-token: write, attestations: write}
+    env: {GH_TOKEN: "${{ github.token }}"}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: No release or draft for this tag yet
+        run: |
+          found=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id")
+          [ -z "$found" ] || { echo "delete the draft first; a published release is never replaced"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: dist, path: dist}
+      - run: cd dist && sha256sum -c SHA256SUMS
+      - run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - id: image
+        name: Push the image
+        run: |
+          ./.github/release.sh image --platform linux/amd64,linux/arm64 --metadata-file "$RUNNER_TEMP/image.json" \
+            --output "type=image,name=ghcr.io/$GITHUB_REPOSITORY:$GITHUB_REF_NAME,push=true,oci-mediatypes=true,rewrite-timestamp=true"
+          echo "digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/image.json")" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+      - name: Attest the image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - id: binaries
+        name: Attest the binaries
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with: {subject-checksums: dist/SHA256SUMS}
+      - name: Draft the release
+        env: {BUNDLE: "${{ steps.binaries.outputs.bundle-path }}", DIGEST: "${{ steps.image.outputs.digest }}"}
+        run: |
+          cp "$BUNDLE" dist/ploceus.intoto.jsonl
+          pre=(); [[ $GITHUB_REF_NAME != *-* ]] || pre=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag "${pre[@]}" --generate-notes \
+            --notes "Image: ghcr.io/$GITHUB_REPOSITORY@$DIGEST" dist/ploceus-* dist/SHA256SUMS dist/ploceus.intoto.jsonl

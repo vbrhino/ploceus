@@ -1,5 +1,6 @@
 # Guide
 
+- [Install a release](#install-a-release)
 - [Describe a repository](#describe-a-repository)
 - [When a deploy fails](#when-a-deploy-fails)
 - [The infra chart](#the-infra-chart)
@@ -10,6 +11,27 @@
 - [Settings](#settings)
 
 `ploceus` without arguments lists every command.
+
+## Install a release
+
+A release has binaries for Linux and macOS on the [releases page](https://github.com/vbrhino/ploceus/releases), and an image at `ghcr.io/vbrhino/ploceus`. To build it yourself, see [Contributing](../CONTRIBUTING.md). Either way it is for a local cluster only.
+
+Check that a download was built from a tag by the release workflow of this repository, with the [GitHub CLI](https://cli.github.com):
+
+```bash
+gh attestation verify ploceus-linux-amd64 -R vbrhino/ploceus \
+  --signer-workflow vbrhino/ploceus/.github/workflows/release.yaml --source-ref refs/tags/<tag> --deny-self-hosted-runners
+```
+
+For the image, run `docker login ghcr.io`, then the same command with `oci://ghcr.io/vbrhino/ploceus@sha256:<digest>` instead of the file. The digest is in the notes of the release; `docker pull ghcr.io/vbrhino/ploceus@sha256:<digest>` fetches it. `local/up.sh` installs its own build; this image can be checked and pulled, not installed. With `-R` alone, any workflow of the repository passes.
+
+```bash
+chmod +x ploceus-linux-amd64
+./ploceus-linux-amd64 version
+```
+
+- The macOS binaries are not notarized. After a download in a browser, run `xattr -d com.apple.quarantine ploceus-darwin-arm64`.
+- The binary keeps `.state` beside itself, unless `PLOCEUS_HOME` names another folder. It looks for `local/catalog.yaml` next to that folder, unless your settings name catalogs.
 
 ## Describe a repository
 
