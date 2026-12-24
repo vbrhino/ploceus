@@ -615,6 +615,10 @@ Y
   is "YAML without the values of variables" "$(curl -s "$base/api/environments/$ns/yaml/Deployment/web" | jq -r .output | grep -c 'name: TOKEN')$(curl -s "$base/api/environments/$ns/yaml/Deployment/web" | grep -c not-for-the-page)" 10
   post '{"action":"sleep"}' >/dev/null
   until_is "sleep through the server" "kubectl -n $ns get deploy web -o jsonpath={.spec.replicas}" 0
+  until_is "logs of a service that sleeps say so through the server" "curl -s $base/api/environments/$ns/logs/web" "web sleeps; \"ploceus wake -n $ns\" starts it"
+  # One call, timed: kubectl by itself waits 20 seconds for a pod and then leads to the same answer.
+  local asked=$SECONDS said; said=$($P logs web -n "$ns" 2>&1)
+  is "and on a laptop, at once" "$(grep -c 'web sleeps' <<<"$said") $((SECONDS-asked < 10))" "1 1"
   post '{"action":"wake"}' >/dev/null
   until_is "wake through the server" "kubectl -n $ns get deploy web -o jsonpath={.spec.replicas}" 1 60
   announced "$ns" "$(jq -nr 'now | todate')" "$(jq -nr 'now + 86400 | todate')"
@@ -635,7 +639,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp server; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=21 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=14 ui=34 mcp=31 server=17 cleanup=2; do
+for e in service=21 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=14 ui=34 mcp=31 server=19 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,cleanup}.out | grep -E '^(PASS|FAIL)'

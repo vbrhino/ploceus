@@ -113,6 +113,7 @@ A service that wakes waits for the infra its own repository lists under `needs`.
 |---|---|
 | Deploy the last commit | `ploceus push -n demo` |
 | Do that for every new commit | `ploceus push --watch`; while another deploy of the repository runs, the commit waits for it |
+| Deploy a branch or a commit | `ploceus deploy <folder> -n demo --ref <branch or commit>` |
 | All services on localhost | `ploceus connect -n demo` |
 | Run a service here, against the environment | `ploceus run demo-api -n demo -- <command>` |
 | The same, in place of the one in the cluster | `ploceus run demo-api --replace -n demo -- <command>` |
@@ -120,11 +121,14 @@ A service that wakes waits for the infra its own repository lists under `needs`.
 
 `run` translates addresses in the variables and in the Spring configuration of the repository to `localhost`. On Java 18 and later, services are also found by their own name.
 
+Without `--ref`, `deploy` sends the files as they are. With it, what isn't committed stays behind, so `--ref HEAD` is the last commit. Nothing is fetched first: for a branch that you only fetched, name `origin/<branch>`.
+
 ### `--replace`
 
 - Traffic for the service comes to your machine and the service stops in the cluster, so messages aren't handled twice.
 - Your command must listen on the same port, or use `--port 8080:9090`.
 - The service comes back when your command ends. When your machine disappears, the cluster takes it back after about a minute.
+- While it is replaced, a deploy of its repository is refused: end your command (Ctrl-C), then deploy again. If that machine is gone, wait until the service is back.
 - When a sleeping laptop wakes up again, both can run for a fraction of a second.
 - It needs a command; it doesn't work with `--env-file` yet.
 
@@ -167,9 +171,15 @@ kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-e
 |---|---|
 | Sleep, wake | `ploceus sleep -n demo`, `ploceus wake -n demo` |
 | Never sleep or delete | `ploceus env persist demo` |
+| Let it sleep and be deleted again; its idle time starts then | `ploceus env persist demo --off` |
 | Call off a deletion | `ploceus env extend demo` |
+| Delete now, with everything in it, volumes included | `ploceus env delete demo --yes` |
+
+Logs of a service without a pod say so at once: that it sleeps, or has no pod yet, and what to do.
 
 `wake` ends with how long each workload waited in the queue and then took to start; a deploy says the same once what it woke is ready. The tab Times of a workload in the UI keeps the last five wakes; these are exact to about three seconds, and one that was cut off has no total.
+
+`wake` gives up with an error after 15 minutes, and so do `connect`, `run` and a deploy while they wait for a wake. The cluster goes on: what is queued still starts when it can, and `ploceus status` says what it waits for. A deploy that gave up doesn't finish by itself: deploy again. `ploceus wake -n demo --no-wait` returns as soon as everything is queued.
 
 An environment sleeps after 8 hours without use, and is deleted with its volumes after 7 days asleep. The date is announced 3 days ahead, in the UI and in `ploceus env list`. Any use of the environment calls it off.
 

@@ -159,17 +159,57 @@ func (k Cluster) Logs(name string, lines int) (string, error) {
 		return "", errors.New("logs needs a workload name")
 	}
 	kind := "deployment"
+	var found *Workload // nil: it couldn't be read, so a refusal of its logs stays one
 	if all, err := k.Workloads(); err == nil {
 		for _, w := range all {
 			if w.Metadata.Name == name {
-				kind = strings.ToLower(w.Kind)
+				kind, found = strings.ToLower(w.Kind), &w
 			}
 		}
 	}
 	if _, err := k.Run(nil, "get", "job", name); err == nil {
-		kind = "job"
+		kind, found = "job", &Workload{Kind: "Job"}
 	}
-	return k.Run(nil, "logs", kind+"/"+name, "--tail="+strconv.Itoa(lines), "--all-containers", "--all-pods", "--prefix", "--timestamps")
+	// Without a pod kubectl waits for one by watching. There is nothing to wait for here, and the server may not watch.
+	out, err := k.Run(nil, "logs", kind+"/"+name, "--tail="+strconv.Itoa(lines), "--all-containers", "--all-pods", "--prefix", "--timestamps",
+		"--pod-running-timeout=1ms")
+	if found != nil && err != nil && (Forbidden(err) || strings.Contains(err.Error(), "timed out waiting for the condition")) {
+		return "", k.noPod(name, *found)
+	}
+	return out, err
+}
+
+// NoPod says in our own words why there is no pod to read logs of. Where a command of Ploceus helps, Tool names it: a
+// person types it, an agent has a tool of that name.
+type NoPod struct{ Why, Tool, NS, Then string }
+
+func (e NoPod) Error() string {
+	if e.Tool == "" {
+		return e.Why
+	}
+	return fmt.Sprintf("%s; \"ploceus %s -n %s\" %s", e.Why, e.Tool, e.NS, e.Then)
+}
+
+// ForAgent is Error for who has tools and no shell.
+func (e NoPod) ForAgent() string {
+	if e.Tool == "" {
+		return e.Why
+	}
+	return e.Why + "; " + e.Tool + " " + e.Then
+}
+
+func (k Cluster) noPod(name string, w Workload) NoPod {
+	switch {
+	case w.Kind == "Job": // status lists no jobs, an ended one can have lost its pod, and a deploy leaves an unchanged one
+		return NoPod{Why: name + " is a job without a pod: none has started yet, or it was removed; to run it anew, delete the job with kubectl and deploy its repository again"}
+	case w.ReplacedBy() != "":
+		return NoPod{Why: name + " runs on a laptop, so it has no pod here; its output is in the terminal of the command that replaced it"}
+	case w.Asleep() && !w.Queued():
+		return NoPod{name + " sleeps", "wake", k.NS, "starts it"}
+	case w.Replicas() == 0 && !w.Asleep():
+		return NoPod{Why: name + " is scaled to 0, so it has no pod; set its replicas and deploy its repository again"}
+	}
+	return NoPod{name + " has no pod yet", "status", k.NS, "shows how far it is"}
 }
 
 // PrintLogs writes what "ploceus logs" shows of a workload.

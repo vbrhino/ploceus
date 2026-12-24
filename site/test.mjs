@@ -180,6 +180,10 @@ for (const { index } of app.matchAll(/(?<!function )\bapi\(/g)) {
 
 // A service waits for the infra of its own repository, not for that of a neighbour.
 await ask("environments/showcase", { action: "sleep" });
+// Catches: a demo that shows empty logs for what sleeps.
+const sleeper = (await env("showcase")).workloads.find(x => x.asleep);
+const refused = await fetch("/api/environments/showcase/logs/" + sleeper.name);
+assert.deepEqual([refused.ok, await refused.text()], [false, `${sleeper.name} sleeps; "ploceus wake -n showcase" starts it`]);
 await ask("environments/showcase", { action: "wake" });
 const waits = new Set();
 await pass(60, async () => { const all = (await env("showcase")).workloads.filter(x => x.kind !== "PersistentVolumeClaim"); all.forEach(x => waits.add(x.queued)); return all.every(x => x.ready === 1); });
@@ -238,4 +242,15 @@ for (const [key, list, step] of [["env/orders", measured.times.orders, "Build se
 const queued = { name: "In the queue", ms: 2000 };
 const cells = texts(model.timesTable([{ at: "", steps: [queued, { name: "Starting", ms: 3000 }] }, { at: "", steps: [queued] }]));
 assert.deepEqual(cells.slice(cells.indexOf("Total")), ["Total", "5.0 s"]);
+// Catches: a tab Logs that stops asking once it is told why there are none, so a wake never brings them.
+const replies = [async () => { throw new Error("web sleeps"); }, async () => ({ output: "up" })], drawn = [];
+const pane = { replaceChildren: (...all) => { pane.box = all.at(-1); } };
+const logsTab = vm.createContext({
+  el: (tag, props, ...children) => Object.assign(element(tag, props, ...children), { childNodes: [] }),
+  api: () => replies.shift()(), nsPath: (ns, path) => ns + path, localStorage: { getItem: () => null }, document: {},
+  setTimeout: next => { drawn.push(texts(pane.box).join()); next(); },
+});
+vm.runInContext(piece("async function workloadLogs", "/* Choosing a repo"), logsTab);
+await logsTab.workloadLogs(pane, ns, { name: "web" }, () => drawn.length < 2);
+assert.deepEqual(drawn, ["web sleeps", "up"]);
 console.log(`ok: ${calls} calls, ${actions.size} actions (${[...actions].join(", ")})`);

@@ -105,6 +105,8 @@ case "$*" in
   *" logs deployment/gone "*) echo 'Error from server (NotFound): deployments.apps "gone" not found' >&2; exit 1;;
   *" logs once-a-1 "*--previous*) echo "previous terminated container not found" >&2; exit 1;;
   *" logs ended-a-1 "*--previous*|*" logs lost-a-1 "*) printf 'unable to retrieve container logs for containerd://0a1b';;
+  *" logs deployment/api "*"--pod-running-timeout=1ms"*) echo "error: timed out waiting for the condition" >&2; exit 1;;
+  *" logs job/seed "*) echo "error: timed out waiting for the condition" >&2; exit 1;;
   *" logs deployment/early "*) echo "container is waiting to start" >&2; exit 1;;
   *"get -o json events"*) cat events;;
   *"get -o json namespaces"*) cat namespaces;;
@@ -113,6 +115,7 @@ case "$*" in
   *"get -o json configmap ploceus-repos"*) cat repos 2>/dev/null || cat cm;;
   *"get -o json configmap ploceus-infra"*) cat infra 2>/dev/null || cat cm;;
   *"get -o json configmap"*) cat cm;;
+  *"get job seed"*) ;;
   *"get job"*) exit 1;;
   *" logs "*) cat logs;;
   *) :;;
@@ -571,6 +574,10 @@ func TestAFailureSaysWhatToDo(t *testing.T) {
 	says("restart", `{"namespace":"alpha","workload":"seed"}`, "is a job")
 	says("logs", `{"namespace":"alpha","workload":"gone"}`, "status lists them")
 	says("logs", `{"namespace":"alpha","workload":"early"}`, "events says why")
+	// In our own words, not marked as text from outside, and only after the shortest wait for a pod.
+	says("logs", `{"namespace":"alpha","workload":"api"}`, `{"error":"api sleeps; wake starts it"}`)
+	// Nor does it end in a tool without a name where none helps.
+	says("logs", `{"namespace":"alpha","workload":"seed"}`, `deploy its repository again"}`)
 	says("status", `{"namespace":"gamma"}`, "environments lists")
 	says("sleep", `{"namespace":"gamma"}`, "environments lists")
 	says("restart", `{"namespace":"alpha","workload":"none"}`, "status lists them")

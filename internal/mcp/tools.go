@@ -380,6 +380,10 @@ func sleep(in inEnvironment) (changedAnswer, error) {
 
 // known turns a workload that doesn't exist into something an agent can act on.
 func known(err error, workload string) error {
+	var none kube.NoPod
+	if errors.As(err, &none) {
+		return refusal(none.ForAgent()) // ours: an agent may do what it says
+	}
 	if err != nil && (strings.Contains(err.Error(), "NotFound") || strings.Contains(err.Error(), "no workload")) {
 		return noWorkload(workload)
 	}

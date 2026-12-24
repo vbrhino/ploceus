@@ -200,7 +200,9 @@ const said = {
   rabbitmq: ["accepting AMQP connection", "connection authenticated"], opensearch: ["cluster health is GREEN", "refreshed index products"],
   "orders-worker": ["order 1042 handled in 38 ms", "waiting for messages", "order 1043 handled in 41 ms"], mail: ["queue is empty", "sent order confirmation"],
 };
-function logs(w) {
+function logs(env, w) {
+  if (w.laptop) throw new Error(`${w.name} runs on a laptop, so it has no pod here; its output is in the terminal of the command that replaced it`);
+  if (w.asleep) throw new Error(w.queued ? `${w.name} has no pod yet; "ploceus status -n ${env.name}" shows how far it is` : `${w.name} sleeps; "ploceus wake -n ${env.name}" starts it`);
   if (!w.ready) return "";
   const pod = w.kind === "StatefulSet" ? w.name + "-0" : `${w.name}-7d9f6c5b8-${w.pod}`, every = 7000, from = Math.max(w.updated, Date.now() - 20 * every);
   const lines = said[w.name] || ["GET /health 200 1 ms", "GET /products 200 12 ms", "POST /cart 201 19 ms", "GET /products/17 200 8 ms"];
@@ -259,7 +261,7 @@ function answer(path, query, body) {
   if (!sub) return view(env);
   if (sub === "deploylog") return { output: env.logs[a] || "" };
   const w = env.workloads.find(x => x.name === (sub === "yaml" ? b : a));
-  if (w && sub === "logs") return { output: logs(w) };
+  if (w && sub === "logs") return { output: logs(env, w) };
   if (w && sub === "yaml") return { output: yaml(env, a, w) };
 }
 

@@ -363,7 +363,8 @@ async function workloadLogs(pane, ns, w, live) {
   pane.replaceChildren(el("div", { className: "opts" }, el("label", {}, stamps, "Timestamps"), el("label", {}, "Pod:", pod), el("label", {}, "Container:", container)), box);
   while (live()) {
     if (!document.hidden) {
-      const { output } = await api(nsPath(ns, "/logs/" + encodeURIComponent(w.name)));
+      // Why there are no logs stands where they would, and the next round asks again: a wake brings them.
+      const { output } = await api(nsPath(ns, "/logs/" + encodeURIComponent(w.name))).catch(e => ({ output: e.message }));
       if (!live()) return;
       if (output !== drawn || !box.childNodes.length) {
         drawn = output;
