@@ -132,6 +132,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"ploceus-server-environment: |configmaps||create",
 		"ploceus-server-environment: |serviceaccounts,limitranges,resourcequotas||get,create,patch",
 		"ploceus-server-environment: external-secrets.io|externalsecrets||get,list,watch,create,patch",
+		"ploceus-server-environment: networking.k8s.io|networkpolicies||get,create,patch",
 		"policy: |configmaps|ploceus-policy|get",
 		// The shared infra is open to every account in the cluster.
 		"shared-state: |configmaps|ploceus-shared,ploceus-relay|get",

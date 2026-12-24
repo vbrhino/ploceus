@@ -56,6 +56,10 @@ The server writes an entry before a change and writes it again with the outcome,
 
 `run --replace` puts a small **relay** where the service was, and starts your command only after the old pods are gone. Your machine then renews a lease every ten seconds. Without a renewal for 60 seconds, the waker brings the original back; before that, after 45 seconds, your machine stops its own copy. A program that your IDE started is not Ploceus's to stop, so without a command it closes the connection to the environment instead.
 
+## Between environments
+
+The NetworkPolicy `ploceus-environment` lets the pods of an environment in from the same environment and from Traefik, the ingress controller of k3s. So another environment reaches it only through an address. `connect` and `run --replace` go through a port-forward, which the policy doesn't apply to. Shared infra has no such policy: every environment reaches it.
+
 ## Permissions
 
 | Who | May |

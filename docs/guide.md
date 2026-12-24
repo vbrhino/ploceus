@@ -140,6 +140,18 @@ A service that wakes waits for the infra its own repository lists under `needs`.
 
 `deploy` and `wake <repo>` return once what the repository needs is ready. Other infra may still be starting.
 
+## Closed for other environments
+
+A pod can't reach a pod or service of another environment. An Ingress address stays open to all who reach the ingress controller, and shared infra to every environment. Other pods don't get in, so shared infra can't call into an environment.
+
+An environment without the NetworkPolicy `ploceus-environment` is open. A cluster admin adds it by making the environment again:
+
+```bash
+ploceus env create demo --owner <its owner>
+```
+
+If it has times of its own, add `--sleep-after` and `--delete-after`, or it follows the policy again. Making it again on the server adds it too, and keeps the times.
+
 ## Work on your own machine
 
 | Goal | Command |

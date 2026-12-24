@@ -141,6 +141,33 @@ Y
   is "wake restores exact counts, also after a second sleep run" "$(replicas "$ns")" "keep=1 two=2 zero=0 db=1 "
   until_is "volume data survives sleep" "kubectl -n $ns exec db-0 -- cat /d/x" survived
 
+  # A web server in one environment, and a pod to ask from in each.
+  local from web
+  for from in "$ns" "$other"; do
+    kubectl -n "$from" apply -f - >/dev/null <<'Y'
+apiVersion: v1
+kind: Pod
+metadata: {name: prober}
+spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sleep, "99999"]}]}
+Y
+  done
+  kubectl -n "$ns" run web --image=busybox:1.37 --labels=app=web -- httpd -f -p 8080 >/dev/null
+  kubectl -n "$ns" expose pod web --port 8080 >/dev/null
+  kubectl -n "$ns" wait --for=condition=Ready pod/web pod/prober --timeout=60s >/dev/null
+  kubectl -n "$other" wait --for=condition=Ready pod/prober --timeout=60s >/dev/null
+  web=$(kubectl -n "$ns" get pod web -o jsonpath='{.status.podIP}')
+  # reach <environment> <host:port>...: from the prober there, "open" or "closed" for each.
+  reach() { local at=$1; shift; kubectl -n "$at" exec prober -- sh -c 'for to; do nc -z -w 3 "${to%:*}" "${to#*:}" && echo -n "open " || echo -n "closed "; done' sh "$@"; }
+  until_is "an environment reaches its own service and pod" "reach $ns web.$ns:8080 $web:8080" "open open "
+  # Something open first: a prober that reaches nothing would pass too.
+  until_is "another environment reaches neither" "reach $other webhook.ploceus-system:443 web.$ns:8080 $web:8080" "open closed closed "
+  $dev -n "$ns" delete networkpolicy ploceus-environment >/dev/null
+  # Only somebody who makes it again adds it: neither a wake nor the janitor does.
+  $P wake -n "$ns" >/dev/null; run_janitor "unclosed-$R" "$ns"
+  until_is "without its policy an environment is open to others" "reach $other web.$ns:8080 $web:8080" "open open "
+  $P env create "$ns" --owner alice --sleep-after 1h >/dev/null
+  until_is "making it again closes it" "reach $other webhook.ploceus-system:443 web.$ns:8080 $web:8080" "open closed closed "
+
   # The builder: what is refused has an allowed call or an open port beside it, so a broken probe doesn't pass.
   kubectl -n "$ns" create secret generic builder-client --from-file=.state/builder/ca.pem --from-file=.state/builder/cert.pem --from-file=.state/builder/key.pem >/dev/null
   local bk; bk=$(grep -oE 'moby/buildkit:v[0-9.]+' platform/base.yaml) # one place for the version
@@ -423,7 +450,8 @@ shared() {
   is "a shared part has nothing to wait for" "$(kubectl -n "$ns" get cm ploceus-infra -o jsonpath='{.data._applied}' | jq -c .workloads.jaeger)" "[]"
   is "shared parts don't run in the environment" "$(kubectl -n "$ns" get deploy -o name)" deployment.apps/redis
   is "a repo can ask for its own copy" "$(kubectl -n "$other" get deploy -o name)" deployment.apps/flagd
-  kubectl -n "$ns" run probe --image=busybox --restart=Never -- sh -c 'nc -z -w 5 jaeger 4317 && nc -z -w 5 flagd 8080 && nc -z -w 5 redis 6379 && echo reached' >/dev/null
+  # Again until it gets through: the policy of the environment may learn of a new pod after it starts.
+  kubectl -n "$ns" run probe --image=busybox --restart=Never -- sh -c 'until nc -z -w 5 jaeger 4317 && nc -z -w 5 flagd 8080 && nc -z -w 5 redis 6379; do sleep 1; done; echo reached' >/dev/null
   until_is "short names reach shared and own parts" "kubectl -n $ns logs probe" reached 30
   dev="kubectl --kubeconfig .state/$ns.yaml -n ploceus-shared"
   is "developer cannot touch or read shared infra" "$($dev auth can-i delete deployments 2>/dev/null)$($dev auth can-i get secrets 2>/dev/null)$($dev auth can-i patch configmap/ploceus-shared 2>/dev/null)" nonono
@@ -791,10 +819,18 @@ Y
   kubectl -n "$ns" wait --for=condition=Ready pod/app --timeout=60s >/dev/null
   ip=$(kubectl -n "$ns" get pod app -o jsonpath='{.status.podIP}')
   # The neighbour first: a service that answers nobody would read as closed.
-  kubectl -n "$ns" run reach --image=busybox:1.37 --restart=Never -- sh -c "for _ in 1 2 3 4 5 6; do nc -z -w 3 app 8080 && echo reached && break; sleep 1; done" >/dev/null
+  kubectl -n "$ns" run reach --image=busybox:1.37 --restart=Never -- sh -c "until nc -z -w 3 app 8080; do sleep 1; done; echo reached" >/dev/null
   for _ in $(seq 60); do [ "$(kubectl -n "$ns" logs reach 2>/dev/null)" = reached ] && break; sleep 1; done
+  # Open the environment: its own policy would close it too, and the one of the builds would go unchecked.
+  kubectl -n "$ns" delete networkpolicy ploceus-environment >/dev/null
+  # The policy takes a moment to leave the node: first a pod of another namespace, one that may send anywhere, gets in.
+  local others
+  for _ in $(seq 30); do
+    others=$(kubectl -n "$gns" exec git -- python3 -c 'import socket,sys; [socket.create_connection((h, 8080), 3).close() for h in sys.argv[1:]]; print("open")' "app.$ns" "$ip" 2>/dev/null)
+    [ "$others" = open ] && break; sleep 1
+  done
   pod net "git-shop-$R" shop main "app.$ns:8080 $ip:8080" "git.$gns:8080"
-  is "builds reach the Git server and no service of an environment" "$(kubectl -n "$ns" logs reach) $(ended net) $(said net net)" "reached Succeeded net closed net closed net open "
+  is "builds reach the Git server and no service of an environment" "$(kubectl -n "$ns" logs reach) $others $(ended net) $(said net net)" "reached open Succeeded net closed net closed net open "
 
   kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{\"shop-$R\":\"repository: http://git.$gns:8080/shop.git\\nbranch: main\\ncredential: git-shop-$R\\ninsecure: true\",\"wrong-$R\":\"repository: https://git.example/team/shop\\ncredential: builder-client\"}}" >/dev/null
   cp .state/admin.yaml "$d/home/admin.yaml"
@@ -816,7 +852,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp server fetch; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=22 lifecycle=14 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=34 mcp=31 server=38 fetch=6 cleanup=2; do
+for e in service=22 lifecycle=18 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=34 mcp=31 server=38 fetch=6 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,cleanup}.out | grep -E '^(PASS|FAIL)'

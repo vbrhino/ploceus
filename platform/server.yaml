@@ -100,6 +100,7 @@ rules:
   - {apiGroups: [""], resources: [configmaps], verbs: [create]}
   - {apiGroups: [""], resources: [serviceaccounts, limitranges, resourcequotas], verbs: [get, create, patch]}
   - {apiGroups: [external-secrets.io], resources: [externalsecrets], verbs: [get, list, watch, create, patch]}
+  - {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [get, create, patch]}
 ---
 # The audit log, a ring that the server writes. No data here: installing again then leaves the entries alone.
 apiVersion: v1

@@ -1,12 +1,14 @@
 package lifetime
 
 import (
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
 	"text/template"
 
 	"github.com/vbrhino/ploceus/internal/kubetest"
+	"sigs.k8s.io/yaml"
 )
 
 func TestEnvCreateNeverTakesOver(t *testing.T) {
@@ -64,5 +66,41 @@ func TestANewEnvironmentLetsTheServerIn(t *testing.T) {
 	const binding = "metadata: {name: ploceus-server, namespace: alpha}\nroleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: ploceus-server-environment}\nsubjects: [{kind: ServiceAccount, name: server, namespace: ploceus-system}]"
 	if !strings.Contains(doc.String(), binding) || strings.Count(doc.String(), "name: server,") != 1 {
 		t.Errorf("%s", doc.String())
+	}
+}
+
+// Catches: an environment that others can reach, one that its own pods or its addresses can't, two selectors split so
+// that all of kube-system gets in, and a policy that comes before the right of the server to make it.
+func TestANewEnvironmentIsClosedForOthers(t *testing.T) {
+	var doc strings.Builder
+	if err := template.Must(template.New("env").Parse(envTemplate)).Execute(&doc, map[string]any{"NS": "alpha", "Owner": "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	var policies []string
+	binding, policy := -1, -1
+	for i, part := range strings.Split(doc.String(), "\n---\n") {
+		var o struct {
+			Kind     string
+			Metadata struct{ Name, Namespace string }
+			Spec     map[string]any
+		}
+		if err := yaml.Unmarshal([]byte(part), &o); err != nil {
+			t.Fatal(err)
+		}
+		if o.Kind == "RoleBinding" && o.Metadata.Name == "ploceus-server" {
+			binding = i
+		}
+		if o.Kind == "NetworkPolicy" {
+			raw, err := json.Marshal(o.Spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			policy, policies = i, append(policies, o.Metadata.Namespace+" "+string(raw))
+		}
+	}
+	const want = `alpha {"ingress":[{"from":[{"podSelector":{}},{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},` +
+		`"podSelector":{"matchLabels":{"app.kubernetes.io/name":"traefik"}}}]}],"podSelector":{},"policyTypes":["Ingress"]}`
+	if len(policies) != 1 || policies[0] != want || binding < 0 || policy < binding {
+		t.Errorf("binding %d, policy %d: %v", binding, policy, policies)
 	}
 }
