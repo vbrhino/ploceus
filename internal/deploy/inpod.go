@@ -217,11 +217,17 @@ var termAfter, killAfter = 10 * time.Second, 10 * time.Second
 
 const askEvery = 100 * time.Millisecond
 
+// limitIn calls reached after d, unless stopped first. Tests replace it, to say themselves when the limit comes.
+var limitIn = func(d time.Duration, reached func()) (stop func()) {
+	timer := time.AfterFunc(d, reached)
+	return func() { timer.Stop() }
+}
+
 func endWithin(d time.Duration) (done func()) {
 	limited.Lock()
 	limited.job = true
 	limited.Unlock()
-	timer := time.AfterFunc(d, func() {
+	stopTimer := limitIn(d, func() {
 		limited.Lock()
 		defer limited.Unlock()
 		limited.over, limited.late = true, stopAsked() // which of the two came first
@@ -233,7 +239,7 @@ func endWithin(d time.Duration) (done func()) {
 		}
 	})
 	return func() {
-		timer.Stop()
+		stopTimer()
 		limited.Lock()
 		defer limited.Unlock()
 		limited.job, limited.over, limited.late, limited.commands = false, false, false, nil

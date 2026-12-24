@@ -45,7 +45,7 @@ func destroy(out io.Writer, name, ns string, seen *string) error {
 	}
 	lists, err := k.Leftovers() // before the record: a name on its way from the one to the other must not be missed
 	if err != nil {
-		return err
+		return fmt.Errorf("nothing was removed: %w", repairable(err, name))
 	}
 	repos, err := k.Repos()
 	if err != nil {
@@ -66,7 +66,7 @@ func destroy(out io.Writer, name, ns string, seen *string) error {
 		}
 	}
 	warnCutOff(out, name, entry)
-	if err := removeApplied(k, out, name, record.Resources, list); err != nil {
+	if err := removeApplied(k, out, name, record.Resources, list, seen); err != nil {
 		return err
 	}
 	if err := k.RecordRepo(name, nil); err != nil {
@@ -96,7 +96,7 @@ func destroy(out io.Writer, name, ns string, seen *string) error {
 
 // warnCutOff says when a deploy never wrote its end: it was cut off or still runs, and its commands may go on unseen.
 func warnCutOff(out io.Writer, name, entry string) {
-	if a := kube.ParseAttempt(entry); entry != "" && a.Ended == "" && !a.Applied {
+	if entry != "" && kube.ParseAttempt(entry).Ended == "" {
 		fmt.Fprintf(out, "%s: its deploy never wrote its end and may still be going on; what it makes after this isn't known. Deploy again and remove it to be sure\n", name)
 	}
 }
@@ -120,7 +120,7 @@ func (o liveObject) name() string {
 }
 
 // removeApplied deletes the live objects that the record and the list name, apart from those somebody else still uses.
-func removeApplied(k kube.Cluster, out io.Writer, repo string, record, list []string) error {
+func removeApplied(k kube.Cluster, out io.Writer, repo string, record, list []string, seen *string) error {
 	if slices.Contains(list, kube.MoreLeftovers) {
 		fmt.Fprintln(out, "note: more was applied than the environment keeps names of; what isn't named here stays")
 	}
@@ -129,34 +129,65 @@ func removeApplied(k kube.Cluster, out io.Writer, repo string, record, list []st
 	slices.Sort(names)
 	names = slices.Compact(names)
 	live, err := living(k, names)
-	if err != nil || len(live) == 0 {
+	if err != nil {
 		return err
+	}
+	if seen != nil { // again, as reading took a while; also with nothing live, the record of a later deploy stays
+		entry, err := k.AttemptEntry(repo)
+		if err != nil {
+			return fmt.Errorf("nothing was removed: %w", err)
+		}
+		if err := unchanged(k, repo, entry, *seen); err != nil {
+			return err
+		}
+	}
+	if len(live) == 0 {
+		return nil
 	}
 	// Right before the delete, in one call: a name on its way from a list to a record must not be missed.
 	state, err := k.State()
 	if err = errors.Join(err, state.Unreadable); err != nil {
-		return fmt.Errorf("what the other repositories applied isn't known, so nothing was removed: %w", err)
+		return fmt.Errorf("what the other repositories applied isn't known, so nothing was removed: %w", repairable(err, repo))
 	}
+	mine, kept := sortOut(live, ofOthers(repo, state.Repos, state.Leftovers))
+	for _, line := range kept {
+		fmt.Fprintln(out, "kept", line)
+	}
+	return remove(k, out, mine)
+}
+
+// ofOthers gives the names that another repository has on its record or list. A removal leaves those.
+func ofOthers(repo string, records map[string]kube.Repo, lists map[string][]string) map[string]bool {
 	others := map[string]bool{}
-	for other, r := range state.Repos {
+	for other, r := range records {
 		if other != repo {
 			for _, name := range r.Resources {
 				others[name] = true
 			}
 		}
 	}
-	for other, listed := range state.Leftovers {
+	for other, listed := range lists {
 		if other != repo {
 			for _, name := range listed {
 				others[name] = true
 			}
 		}
 	}
-	mine, kept := sortOut(live, others)
-	for _, line := range kept {
-		fmt.Fprintln(out, "kept", line)
+	return others
+}
+
+// repairable adds to an error of a list that can't be read what to do about it, for the removal of this repository.
+func repairable(err error, repo string) error {
+	var list kube.ListError
+	if !errors.As(err, &list) {
+		return err
 	}
-	return remove(k, out, mine)
+	// The list of another repository is what keeps its objects: without it, they are not known to be shared.
+	advice := ": without the key, this removal can delete what that repository applied too"
+	if list.Repo == repo {
+		advice = ", or take the key away, and then what it named stays"
+	}
+	return fmt.Errorf("%w; put a JSON list of names at that key of the ConfigMap%s", err, advice)
 }
 
 // sortOut divides the live objects into those to delete and those to keep, with the reason.

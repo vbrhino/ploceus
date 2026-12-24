@@ -14,7 +14,7 @@ The time per step of the last five deploys that succeeded is in `ploceus-times`,
 
 A deploy renews its entry every 30 seconds, by the clock of the cluster. After two minutes without that it no longer counts as running.
 
-A deploy begins only when no other one of the repository runs, and that write carries the `resourceVersion` that was read. One that finds its entry taken over, because its machine slept, or removed by `destroy`, stops after its step; it also looks right before its deploy commands. `destroy` removes the entry, unless another deploy started since `destroy` began.
+A deploy begins only when no other one of the repository runs, and that write carries the `resourceVersion` that was read. One that finds its entry taken over, because its machine slept, or removed by `destroy`, stops after its step; it also looks right before its deploy commands and, when they succeeded, before it writes its record. When the entry can't be read at that last look, the deploy goes on. `destroy` removes the entry, unless another deploy started since `destroy` began.
 
 ## A deploy in the cluster
 

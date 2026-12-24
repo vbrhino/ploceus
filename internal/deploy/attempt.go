@@ -365,10 +365,10 @@ func States(k kube.Cluster, all map[string]kube.Attempt) map[string]string {
 }
 
 // printLeftovers counts what a destroy would remove that the record doesn't name. Volumes stay.
-func printLeftovers(out io.Writer, repo string, list, record []string) {
+func printLeftovers(out io.Writer, repo string, list, record []string, others map[string]bool) {
 	n := 0
 	for _, r := range list {
-		if r != kube.MoreLeftovers && !slices.Contains(record, r) && !strings.HasPrefix(r, "persistentvolumeclaim/") {
+		if r != kube.MoreLeftovers && !others[r] && !slices.Contains(record, r) && !strings.HasPrefix(r, "persistentvolumeclaim/") {
 			n++
 		}
 	}
@@ -426,7 +426,7 @@ func RepoStatus(k kube.Cluster, out io.Writer) error {
 			fmt.Fprintf(out, "%s: last deploy started %s (%s) and never ended; deploy again to finish it\n", name, a.Started, what)
 		}
 		if states[name] != "running" {
-			printLeftovers(out, name, lists[name], r.Resources)
+			printLeftovers(out, name, lists[name], r.Resources, ofOthers(name, repos, lists))
 		}
 	}
 	return nil

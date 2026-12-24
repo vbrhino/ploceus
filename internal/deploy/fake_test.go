@@ -160,7 +160,23 @@ func (f fake) store(name string, cm configMap) {
 	_ = os.Rename(f.path("new-"+name), f.path("cm-"+name)) // a reader never sees half of it
 }
 
+// lock lets one write at a time through, as the API server does, until the function it gives is called.
+func (f fake) lock() (unlock func()) {
+	lock, err := os.OpenFile(f.path("lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil || syscall.Flock(int(lock.Fd()), syscall.LOCK_EX) != nil {
+		fail("no lock")
+	}
+	return func() { _ = lock.Close() }
+}
+
+// put is the write of a test, which a call of kubectl beside it must not undo.
 func (f fake) put(name, key, value string) {
+	defer f.lock()()
+	f.change(name, key, value)
+}
+
+// change is put for who holds the lock.
+func (f fake) change(name, key, value string) {
 	cm, _ := f.load(name)
 	if cm.Data == nil {
 		cm.Data = map[string]string{}
@@ -204,11 +220,7 @@ func (f fake) kubectl(args []string) {
 		f.flag("deleting")
 		time.Sleep(time.Minute)
 	}
-	lock, err := os.OpenFile(f.path("lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil || syscall.Flock(int(lock.Fd()), syscall.LOCK_EX) != nil { // one call at a time, as the API server writes
-		fail("no lock")
-	}
-	defer lock.Close()
+	defer f.lock()()
 	down := f.flagged("down")
 	log, _ := os.OpenFile(f.path("calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	fmt.Fprintln(log, line)
@@ -252,11 +264,18 @@ func (f fake) kubectl(args []string) {
 		f.live(args[4:])
 		if change := f.read("after-get"); change != "" { // somebody else writes right after the read
 			name, value, _ := strings.Cut(change, " ")
-			f.put(name, "other", value)
+			key := "other"
+			if name == kube.DeploysState {
+				key = "shop"
+			}
+			f.change(name, key, value)
 		}
 		f.flag("got")
 	case strings.HasPrefix(line, "get -o json configmap "):
 		if args[4] == kube.TimesState && f.flagged("unreadable") {
+			fail("Error from server (Forbidden)")
+		}
+		if args[4] == kube.DeploysState && f.flagged("no-entry") {
 			fail("Error from server (Forbidden)")
 		}
 		cm, ok := f.load(args[4])
@@ -319,6 +338,9 @@ func (f fake) patch(name, how, change string) {
 			f.unflag("fail-once")
 			fail("Error from server (Forbidden)")
 		}
+		if name == kube.LeftoversState && f.flagged("always-busy") {
+			fail("Error from server (Conflict): the object has been modified")
+		}
 		if name == kube.ReposState && f.flagged("no-record") {
 			fail("Error from server (Forbidden)")
 		}
@@ -340,7 +362,7 @@ func (f fake) patch(name, how, change string) {
 	}
 	f.store(name, cm)
 	if other, err := os.ReadFile(f.path("meanwhile")); err == nil && name == kube.Activity {
-		f.set("shop", string(other))
+		f.change(kube.DeploysState, "shop", string(other))
 	}
 	if name == kube.DeploysState && f.flagged("lose") {
 		f.unflag("lose")

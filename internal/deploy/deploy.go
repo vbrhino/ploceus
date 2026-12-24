@@ -221,7 +221,9 @@ func (m *manifest) apply(k kube.Cluster, vars map[string]string, a *attempt, p P
 	if known := state.Repos[m.name].Created; known != "" {
 		created = known
 	}
-	if a.overtaken() { // the record is that of the newer deploy; what was applied here is on the list
+	_ = a.stillOurs()  // the beat can be behind; an entry that can't be read keeps nothing from a deploy whose commands succeeded
+	if a.overtaken() { // the record is that of the newer deploy
+		a.list(resources) // also what was known at the start, which may be on no record or list any more
 		return stop.ErrStopped
 	}
 	if err := m.record(k, a, state, &kube.Repo{Commit: p.Commit, Ref: p.Ref, Created: created, At: kube.Now(),
@@ -262,11 +264,11 @@ func (m *manifest) runCommands(k kube.Cluster, vars map[string]string, a *attemp
 	}
 	var log bytes.Buffer
 	cmd := tools.Command(k, map[string]string{"/src": m.dir}, vars, args...)
-	login, err := curlLogin()
-	if err != nil {
-		return state, "", err
-	}
+	var login string
 	if len(unchecked) > 0 {
+		if login, err = curlLogin(); err != nil {
+			return state, "", err
+		}
 		cmd.Stdin = strings.NewReader(login)
 	}
 	stdout, stderr := piped(output), piped(output)

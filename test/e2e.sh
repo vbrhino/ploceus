@@ -108,7 +108,7 @@ service() {
   mkdir -p "$T/half-$R" "$T/cut-$R"
   printf 'name: half\ndeploy:\n  - kubectl create configmap half-made --dry-run=client -o yaml | kubectl apply -f -\n  - kubectl get service hello -o yaml | kubectl apply -f -\n  - exit 4\n' > "$T/half-$R/ploceus.yaml"
   $P deploy "$T/half-$R" -n "$ns" >/dev/null 2>&1
-  is "status says what a failed deploy left" "$($P status -n "$ns" | grep -c "^half: 2 objects that aren't part of what is on record are still here")" 1
+  is "status says what a failed deploy left, without what another repository has too" "$($P status -n "$ns" | grep -c "^half: 1 object that isn't part of what is on record is still here")" 1
   $P destroy half -n "$ns" > "$T/half-$R.log" 2>&1
   is "destroy removes what a failed deploy applied" "$?$(gone half-made)" 01
   is "but not what another repository has too" "$(grep -c '^kept service/hello (also applied by another repo)' "$T/half-$R.log")$(kubectl -n "$ns" get svc hello -o name)" 1service/hello

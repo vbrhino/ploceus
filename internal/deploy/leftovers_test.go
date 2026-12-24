@@ -70,14 +70,14 @@ func TestTheLimitAndACancelKeepWhatWasApplied(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := fakeCluster(t)
 			asked := stops(t)
-			soon(t)
+			was := termAfter // killAfter stays long: the commands get all the time they need to clean up
+			termAfter = 200 * time.Millisecond
+			t.Cleanup(func() { termAfter = was })
 			dir := inAPod(t, f)
 			p := prepared(t, f, dir)
 			f.script(t, "bash", `trap 'echo "service/late created"; exit 1' TERM; touch "`+f.path("applying")+`"; sleep 60 & wait`)
 			if limit {
-				was := jobLimit
-				jobLimit, p.Begun = 2*time.Second, time.Now()
-				t.Cleanup(func() { jobLimit = was })
+				limitAt(t, f, "applying")
 			} else {
 				cancelAt(t, f, "applying", asked)
 			}
@@ -86,6 +86,27 @@ func TestTheLimitAndACancelKeepWhatWasApplied(t *testing.T) {
 			}
 			same(t, "list", f.listed("shop"), "service/late")
 		})
+	}
+}
+
+// limitAt lets the limit of a Job come once the program that runs has made the file.
+func limitAt(t *testing.T, f fake, file string) {
+	was := limitIn
+	t.Cleanup(func() { limitIn = was })
+	limitIn = func(_ time.Duration, reached func()) func() {
+		quit, gone := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(gone)
+			for !f.flagged(file) {
+				select {
+				case <-quit:
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			reached()
+		}()
+		return func() { close(quit); <-gone }
 	}
 }
 
@@ -224,11 +245,28 @@ func TestAnOvertakenDeploy(t *testing.T) {
 			if !errors.Is(err, ErrOvertaken) || !strings.HasPrefix(err.Error(), says) || (c.also == "") != (err.Error() == says) || !strings.Contains(err.Error(), c.also) || stop.Asked() {
 				t.Errorf("%v, asked to stop %t", err, stop.Asked())
 			}
-			if noticed || c.end != "" {
-				same(t, "record", f.recorded("shop"), "configmap/newer")
-				same(t, "list", f.listed("shop"), "configmap/a")
-			}
+			same(t, "record", f.recorded("shop"), "configmap/newer")
+			same(t, "list", f.listed("shop"), "configmap/a")
 		})
+	}
+}
+
+// Catches: a deploy that was overtaken and can't keep the names of what it applied, without a word.
+func TestAnOvertakenDeploySaysWhenItsNamesArentKept(t *testing.T) {
+	f := fakeCluster(t)
+	dir := commands(t, f, `echo "configmap/a configured"; touch "`+f.path("applying")+`"; while [ ! -e "`+f.path("go")+`" ]; do sleep 0.05; done`)
+	f.put(kube.ReposState, "shop", `{"resources":["configmap/a"]}`)
+	ended := make(chan error, 1)
+	go func() { ended <- Run(Source{Dir: dir}, "alpha") }()
+	defer func() { f.flag("go") }()
+	waitFor(t, func() bool { return f.flagged("applying") })
+	f.set("shop", `{"id":"another","commit":"new"}`)
+	f.put(kube.LeftoversState, "shop", "nonsense")
+	f.flag("go")
+	err := <-ended
+	log, _ := os.ReadFile(LogFile("alpha", "shop"))
+	if !errors.Is(err, ErrOvertaken) || !strings.Contains(string(log), "destroy may leave some of it: ploceus-leftovers/shop can't be read") {
+		t.Errorf("%v\n%s", err, log)
 	}
 }
 
@@ -254,6 +292,103 @@ func TestANameSurvivesADestroyDuringAFailedDeploy(t *testing.T) {
 				t.Fatal("succeeded")
 			}
 			same(t, "list", f.listed("shop"), "configmap/a", "configmap/b")
+		})
+	}
+}
+
+// Catches: a deploy that succeeded and writes no record because the last look at its entry failed.
+func TestAnEntryThatCantBeReadKeepsNoRecordBack(t *testing.T) {
+	f := fakeCluster(t)
+	dir := commands(t, f, `echo "configmap/a configured"; touch "`+f.path("no-entry")+`"`)
+	if err := Run(Source{Dir: dir}, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	same(t, "record", f.recorded("shop"), "configmap/a")
+}
+
+// Catches: a deploy that needs a login for the registry although it has no image to look up.
+func TestADeployWithoutImagesNeedsNoLogin(t *testing.T) {
+	f := fakeCluster(t)
+	dir := deployable(t, f)
+	f.write(t, "registry.json", "nonsense")
+	if err := applies(t, f, dir, false, "configmap/a"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Catches: a list that a neighbour changes for ever, without a word on what to do.
+func TestAListThatStaysBusySaysToTryAgain(t *testing.T) {
+	f := fakeCluster(t)
+	f.put(kube.LeftoversState, "other", `[]`)
+	f.flag("always-busy")
+	if _, err := f.k.ChangeLeftovers("shop", []string{"service/shop"}, nil); err == nil || !strings.HasSuffix(err.Error(), "changes all the time; try again") {
+		t.Errorf("%v", err)
+	}
+}
+
+// Catches: a removal that waited and, after looking at the objects, takes what a deploy that began meanwhile has, also
+// its record when none of them was live, or goes on although the entry can't be read any more.
+func TestARemovalThatWaitedLooksAtTheEntryAgain(t *testing.T) {
+	const newer = `{"id":"b","started":"2001-01-01T00:00:00Z","seen":"2001-01-01T00:00:00Z"}`
+	for name, c := range map[string]struct {
+		live, says string
+		unread     bool
+	}{
+		"its objects are live": {"", "shop is being deployed in alpha", false},
+		"none of them is":      {`{"kind":"List","items":[]}`, "shop is being deployed in alpha", false},
+		"the entry is unread":  {"", "nothing was removed: kubectl get", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := removable(t)
+			f.put(kube.ReposState, "shop", `{"resources":["service/shop"]}`)
+			if c.live != "" {
+				f.flag("live")
+				f.write(t, "live", c.live)
+			}
+			if c.unread {
+				stops(t)
+				stopAsked = func() bool { // asked right before the objects are read
+					f.flag("no-entry")
+					return false
+				}
+			} else {
+				f.write(t, "after-get", kube.DeploysState+" "+newer)
+			}
+			seen := ""
+			err := destroy(io.Discard, "shop", "alpha", &seen)
+			if err == nil || !strings.Contains(err.Error(), c.says) || strings.Contains(f.calls(), "delete ") {
+				t.Errorf("%v\n%s", err, f.calls())
+			}
+			same(t, "record", f.recorded("shop"), "service/shop")
+		})
+	}
+}
+
+// Catches: an error about a list that doesn't say where it is or what to do, that prints what the list holds, or that
+// offers to take away the list that keeps a neighbour's objects.
+func TestAListThatCantBeReadSaysWhatToRepair(t *testing.T) {
+	const (
+		at     = "; put a JSON list of names at that key of the ConfigMap"
+		own    = at + ", or take the key away, and then what it named stays"
+		others = at + ": without the key, this removal can delete what that repository applied too"
+	)
+	for name, c := range map[string]struct {
+		breaks             func(f fake)
+		repo, says, repair string
+	}{
+		"its own":          {func(f fake) { f.put(kube.LeftoversState, "shop", "hunter22") }, "shop", "nothing was removed: ", own},
+		"a neighbour's":    {func(f fake) { f.put(kube.LeftoversState, "other", "hunter22") }, "other", "nothing was removed: ", others},
+		"broken meanwhile": {func(f fake) { f.write(t, "after-get", kube.LeftoversState+" hunter22") }, "other", "so nothing was removed: ", others},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := removable(t)
+			f.put(kube.LeftoversState, "shop", `["service/shop"]`)
+			c.breaks(f)
+			_, err := destroyed(t)
+			want := c.says + "ploceus-leftovers/" + c.repo + " can't be read" + c.repair
+			if err == nil || !strings.HasSuffix(err.Error(), want) || strings.Contains(err.Error(), "hunter22") || strings.Contains(f.calls(), "delete ") {
+				t.Errorf("%v\n%s", err, f.calls())
+			}
 		})
 	}
 }
@@ -346,6 +481,7 @@ func TestARemovalInDoubtRemovesNothing(t *testing.T) {
 			c.breaks(f)
 			said, err := destroyed(t)
 			if err == nil || !strings.Contains(err.Error(), c.says) || strings.Contains(said+err.Error(), "aHVzaA") || strings.Contains(f.calls(), "delete") {
+
 				t.Errorf("%v %q\n%s", err, said, f.calls())
 			}
 		})
@@ -383,7 +519,9 @@ func TestARemovalLooksAgainBeforeItDeletes(t *testing.T) {
 				f.write(t, "after-get", c.change)
 			}
 			_, err := destroyed(t)
-			if (err == nil) != (c.says == "") || err != nil && !strings.Contains(err.Error(), c.says) || strings.Contains(f.calls(), "delete ") {
+			if (err == nil) != (c.says == "") || err != nil && !strings.Contains(err.Error(), c.says) || strings.Contains(f.calls(), "delete ") ||
+				err != nil && strings.Contains(err.Error(), "JSON list") != (name == "a list breaks") { // advice about a list for another fault
+
 				t.Errorf("%v\n%s", err, f.calls())
 			}
 		})
@@ -437,6 +575,9 @@ func TestStatusCountsWhatIsntOnRecord(t *testing.T) {
 	f.put(kube.LeftoversState, "lost", `["service/d"]`)
 	f.put(kube.LeftoversState, "busy", `["service/e"]`)
 	f.set("busy", `{"started":"2030-01-01T00:00:00Z","seen":"2030-01-01T00:00:00Z"}`)
+	f.put(kube.ReposState, "other", `{"resources":["service/recorded"]}`)
+	f.put(kube.LeftoversState, "other", `["service/listed"]`)
+	f.put(kube.LeftoversState, "shared", `["service/recorded","service/listed"]`) // destroy keeps both
 	var out strings.Builder
 	if err := RepoStatus(f.k, &out); err != nil {
 		t.Fatal(err)
@@ -448,6 +589,9 @@ func TestStatusCountsWhatIsntOnRecord(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in %q", want, out.String())
 		}
+	}
+	if strings.Contains(out.String(), "shared: ") || strings.Contains(out.String(), "other: 1 object") {
+		t.Errorf("about what destroy keeps: %q", out.String())
 	}
 	if strings.Contains(out.String(), "busy: 1 object") {
 		t.Errorf("about one that is deploying: %q", out.String())

@@ -94,11 +94,22 @@ func (c *collector) end(failed bool) {
 	}
 	c.send()
 	if c.failed != nil {
-		fmt.Fprintf(output, "note: the environment doesn't keep all that the commands applied, so destroy may leave some of it: %v\n", c.failed)
+		unkept(c.failed)
 	}
 	if c.full {
 		fmt.Fprintf(output, "note: more was applied than the environment keeps names of (%d KiB); destroy leaves the rest\n", kube.LeftoversSize>>10)
 	}
+}
+
+// list adds names to the list of the repository; one that is there already is not written again.
+func (a *attempt) list(names []string) {
+	if _, err := a.k.ChangeLeftovers(a.repo, names, nil); err != nil {
+		unkept(err)
+	}
+}
+
+func unkept(err error) {
+	fmt.Fprintf(output, "note: the environment doesn't keep all that the commands applied, so destroy may leave some of it: %v\n", err)
 }
 
 // unrecorded gives the applied names that the record doesn't have now, all of them when it can't be read: a destroy may
@@ -122,7 +133,7 @@ func (m *manifest) record(k kube.Cluster, a *attempt, before kube.State, next *k
 			return // an unchanged deploy writes nothing
 		}
 		if _, err := a.k.ChangeLeftovers(m.name, add, remove); err != nil {
-			fmt.Fprintf(output, "note: the environment doesn't keep all that the commands applied, so destroy may leave some of it: %v\n", err)
+			unkept(err)
 		}
 	}
 	change(slices.DeleteFunc(slices.Clone(old), func(r string) bool {

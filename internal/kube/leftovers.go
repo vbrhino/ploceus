@@ -3,7 +3,6 @@ package kube
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 )
@@ -18,12 +17,17 @@ const MoreLeftovers = "..."
 // LeftoversSize is the most that the list of one repository takes: the patch is one argument of kubectl.
 const LeftoversSize = 32 << 10
 
+// ListError is a list that can't be read. It has nothing of what the list holds.
+type ListError struct{ Repo string }
+
+func (e ListError) Error() string { return LeftoversState + "/" + e.Repo + " can't be read" }
+
 func readList(repo, raw string) (names []string, err error) {
 	if raw == "" {
 		return nil, nil
 	}
-	if err := json.Unmarshal([]byte(raw), &names); err != nil {
-		return nil, fmt.Errorf("%s/%s can't be read: %w", LeftoversState, repo, err)
+	if json.Unmarshal([]byte(raw), &names) != nil { // its error quotes what the list holds
+		return nil, ListError{repo}
 	}
 	return names, nil
 }
@@ -106,7 +110,7 @@ func (k Cluster) ChangeLeftovers(repo string, add, remove []string) (full bool, 
 			}
 		}
 	}
-	return false, errors.New("the list of what isn't on record changes all the time")
+	return false, errors.New("the list of what isn't on record changes all the time; try again")
 }
 
 // changed gives the list with the names of add and without those of remove, as far as they have room.
