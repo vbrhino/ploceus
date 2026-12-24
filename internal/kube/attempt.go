@@ -24,6 +24,7 @@ type Attempt struct {
 	Applied bool   `json:"applied,omitempty"` // its commands succeeded, so what ReposState says is this deploy
 	Reason  string `json:"reason,omitempty"`  // why it failed, in one line
 	Infra   bool   `json:"infra,omitempty"`   // it failed while it prepared the infra, so nothing of this repository says so
+	Job     string `json:"job,omitempty"`     // the Job that runs it; empty for a laptop
 }
 
 // State is done, failed, running, or unfinished: no end was written and nobody renews it.

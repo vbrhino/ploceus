@@ -70,6 +70,7 @@ All environments build on one builder in the cluster. It answers only who has it
 - `RUN --mount=type=cache` folders are kept per environment.
 - A `# syntax=` line can name `docker/dockerfile` only, and not an experimental version below 1.1.3: that one would share cache folders between environments.
 - The name of an argument can't start with `BUILDKIT_` or hold a variable.
+- `name` and the names under `build` hold only letters, digits, `.`, `_` and `-`.
 
 "Done" means that every service is ready. Kubernetes can only tell with a readiness probe; a container without one counts as ready as soon as it starts. A deploy and the UI name the containers that lack one.
 
@@ -112,6 +113,8 @@ Beside it the UI says per service why it doesn't run:
 A repository or Infra says "Has a problem" when one of its parts can't start, crashes or is a failed job. How the last deploy ended comes first when that went wrong.
 
 The reason of a deploy holds no output of your commands and no values of variables. The whole log is on the machine that deployed.
+
+What a deploy prints, on the screen and in its log, has `***` for every value of a variable, and for every line of one that has more. Shorter than 4 characters stays. A value that a command changed, such as with `base64`, is not found.
 
 Only one deploy of a repository runs in an environment at a time, wherever it was started; a second one is refused.
 

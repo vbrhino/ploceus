@@ -25,6 +25,7 @@ func running(t *testing.T, f fake) (dir string) {
 	docker := `#!/bin/sh
 printf 'docker %s %s\n' "$1" "$2" >> "` + f.path("calls") + `"
 [ "$1" != buildx ] || echo "$*" >> "` + f.path("buildx") + `"
+case "$*" in *" bash -c "*) env > "` + f.path("laptop-env") + `"; printf '%s\n' "$@" > "` + f.path("laptop-args") + `";; esac
 case "$*" in
   *"show chart"*) printf 'version: 1.0.0\ndependencies: [{name: x, alias: redis, condition: redis.enabled}]\n';;
   *metadata-file*) [ -e "` + f.path("late") + `" ] && touch "` + f.path("shop/late") + `"; while [ "$1" != --metadata-file ]; do shift; done; echo '{"containerimage.digest":"sha256:` + strings.Repeat("a", 64) + `"}' > "$2";;
@@ -124,10 +125,13 @@ func TestABuildShowsItsCertificateAndHasItsOwnCacheFolders(t *testing.T) {
 	}
 }
 
-// Catches: an old frontend that is let in, so two environments share a cache folder, or a current one that is refused.
+// Catches: an old frontend that is let in by one of the two kinds of tools, so two environments share a cache folder, or
+// a current one that is refused.
 func TestAFrontendThatIgnoresTheCacheFoldersIsRefused(t *testing.T) {
 	f := fakeCluster(t)
 	dir := deployable(t, f)
+	f.write(t, "shop/ploceus.yaml", "name: shop\nbuild: {app: .}\ndeploy: [echo]\n")
+	t.Cleanup(func() { tools = docker{} })
 	for line, refused := range map[string]bool{
 		"# syntax=docker/dockerfile:0.9-experimental":               true,
 		"# syntax=docker/dockerfile:0.9.0-experimental":             true,
@@ -136,11 +140,18 @@ func TestAFrontendThatIgnoresTheCacheFoldersIsRefused(t *testing.T) {
 		"# syntax=docker/dockerfile:1":                              false,
 		"# syntax=docker/dockerfile:1.1.7-experimental":             false,
 	} {
-		f.unflag("ran")
 		f.write(t, "shop/Dockerfile", "\n"+line+"\nFROM scratch\n")
-		_, err := buildImage(f.k, dir, "alpha/app", buildSpec{dockerfile: "Dockerfile"}, nil)
-		if said := fmt.Sprint(err); strings.HasPrefix(said, "line 2 of the Dockerfile: ") != refused || f.flagged("ran") == refused {
-			t.Errorf("%s: %s", line, said)
+		m, err := load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kind := range []Tools{docker{}, inPod{buildctl: f.path("docker")}} { // either way the fake notes that it ran
+			f.unflag("ran")
+			tools = kind
+			err := m.images(f.k, map[string]string{}, nil, &Prepared{})
+			if said := fmt.Sprint(err); strings.HasPrefix(said, "build app: line 2 of the Dockerfile: ") != refused || f.flagged("ran") == refused {
+				t.Errorf("%s with %T: %s", line, kind, said)
+			}
 		}
 	}
 }
@@ -150,7 +161,7 @@ func TestABuildSaysWhenTheCertificateIsTheProblem(t *testing.T) {
 	f := fakeCluster(t)
 	dir := deployable(t, f)
 	build := func() string {
-		_, err := buildImage(f.k, dir, "alpha/app", buildSpec{}, nil)
+		_, err := docker{}.Build(f.k, Build{Context: dir, Dockerfile: dir, Repo: "alpha/app"}, output)
 		return fmt.Sprint(err)
 	}
 	const waited = "#1 [internal] waiting for connection\n"

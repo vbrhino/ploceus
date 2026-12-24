@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -14,8 +15,11 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+var imageName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
 type manifest struct {
 	dir         string
+	src         tree
 	name        string
 	build       map[string]buildSpec
 	deploy      []string
@@ -39,7 +43,25 @@ func load(dir string) (*manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "ploceus.yaml"))
+	return read(tree{dir: dir})
+}
+
+// loadInside is load for a pod: nothing outside dir is read, now or later through what it returns. Its src.root is open.
+func loadInside(dir string) (*manifest, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	m, err := read(tree{dir: dir, root: root})
+	if err != nil {
+		_ = root.Close()
+	}
+	return m, err
+}
+
+func read(src tree) (*manifest, error) {
+	dir := src.dir
+	raw, err := src.read("ploceus.yaml")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("no ploceus.yaml in %s", filepath.Base(dir))
 	}
@@ -50,9 +72,10 @@ func load(dir string) (*manifest, error) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("ploceus.yaml: %w", err)
 	}
-	m := &manifest{dir: dir, name: filepath.Base(dir), build: map[string]buildSpec{}, dev: map[string]map[string]any{}}
+	m := &manifest{dir: dir, src: src, name: filepath.Base(dir), build: map[string]buildSpec{}, dev: map[string]map[string]any{}}
 	if s, ok := doc["name"].(string); ok {
 		m.name = s
+		m.checkName("name", s)
 	}
 	m.text = string(raw)
 	for key, value := range doc {
@@ -125,7 +148,16 @@ func (m *manifest) parseBuild(value any) {
 				m.issue("build.%s.%s is not supported", name, key)
 			}
 		}
+		m.checkName("build", name)
 		m.build[name] = b
+	}
+}
+
+// checkName refuses what could say more than a name: those of the repository and of a build stand in the line that tells
+// the builder where to push, and a comma there starts another setting.
+func (m *manifest) checkName(of, name string) {
+	if !imageName.MatchString(name) {
+		m.issue("%s: %q can't be a name: only letters, digits, '.', '_' and '-'", of, name)
 	}
 }
 

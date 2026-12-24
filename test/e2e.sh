@@ -68,6 +68,7 @@ service() {
   printf 'name: hello\ndeploy:\n  - name: Break dummy-token-from-mock-vault\n    command: echo "$DEMO_TOKEN"; exit 4\n' > "$src/ploceus.yaml"
   $P deploy "$src" -n "$ns" > "$T/broken-$R.log" 2>&1
   is "a failed deploy is remembered, without its output" "$?$(last hello | jq -r '" \(.reason)"')" '1 deploy command "Break ***": exit status 4'
+  is "what a deploy prints has no value of a variable" "$(grep -c dummy-token "$T/broken-$R.log") $(grep -c '^\*\*\*$' "$T/broken-$R.log")" "0 1"
   is "and the record of what runs stays the same" "$(kubectl -n "$ns" get cm ploceus-repos -o jsonpath='{.data.hello}')" "$before"
   is "status tells what runs and what failed" "$($P status -n "$ns" | grep -cE '^hello: (.*, deployed 20|last deploy failed 20.*exit status 4; the log is on the machine that deployed$)')" 2
   mkdir -p "$T/killed-$R"; printf 'name: killed\ndeploy:\n  - sleep 60\n' > "$T/killed-$R/ploceus.yaml"
@@ -815,7 +816,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp server fetch; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=21 lifecycle=14 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=34 mcp=31 server=38 fetch=6 cleanup=2; do
+for e in service=22 lifecycle=14 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=34 mcp=31 server=38 fetch=6 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,cleanup}.out | grep -E '^(PASS|FAIL)'

@@ -23,6 +23,18 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 
 In `internal/deploy`: what is read from a repository (manifest), the infra chart (infra, shared infra), when a deploy is ready, how the last deploy ended, where its time went, and whether a source was built before. Which infra a service waits for: `internal/wake`.
 
+A deploy is two halves, prepare (infra and builds) and apply (deploy commands, record, wait), with `Prepared` between them; it holds no values of variables. A laptop calls them after another. `PrepareJob` and `ApplyJob` are the same halves in a pod, where they share the entry in `ploceus-deploys` that carries the name of their Job.
+
+What runs a deploy is behind `Tools`:
+
+| | Laptop: `docker.go` | Pod: `inpod.go` |
+|---|---|---|
+| Commands | in a container of the toolbox image | the programs themselves, with an environment made from nothing |
+| Builds | `docker buildx` | `buildctl`: `PLOCEUS_BUILDCTL`, certificate in `PLOCEUS_BUILDER_CERTS` |
+| Is an image still in the registry | the deploy commands look | looked up before building |
+| Files of the repository | any path | through `os.Root`: nothing outside the source |
+| Output | all of it | cut after 5 MiB; lines that name a step go on |
+
 Shared by all of these: `internal/config` (settings), `internal/kube` (calling `kubectl`, what it reads, annotation keys, the state in ConfigMaps), `internal/lease` (the plan of both sides of a replaced service), `internal/stop` (a command was asked to stop). Shared by tests: `internal/kubetest` (a fake `kubectl` and port-forward).
 
 ## Rules

@@ -1,0 +1,111 @@
+package deploy
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/kube"
+)
+
+var toolboxImage = config.Env("PLOCEUS_TOOLBOX", "alpine/k8s:1.34.1")
+
+// docker is the Tools of a laptop: it has no more than docker.
+type docker struct{}
+
+// Command runs in a container of the toolbox image, with the developer's credentials.
+func (docker) Command(k kube.Cluster, files, vars map[string]string, command ...string) *exec.Cmd {
+	args := []string{"run", "--rm", "--network", config.Env("PLOCEUS_NETWORK", "ploceus"),
+		"-v", strings.TrimSuffix(k.Config, ".yaml") + ".toolbox.yaml:/kubeconfig:ro", "-e", "KUBECONFIG=/kubeconfig"}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		args = append(args, "-v", files[name]+":"+name+":ro")
+	}
+	environ := k.Environ()
+	for name, value := range vars { // values travel through the environment, not the process list
+		args = append(args, "-e", name)
+		environ = append(environ, name+"="+value)
+	}
+	cmd := exec.Command("docker", append(append(args, toolboxImage), command...)...)
+	cmd.Env = environ
+	return cmd
+}
+
+// Has leaves the question to the deploy commands: the registry is only reached on the network of the cluster.
+func (docker) Has(string) (has, asked bool) { return false, false }
+
+// builderName is as in local/up.sh. "buildx create" leaves a builder that exists as it is, so one that is asked for
+// differently needs another name.
+const builderName = "ploceus-tls"
+
+// neverConnected says whether buildx gave up before the build began. It waits for the builder and then only says that
+// time ran out, also when the certificate is refused.
+func neverConnected(printed string) bool {
+	return strings.Contains(printed, "[internal] waiting for connection") && !strings.Contains(printed, "[internal] load build definition")
+}
+
+// createBuilder gives the arguments that tell buildx where the builder is and with which certificate to ask it.
+func createBuilder() ([]string, error) {
+	certs, err := filepath.Abs(filepath.Join(config.Home(), "builder"))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(certs, "cert.pem")); err != nil { // no path: the reason goes into the cluster
+		return nil, errors.New("there is no certificate for the builder: local/up.sh makes the folder .state/builder, which belongs beside the credentials")
+	}
+	args := []string{"buildx", "create", "--name", builderName, "--driver", "remote"}
+	for _, opt := range []string{"cacert=ca.pem", "cert=cert.pem", "key=key.pem"} {
+		name, file, _ := strings.Cut(opt, "=")
+		args = append(args, "--driver-opt", name+"="+filepath.Join(certs, file))
+	}
+	return append(args, builder), nil
+}
+
+// Build builds on the cluster and exports the image by digest: unchanged content means no new rollout.
+func (docker) Build(k kube.Cluster, b Build, out io.Writer) (digest string, err error) {
+	meta := filepath.Join(config.Home(), fmt.Sprintf("build-%d.json", os.Getpid()))
+	defer os.Remove(meta)
+	environ := append(k.Environ(), "BUILDX_CONFIG="+filepath.Join(config.Home(), "buildx"))
+	how, err := createBuilder()
+	if err != nil {
+		return "", err
+	}
+	create := exec.Command("docker", how...)
+	create.Env = environ
+	if said, err := create.CombinedOutput(); err != nil && !strings.Contains(string(said), "existing instance") {
+		return "", kube.Quoted{Summary: "docker buildx create failed", Text: string(said)}
+	}
+	args := []string{"buildx", "--builder", builderName, "build", b.Context, "-f", b.Dockerfile,
+		"--provenance=false", "--metadata-file", meta, "--progress=plain",
+		"--output", "type=image,push=true,name=" + registry + "/" + b.Repo + ":dev"}
+	if b.Target != "" {
+		args = append(args, "--target", b.Target)
+	}
+	for _, a := range b.Args {
+		args = append(args, "--build-arg", a)
+	}
+	// "RUN --mount=type=cache" folders are shared by name between all builds: each environment gets its own.
+	args = append(args, "--build-arg", "BUILDKIT_CACHE_MOUNT_NS="+k.NS)
+	cmd := exec.Command("docker", args...)
+	cmd.Env = environ
+	stdout, stderr := piped(out), piped(out)
+	var said bytes.Buffer
+	cmd.Stdout, cmd.Stderr = stdout, io.MultiWriter(stderr, &said)
+	err = cmd.Run()
+	stdout.Close()
+	stderr.Close()
+	if err != nil {
+		if neverConnected(said.String()) {
+			err = fmt.Errorf("the builder can't be reached with this certificate: is the cluster up? If so, run local/up.sh: %w", err)
+		}
+		return "", err
+	}
+	return digestOf(meta)
+}

@@ -39,7 +39,7 @@ func TestEveryInputOfABuildCounts(t *testing.T) {
 		return p
 	}
 	sum := func(p *project) string {
-		s, err := fingerprint(p.dir, p.b, p.how)
+		s, err := fingerprint(tree{dir: p.dir}, p.b, p.how)
 		must(err)
 		return s
 	}
@@ -89,12 +89,12 @@ func TestEveryInputOfABuildCounts(t *testing.T) {
 		t.Error("the .dockerignore of another Dockerfile is used")
 	}
 	write(p, "sub.Dockerfile", "FROM scratch\nadd --checksum=x https://example.com/x /\n")
-	if _, err := fingerprint(p.dir, p.b, p.how); err == nil {
+	if _, err := fingerprint(tree{dir: p.dir}, p.b, p.how); err == nil {
 		t.Error("ADD may fetch something else today")
 	}
 	p = create()
 	must(os.Truncate(filepath.Join(p.dir, "src/a"), maxSourceBytes))
-	if _, err := fingerprint(p.dir, p.b, p.how); err == nil {
+	if _, err := fingerprint(tree{dir: p.dir}, p.b, p.how); err == nil {
 		t.Error("a very large folder is read")
 	}
 }

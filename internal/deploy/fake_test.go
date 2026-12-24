@@ -200,6 +200,8 @@ func (f fake) kubectl(args []string) {
 		fmt.Printf(`{"items":[%s]}`, f.read("workloads"))
 	case line == "get -o json configmaps,deployments,statefulsets":
 		f.list()
+	case strings.HasPrefix(line, "get -o json services "):
+		fmt.Print(`{"items":[]}`)
 	case line == "get -o json pods":
 		fmt.Printf(`{"items":[%s]}`, f.read("pods"))
 	case strings.HasPrefix(line, "create configmap "):

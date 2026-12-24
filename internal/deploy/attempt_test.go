@@ -407,7 +407,7 @@ func TestReasonOfAFailedToolHoldsNoOutput(t *testing.T) {
 	k := kube.Cluster{NS: "alpha"}
 	_, patch := k.Run(nil, "patch")
 	_, show := resolve(k, nil)
-	_, build := buildImage(k, dir, "alpha/app", buildSpec{}, nil)
+	_, build := docker{}.Build(k, Build{Context: dir, Dockerfile: dir, Repo: "alpha/app"}, output)
 	for want, err := range map[string]error{
 		"kubectl patch failed":          fmt.Errorf("infra: %w", patch),
 		"the infra chart can't be read": show,

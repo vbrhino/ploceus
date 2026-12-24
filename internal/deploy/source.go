@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -39,21 +38,22 @@ func reusable(last kube.Build, source string, now time.Time) bool {
 
 // fingerprint identifies everything that decides what a build makes: how it is asked, the Dockerfile and the folder it gets.
 // Files that .dockerignore leaves out count too, unless it names them plainly: that builds once too often, never too little.
-func fingerprint(context string, b buildSpec, how []string) (string, error) {
-	root, err := filepath.EvalSymlinks(context)
+func fingerprint(src tree, b buildSpec, how []string) (string, error) {
+	context, err := src.folder(b.context)
 	if err != nil {
 		return "", err
 	}
-	dockerfile, err := os.ReadFile(filepath.Join(context, b.dockerfile))
+	name := filepath.Join(b.context, b.dockerfile)
+	dockerfile, err := src.read(name)
 	if err != nil {
 		return "", err
 	}
 	if addRule.Match(dockerfile) {
 		return "", errUnclear
 	}
-	ignore, err := os.ReadFile(filepath.Join(context, b.dockerfile) + ".dockerignore")
+	ignore, err := src.read(name + ".dockerignore")
 	if errors.Is(err, fs.ErrNotExist) {
-		ignore, err = os.ReadFile(filepath.Join(context, ".dockerignore"))
+		ignore, err = src.read(filepath.Join(b.context, ".dockerignore"))
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
@@ -61,17 +61,13 @@ func fingerprint(context string, b buildSpec, how []string) (string, error) {
 	h := sha256.New()
 	fmt.Fprintf(h, "%q %q %q\n", how, dockerfile, ignore)
 	skip, files, size := ignored(ignore), 0, int64(0)
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(context, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		name, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		if slices.Contains(skip, filepath.ToSlash(name)) {
+		if slices.Contains(skip, name) {
 			if d.IsDir() {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 			return nil
 		}
@@ -83,27 +79,27 @@ func fingerprint(context string, b buildSpec, how []string) (string, error) {
 		if files > maxSourceFiles || size > maxSourceBytes {
 			return errUnclear
 		}
-		return add(h, path, name, info)
+		return add(h, context, name, info)
 	})
 	return hex.EncodeToString(h.Sum(nil)), err
 }
 
 // add puts in what the builder looks at of one file. Its times aren't part of that.
-func add(h io.Writer, path, name string, info fs.FileInfo) error {
+func add(h io.Writer, context fs.FS, name string, info fs.FileInfo) error {
 	switch info.Mode().Type() {
 	case fs.ModeDir:
 		fmt.Fprintf(h, "%q %v\n", name, info.Mode())
 	case fs.ModeSymlink:
-		to, err := os.Readlink(path) // the builder gets the link, not what it points to
+		to, err := fs.ReadLink(context, name) // the builder gets the link, not what it points to
 		fmt.Fprintf(h, "%q %v %q\n", name, info.Mode(), to)
 		return err
 	case 0:
 		fmt.Fprintf(h, "%q %v %d\n", name, info.Mode(), info.Size())
-		f, err := os.Open(path)
+		f, err := context.Open(name)
 		if err != nil {
 			return err
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		if n, err := io.Copy(h, f); err != nil || n != info.Size() {
 			return errors.Join(errUnclear, err)
 		}

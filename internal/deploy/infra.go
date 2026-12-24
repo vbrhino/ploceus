@@ -298,7 +298,7 @@ func resolve(k kube.Cluster, consumers map[string]kube.Needs) (chart, error) {
 func rollOut(k kube.Cluster, c chart, components []string, vars map[string]string) error {
 	args := []string{"upgrade", "--install", kube.InfraRelease, config.Current.InfraChart, "--version", c.Version,
 		"--wait", "--wait-for-jobs", "--timeout", helmTimeout.String(), "--history-max", "3"}
-	var mounts []string
+	files := map[string]string{}
 	if config.Current.InfraValues != "" {
 		raw, err := os.ReadFile(config.Current.InfraValues)
 		if err != nil {
@@ -308,19 +308,19 @@ func rollOut(k kube.Cluster, c chart, components []string, vars map[string]strin
 		for name, value := range vars {
 			text = strings.ReplaceAll(text, "${"+name+"}", value)
 		}
-		file := filepath.Join(config.Home(), k.NS+".infra-values.yaml")
+		file := filepath.Join(scratch(), k.NS+".infra-values.yaml")
 		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
 			return err
 		}
 		defer os.Remove(file)
-		mounts = []string{"-v", file + ":/values.yaml:ro"}
+		files["/values.yaml"] = file
 		args = append(args, "-f", "/values.yaml")
 	}
 	all := c.components()
 	for _, name := range slices.Sorted(maps.Keys(all)) { // explicit for every part, so chart defaults never decide
 		args = append(args, "--set", fmt.Sprintf("%s=%t", all[name], slices.Contains(components, name)))
 	}
-	cmd := helm(k, mounts, args...)
+	cmd := helm(k, files, args...)
 	quiet := k.Narrate(output)
 	out, err := cmd.CombinedOutput()
 	quiet()
@@ -340,7 +340,7 @@ var source = regexp.MustCompile(`\A\s*# Source: [^/\n]+/charts/([^/\n]+)/`)
 
 func infraWorkloads(k kube.Cluster, c chart, components []string) (map[string][]string, error) {
 	// Not through helm: "get" refuses --plain-http.
-	out, err := toolbox(k, nil, nil, "helm", "--namespace", k.NS, "get", "manifest", kube.InfraRelease).Output()
+	out, err := tools.Command(k, nil, nil, "helm", "--namespace", k.NS, "get", "manifest", kube.InfraRelease).Output()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		return nil, errors.New(strings.TrimSpace(string(exit.Stderr)))
@@ -379,11 +379,11 @@ func (c chart) workloads(manifest string, components []string) (map[string][]str
 	return all, nil
 }
 
-func helm(k kube.Cluster, mounts []string, args ...string) *exec.Cmd {
+func helm(k kube.Cluster, files map[string]string, args ...string) *exec.Cmd {
 	if config.Env("PLOCEUS_PLAIN_HTTP", "true") == "true" {
 		args = append(args, "--plain-http")
 	}
-	return toolbox(k, mounts, nil, append([]string{"helm", "--namespace", k.NS}, args...)...)
+	return tools.Command(k, files, nil, append([]string{"helm", "--namespace", k.NS}, args...)...)
 }
 
 func InfraStatus(k kube.Cluster, out io.Writer) error {

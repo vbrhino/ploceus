@@ -52,11 +52,42 @@ type attempt struct {
 // begin lets one deploy of a repository at a time into an environment, wherever it was started.
 func begin(k kube.Cluster, repo, commit, ref string) (*attempt, error) {
 	k.Steady = true // Ctrl-C must not cut off the last write
-	quit, gone := make(chan struct{}), make(chan struct{})
-	a := &attempt{k: k, repo: repo, record: kube.Attempt{ID: rand.Text()[:10], Commit: commit, Ref: kube.OneLine(ref, refSize)}, quiet: func() { close(quit); <-gone }}
+	a := &attempt{k: k, repo: repo, record: kube.Attempt{ID: rand.Text()[:10], Commit: commit, Ref: kube.OneLine(ref, refSize)}}
 	if err := a.start(); err != nil {
 		return nil, err
 	}
+	a.beat()
+	return a, nil
+}
+
+// resume goes on with the entry that was claimed for a Job: the server made it, and each container of the Job takes it
+// up. One of another deploy, or one that ended, stops this one.
+func resume(k kube.Cluster, repo, job string) (*attempt, error) {
+	k.Steady = true
+	entry, err := k.AttemptEntry(repo)
+	if err != nil {
+		return nil, err
+	}
+	record := kube.ParseAttempt(entry)
+	if job == "" || record.Job != job || record.Ended != "" {
+		return nil, errOvertaken
+	}
+	now, err := k.Time()
+	if err != nil {
+		return nil, err
+	}
+	a := &attempt{k: k, repo: repo, record: record, written: entry, ahead: time.Until(now)}
+	if err := a.save(); err != nil {
+		return nil, err
+	}
+	a.beat()
+	return a, nil
+}
+
+// beat renews the entry until quiet is called.
+func (a *attempt) beat() {
+	quit, gone := make(chan struct{}), make(chan struct{})
+	a.quiet = func() { close(quit); <-gone }
 	go func() { // prints nothing: the deploy sets the output meanwhile
 		defer close(gone)
 		for {
@@ -71,7 +102,6 @@ func begin(k kube.Cluster, repo, commit, ref string) (*attempt, error) {
 			}
 		}
 	}()
-	return a, nil
 }
 
 func (a *attempt) start() error {
@@ -180,18 +210,7 @@ func reasonOf(err error, secrets []string) string {
 	if errors.As(err, &q) {
 		text = q.Summary
 	}
-	values := make([]string, len(secrets))
-	for i, s := range secrets {
-		values[i] = strings.TrimSpace(s) // a vault often keeps a line break behind a value
-	}
-	// The longest first: one value can be part of another.
-	slices.SortFunc(values, func(a, b string) int { return len(b) - len(a) })
-	for _, s := range values {
-		if len(s) > 3 { // shorter is no secret, and would hit ordinary words
-			text = strings.ReplaceAll(text, s, "***")
-		}
-	}
-	return kube.OneLine(text, reasonSize)
+	return kube.OneLine(masked(text, hidden(secrets)), reasonSize)
 }
 
 // failedStep finds which command a deploy got to. Only names from the manifest count: the rest of the log is output.

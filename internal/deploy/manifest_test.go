@@ -43,3 +43,22 @@ func TestManifest(t *testing.T) {
 		t.Errorf("missing manifest: %v", err)
 	}
 }
+
+// Catches: a name from a repository that gives the builder another output, such as a folder of the pod or the registry
+// path of another environment.
+func TestANameThatSaysMoreThanANameIsRefused(t *testing.T) {
+	for text, refused := range map[string]bool{
+		"name: shop\nbuild: {\"x,type=local,dest=/tmp,z=1\": .}\n": true,
+		"name: \"shop,type=local\"\nbuild: {web: .}\n":             true,
+		"name: My.shop_1\nbuild: {web-2.a_b: .}\n":                 false,
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "ploceus.yaml"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		issues, err := Issues(dir)
+		if err != nil || (len(issues) > 0) != refused {
+			t.Errorf("%q: %v %v", text, issues, err)
+		}
+	}
+}
