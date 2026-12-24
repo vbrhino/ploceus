@@ -740,6 +740,12 @@ Y
   is "a call with a time limit in the pod reaches the API server" "$(kubectl -n ploceus-system exec server-0 -- sh -c 'KUBECONFIG=$PLOCEUS_KUBECONFIG kubectl --request-timeout=8s get namespace ploceus-system -o name')" namespace/ploceus-system
   is "an invited person can't read who is approved" "$(as "$home/server_key.yaml" get configmaps -n ploceus-people)" no
   is "without a session the server says nothing" "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/environments")" 401
+  # forget <pattern>: the people with such a login, as the stand-in was told it.
+  forget() {
+    kubectl -n ploceus-people get configmaps -o json | jq -r --arg p "$1" '.items[]|select((.data.login//"")|test($p)).metadata.name' |
+      while read -r name; do kubectl -n ploceus-people delete configmap "$name" >/dev/null; done
+  }
+  forget '^(eve|bob|carol|dan|fay)-[0-9]+$' # what a run that stopped halfway left
   # New accounts with numbers of this run: they are removed again, so that the list of who waits never fills up.
   local eve=66$R bob=67$R eves bobs
   # as_of <session> <path> [curl arguments]: the status of what that session asks.
@@ -756,8 +762,43 @@ Y
   is "and can't approve himself" "$(as_of "$bobs" "people/${bobs%%.*}" -d "$approval")" 403
   is "an admin approves him" "$(as_of "$token" "people/${bobs%%.*}" -d "$approval")" 200
   is "and his session sees the environments, without a new sign-in" "$(curl -s -H "Authorization: Bearer $bobs" "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").owner")" alice
-  kubectl -n ploceus-people get configmaps -o json | jq -r ".items[]|select(.data.subject==\"$eve\" or .data.subject==\"$bob\").metadata.name" |
-    xargs kubectl -n ploceus-people delete configmap >/dev/null
+  # enter <name> <number>: a new sign-in of that account; its session, or why there is none.
+  enter() { local began; began=$(begin "$base"); redeem "$base" "$began" "$(approved "$began" "$1:$2")"; }
+  session() { enter "$1" "$2" | jq -r .session; }
+  # decision <action> <session of the person> <login>: the body and the status of what the admin decides.
+  decision() {
+    local body="{\"action\":\"$1\",\"login\":\"$3\"}"
+    [ "$1" != block ] || body="{\"action\":\"$1\",\"login\":\"$3\",\"confirm\":\"$3\"}"
+    got -w ' %{http_code}' -H 'X-Ploceus: 1' -d "$body" "$base/api/people/${2%%.*}"
+  }
+  is "a refusal ends the session, and a sign-in says since when" \
+    "$(decision refuse "$eves" "eve-$R" | grep -c ' 200$') $(as_of "$eves" me) $(enter "eve-$R" "$eve" | grep -c '^Your request was refused on 20')" "1 401 1"
+  local carol=68$R carols again said
+  carols=$(session "carol-$R" "$carol")
+  is "somebody approved works" "$(decision approve "$carols" "carol-$R" | grep -c ' 200$') $(as_of "$carols" environments)" "1 200"
+  said=$(decision block "$carols" "carol-$R")
+  is "a block says what it doesn't reach, and their next request is refused" "$(jq -r '.left|length' <<<"${said% *}") $(as_of "$carols" environments)" "2 401"
+  is "signing in again gives no session" "$(enter "carol-$R" "$carol")" "You have no access"
+  decision unblock "$carols" "carol-$R" >/dev/null
+  again=$(session "carol-$R" "$carol")
+  is "after an unblock a new sign-in works, and the old session doesn't" "$(as_of "$again" environments) $(as_of "$carols" environments)" "200 401"
+  # Only when alice is the only one: with another admin this would block them.
+  if [ "$($P people | grep -c 'http://login.ploceus.localhost:18088 .*global admin')" = 1 ]; then
+    is "the only global admin can't be blocked" "$(decision block "$token" alice)" "alice is the only global admin; name another admin first
+ 400"
+  else bad "the only global admin can't be blocked: there is another one of the stand-in, so it isn't tried"; fi
+  is "the audit log says who blocked" "$($P audit --since 1h | grep -c "alice  *block  .*carol-$R .*done\$")" 1
+  local dan=69$R dans key
+  # asked_long_ago <key>
+  asked_long_ago() { kubectl -n ploceus-people patch cm "person-$1" --type=merge -p "{\"data\":{\"asked\":\"$(jq -nr 'now - 15*86400 | todate')\"}}" >/dev/null; }
+  dans=$(session "dan-$R" "$dan"); key=${dans%%.*}; asked_long_ago "$key"
+  until_is "a request of 15 days opens nothing" "as_of $dans me" 401 10
+  dans=$(session "dan-$R" "$dan")
+  is "and who asked waits anew" "$(curl -s -H "Authorization: Bearer $dans" "$base/api/me" | jq -r '.state') $(kubectl -n ploceus-people get cm "person-$key" -o json | jq '.data.asked|fromdate > now - 600')" "waiting true"
+  asked_long_ago "$key"
+  session "fay-$R" "70$R" >/dev/null
+  is "the next one who asks removes what is over" "$(kubectl -n ploceus-people get cm "person-$key" --ignore-not-found -o name)" ""
+  forget "^(eve|bob|carol|dan|fay)-$R\$"
   is "with a key for nothing else" "$(as "$home/server_key.yaml" get pods -n ploceus-system)$(as "$home/server_key.yaml" get secrets -n "$ns")$(as "$home/server_key.yaml" create pods --subresource=portforward -n ploceus-system)" nonono
   is "a developer of an environment can't open the server" "$(as ".state/$ns.yaml" create pods/server-0 --subresource=portforward -n ploceus-system)" no
   # The neighbour first: a pod that reaches nothing would pass too.
@@ -1197,7 +1238,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=47 fetch=6 jobs=28 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=57 fetch=6 jobs=28 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

@@ -71,8 +71,13 @@ func TestOneReadAtATimeAndNoneFromBeforeAChange(t *testing.T) {
 			return Directory{Problems: make([]string, i)}, nil
 		}}
 		var wg sync.WaitGroup
+		var old atomic.Int32
 		for range 10 {
-			wg.Go(func() { _, _ = c.Read() })
+			wg.Go(func() {
+				if d, _ := c.Read(); len(d.Problems) != 2 {
+					old.Add(1)
+				}
+			})
 		}
 		synctest.Wait() // every one of the ten is blocked: waiting for the read, or asking by itself
 		asked := n.Load()
@@ -82,9 +87,68 @@ func TestOneReadAtATimeAndNoneFromBeforeAChange(t *testing.T) {
 		if asked != 1 {
 			t.Error("ten asked,", asked, "questions")
 		}
-		before := n.Load()
-		if d, _ := c.Read(); n.Load() != before+1 || len(d.Problems) != int(before)+1 {
-			t.Error("kept what was read before the change", n.Load(), len(d.Problems))
+		if old.Load() != 0 {
+			t.Error(old.Load(), "got what was read before the change")
+		}
+		if d, _ := c.Read(); n.Load() != 2 || len(d.Problems) != 2 {
+			t.Error("the answer of after the change isn't kept", n.Load(), len(d.Problems))
 		}
 	})
+}
+
+// Catches: a reading that began before a block, that lands after it and lets them in for two seconds more.
+func TestAReadThatBeganBeforeTheBlock(t *testing.T) {
+	k, _, _ := fake(t, standing(Approved))
+	read, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	c := &Cache{K: k, Load: func() (Directory, error) {
+		d, err := Read(k)
+		once.Do(func() {
+			close(read)
+			<-release
+		})
+		return d, err
+	}}
+	bob, got := Key(GitHub, "2"), make(chan string, 1)
+	go func() {
+		d, _ := c.Read()
+		got <- d.People[bob].State
+	}()
+	<-read
+	if err := c.Decide(byAlice(Block, bob, "n2"), now); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if state := <-got; state != Blocked {
+		t.Error("who asked before the block reads", state)
+	}
+	if d, err := c.Read(); err != nil || d.People[bob].State != Blocked {
+		t.Error("after it", d.People[bob].State, err)
+	}
+}
+
+// Catches: a sign-in that writes nothing and still throws away what is read, so that one who is blocked and keeps trying
+// keeps everybody waiting.
+func TestASignInThatWritesNothingKeepsWhatWasRead(t *testing.T) {
+	k, _, _ := fake(t, standing(Blocked))
+	var n atomic.Int32
+	c := &Cache{K: k, Load: func() (Directory, error) {
+		n.Add(1)
+		return Read(k)
+	}}
+	read := func() {
+		if _, err := c.Read(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	for subject, want := range map[string]error{"2": ErrNotApproved, "900": ErrRequest} {
+		if _, err := c.NewSession(GitHub, subject, "x", false, now); !errors.Is(err, want) {
+			t.Fatal(err)
+		}
+		read()
+	}
+	if n.Load() != 1 {
+		t.Error("read", n.Load(), "times")
+	}
 }

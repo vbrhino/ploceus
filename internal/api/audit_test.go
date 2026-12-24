@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/audit"
 	"github.com/vbrhino/ploceus/internal/people"
@@ -81,7 +82,8 @@ var eve = people.Key(issuer, "666")
 // withEve is that server, where eve waits.
 func withEve(s *Service) *Service {
 	d := directory()
-	d.People[eve] = people.Person{Key: eve, Issuer: issuer, Subject: "666", Login: "eve", State: people.Waiting}
+	d.People[eve] = people.Person{Key: eve, Issuer: issuer, Subject: "666", Login: "eve", State: people.Waiting,
+		Asked: time.Now().UTC().Format(time.RFC3339)}
 	s.People = &people.Cache{Load: func() (people.Directory, error) { return d, nil }}
 	return s
 }
@@ -92,7 +94,7 @@ type change struct{ path, body string }
 // does something.
 func changes(t *testing.T) (map[string]change, func() string) {
 	calls := cluster(t, append(noBeta,
-		`*"get -o json configmaps -l ploceus.dev/people"*) echo '{"items":[{"metadata":{"name":"person-`+eve+`","resourceVersion":"1","labels":{"ploceus.dev/people":"person"}},"data":{"issuer":"`+issuer+`","subject":"666","login":"eve","state":"waiting"}}]}';;`, `*"get -o json job d0123456789-1"*) echo '{"metadata":{"name":"d0123456789-1","labels":{"ploceus.dev/environment":"alpha","ploceus.dev/environment-uid":"1234abcd-0000"},"annotations":{}}}';;`,
+		`*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`, `*"get -o json job d0123456789-1"*) echo '{"metadata":{"name":"d0123456789-1","labels":{"ploceus.dev/environment":"alpha","ploceus.dev/environment-uid":"1234abcd-0000"},"annotations":{}}}';;`,
 		`*"get -o json namespaces -l"*) echo '{"items":[{"metadata":{"name":"alpha","uid":"1234abcd-0000"}}]}';;`,
 		`*"get -o json deployments,statefulsets"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1}}]}';;`,
 		`*"get -o json configmap ploceus-catalog"*) printf '%s' '{"data":{"shop":"{repository: https://git.example/team/shop, branch: main}"}}';;`,
@@ -119,8 +121,10 @@ func changes(t *testing.T) (map[string]change, func() string) {
 			body = `{"action":"destroy","repo":"shop","confirm":"shop"}`
 		case "cancel":
 			body = `{"action":"cancel","job":"d0123456789-1"}`
-		case "approve":
-			body = `{"action":"approve","login":"eve"}`
+		case "approve", "refuse", "unblock":
+			body = `{"action":"` + r.Action + `","login":"eve"}`
+		case "block":
+			body = `{"action":"block","login":"eve","confirm":"eve"}`
 		}
 		ns := "alpha"
 		if r.Action == "create" {
@@ -129,6 +133,24 @@ func changes(t *testing.T) (map[string]change, func() string) {
 		all[r.Action] = change{strings.NewReplacer("{ns}", ns, "{key}", eve).Replace(r.Path), body}
 	}
 	return all, calls
+}
+
+// eveIs writes the list of the cluster: bea, the admin, and eve as the action takes her.
+func eveIs(t *testing.T, action string) {
+	t.Helper()
+	state := people.Waiting
+	if action == people.Unblock {
+		state = people.Blocked
+	}
+	object := func(key, subject, login, state string) string {
+		return `{"metadata":{"name":"person-` + key + `","resourceVersion":"1","labels":{"ploceus.dev/people":"person"}},"data":{"issuer":"` + issuer +
+			`","subject":"` + subject + `","login":"` + login + `","state":"` + state + `","asked":"` + time.Now().UTC().Format(time.RFC3339) + `"}}`
+	}
+	list := `{"items":[` + object(eve, "666", "eve", state) + `,` + object(bea, "1", "bea", people.Approved) +
+		`,{"metadata":{"name":"admins","resourceVersion":"1","labels":{"ploceus.dev/people":"admins"}},"data":{"` + bea + `":"{}"}}]}`
+	if err := os.WriteFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "people"), []byte(list), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func send(s *Service, c change) *httptest.ResponseRecorder {
@@ -148,6 +170,7 @@ func post(s *Service, ns, body string) *httptest.ResponseRecorder {
 func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 	bodies, calls := changes(t)
 	for action, c := range bodies {
+		eveIs(t, action)
 		log := &notes{marks: true}
 		res := send(withEve(signed(&Service{Audit: log})), c)
 		made := strings.Split(calls(), "\n")
@@ -162,7 +185,7 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 		}
 		want := audit.Entry{Who: "bea", ID: bea, Checked: true, Action: action, Env: ns, Outcome: "done"}
 		want.What = map[string]string{"create": "bob", "restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1"}[action]
-		if action == "approve" {
+		if strings.HasPrefix(c.path, "/api/people/") {
 			want.Env, want.What, want.Detail = "", "eve", eve
 		}
 		if len(log.entries) != 1 || log.entries[0] != want {

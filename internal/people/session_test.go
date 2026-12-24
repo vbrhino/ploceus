@@ -31,7 +31,7 @@ func sessionsOf(t *testing.T, c cluster, subject string) (all []Session) {
 // Catches: a session that somebody else can make from what they see: the key of a person, or what the object holds.
 func TestABadTokenIsNobody(t *testing.T) {
 	k, state, _ := fake(t, standing(Approved))
-	token, err := NewSession(k, GitHub, "1001", "alice", now)
+	token, err := NewSession(k, GitHub, "1001", "alice", true, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,14 +80,14 @@ func TestWhoGetsNoSession(t *testing.T) {
 		"an admin who is blocked": {cluster{Objects: map[string]stored{kindAdmins: admins("2"), "person-" + Key(GitHub, "2"): standing(Blocked).Objects["person-"+Key(GitHub, "2")]}}, ErrNoAdmin},
 	} {
 		k, state, _ := fake(t, c.in)
-		token, err := NewSession(k, GitHub, "2", "bob", now)
+		token, err := NewSession(k, GitHub, "2", "bob", true, now)
 		if !errors.Is(err, c.want) || token != "" || state().Writes != 0 {
 			t.Errorf("%s: %q %v, %d writes", name, token, err, state().Writes)
 		}
 	}
 	// The admins of GitHub can't sign in once the provider is another one, so they are none.
 	k, _, _ := fake(t, standing(Approved))
-	if _, err := NewSession(k, "http://stand-in.test", "1001", "alice", now); !errors.Is(err, ErrNoAdmin) {
+	if _, err := NewSession(k, "http://stand-in.test", "1001", "alice", true, now); !errors.Is(err, ErrNoAdmin) {
 		t.Error(err)
 	}
 }
@@ -99,7 +99,7 @@ func TestABlockDuringASignInCounts(t *testing.T) {
 	c := standing(Approved)
 	c.Meanwhile = map[int]map[string]stored{1: {name: blocked}}
 	k, state, _ := fake(t, c)
-	if _, err := NewSession(k, GitHub, "2", "bob", now); !errors.Is(err, ErrNotApproved) || state().Objects[name].Data["state"] != Blocked || len(sessionsOf(t, state(), "2")) != 0 {
+	if _, err := NewSession(k, GitHub, "2", "bob", true, now); !errors.Is(err, ErrNotApproved) || state().Objects[name].Data["state"] != Blocked || len(sessionsOf(t, state(), "2")) != 0 {
 		t.Error(err, state().Objects[name].Data)
 	}
 }
@@ -108,13 +108,13 @@ func TestABlockDuringASignInCounts(t *testing.T) {
 // session, or a name that stays as it was.
 func TestSessionsOfOnePerson(t *testing.T) {
 	k, state, _ := fake(t, standing(Approved))
-	old, err := NewSession(k, GitHub, "2", "bob", now.Add(-13*time.Hour))
+	old, err := NewSession(k, GitHub, "2", "bob", true, now.Add(-13*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var tokens []string
 	for i := range 11 {
-		token, err := NewSession(k, GitHub, "2", "robert", now.Add(time.Duration(i)*time.Second))
+		token, err := NewSession(k, GitHub, "2", "robert", true, now.Add(time.Duration(i)*time.Second))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -151,7 +151,7 @@ func TestUnreadableSessionsAreNone(t *testing.T) {
 	c := standing(Approved)
 	c.Objects["person-"+Key(GitHub, "2")].Data["sessions"] = `[{"hash":`
 	k, _, _ := fake(t, c)
-	token, err := NewSession(k, GitHub, "1001", "alice", now)
+	token, err := NewSession(k, GitHub, "1001", "alice", true, now)
 	if err != nil {
 		t.Fatal(err)
 	}

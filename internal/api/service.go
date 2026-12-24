@@ -43,6 +43,9 @@ func (s *Service) Routes() []Route {
 	onLaptop := func(r Route) Route { r.Laptop = true; return r }
 	open := func(who Access, r Route) Route { r.Who = who; return r }
 	admins := func(r Route) Route { r.GlobalAdmin = true; return r }
+	decision := func(action, about string) Route {
+		return Route{Method: http.MethodPost, Path: "/api/people/{key}", Action: action, About: about, Changes: true}
+	}
 	signing := func(path, about string) Route { return Route{Method: http.MethodPost, Path: path, About: about} }
 	rows := []Route{
 		route(open(Anybody, get("/api/place", "Where this runs, and what works there")), s.place),
@@ -51,7 +54,11 @@ func (s *Service) Routes() []Route {
 		route(open(SignedIn, signing("/api/signout", "End the session")), s.signOut),
 		route(open(SignedIn, get("/api/me", "Who is signed in")), s.me),
 		route(admins(get("/api/people", "Who waits to be let in, the longest first")), s.waiting),
-		route(admins(Route{Method: http.MethodPost, Path: "/api/people/{key}", Action: "approve", About: "Let in who waits", Changes: true}), s.approve),
+		route(admins(get("/api/people/decided", "Who doesn't wait: approved, refused and blocked, by name")), s.others),
+		route(admins(decision("approve", "Let in who waits or was refused")), s.approve),
+		route(admins(decision("refuse", "Refuse who waits; they can ask again after 14 days")), s.refuse),
+		route(admins(decision("block", "End the sessions of a person and let them in no more; confirm repeats their name")), s.block),
+		route(admins(decision("unblock", "Let in who was blocked")), s.unblock),
 		route(get("/api/catalog", "Repositories that can be deployed"), s.catalog),
 		route(onLaptop(get("/api/branches", "Branches of a repository")), s.branches),
 		route(get("/api/environments", "All environments"), s.environments),

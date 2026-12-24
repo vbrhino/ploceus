@@ -1,6 +1,6 @@
 package people
 
-// Who asks to be let in, and who lets them.
+// Who asks to be let in, and what admins decide about people.
 
 import (
 	"cmp"
@@ -16,71 +16,156 @@ import (
 // openRequests is how many may wait at once: anybody with an account at the provider can ask.
 const openRequests = 50
 
-// The actions that change the state of a person.
+// The actions that change the state of a person. All but ask are those of a global admin.
 const (
 	ask     = "ask"
-	approve = "approve"
+	Approve = "approve"
+	Refuse  = "refuse"
+	Block   = "block"
+	Unblock = "unblock"
 )
+
+// OnlyAdmins is what who isn't a global admin is told.
+const OnlyAdmins = "only a global admin may see and decide who is let in"
 
 // ErrFull is who asks while openRequests wait already.
 var ErrFull = errors.New("too many people are waiting")
 
-// Denial is why an approval isn't made, in words for the admin.
+// Denial is why a decision isn't made, in words for the admin.
 type Denial string
 
 func (d Denial) Error() string { return string(d) }
+
+// Decision is what an admin decided about a person. Login is the name that the admin saw, By the key of the admin, and
+// Issuer the provider that signs in now.
+type Decision struct{ Action, Key, Login, By, Issuer string }
 
 // transition is what an action makes of a person: the fields to write. Of who asks only the account is known.
 func transition(d Directory, p Person, action, by string, now time.Time) (map[string]string, error) {
 	at := now.UTC().Format(time.RFC3339)
 	if action == ask {
-		if len(d.Waiting(p.Issuer)) >= openRequests {
+		if len(d.Waiting(p.Issuer, now)) >= openRequests {
 			return nil, ErrFull
 		}
 		return map[string]string{"issuer": p.Issuer, "subject": p.Subject, "state": Waiting, "asked": at}, nil
 	}
-	switch _, named := d.grants[p.Key]; {
-	case p.State == Approved:
-		return nil, Denial(fmt.Sprintf("%s was approved by %s on %s", p.Login, cmp.Or(d.People[p.By].Login, kube.OneLine(p.By, 40), "somebody"),
-			cmp.Or(kube.OneLine(p.Decided, 40), "an unknown day")))
-	case p.State != Waiting:
-		return nil, Denial(fmt.Sprintf("%s doesn't wait: the state is %q", p.Login, p.State))
-	case named: // an entry that was left behind would count again with the approval
-		return nil, Denial(fmt.Sprintf("%s is still named a global admin in configmap %s of %s, so approving would make them one: remove the entry %q there first",
-			p.Login, kindAdmins, Namespace, p.Key))
+	var to string
+	var from []string
+	switch action {
+	case Approve:
+		to, from = Approved, []string{Waiting, Refused}
+	case Refuse:
+		to, from = Refused, []string{Waiting}
+	case Block:
+		to, from = Blocked, []string{Waiting, Refused, Approved}
+	case Unblock:
+		to, from = Approved, []string{Blocked}
 	}
-	return map[string]string{"state": Approved, "decided": at, "by": by}, nil
+	switch _, named := d.grants[p.Key]; {
+	case p.Gone(now):
+		return nil, Denial("this request has expired; they can sign in again")
+	case !slices.Contains(from, p.State):
+		return nil, d.done(p, action)
+	case named && to == Approved: // an entry that was left behind would count again
+		doing := "approving"
+		if action == Unblock {
+			doing = "unblocking"
+		}
+		return nil, Denial(fmt.Sprintf("%s is still named a global admin in configmap %s of %s, so %s would make them one: remove the entry %q there first",
+			p.Login, kindAdmins, Namespace, doing, p.Key))
+	}
+	return map[string]string{"state": to, "decided": at, "by": by}, nil
+}
+
+// done says why an action is too late: mostly what another admin did first.
+func (d Directory) done(p Person, action string) Denial {
+	switch {
+	case action == Unblock:
+		return Denial(fmt.Sprintf("%s isn't blocked: the state is %q", p.Login, p.State))
+	case p.State == Approved || p.State == Refused || p.State == Blocked && action == Block:
+		return Denial(fmt.Sprintf("%s was %s by %s on %s", p.Login, p.State, cmp.Or(d.People[p.By].Login, kube.OneLine(p.By, 40), "somebody"),
+			cmp.Or(kube.OneLine(p.Decided, 40), "an unknown day")))
+	}
+	return Denial(fmt.Sprintf("%s doesn't wait: the state is %q", p.Login, p.State))
 }
 
 // Waiting are those of a provider who wait, the longest first.
-func (d Directory) Waiting(issuer string) []Person {
+func (d Directory) Waiting(issuer string, now time.Time) []Person {
+	return d.list(issuer, now, true, func(p Person) string { return p.Asked })
+}
+
+// Others are those of a provider who don't wait, by name.
+func (d Directory) Others(issuer string, now time.Time) []Person {
+	return d.list(issuer, now, false, func(p Person) string { return p.Login })
+}
+
+func (d Directory) list(issuer string, now time.Time, waiting bool, by func(Person) string) []Person {
 	var list []Person
 	for _, p := range d.People {
-		if p.State == Waiting && p.Issuer == issuer {
+		if (p.State == Waiting) == waiting && p.Issuer == issuer && !p.Gone(now) {
 			list = append(list, p)
 		}
 	}
-	slices.SortFunc(list, func(a, b Person) int { return cmp.Or(strings.Compare(a.Asked, b.Asked), strings.Compare(a.Key, b.Key)) })
+	slices.SortFunc(list, func(a, b Person) int { return cmp.Or(strings.Compare(by(a), by(b)), strings.Compare(a.Key, b.Key)) })
 	return list
 }
 
-// Asks says whether a sign-in of this account would add a request.
-func (d Directory) Asks(issuer, subject string) bool {
-	_, known := d.People[Key(issuer, subject)]
-	return !known && d.HasAdmin(issuer) && len(d.Waiting(issuer)) < openRequests
+// admin says whether this key is that of a global admin of the provider.
+func (d Directory) admin(key, issuer string) bool {
+	return d.Admins[key] && d.People[key].Issuer == issuer
 }
 
-// Approve lets in who waits. login is the name that the admin saw, by the key of the admin.
-func Approve(k kube.Cluster, key, login, by string, now time.Time) error {
+// otherAdmin says whether a global admin of the provider is left without the one with this key.
+func (d Directory) otherAdmin(key, issuer string) bool {
+	for other := range d.Admins {
+		if other != key && d.admin(other, issuer) {
+			return true
+		}
+	}
+	return false
+}
+
+// Decide makes what an admin decided, when who asks is still an admin and it still can be done.
+func Decide(k kube.Cluster, c Decision, now time.Time) error {
 	return Change(k, func(d Directory) ([]Write, error) {
-		p, known := d.People[key]
+		// Who blocks themselves is out of the admins before they are blocked, and a conflict in between must not stop it
+		// there. That they were one is what allowed asked.
+		self := c.Action == Block && c.By == c.Key
+		if !self && !d.admin(c.By, c.Issuer) {
+			return nil, Denial(OnlyAdmins)
+		}
+		p, known := d.People[c.Key]
 		switch {
 		case !known:
 			return nil, Denial("there is no such person")
-		case p.State == Waiting && p.Login != login:
-			return nil, Denial(fmt.Sprintf("the name of this account is %s now, not %s; look at the list again", p.Login, login))
+		case p.Login != c.Login && !p.Gone(now):
+			return nil, Denial(fmt.Sprintf("the name of this account is %s now, not %s; look at the list again", p.Login, c.Login))
 		}
-		fields, err := transition(d, p, approve, by, now)
-		return []Write{{Name: "person-" + key, Kind: kindPerson, version: p.version, Fields: fields}}, err
+		fields, err := transition(d, p, c.Action, c.By, now)
+		if err != nil {
+			return nil, err
+		}
+		person := Write{Name: "person-" + c.Key, Kind: kindPerson, version: p.version, Fields: fields}
+		// Only who waited for this approval keeps their sessions.
+		if c.Action != Approve || p.State != Waiting {
+			person.Null = []string{"sessions"}
+		}
+		if c.Action != Block {
+			return []Write{person}, nil
+		}
+		return d.block(person, p, c.Issuer)
 	})
+}
+
+// block takes the right of a global admin away first: stopped there, they are in and no admin, and blocking again
+// finishes it. The other way round the right would come back with an unblock.
+func (d Directory) block(person Write, p Person, issuer string) ([]Write, error) {
+	if d.admin(p.Key, issuer) && !d.otherAdmin(p.Key, issuer) {
+		return nil, Denial(p.Login + " is the only global admin; name another admin first")
+	}
+	var writes []Write
+	if _, named := d.grants[p.Key]; named {
+		writes = append(writes, Write{Name: kindAdmins, Kind: kindAdmins, version: d.adminsVersion, Null: []string{p.Key}})
+	}
+	return append(writes, person), nil
 }

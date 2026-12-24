@@ -112,7 +112,7 @@ func TestAddWithoutAdminRevivesNoEntry(t *testing.T) {
 // Catches: a repeat of the command, or a mistyped block, that is undone; with a date nobody can write lines into the message.
 func TestABlockedPersonStaysBlocked(t *testing.T) {
 	for _, c := range []struct{ state, decided, want string }{
-		{Blocked, "2000-01-02T03:04:05Z", "alice is blocked since 2000-01-02T03:04:05Z; unblock first"},
+		{Blocked, "2000-01-02T03:04:05Z", `alice is blocked since 2000-01-02T03:04:05Z; unblock first: a global admin does that on the page, under "Waiting"`},
 		{Blocked, "", "alice is blocked since an unknown time; unblock first"},
 		{Blocked, "a\x1b\nb", "alice is blocked since a b; unblock first"},
 		{"blokced", "", `alice has the state "blokced"`},
@@ -327,5 +327,15 @@ func TestAddRenewsAName(t *testing.T) {
 	p := state().Objects["person-"+Key(GitHub, "1001")]
 	if p.Data["login"] != "alicia" || p.Data["state"] != Approved || state().Writes != 1 || strings.Count(out.String(), "alicia may use this installation already\n") != 2 {
 		t.Errorf("%d writes, %+v %s", state().Writes, p, out.String())
+	}
+}
+
+// Catches: a refusal that was set with kubectl, and whose old sessions count again once the command lets the person in.
+func TestAddingWhoWasRefusedEndsTheirSessions(t *testing.T) {
+	all := objects([2]string{"1001", Refused})
+	all["person-"+Key(GitHub, "1001")].Data["sessions"] = `[{"hash":"h","until":"2031-01-01T00:00:00Z"}]`
+	k, state, _ := fake(t, cluster{Objects: all})
+	if err := Add(io.Discard, k, alice, true, true); err != nil || len(sessionsOf(t, state(), "1001")) != 0 {
+		t.Error(err, state().Objects["person-"+Key(GitHub, "1001")].Data)
 	}
 }

@@ -109,7 +109,20 @@ first sign-in ──► waiting ──► approved          (a global admin, on 
                   and sign out
 ```
 
-A person in the state `blocked` or `refused`, or in one that means nothing, gets no session. Who waits or is approved gets a session: random, and kept as its SHA-256 hash in the ConfigMap of the person in `ploceus-people`. The server reads that list at most every two seconds, and never answers from an older one.
+| From | To | How |
+|---|---|---|
+| waiting | approved, refused, blocked | a global admin |
+| waiting | gone | 14 days after asking |
+| refused | approved, blocked | a global admin |
+| refused | gone, may ask again | 14 days after the decision |
+| approved | blocked | a global admin |
+| blocked | approved | a global admin. Never by itself |
+
+Gone counts from the moment it is read, by the clock, so nothing has to run for it. The object is removed by a later first sign-in, at most 20 at a time and only as it was read. A request whose time can't be read is gone; a refusal whose date can't be read stays.
+
+A decision is made on what is read right before the write: who decides is still a global admin, and one is left. A block removes the entry in `admins` first, then writes state and sessions in one patch.
+
+A person in the state `blocked` or `refused`, or in one that means nothing, gets no session. Who waits or is approved gets a session: random, and kept as its SHA-256 hash in the ConfigMap of the person in `ploceus-people`. The server reads that list at most every two seconds, and after a change of its own it reads again: an answer to a question from before the change is thrown away.
 
 ## A service on your laptop
 

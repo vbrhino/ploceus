@@ -257,9 +257,10 @@ function answer(path, query, body) {
     if (!actions[body.action] || (!env && body.action !== "create")) throw new Error("unknown action");
     return actions[body.action](env, { ...body, ns: name }) || { output: "" };
   }
-  if (root === "people") { // the demo is a laptop: nobody waits there
-    if (body && body.action !== "approve") throw new Error("unknown action");
-    return body ? {} : [];
+  if (root === "people") { // the demo is a laptop: nobody is on a list there
+    if (!body) return [];
+    if (!["approve", "refuse", "block", "unblock"].includes(body.action)) throw new Error("unknown action");
+    return body.action === "block" ? { left: ["Keys that an admin gave out as files keep working: ploceus server invite, ploceus env create", "What they started in environments goes on"] } : {};
   }
   if (body) return;
   if (root === "place") return { cluster: false, deploys: true }; // the demo is the UI on a laptop

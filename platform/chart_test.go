@@ -685,6 +685,24 @@ func TestUpLocksTheRegistryLast(t *testing.T) {
 	}
 }
 
+// Catches: a second run that stops halfway because somebody blocked the admin of the stand-in, and one that goes on
+// after any other failure to name them.
+func TestUpGoesOnWhenItsAdminIsBlocked(t *testing.T) {
+	for said, goesOn := range map[string]bool{
+		"error: alice is blocked since 2030-05-06T07:00:00Z; unblock first": true,
+		"error: no rights": false,
+	} {
+		dir, calls := cluster(t)
+		write(t, filepath.Join(dir, "ploceus"), "#!/bin/sh\necho \"ploceus $*\" >> '"+dir+"/calls'\n"+
+			"case \"$*\" in 'people add'*) echo '"+said+"' >&2; exit 1;; esac\n")
+		out, err := run(dir, "local/up.sh")
+		if (err == nil) != goesOn || !strings.Contains(out, said) || strings.Contains(out, "going on: alice stays blocked") != goesOn ||
+			strings.Contains(calls(), "apply -f local/login.yaml") != goesOn {
+			t.Errorf("%s: %v\n%s", said, err, out)
+		}
+	}
+}
+
 // Catches: a cluster that goes on without images because the node doesn't hand over the login, or because the run
 // stopped between the two; a registry that is left open for every other trouble of the node; and a message that says
 // something else than how it is left.

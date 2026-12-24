@@ -130,7 +130,7 @@ func fakeKubectl(dir string, args []string) int {
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"items": items})
 		return 0
-	case "create", "patch":
+	case "create", "patch", "delete":
 		c.Writes++
 		maps.Copy(c.Objects, c.Meanwhile[c.Writes])
 		if why := c.Fail[c.Writes]; why != "" {
@@ -138,12 +138,35 @@ func fakeKubectl(dir string, args []string) int {
 			fmt.Fprintln(os.Stderr, why)
 			return 1
 		}
+		if args[2] == "delete" {
+			// Without a precondition the API server removes whatever is there by then.
+			var options struct {
+				Preconditions struct{ ResourceVersion string }
+			}
+			name, raw := strings.CutPrefix(all, " -n "+Namespace+" delete --raw /api/v1/namespaces/"+Namespace+"/configmaps/")
+			name, stdin := strings.CutSuffix(name, " -f -")
+			if !raw || !stdin || json.NewDecoder(os.Stdin).Decode(&options) != nil || options.Preconditions.ResourceVersion == "" {
+				save(dir, c)
+				return refuse("Forbidden", "not a removal of what was read: "+all)
+			}
+			save(dir, c)
+			o, is := c.Objects[name]
+			if !is {
+				return refuse("NotFound", name)
+			}
+			if options.Preconditions.ResourceVersion != strconv.Itoa(o.Version) {
+				return refuse("Conflict", "the object has been modified")
+			}
+			delete(c.Objects, name)
+			save(dir, c)
+			return 0
+		}
 		var change struct {
 			Metadata struct {
 				Name, ResourceVersion string
 				Labels                map[string]string
 			}
-			Data map[string]string
+			Data map[string]*string
 		}
 		var raw []byte
 		if args[2] == "create" {
@@ -163,7 +186,11 @@ func fakeKubectl(dir string, args []string) int {
 			if _, is := c.Objects[name]; is {
 				return refuse("AlreadyExists", name)
 			}
-			c.Objects[name] = stored{change.Metadata.Labels[label], 1, change.Data}
+			data := map[string]string{}
+			for field, value := range change.Data {
+				data[field] = *value
+			}
+			c.Objects[name] = stored{change.Metadata.Labels[label], 1, data}
 		} else {
 			name := args[4]
 			o, is := c.Objects[name]
@@ -178,7 +205,13 @@ func fakeKubectl(dir string, args []string) int {
 			if o.Data == nil {
 				o.Data = map[string]string{}
 			}
-			maps.Copy(o.Data, change.Data)
+			for field, value := range change.Data {
+				if value == nil {
+					delete(o.Data, field)
+				} else {
+					o.Data[field] = *value
+				}
+			}
 			o.Version++
 			c.Objects[name] = o
 		}

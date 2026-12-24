@@ -1,6 +1,6 @@
 package api
 
-// Who waits to be let in, for the global admins of the server.
+// Who is let in, for the global admins of the server.
 
 import (
 	"context"
@@ -16,13 +16,14 @@ import (
 	"github.com/vbrhino/ploceus/internal/people"
 )
 
-// Applicant is somebody who waits.
+// Applicant is somebody who asked to be let in, or was named.
 type Applicant struct {
 	Key     string `json:"key"`
 	Name    string `json:"name" doc:"at the provider; it can be chosen to look like that of somebody else"`
 	Number  string `json:"number" doc:"of the account at the provider; it never changes"`
 	State   string `json:"state"`
-	Since   string `json:"since"`
+	Since   string `json:"since" doc:"when they asked; of who doesn't wait, when it was decided"`
+	Admin   bool   `json:"admin,omitempty" doc:"a global admin"`
 	Profile string `json:"profile,omitempty" doc:"their page at GitHub"`
 }
 
@@ -32,6 +33,29 @@ type inPerson struct {
 }
 
 var personKey = regexp.MustCompile(`^[0-9a-f]{20}$`)
+
+type inBlock struct {
+	inPerson
+	Confirm string `json:"confirm" doc:"the name once more"`
+}
+
+func (in inBlock) check() error {
+	if in.Confirm != in.Login {
+		return Problem{http.StatusBadRequest, "type the name of the person to confirm"}
+	}
+	return in.inPerson.check()
+}
+
+// Reach is what a block leaves as it is.
+type Reach struct {
+	Left []string `json:"left" doc:"what the block doesn't reach"`
+}
+
+// What a block can't take back: nothing of it carries a person.
+var unreached = []string{
+	"Keys that an admin gave out as files keep working: ploceus server invite, ploceus env create",
+	"What they started in environments goes on",
+}
 
 // check keeps anything else out of the arguments of kubectl.
 func (in inPerson) check() error {
@@ -66,6 +90,15 @@ func (s *Service) ofAPerson(r Route) Route {
 }
 
 func (s *Service) waiting(context.Context, None) ([]Applicant, error) {
+	return s.applicants(people.Directory.Waiting)
+}
+
+func (s *Service) others(context.Context, None) ([]Applicant, error) {
+	return s.applicants(people.Directory.Others)
+}
+
+// applicants are those of the provider that signs in now.
+func (s *Service) applicants(of func(people.Directory, string, time.Time) []people.Person) ([]Applicant, error) {
 	if err := s.onlyHere(); err != nil {
 		return nil, err
 	}
@@ -78,8 +111,11 @@ func (s *Service) waiting(context.Context, None) ([]Applicant, error) {
 		return nil, err
 	}
 	list := []Applicant{}
-	for _, p := range d.Waiting(settings.Issuer) {
-		a := Applicant{Key: p.Key, Name: p.Login, Number: p.Subject, State: p.State, Since: p.Asked}
+	for _, p := range of(d, settings.Issuer, time.Now()) {
+		a := Applicant{Key: p.Key, Name: p.Login, Number: p.Subject, State: p.State, Since: p.Asked, Admin: d.Admins[p.Key]}
+		if p.State != people.Waiting {
+			a.Since = p.Decided
+		}
 		if p.Issuer == people.GitHub {
 			a.Profile = people.GitHub + "/" + url.PathEscape(p.Login)
 		}
@@ -89,18 +125,42 @@ func (s *Service) waiting(context.Context, None) ([]Applicant, error) {
 }
 
 func (s *Service) approve(ctx context.Context, in inPerson) (Empty, error) {
+	return Empty{}, s.decide(ctx, in, people.Approve, "approval")
+}
+
+func (s *Service) refuse(ctx context.Context, in inPerson) (Empty, error) {
+	return Empty{}, s.decide(ctx, in, people.Refuse, "refusal")
+}
+
+func (s *Service) block(ctx context.Context, in inBlock) (Reach, error) {
+	if err := s.decide(ctx, in.inPerson, people.Block, "block"); err != nil {
+		return Reach{}, err
+	}
+	return Reach{unreached}, nil
+}
+
+func (s *Service) unblock(ctx context.Context, in inPerson) (Empty, error) {
+	return Empty{}, s.decide(ctx, in, people.Unblock, "unblock")
+}
+
+// decide makes a decision of who asks; noun is what it is called when it can't be written.
+func (s *Service) decide(ctx context.Context, in inPerson, action, noun string) error {
 	if err := s.onlyHere(); err != nil {
-		return Empty{}, err
+		return err
+	}
+	settings, err := s.settings()
+	if err != nil {
+		return err
 	}
 	a, _ := ctx.Value(askedKey{}).(asked)
-	err := s.People.Approve(in.Key, in.Login, a.who.Key, time.Now())
+	err = s.People.Decide(people.Decision{Action: action, Key: in.Key, Login: in.Login, By: a.who.Key, Issuer: settings.Issuer}, time.Now())
 	var denied people.Denial
 	switch {
 	case errors.As(err, &denied):
-		return Empty{}, Problem{http.StatusBadRequest, err.Error()}
+		return Problem{http.StatusBadRequest, err.Error()}
 	case err != nil:
-		fmt.Fprintln(os.Stderr, "an approval can't be written:", err)
-		return Empty{}, Problem{http.StatusServiceUnavailable, "the approval can't be written down; try again"}
+		fmt.Fprintf(os.Stderr, "the %s can't be written: %v\n", noun, err)
+		return Problem{http.StatusServiceUnavailable, "the " + noun + " can't be written down; try again"}
 	}
-	return Empty{}, nil
+	return nil
 }

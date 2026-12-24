@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/people"
@@ -43,7 +44,9 @@ func showPeople(out, problems io.Writer) error {
 	if err != nil {
 		return err
 	}
-	all := slices.SortedFunc(maps.Values(d.People), func(a, b people.Person) int {
+	now := k.TimeOrLocal()
+	there := slices.DeleteFunc(slices.Collect(maps.Values(d.People)), func(p people.Person) bool { return p.Gone(now) })
+	all := slices.SortedFunc(slices.Values(there), func(a, b people.Person) int {
 		return cmp.Or(strings.Compare(a.Login, b.Login), strings.Compare(a.Key, b.Key))
 	})
 	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
@@ -54,7 +57,11 @@ func showPeople(out, problems io.Writer) error {
 		if d.Admins[p.Key] {
 			role = "global admin"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", show(p.Login), show(p.Subject), show(p.Issuer), show(p.State), show(role))
+		state := show(p.State)
+		if left, ends := p.Left(now); ends {
+			state += ", " + daysLeft(left)
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", show(p.Login), show(p.Subject), show(p.Issuer), state, show(role))
 	}
 	for _, problem := range d.Problems {
 		fmt.Fprintln(problems, problem)
@@ -63,4 +70,13 @@ func showPeople(out, problems io.Writer) error {
 		fmt.Fprintln(problems, "nobody is on the list; name the first admin: ploceus people add <github name> --admin")
 	}
 	return table.Flush()
+}
+
+// daysLeft counts a day that began as one that is left.
+func daysLeft(left time.Duration) string {
+	days := int((left + 24*time.Hour - 1) / (24 * time.Hour))
+	if days == 1 {
+		return "1 day left"
+	}
+	return fmt.Sprintf("%d days left", days)
 }

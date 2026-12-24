@@ -599,12 +599,16 @@ function showPanel(name) {
 const panelHead = title => el("div", { className: "top" }, el("h1", { textContent: title }), button("", "close", closePanel, { className: "round", "aria-label": "Close" }));
 const panels = {
   waiting() {
-    const rows = (state.requests || []).map(p => el("div", { className: "item" }, el("div", {},
-      el("b", {}, p.profile ? el("a", { href: p.profile, target: "_blank", rel: "noopener", textContent: p.name }) : p.name),
-      el("span", { textContent: `Account number ${p.number}, asked ${new Date(p.since).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` })),
-      button("Approve", "", guarded(async () => { await api("people/" + encodeURIComponent(p.key), { action: "approve", login: p.name }); await requests(); }), { className: "primary", "aria-label": "Approve " + p.name })));
+    const rows = (state.requests || []).map(p => personRow(p, `Account number ${p.number}, asked ${moment(p.since)}`,
+      button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name }); }), { className: "primary", "aria-label": "Approve " + p.name }),
+      decisionButton("Refuse", p), decisionButton("Block", p)));
+    const others = (state.others || []).map(p => personRow(p, [p.admin ? "global admin" : p.state, `number ${p.number}`, p.state !== "approved" && Date.parse(p.since) && `since ${moment(p.since)}`].filter(Boolean).join(", "),
+      p.state === "refused" && button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name }); }), { "aria-label": "Approve " + p.name }),
+      p.state === "blocked" ? decisionButton("Unblock", p) : decisionButton("Block", p)));
     return [panelHead("Waiting"), el("p", { className: "soft", textContent: "Whoever is approved can do everything here, in every environment. A name can look like that of somebody else: check the number." }),
-      rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is waiting." })];
+      state.said && el("div", { className: "why", role: "status" }, state.said.map(line => el("p", { textContent: line }))),
+      rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is waiting." }),
+      others.length && el("h2", { textContent: "Everybody else" }), others.length && el("div", { className: "list" }, others)].filter(Boolean);
   },
   catalog() {
     const list = el("div", { className: "list" }), count = el("p", { className: "soft" });
@@ -655,22 +659,48 @@ const panels = {
       ...block("Use it from an AI agent (MCP over stdio)", "ploceus mcp")];
   },
 };
-// Who waits, for a global admin of the server. Who isn't one is told once, and the page doesn't ask again.
+// Who waits, for a global admin of the server, and who else is known. Who isn't one is told once, and the page doesn't
+// ask again.
 async function requests() {
   if (!state.cluster || state.notAdmin) return;
-  let list;
-  try { list = await api("people"); } catch (e) {
+  let list, others;
+  try { list = await api("people"); others = await api("people/decided"); } catch (e) {
     if (e.status !== 403) throw e;
     state.notAdmin = true;
     return;
   }
   $("asking").hidden = false;
   $("asking").textContent = list.length ? `Waiting (${list.length})` : "Waiting";
-  const stamp = JSON.stringify(list);
+  const stamp = JSON.stringify([list, others, state.said]);
   if (stamp === state.requestsStamp) return;
-  Object.assign(state, { requests: list, requestsStamp: stamp });
+  Object.assign(state, { requests: list, others, requestsStamp: stamp });
   if ($("drawer").dataset.panel === "waiting") $("drawer").replaceChildren(...panels.waiting());
 }
+const moment = stamp => new Date(stamp).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const personRow = (p, about, ...buttons) => el("div", { className: "item" }, el("div", {},
+  el("b", {}, p.profile ? el("a", { href: p.profile, target: "_blank", rel: "noopener", textContent: p.name }) : p.name),
+  el("span", { textContent: about })), el("div", { className: "buttons" }, buttons));
+async function decide(p, body) {
+  state.said = null;
+  const answer = await api("people/" + encodeURIComponent(p.key), body);
+  // What a block doesn't reach stays in the panel until the next decision.
+  if (answer.left) state.said = [`${p.name} is blocked.`, ...answer.left];
+  await requests();
+}
+// What each decision does, said before it is made.
+function question(label, p) {
+  if (label === "Refuse") return "They get no session. They can ask again after 14 days.";
+  if (label === "Unblock") return "They are approved again and can do everything here, after they sign in anew. It doesn't make them a global admin again.";
+  return "Their sessions end and signing in gives them none." + (p.admin ? " They stop being a global admin, and unblocking doesn't give that back." : "") +
+    " Keys that an admin gave out as files keep working, and what they started in environments goes on.";
+}
+function decisionDialog(label, p) {
+  const action = label.toLowerCase();
+  const typed = el("input", { autocomplete: "off", required: true });
+  dialog(`${label} ${p.name}?`, [label, "danger"], () => decide(p, action === "block" ? { action: "block", login: p.name, confirm: typed.value } : action === "refuse" ? { action: "refuse", login: p.name } : { action: "unblock", login: p.name }),
+    el("p", { textContent: question(label, p) }), ...(action === "block" ? [el("label", {}, `Type ${p.name} to confirm`, typed)] : []));
+}
+const decisionButton = (label, p) => button(label, "", () => decisionDialog(label, p), { "aria-label": `${label} ${p.name}` });
 function emptyPage() {
   $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: "No environments yet" }),
     el("p", { textContent: "An environment is your own place to run repos together." }), button("New environment", "", newDialog, { className: "primary" }))));

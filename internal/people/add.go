@@ -144,6 +144,9 @@ func planAdd(d Directory, a Account, admin bool, now string) ([]Write, error) {
 		person.Fields["issuer"], person.Fields["subject"] = a.Issuer, a.Subject
 		writes = append(writes, person)
 	case old.State == Waiting, old.State == Refused:
+		if old.State == Refused { // one that was set with kubectl can have kept its sessions
+			person.Null = []string{"sessions"}
+		}
 		writes = append(writes, person)
 	case old.State == Approved:
 		if old.Login != a.Login { // renamed at the provider: the number decides, the name is what is shown
@@ -151,7 +154,7 @@ func planAdd(d Directory, a Account, admin bool, now string) ([]Write, error) {
 			writes = append(writes, person)
 		}
 	case old.State == Blocked:
-		return nil, fmt.Errorf("%s is blocked since %s; unblock first", a.Login, cmp.Or(kube.OneLine(old.Decided, 40), "an unknown time"))
+		return nil, fmt.Errorf("%s is blocked since %s; unblock first: a global admin does that on the page, under \"Waiting\"", a.Login, cmp.Or(kube.OneLine(old.Decided, 40), "an unknown time"))
 	default: // a mistyped block
 		return nil, fmt.Errorf("%s has the state %q in configmap %s of %s, which means nothing; correct it first", a.Login, old.State, person.Name, Namespace)
 	}

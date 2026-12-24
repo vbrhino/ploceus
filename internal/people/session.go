@@ -29,9 +29,17 @@ type Session struct {
 var (
 	// ErrNoAdmin closes the installation until it has one: between the installation and the first admin nobody gets in.
 	ErrNoAdmin = errors.New("no admin has been named yet")
-	// ErrNotApproved is who is unknown here, or may not come in.
+	// ErrNotApproved is who is known here and may not come in. The error is a NotApproved.
 	ErrNotApproved = errors.New("this account isn't approved")
+	// ErrRequest is a sign-in that would ask to be let in, by a caller that hasn't written that down.
+	ErrRequest = errors.New("this sign-in asks to be let in")
 )
+
+// NotApproved is the state of who gets no session, and when that was decided.
+type NotApproved struct{ State, Decided string }
+
+func (NotApproved) Error() string        { return ErrNotApproved.Error() }
+func (NotApproved) Is(target error) bool { return target == ErrNotApproved }
 
 func hashOf(token string) string {
 	sum := sha256.Sum256([]byte(token))
@@ -52,7 +60,7 @@ func (d Directory) HasAdmin(issuer string) bool {
 func (d Directory) Who(issuer, token string, now time.Time) (Person, bool) {
 	key, _, _ := strings.Cut(token, ".")
 	p, known := d.People[key]
-	if !known || p.Issuer != issuer {
+	if !known || p.Issuer != issuer || p.Gone(now) {
 		return Person{}, false
 	}
 	hash := []byte(hashOf(token))
@@ -65,8 +73,9 @@ func (d Directory) Who(issuer, token string, now time.Time) (Person, bool) {
 }
 
 // NewSession lets in who is approved or waits: it keeps the hash of a new token on their object, with the name they have
-// now, and gives the token. Who is unknown starts to wait.
-func NewSession(k kube.Cluster, issuer, subject, login string, now time.Time) (string, error) {
+// now, and gives the token. Who is unknown, or whose request or refusal is gone, starts to wait: only when logged says
+// that the caller wrote the request down.
+func NewSession(k kube.Cluster, issuer, subject, login string, logged bool, now time.Time) (string, error) {
 	var secret [32]byte
 	_, _ = rand.Read(secret[:]) // it never fails
 	key := Key(issuer, subject)
@@ -77,19 +86,32 @@ func NewSession(k kube.Cluster, issuer, subject, login string, now time.Time) (s
 		}
 		p, known := d.People[key]
 		var request map[string]string
-		if !known {
-			p = Person{Key: key, Issuer: issuer, Subject: subject}
+		var forgotten []string
+		switch {
+		case !known || p.Gone(now):
+			// The object of one that is gone is written again: removing and making it has a moment with neither.
+			p = Person{Key: key, Issuer: issuer, Subject: subject, version: p.version}
 			var err error
 			if request, err = transition(d, p, ask, "", now); err != nil {
 				return nil, err
 			}
-		} else if p.State != Approved && p.State != Waiting {
-			return nil, ErrNotApproved
+			if !logged {
+				return nil, ErrRequest
+			}
+			if known {
+				forgotten = []string{"decided", "by"}
+			}
+		case p.State != Approved && p.State != Waiting:
+			return nil, NotApproved{p.State, p.Decided}
 		}
 		write, err := p.keep(now, append(p.Sessions, Session{hashOf(token), now.Add(sessionLife).UTC()}))
 		maps.Copy(write.Fields, request)
-		write.Fields["login"] = shown(login)
-		return []Write{write}, err
+		write.Fields["login"], write.Null = shown(login), forgotten
+		writes := []Write{write}
+		if request != nil {
+			writes = append(writes, d.expired(key, now)...)
+		}
+		return writes, err
 	})
 	if err != nil {
 		return "", err

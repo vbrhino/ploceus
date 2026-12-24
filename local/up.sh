@@ -145,7 +145,11 @@ kubectl -n ploceus-system create secret generic ploceus-login --from-file=client
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 ./local/chart.sh upgrade >/dev/null
 # The first admin of the stand-in: sign in there as alice, number 1001. The chart made the namespace of the people.
-PLOCEUS_HOME=$S ./ploceus people add alice --id 1001 --issuer http://login.ploceus.localhost:18088 --admin --yes >/dev/null
+if ! said=$(PLOCEUS_HOME=$S ./ploceus people add alice --id 1001 --issuer http://login.ploceus.localhost:18088 --admin --yes 2>&1 >/dev/null); then
+  echo "$said" >&2
+  grep -q ' is blocked since ' <<<"$said" || exit 1
+  echo "going on: alice stays blocked" >&2
+fi
 kubectl apply -f local/login.yaml >/dev/null
 kubectl -n ploceus-login rollout restart deployment/login >/dev/null # the tag stays, the image doesn't
 kubectl -n ploceus-login rollout status deployment/login --timeout=120s >/dev/null

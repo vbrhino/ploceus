@@ -331,12 +331,13 @@ const boot = async (search, key) => {
   const held = new Promise(r => { release = r; });
   const v = await visit(search, { key, held });
   const nodes = v.page.$, settle = () => new Promise(r => setTimeout(r, 5));
+  let lists = 0;
   Object.assign(v.page, { document: { hidden: false, querySelector: () => v.nav }, $: id => id === "menu" ? null : Object.assign(nodes(id), { childNodes: [] }),
-    route: () => ({ page: "" }), last: () => undefined, requests: async () => {}, emptyPage: () => drawn++, namespacePage() {}, history: { replaceState() {} }, window: {}, drawTree() {}, detail() {},
+    route: () => ({ page: "" }), last: () => undefined, requests: async () => { lists++; }, emptyPage: () => drawn++, namespacePage() {}, history: { replaceState() {} }, window: {}, drawTree() {}, detail() {},
     setInterval: f => { tick = f; } });
   vm.runInContext(piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar') + piece("window.onhashchange", "async function start()") + app.slice(app.indexOf("async function start()")), v.page);
   await settle();
-  return { v, release: async () => { release(); await settle(); }, tick: async () => { tick(); await settle(); }, drawn: () => drawn };
+  return { v, release: async () => { release(); await settle(); }, tick: async () => { tick(); await settle(); }, drawn: () => drawn, lists: () => lists };
 };
 let b = await boot("?code=c&state=s", "k");
 await b.tick();
@@ -344,6 +345,8 @@ await b.release();
 assert.deepEqual([!!b.v.page.state.signedOut, b.drawn(), b.v.local.get("session")], [false, 1, "new"]);
 await b.tick();
 assert.equal(b.drawn(), 1 + 1, "the page doesn't go on asking"); // or the check above proves nothing
+// Catches: a page that never asks who waits, so no admin sees a request.
+assert.equal(b.lists(), 2, "who waits isn't asked");
 // Catches: the poll or a change of the address asking for environments while the page waits for approval.
 b.v.page.state.waiting = true;
 const sentBefore = b.v.sent.length;
@@ -369,11 +372,19 @@ const flaky = { me: [200, { login: "bea", state: "waiting", since: "2026-01-02T0
 const then_ = [new Error("Failed to fetch"), [502, "no server"], [200, { login: "bea" }]];
 v = await visit("", { session: "s", answer: flaky, wait: (next, ms) => { if (ms !== 10000 || !then_.length) return; flaky.me = then_.shift(); next(); } });
 assert.deepEqual([v.on, v.sent.length, v.page.state.waiting], [true, 4, false]);
-// Catches: who was blocked reading that they wait for an approval, and that the page goes on by itself.
+// Catches: who was blocked with kubectl, and kept their session, reading that they wait and that the page goes on.
 let toBlocked; // asserted outside: what is thrown in there, the page catches
 v = await visit("", { session: "s", answer: { me: [200, { login: "bea", state: "blocked" }] },
   wait: (next, ms, { said, page }) => { if (ms === 10000) { toBlocked = said(); page.signedOut(""); next(); } } });
 assert(toBlocked.includes("Not approved|You aren't approved for this installation; ask an admin."), toBlocked);
+// Catches: who is blocked on the page, so that their session is gone, and still sees that they wait, or a page that goes
+// on asking; and a new sign-in that doesn't show why it gives nothing.
+const blocked = { me: [200, { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z" }] };
+v = await visit("", { session: "s", answer: blocked, wait: (next, ms) => { if (ms === 10000) { blocked.me = [401, "sign in first"]; next(); } } });
+assert.deepEqual([v.on, v.local.size, v.sent.length], [false, 0, 2]);
+assert(v.said().includes("Sign in with GitHub") && !v.said().includes("Waiting for approval"), v.said());
+v = await visit("?code=c&state=s", { key: "k", answer: { session: [403, "You have no access"] } });
+assert(v.said().includes("You have no access|Sign in with GitHub"), v.said());
 // Catches: a page that goes on asking after "Sign out" while it waits.
 v = await visit("", { session: "s", answer: { me: [200, { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z" }] },
   wait: (next, ms, { page }) => { if (ms === 10000) { page.signedOut(""); next(); } } });
@@ -415,7 +426,8 @@ const actions = new Set([...app.matchAll(new RegExp(`(?:\\baction: |(?<!\\.)\\b(
 assert(calls > 5 && actions.size > 5, "found too few calls in app.js");
 const last = ["destroy", "delete"];
 for (const action of [...actions].filter(a => !last.includes(a) && a !== "cancel").concat(last.filter(a => actions.has(a)))) {
-  await ask(action === "approve" ? "people/0123456789abcdef0123" : "environments/showcase", { action, owner: "sam", repo: "search", ref: "", workload: "search", confirm: action === "delete" ? "showcase" : "search" });
+  const person = ["approve", "refuse", "block", "unblock"].includes(action);
+  await ask(person ? "people/0123456789abcdef0123" : "environments/showcase", { action, owner: "sam", repo: "search", ref: "", workload: "search", confirm: action === "delete" ? "showcase" : "search" });
   await pass(90, async () => (await ask("jobs")).every(j => !j.running));
 }
 
@@ -483,27 +495,68 @@ vm.runInContext(piece("async function workloadLogs", "/* Choosing a repo"), logs
 await logsTab.workloadLogs(pane, ns, { name: "web" }, () => drawn.length < 2);
 assert.deepEqual(drawn, ["web sleeps", "up"]);
 // Catches: a list of who waits that shows no number or link, a button that approves somebody else or sends another name,
-// and a page that goes on asking for the list when it was told that this is no admin.
+// a list that isn't read and drawn again after a decision, a decision that is made without the question, one that sends
+// another action, a block that doesn't say what it doesn't reach, and a page that goes on asking for the list when it was
+// told that this is no admin.
 const nodes = {}, posted = [], waiter = { key: "0123456789abcdef0123", name: "eve", number: "666", state: "waiting", since: "2026-01-02T03:04:05Z", profile: "https://github.com/eve" };
-let listed_ = async () => [waiter];
+const known = [{ ...waiter, name: "amy", state: "approved", admin: true }, { ...waiter, name: "bo", state: "refused", since: "a while ago" }, { ...waiter, name: "cy", state: "blocked" }];
+let listed_ = async path => path === "people" ? [waiter] : known, asked_to, drawer = [];
 const adminPage = vm.createContext({
-  state: { cluster: true }, el: element, button: (text, _, onclick) => Object.assign(element("button", { textContent: text }), { onclick }),
-  panelHead: title => element("h1", { textContent: title }), guarded: f => f, fail: () => {}, $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {} }),
-  api: async (path, body) => { posted.push([path, body && JSON.stringify(body)]); return body ? {} : listed_(); },
+  state: { cluster: true }, el: element, button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
+  panelHead: title => element("h1", { textContent: title }), guarded: f => f, fail: () => {},
+  $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {}, replaceChildren: (...all) => { drawer = all; } }),
+  dialog: (title, submit, onsubmit, ...content) => { asked_to = { title, submit: onsubmit, said: content.flatMap(texts).join("|"), typed: content.at(-1).children.at(-1) }; },
+  api: async (path, body) => { posted.push([path, body && JSON.stringify(body)]); return body ? body.action === "block" ? { left: ["keys stay"] } : {} : listed_(path); },
 });
 vm.runInContext(piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()"), adminPage);
 await adminPage.requests();
-const list_ = vm.runInContext("panels.waiting()", adminPage);
+let list_ = vm.runInContext("panels.waiting()", adminPage);
 assert.deepEqual([nodes.asking.hidden, nodes.asking.textContent], [false, "Waiting (1)"]);
-assert.match(list_.flatMap(texts).join("|"), /eve\|Account number 666, asked 2 Jan.*\|Approve/);
-const card = list_.at(-1).children[0];
-assert.equal(card.children[0].children[0].children[0].href, "https://github.com/eve");
+assert.match(list_.flatMap(texts).join("|"), /eve\|Account number 666, asked 2 Jan.*\|Approve\|Refuse\|Block\|Everybody else\|amy\|global admin.*\|Block\|bo\|refused.*\|Approve\|Block\|cy\|blocked.*\|Unblock/);
+const buttonsOf = name => vm.runInContext("panels.waiting()", adminPage).filter(e => e.className === "list").flatMap(e => e.children.flat()).find(c => texts(c).includes(name)).children[1].children;
+const press = (name, label) => buttonsOf(name).find(x => x.textContent === label).onclick();
+assert.doesNotMatch(list_.flatMap(texts).join("|"), /Invalid Date/); // a date that was broken by hand
+assert.equal(buttonsOf("eve")[0].textContent, "Approve");
+assert.equal(vm.runInContext("panels.waiting()", adminPage).find(e => e.className === "list").children[0].children[0].children[0].children[0].href, "https://github.com/eve");
+nodes.drawer.dataset.panel = "waiting";
+listed_ = async path => path === "people" ? [] : known;
 posted.length = 0;
-await card.children[1].onclick();
-assert.deepEqual(posted[0], ["people/0123456789abcdef0123", '{"action":"approve","login":"eve"}']);
+await press("eve", "Approve");
+assert.deepEqual(posted.map(p => p.join(" ")), ['people/0123456789abcdef0123 {"action":"approve","login":"eve"}', "people ", "people/decided "]);
+assert(drawer.flatMap(texts).includes("Nobody is waiting.") && nodes.asking.textContent === "Waiting", "the old list stays");
+for (const [name, label, sent, warns] of [["amy", "Block", '{"action":"block","login":"amy","confirm":"Amy"}', /stop being a global admin.*Keys that an admin gave out.*goes on/],
+  ["cy", "Unblock", '{"action":"unblock","login":"cy"}', /sign in anew/], ["bo", "Approve", '{"action":"approve","login":"bo"}', null]]) {
+  posted.length = 0;
+  asked_to = null;
+  await press(name, label);
+  if (warns) {
+    assert.deepEqual([posted, asked_to.title], [[], `${label} ${name}?`]);
+    assert.match(asked_to.said, warns);
+    // Catches: a confirmation that the page fills in by itself.
+    if (label === "Block") {
+      assert.match(asked_to.said, /Type amy to confirm/);
+      asked_to.typed.value = "Amy"; // what was typed is sent: the server says whether it is the name
+    }
+    await asked_to.submit();
+  }
+  assert.equal(posted[0][1], sent);
+  if (label === "Block") assert(drawer.flatMap(texts).join("|").includes("amy is blocked.|keys stay"), "what a block doesn't reach");
+}
+listed_ = async () => [waiter];
+await adminPage.requests();
+press("eve", "Refuse");
+assert.match(asked_to.said, /14 days/);
+posted.length = 0;
+await asked_to.submit();
+assert.equal(posted[0][1], '{"action":"refuse","login":"eve"}');
 listed_ = async () => { throw Object.assign(new Error("no"), { status: 403 }); };
 posted.length = 0;
 await adminPage.requests();
 await adminPage.requests();
 assert.equal(posted.length, 1, "asks again after a 403");
+// Catches: a button of the bar without its panel, or the one for who waits gone.
+const html = read("../internal/ui/static/index.html");
+const named = [...html.matchAll(/data-panel="(\w+)"/g)].map(m => m[1]);
+assert.deepEqual(named.filter(n => typeof vm.runInContext("panels", model)[n] !== "function"), []);
+assert(named.includes("waiting") && /id="asking"[^>]*data-panel="waiting"/.test(html), html);
 console.log(`ok: ${calls} calls, ${actions.size} actions (${[...actions].join(", ")})`);

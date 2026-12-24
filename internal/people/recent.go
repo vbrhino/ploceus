@@ -1,6 +1,7 @@
 package people
 
 import (
+	"errors"
 	"sync"
 	"time"
 
@@ -24,23 +25,32 @@ type Cache struct {
 }
 
 type asking struct {
-	done chan struct{}
-	d    Directory
-	err  error
+	done  chan struct{}
+	d     Directory
+	err   error
+	stale bool // something changed while it was asked, so it may be from before
 }
 
 // Read gives everybody.
 func (c *Cache) Read() (Directory, error) {
+	for {
+		if a := c.read(); !a.stale {
+			return a.d, a.err
+		}
+	}
+}
+
+func (c *Cache) read() *asking {
 	c.mu.Lock()
 	if !c.at.IsZero() && time.Since(c.at) < keptFor {
 		defer c.mu.Unlock()
-		return c.d, nil
+		return &asking{d: c.d}
 	}
 	a := c.asking
 	if a != nil {
 		c.mu.Unlock()
 		<-a.done
-		return a.d, a.err
+		return a
 	}
 	a = &asking{done: make(chan struct{})}
 	c.asking = a
@@ -53,33 +63,40 @@ func (c *Cache) Read() (Directory, error) {
 	a.d, a.err = load()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.asking == a { // else something changed while it was asked, and it may be from before
+	if !a.stale {
 		c.asking = nil
 		if a.err == nil {
 			c.d, c.at = a.d, start
 		}
 	}
 	close(a.done)
-	return a.d, a.err
+	return a
 }
 
-// drop makes every read that follows ask again.
+// drop makes every read that follows ask again, and one that goes on worthless.
 func (c *Cache) drop() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.asking != nil {
+		c.asking.stale = true
+	}
 	c.at, c.asking = time.Time{}, nil
 }
 
 // NewSession is that of this package, after which the next read asks again.
-func (c *Cache) NewSession(issuer, subject, login string, now time.Time) (string, error) {
-	defer c.drop()
-	return NewSession(c.K, issuer, subject, login, now)
+func (c *Cache) NewSession(issuer, subject, login string, logged bool, now time.Time) (string, error) {
+	token, err := NewSession(c.K, issuer, subject, login, logged, now)
+	// Nothing was written for these, and whoever signs in over and over must not keep everybody reading.
+	if !errors.Is(err, ErrNoAdmin) && !errors.Is(err, ErrNotApproved) && !errors.Is(err, ErrRequest) && !errors.Is(err, ErrFull) {
+		c.drop()
+	}
+	return token, err
 }
 
-// Approve is that of this package, after which the next read asks again.
-func (c *Cache) Approve(key, login, by string, now time.Time) error {
+// Decide is that of this package, after which the next read asks again.
+func (c *Cache) Decide(d Decision, now time.Time) error {
 	defer c.drop()
-	return Approve(c.K, key, login, by, now)
+	return Decide(c.K, d, now)
 }
 
 // SignOut is that of this package, after which the next read asks again.

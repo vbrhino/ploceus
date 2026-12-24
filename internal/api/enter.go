@@ -127,7 +127,7 @@ func logged(ctx context.Context, log Log, e audit.Entry, run func(context.Contex
 // a global admin. It is a variable for the test that proves that nothing goes around it.
 var allowed = func(who Person, row Route, _ string) error {
 	if row.GlobalAdmin && !who.Admin {
-		return Problem{http.StatusForbidden, "only a global admin may see who waits and approve"}
+		return Problem{http.StatusForbidden, people.OnlyAdmins}
 	}
 	return nil
 }

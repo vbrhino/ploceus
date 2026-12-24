@@ -189,15 +189,16 @@ func (s *Service) newSession(ctx context.Context, in inSession) (Session, error)
 	}
 	key := people.Key(who.Issuer, who.Subject)
 	token, err := s.openSession(who)
+	var denied people.NotApproved
 	switch {
 	case errors.Is(err, people.ErrNoAdmin):
 		return Session{}, noAdmin(settings.Issuer)
 	case errors.Is(err, people.ErrFull):
 		s.note("session", "refused", who.Login, key)
 		return Session{}, Problem{http.StatusServiceUnavailable, "Too many people are waiting. Ask an admin to look at the requests."}
-	case errors.Is(err, people.ErrNotApproved):
+	case errors.As(err, &denied):
 		s.note("session", "refused", who.Login, key)
-		return Session{}, Problem{http.StatusForbidden, askAnAdmin(who)}
+		return Session{}, Problem{http.StatusForbidden, noAccess(denied)}
 	case err != nil:
 		s.note("session", "failed", who.Login, key)
 		fmt.Fprintln(os.Stderr, "a session can't be written:", err)
@@ -210,12 +211,10 @@ func (s *Service) newSession(ctx context.Context, in inSession) (Session, error)
 // openSession writes a session. A first one is a request to be let in, which is written down like every change: before it
 // happens. Who finds the list full isn't, so that strangers can't push the rest out of the log.
 func (s *Service) openSession(who login.Identity) (string, error) {
-	d, err := s.directory()
-	if err != nil {
-		return "", err
-	}
-	if !d.Asks(who.Issuer, who.Subject) {
-		return s.People.NewSession(who.Issuer, who.Subject, who.Login, time.Now())
+	// Whether it is a request is decided on what was just read, never on the directory that is kept.
+	token, err := s.People.NewSession(who.Issuer, who.Subject, who.Login, false, time.Now())
+	if !errors.Is(err, people.ErrRequest) {
+		return token, err
 	}
 	var log Log = noLog{}
 	if s.Audit != nil {
@@ -227,7 +226,7 @@ func (s *Service) openSession(who login.Identity) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("the audit log can't be written: %w", err)
 	}
-	token, err := s.People.NewSession(who.Issuer, who.Subject, who.Login, time.Now())
+	token, err = s.People.NewSession(who.Issuer, who.Subject, who.Login, true, time.Now())
 	e.Outcome = "done"
 	if err != nil {
 		e.Outcome = "failed"
@@ -236,13 +235,16 @@ func (s *Service) openSession(who login.Identity) (string, error) {
 	return token, err
 }
 
-// askAnAdmin tells a stranger what an admin runs. Only GitHub can be asked for the number of a name.
-func askAnAdmin(who login.Identity) string {
-	command := "ploceus people add " + who.Login
-	if who.Issuer != people.GitHub {
-		command += " --id " + who.Subject + " --issuer " + who.Issuer
+// noAccess is all that somebody who is known and not let in is told: no reason, and no name of an admin.
+func noAccess(n people.NotApproved) string {
+	if n.State != people.Refused {
+		return "You have no access"
 	}
-	return who.Login + " isn't approved for this installation; ask an admin to run: " + command
+	on, err := time.Parse(time.RFC3339, n.Decided)
+	if err != nil {
+		return "Your request was refused"
+	}
+	return "Your request was refused on " + on.UTC().Format(time.DateOnly)
 }
 
 func (s *Service) signOut(ctx context.Context, _ None) (Empty, error) {

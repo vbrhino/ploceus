@@ -25,7 +25,7 @@ func TestTheLimitHoldsForThoseWhoAskAtOnce(t *testing.T) {
 	got := make(chan error, 8)
 	for i := range cap(got) {
 		wg.Go(func() {
-			_, err := NewSession(k, GitHub, strconv.Itoa(900+i), "eve", now)
+			_, err := NewSession(k, GitHub, strconv.Itoa(900+i), "eve", true, now)
 			got <- err
 		})
 	}
@@ -73,14 +73,14 @@ func TestApprove(t *testing.T) {
 			d.Data["login"] = "bob"
 		}
 		k, state, _ := fake(t, c.in)
-		err := Approve(k, c.key, c.login, "the-admin", now.Add(time.Minute))
+		err := Decide(k, byAlice(Approve, c.key, c.login), now.Add(time.Minute))
 		got := state().Objects["person-"+bob].Data
 		if c.want != "" {
 			var denied Denial
 			if !errors.As(err, &denied) || err.Error() != c.want || state().Writes != 0 {
 				t.Errorf("%s: %v, %d writes", name, err, state().Writes)
 			}
-		} else if err != nil || got["state"] != Approved || got["by"] != "the-admin" || got["decided"] != "2030-05-06T07:01:00Z" || got["login"] != "bob" {
+		} else if err != nil || got["state"] != Approved || got["by"] != Key(GitHub, "1001") || got["decided"] != "2030-05-06T07:01:00Z" || got["login"] != "bob" {
 			t.Errorf("%s: %v %v", name, err, got)
 		}
 	}
@@ -89,11 +89,11 @@ func TestApprove(t *testing.T) {
 // Catches: a session that the approval ends, so that who waited has to sign in again.
 func TestApprovalKeepsTheSession(t *testing.T) {
 	k, _, _ := fake(t, standing(Approved))
-	token, err := NewSession(k, GitHub, "666", "eve", now)
+	token, err := NewSession(k, GitHub, "666", "eve", true, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Approve(k, Key(GitHub, "666"), "eve", "the-admin", now); err != nil {
+	if err := Decide(k, byAlice(Approve, Key(GitHub, "666"), "eve"), now); err != nil {
 		t.Fatal(err)
 	}
 	d, err := Read(k)

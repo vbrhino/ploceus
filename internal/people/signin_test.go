@@ -7,15 +7,18 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/api"
 	"github.com/vbrhino/ploceus/internal/audit"
@@ -118,6 +121,13 @@ func admin(more ...people.Stored) func(string) people.FakeCluster {
 		all[name] = alice
 		for _, o := range more {
 			name, person := object(o.Data["subject"], o.Data["login"], o.Data["state"])
+			switch o.Data["state"] {
+			case people.Waiting:
+				person.Data["asked"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+			case people.Refused:
+				person.Data["decided"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+			}
+			maps.Copy(person.Data, o.Data)
 			all[name] = person
 		}
 		return people.FakeCluster{Objects: all}
@@ -307,7 +317,7 @@ func TestFromAskingToApproved(t *testing.T) {
 	if status, body := in.me(eve); status != 200 || body != `{"login":"eve"}` {
 		t.Error("after the approval", status, body)
 	}
-	const only = "only a global admin may see who waits and approve\n"
+	const only = "only a global admin may see and decide who is let in\n"
 	if status, body := approve(eve, "2", "bob"); status != 403 || body != only {
 		t.Error("approved without being admin", status, body)
 	}
@@ -333,9 +343,7 @@ func TestTheListIsFull(t *testing.T) {
 		t.Error(status, body, in.state().Writes, in.ring.entries)
 	}
 	in.signIn("alice:1001")
-	if status, body := in.me(in.signIn("w0:100")); status != 200 || body != `{"login":"w0","state":"waiting"}` {
-		t.Error("who waits already", status, body)
-	}
+	in.waits(in.signIn("w0:100"), "w0") // who waits already
 }
 
 // Catches: a request that is made without a trace when the log can't be written.
@@ -448,5 +456,139 @@ func TestASessionThatCantBeEnded(t *testing.T) {
 	status, body := in.as(session, "POST", here, "/api/signout", "{}")
 	if status != 503 || body != "the session can't be ended; try again\n" {
 		t.Error(status, body)
+	}
+}
+
+// decide is what the button of an admin sends.
+func (in *installation) decide(session, action, number, login string) (int, string) {
+	body := `{"action":"` + action + `","login":"` + login + `"}`
+	if action == "block" {
+		body = `{"action":"block","login":"` + login + `","confirm":"` + login + `"}`
+	}
+	return in.as(session, "POST", here, "/api/people/"+people.Key(in.issuer, number), body)
+}
+
+// open are the rows of the API that a session, of anybody or of nobody, doesn't get 401 for.
+func (in *installation) open(session string) (rows []string) {
+	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1", "{key}", strings.Repeat("0", 20))
+	for _, r := range in.service().Routes() {
+		body := ""
+		if r.Method == http.MethodPost {
+			body = `{"action":"` + r.Action + `"}`
+		}
+		if status, said := in.as(session, r.Method, here, paths.Replace(r.Path), body); status != 401 || said != "sign in first\n" {
+			rows = append(rows, r.Path)
+		}
+	}
+	return rows
+}
+
+// Catches: the directory of up to 2 s old that still lets in who was just blocked, a session that a block leaves, one
+// that an unblock brings back, and an answer to a block that says nothing of what it doesn't reach.
+func TestABlockWorksAtTheNextRequest(t *testing.T) {
+	in := installed(t, admin(people.Stored{Data: map[string]string{"subject": "2", "login": "bob", "state": people.Approved}}))
+	alice, bob := in.signIn("alice:1001"), in.signIn("bob:2")
+	if status, body := in.me(bob); status != 200 {
+		t.Fatal(status, body)
+	}
+	const reach = `{"left":["Keys that an admin gave out as files keep working: ploceus server invite, ploceus env create",` +
+		`"What they started in environments goes on"]}` + "\n"
+	if status, body := in.decide(alice, "block", "2", "bob"); status != 200 || body != reach {
+		t.Fatal(status, body)
+	}
+	if rows, want := in.open(bob), []string{"/api/place", "/api/login", "/api/session"}; !slices.Equal(rows, want) {
+		t.Error("who is blocked can call", rows)
+	}
+	if status, body, session := in.finish(in.approve("bob:2")); status != 403 || body != "You have no access\n" || session != "" {
+		t.Error(status, body)
+	}
+	if status, body := in.decide(alice, "unblock", "2", "bob"); status != 200 {
+		t.Fatal(status, body)
+	}
+	if status, _ := in.me(bob); status != 401 {
+		t.Error("the old session works after the unblock", status)
+	}
+	if status, _ := in.me(in.signIn("bob:2")); status != 200 {
+		t.Error("no new session", status)
+	}
+	key := people.Key(in.issuer, "2")
+	var want []audit.Entry
+	for _, action := range []string{"block", "unblock"} {
+		want = append(want, audit.Entry{Who: "alice", ID: people.Key(in.issuer, "1001"), Checked: true, Action: action, What: "bob", Detail: key, Outcome: "done"})
+	}
+	if !slices.Equal(in.ring.entries, want) {
+		t.Errorf("%+v", in.ring.entries)
+	}
+}
+
+// Catches: somebody refused who is told to run a command, given a reason or the name of the admin, or a session.
+func TestWhoIsRefusedReadsSince(t *testing.T) {
+	in := installed(t, admin(people.Stored{Data: map[string]string{"subject": "3", "login": "carol", "state": people.Refused, "decided": "not a date"}}))
+	alice, eve := in.signIn("alice:1001"), in.signIn("eve:666")
+	if status, body := in.decide(alice, "refuse", "666", "eve"); status != 200 {
+		t.Fatal(status, body)
+	}
+	if status, _ := in.me(eve); status != 401 {
+		t.Error("the session of who waited goes on", status)
+	}
+	today := time.Now().UTC().Format(time.DateOnly)
+	if status, body, session := in.finish(in.approve("eve:666")); status != 403 || body != "Your request was refused on "+today+"\n" || session != "" {
+		t.Error(status, body)
+	}
+	if status, body, _ := in.finish(in.approve("carol:3")); status != 403 || body != "Your request was refused\n" {
+		t.Error(status, body)
+	}
+}
+
+// Catches: a list without who can be blocked or unblocked, one with who waits or with a refusal that is over, and one
+// that anybody may read.
+func TestTheListOfWhoDoesntWait(t *testing.T) {
+	stored := func(number, name, state string) people.Stored {
+		return people.Stored{Data: map[string]string{"subject": number, "login": name, "state": state}}
+	}
+	old := stored("5", "dan", people.Refused)
+	old.Data["decided"] = time.Now().Add(-15 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	blocked := stored("4", "carl", people.Blocked)
+	blocked.Data["decided"] = "2030-05-06T07:00:00Z"
+	in := installed(t, admin(stored("2", "bob", people.Approved), blocked, old, stored("6", "eve", people.Waiting)))
+	status, body := in.as(in.signIn("alice:1001"), "GET", here, "/api/people/decided", "")
+	var list []api.Applicant
+	if err := json.Unmarshal([]byte(body), &list); err != nil || status != 200 {
+		t.Fatal(status, body)
+	}
+	var got []string
+	for _, p := range list {
+		got = append(got, strings.Join([]string{p.Name, p.State, p.Since, strconv.FormatBool(p.Admin)}, " "))
+	}
+	if want := []string{"alice approved  true", "bob approved  false", "carl blocked 2030-05-06T07:00:00Z false"}; !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+	if status, body := in.as(in.signIn("bob:2"), "GET", here, "/api/people/decided", ""); status != 403 {
+		t.Error(status, body)
+	}
+}
+
+// Catches: a request that is written without its entry, because the one who signs in was known a moment ago: one whose
+// request is over asks again, and that is a new request.
+func TestAskingAgainIsWrittenDown(t *testing.T) {
+	long := people.Stored{Data: map[string]string{"subject": "666", "login": "eve", "state": people.Waiting,
+		"asked": time.Now().Add(-15 * 24 * time.Hour).UTC().Format(time.RFC3339)}}
+	in := installed(t, admin(long))
+	in.waits(in.signIn("eve:666"), "eve")
+	if len(in.ring.entries) != 1 || in.ring.entries[0].Action != "ask" || in.ring.entries[0].Outcome != "done" {
+		t.Errorf("%+v", in.ring.entries)
+	}
+}
+
+// Catches: a request that wasn't made and stands in the log as done.
+func TestAnAskThatCantBeWritten(t *testing.T) {
+	in := installed(t, func(issuer string) people.FakeCluster {
+		c := admin()(issuer)
+		c.Fail = map[int]string{1: "MARK: no rights"}
+		return c
+	})
+	status, body, _ := in.finish(in.approve("eve:666"))
+	if status != 503 || len(in.ring.entries) != 1 || in.ring.entries[0].Outcome != "failed" {
+		t.Errorf("%d %s %+v", status, body, in.ring.entries)
 	}
 }

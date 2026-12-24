@@ -3,14 +3,22 @@ package people
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 const other = "http://stand-in.test"
 
-// person is a stored one under its right name.
+// person is a stored one under its right name. Who waits asked, and who is refused was, a day before now.
 func person(issuer, subject, state string) (name string, o stored) {
-	return "person-" + Key(issuer, subject), stored{kindPerson, 1, map[string]string{
-		"issuer": issuer, "subject": subject, "login": "n" + subject, "state": state, "decided": "2000-01-02T03:04:05Z"}}
+	data := map[string]string{"issuer": issuer, "subject": subject, "login": "n" + subject, "state": state, "decided": "2000-01-02T03:04:05Z"}
+	switch state {
+	case Waiting:
+		delete(data, "decided")
+		data["asked"] = now.Add(-24 * time.Hour).Format(time.RFC3339)
+	case Refused:
+		data["decided"] = now.Add(-24 * time.Hour).Format(time.RFC3339)
+	}
+	return "person-" + Key(issuer, subject), stored{kindPerson, 1, data}
 }
 
 func objects(people ...[2]string) map[string]stored {

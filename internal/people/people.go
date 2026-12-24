@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -135,10 +136,12 @@ func (d *Directory) skip(name, why string) {
 	d.Problems = append(d.Problems, fmt.Sprintf("configmap %s in %s is passed over: %s", name, Namespace, why))
 }
 
-// Write is one object to make, or to change when it was read before.
+// Write is one object to make, to change when it was read before, or to remove as it was read.
 type Write struct {
 	Name, Kind string
 	Fields     map[string]string
+	Null       []string // fields that a change takes away, in the same patch as Fields
+	Delete     bool
 	version    string // empty: make it
 }
 
@@ -178,12 +181,35 @@ func Change(k kube.Cluster, decide func(Directory) ([]Write, error)) error {
 	return err
 }
 
+// remove takes away an object that nobody counts any more. One that changed since it was read stays, and no failure
+// stops what it came along with: the next one tries again.
+func remove(k kube.Cluster, w Write) {
+	options, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]string{"resourceVersion": w.version}})
+	if err == nil {
+		_, err = k.Run(options, "delete", "--raw", "/api/v1/namespaces/"+Namespace+"/configmaps/"+w.Name, "-f", "-")
+	}
+	if err != nil && !strings.Contains(err.Error(), "(Conflict)") && !strings.Contains(err.Error(), "(NotFound)") {
+		fmt.Fprintln(os.Stderr, "an expired request isn't removed:", err)
+	}
+}
+
 func write(k kube.Cluster, w Write) error {
+	if w.Delete {
+		remove(k, w)
+		return nil
+	}
 	meta := map[string]any{"name": w.Name, "labels": map[string]string{label: w.Kind}}
 	change := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": w.Fields}
 	args, stdin := []string{"create", "-f", "-"}, true
 	if w.version != "" {
-		change = map[string]any{"metadata": map[string]any{"resourceVersion": w.version}, "data": w.Fields}
+		data := map[string]any{}
+		for name, value := range w.Fields {
+			data[name] = value
+		}
+		for _, name := range w.Null {
+			data[name] = nil
+		}
+		change = map[string]any{"metadata": map[string]any{"resourceVersion": w.version}, "data": data}
 		args, stdin = []string{"patch", "configmap", w.Name, "--type=merge", "-p"}, false
 	}
 	raw, err := json.Marshal(change)

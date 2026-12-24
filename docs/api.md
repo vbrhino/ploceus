@@ -16,7 +16,11 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `POST /api/signout` |  |  | empty object | signed in | End the session |
 | `GET /api/me` |  |  | [Me](#me) | signed in | Who is signed in |
 | `GET /api/people` |  |  | list of [Applicant](#applicant) | global admin | Who waits to be let in, the longest first |
-| `POST /api/people/{key}` | `approve` | path `key`; body `login` | empty object | changes, global admin | Let in who waits |
+| `GET /api/people/decided` |  |  | list of [Applicant](#applicant) | global admin | Who doesn't wait: approved, refused and blocked, by name |
+| `POST /api/people/{key}` | `approve` | path `key`; body `login` | empty object | changes, global admin | Let in who waits or was refused |
+| `POST /api/people/{key}` | `refuse` | path `key`; body `login` | empty object | changes, global admin | Refuse who waits; they can ask again after 14 days |
+| `POST /api/people/{key}` | `block` | path `key`; body `login`, `confirm` | [Reach](#reach) | changes, global admin | End the sessions of a person and let them in no more; confirm repeats their name |
+| `POST /api/people/{key}` | `unblock` | path `key`; body `login` | empty object | changes, global admin | Let in who was blocked |
 | `GET /api/catalog` |  |  | list of [Item](#item) |  | Repositories that can be deployed |
 | `GET /api/branches` |  | query `repo` | list of string | laptop | Branches of a repository |
 | `GET /api/environments` |  |  | list of [Summary](#summary) |  | All environments |
@@ -76,8 +80,15 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `name` | string | at the provider; it can be chosen to look like that of somebody else |
 | `number` | string | of the account at the provider; it never changes |
 | `state` | string |  |
-| `since` | string |  |
+| `since` | string | when they asked; of who doesn't wait, when it was decided |
+| `admin` | boolean | may be left out; a global admin |
 | `profile` | string | may be left out; their page at GitHub |
+
+### Reach
+
+| Field | Type | |
+|---|---|---|
+| `left` | list of string | what the block doesn't reach |
 
 ### Item
 

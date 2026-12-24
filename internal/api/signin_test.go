@@ -21,10 +21,11 @@ import (
 	"github.com/vbrhino/ploceus/internal/people"
 )
 
-const (
-	issuer = "http://login.test"
-	bea    = "0123456789abcdef0123" // the key of who asks in the tests
-	token  = bea + ".a-token"
+const issuer = "http://login.test"
+
+var (
+	bea   = people.Key(issuer, "1") // the key of who asks in the tests
+	token = bea + ".a-token"
 )
 
 func hashed(token string) string {
@@ -72,8 +73,11 @@ func each(s *Service, call func(r Route, method, path, body string)) {
 		body := ""
 		if r.Method == http.MethodPost {
 			body = `{"action":"` + r.Action + `"}`
-			if r.Action == "approve" {
-				body = `{"action":"approve","login":"eve"}`
+			if strings.HasPrefix(r.Path, "/api/people/") {
+				body = `{"action":"` + r.Action + `","login":"eve"}`
+			}
+			if r.Action == "block" {
+				body = `{"action":"block","login":"eve","confirm":"eve"}`
 			}
 			if r.Path == "/api/session" {
 				body = `{"code":"c","state":"s","key":"k"}`
@@ -251,7 +255,9 @@ func readSettings(t *testing.T, provider string) func() (login.Settings, error) 
 func TestALaptopHasNoSignIn(t *testing.T) {
 	s := &Service{Laptop: &laptop{}}
 	for _, c := range [][3]string{{"POST", "/api/login", "{}"}, {"POST", "/api/session", `{"code":"c","state":"s","key":"k"}`}, {"POST", "/api/signout", "{}"},
-		{"GET", "/api/people", ""}, {"POST", "/api/people/" + bea, `{"action":"approve","login":"eve"}`}} {
+		{"GET", "/api/people", ""}, {"GET", "/api/people/decided", ""}, {"POST", "/api/people/" + bea, `{"action":"approve","login":"eve"}`},
+		{"POST", "/api/people/" + bea, `{"action":"refuse","login":"eve"}`}, {"POST", "/api/people/" + bea, `{"action":"unblock","login":"eve"}`},
+		{"POST", "/api/people/" + bea, `{"action":"block","login":"eve","confirm":"eve"}`}} {
 		if res := ask(s, c[0], c[1], c[2]); res.Code != 409 || res.Body.String() != "there is no sign-in on your own machine\n" {
 			t.Errorf("%s: %d %s", c[1], res.Code, res.Body)
 		}
@@ -274,31 +280,49 @@ func TestARowWithoutADoorIsClosed(t *testing.T) {
 	}
 }
 
-// Catches: a row that checks "signed in" in place of "approved", a refusal that looks at what was asked first, and a
-// stranger who fills the log with what they may not.
+// Catches: a row that checks "signed in" in place of "approved", a refusal that looks at what was asked first, a
+// stranger who fills the log with what they may not, and a request that is over and still opens something. Refused and
+// blocked ones here kept their sessions, as after a change with kubectl.
 func TestWhoWaitsCanDoNothing(t *testing.T) {
 	calls := cluster(t)
-	for _, state := range []string{people.Waiting, "a typo"} {
+	signedIn := []string{"/api/place", "/api/login", "/api/session", "/api/signout", "/api/me"}
+	for name, c := range map[string]struct {
+		state string
+		age   time.Duration
+		said  string
+		open  []string
+	}{
+		"waiting":     {people.Waiting, time.Hour, "you aren't approved for this installation; ask an admin\n", signedIn},
+		"a typo":      {"a typo", time.Hour, "you aren't approved for this installation; ask an admin\n", signedIn},
+		"refused":     {people.Refused, time.Hour, "you aren't approved for this installation; ask an admin\n", signedIn},
+		"blocked":     {people.Blocked, time.Hour, "you aren't approved for this installation; ask an admin\n", signedIn},
+		"expired":     {people.Waiting, 15 * 24 * time.Hour, "sign in first\n", signedIn[:3]},
+		"expired too": {people.Refused, 15 * 24 * time.Hour, "sign in first\n", signedIn[:3]},
+	} {
 		log := &notes{}
 		s := with(func(d *people.Directory) {
 			p := d.People[bea]
-			p.State = state
+			p.State, p.Asked = c.state, time.Now().Add(-c.age).UTC().Format(time.RFC3339)
+			p.Decided = p.Asked
 			d.People[bea] = p
 			d.People["x"] = people.Person{Key: "x", Issuer: issuer, State: people.Approved}
 			d.Admins = map[string]bool{"x": true}
 		}, log)
+		status := http.StatusForbidden
+		if len(c.open) == 3 {
+			status = http.StatusUnauthorized
+		}
 		var open []string
 		each(s, func(r Route, method, path, body string) {
-			const refusal = "you aren't approved for this installation; ask an admin\n"
-			if res := bare(s, method, path, body, "Bearer "+token); res.Code != http.StatusForbidden || res.Body.String() != refusal {
+			if res := bare(s, method, path, body, "Bearer "+token); res.Code != status || res.Body.String() != c.said {
 				open = append(open, r.Path)
 			}
 		})
-		if want := []string{"/api/place", "/api/login", "/api/session", "/api/signout", "/api/me"}; !slices.Equal(open, want) {
-			t.Errorf("%s may call %v", state, open)
+		if !slices.Equal(open, c.open) {
+			t.Errorf("%s may call %v", name, open)
 		}
-		if made := calls(); state == people.Waiting && (len(log.entries) != 0 || strings.Contains(made, "get -o json namespace")) {
-			t.Errorf("%s: written down %+v, asked %s", state, log.entries, made)
+		if made := calls(); c.state == people.Waiting && (len(log.entries) != 0 || strings.Contains(made, "get -o json namespace")) {
+			t.Errorf("%s: written down %+v, asked %s", name, log.entries, made)
 		}
 	}
 }
@@ -308,7 +332,7 @@ func TestMeTellsAStrangerNothing(t *testing.T) {
 	cluster(t)
 	s := with(func(d *people.Directory) {
 		p := d.People[bea]
-		p.State, p.Asked = people.Waiting, "2030-05-06T07:00:00Z"
+		p.State, p.Asked = people.Waiting, "2030-05-06T07:00:00Z" // never over in a test
 		d.People[bea] = p
 		d.People["x"] = people.Person{Key: "x", Issuer: issuer, State: people.Approved}
 		d.Admins = map[string]bool{"x": true}
@@ -319,14 +343,17 @@ func TestMeTellsAStrangerNothing(t *testing.T) {
 	}
 }
 
-// Catches: anything that isn't a key going to kubectl, and names of people that aren't there pushing into the log.
-func TestOnlyAPersonCanBeApproved(t *testing.T) {
+// Catches: a block by a mistyped name, or one without the name once more.
+func TestABlockNeedsTheNameOnceMore(t *testing.T) {
 	calls := cluster(t)
 	log := &notes{}
-	s := signed(&Service{Audit: log})
-	for path, status := range map[string]int{"/api/people/--all": 400, "/api/people/" + strings.Repeat("0", 20): 404} {
-		if res := send(s, change{path, `{"action":"approve","login":"eve"}`}); res.Code != status {
-			t.Errorf("%s: %d %s", path, res.Code, res.Body)
+	s := withEve(signed(&Service{Audit: log}))
+	for body, want := range map[string]string{
+		`{"action":"block","login":"eve","confirm":"Eve"}`: "type the name of the person to confirm\n",
+		`{"action":"block","login":"eve"}`:                 "missing argument: confirm\n",
+	} {
+		if res := send(s, change{"/api/people/" + eve, body}); res.Code != 400 || res.Body.String() != want {
+			t.Errorf("%s: %d %s", body, res.Code, res.Body)
 		}
 	}
 	if made := calls(); made != "" || len(log.entries) != 0 {
@@ -334,12 +361,35 @@ func TestOnlyAPersonCanBeApproved(t *testing.T) {
 	}
 }
 
-// Catches: an approval that fails and tells what the cluster said, or says that it is done.
-func TestAnApprovalThatCantBeWritten(t *testing.T) {
+// Catches: anything that isn't a key going to kubectl, and names of people that aren't there pushing into the log.
+func TestOnlyAPersonCanBeApproved(t *testing.T) {
+	calls := cluster(t)
+	log := &notes{}
+	s := signed(&Service{Audit: log})
+	for path, status := range map[string]int{"/api/people/--all": 400, "/api/people/" + strings.Repeat("0", 20): 404} {
+		for _, body := range []string{`{"action":"approve","login":"eve"}`, `{"action":"block","login":"eve","confirm":"eve"}`} {
+			if res := send(s, change{path, body}); res.Code != status {
+				t.Errorf("%s %s: %d %s", path, body, res.Code, res.Body)
+			}
+		}
+	}
+	if made := calls(); made != "" || len(log.entries) != 0 {
+		t.Errorf("calls %s, log %+v", made, log.entries)
+	}
+}
+
+// Catches: a decision that fails and tells what the cluster said, or says that it is done.
+func TestADecisionThatCantBeWritten(t *testing.T) {
 	cluster(t, `*"get -o json configmaps"*) echo 'MARK: no list' >&2; exit 1;;`)
-	res := send(withEve(signed(&Service{Audit: &notes{}})), change{"/api/people/" + eve, `{"action":"approve","login":"eve"}`})
-	if res.Code != 503 || res.Body.String() != "the approval can't be written down; try again\n" {
-		t.Errorf("%d %s", res.Code, res.Body)
+	for action, noun := range map[string]string{"approve": "approval", "refuse": "refusal", "block": "block", "unblock": "unblock"} {
+		body := `{"action":"` + action + `","login":"eve"}`
+		if action == "block" {
+			body = `{"action":"block","login":"eve","confirm":"eve"}`
+		}
+		res := send(withEve(signed(&Service{Audit: &notes{}})), change{"/api/people/" + eve, body})
+		if res.Code != 503 || res.Body.String() != "the "+noun+" can't be written down; try again\n" {
+			t.Errorf("%s: %d %s", action, res.Code, res.Body)
+		}
 	}
 }
 

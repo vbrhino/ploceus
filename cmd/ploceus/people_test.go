@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/kubetest"
 	"github.com/vbrhino/ploceus/internal/people"
@@ -29,6 +30,7 @@ func TestPeopleAdd(t *testing.T) {
 }
 
 // Catches: a list that shows who isn't admin as one, in an order of chance, with what was written by hand as it is,
+// with a request that is over or without the days that one has left,
 // or with what is passed over left out or mixed into it.
 func TestPeopleLists(t *testing.T) {
 	kubetest.Kubectl(t, "false")
@@ -37,7 +39,15 @@ func TestPeopleLists(t *testing.T) {
 		return `{"metadata":{"name":"person-` + people.Key(people.GitHub, number) + `","labels":{"ploceus.dev/people":"person"}},` +
 			`"data":{"issuer":"https://github.com","subject":"` + number + `","login":"` + login + `","state":"` + state + `"}}`
 	}
+	aged := func(number, login, state, stamp string) string {
+		return strings.Replace(object(number, login, state), `"data":{`, `"data":{`+stamp+`,`, 1)
+	}
+	ago := func(field string, days int) string {
+		return `"` + field + `":"` + time.Now().Add(-time.Duration(days)*24*time.Hour).UTC().Format(time.RFC3339) + `"`
+	}
 	list := `{"items":[` + object("2", "zoe", `blocked\n\u001b[31m`) + `,` + object("1", "amy", "approved") + `,` +
+		aged("3", "bo", "waiting", ago("asked", 1)) + `,` + aged("4", "cy", "waiting", ago("asked", 15)) + `,` +
+		aged("5", "di", "refused", ago("decided", 13)) + `,` + aged("6", "ed", "refused", ago("decided", 15)) + `,` + object("7", "fy", "refused") + `,` +
 		`{"metadata":{"name":"person-x","labels":{"ploceus.dev/people":"person"}}},` +
 		`{"metadata":{"name":"admins","labels":{"ploceus.dev/people":"admins"}},"data":{"` + people.Key(people.GitHub, "1") + `":"{}"}}]}`
 	script := "#!/bin/sh\ncase \"$*\" in *jsonpath=*server*) printf https://127.0.0.1:1;; *) cat \"" + dir + "/list\";; esac\n"
@@ -50,7 +60,11 @@ func TestPeopleLists(t *testing.T) {
 	if err := showPeople(&out, &problems); err != nil {
 		t.Fatal(err)
 	}
-	want := "amy  1  https://github.com  approved      global admin\nzoe  2  https://github.com  blocked [31m  -\n"
+	want := "amy  1  https://github.com  approved               global admin\n" +
+		"bo   3  https://github.com  waiting, 13 days left  -\n" +
+		"di   5  https://github.com  refused, 1 day left    -\n" +
+		"fy   7  https://github.com  refused                -\n" +
+		"zoe  2  https://github.com  blocked [31m           -\n"
 	if out.String() != want || !strings.Contains(problems.String(), "person-x") {
 		t.Errorf("%q %q", out.String(), problems.String())
 	}
