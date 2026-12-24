@@ -66,6 +66,7 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 | `test/e2e.sh` | the behaviour in a real cluster, one group per subject |
 | `test/upgrade.sh` | an upgrade from the version before is noticed by no environment |
 | `test/speed.sh` | an unchanged deploy and a wake stay within a limit |
+| `test/load.sh` | fifty environments that wake at once all get awake, within the slots of the waker; run by hand |
 | `site/test.mjs` | the demo knows everything the UI asks |
 | `platform/chart_test.go` | the settings of the chart arrive, wrong ones are refused, an upgrade keeps what people made, and the local scripts install with it |
 | `test/release_test.go` | a release has every platform and its attestations, and only an approved tag on `main` publishes, when switched on |

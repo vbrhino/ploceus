@@ -9,10 +9,11 @@ Bugs and ideas are welcome as an [issue](https://github.com/vbrhino/ploceus/issu
 go test ./...
 ./test/e2e.sh        # about five minutes, in namespaces of its own
 ./test/speed.sh      # deploy and wake within their limits; on a quiet machine
+./test/load.sh       # fifty environments wake at once; a few minutes, by hand
 go test ./internal/api -update   # writes docs/api.md, after a change of the API
 ```
 
-A pull request runs the same checks, the end-to-end ones on the oldest and newest supported Kubernetes, and `test/upgrade.sh`: an upgrade from the version before. That script is for CI; it refuses when there is a local cluster.
+A pull request runs the same checks, except `test/load.sh`. The end-to-end ones run on the oldest and newest supported Kubernetes. `test/upgrade.sh` comes on top: an upgrade from the version before. That script is for CI; it refuses when there is a local cluster.
 
 The versions and digests of k3s in `.github/workflows/test.yaml` are raised by hand. The oldest one goes up when Kubernetes, External Secrets or our code needs it.
 
