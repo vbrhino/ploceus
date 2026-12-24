@@ -27,6 +27,7 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `POST /api/teams/{team}` | `admin` | path `team`; body `person`, `login` | empty object | changes, global admin | Make somebody an admin of a team |
 | `POST /api/teams/{team}` | `member` | path `team`; body `person`, `login` | empty object | changes, global admin | Make somebody a member of a team |
 | `POST /api/teams/{team}` | `drop` | path `team`; body `person`, `login` | empty object | changes, global admin | Take somebody out of a team |
+| `POST /api/teams/{team}` | `remove` | path `team` | empty object | changes, global admin | Remove a team that has no environments |
 | `GET /api/catalog` |  |  | list of [Item](#item) |  | Repositories that can be deployed |
 | `GET /api/branches` |  | query `repo` | list of string | laptop | Branches of a repository |
 | `GET /api/environments` |  |  | list of [Summary](#summary) |  | All environments |
@@ -34,7 +35,7 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `GET /api/environments/{ns}/logs/{name}` |  | path `ns`, `name` | [Output](#output) |  | Last log lines of a workload |
 | `GET /api/environments/{ns}/yaml/{kind}/{name}` |  | path `ns`, `kind`, `name` | [Output](#output) |  | YAML of a workload or a volume, never of a secret |
 | `GET /api/environments/{ns}/deploylog/{repo}` |  | path `ns`, `repo` | [Output](#output) |  | Output of the last deploy of a repository: that of this machine, on the server that of the Job of its last deploy, empty when that ran elsewhere |
-| `POST /api/environments/{ns}` | `create` | path `ns`; body `owner` | [Output](#output) | changes | Create the environment |
+| `POST /api/environments/{ns}` | `create` | path `ns`; body `owner` (may be left out), `team` (may be left out) | [Output](#output) | changes | Create the environment; on the server in a team, on your own machine for an owner |
 | `POST /api/environments/{ns}` | `persist` | path `ns` | [Output](#output) | changes | Never sleep or delete it |
 | `POST /api/environments/{ns}` | `unpersist` | path `ns` | [Output](#output) | changes | Let it sleep and be deleted again |
 | `POST /api/environments/{ns}` | `extend` | path `ns` | [Output](#output) | changes | Call off an announced deletion |
@@ -92,6 +93,7 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `admin` | boolean | may be left out; a global admin |
 | `profile` | string | may be left out; their page at GitHub |
 | `team` | string | may be left out; the team that they asked for; an approval is for this one |
+| `you` | boolean | may be left out; who asks |
 
 ### Reach
 
@@ -105,7 +107,7 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | Field | Type | |
 |---|---|---|
 | `name` | string |  |
-| `members` | list of [Teammate](#teammate) | those who are approved, by name |
+| `members` | list of [Teammate](#teammate) | those who are approved or blocked, by name |
 
 ### Item
 
@@ -190,6 +192,7 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `key` | string |  |
 | `name` | string |  |
 | `role` | string | one of member, admin |
+| `blocked` | boolean | may be left out |
 
 ### Applied
 

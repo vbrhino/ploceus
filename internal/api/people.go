@@ -25,6 +25,7 @@ type Applicant struct {
 	Admin   bool   `json:"admin,omitempty" doc:"a global admin"`
 	Profile string `json:"profile,omitempty" doc:"their page at GitHub"`
 	Team    string `json:"team,omitempty" doc:"the team that they asked for; an approval is for this one"`
+	You     bool   `json:"you,omitempty" doc:"who asks"`
 }
 
 type inPerson struct {
@@ -109,16 +110,16 @@ func (s *Service) ofAPerson(r Route) Route {
 
 var noSuchPerson = Problem{http.StatusNotFound, "there is no such person"}
 
-func (s *Service) waiting(context.Context, None) ([]Applicant, error) {
-	return s.applicants(people.Directory.Waiting)
+func (s *Service) waiting(ctx context.Context, _ None) ([]Applicant, error) {
+	return s.applicants(ctx, people.Directory.Waiting)
 }
 
-func (s *Service) others(context.Context, None) ([]Applicant, error) {
-	return s.applicants(people.Directory.Others)
+func (s *Service) others(ctx context.Context, _ None) ([]Applicant, error) {
+	return s.applicants(ctx, people.Directory.Others)
 }
 
 // applicants are those of the provider that signs in now.
-func (s *Service) applicants(of func(people.Directory, string, time.Time) []people.Person) ([]Applicant, error) {
+func (s *Service) applicants(ctx context.Context, of func(people.Directory, string, time.Time) []people.Person) ([]Applicant, error) {
 	if err := s.onlyHere(); err != nil {
 		return nil, err
 	}
@@ -130,13 +131,14 @@ func (s *Service) applicants(of func(people.Directory, string, time.Time) []peop
 	if err != nil {
 		return nil, err
 	}
+	asking, _ := ctx.Value(askedKey{}).(asked)
 	list := []Applicant{}
 	for _, p := range of(d, settings.Issuer, time.Now()) {
 		a := Applicant{Key: p.Key, Name: p.Login, Number: p.Subject, State: p.State, Since: p.Asked, Admin: d.Admins[p.Key]}
 		if p.State != people.Waiting {
 			a.Since = p.Decided
 		}
-		a.Team = d.Asked(p)
+		a.Team, a.You = d.Asked(p), p.Key == asking.who.Key
 		if p.Issuer == people.GitHub {
 			a.Profile = people.GitHub + "/" + url.PathEscape(p.Login)
 		}

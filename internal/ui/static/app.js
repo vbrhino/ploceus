@@ -575,15 +575,22 @@ function deleteDialog(ns) {
     el("p", { textContent: "Removes every repo and volume in it. This can't be undone." }), el("label", {}, `Type ${ns} to confirm`, typed));
 }
 const rule = { required: true, pattern: "[a-z0-9]([a-z0-9\\-]{0,38}[a-z0-9])?", title: "Lowercase letters, digits and hyphens", autocomplete: "off" };
-function newDialog() {
-  const name = el("input", rule), owner = el("input", { ...rule, value: (state.cluster ? state.me?.login.toLowerCase() : localStorage.getItem("owner")) || "" });
+// On the server an environment belongs to who signed in and to one of their teams; on a laptop its owner is typed.
+async function newDialog() {
+  // Asked again: the teams of who is here can have changed since the page was opened.
+  if (state.cluster) try { state.me = await api("me"); } catch (e) { return fail(e); }
+  const teams = state.cluster && state.me.teams || [];
+  const name = el("input", rule), owner = !state.cluster && el("input", { ...rule, value: localStorage.getItem("owner") || "" });
+  const team = state.cluster && el("select", { required: true }, teams.map(t => el("option", { value: t, textContent: t })));
+  const none = state.cluster && !teams.length;
   const progress = el("p", { className: "soft", role: "status" });
-  dialog("New environment", ["Create", "primary"], async () => {
+  dialog("New environment", !none && ["Create", "primary"], async () => {
     progress.textContent = "Making it. Waiting for its variables can take a few minutes.";
-    await act(name.value, { action: "create", owner: owner.value });
+    await act(name.value, state.cluster ? { action: "create", team: team.value } : { action: "create", owner: owner.value });
     if (!state.cluster) localStorage.setItem("owner", owner.value); // the server's page knows who you are
     go(name.value);
-  }, el("label", {}, "Name", name), el("label", {}, "Owner", owner), el("p", { className: "soft", textContent: "Lowercase letters, digits and hyphens." }),
+  }, !none && el("label", {}, "Name", name), owner && el("label", {}, "Owner", owner), teams.length > 0 && el("label", {}, "Team", team), !none && el("p", { className: "soft", textContent: "Lowercase letters, digits and hyphens." }),
+    none && el("p", { className: "why", textContent: "You are in no team, and an environment belongs to one. A global admin makes teams and puts you in one." }),
     state.cluster && el("p", { className: "soft", textContent: "No credentials are made here: to connect or run, or to deploy from your machine, ask a cluster admin." }), progress);
 }
 /* Panels slide over the environment, which stays exactly where it is. */
@@ -625,7 +632,7 @@ const panels = {
       decisionButton("Refuse", p), decisionButton("Block", p)));
     const others = (state.others || []).map(p => personRow(p, [p.admin ? "global admin" : p.state, `number ${p.number}`, p.team && `team ${p.team}`, p.state !== "approved" && Date.parse(p.since) && `since ${moment(p.since)}`].filter(Boolean).join(", "),
       p.state === "refused" && button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name, team: p.team }); }), { "aria-label": "Approve " + p.name }),
-      p.state === "blocked" ? decisionButton("Unblock", p) : decisionButton("Block", p)));
+      p.state === "blocked" ? decisionButton("Unblock", p) : !p.you && decisionButton("Block", p)));
     return [panelHead("Waiting"), el("p", { className: "soft", textContent: "Whoever is approved can do everything here, in every environment. A name can look like that of somebody else: check the number." }),
       state.said && el("div", { className: "why", role: "status" }, state.said.map(line => el("p", { textContent: line }))),
       rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is waiting." }),
@@ -639,20 +646,21 @@ const panels = {
     const first = choice("First admin of the new team", approved);
     const make = guarded(async () => { const p = chosen(first); await changeTeam(name.value, { action: "make", person: p.key, login: p.name }); });
     const teams = (state.teams || []).flatMap(t => {
-      const rows = t.members.map(m => el("div", { className: "item" }, el("div", {}, el("b", { textContent: m.name }), el("span", { textContent: m.role })), el("div", { className: "buttons" },
-        m.role === "admin" ? button("Make member", "", guarded(async () => { await changeTeam(t.name, { action: "member", person: m.key, login: m.name }); }), { "aria-label": `Make ${m.name} a member of ${t.name}` })
+      const rows = t.members.map(m => el("div", { className: "item" }, el("div", {}, el("b", { textContent: m.name }), el("span", { textContent: m.blocked ? "blocked, " + m.role : m.role })), el("div", { className: "buttons" },
+        m.blocked ? "" : m.role === "admin" ? button("Make member", "", guarded(async () => { await changeTeam(t.name, { action: "member", person: m.key, login: m.name }); }), { "aria-label": `Make ${m.name} a member of ${t.name}` })
           : button("Make admin", "", guarded(async () => { await changeTeam(t.name, { action: "admin", person: m.key, login: m.name }); }), { "aria-label": `Make ${m.name} an admin of ${t.name}` }),
         button("Remove", "", guarded(async () => { await changeTeam(t.name, { action: "drop", person: m.key, login: m.name }); }), { "aria-label": `Remove ${m.name} from ${t.name}` }))));
       const outside = approved.filter(p => !t.members.some(m => m.key === p.key));
       const added = choice("Somebody to add to " + t.name, outside);
       return [el("h2", { textContent: t.name }),
-        !t.members.some(m => m.role === "admin") && el("p", { className: "soft", textContent: "No admin: make somebody one." }),
+        !t.members.some(m => m.role === "admin" && !m.blocked) && el("p", { className: "soft", textContent: "No admin: make somebody one." }),
         rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is in it." }),
         outside.length && el("div", { className: "buttons" }, added,
           button("Add as member", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "member", person: p.key, login: p.name }); }), { "aria-label": "Add a member to " + t.name }),
-          button("Add as admin", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "admin", person: p.key, login: p.name }); }), { "aria-label": "Add an admin to " + t.name }))];
+          button("Add as admin", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "admin", person: p.key, login: p.name }); }), { "aria-label": "Add an admin to " + t.name })),
+        el("div", { className: "buttons" }, button("Remove team", "", () => removalDialog(t.name), { className: "danger", "aria-label": "Remove team " + t.name }))];
     });
-    return [panelHead("Teams"), el("p", { className: "soft", textContent: "A team is a list of people and their role in it. It doesn't limit yet what anybody may do." }),
+    return [panelHead("Teams"), el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one. It doesn't limit yet what anybody may do." }),
       el("form", { className: "buttons", onsubmit: make }, name, first, el("button", { type: "submit", className: "primary", textContent: "Make team" })),
       ...teams].filter(Boolean);
   },
@@ -740,6 +748,10 @@ async function decide(p, body) {
 async function changeTeam(team, body) {
   await api("teams/" + encodeURIComponent(team), body);
   await requests();
+}
+function removalDialog(team) {
+  dialog(`Remove team ${team}?`, ["Remove", "danger"], () => changeTeam(team, { action: "remove" }),
+    el("p", { textContent: "Who is in it loses their place. A team that has environments stays." }));
 }
 // What each decision does, said before it is made.
 function question(label, p) {

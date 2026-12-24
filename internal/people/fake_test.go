@@ -31,6 +31,7 @@ type cluster struct {
 	Fail        map[int]string            // the nth write fails with this
 	Meanwhile   map[int]map[string]stored // somebody else's objects, there just before the nth write
 	Hold        string                    // a write of this kind waits until the test lets it go
+	Used        []string                  // environments of team blue
 }
 
 // The test binary is the fake: linked as kubectl, helm or docker.
@@ -140,6 +141,21 @@ func fakeKubectl(dir string, args []string) int {
 			return refuse("InternalError", "no time")
 		}
 		fmt.Print("2001-02-03T04:05:06Z")
+		return 0
+	}
+	if team, is := strings.CutPrefix(all, " get -o json namespaces -l "+kube.TeamLabel+"="); is {
+		c := load(dir)
+		if c.Broken == "namespaces" {
+			return refuse("InternalError", "no namespaces")
+		}
+		items := []any{}
+		if team != "blue" {
+			c.Used = nil
+		}
+		for _, name := range c.Used { // one that is being deleted is still there
+			items = append(items, map[string]any{"metadata": map[string]any{"name": name, "deletionTimestamp": "2001-02-03T04:05:06Z"}})
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"items": items})
 		return 0
 	}
 	if !strings.HasPrefix(all, " -n "+Namespace+" ") {

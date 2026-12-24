@@ -180,8 +180,49 @@ func TestPickingATeam(t *testing.T) {
 			t.Errorf("%s: %d %s", name, res.Code, res.Body)
 		}
 	}
+	// Catches: one account that waits takes every place of the sign-ins, with a team that it asks for already, one that
+	// isn't there, or many picks at once.
+	for team, want := range map[string]string{"green": "you ask for team green already\n", "red": "there is no such team; pick another one\n",
+		"blue": "your choice is still being written; try again\n"} {
+		s := waits(people.Waiting)
+		d, err := s.People.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := d.People[bea]
+		p.Team = "green"
+		d.People[bea] = p
+		if team == "blue" {
+			s.picking.Store(bea, true)
+		}
+		s.signIns.Store(signInsAtOnce)
+		if res := bare(s, "POST", "/api/me", `{"team":"`+team+`"}`, "Bearer "+token); res.Body.String() != want || s.signIns.Load() != signInsAtOnce {
+			t.Errorf("%s: %d %s", team, res.Code, res.Body)
+		}
+	}
 	if len(log.entries) != 0 {
 		t.Errorf("%+v", log.entries)
+	}
+}
+
+// Catches: a pick that shows in the output without its team, or a second pick of the same person refused for the first.
+func TestAPickShowsItsTeam(t *testing.T) {
+	asked := `"state":"waiting","asked":"` + time.Now().UTC().Format(time.RFC3339) + `"`
+	cluster(t, `*"get -o json configmaps"*) echo '`+strings.Replace(blueList("bea", "waiting", "none"), `"state":"waiting"`, asked, 1)+`';;`)
+	log := &notes{}
+	s := teamed(log, func(d *people.Directory) {
+		p := d.People[bea]
+		p.State, p.Asked = people.Waiting, time.Now().UTC().Format(time.RFC3339)
+		d.People[bea] = p
+		d.Admins = map[string]bool{"carl": true}
+	})
+	// The list of the cluster has no team in bea's request, so the pick writes.
+	for range 2 {
+		res := bare(s, "POST", "/api/me", `{"team":"blue"}`, "Bearer "+token)
+		want := audit.Entry{Who: "bea", ID: bea, Checked: true, Action: "team", Team: "blue", Outcome: "done"}
+		if res.Code != 200 || len(log.lines) == 0 || log.lines[len(log.lines)-1] != want {
+			t.Fatalf("%d %s %+v", res.Code, res.Body, log.lines)
+		}
 	}
 }
 
@@ -195,15 +236,29 @@ func TestTheListOfTeams(t *testing.T) {
 			d.People[name] = people.Person{Key: name, Issuer: issuer, Login: name, State: people.Approved}
 			d.Teams["blue"].Roles[name] = people.Member
 		}
+		d.People["hal"] = people.Person{Key: "hal", Issuer: issuer, Login: "hal", State: people.Blocked}
+		team := d.Teams["blue"]
+		team.Blocked = map[string]string{"hal": people.TeamAdmin}
+		d.Teams["blue"] = team
 	})
 	res := bare(s, "GET", "/api/teams", "", "Bearer "+token)
 	members := `{"key":"` + bea + `","name":"bea","role":"admin"},{"key":"carl","name":"carl","role":"member"}`
 	for _, name := range more {
 		members += `,{"key":"` + name + `","name":"` + name + `","role":"member"}`
 	}
+	members += `,{"key":"hal","name":"hal","role":"admin","blocked":true}`
 	want := `[{"name":"blue","members":[` + members + `]},{"name":"green","members":[]}]` + "\n"
 	if res.Code != 200 || res.Body.String() != want {
 		t.Errorf("%d %s", res.Code, res.Body)
+	}
+}
+
+// Catches: a page that offers "Block" on the row of who looks, or takes somebody else for them.
+func TestTheListSaysWhoAsks(t *testing.T) {
+	cluster(t)
+	res := bare(teamed(&notes{}, nil), "GET", "/api/people/decided", "", "Bearer "+token)
+	if body := res.Body.String(); res.Code != 200 || strings.Count(body, `"you":true`) != 1 || !strings.Contains(body, `"name":"bea","number":"","state":"approved","since":"","admin":true,"you":true`) {
+		t.Errorf("%d %s", res.Code, body)
 	}
 }
 

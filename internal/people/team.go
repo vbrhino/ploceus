@@ -26,6 +26,7 @@ const (
 	MakeAdmin  = TeamAdmin
 	MakeMember = Member
 	Drop       = "drop"
+	Remove     = "remove"
 )
 
 const teamPrefix = "team-"
@@ -36,12 +37,16 @@ var keyPattern = regexp.MustCompile(`^[0-9a-f]{20}$`)
 // IsKey says whether a text can be the key of a person.
 func IsKey(key string) bool { return keyPattern.MatchString(key) }
 
+// TeamNameRule says what TeamName takes.
+const TeamNameRule = `a team has a name of lowercase letters, digits and hyphens, at most 40, and not "all"`
+
 // TeamName says whether a team can have this name: it becomes a label, and "all" is to mean everybody.
 func TeamName(name string) bool { return kube.NamePattern.MatchString(name) && name != "all" }
 
 // Team is one team at the moment of the directory.
 type Team struct {
 	Roles   map[string]string // by key, Member or TeamAdmin; only of who is approved
+	Blocked map[string]string // the roles of who is blocked, which count again after an unblock
 	entries map[string]string // as the object holds them, also those that count for nothing
 	version string
 }
@@ -52,7 +57,7 @@ func (d *Directory) addTeam(o object) {
 		d.skip(o.Metadata.Name, "it is no name of a team")
 		return
 	}
-	d.Teams[name] = Team{Roles: map[string]string{}, entries: o.Data, version: o.Metadata.ResourceVersion}
+	d.Teams[name] = Team{Roles: map[string]string{}, Blocked: map[string]string{}, entries: o.Data, version: o.Metadata.ResourceVersion}
 }
 
 // countRoles is done once everybody is read: a role counts only for who is approved.
@@ -68,11 +73,33 @@ func (d *Directory) countRoles() {
 				d.Problems = append(d.Problems, fmt.Sprintf("configmap %s%s in %s: entry %q can't be read, and gives nothing", teamPrefix, name, Namespace, key))
 				continue
 			}
-			if (entry.Role == Member || entry.Role == TeamAdmin) && d.People[key].State == Approved {
+			if entry.Role != Member && entry.Role != TeamAdmin {
+				continue
+			}
+			switch d.People[key].State {
+			case Approved:
 				t.Roles[key] = entry.Role
+			case Blocked:
+				t.Blocked[key] = entry.Role
 			}
 		}
 	}
+}
+
+// MayMake says why the person with this key can't make an environment in a team: that takes a role in it, or a global
+// admin. A person who isn't approved, or of another provider, is ErrNotApproved.
+func (d Directory) MayMake(key, team, issuer string) error {
+	if p := d.People[key]; p.State != Approved || p.Issuer != issuer {
+		return ErrNotApproved
+	}
+	t, exists := d.Teams[team]
+	switch {
+	case !exists:
+		return Denial("there is no team " + team + "; pick another one")
+	case t.Roles[key] == "" && !d.admin(key, issuer):
+		return Denial("you aren't in team " + team + "; a global admin puts you in one")
+	}
+	return nil
 }
 
 // TeamNames are the names of all teams, in order.
@@ -134,8 +161,11 @@ func (d Directory) leave(key, but string) []Write {
 }
 
 // TeamChange is what a global admin does with a team. Key and Login are of the person it is about, as the admin saw them,
-// By the key of the admin, and Issuer the provider that signs in now.
-type TeamChange struct{ Action, Team, Key, Login, By, Issuer string }
+// By the key of the admin, and Issuer the provider that signs in now. A removal is about no person.
+type TeamChange struct {
+	Action, Team, Key, Login, By, Issuer string
+	environments                         []string // of the team, read inside the lock of a removal
+}
 
 // planTeam decides what an action on a team writes.
 func planTeam(d Directory, c TeamChange, now time.Time) ([]Write, error) {
@@ -145,11 +175,13 @@ func planTeam(d Directory, c TeamChange, now time.Time) ([]Write, error) {
 	t, exists := d.Teams[c.Team]
 	switch {
 	case !TeamName(c.Team):
-		return nil, Denial(fmt.Sprintf("%q is no name for a team", c.Team))
+		return nil, Denial(fmt.Sprintf("%q: %s", c.Team, TeamNameRule))
 	case c.Action == Make && exists:
 		return nil, Denial("there is a team " + c.Team + " already")
 	case c.Action != Make && !exists:
 		return nil, Denial("there is no team " + c.Team)
+	case c.Action == Remove:
+		return removeTeam(c, t)
 	}
 	p, known := d.People[c.Key]
 	switch {
@@ -183,9 +215,32 @@ func planTeam(d Directory, c TeamChange, now time.Time) ([]Write, error) {
 	return []Write{w}, err
 }
 
+// removeTeam keeps a team that has environments, one that is being deleted too: they would belong to nothing.
+func removeTeam(c TeamChange, t Team) ([]Write, error) {
+	if len(c.environments) > 0 {
+		return nil, Denial(fmt.Sprintf("team %s has environments, so it stays: %s; delete them first", c.Team, strings.Join(c.environments, ", ")))
+	}
+	w := teamWrite(c.Team, t)
+	w.remove = true
+	return []Write{w}, nil
+}
+
 // ChangeTeam makes what a global admin did with a team, when it still can be done.
 func ChangeTeam(k kube.Cluster, c TeamChange, now time.Time) error {
-	return Change(k, func(d Directory) ([]Write, error) { return planTeam(d, c, now) })
+	return Change(k, func(d Directory) ([]Write, error) {
+		// Inside the lock, and again on a conflict: no environment is made in the team meanwhile.
+		if c.Action == Remove && TeamName(c.Team) {
+			var list struct{ Items []kube.Namespace }
+			if err := k.In("").Get(&list, "namespaces", "-l", kube.TeamLabel+"="+c.Team); err != nil {
+				return nil, fmt.Errorf("the environments of the team can't be listed: %w", err)
+			}
+			c.environments = nil
+			for _, n := range list.Items {
+				c.environments = append(c.environments, n.Metadata.Name)
+			}
+		}
+		return planTeam(d, c, now)
+	})
 }
 
 // PickTeam sets the team that who waits asks for. wrote is false when nothing had to be written.

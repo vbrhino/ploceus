@@ -175,7 +175,7 @@ func TestEveryActionOfThePageIsAccepted(t *testing.T) {
 		}
 	}
 	// What test/e2e.sh sends.
-	sent := []string{`{"action":"create","owner":"alice"}`, `{"action":"restart","workload":"demo-api"}`, `{"action":"delete","confirm":"alpha"}`,
+	sent := []string{`{"action":"create","owner":"alice"}`, `{"action":"create","team":"blue"}`, `{"action":"restart","workload":"demo-api"}`, `{"action":"delete","confirm":"alpha"}`,
 		`{"action":"destroy","repo":"shop","confirm":"shop"}`, `{"action":"deploy","repo":"shop","ref":"main"}`,
 		`{"action":"deploy","repo":"shop","ref":""}`, `{"action":"deploy","repo":"shop"}`}
 	// What app.js sends, with the fields it names: an object such as { action: "x", repo, ref: y }, or run("x").

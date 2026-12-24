@@ -9,9 +9,17 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"sigs.k8s.io/yaml"
 )
 
 const absent = `echo 'Error from server (NotFound): namespaces "alpha" not found' >&2; exit 1`
+
+// made is the Namespace of alpha as Claim hands it on.
+func made() kube.Namespace {
+	var n kube.Namespace
+	n.Metadata.Name, n.Metadata.Labels = "alpha", map[string]string{kube.EnvLabel: "true", kube.OwnerLabel: "alice"}
+	return n
+}
 
 // server is a fake kubectl for a cluster as the server sees it. It answers for the namespace alpha as told, and the
 // first "refused" applies fail with the error. It gives the calls, what was applied, and the folder of the credentials.
@@ -48,7 +56,7 @@ const forbidden = "Error from server (Forbidden): serviceaccounts is forbidden"
 func TestCreateForTheServerMakesNoKeyAndWaitsForTheVariables(t *testing.T) {
 	calls, applied, home := server(t, absent, "0", "")
 	var out strings.Builder
-	if err := CreateIn(&out, kube.Cluster{Steady: true, OwnClock: true}, "alpha", "alice"); err != nil {
+	if err := CreateIn(&out, kube.Cluster{Steady: true, OwnClock: true}, made()); err != nil {
 		t.Fatal(err)
 	}
 	made := calls()
@@ -70,7 +78,7 @@ func TestCreateForTheServerMakesNoKeyAndWaitsForTheVariables(t *testing.T) {
 // Catches: a new environment refused to the server, whose rights in it arrive a moment after it was made.
 func TestCreateAppliesAgainUntilTheRightsAreThere(t *testing.T) {
 	calls, _, _ := server(t, absent, "2", forbidden)
-	if err := CreateIn(io.Discard, kube.Cluster{}, "alpha", "alice"); err != nil {
+	if err := CreateIn(io.Discard, kube.Cluster{}, made()); err != nil {
 		t.Fatal(err)
 	}
 	if n := strings.Count(calls(), "apply -f -"); n != 3 {
@@ -81,23 +89,119 @@ func TestCreateAppliesAgainUntilTheRightsAreThere(t *testing.T) {
 // Catches: an error that no waiting solves, repeated until the person gives up.
 func TestCreateRepeatsOnlyWhatIsForbidden(t *testing.T) {
 	calls, _, _ := server(t, absent, "2", "error: invalid manifest")
-	if err := CreateIn(io.Discard, kube.Cluster{}, "alpha", "alice"); err == nil || strings.Count(calls(), "apply -f -") != 1 {
+	if err := CreateIn(io.Discard, kube.Cluster{}, made()); err == nil || strings.Count(calls(), "apply -f -") != 1 {
 		t.Error(err, calls())
 	}
 }
 
-// Catches: whoever makes an environment again on the server drops the times that an admin gave it, or is told to run a
-// command that drops them.
-func TestCreateForTheServerKeepsTheTimesOfAnEnvironment(t *testing.T) {
-	_, applied, _ := server(t, `echo '{"metadata":{"name":"alpha","labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice"},"annotations":{"ploceus.dev/delete-after":"30d","ploceus.dev/sleep-after":"2h"}}}'`, "0", "")
-	var out strings.Builder
-	if err := CreateIn(&out, kube.Cluster{}, "alpha", "alice"); err != nil {
+// Catches: an environment that is made again gets its Namespace written, which changes its times, person or team, or a
+// command for credentials that drops the times that an admin gave it.
+func TestAnEnvironmentThatExistsKeepsItsNamespace(t *testing.T) {
+	calls, applied, _ := server(t, `echo '{"metadata":{"name":"alpha","labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice","ploceus.dev/person":"k1","ploceus.dev/team":"blue"},"annotations":{"ploceus.dev/delete-after":"30d","ploceus.dev/sleep-after":"2h"}}}'`, "0", "")
+	n, err := Claim(kube.Cluster{}, "alpha", Holder{Person: "k1", Team: "blue", Owner: "alice-renamed"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if doc := applied(); !strings.Contains(doc, `ploceus.dev/delete-after: "30d"`) || !strings.Contains(doc, `ploceus.dev/sleep-after: "2h"`) {
-		t.Errorf("applied %s", doc)
+	var out strings.Builder
+	if err := CreateIn(&out, kube.Cluster{}, n); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "--owner alice --delete-after 30d --sleep-after 2h\n") {
+	if doc, made := applied(), calls(); strings.Contains(doc, "kind: Namespace") || strings.Contains(made, "create -f -") || strings.Contains(made, "label namespace") {
+		t.Errorf("applied %s, calls %s", doc, made)
+	}
+	if !strings.Contains(out.String(), "ploceus env create alpha --owner alice --delete-after 30d --sleep-after 2h\n") {
 		t.Errorf("answer %q", out.String())
+	}
+}
+
+// Catches: an environment taken over by a name, one without a person taken, one of another team or person finished, a
+// namespace that isn't ours or is going away written into, and of two at once the second winning.
+func TestClaim(t *testing.T) {
+	mine := Holder{Person: "k1", Team: "blue", Owner: "alice"}
+	ours := func(labels, more string) string {
+		return `{"metadata":{"name":"alpha",` + more + `"labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice"` + labels + `}}}`
+	}
+	const same = `,"ploceus.dev/person":"k1","ploceus.dev/team":"blue"`
+	for name, c := range map[string]struct{ found, want string }{
+		"absent":        {"", ""},
+		"mine":          {ours(same, ""), ""},
+		"not ours":      {`{"metadata":{"name":"alpha","labels":{"ploceus.dev/person":"k1","ploceus.dev/team":"blue"}}}`, "is not a Ploceus environment"},
+		"going away":    {ours(same, `"deletionTimestamp":"2030-01-01T00:00:00Z",`), "is still being deleted"},
+		"no person":     {ours("", ""), "has no person: a cluster admin finishes it: ploceus env create alpha --owner alice"},
+		"the same name": {ours(`,"ploceus.dev/person":"k2","ploceus.dev/team":"blue"`, ""), "belongs to another person, shown as alice"},
+		"another team":  {ours(`,"ploceus.dev/person":"k1","ploceus.dev/team":"red"`, ""), "belongs to team red, not to team blue"},
+	} {
+		// Twice: found at the first look, and made by somebody else between the look and the create.
+		for _, late := range []bool{false, true} {
+			t.Run(name+map[bool]string{true: ", meanwhile"}[late], func(t *testing.T) {
+				dir := t.TempDir()
+				script := `#!/bin/sh
+cd "` + dir + `"; echo "$*" >> calls
+case "$*" in
+  *"get -o json namespace "*) [ -f there ] && cat there || { echo 'Error from server (NotFound): namespaces "alpha" not found' >&2; exit 1; };;
+  *"create -f -"*) cat > made; if [ -f later ]; then mv later there; fi; [ ! -f there ] || { echo 'Error from server (AlreadyExists): namespaces "alpha" already exists' >&2; exit 1; };;
+esac`
+				file := "there"
+				if late {
+					file = "later"
+				}
+				for name, text := range map[string]string{"kubectl": script, file: c.found} {
+					if text != "" {
+						if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o700); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+				n, err := Claim(kube.Cluster{}, "alpha", mine)
+				if c.want == "" && (err != nil || n.Metadata.Labels[kube.PersonLabel] != "k1" || n.Metadata.Labels[kube.TeamLabel] != "blue" || n.Metadata.Name != "alpha") {
+					t.Fatalf("%+v %v", n, err)
+				}
+				if c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+					t.Fatalf("%v", err)
+				}
+				made, _ := os.ReadFile(filepath.Join(dir, "made"))
+				if tried := c.found == "" || late; tried != (len(made) > 0) {
+					t.Errorf("made %s", made)
+				}
+				if len(made) > 0 && (!strings.Contains(string(made), "kind: Namespace") || strings.Contains(string(made), "kind: RoleBinding")) {
+					t.Errorf("made %s", made)
+				}
+			})
+		}
+	}
+}
+
+// Catches: a Namespace made for nobody, or without a team, which nobody could ever finish or take out of a team.
+func TestAClaimIsForAPersonInATeam(t *testing.T) {
+	calls, _, _ := server(t, absent, "0", "")
+	for _, h := range []Holder{{Team: "blue"}, {Person: "k1"}} {
+		if _, err := Claim(kube.Cluster{}, "alpha", h); err == nil {
+			t.Errorf("%+v", h)
+		}
+	}
+	if made := calls(); made != "" {
+		t.Errorf("calls %s", made)
+	}
+}
+
+// Catches: a name that reads as a number or a truth, which Kubernetes refuses as a label.
+func TestNamesInTheTemplate(t *testing.T) {
+	for _, name := range []string{"123", "true", "1e5"} {
+		namespace, _, err := render(values{NS: "alpha", Owner: name, Person: name, Team: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n struct {
+			Metadata struct{ Labels map[string]any }
+		}
+		if err := yaml.Unmarshal(namespace, &n); err != nil {
+			t.Fatal(err)
+		}
+		for _, label := range []string{kube.OwnerLabel, kube.PersonLabel, kube.TeamLabel} {
+			if n.Metadata.Labels[label] != name {
+				t.Errorf("%s: %s is %#v", name, label, n.Metadata.Labels[label])
+			}
+		}
 	}
 }

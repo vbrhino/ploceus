@@ -146,10 +146,23 @@ type Write struct {
 	Fields     map[string]string
 	Null       []string // fields that a change takes away, in the same patch as Fields
 	version    string   // empty: make it
+	remove     bool     // take the object away, as it was read
 }
 
 // The server is one process. Without this two who ask at once would both find room for one more.
 var changing sync.Mutex
+
+// Hold gives do everybody as just read, and keeps every change of this server out until it returns. do changes nothing
+// here: Change, Decide, NewSession and the others would wait for do to end, for ever.
+func Hold(k kube.Cluster, do func(Directory) error) error {
+	changing.Lock()
+	defer changing.Unlock()
+	d, err := Read(k)
+	if err != nil {
+		return err
+	}
+	return do(d)
+}
 
 // Change reads, lets decide choose, and writes; on a conflict all three again. decide has no side effects.
 func Change(k kube.Cluster, decide func(Directory) ([]Write, error)) error {
@@ -190,16 +203,29 @@ type removal struct{ name, version string }
 // remove takes away an object that nobody counts any more. One that changed since it was read stays, and no failure
 // stops what it came along with: the next one tries again.
 func remove(k kube.Cluster, r removal) {
-	options, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]string{"resourceVersion": r.version}})
-	if err == nil {
-		_, err = k.Run(options, "delete", "--raw", "/api/v1/namespaces/"+Namespace+"/configmaps/"+r.name, "-f", "-")
-	}
+	err := deletion(k, r.name, r.version)
 	if err != nil && !strings.Contains(err.Error(), "(Conflict)") && !strings.Contains(err.Error(), "(NotFound)") {
 		fmt.Fprintln(os.Stderr, "an expired request isn't removed:", err)
 	}
 }
 
+// deletion removes an object only while it is as it was read.
+func deletion(k kube.Cluster, name, version string) error {
+	options, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]string{"resourceVersion": version}})
+	if err == nil {
+		_, err = k.Run(options, "delete", "--raw", "/api/v1/namespaces/"+Namespace+"/configmaps/"+name, "-f", "-")
+	}
+	return err
+}
+
 func write(k kube.Cluster, w Write) error {
+	if w.remove {
+		err := deletion(k, w.Name, w.version)
+		if err != nil && (strings.Contains(err.Error(), "(Conflict)") || strings.Contains(err.Error(), "(NotFound)")) {
+			return kube.ErrChanged
+		}
+		return err
+	}
 	meta := map[string]any{"name": w.Name, "labels": map[string]string{label: w.Kind}}
 	change := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": w.Fields}
 	args, stdin := []string{"create", "-f", "-"}, true

@@ -1,7 +1,9 @@
 package kube
 
 const (
-	OwnerLabel       = "ploceus.dev/owner"
+	OwnerLabel       = "ploceus.dev/owner"  // a name to show
+	PersonLabel      = "ploceus.dev/person" // the key of who it belongs to, of one that the server made
+	TeamLabel        = "ploceus.dev/team"   // and the team
 	EnvLabel         = "ploceus.dev/env"
 	SleepAnnotation  = "ploceus.dev/sleep-after"
 	DeleteAnnotation = "ploceus.dev/delete-after"

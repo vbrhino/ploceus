@@ -17,6 +17,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
+	"github.com/vbrhino/ploceus/internal/people"
 )
 
 // Catches: a route that is served around allowed, or a list that shows what allowed refuses.
@@ -322,7 +323,7 @@ func TestTheServerDeletesWithoutALaptop(t *testing.T) {
 // because others already wait for the cluster; or calls without a time limit that keep its place for ever.
 func TestTheServerMakesAnEnvironmentBesideTheQuestions(t *testing.T) {
 	calls := cluster(t, noBeta...)
-	s := served()
+	s := inBlue()
 	s.recent.kept = time.Hour
 	ask(s, "GET", "/api/environments/beta", "")
 	calls()
@@ -350,7 +351,7 @@ func TestTheServerMakesAnEnvironmentBesideTheQuestions(t *testing.T) {
 // Catches: new environments without a limit, each with kubectl processes that may wait for minutes.
 func TestOnlyAFewEnvironmentsAreMadeAtATime(t *testing.T) {
 	calls := cluster(t, noBeta...)
-	s := served()
+	s := inBlue()
 	for range atOnce {
 		free, err := s.making.slot(context.Background())
 		if err != nil {
@@ -364,16 +365,39 @@ func TestOnlyAFewEnvironmentsAreMadeAtATime(t *testing.T) {
 	}
 }
 
-// noBeta are the cases of a cluster where the environment beta can be made.
+// noBeta are the cases of a cluster where the environment beta can be made: by bea, the admin, in team blue, which the
+// lock reads from the cluster.
 var noBeta = []string{`*"get -o json namespace beta"*) echo 'Error from server (NotFound): namespaces "beta" not found' >&2; exit 1;;`,
-	`*"get -o json configmap ploceus-policy"*) echo '{"data":{}}';;`}
+	`*"get -o json configmap ploceus-policy"*) echo '{"data":{}}';;`,
+	`*"get -o json configmaps -l ploceus.dev/people"*) echo '` + blueList("bea", "approved", "") + `';;`}
+
+// blueList is what the lock reads: bea with that name and state, who is no global admin when she has a role of her own.
+func blueList(login, state, role string) string {
+	object := func(name, kind, data string) string {
+		return `{"metadata":{"name":"` + name + `","resourceVersion":"1","labels":{"ploceus.dev/people":"` + kind + `"}},"data":{` + data + `}}`
+	}
+	admins, entry := `"`+bea+`":"{}"`, ""
+	if role != "" {
+		admins = ""
+		if role != "none" {
+			entry = `"` + bea + `":"{\"role\":\"` + role + `\"}"`
+		}
+	}
+	return `{"items":[` + object("person-"+bea, "person", `"issuer":"`+issuer+`","subject":"1","login":"`+login+`","state":"`+state+`"`) + `,` +
+		object("admins", "admins", admins) + `,` + object("team-blue", "team", entry) + `]}`
+}
+
+// inBlue is a server that sees team blue at the door too.
+func inBlue() *Service {
+	return with(func(d *people.Directory) { d.Teams = map[string]people.Team{"blue": {}} }, &notes{})
+}
 
 // create asks for the environment beta and waits no longer than told.
 func create(s *Service, within time.Duration) *httptest.ResponseRecorder {
 	ctx, leave := context.WithTimeout(context.Background(), within)
 	defer leave()
 	res := httptest.NewRecorder()
-	Mux(s.Routes()).ServeHTTP(res, request("POST", "/api/environments/beta", strings.NewReader(`{"action":"create","owner":"bob"}`)).WithContext(ctx))
+	Mux(s.Routes()).ServeHTTP(res, request("POST", "/api/environments/beta", strings.NewReader(`{"action":"create","team":"blue"}`)).WithContext(ctx))
 	return res
 }
 

@@ -313,6 +313,21 @@ func (s *Service) pickTeam(ctx context.Context, in inPick) (Empty, error) {
 	default:
 		return Empty{}, Problem{http.StatusForbidden, notApproved}
 	}
+	// Told from what is kept, before a place is taken: one account that waits mustn't take them all.
+	d, err := s.directory()
+	if err != nil {
+		return Empty{}, err
+	}
+	switch _, exists := d.Teams[in.Team]; {
+	case !exists:
+		return Empty{}, Problem{http.StatusBadRequest, "there is no such team; pick another one"}
+	case d.People[a.who.Key].Team == in.Team:
+		return Empty{}, Problem{http.StatusBadRequest, "you ask for team " + in.Team + " already"}
+	}
+	if _, busy := s.picking.LoadOrStore(a.who.Key, true); busy {
+		return Empty{}, Problem{http.StatusServiceUnavailable, "your choice is still being written; try again"}
+	}
+	defer s.picking.Delete(a.who.Key)
 	defer s.signIns.Add(-1)
 	if s.signIns.Add(1) > signInsAtOnce {
 		return Empty{}, Problem{http.StatusServiceUnavailable, "many are signing in at once; try again"}
@@ -320,6 +335,8 @@ func (s *Service) pickTeam(ctx context.Context, in inPick) (Empty, error) {
 	if err := written("choice", s.People.PickTeam(settings.Issuer, a.who.Key, in.Team, time.Now())); err != nil {
 		return Empty{}, err
 	}
-	s.note("team", "done", a.who.Login, a.who.Key)
+	if s.Audit != nil {
+		s.Audit.Note(audit.Entry{Who: a.who.Login, ID: a.who.Key, Checked: true, Action: "team", Team: in.Team, Outcome: "done"})
+	}
 	return Empty{}, nil
 }

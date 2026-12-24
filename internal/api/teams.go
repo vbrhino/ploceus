@@ -17,7 +17,7 @@ import (
 // Team is a team with who has a role in it.
 type Team struct {
 	Name    string     `json:"name"`
-	Members []Teammate `json:"members" doc:"those who are approved, by name"`
+	Members []Teammate `json:"members" doc:"those who are approved or blocked, by name"`
 }
 
 // Teammate is a person in a team.
@@ -25,6 +25,19 @@ type Teammate struct {
 	Key  string `json:"key"`
 	Name string `json:"name"`
 	Role string `json:"role" enum:"member,admin"`
+	// Their role counts for nothing until an unblock.
+	Blocked bool `json:"blocked,omitempty"`
+}
+
+type inTeamName struct {
+	Team string `path:"team" json:"-" audit:"team"`
+}
+
+func (in inTeamName) check() error {
+	if !people.TeamName(in.Team) {
+		return Problem{http.StatusBadRequest, people.TeamNameRule}
+	}
+	return nil
 }
 
 type inTeam struct {
@@ -34,8 +47,8 @@ type inTeam struct {
 }
 
 func (in inTeam) check() error {
-	if !people.TeamName(in.Team) {
-		return Problem{http.StatusBadRequest, `a team has a name as an environment has, and not "all"`}
+	if err := (inTeamName{in.Team}).check(); err != nil {
+		return err
 	}
 	return inPerson{Key: in.Person}.check()
 }
@@ -56,7 +69,7 @@ func (s *Service) ofATeam(r Route) Route {
 			if err != nil {
 				return "", err
 			}
-			if _, known := d.People[person]; !known {
+			if _, known := d.People[person]; !known && r.Action != people.Remove {
 				return "", noSuchPerson
 			}
 			if _, exists := d.Teams[name]; !exists && r.Action != people.Make {
@@ -84,11 +97,15 @@ func (s *Service) teams(context.Context, None) ([]Team, error) {
 	list := []Team{}
 	for _, name := range d.TeamNames() {
 		team := Team{Name: name, Members: []Teammate{}}
-		for key, role := range d.Teams[name].Roles {
-			if p := d.People[key]; p.Issuer == settings.Issuer {
-				team.Members = append(team.Members, Teammate{key, p.Login, role})
+		add := func(roles map[string]string, blocked bool) {
+			for key, role := range roles {
+				if p := d.People[key]; p.Issuer == settings.Issuer {
+					team.Members = append(team.Members, Teammate{key, p.Login, role, blocked})
+				}
 			}
 		}
+		add(d.Teams[name].Roles, false)
+		add(d.Teams[name].Blocked, true)
 		slices.SortFunc(team.Members, func(a, b Teammate) int { return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Key, b.Key)) })
 		list = append(list, team)
 	}
@@ -101,4 +118,10 @@ func (s *Service) changeTeam(action string) func(context.Context, inTeam) (Empty
 			return s.People.ChangeTeam(people.TeamChange{Action: action, Team: in.Team, Key: in.Person, Login: in.Login, By: by, Issuer: issuer}, time.Now())
 		})
 	}
+}
+
+func (s *Service) removeTeam(ctx context.Context, in inTeamName) (Empty, error) {
+	return Empty{}, s.global(ctx, "change of the team", func(by, issuer string) error {
+		return s.People.ChangeTeam(people.TeamChange{Action: people.Remove, Team: in.Team, By: by, Issuer: issuer}, time.Now())
+	})
 }

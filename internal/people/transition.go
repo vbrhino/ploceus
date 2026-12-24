@@ -191,13 +191,17 @@ func (d Directory) approve(person Write, p Person, c Decision, now time.Time) ([
 	return append(append(writes, d.leave(p.Key, team)...), person), nil
 }
 
-// block takes the right of a global admin away first: stopped there, they are in and no admin, and blocking again
+// block takes away what was left behind for who isn't approved, such as the role of an approval that stopped halfway,
+// which an unblock would make count. And it takes the right of a global admin away first: stopped there, they are in and no admin, and blocking again
 // finishes it. The other way round the right would come back with an unblock. Who asks is an admin and somebody else,
 // so one remains.
 func (d Directory) block(person Write, p Person) []Write {
 	var writes []Write
 	if _, named := d.grants[p.Key]; named {
 		writes = append(writes, Write{Name: kindAdmins, Kind: kindAdmins, version: d.adminsVersion, Null: []string{p.Key}})
+	}
+	if p.State != Approved {
+		writes = append(writes, d.leave(p.Key, "")...)
 	}
 	return append(writes, person)
 }

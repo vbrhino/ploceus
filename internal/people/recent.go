@@ -83,6 +83,9 @@ func (c *Cache) drop() {
 	c.at, c.asking = time.Time{}, nil
 }
 
+// Hold is that of this package: do gets what was just read, never what is kept.
+func (c *Cache) Hold(do func(Directory) error) error { return Hold(c.K, do) }
+
 // NewSession is that of this package, after which the next read asks again.
 func (c *Cache) NewSession(issuer, subject, login string, logged bool, now time.Time) (string, error) {
 	token, err := NewSession(c.K, issuer, subject, login, logged, now)

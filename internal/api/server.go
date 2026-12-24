@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 
@@ -16,6 +18,8 @@ import (
 	"github.com/vbrhino/ploceus/internal/fetch"
 	"github.com/vbrhino/ploceus/internal/jobs"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/lifetime"
+	"github.com/vbrhino/ploceus/internal/people"
 	"sigs.k8s.io/yaml"
 )
 
@@ -51,6 +55,99 @@ func (s *Service) listed(ctx context.Context) ([]Item, error) {
 		}
 		return items, nil
 	})
+}
+
+// ofANewOne tells whether who asks can make an environment in the team that they name. Its environment need not exist.
+func (s *Service) ofANewOne(r Route) Route {
+	read := r.read
+	r.read = func(req *http.Request, body json.RawMessage) (call, error) {
+		c, err := read(req, body)
+		if err != nil {
+			return c, err
+		}
+		team, owner := c.team, c.what
+		c.there = func(ctx context.Context) (string, error) {
+			if owner != "" { // without one there is a team: the check of the input asks for either
+				return "", Problem{http.StatusBadRequest, "leave out the owner: an environment that is made here belongs to who signed in"}
+			}
+			settings, err := s.settings()
+			if err != nil {
+				return "", err
+			}
+			d, err := s.directory()
+			if err != nil {
+				return "", err
+			}
+			if _, exists := d.Teams[team]; !exists {
+				return "", Problem{http.StatusBadRequest, "there is no team " + team + "; pick another one"}
+			}
+			// Who isn't approved is refused already; that is written down with the team that they named.
+			a, _ := ctx.Value(askedKey{}).(asked)
+			if a.who.State != "" {
+				return "", nil
+			}
+			return "", mayMake(d, a.who.Key, team, settings.Issuer)
+		}
+		return c, nil
+	}
+	return r
+}
+
+// mayMake is people.Directory.MayMake as an answer.
+func mayMake(d people.Directory, key, team, issuer string) error {
+	var denied people.Denial
+	switch err := d.MayMake(key, team, issuer); {
+	case errors.As(err, &denied):
+		return Problem{http.StatusBadRequest, err.Error()}
+	case err != nil:
+		return Problem{http.StatusForbidden, notApproved}
+	}
+	return nil
+}
+
+// createHere makes an environment for who asks. The Namespace, which says whose it is, is made under the lock of the
+// people and on what was just read: not in a team that was removed meanwhile, and not by who lost their place in it. The
+// rest, which can wait minutes for variables, comes after.
+func (s *Service) createHere(ctx context.Context, in inCreate) (Output, error) {
+	settings, err := s.settings()
+	if err != nil {
+		return Output{}, err
+	}
+	k, err := s.keeper()
+	if err != nil {
+		return Output{}, err
+	}
+	a, _ := ctx.Value(askedKey{}).(asked)
+	var n kube.Namespace
+	read := false
+	err = s.People.Hold(func(d people.Directory) error {
+		read = true
+		if err := mayMake(d, a.who.Key, in.Team, settings.Issuer); err != nil {
+			return err
+		}
+		n, err = lifetime.Claim(k, in.NS, lifetime.Holder{Person: a.who.Key, Team: in.Team, Owner: ownerName(d.People[a.who.Key].Login, a.who.Key)})
+		return err
+	})
+	if err != nil {
+		if !read {
+			fmt.Fprintln(os.Stderr, "the people can't be read:", err)
+			return Output{}, Problem{http.StatusServiceUnavailable, "who may sign in can't be read; try again"}
+		}
+		return Output{}, err
+	}
+	return output(func(out io.Writer) error { return lifetime.CreateIn(out, k, n) })
+}
+
+// ownerName makes a name at the provider fit a label and a command line. It is only shown: rights go by the key.
+func ownerName(login, key string) string {
+	name := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(login))
+	name = strings.Trim(name[:min(len(name), 40)], "-")
+	return cmp.Or(name, key)
 }
 
 // deployHere starts the deploy of a repository of the catalog in a Job.
@@ -151,7 +248,10 @@ func (s *Service) inEnvironmentOnly(r Route) Route {
 			return c, err
 		}
 		ns, run := req.PathValue("ns"), c.run
-		c.there = func(ctx context.Context) (string, error) { return "", mayNotLook(ns, s.isEnvironment(ctx, ns)) }
+		c.there = func(ctx context.Context) (string, error) {
+			team, err := s.isEnvironment(ctx, ns)
+			return team, mayNotLook(ns, err)
+		}
 		if changes {
 			// Each change starts kubectl processes too. The wait ends with the request; a change that began goes on.
 			c.hold = func(ctx context.Context) (func(), error) { return s.turn(ctx, &s.recent) }
@@ -165,26 +265,28 @@ func (s *Service) inEnvironmentOnly(r Route) Route {
 	return r
 }
 
-func (s *Service) isEnvironment(ctx context.Context, ns string) error {
+// isEnvironment says that ns is one, and which team its label names: none for one from before.
+func (s *Service) isEnvironment(ctx context.Context, ns string) (team string, err error) {
 	missing := Problem{http.StatusNotFound, fmt.Sprintf("there is no environment %q", ns)}
 	if !kube.EnvironmentName(ns) {
-		return missing
+		return "", missing
 	}
-	managed, err := s.recent.get(ctx, "is/"+ns, func(ctx context.Context) (any, error) {
+	kept, err := s.recent.get(ctx, "is/"+ns, func(ctx context.Context) (any, error) {
 		k, err := s.admin(ctx)
 		if err != nil {
-			return false, err
+			return kube.Namespace{}, err
 		}
 		var n kube.Namespace
 		if err := k.Get(&n, "namespace", ns); err != nil && !strings.Contains(err.Error(), "NotFound") {
-			return false, err
+			return kube.Namespace{}, err
 		}
-		return n.Managed(), nil
+		return n, nil
 	})
-	if err == nil && managed != true {
-		return missing
+	n, _ := kept.(kube.Namespace)
+	if err == nil && !n.Managed() {
+		return "", missing
 	}
-	return err
+	return n.Metadata.Labels[kube.TeamLabel], err
 }
 
 // mayNotLook tells what to do about an environment that was made without the RoleBinding of the server.

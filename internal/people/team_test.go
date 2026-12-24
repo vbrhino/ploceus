@@ -60,7 +60,7 @@ func TestPlanTeam(t *testing.T) {
 	}{
 		"make":                 {Approved, "", Make, "green", "n2", alice, TeamAdmin, 1},
 		"make one that exists": {Approved, "", Make, "blue", "n2", alice, "there is a team blue already", 0},
-		"make all":             {Approved, "", Make, "all", "n2", alice, `"all" is no name for a team`, 0},
+		"make all":             {Approved, "", Make, "all", "n2", alice, `"all": ` + TeamNameRule, 0},
 		"add a member":         {Approved, "", MakeMember, "blue", "n2", alice, Member, 1},
 		"add an admin":         {Approved, "", MakeAdmin, "blue", "n2", alice, TeamAdmin, 1},
 		"raise":                {Approved, Member, MakeAdmin, "blue", "n2", alice, TeamAdmin, 1},
@@ -351,5 +351,130 @@ func TestOrphanedTeams(t *testing.T) {
 	}
 	if got := d.Orphaned(Key(GitHub, "2"), GitHub); strings.Join(got, ",") != "blue" {
 		t.Error(got)
+	}
+}
+
+// Catches: a team gone that still has environments, one being deleted included; "removed" while it is there; and a
+// team that changed since it was read taken away without a second look.
+func TestATeamThatCantBeRemoved(t *testing.T) {
+	alice := Key(GitHub, "1001")
+	for name, c := range map[string]struct {
+		change       func(*cluster)
+		by, team     string
+		want         string
+		stays        bool
+		denied       bool
+		wantedWrites int
+	}{
+		"empty":             {nil, alice, "blue", "", false, false, 1},
+		"environments":      {func(c *cluster) { c.Used = []string{"alpha", "beta"} }, alice, "blue", "team blue has environments, so it stays: alpha, beta; delete them first", true, true, 0},
+		"no list":           {func(c *cluster) { c.Broken = "namespaces" }, alice, "blue", "the environments of the team can't be listed", true, false, 0},
+		"delete fails":      {func(c *cluster) { c.Fail = map[int]string{1: "Error from server (Forbidden): no"} }, alice, "blue", "(Forbidden)", true, false, 1},
+		"changed meanwhile": {func(c *cluster) { c.Meanwhile = map[int]map[string]stored{1: {"team-blue": {kindTeam, 2, nil}}} }, alice, "blue", "", false, false, 2},
+		"no such team":      {nil, alice, "gren", "there is no team gren", true, true, 0},
+		"by no admin":       {nil, Key(GitHub, "2"), "blue", OnlyAdmins, true, true, 0},
+	} {
+		in := teams(Approved, map[string]string{"1001": TeamAdmin})
+		if c.change != nil {
+			c.change(&in)
+		}
+		k, state, _ := fake(t, in)
+		err := ChangeTeam(k, TeamChange{Action: Remove, Team: c.team, By: c.by, Issuer: GitHub}, now)
+		var denied Denial
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) || errors.As(err, &denied) != c.denied {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, is := state().Objects["team-blue"]; is != c.stays || state().Writes != c.wantedWrites {
+			t.Errorf("%s: there %v, %d writes", name, is, state().Writes)
+		}
+	}
+}
+
+// Catches: a role that an approval stopped halfway left behind, which counts after a block and an unblock, also in the
+// second team; the person written first, so that stopped there the role stays; the roles of who was approved lost by a
+// block; and an approval that leaves the entry in one of two other teams.
+func TestWhatABlockAndAnApprovalTakeAway(t *testing.T) {
+	bob, alice := Key(GitHub, "2"), Key(GitHub, "1001")
+	two := func(state string) cluster {
+		c := teams(state, map[string]string{"1001": TeamAdmin, "2": TeamAdmin})
+		c.Objects["team-green"] = team(map[string]string{"2": Member})
+		return c
+	}
+	for state, kept := range map[string]bool{Waiting: false, Refused: false, Approved: true} {
+		k, st, calls := fake(t, two(state))
+		if err := Decide(k, Decision{Action: Block, Key: bob, Login: "n2", By: alice, Issuer: GitHub}, now); err != nil {
+			t.Fatal(state, err)
+		}
+		for _, name := range []string{"team-blue", "team-green"} {
+			if _, is := st().Objects[name].Data[bob]; is != kept {
+				t.Errorf("%s: %s: %v", state, name, is)
+			}
+		}
+		if made := calls(); !kept && strings.Index(made, "patch configmap person-"+bob) < strings.Index(made, "patch configmap team-green") {
+			t.Errorf("%s: %s", state, made)
+		}
+		d, err := Read(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if blue := d.Teams["blue"]; kept != (blue.Blocked[bob] == TeamAdmin) || blue.Roles[bob] != "" {
+			t.Errorf("%s: %v %v", state, blue.Roles, blue.Blocked)
+		}
+	}
+	k, st, _ := fake(t, two(Waiting))
+	if err := Decide(k, Decision{Action: Approve, Key: bob, Login: "n2", By: alice, Issuer: GitHub}, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"team-blue", "team-green"} {
+		if _, is := st().Objects[name].Data[bob]; is {
+			t.Errorf("approved with an entry in %s", name)
+		}
+	}
+}
+
+// Catches: a role or a pick for a person of a provider that doesn't sign in any more, their entry then stuck for good,
+// and an entry that doesn't say who made it.
+func TestAPersonOfAnotherProvider(t *testing.T) {
+	const other = "http://other.test"
+	alice, dan := Key(GitHub, "1001"), Key(other, "7")
+	for state, action := range map[string]string{Approved: MakeMember, Waiting: "pick"} {
+		c := teams(Approved, map[string]string{"1001": TeamAdmin})
+		name, o := person(other, "7", state)
+		c.Objects[name] = o
+		c.Objects["team-green"] = stored{kindTeam, 1, map[string]string{dan: `{"role":"member"}`}}
+		k, st, _ := fake(t, c)
+		login := o.Data["login"]
+		if action == "pick" {
+			if _, err := PickTeam(k, GitHub, dan, "blue", now); err == nil || st().Writes != 0 {
+				t.Error("pick:", err, st().Writes)
+			}
+			continue
+		}
+		change := TeamChange{Action: action, Team: "blue", Key: dan, Login: login, By: alice, Issuer: GitHub}
+		if err := ChangeTeam(k, change, now); err == nil || !strings.Contains(err.Error(), "can't have a role") || st().Writes != 0 {
+			t.Error("role:", err, st().Writes)
+		}
+		change.Action, change.Team = Drop, "green"
+		if err := ChangeTeam(k, change, now); err != nil {
+			t.Error("drop:", err)
+		}
+		if _, is := st().Objects["team-green"].Data[dan]; is {
+			t.Error("still in it")
+		}
+	}
+	in := teams(Approved, nil)
+	name, o := person(other, "7", Approved)
+	in.Objects[name] = o
+	in.Objects["team-blue"] = stored{kindTeam, 1, map[string]string{dan: `{"role":"member"}`}}
+	mixed, _, _ := fake(t, in)
+	if d, err := Read(mixed); err != nil || !errors.Is(d.MayMake(dan, "blue", GitHub), ErrNotApproved) {
+		t.Error("an environment for who can't sign in:", err)
+	}
+	k, st, _ := fake(t, teams(Approved, nil))
+	if err := ChangeTeam(k, TeamChange{Action: Make, Team: "green", Key: Key(GitHub, "2"), Login: "n2", By: alice, Issuer: GitHub}, now); err != nil {
+		t.Fatal(err)
+	}
+	if entry := st().Objects["team-green"].Data[Key(GitHub, "2")]; !strings.Contains(entry, `"by":"`+alice+`"`) {
+		t.Error(entry)
 	}
 }

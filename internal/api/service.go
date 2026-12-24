@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/vbrhino/ploceus/internal/jobs"
@@ -28,6 +29,7 @@ type Service struct {
 	People  *people.Cache
 	Login   func() (login.Settings, error)
 	signIns atomic.Int32
+	picking sync.Map // the keys of who picks a team right now
 	recent  recent
 	kept    jobs.Logs // the logs of ended containers of the Jobs
 	making  recent    // only its slots: a new environment may wait minutes for its variables
@@ -68,6 +70,7 @@ func (s *Service) Routes() []Route {
 		route(admins(teamed(people.MakeAdmin, "Make somebody an admin of a team")), s.changeTeam(people.MakeAdmin)),
 		route(admins(teamed(people.MakeMember, "Make somebody a member of a team")), s.changeTeam(people.MakeMember)),
 		route(admins(teamed(people.Drop, "Take somebody out of a team")), s.changeTeam(people.Drop)),
+		route(admins(teamed(people.Remove, "Remove a team that has no environments")), s.removeTeam),
 		route(get("/api/catalog", "Repositories that can be deployed"), s.catalog),
 		route(onLaptop(get("/api/branches", "Branches of a repository")), s.branches),
 		route(get("/api/environments", "All environments"), s.environments),
@@ -75,7 +78,7 @@ func (s *Service) Routes() []Route {
 		route(get(environment+"/logs/{name}", "Last log lines of a workload"), s.logs),
 		route(get(environment+"/yaml/{kind}/{name}", "YAML of a workload or a volume, never of a secret"), s.yaml),
 		route(get(environment+"/deploylog/{repo}", "Output of the last deploy of a repository: that of this machine, on the server that of the Job of its last deploy, empty when that ran elsewhere"), s.deployLog),
-		route(post("create", "Create the environment"), s.create),
+		route(post("create", "Create the environment; on the server in a team, on your own machine for an owner"), s.create),
 		route(post("persist", "Never sleep or delete it"), s.persist(true)),
 		route(post("unpersist", "Let it sleep and be deleted again"), s.persist(false)),
 		route(post("extend", "Call off an announced deletion"), s.extend),
@@ -107,7 +110,7 @@ func (s *Service) Routes() []Route {
 			case rows[i].Laptop:
 				rows[i].read = elsewhere(rows[i].Action)
 			case rows[i].Action == "create": // its environment need not exist yet
-				rows[i] = s.inItsOwnTime(rows[i])
+				rows[i] = s.inItsOwnTime(s.ofANewOne(rows[i]))
 			case strings.Contains(rows[i].Path, "{ns}"):
 				rows[i] = s.inEnvironmentOnly(rows[i])
 			case strings.Contains(rows[i].Path, "{key}"):
@@ -147,13 +150,18 @@ type inDeployLog struct {
 	Repo string `path:"repo" json:"-"`
 }
 
+// inCreate is of both: a laptop names an owner, the server a team.
 type inCreate struct {
 	inEnvironment
-	Owner string `json:"owner" audit:"what"`
+	Owner string `json:"owner,omitempty" doc:"on your own machine; the server takes who signed in" audit:"what"`
+	Team  string `json:"team,omitempty" doc:"on the server: a team that you are in" audit:"team"`
 }
 
 func (in inCreate) check() error {
-	if !kube.NamePattern.MatchString(in.Owner) {
+	switch {
+	case in.Owner == "" && in.Team == "":
+		return Problem{http.StatusBadRequest, "give a team, or on your own machine an owner"}
+	case in.Owner != "" && !kube.NamePattern.MatchString(in.Owner):
 		return Problem{http.StatusBadRequest, "invalid owner"}
 	}
 	return nil
@@ -355,17 +363,14 @@ func output(do func(io.Writer) error) (Output, error) {
 	return Output{out.String()}, nil
 }
 
-func (s *Service) create(_ context.Context, in inCreate) (Output, error) {
-	return output(func(out io.Writer) error {
-		if s.Laptop != nil {
-			return lifetime.Create(out, in.NS, in.Owner, nil)
-		}
-		k, err := s.keeper()
-		if err != nil {
-			return err
-		}
-		return lifetime.CreateIn(out, k, in.NS, in.Owner)
-	})
+func (s *Service) create(ctx context.Context, in inCreate) (Output, error) {
+	if s.Laptop == nil {
+		return s.createHere(ctx, in)
+	}
+	if in.Owner == "" {
+		return Output{}, Problem{http.StatusBadRequest, "invalid owner"}
+	}
+	return output(func(out io.Writer) error { return lifetime.Create(out, in.NS, in.Owner, nil) })
 }
 
 func (s *Service) persist(on bool) func(context.Context, inEnvironment) (Output, error) {

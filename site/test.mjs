@@ -244,7 +244,7 @@ Object.assign(model, { dialog: (title, submit, onsubmit, ...content) => { dialog
 vm.runInContext(piece("const envSelect", "// An environment that the server may not") + piece("const rule", "/* Panels slide"), model);
 const create = async cluster => {
   Object.assign(state, { cluster });
-  model.newDialog();
+  await model.newDialog();
   await dialog.onsubmit();
   return dialog.content.flatMap(texts).join("|");
 };
@@ -255,13 +255,35 @@ assert((await create(true)).includes("No credentials are made here"));
 assert.equal(stored.owner, undefined, "the name on the server");
 assert(!(await create(false)).includes("No credentials"));
 assert.equal(stored.owner, "alice", "the laptop remembers the owner"); // or the check above proves nothing
-// Catches: an owner that the page doesn't take from who signed in, as GitHub writes the name.
-Object.assign(state, { cluster: true, me: { login: "Bea-B" } });
-const fields = [];
-Object.assign(model, { el: (tag, props, ...children) => { const e = element(tag, props, ...children); if (tag === "input") fields.push(e); return e; } });
-model.newDialog();
-assert.equal(fields.at(-1).value, "bea-b");
-Object.assign(model, { el: element });
+// Catches: the server's dialog asking for an owner, or sending one or no team, offering the teams of when the page was
+// opened, or a button that makes nothing for who is in no team; and the laptop's dialog without its owner.
+const sent = [], fields = [];
+let teamsNow = ["blue", "green"];
+Object.assign(model, { api: async path => { assert.equal(path, "me"); return { login: "Bea-B", teams: teamsNow }; }, act: async (ns, body) => sent.push(body),
+  el: (tag, props, ...children) => { const e = element(tag, props, ...children); if (tag === "input" || tag === "select") fields.push(e); return e; }, fail: e => { throw e; } });
+let submit;
+let raw; // as el() gets it: it drops null, false and "", and prints a 0
+model.dialog = (title, submit_, onsubmit, ...content) => { raw = content; submit = submit_; dialog = { onsubmit, content: content.filter(Boolean) }; };
+Object.assign(state, { cluster: true, me: { login: "Bea-B", teams: ["old"] } });
+await model.newDialog();
+const select = fields.find(f => f.children.length);
+assert.deepEqual(select.children.map(o => o.value), ["blue", "green"]);
+assert.equal(fields.length, 2, "a name and a team");
+[fields[0].value, select.value] = ["mine", "green"];
+await dialog.onsubmit();
+assert.equal(JSON.stringify(sent), '[{"action":"create","team":"green"}]');
+assert(submit);
+teamsNow = undefined;
+await model.newDialog();
+assert(!submit && dialog.content.flatMap(texts).join("|").includes("You are in no team"), dialog.content.flatMap(texts).join("|"));
+// Catches: a stray "0" in the dialog, and a field that submits on Enter what has no team.
+assert(!raw.includes(0) && !dialog.content.flatMap(texts).includes("Name"), String(raw));
+Object.assign(state, { cluster: false });
+fields.length = 0;
+await model.newDialog();
+assert.equal(fields.at(-1).value, "alice", "the owner of the laptop");
+assert(!raw.includes(0), String(raw));
+Object.assign(model, { el: element, api: answers });
 model.$ = () => box; // as before
 
 // Signing in, by app.js itself, in a page that only keeps what it is told.
@@ -406,6 +428,22 @@ v = await visit("", { session: "s", answer: picks, wait: (next, ms, { page }) =>
 assert.deepEqual(choices[0].children.map(o => o.value), ["", "blue", "green"]);
 assert.deepEqual(v.sent.filter(s => s[2]).map(s => s.slice(0, 1).concat(s[2])), [["/api/me", '{"team":"blue"}']]);
 assert.deepEqual([choices[1] === choices[0], choices[2] === choices[0], choices[3] === choices[0], choices[3]?.value], [true, true, false, "green"]);
+// Catches: a pick that fails and leaves the choice showing what nobody keeps, without a word.
+const unpicked = () => [200, { ...picking, team: undefined }], failing = { me: unpicked() }, tried = [], told_ = [];
+v = await visit("", { session: "s", answer: failing, wait: (next, ms, { page }) => {
+  if (ms !== 10000) return;
+  tried.push(chosen(page.$("app")));
+  if (tried.length === 1) {
+    page.fail = e => e && told_.push(e.message);
+    failing.me = [503, "the choice can't be written down; try again"];
+    tried[0].value = "blue";
+    tried[0].onchange().then(() => { failing.me = unpicked(); next(); });
+    return;
+  }
+  page.signedOut("");
+  next();
+} });
+assert.deepEqual([told_, tried[1] === tried[0], tried[1].value], [["the choice can't be written down; try again"], false, ""]);
 assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(app), "text from the cluster may only be set as text");
 
 // Every api(...) in app.js, with sample values for the variables it uses. An unknown variable fails too: add it here.
@@ -443,7 +481,7 @@ const actions = new Set([...app.matchAll(new RegExp(`(?:\\baction: |(?<!\\.)\\b(
 assert(calls > 5 && actions.size > 5, "found too few calls in app.js");
 const last = ["destroy", "delete"];
 for (const action of [...actions].filter(a => !last.includes(a) && a !== "cancel").concat(last.filter(a => actions.has(a)))) {
-  const person = ["approve", "refuse", "block", "unblock"].includes(action), team = ["make", "admin", "member", "drop"].includes(action);
+  const person = ["approve", "refuse", "block", "unblock"].includes(action), team = ["make", "admin", "member", "drop", "remove"].includes(action);
   await ask(person ? "people/0123456789abcdef0123" : team ? "teams/blue" : "environments/showcase", { action, owner: "sam", repo: "search", ref: "", workload: "search", confirm: action === "delete" ? "showcase" : "search" });
   await pass(90, async () => (await ask("jobs")).every(j => !j.running));
 }
@@ -576,6 +614,31 @@ assert(vm.runInContext("panels.waiting()", adminPage).flatMap(texts).join("|").i
 posted.length = 0;
 await press("eve", "Approve");
 assert.equal(posted[0][1], '{"action":"approve","login":"eve","team":"blue"}');
+// Catches: who was refused approved without the team that the row shows.
+listed_ = async path => path === "people" ? [] : [{ ...waiter, name: "bo", state: "refused", team: "blue" }, { ...waiter, key: "1".repeat(20), name: "me", state: "approved", you: true, admin: true }];
+await adminPage.requests();
+posted.length = 0;
+await press("bo", "Approve");
+assert.equal(posted[0][1], '{"action":"approve","login":"bo","team":"blue"}');
+// Catches: "Block" offered to who looks, which the server refuses, or gone for everybody.
+assert.deepEqual([buttonsOf("me").filter(Boolean).map(b => b.textContent), buttonsOf("bo").filter(Boolean).map(b => b.textContent)], [[], ["Approve", "Block"]]);
+// Catches: a team whose only admin is blocked shown as looked after or as empty, their entry without a way to remove it,
+// and a team removed without the question or another one.
+teams_ = [{ name: "gone", members: [{ key: "3".repeat(20), name: "cy", role: "admin", blocked: true }] }];
+listed_ = async path => path === "people" ? [] : known;
+await adminPage.requests();
+const stopped_ = vm.runInContext("panels.teams()", adminPage).flatMap(texts).join("|");
+assert.match(stopped_, /gone\|No admin: make somebody one\.\|cy\|blocked, admin\|Remove\|.*Remove team/);
+assert(!/Nobody is in it|Make member/.test(stopped_), stopped_);
+posted.length = 0;
+asked_to = null;
+await vm.runInContext("panels.teams()", adminPage).flatMap(e => [e, ...e.children || []]).find(x => x["aria-label"] === "Remove team gone").onclick();
+assert.deepEqual([posted, asked_to.title], [[], "Remove team gone?"]);
+await asked_to.submit();
+assert.equal(posted[0].join(" "), 'teams/gone {"action":"remove"}');
+teams_ = [blue, { name: "empty", members: [] }];
+listed_ = async path => path === "people" ? [{ ...waiter, team: "blue" }] : known;
+await adminPage.requests();
 // Catches: a panel of teams without its members or a word on a team without an admin, and a button that changes another
 // team, another person or gives another role.
 const panel = () => vm.runInContext("panels.teams()", adminPage);

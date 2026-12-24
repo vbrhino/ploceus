@@ -23,17 +23,6 @@ var envTemplate string
 
 // Create makes an environment, or makes it again, and stores the credentials for it on this machine.
 func Create(out io.Writer, ns, owner string, own map[string]string) error {
-	return create(out, ns, owner, own, kube.Admin, writeCredentials)
-}
-
-// CreateIn is Create for the server, with a cluster that the caller opened. It hands out no credentials: the server can't
-// check who asks.
-func CreateIn(out io.Writer, k kube.Cluster, ns, owner string) error {
-	return create(out, ns, owner, nil, func() (kube.Cluster, error) { return k, nil }, nil)
-}
-
-// create hands out credentials with keys; nil makes none.
-func create(out io.Writer, ns, owner string, own map[string]string, open func() (kube.Cluster, error), keys func(kube.Cluster, string) error) error {
 	if !kube.EnvironmentName(ns) || !kube.NamePattern.MatchString(owner) {
 		return errors.New("env create needs a valid <ns> and --owner")
 	}
@@ -43,7 +32,7 @@ func create(out io.Writer, ns, owner string, own map[string]string, open func() 
 	if _, err := DefaultPolicy.with(own); err != nil {
 		return err
 	}
-	k, err := open()
+	k, err := kube.Admin()
 	if err != nil {
 		return err
 	}
@@ -52,14 +41,11 @@ func create(out io.Writer, ns, owner string, own map[string]string, open func() 
 	case err != nil && !strings.Contains(err.Error(), "NotFound"): // unknown is not the same as absent
 		return err
 	case err == nil && !existing.Managed():
-		return fmt.Errorf("namespace %q exists and is not a Ploceus environment", ns)
+		return foreign(ns)
 	case err == nil && existing.Metadata.Labels[kube.OwnerLabel] != owner:
 		return fmt.Errorf("environment %q belongs to %s", ns, existing.Metadata.Labels[kube.OwnerLabel])
 	case err == nil && existing.Metadata.DeletionTimestamp != nil:
-		return fmt.Errorf("environment %q is still being deleted; try again in a moment", ns)
-	}
-	if keys == nil { // only an admin changes times, and apply drops what the template doesn't say
-		own = ownTimes(existing)
+		return beingDeleted(ns)
 	}
 	p, err := ReadPolicy(k)
 	if err != nil {
@@ -68,15 +54,112 @@ func create(out io.Writer, ns, owner string, own map[string]string, open func() 
 	if p, err = p.with(own); err != nil {
 		return err
 	}
-	var doc strings.Builder
-	err = template.Must(template.New("env").Parse(envTemplate)).Execute(&doc, map[string]any{
-		"NS": ns, "Owner": owner, "Own": own, "Now": kube.Now(),
-		"Store": config.Current.SecretStore, "Variables": config.Current.Variables,
-	})
+	namespace, rest, err := render(values{NS: ns, Owner: owner, Own: own})
 	if err != nil {
 		return err
 	}
-	if err := apply(k, []byte(doc.String())); err != nil {
+	return settle(out, k, append(namespace, rest...), ns, owner, own, p, writeCredentials)
+}
+
+func foreign(ns string) error {
+	return fmt.Errorf("namespace %q exists and is not a Ploceus environment", ns)
+}
+
+func beingDeleted(ns string) error {
+	return fmt.Errorf("environment %q is still being deleted; try again in a moment", ns)
+}
+
+// Holder is who an environment of the server belongs to.
+type Holder struct {
+	Person, Team string
+	Owner        string // the name to show, made to fit a label
+}
+
+// Claim makes the Namespace of an environment of the server, or finds the one that this holder may finish. The server
+// writes it once, with kubectl create: of two at once one gets it, and person, team and times never change after.
+func Claim(k kube.Cluster, ns string, h Holder) (kube.Namespace, error) {
+	var n kube.Namespace
+	if !kube.EnvironmentName(ns) || h.Person == "" || h.Team == "" {
+		return n, errors.New("an environment needs a valid name, a person and a team")
+	}
+	doc, _, err := render(values{NS: ns, Owner: h.Owner, Person: h.Person, Team: h.Team})
+	if err != nil {
+		return n, err
+	}
+	for again := false; ; again = true {
+		switch err := k.Get(&n, "namespace", ns); {
+		case err == nil:
+			return n, mayFinish(n, ns, h)
+		case !strings.Contains(err.Error(), "NotFound"):
+			return n, err
+		}
+		_, err := k.Run(doc, "create", "-f", "-")
+		if err == nil {
+			n.Metadata.Name = ns
+			n.Metadata.Labels = map[string]string{kube.EnvLabel: "true", kube.OwnerLabel: h.Owner, kube.PersonLabel: h.Person, kube.TeamLabel: h.Team}
+			return n, nil
+		}
+		if again || !strings.Contains(err.Error(), "(AlreadyExists)") {
+			return n, err
+		}
+	}
+}
+
+// mayFinish says why an environment that exists isn't finished for this holder. It goes by the key, never by a name.
+func mayFinish(n kube.Namespace, ns string, h Holder) error {
+	labels := n.Metadata.Labels
+	switch {
+	case !n.Managed():
+		return foreign(ns)
+	case n.Metadata.DeletionTimestamp != nil:
+		return beingDeleted(ns)
+	case labels[kube.PersonLabel] == "":
+		return fmt.Errorf("environment %q has no person: a cluster admin finishes it: ploceus env create %s --owner %s", ns, ns, labels[kube.OwnerLabel])
+	case labels[kube.PersonLabel] != h.Person:
+		return fmt.Errorf("environment %q belongs to another person, shown as %s", ns, labels[kube.OwnerLabel])
+	case labels[kube.TeamLabel] != h.Team:
+		return fmt.Errorf("environment %q belongs to team %s, not to team %s", ns, labels[kube.TeamLabel], h.Team)
+	}
+	return nil
+}
+
+// CreateIn gives a Namespace that Claim made or found the rest of an environment. It hands out no credentials: the
+// server can't check who asks.
+func CreateIn(out io.Writer, k kube.Cluster, n kube.Namespace) error {
+	ns, owner, own := n.Metadata.Name, n.Metadata.Labels[kube.OwnerLabel], ownTimes(n)
+	p, err := ReadPolicy(k)
+	if err != nil {
+		return err
+	}
+	if p, err = p.with(own); err != nil {
+		return err
+	}
+	_, rest, err := render(values{NS: ns, Owner: owner})
+	if err != nil {
+		return err
+	}
+	return settle(out, k, rest, ns, owner, own, p, nil)
+}
+
+type values struct {
+	NS, Owner, Person, Team string
+	Own                     map[string]string // times of its own
+}
+
+// render fills in the template: the Namespace, which comes first, and everything in it.
+func render(v values) (namespace, rest []byte, err error) {
+	var doc strings.Builder
+	err = template.Must(template.New("env").Parse(envTemplate)).Execute(&doc, map[string]any{
+		"NS": v.NS, "Owner": v.Owner, "Person": v.Person, "Team": v.Team, "Own": v.Own, "Now": kube.Now(),
+		"Store": config.Current.SecretStore, "Variables": config.Current.Variables,
+	})
+	first, others, _ := strings.Cut(doc.String(), "\n---\n")
+	return []byte(first + "\n---\n"), []byte(others), err
+}
+
+// settle applies doc and waits for the variables; keys nil hands out no credentials.
+func settle(out io.Writer, k kube.Cluster, doc []byte, ns, owner string, own map[string]string, p Policy, keys func(kube.Cluster, string) error) error {
+	if err := apply(k, doc); err != nil {
 		return err
 	}
 	if len(config.Current.Variables) > 0 {

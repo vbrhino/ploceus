@@ -747,7 +747,7 @@ Y
   }
   # unteam <number>: the teams of this script with such a number.
   unteam() {
-    kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green)-$1\$" |
+    kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|jobs)-$1\$" |
       while read -r name; do kubectl -n ploceus-people delete "$name" >/dev/null; done
   }
   forget '^(eve|bob|carol|dan|fay|gus)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
@@ -821,7 +821,6 @@ Y
   said=$(decision block "$bobs" "bob-$R")
   is "the last admin of a team can't be dropped, and blocking them says so" \
     "$dropped $(jq -r --arg t "Team $green has no admin now" '[.teams[]?|select(startswith($t))]|length' <<<"${said% *}")" "400 1"
-  forget "^(eve|bob|carol|dan|fay|gus)-$R\$"; unteam "$R"
   is "with a key for nothing else" "$(as "$home/server_key.yaml" get pods -n ploceus-system)$(as "$home/server_key.yaml" get secrets -n "$ns")$(as "$home/server_key.yaml" create pods --subresource=portforward -n ploceus-system)" nonono
   is "a developer of an environment can't open the server" "$(as ".state/$ns.yaml" create pods/server-0 --subresource=portforward -n ploceus-system)" no
   # The neighbour first: a pod that reaches nothing would pass too.
@@ -854,18 +853,44 @@ Y
   is "what needs a laptop says so" "$(post '{"action":"connect"}')$(post '{"action":"disconnect"}')" 409409
 
   audited() { $P audit -n "$ns" --since 1h; }
-  is "a change is in the audit log, with the name that signed in" "$(audited | grep -c 'alice  *[^(]*sleep.*done')" 1
   post '{"action":"restart","workload":"not-there"}' >/dev/null
   is "one that failed is there too, without the reason" "$(audited | grep -c 'restart.*not-there  *-  *failed$')" 1
   is "a developer of an environment can't read the log" "$(as ".state/$ns.yaml" get configmap/ploceus-audit-0 -n ploceus-system)" no
 
   local made=made-$R env='"ploceus.dev/env":"true"' psa='"pod-security.kubernetes.io/enforce":"baseline"'
   # Outside $(...): bash 3.2 would brace-expand them.
-  local create='{"action":"create","owner":"bob"}' remove="{\"action\":\"delete\",\"confirm\":\"$made\"}"
-  is "the server makes an environment, with its variables" "$(post "$create" "$made") $(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/owner}') $(kubectl -n "$made" get secret ploceus-variables -o jsonpath='{.data.DEMO_TOKEN}' | base64 -d)" "200 bob dummy-token-from-mock-vault"
+  local create="{\"action\":\"create\",\"team\":\"$blue\"}" remove="{\"action\":\"delete\",\"confirm\":\"$made\"}"
+  # labels <environment>: the name shown, the key of its person, and its team.
+  labels() { kubectl get ns "$1" -o json | jq -r '.metadata.labels|"\(."ploceus.dev/owner") \(."ploceus.dev/person") \(."ploceus.dev/team")"'; }
+  is "the server makes an environment, with its variables" "$(post "$create" "$made") $(labels "$made") $(kubectl -n "$made" get secret ploceus-variables -o jsonpath='{.data.DEMO_TOKEN}' | base64 -d)" "200 alice ${token%%.*} $blue dummy-token-from-mock-vault"
   is "and hands out no key" "$(grep -c 'no credentials were made' "$T/server-$R.reply") $(kubectl -n ploceus-system exec server-0 -- sh -c "ls /tmp/state 2>/dev/null | grep -c $made")" "1 0"
-  $P env create "$made" --owner bob --delete-after 30d >/dev/null || bad "env create"
-  is "and makes it again, with the times an admin gave it" "$(post "$create" "$made") $(kubectl get ns "$made" -o jsonpath='{.metadata.annotations.ploceus\.dev/delete-after}')" "200 30d"
+  $P env create "$made" --owner alice --delete-after 30d >/dev/null || bad "env create"
+  is "and makes it again, with the times an admin gave it" "$(post "$create" "$made") $(labels "$made") $(kubectl get ns "$made" -o jsonpath='{.metadata.annotations.ploceus\.dev/delete-after}')" "200 alice ${token%%.*} $blue 30d"
+  is "a change is in the audit log, with the name that signed in and the team" "$(audited | grep -c 'alice  *[^(]*sleep.*done') $($P audit -n "$made" --since 1h | grep -c "alice  *create  *$made  *$blue  .*done\$")" "1 2"
+  # Two accounts with one name, both members of one team: gus, and another number.
+  local twin=72$R twins same=same-$R race=race-$R first second
+  twins=$(session "gus-$R" "$twin")
+  decision approve "$twins" "gus-$R" >/dev/null; teamed "$token" "$blue" member "$twins" "gus-$R" >/dev/null
+  # making <session> <environment>: the answer and its status.
+  making() { curl -s -w ' %{http_code}' -H "Authorization: Bearer $1" -H 'X-Ploceus: 1' -d "$create" "$base/api/environments/$2"; }
+  first=$(making "$guss" "$same"); second=$(making "$twins" "$same")
+  is "another account with the same name can't take an environment" "${first##* } $second $(labels "$same")" \
+    "200 environment \"$same\" belongs to another person, shown as gus-$R
+ 502 gus-$R ${guss%%.*} $blue"
+  making "$guss" "$race" > "$T/race1-$R" & first=$!
+  making "$twins" "$race" > "$T/race2-$R" & second=$!
+  wait "$first" "$second"
+  first=$(tail -c 3 "$T/race1-$R"); second=$(tail -c 3 "$T/race2-$R")
+  local winner=${guss%%.*}; [ "$first" = 200 ] || winner=${twins%%.*}
+  is "of two who make it at once, one gets it" "$(printf '%s\n' "$first" "$second" | sort | tr '\n' ' ')$(labels "$race")" "200 502 gus-$R $winner $blue"
+  is "one from before is nobody's to make again, and sleeps and wakes as before" \
+    "$(post "$create") $(grep -c 'has no person' "$T/server-$R.reply") $(post '{"action":"sleep"}') $(post '{"action":"wake"}')" "502 1 200 200"
+  # removal <team>: the status.
+  removal() { as_of "$token" "teams/$1" -d '{"action":"remove"}'; }
+  is "a team with an environment stays, an empty one goes" \
+    "$(removal "$blue") $(removal "$green") $(kubectl -n ploceus-people get configmaps "team-$blue" "team-$green" --ignore-not-found -o name)" "400 200 configmap/team-$blue"
+  $P env delete "$same" --yes >/dev/null; $P env delete "$race" --yes >/dev/null
+  forget "^(eve|bob|carol|dan|fay|gus)-$R\$"; unteam "$R"
   is "the server keeps an environment and lets it go" "$(post '{"action":"persist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')$(post '{"action":"unpersist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')" 200true200
   local people='{"action":"delete","confirm":"ploceus-people"}'
   local more='[{"op":"add","path":"/subjects/-","value":{"kind":"ServiceAccount","name":"server","namespace":"ploceus-system"}}]'
@@ -896,7 +921,7 @@ Y
   kill $pid; wait $pid 2>/dev/null
   $P env delete "$ns" --yes >/dev/null
   # Nothing left of the environment first: else it proves nothing.
-  is "the log outlives the environment" "$(kubectl get ns "$ns" --ignore-not-found -o name)$(audited | grep -c 'sleep.*done')" 1
+  is "the log outlives the environment" "$(kubectl get ns "$ns" --ignore-not-found -o name)$(audited | grep -c 'sleep.*done')" 2
 }
 
 # gitserver <namespace> <image> <folder>: every <name>.bundle in the folder is the repository <name>.git there, over
@@ -1059,6 +1084,7 @@ Y
   may() { kubectl auth can-i create deployments -n "$ns" --as="system:serviceaccount:ploceus-builds:env-$ns-$(echo "$1" | cut -c1-8)" 2>/dev/null; }
   serve_page
   start=$(begin "$base"); token=$(redeem "$base" "$start" "$(approved "$start" alice:1001)" | jq -r .session)
+  got -o /dev/null -H 'X-Ploceus: 1' -d "{\"action\":\"make\",\"person\":\"${token%%.*}\",\"login\":\"alice\"}" "$base/api/teams/e2e-jobs-$R"
 
   is "the server deploys from its catalog, without a checkout" "$(start_of "$shop")" 200
   until_is "and it is recorded with its commit" "kubectl -n $ns get cm ploceus-repos -o json | jq -r '.data[\"$shop\"] | fromjson | .commit'; ended $shop" "$commit
@@ -1128,7 +1154,7 @@ null" 180
   for _ in $(seq 30); do [ "$(of "$uid")" = 0 ] && break; sleep 1; done
   is "deleting an environment through the server ends its Jobs and removes their account" "$code $(of "$uid")" "200 0"
   for _ in $(seq 120); do [ -z "$(kubectl get ns "$ns" --ignore-not-found -o name)" ] && break; sleep 1; done
-  post '{"action":"create","owner":"alice"}' >/dev/null; new=$(uid_of)
+  post "{\"action\":\"create\",\"team\":\"e2e-jobs-$R\"}" >/dev/null; new=$(uid_of)
   start_of "$slow" >/dev/null
   until_is "the account of before may do nothing in the new one, that of a new deploy may" "echo \"\$(may $uid) \$(may $new)\"" "no yes"
   $P env delete "$ns" --yes >/dev/null
@@ -1150,6 +1176,7 @@ null" 180
   kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{\"$shop\":null,\"$probe\":null,\"$slow\":null,\"$paused\":null,\"$out\":null,\"$link\":null,\"$gone\":null,\"$half\":null$(for i in 1 2 3 4 5; do printf ',\"wait%s-%s\":null' "$i" "$R"; done)}}" >/dev/null
   kubectl -n ploceus-builds delete secret "git-shop-$R" >/dev/null
   kubectl delete ns "$gns" >/dev/null; $P env delete "$other" --yes >/dev/null; rm -rf "${d:?}/home"
+  kubectl -n ploceus-people delete configmap "team-e2e-jobs-$R" >/dev/null
 }
 
 # The registry asks for a login: who has none gets nothing, and builds and pulls go on.
@@ -1261,7 +1288,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=61 fetch=6 jobs=28 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=65 fetch=6 jobs=28 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

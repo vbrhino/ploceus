@@ -93,8 +93,10 @@ type change struct{ path, body string }
 // changes are the changes of the server, each with its path and a body that it accepts, and a fake cluster in which each
 // does something.
 func changes(t *testing.T) (map[string]change, func() string) {
-	calls := cluster(t, append(noBeta,
-		`*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`, `*"get -o json job d0123456789-1"*) echo '{"metadata":{"name":"d0123456789-1","labels":{"ploceus.dev/environment":"alpha","ploceus.dev/environment-uid":"1234abcd-0000"},"annotations":{}}}';;`,
+	// The first case that fits answers, so the list of this test goes before that of noBeta.
+	calls := cluster(t, append(append([]string{`*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`}, noBeta...),
+		`*"get -o json job d0123456789-1"*) echo '{"metadata":{"name":"d0123456789-1","labels":{"ploceus.dev/environment":"alpha","ploceus.dev/environment-uid":"1234abcd-0000"},"annotations":{}}}';;`,
+		`*"get -o json namespaces -l ploceus.dev/team="*) echo '{"items":[]}';;`,
 		`*"get -o json namespaces -l"*) echo '{"items":[{"metadata":{"name":"alpha","uid":"1234abcd-0000"}}]}';;`,
 		`*"get -o json deployments,statefulsets"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1}}]}';;`,
 		`*"get -o json configmap ploceus-catalog"*) printf '%s' '{"data":{"shop":"{repository: https://git.example/team/shop, branch: main}"}}';;`,
@@ -110,7 +112,7 @@ func changes(t *testing.T) (map[string]change, func() string) {
 		body := `{"action":"` + r.Action + `"}`
 		switch r.Action {
 		case "create":
-			body = `{"action":"create","owner":"bob"}`
+			body = `{"action":"create","team":"blue"}`
 		case "restart":
 			body = `{"action":"restart","workload":"web"}`
 		case "delete":
@@ -134,10 +136,16 @@ func changes(t *testing.T) (map[string]change, func() string) {
 		if r.Action == "create" {
 			ns = "beta"
 		}
+		if r.Action == people.Remove {
+			body = `{"action":"remove"}`
+		}
 		all[r.Action] = change{strings.NewReplacer("{ns}", ns, "{key}", eve, "{team}", teamFor(r.Action)).Replace(r.Path), body}
 	}
 	return all, calls
 }
+
+// carl is the other admin of team blue: without one, "member" and "drop" are refused.
+var carl = people.Key(issuer, "3")
 
 // teamFor is the team that an action of these tests is about: one that exists, but for the one that is made.
 func teamFor(action string) string {
@@ -179,11 +187,12 @@ func eveIs(t *testing.T, action string) {
 		return object("person-"+key, "person", `"issuer":"`+issuer+`","subject":"`+subject+`","login":"`+login+`","state":"`+state+
 			`","team":"blue","asked":"`+time.Now().UTC().Format(time.RFC3339)+`"`)
 	}
-	blue := `"` + bea + `":"{\"role\":\"admin\"}"`
+	blue := `"` + bea + `":"{\"role\":\"admin\"}","` + carl + `":"{\"role\":\"admin\"}"`
 	if role := roleOf(action); role != "" {
 		blue += `,"` + eve + `":"{\"role\":\"` + role + `\"}"`
 	}
 	list := `{"items":[` + person(eve, "666", "eve", stateOf(action)) + `,` + person(bea, "1", "bea", people.Approved) + `,` +
+		person(carl, "3", "carl", people.Approved) + `,` +
 		object("admins", "admins", `"`+bea+`":"{}"`) + `,` + object("team-blue", "team", blue) + `]}`
 	if err := os.WriteFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "people"), []byte(list), 0o600); err != nil {
 		t.Fatal(err)
@@ -195,7 +204,8 @@ func eveSees(s *Service, action string) *Service {
 	d := directory()
 	d.People[eve] = people.Person{Key: eve, Issuer: issuer, Subject: "666", Login: "eve", State: stateOf(action), Team: "blue",
 		Asked: time.Now().UTC().Format(time.RFC3339)}
-	roles := map[string]string{bea: people.TeamAdmin}
+	d.People[carl] = people.Person{Key: carl, Issuer: issuer, Subject: "3", Login: "carl", State: people.Approved}
+	roles := map[string]string{bea: people.TeamAdmin, carl: people.TeamAdmin}
 	if role := roleOf(action); role != "" {
 		roles[eve] = role
 	}
@@ -235,7 +245,10 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 			ns = "beta"
 		}
 		want := audit.Entry{Who: "bea", ID: bea, Checked: true, Action: action, Env: ns, Outcome: "done"}
-		want.What = map[string]string{"create": "bob", "restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1"}[action]
+		if action == "create" {
+			want.Team = "blue"
+		}
+		want.What = map[string]string{"restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1"}[action]
 		if strings.HasPrefix(c.path, "/api/people/") {
 			want.Env, want.What, want.Detail = "", "eve", eve
 			if action != people.Unblock {
@@ -244,6 +257,9 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 		}
 		if strings.HasPrefix(c.path, "/api/teams/") {
 			want.Env, want.Team, want.What, want.Detail = "", teamFor(action), "eve", eve
+			if action == people.Remove {
+				want.What, want.Detail = "", ""
+			}
 		}
 		if len(log.entries) != 1 || log.entries[0] != want {
 			t.Errorf("%s: %+v", action, log.entries)
@@ -284,7 +300,7 @@ func TestWhatCanNeverHappenIsNotLogged(t *testing.T) {
 	was := allowed
 	t.Cleanup(func() { allowed = was })
 	log := &notes{}
-	s := signed(&Service{Audit: log})
+	s := eveSees(signed(&Service{Audit: log}), "create")
 	for _, refuse := range []bool{false, true} {
 		allowed = func(Person, Route, string) error {
 			if refuse {
@@ -293,7 +309,8 @@ func TestWhatCanNeverHappenIsNotLogged(t *testing.T) {
 			return nil
 		}
 		for _, c := range [][2]string{{"gone", `{"action":"sleep"}`}, {"alpha", `{"action":"restart","workload":"No"}`},
-			{"alpha", `{"action":"delete","confirm":"x"}`}, {"alpha", `{"action":"create","owner":""}`}, {"alpha", `{"action":"connect"}`}} {
+			{"alpha", `{"action":"delete","confirm":"x"}`}, {"alpha", `{"action":"create","owner":""}`}, {"alpha", `{"action":"connect"}`},
+			{"beta", `{"action":"create","team":"red"}`}, {"beta", `{"action":"create","owner":"bob","team":"blue"}`}, {"beta", `{"action":"create","owner":"bob"}`}} {
 			if res := post(s, c[0], c[1]); res.Code < 400 {
 				t.Errorf("%v: %d %s", c, res.Code, res.Body)
 			}
