@@ -12,7 +12,9 @@ go test ./...
 go test ./internal/api -update   # writes docs/api.md, after a change of the API
 ```
 
-A pull request runs the same checks.
+A pull request runs the same checks, the end-to-end ones on the oldest and newest supported Kubernetes, and `test/upgrade.sh`: an upgrade from the version before. That script is for CI; it refuses when there is a local cluster.
+
+The versions and digests of k3s in `.github/workflows/test.yaml` are raised by hand. The oldest one goes up when Kubernetes, External Secrets or our code needs it.
 
 ## What we look for
 

@@ -9,11 +9,12 @@ export KUBECONFIG=$S/admin.yaml
 docker network inspect ploceus >/dev/null 2>&1 || docker network create --subnet 172.30.77.0/24 ploceus >/dev/null
 docker inspect ploceus-registry >/dev/null 2>&1 ||
   docker run -d --name ploceus-registry --network ploceus --ip 172.30.77.10 --network-alias registry.local --memory 256m registry:2 >/dev/null
+# PLOCEUS_K3S is the version of a new cluster; an existing one keeps its own.
 docker inspect ploceus-k3s >/dev/null 2>&1 ||
   docker run -d --name ploceus-k3s --hostname ploceus-k3s --network ploceus --privileged --memory "${PLOCEUS_K3S_MEMORY:-3g}" \
     -p 127.0.0.1:16443:6443 -p 127.0.0.1:18088:80 -p 127.0.0.1:18034:31234 \
     -v "$PWD/local/registries.yaml:/etc/rancher/k3s/registries.yaml:ro" \
-    rancher/k3s:v1.34.1-k3s1 server --tls-san 127.0.0.1 --tls-san ploceus-k3s >/dev/null
+    "${PLOCEUS_K3S:-rancher/k3s:v1.34.1-k3s1}" server --tls-san 127.0.0.1 --tls-san ploceus-k3s >/dev/null
 docker start ploceus-registry ploceus-k3s >/dev/null
 
 for _ in $(seq 60); do docker exec ploceus-k3s kubectl get sa default >/dev/null 2>&1 && break; sleep 1; done

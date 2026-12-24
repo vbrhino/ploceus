@@ -4,12 +4,14 @@ package platform
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -162,6 +164,13 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"a password":                         {[]string{"--set", "registry.password=x"}, `password`},
 		"a password in a Secret":             {[]string{"--set", "certificates.webhook.key=x"}, `\bkey\b`},
 		"an unknown setting of environments": {[]string{"--set", "environments.repos=/x"}, `repos`},
+		"a key of the builder":               {[]string{"--set", "certificates.builder.key=x"}, `certificates[./]builder\b.*\bkey\b`},
+		"an unknown kind of certificate":     {[]string{"--set", "certificates.relay=x"}, `certificates\b.*\brelay\b`},
+		"an unknown setting of storage":      {[]string{"--set", "storage.size=x"}, `storage\b.*\bsize\b`},
+		"an unknown setting of a host alias": {[]string{"--set", "registry.hostAliases[0].port=x"}, `hostAliases[./]0\b.*\bport\b`},
+		"an unknown setting of the builder":  {[]string{"--set", "builder.memory=x"}, `builder\b.*\bmemory\b`},
+		"an unknown setting of the network":  {[]string{"--set", "network.services=x"}, `network\b.*\bservices\b`},
+		"an infra chart that isn't oci":      {[]string{"--set", "environments.infraChart=registry.local:5000/demo/demo-infra"}, `environments[./]infraChart`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := helm(t, c.flags...)
@@ -290,6 +299,9 @@ func TestTheServerHasTheSettingsOfTheInstallation(t *testing.T) {
 	for key, want := range map[string]string{
 		"NetworkPolicy ploceus-builds/builds": `"except":["10.42.0.0/16","169.254.0.0/16"]`,
 		"Service ploceus-system/buildkit":     `"nodePort":31234`,
+		// The registry of k3s speaks plain http.
+		"ConfigMap ploceus-system/buildkit": `http = true`,
+		"StatefulSet ploceus-system/server": `{"name":"PLOCEUS_PLAIN_HTTP","value":"true"}`,
 	} {
 		if got := text(t, all[key]); !strings.Contains(got, want) {
 			t.Errorf("%s: no %s in %s", key, want, got)
@@ -555,5 +567,95 @@ esac`,
 	}
 	if up := read(t, "../local/up.sh"); regexp.MustCompile(`\bsed\b.*platform/|platform/[a-z]+\.yaml`).MatchString(up) {
 		t.Error("local/up.sh fills in a file of platform/ itself")
+	}
+}
+
+// Catches: a guide or a chart that promises a version of Kubernetes that CI doesn't run.
+func TestTheVersionsAreThoseThatCIRuns(t *testing.T) {
+	var workflow struct {
+		Jobs map[string]struct {
+			Env      map[string]any
+			Strategy struct {
+				Matrix struct {
+					Include []struct{ Kubernetes, K3s string }
+				}
+			}
+		}
+	}
+	if err := yaml.Unmarshal([]byte(read(t, "../.github/workflows/test.yaml")), &workflow); err != nil {
+		t.Fatal(err)
+	}
+	e2e := workflow.Jobs["e2e"]
+	if e2e.Env["PLOCEUS_K3S"] != "${{ matrix.k3s }}" {
+		t.Errorf("local/up.sh gets %v, not the version of the matrix", e2e.Env["PLOCEUS_K3S"])
+	}
+	var minors []int
+	for _, row := range e2e.Strategy.Matrix.Include {
+		minor, err := strconv.Atoi(strings.TrimPrefix(row.Kubernetes, "1."))
+		if err != nil || !strings.HasPrefix(row.K3s, "rancher/k3s:v"+row.Kubernetes+".") {
+			t.Fatalf("Kubernetes %q runs %s", row.Kubernetes, row.K3s)
+		}
+		minors = append(minors, minor)
+	}
+	if len(minors) == 0 {
+		t.Fatal("no versions in the matrix")
+	}
+	oldest, newest := slices.Min(minors), slices.Max(minors)
+	if want := fmt.Sprintf(`kubeVersion: ">=1.%d.0-0"`, oldest); !strings.Contains(read(t, "chart/Chart.yaml"), want) {
+		t.Errorf("Chart.yaml has no %s", want)
+	}
+	if want := fmt.Sprintf("Kubernetes 1.%d to 1.%d", oldest, newest); !strings.Contains(read(t, "../docs/guide.md"), want) {
+		t.Errorf("docs/guide.md has no %q", want)
+	}
+}
+
+// Catches: a cluster of the version that was asked for that is made with another one.
+func TestUpMakesTheClusterOfTheAskedVersion(t *testing.T) {
+	for asked, image := range map[string]string{"": "rancher/k3s:v1.34.1-k3s1", "example/k3s:other": "example/k3s:other"} {
+		t.Setenv("PLOCEUS_K3S", asked)
+		// No cluster yet; the script ends at the next step that needs one.
+		dir, calls := checkout(t, map[string]string{
+			"docker":  `case "$*" in 'inspect ploceus-k3s') exit 1;; 'exec ploceus-k3s cat '*) exit 1;; esac`,
+			"kubectl": "", "sleep": "",
+		})
+		out, _ := run(dir, "local/up.sh")
+		if !strings.Contains(calls(), " "+image+" server --tls-san") {
+			t.Errorf("asked %q: %s\n%s", asked, out, calls())
+		}
+	}
+}
+
+// Catches: a run on somebody's own machine that takes over their cluster or checks out over their changes, and an
+// upgrade that is blamed for a service that never answered.
+func TestTheUpgradeTestRefuses(t *testing.T) {
+	for name, c := range map[string]struct {
+		cluster, changed, curl, said string
+		checkouts                    int
+	}{
+		"a local cluster":        {"0", "", "exit 0", "there is a local cluster already", 0},
+		"changed files":          {"1", " M go.mod", "exit 0", "there are changed files here", 0},
+		"a service that is mute": {"1", "", "exit 22", "doesn't answer before the upgrade", 1}, // the old version only
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, calls := checkout(t, map[string]string{
+				"docker":  `case "$*" in 'inspect ploceus-k3s') exit ` + c.cluster + `;; esac`,
+				"git":     `case "$*" in status*) printf '%s' '` + c.changed + `';; esac`,
+				"kubectl": "", "sleep": "", "curl": c.curl,
+			})
+			if err := os.Mkdir(filepath.Join(dir, "test"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(dir, "test/upgrade.sh"), read(t, "../test/upgrade.sh"))
+			write(t, filepath.Join(dir, "test/snapshot.sh"), "#!/bin/sh\n")
+			write(t, filepath.Join(dir, "local/up.sh"), "#!/bin/sh\n")
+			write(t, filepath.Join(dir, "ploceus"), "#!/bin/sh\n")
+			out, err := run(dir, "test/upgrade.sh", "before")
+			if err == nil || !strings.Contains(out, c.said) {
+				t.Errorf("%v: %s", err, out)
+			}
+			if strings.Count(calls(), "git checkout") != c.checkouts {
+				t.Errorf("checks out:\n%s", calls())
+			}
+		})
 	}
 }
