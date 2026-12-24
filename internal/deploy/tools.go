@@ -22,8 +22,8 @@ type Tools interface {
 	// Build builds, pushes and returns the digest.
 	Build(k kube.Cluster, b Build, out io.Writer) (digest string, err error)
 	// Has says whether the registry has the image. asked is false where the registry can't be reached from here: the
-	// deploy commands then look before they start.
-	Has(image string) (has, asked bool)
+	// deploy commands then look before they start. A registry that wants another login is an error, not an image that is gone.
+	Has(image string) (has, asked bool, err error)
 }
 
 // Build is one image to make. Context and Dockerfile are paths on this machine.

@@ -34,6 +34,7 @@ What runs a deploy is behind `Tools`:
 | Commands | in a container of the toolbox image | the programs themselves, with an environment made from nothing |
 | Builds | `docker buildx` | `buildctl`: `PLOCEUS_BUILDCTL`, certificate in `PLOCEUS_BUILDER_CERTS` |
 | Is an image still in the registry | the deploy commands look | looked up before building |
+| Login of the registry (`login.go`), never for the commands of a repository | `.state/registry.json`, for `docker buildx`, Helm and the question above | a Secret, mounted where no command of a repository runs: `build`, and a removal |
 | Files of the repository | any path | through `os.Root`: nothing outside the source |
 | Output | all of it | cut after 5 MiB; lines that name a step go on |
 

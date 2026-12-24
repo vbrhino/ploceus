@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -66,6 +67,7 @@ func helmFrom(t *testing.T, settings string, flags ...string) (string, error) {
 	read(t, settings)
 	dir := t.TempDir()
 	args := append([]string{"template", "ploceus", "chart", "-n", "ploceus-system", "-f", settings,
+		"-f", write(t, filepath.Join(dir, "fingerprint.yaml"), "certificates: {builder: {fingerprint: \"00\"}}\n"),
 		"--set", "image=" + image, "--set-file", "certificates.webhook.ca=" + write(t, filepath.Join(dir, "ca.pem"), ca)}, flags...)
 	cmd := exec.Command("helm", args...)
 	cmd.Env = append(os.Environ(), "HOME="+dir, "HELM_CACHE_HOME="+dir, "HELM_CONFIG_HOME="+dir, "HELM_DATA_HOME="+dir, "KUBECONFIG="+dir+"/none")
@@ -150,6 +152,10 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"no image":                           {[]string{"--set", "image="}, `\bimage\b`},
 		"image by tag":                       {[]string{"--set", "image=registry.local:5000/ploceus/ploceus:dev"}, `\bimage\b`},
 		"no domain":                          {[]string{"--set", "domain="}, `\bdomain\b`},
+		"a domain that is taken away":        {[]string{"--set", "domain=null"}, `\bdomain\b`},
+		"no fingerprint of the builder":      {[]string{"--set", "certificates.builder.fingerprint="}, `fingerprint`},
+		"a fingerprint that is taken away":   {[]string{"--set", "certificates.builder.fingerprint=null"}, `fingerprint`},
+		"a login that is no name":            {[]string{"--set", "registry.login=a/b"}, `registry[./]login`},
 		"domain with scheme":                 {[]string{"--set", "domain=https://ploceus.localhost"}, `\bdomain\b`},
 		"port without colon":                 {[]string{"--set-string", "port=80"}, `\bport\b`},
 		"no storage class":                   {[]string{"--set", "storage.class="}, `storage[./]class`},
@@ -200,6 +206,7 @@ storage: {class: fast, provisioner: disks.example/csi}
 registry:
   address: images.example:443
   insecure: false
+  login: images-login
   hostAliases: [{ip: 192.0.2.7, hostnames: [images.example]}]
 certificates:
   webhook: {secret: hook-cert}
@@ -213,7 +220,7 @@ environments:
 `)
 	all := render(t, "-f", other, "--set", "image=host.example:443/p/ploceus@"+digest)
 	whole := text(t, all)
-	for _, old := range []string{"ploceus.localhost", "registry.local", "rancher.io", "172.30.", "10.42.", "18088", "demo-", "31234"} {
+	for _, old := range []string{"ploceus.localhost", "registry.local", "rancher.io", "172.30.", "10.42.", "18088", "demo-", "31234", "registry-login"} {
 		if strings.Contains(whole, old) {
 			t.Errorf("%s is left", old)
 		}
@@ -242,7 +249,7 @@ environments:
 		{"builder's settings", all["ConfigMap ploceus-system/buildkit"], []string{`[registry.\"images.example:443\"]`}},
 		{"builder's port", all["Service ploceus-system/buildkit"], []string{`"nodePort":32000`, `"type":"NodePort"`}},
 		{"storage", all["StorageClass /fast"], []string{`"provisioner":"disks.example/csi"`}},
-		{"what deploys need", all["ConfigMap ploceus-system/server-deploys"], []string{`"PLOCEUS_HOST_ALIASES":` + text(t, aliases)}},
+		{"what deploys need", all["ConfigMap ploceus-system/server-deploys"], []string{`"PLOCEUS_HOST_ALIASES":` + text(t, aliases), `"PLOCEUS_REGISTRY_LOGIN_SECRET":"images-login"`}},
 		{"pods of deploys", all["NetworkPolicy ploceus-builds/builds"], []string{`"except":["198.51.100.0/24","169.254.0.0/16"]`}},
 	} {
 		got := text(t, c.got)
@@ -302,6 +309,8 @@ func TestTheServerHasTheSettingsOfTheInstallation(t *testing.T) {
 		// The registry of k3s speaks plain http.
 		"ConfigMap ploceus-system/buildkit": `http = true`,
 		"StatefulSet ploceus-system/server": `{"name":"PLOCEUS_PLAIN_HTTP","value":"true"}`,
+		// The Secret that local/up.sh makes.
+		"ConfigMap ploceus-system/server-deploys": `"PLOCEUS_REGISTRY_LOGIN_SECRET":"registry-login"`,
 	} {
 		if got := text(t, all[key]); !strings.Contains(got, want) {
 			t.Errorf("%s: no %s in %s", key, want, got)
@@ -373,6 +382,17 @@ func TestNewSettingsRestartTheServerOnly(t *testing.T) {
 		if name == "of environments" && !reflect.DeepEqual(template(before, "buildkit"), template(after, "buildkit")) {
 			t.Errorf("settings %s restart the builder", name)
 		}
+	}
+}
+
+// Catches: a webhook that goes on with the certificate of the authority before this one.
+func TestAnotherAuthorityRestartsTheWebhook(t *testing.T) {
+	template := func(all map[string]object) any {
+		return at(all["Deployment ploceus-system/webhook"], "spec", "template")
+	}
+	other := write(t, filepath.Join(t.TempDir(), "other.pem"), "-----BEGIN CERTIFICATE-----\nb3RoZXI=\n-----END CERTIFICATE-----\n")
+	if reflect.DeepEqual(template(render(t)), template(render(t, "--set-file", "certificates.webhook.ca="+other))) {
+		t.Error("the same pods")
 	}
 }
 
@@ -458,7 +478,7 @@ func run(dir, script string, args ...string) (string, error) {
 
 // openssl, faked: it writes the files it is asked for, and prints a fingerprint.
 const openssl = `for a in "$@"; do case $last in -out|-keyout) echo x > "$a";; esac; last=$a; done
-case "$*" in *-fingerprint*) echo "sha256 Fingerprint=AA:BB";; esac`
+case "$*" in *-fingerprint*) echo "sha256 Fingerprint=AA:BB";; rand*) echo 0a1b2c3d;; esac`
 
 // Catches: the certificate of the builder under another mark, so that each run restarts it; an installation that
 // doesn't take over what exists, or one of a checkout that has built nothing.
@@ -498,6 +518,232 @@ func TestChartScript(t *testing.T) {
 	ask("helm -n ploceus-system test ploceus --logs\n", "test")
 }
 
+const (
+	hostsFolder = "node/var/lib/rancher/k3s/agent/etc/containerd/certs.d/registry.local:5000"
+	hostsOfK3s  = "[host]\n[host.\"http://registry.local:5000/v2\"]\n  capabilities = [\"pull\", \"resolve\"]\n"
+)
+
+func folders(t *testing.T, dir, sub string) string {
+	t.Helper()
+	all := filepath.Join(dir, sub)
+	if err := os.MkdirAll(all, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return all
+}
+
+// cluster fakes what local/up.sh asks of docker and kubectl. In dir: "locked" says that the registry asks for a login, "pw" is
+// the password that it then takes, "secret" the Secret that the cluster has.
+func cluster(t *testing.T) (dir string, calls func() string) {
+	t.Helper()
+	dir, calls = checkout(t, map[string]string{"openssl": openssl, "go": "", "helm": "", "sleep": "", "docker": "", "kubectl": ""})
+	fake := func(name, body string) {
+		write(t, filepath.Join(dir, "bin", name), "#!/bin/sh\nd='"+dir+"'\necho \""+name+" $*\" >> $d/calls\n"+body+"\n")
+	}
+	fake("docker", `case "$*" in
+*'cat /etc/rancher/k3s/k3s.yaml'*) echo 'server: https://127.0.0.1:6443';;
+*--metadata-file*) echo "$DOCKER_AUTH_CONFIG" > $d/build-login
+  for a in "$@"; do [ "$last" = --metadata-file ] && echo '{"containerimage.digest":"`+digest+`"}' > "$a"; last=$a; done;;
+*' template ploceus '*) echo builder-part;;
+*'curl -s -m 5'*) sent=$(cat)
+  if [ ! -e $d/locked ]; then printf 200
+  elif [ "$sent" = "header = \"Authorization: Basic $(printf 'ploceus:%s' "$(cat $d/pw)" | base64)\"" ]; then printf 200
+  else printf 401; fi;;
+*' python3 '*) read -r password; echo "hash-of-$password";;
+'cp '*/htpasswd' ploceus-registry:'*) sed 's/^hash-of-//' "$2" > $d/pw;;
+'cp '*/registry.login.yml' ploceus-registry:'*) touch $d/locked; cp "$2" $d/config.yml;;
+'cp '*/registry.open.yml' ploceus-registry:'*) rm -f $d/locked; cp "$2" $d/config.yml;;
+'exec ploceus-registry cat '*) cat $d/config.yml;;
+*' -i ploceus-k3s sh -c '*) sh -c "$(echo "$6" | sed "s#/etc/rancher#$d/node/etc/rancher#g; s#/var/lib/rancher#$d/node/var/lib/rancher#g")";;
+esac`)
+	// What k3s wrote there; the folder of its own settings is there too.
+	write(t, filepath.Join(folders(t, dir, hostsFolder), "hosts.toml"), hostsOfK3s)
+	folders(t, dir, "node/etc/rancher/k3s")
+	fake("kubectl", `case "$*" in
+*'get secret registry-login'*) [ ! -f $d/secret ] || cat $d/secret;;
+*'get secret'*' -o json') echo '{}';;
+*'apply -f -') cat >/dev/null;;
+esac`)
+	write(t, filepath.Join(dir, "config.yml"), "version: 0.1\nhttp:\n  addr: :5000\n")
+	return dir, calls
+}
+
+// secrets are the password of the login that a checkout holds, and the login as it is sent.
+func secrets(t *testing.T, dir string) (password, auth string) {
+	t.Helper()
+	var login struct {
+		Auths map[string]struct{ Auth string }
+	}
+	if err := json.Unmarshal([]byte(read(t, filepath.Join(dir, ".state/registry.json"))), &login); err != nil {
+		t.Fatal(err)
+	}
+	auth = login.Auths["registry.local:5000"].Auth
+	raw, err := base64.StdEncoding.DecodeString(auth)
+	user, password, _ := strings.Cut(string(raw), ":")
+	if err != nil || user != "ploceus" || password == "" {
+		t.Fatalf("%q %v", raw, err)
+	}
+	return password, auth
+}
+
+// Catches: a registry that asks before the node, the builds or the Jobs have the login; a login in an argument of a
+// command; a registry that is made again, which loses its images; a k3s that is restarted; and a second run that
+// restarts the registry.
+func TestUpLocksTheRegistryLast(t *testing.T) {
+	dir, calls := cluster(t)
+	if out, err := run(dir, "local/up.sh"); err != nil {
+		t.Fatalf("%v: %s\n%s", err, out, calls())
+	}
+	password, auth := secrets(t, dir)
+	all := calls()
+	rest := all
+	for _, want := range []string{
+		"cat > /etc/rancher/k3s/login.yaml",
+		"--metadata-file",
+		"create secret generic registry-login --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=",
+		"rollout status statefulset/server",
+		"registry.login.yml ploceus-registry:/etc/docker/registry/config.yml\n",
+		"docker restart ploceus-registry\n",
+		"crictl pull registry.local:5000/ploceus/ploceus:dev\n",
+	} {
+		i := strings.Index(rest, want)
+		if i < 0 {
+			t.Fatalf("no %q, or out of order, in\n%s", want, all)
+		}
+		rest = rest[i+len(want):]
+	}
+	if strings.Contains(all, password) || strings.Contains(all, auth) {
+		t.Errorf("the login is an argument:\n%s", all)
+	}
+	if regexp.MustCompile(`docker (rm|stop|restart|run)\b.*ploceus-(k3s|registry)\b`).MatchString(strings.ReplaceAll(all, "docker restart ploceus-registry\n", "")) {
+		t.Errorf("makes or restarts:\n%s", all)
+	}
+	header := "[host.\"http://registry.local:5000/v2\".header]\n  Authorization = \"Basic " + auth + "\"\n"
+	hosts := filepath.Join(hostsFolder, "hosts.toml")
+	if got := read(t, filepath.Join(dir, hosts)); got != hostsOfK3s+header {
+		t.Errorf("hosts.toml: %q", got)
+	}
+	for file, want := range map[string]string{
+		"node/etc/rancher/k3s/login.yaml":  `"password": "` + password + `"`,
+		"node/etc/rancher/k3s/config.yaml": "private-registry: /etc/rancher/k3s/login.yaml\n",
+		"build-login":                      auth,
+		"config.yml":                       "  addr: :5000\nauth:\n  htpasswd: {realm: ploceus, path: /etc/docker/registry/htpasswd}\n",
+	} {
+		if got := read(t, filepath.Join(dir, file)); !strings.Contains(got, want) {
+			t.Errorf("%s: no %q in %q", file, want, got)
+		}
+	}
+	if info, err := os.Stat(filepath.Join(dir, "node/etc/rancher/k3s/login.yaml")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("on the node: %v %v", info, err)
+	}
+	// k3s reads this one instead of its registries.yaml when it starts: without the mirror it asks over https.
+	if got := read(t, filepath.Join(dir, "node/etc/rancher/k3s/login.yaml")); !strings.Contains(got, `"http://registry.local:5000"`) {
+		t.Errorf("no mirror: %s", got)
+	}
+	if info, err := os.Stat(filepath.Join(dir, ".state/registry.json")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("%v %v", info, err)
+	}
+
+	was := len(all)
+	if out, err := run(dir, "local/up.sh"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if got := read(t, filepath.Join(dir, hosts)); got != hostsOfK3s+header {
+		t.Errorf("hosts.toml after a second run: %q", got)
+	}
+	if again, _ := secrets(t, dir); again != password || strings.Contains(calls()[was:], "restart ploceus-registry") || strings.Contains(calls()[was:], "python3") {
+		t.Errorf("a second run changes the login or the registry:\n%s", calls()[was:])
+	}
+}
+
+// Catches: a cluster that goes on without images because the node doesn't hand over the login, or because the run
+// stopped between the two.
+func TestUpOpensTheRegistryAgain(t *testing.T) {
+	const deaf = "*'crictl pull'*) exit 1;;"
+	const open = "version: 0.1\nhttp:\n  addr: :5000\n"
+	for name, c := range map[string]struct {
+		docker, said string
+		locked       bool // before the run
+	}{
+		"a node that doesn't take it": {deaf, "the running node doesn't take the login of the registry: the registry is as it was, without a login", false},
+		"a registry that asked":       {deaf, "the running node doesn't take the login", true},
+		"a registry that doesn't ask": {"'cp '*/registry.login.yml' '*) ;;", "the registry doesn't ask for the login and take it", false},
+		"a restart that fails":        {"'restart ploceus-registry') [ ! -e $d/locked ] || exit 1;;", "stopped before the node was seen to take the login", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, calls := cluster(t)
+			fake := read(t, filepath.Join(dir, "bin/docker"))
+			write(t, filepath.Join(dir, "bin/docker"), strings.Replace(fake, "case \"$*\" in\n", "case \"$*\" in\n"+c.docker+"\n", 1))
+			if c.locked {
+				write(t, filepath.Join(dir, ".state/registry.json"), `{"auths":{"registry.local:5000":{"auth":"`+base64.StdEncoding.EncodeToString([]byte("ploceus:held"))+`"}}}`)
+				write(t, filepath.Join(dir, "pw"), "held\n")
+				write(t, filepath.Join(dir, "locked"), "")
+				write(t, filepath.Join(dir, "config.yml"), open+"auth:\n  htpasswd: {realm: ploceus, path: /etc/docker/registry/htpasswd}\n")
+			}
+			out, err := run(dir, "local/up.sh")
+			if err == nil || !strings.Contains(out, c.said) {
+				t.Errorf("%v: %s", err, out)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "locked")); err == nil {
+				t.Errorf("the registry asks still:\n%s", calls())
+			}
+			if got := read(t, filepath.Join(dir, "config.yml")); got != open {
+				t.Errorf("another config: %q", got)
+			}
+		})
+	}
+}
+
+// Catches: a second checkout that makes a login of its own, so that it can't push or the node can't pull, and a
+// registry that keeps another password than that of the cluster.
+func TestUpTakesTheLoginOfTheCluster(t *testing.T) {
+	dir, calls := cluster(t)
+	auth := base64.StdEncoding.EncodeToString([]byte("ploceus:of-the-cluster"))
+	login := `{"auths":{"registry.local:5000":{"auth":"` + auth + `"}}}`
+	write(t, filepath.Join(dir, "secret"), `{"data":{".dockerconfigjson":"`+base64.StdEncoding.EncodeToString([]byte(login))+`"}}`)
+	write(t, filepath.Join(dir, ".state/registry.json"), `{"auths":{"registry.local:5000":{"auth":"b2xkOm9uZQ=="}}}`)
+	write(t, filepath.Join(dir, "locked"), "")
+	write(t, filepath.Join(dir, "pw"), "another")
+	if out, err := run(dir, "local/up.sh"); err != nil {
+		t.Fatalf("%v: %s\n%s", err, out, calls())
+	}
+	if password, _ := secrets(t, dir); password != "of-the-cluster" || read(t, filepath.Join(dir, "pw")) != "of-the-cluster\n" {
+		t.Errorf("%s, the registry takes %s", password, read(t, filepath.Join(dir, "pw")))
+	}
+	all := calls()
+	if i, j := strings.Index(all, "/htpasswd ploceus-registry:"), strings.Index(all, "--metadata-file"); i < 0 || i > j {
+		t.Errorf("builds before the registry takes the login:\n%s", all)
+	}
+}
+
+// Catches: a push of the infra chart without the login, or with a folder that docker makes of a file that isn't there.
+func TestTheInfraChartIsPushedWithTheLogin(t *testing.T) {
+	dir, calls := checkout(t, map[string]string{"docker": ""})
+	write(t, filepath.Join(dir, "local/publish-infra.sh"), read(t, "../local/publish-infra.sh"))
+	push := func() string {
+		was := len(calls())
+		if out, err := run(dir, "local/publish-infra.sh", "demo", "1.0.0"); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return calls()[was:]
+	}
+	if got := push(); strings.Contains(got, "registry.json") || strings.Contains(got, "HELM_REGISTRY_CONFIG") {
+		t.Errorf("without a login: %s", got)
+	}
+	write(t, filepath.Join(dir, ".state/registry.json"), "{}")
+	if got := push(); !strings.Contains(got, "/.state/registry.json:/registry.json:ro -e HELM_REGISTRY_CONFIG=/registry.json alpine/k8s") {
+		t.Errorf("with a login: %s", got)
+	}
+
+	// Catches: a push that the registry refuses and that ends without a word. The script of the container runs for real.
+	src := folders(t, dir, "local/infra")
+	write(t, filepath.Join(dir, "bin/helm"), "#!/bin/sh\ncase $1 in push) echo '401 Unauthorized' >&2; exit 1;; esac\n")
+	write(t, filepath.Join(dir, "bin/docker"), "#!/bin/sh\nwhile [ \"$1\" != -euc ]; do shift; done\ns=$(echo \"$2\" | sed 's#/src#"+src+"#; s#/tmp/i#"+dir+"/copy#g')\nshift 2\nexec bash -euc \"$s\" \"$@\"\n")
+	if out, err := run(dir, "local/publish-infra.sh", "demo", "1.0.0"); err == nil || !strings.Contains(out, "401 Unauthorized") {
+		t.Errorf("%v: %q", err, out)
+	}
+}
+
 // Catches: a second way to install beside the chart, or an order that doesn't work: the builder or the chart before
 // what they need, a release left by a killed run that stops every next one, or a server pod that stays stuck.
 func TestUpInstallsWithTheChart(t *testing.T) {
@@ -520,6 +766,9 @@ func TestUpInstallsWithTheChart(t *testing.T) {
 *'cat /etc/rancher/k3s/k3s.yaml'*) echo 'server: https://127.0.0.1:6443';;
 *--metadata-file*) for a in "$@"; do [ "$last" = --metadata-file ] && echo '{"containerimage.digest":"` + digest + `"}' > "$a"; last=$a; done;;
 *' template ploceus '*) echo builder-part;;
+*'curl -s -m 5'*) sent=$(cat); if [ -e "$0.locked" ] && [ -z "$sent" ]; then printf 401; else printf 200; fi;;
+*' -i '*) cat >/dev/null;; # a fake that ends before up.sh has written stops it
+'cp '*/registry.login.yml' '*) touch "$0.locked";;
 esac`,
 				"kubectl": `case "$*" in
 *'get secret'*' -o json') echo '{}';;

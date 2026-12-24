@@ -94,7 +94,8 @@ spec:
   replicas: 2
   selector: {matchLabels: {app: webhook}}
   template:
-    metadata: {labels: {app: webhook}}
+    # It reads its certificate when it starts: another authority makes new pods.
+    metadata: {labels: {app: webhook}, annotations: {checksum/authority: "{{ .Values.certificates.webhook.ca | sha256sum }}"}}
     spec:
       automountServiceAccountToken: false
       containers:

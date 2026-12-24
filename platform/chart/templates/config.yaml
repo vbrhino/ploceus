@@ -16,3 +16,4 @@ metadata: {name: server-deploys, namespace: ploceus-system}
 data:
   PLOCEUS_BUILDCTL_IMAGE: {{ include "ploceus.buildkit" . | quote }}
   PLOCEUS_HOST_ALIASES: {{ toJson .Values.registry.hostAliases | quote }}
+  PLOCEUS_REGISTRY_LOGIN_SECRET: {{ .Values.registry.login | default "" | quote }}

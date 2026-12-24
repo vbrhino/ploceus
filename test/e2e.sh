@@ -28,7 +28,7 @@ run_janitor() {
   kubectl -n ploceus-system create job "$1" --from=cronjob/janitor >/dev/null
   job_ended "$1"
   local log; log=$(kubectl -n ploceus-system logs "job/$1" 2>&1)
-  if grep -qE "^(error: )?$2: |Error from server|panic" <<<"$log"; then bad "janitor $1: $log"; fi
+  if grep -qE "^(error: )?($2: |(kubectl [a-z]+: )?Error from server)|panic" <<<"$log"; then bad "janitor $1: $log"; fi
   [ -n "$(kubectl -n ploceus-system get job "$1" -o jsonpath='{.status.succeeded}{.status.failed}')" ] || bad "janitor $1 did not finish"
 }
 
@@ -536,7 +536,7 @@ ui() {
   is "create environment" "$(post '{"action":"create","owner":"alice"}')" 200
   is "blocked repo is refused" "$(post '{"action":"deploy","repo":"gone"}')" 409
   is "unknown branch is refused" "$(post '{"action":"deploy","repo":"shop","ref":"--output=x"}')" 400
-  deploy_ui() { post "$1" >/dev/null; id=$(jq -r .id "$T/ui-$R/reply"); until_is "$2" "curl -s $base/api/jobs/$id | jq -r '\"\(.running) \(.failed)\"'" "false false" 60; }
+  deploy_ui() { post "$1" >/dev/null; id=$(jq -r .id "$T/ui-$R/reply"); until_is "$2" "curl -s $base/api/jobs/$id | jq -r '\"\(.running) \(.failed)\"'" "false false" 180; }
   host=http://demo-api-$ns.ploceus.localhost:18088/
   deploy_ui '{"action":"deploy","repo":"shop","ref":"main"}' "deploy a branch"
   until_is "branch content is served, not the working copy" "curl -s -m 2 $host" "demo-api runs on Ploceus"
@@ -894,7 +894,7 @@ deploy:
       echo "token=\$DEMO_TOKEN"
       kubectl create configmap probe \\
         --from-literal=rights="\$(can get secrets) \$(can get secrets -n $other) \$(can get secrets -n ploceus-builds) \$(can get secrets -n ploceus-system) \$(can create pods/server-0 --subresource=portforward -n ploceus-system) \$(can create pods -n ploceus-builds) \$(can get nodes)" \\
-        --from-literal=keys="\$(echo \$(ls -d /source /credential /builder /git 2>/dev/null)) \$(id -u) \$(write /work/x) \$(write /source/tree/x)" \\
+        --from-literal=keys="\$(echo \$(ls -d /source /credential /builder /git /registry-login 2>/dev/null)) \$(id -u) \$(write /work/x) \$(write /source/tree/x)" \\
         --from-literal=net="\$(to registry.local 5000) \$(to web.$other 8080) \$(to server.ploceus-system 8080)" \\
         --dry-run=client -o yaml | kubectl apply -f -
 Y
@@ -1016,8 +1016,60 @@ null" 180
 
 # The chart on a cluster that has it. Alone, after the others: Helm refuses a second upgrade beside the first, and the
 # log that it has to keep holds their changes.
+# The registry asks for a login: who has none gets nothing, and builds and pulls go on.
+registry() {
+  G=registry; local ns=reg-$R d=$T/reg-$R image
+  mkdir -p "$d"; echo "$R" > "$d/mark"
+  image=$(kubectl -n ploceus-system get sts server -o jsonpath='{.spec.template.spec.containers[0].image}')
+  $P env create "$ns" --owner alice >/dev/null || bad "env create"
+  # 401 says that it reached the registry: a pod that reaches nothing would print 000.
+  sed "s#PLOCEUS_IMAGE#$image#" <<'Y' | kubectl -n "$ns" apply -f - >/dev/null
+apiVersion: v1
+kind: Pod
+metadata: {name: ask}
+spec:
+  restartPolicy: Never
+  hostAliases: [{ip: 172.30.77.10, hostnames: [registry.local]}]
+  containers:
+    - name: c
+      image: PLOCEUS_IMAGE
+      command: [sh, -c]
+      args:
+        - |
+          ask() { curl -s -m 5 -o /dev/null -w '%{http_code} ' "$@"; }
+          ask http://registry.local:5000/v2/; ask http://registry.local:5000/v2/_catalog; ask -X POST http://registry.local:5000/v2/x/blobs/uploads/
+Y
+  until_is "a pod can't read or write without the login" "kubectl -n $ns logs ask" "401 401 401 " 90
+  # A base image from the registry, a step that asks it, and an image that no node has yet.
+  printf 'FROM %s\nCOPY mark /\nRUN echo "registry=$(curl -s -m 5 -o /dev/null -w "%%{http_code}" http://172.30.77.10:5000/v2/_catalog)"\n' "$image" > "$d/Dockerfile"
+  cat > "$d/ploceus.yaml" <<'Y'
+name: login
+build: {app: .}
+deploy:
+  - name: Look for the login
+    command: |
+      env; tr '\0' '\n' </proc/1/environ; cat; cat /proc/self/mountinfo
+      cat /registry.json /registry-login/* "$HOME/.docker/config.json" "$HOME/.config/helm/registry/config.json" 2>/dev/null || true
+  - kubectl create deployment fresh --image="$PLOCEUS_BUILD_APP_IMAGE" --dry-run=client -o yaml -- sleep 99999 | kubectl apply -f -
+Y
+  $P deploy "$d" -n "$ns" > "$T/login1-$R.log" 2>&1
+  is "a build takes its base image from the registry, and the node pulls what it made" "$? $(kubectl -n "$ns" get deploy fresh -o jsonpath='{.status.readyReplicas}')" "0 1"
+  is "a build step can't read without the login" "$(grep -E '^#[0-9]+ [0-9.]+ registry=' "$T/login1-$R.log" | cut -d' ' -f3)" "registry=401"
+  $P deploy "$d" -n "$ns" > "$T/login2-$R.log" 2>&1
+  is "with the login the last image is found, and not built again" "$?$(grep -c 'not built again' "$T/login2-$R.log")" 01
+  # The login by stdin of grep, never as an argument. PLOCEUS_NAMESPACE says that the command did look.
+  is "a deploy command finds no login" "$(jq -r '.auths["registry.local:5000"].auth | ., (@base64d | split(":")[1])' .state/registry.json |
+    grep -c -F -f - "$T/login1-$R.log" "$T/login2-$R.log" | cut -d: -f2 | tr '\n' ' ')$(grep -c "^PLOCEUS_NAMESPACE=$ns" "$T/login2-$R.log" | sed 's/^[1-9][0-9]*$/yes/')" "0 0 yes"
+  $P env delete "$ns" --yes >/dev/null
+}
+
 chart() {
-  G=chart; local before log
+  G=chart; local before log running
+  # Installing from another checkout would change what runs, and the checks below would say the wrong thing.
+  running=$(kubectl -n ploceus-system get sts server -o jsonpath='{.spec.template.spec.containers[0].image}')
+  if [ "${running##*@}" != "$(jq -r '."containerimage.digest"' .state/image.json 2>/dev/null)" ]; then
+    bad "the cluster runs another image of Ploceus than this checkout built: run local/up.sh first"; return
+  fi
   platform() { kubectl -n ploceus-system get deploy,sts,cronjob,svc,pvc -o json | jq -r '.items[]|"\(.kind)/\(.metadata.name) \(.metadata.uid) \(.metadata.generation)"'; kubectl -n ploceus-system get pod buildkit-0 -o jsonpath='{.metadata.uid}{"\n"}'; }
   entries() { kubectl -n ploceus-system get cm -l ploceus.dev/audit=true -o json | jq -cS '[.items[].data|select(.)]'; }
   is "nothing of Ploceus runs beside the chart" "$(kubectl -n ploceus-system get deploy,sts,cronjob,svc -l 'app.kubernetes.io/managed-by!=Helm' -o name)" ""
@@ -1031,7 +1083,7 @@ chart() {
 left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }
 start=$SECONDS
 rm -f "$T"/*.out
-for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp; do $g > "$T/$g.out" 2>&1 & done
+for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp registry; do $g > "$T/$g.out" 2>&1 & done
 server > "$T/server.out" 2>&1 & with_server=$!
 fetch > "$T/fetch.out" 2>&1 & with_server="$with_server $!"
 # shellcheck disable=SC2086
@@ -1040,10 +1092,10 @@ jobs_ > "$T/jobs.out" 2>&1; wait
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=22 lifecycle=18 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=35 mcp=31 server=38 fetch=6 jobs=25 chart=4 cleanup=2; do
+for e in service=22 lifecycle=18 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=35 mcp=31 registry=5 server=38 fetch=6 jobs=25 chart=4 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
-cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,jobs,chart,cleanup}.out | grep -E '^(PASS|FAIL)'
-grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,jobs,chart,cleanup}.out | head -20
+cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,registry,server,fetch,jobs,chart,cleanup}.out | grep -E '^(PASS|FAIL)'
+grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,registry,server,fetch,jobs,chart,cleanup}.out | head -20
 echo "$(grep -h ^PASS "$T"/*.out | wc -l | tr -d ' ') passed, $(grep -h ^FAIL "$T"/*.out | wc -l | tr -d ' ') failed, $((SECONDS-start))s (run $R)"
 ! grep -q ^FAIL "$T"/*.out

@@ -23,7 +23,7 @@ type docker struct{}
 
 // Command runs in a container of the toolbox image, with the developer's credentials.
 func (docker) Command(k kube.Cluster, files, vars map[string]string, command ...string) *exec.Cmd {
-	args := []string{"run", "--rm", "--network", config.Env("PLOCEUS_NETWORK", "ploceus"),
+	args := []string{"run", "--rm", "-i", "--network", config.Env("PLOCEUS_NETWORK", "ploceus"),
 		"-v", strings.TrimSuffix(k.Config, ".yaml") + ".toolbox.yaml:/kubeconfig:ro", "-e", "KUBECONFIG=/kubeconfig"}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		args = append(args, "-v", files[name]+":"+name+":ro")
@@ -39,7 +39,10 @@ func (docker) Command(k kube.Cluster, files, vars map[string]string, command ...
 }
 
 // Has leaves the question to the deploy commands: the registry is only reached on the network of the cluster.
-func (docker) Has(string) (has, asked bool) { return false, false }
+func (docker) Has(string) (has, asked bool, err error) { return false, false, nil }
+
+// loginEnv holds a login for docker, beside those in its config.json.
+const loginEnv = "DOCKER_AUTH_CONFIG"
 
 // builderName is as in local/up.sh. "buildx create" leaves a builder that exists as it is, so one that is asked for
 // differently needs another name.
@@ -49,6 +52,19 @@ const builderName = "ploceus-tls"
 // time ran out, also when the certificate is refused.
 func neverConnected(printed string) bool {
 	return strings.Contains(printed, "[internal] waiting for connection") && !strings.Contains(printed, "[internal] load build definition")
+}
+
+// whyNotBuilt adds to the error of a build what to do, where what buildx printed doesn't say it.
+func whyNotBuilt(printed string, sent bool, err error) error {
+	switch {
+	case neverConnected(printed):
+		return fmt.Errorf("the builder can't be reached with this certificate: is the cluster up? If so, run local/up.sh: %w", err)
+	case refusedByRegistry(printed) && sent:
+		return fmt.Errorf("%w; an old Docker doesn't hand it over, so update Docker if that didn't help: %w", loginRefused(true), err)
+	case refusedByRegistry(printed):
+		return fmt.Errorf("%w: %w", loginRefused(false), err)
+	}
+	return err
 }
 
 // createBuilder gives the arguments that tell buildx where the builder is and with which certificate to ask it.
@@ -93,6 +109,14 @@ func (docker) Build(k kube.Cluster, b Build, out io.Writer) (digest string, err 
 	}
 	// "RUN --mount=type=cache" folders are shared by name between all builds: each environment gets its own.
 	args = append(args, "--build-arg", "BUILDKIT_CACHE_MOUNT_NS="+k.NS)
+	login := loginFile()
+	if login != "" {
+		raw, err := os.ReadFile(login)
+		if err != nil {
+			return "", err
+		}
+		environ = append(environ, loginEnv+"="+string(raw)) // for this call only; the user's own settings stay as they are
+	}
 	cmd := exec.Command("docker", args...)
 	cmd.Env = environ
 	stdout, stderr := piped(out), piped(out)
@@ -102,10 +126,7 @@ func (docker) Build(k kube.Cluster, b Build, out io.Writer) (digest string, err 
 	stdout.Close()
 	stderr.Close()
 	if err != nil {
-		if neverConnected(said.String()) {
-			err = fmt.Errorf("the builder can't be reached with this certificate: is the cluster up? If so, run local/up.sh: %w", err)
-		}
-		return "", err
+		return "", whyNotBuilt(said.String(), login != "", err)
 	}
 	return digestOf(meta)
 }

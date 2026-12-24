@@ -20,6 +20,7 @@ type specContainer struct {
 		Name, MountPath string
 		ReadOnly        bool
 	}
+	Env []struct{ Name, Value string }
 }
 
 type spec struct {
@@ -74,10 +75,10 @@ func TestEveryContainerHasOnlyItsOwnMounts(t *testing.T) {
 		"deploy": {asked, []string{
 			"fetch: source=/source git=/git tmp-fetch=/tmp credential=/credential:ro",
 			"tools: tools=/tools",
-			"build: environment=/var/run/ploceus:ro builder=/builder:ro config=/etc/ploceus-config:ro source=/source:ro state=/state tools=/tools:ro tmp-build=/tmp",
+			"build: environment=/var/run/ploceus:ro builder=/builder:ro config=/etc/ploceus-config:ro source=/source:ro state=/state tools=/tools:ro tmp-build=/tmp registry-login=/registry-login:ro",
 			"deploy: environment=/var/run/ploceus:ro config=/etc/ploceus-config:ro source=/source:ro state=/state:ro work=/work tmp-deploy=/tmp",
 		}},
-		"destroy": {destroy, []string{"deploy: environment=/var/run/ploceus:ro config=/etc/ploceus-config:ro tmp-deploy=/tmp"}},
+		"destroy": {destroy, []string{"deploy: environment=/var/run/ploceus:ro config=/etc/ploceus-config:ro tmp-deploy=/tmp registry-login=/registry-login:ro"}},
 	} {
 		s, _ := specOf(t, c.r)
 		pod := s.Spec.Template.Spec
@@ -95,6 +96,44 @@ func TestEveryContainerHasOnlyItsOwnMounts(t *testing.T) {
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s:\n%s", kind, strings.Join(got, "\n"))
 		}
+	}
+}
+
+// Catches: a container with the login that isn't told where it is, one beside the repository's commands that is told,
+// and a registry without a login for which the pod waits for a Secret with no name.
+func TestOnlyBuildAndRemovalHaveTheRegistryLogin(t *testing.T) {
+	destroy := asked
+	destroy.Kind = Destroy
+	for container, r := range map[string]Request{"build": asked, "deploy": destroy} {
+		s, _ := specOf(t, r)
+		pod := s.Spec.Template.Spec
+		var told []string
+		for _, c := range append(pod.InitContainers, pod.Containers...) {
+			for _, e := range c.Env {
+				if e.Name == "PLOCEUS_REGISTRY_LOGIN" {
+					told = append(told, c.Name+" "+e.Value)
+				}
+			}
+		}
+		if want := []string{container + " /registry-login/config.json"}; !reflect.DeepEqual(told, want) {
+			t.Errorf("%s: %v", r.Kind, told)
+		}
+	}
+	without := settings
+	without.Login = ""
+	raw, err := json.Marshal(Spec("d1-1", asked, newUID, "2030-01-01T00:00:00Z", without))
+	if err != nil || strings.Contains(strings.ToLower(string(raw)), "login") {
+		t.Errorf("%v %s", err, raw)
+	}
+}
+
+// Catches: a server that doesn't pass the Secret of the login on to its Jobs.
+func TestTheServerNamesTheSecretOfTheLogin(t *testing.T) {
+	t.Setenv("PLOCEUS_JOB_IMAGE", "image")
+	t.Setenv("PLOCEUS_BUILDCTL_IMAGE", "buildkit")
+	t.Setenv("PLOCEUS_REGISTRY_LOGIN_SECRET", "of-the-registry")
+	if s, err := FromEnv(); err != nil || s.Login != "of-the-registry" {
+		t.Errorf("%q %v", s.Login, err)
 	}
 }
 
@@ -143,9 +182,10 @@ func TestTheVolumesHoldWhatTheirNamesSay(t *testing.T) {
 		got[name] = string(source)
 	}
 	want := map[string]string{
-		"builder":    `{"secret":{"defaultMode":288,"secretName":"builder-client"}}`,
-		"config":     `{"configMap":{"name":"ploceus-config"}}`,
-		"credential": `{"secret":{"defaultMode":288,"optional":true,"secretName":"git-shop"}}`,
+		"builder":        `{"secret":{"defaultMode":288,"secretName":"builder-client"}}`,
+		"config":         `{"configMap":{"name":"ploceus-config"}}`,
+		"credential":     `{"secret":{"defaultMode":288,"optional":true,"secretName":"git-shop"}}`,
+		"registry-login": `{"secret":{"defaultMode":288,"items":[{"key":".dockerconfigjson","path":"config.json"}],"secretName":"registry-login"}}`,
 		"environment": `{"projected":{"defaultMode":288,"sources":[{"serviceAccountToken":{"expirationSeconds":3600,"path":"token"}},` +
 			`{"configMap":{"items":[{"key":"ca.crt","path":"ca.crt"}],"name":"kube-root-ca.crt"}}]}}`,
 	}

@@ -2,6 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
+  "required": ["domain"],
   "properties": {
     "image": {"type": "string", "pattern": "^[^@ ]+@sha256:[0-9a-f]{64}$"},
     "domain": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"},
@@ -20,6 +21,7 @@
       "properties": {
         "address": {"type": "string", "pattern": "^[A-Za-z0-9.-]+:[0-9]{1,5}$"},
         "insecure": {"type": "boolean"},
+        "login": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9.-]*[a-z0-9])?)?$"},
         "hostAliases": {
           "type": "array",
           "items": {
@@ -50,9 +52,10 @@
         "builder": {
           "type": "object",
           "additionalProperties": false,
+          "required": ["fingerprint"],
           "properties": {
             "secret": {"type": "string", "minLength": 1},
-            "fingerprint": {"type": "string", "pattern": "^[0-9A-Fa-f:]*$"}
+            "fingerprint": {"type": "string", "pattern": "^[0-9A-Fa-f:]+$"}
           }
         }
       }

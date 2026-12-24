@@ -40,7 +40,7 @@ chmod +x ploceus-linux-amd64
 
 `platform/chart` holds everything that Ploceus runs in a cluster. `local/up.sh` installs it for you, with [local/values.yaml](../local/values.yaml). A cluster admin installs it from a checkout; it is not published. The command line works with a local cluster only.
 
-The cluster needs Kubernetes 1.30 to 1.37, tested at every change (take one that still gets fixes), an ingress controller, network policies and a registry that the nodes can read. The chart takes a released image by its digest, `ghcr.io/vbrhino/ploceus@sha256:<digest>`. Or build the image from a checkout and push it to your registry:
+The cluster needs Kubernetes 1.30 to 1.37, tested at every change (take one that still gets fixes), an ingress controller, network policies and a registry that the nodes can read, with a login of their own when it asks for one: the chart gives the nodes none. The chart takes a released image by its digest, `ghcr.io/vbrhino/ploceus@sha256:<digest>`. Or build the image from a checkout and push it to your registry:
 
 ```bash
 CGO_ENABLED=0 GOOS=linux go build -o platform/ploceus-linux ./cmd/ploceus
@@ -62,7 +62,7 @@ A file with what differs per cluster, `values.yaml`. [platform/chart/values.yaml
 image: registry.example:443/ploceus@sha256:<digest>
 domain: dev.example
 storage: {class: ploceus, provisioner: rancher.io/local-path}   # leave provisioner out for a class that exists
-registry: {address: "registry.example:443"}
+registry: {address: "registry.example:443", login: registry-login}   # no login for a registry without one
 network: {pods: 10.244.0.0/16}
 certificates:
   builder: {fingerprint: "<openssl x509 -noout -fingerprint -sha256 -in cert.pem | cut -d= -f2>"}   # another one restarts the builder
@@ -79,12 +79,19 @@ kubectl -n ploceus-system rollout status statefulset/server
 helm -n ploceus-system test ploceus --logs     # "closed": this cluster enforces network policies
 ```
 
+For a registry that asks for a login, builds need it in a Secret in `ploceus-builds` too, which `registry.login` in the values names. `registry.json` is in the form of Docker's `config.json`: `{"auths": {"registry.example:443": {"auth": "<base64 of name:password>"}}}`.
+
+```bash
+kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=registry.json
+```
+
 - `webhook-ca.pem` is the certificate of the authority that signed `webhook.pem`; for a self-signed one it is `webhook.pem` itself. `'not' failed` on `certificates.webhook.ca` means that the file doesn't start with `-----BEGIN CERTIFICATE-----`, or holds a private key.
 - Run `helm test` after the server is ready: one that isn't there looks as closed as one behind a policy.
 - The server answers only after the API server refused what each of its two admission policies forbids. Until then it isn't ready, and its log names the policy.
 - Upgrade with the same command and the same file; environments go on meanwhile. Never uninstall to upgrade, and don't let Helm roll back or clean up after a failed run: both delete what people made.
 - An upgrade that was killed leaves a note that stops the next one. Delete it, which removes no object, and upgrade again: `kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)'`.
 - `storage.class` can't change after the installation.
+- Without `environments.infraChart` the chart is `oci://registry.local:5000/demo/demo-infra`, that of the local registry.
 - A server whose image didn't start stays stuck, also after a good upgrade: `kubectl -n ploceus-system delete pod server-0`.
 
 ## Describe a repository
@@ -117,12 +124,14 @@ The same source isn't built again within a day in the same environment: the depl
 - A Dockerfile with `ADD` always builds, and so does a folder of more than 20,000 files or 200 MB.
 - Name `.git` and build output in `.dockerignore`, without patterns: otherwise every change there builds. A `.dockerignore` with a `!` line leaves nothing out: then everything counts.
 
+The registry asks for a login. `local/up.sh` makes it, gives it to the node without restarting k3s, and keeps it in `.state/registry.json`; builds, the infra chart and pushes use it, deploy commands don't get it. When the running node doesn't take it, `local/up.sh` leaves the registry without a login and ends with an error. All checkouts on a cluster share the login: run `local/up.sh` in a checkout that has none or another one. `PLOCEUS_REGISTRY_LOGIN` names another file.
+
 All environments build on one builder in the cluster. It answers only who has its certificate, so no pod and no build step can use it. `local/up.sh` makes the certificates with `openssl`, keeps the one for builds in `.state/builder/` and restarts the builder when they change. They last a year; `local/up.sh` makes them again when it runs in the last month.
 
 - All checkouts on a cluster share the certificates: `local/up.sh` takes the ones that the cluster has. After new ones are made, run it in the other checkouts too.
 - `RUN --mount=type=cache` folders are kept per environment.
 - A `# syntax=` line can name `docker/dockerfile` only, and not an experimental version below 1.1.3: that one would share cache folders between environments.
-- The name of an argument can't start with `BUILDKIT_` or hold a variable.
+- The name of an argument can't be `DOCKER_AUTH_CONFIG`, start with `BUILDKIT_` or hold a variable.
 - `name` and the names under `build` hold only letters, digits, `.`, `_` and `-`.
 
 "Done" means that every service is ready. Kubernetes can only tell with a readiness probe; a container without one counts as ready as soon as it starts. A deploy and the UI name the containers that lack one.

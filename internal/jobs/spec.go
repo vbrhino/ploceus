@@ -16,6 +16,7 @@ type Settings struct {
 	Image   string // the platform image, which is this program
 	Builder string // the image of the builder, whose buildctl asks it
 	Aliases []any  // names that a pod has to be given, such as that of the local registry
+	Login   string // the Secret with the login of the registry; empty for a registry without one
 	Env     map[string]string
 }
 
@@ -26,7 +27,8 @@ func Configured() bool {
 
 // FromEnv reads the settings of the server.
 func FromEnv() (Settings, error) {
-	s := Settings{Image: config.Env("PLOCEUS_JOB_IMAGE", ""), Builder: config.Env("PLOCEUS_BUILDCTL_IMAGE", ""), Env: map[string]string{}}
+	s := Settings{Image: config.Env("PLOCEUS_JOB_IMAGE", ""), Builder: config.Env("PLOCEUS_BUILDCTL_IMAGE", ""),
+		Login: config.Env("PLOCEUS_REGISTRY_LOGIN_SECRET", ""), Env: map[string]string{}}
 	if !Configured() {
 		return s, errors.New("the server has no settings for deploys; a cluster admin installs Ploceus again with its chart, which makes the ConfigMap server-deploys, and restarts the server")
 	}
@@ -52,6 +54,7 @@ const (
 	builderDir = "/builder"
 	toolsDir   = "/tools"
 	configDir  = "/etc/ploceus-config"
+	loginDir   = "/registry-login"
 	kubeconfig = "/tmp/kubeconfig"
 )
 
@@ -70,6 +73,18 @@ func container(name, image string, args []string, env []any, mounts ...object) o
 	if len(env) > 0 {
 		c["env"] = env
 	}
+	return c
+}
+
+// withLogin gives a container the login of the registry. Only for one in which no command of a repository runs.
+func (s Settings) withLogin(c object) object {
+	if s.Login == "" {
+		return c
+	}
+	env, _ := c["env"].([]any)
+	c["env"] = append(slices.Clone(env), object{"name": "PLOCEUS_REGISTRY_LOGIN", "value": path.Join(loginDir, "config.json")})
+	mounts, _ := c["volumeMounts"].([]object)
+	c["volumeMounts"] = append(mounts, readOnly("registry-login", loginDir))
 	return c
 }
 
@@ -105,7 +120,8 @@ func Spec(name string, r Request, uid, started string, s Settings) object {
 		if r.seen != "" {
 			args = append(args, r.seen)
 		}
-		last = container("deploy", s.Image, args, env, environment, settings, mount("tmp-deploy", "/tmp"))
+		// A removal runs kubectl and Helm, and reads the infra chart for that.
+		last = s.withLogin(container("deploy", s.Image, args, env, environment, settings, mount("tmp-deploy", "/tmp")))
 		empty("tmp-deploy")
 	} else {
 		fetch := []string{"fetch"}
@@ -131,13 +147,17 @@ func Spec(name string, r Request, uid, started string, s Settings) object {
 		before = []object{
 			container("fetch", s.Image, fetch, nil, fetchMounts...),
 			tools,
-			container("build", s.Image, []string{"job", "prepare", r.NS, r.Repo, r.Ref}, build, environment, readOnly("builder", builderDir),
-				settings, readOnly("source", sourceDir), mount("state", stateDir), readOnly("tools", toolsDir), mount("tmp-build", "/tmp")),
+			s.withLogin(container("build", s.Image, []string{"job", "prepare", r.NS, r.Repo, r.Ref}, build, environment, readOnly("builder", builderDir),
+				settings, readOnly("source", sourceDir), mount("state", stateDir), readOnly("tools", toolsDir), mount("tmp-build", "/tmp"))),
 		}
 		last = container("deploy", s.Image, []string{"job", "apply", r.NS, r.Repo}, env, environment, settings, readOnly("source", sourceDir),
 			readOnly("state", stateDir), mount("work", "/work"), mount("tmp-deploy", "/tmp"))
 		volumes = append(volumes, object{"name": "builder", "secret": object{"secretName": "builder-client", "defaultMode": 0o440}})
 		empty("source", "git", "state", "tools", "work", "tmp-fetch", "tmp-build", "tmp-deploy")
+	}
+	if s.Login != "" {
+		volumes = append(volumes, object{"name": "registry-login", "secret": object{"secretName": s.Login, "defaultMode": 0o440,
+			"items": []any{object{"key": ".dockerconfigjson", "path": "config.json"}}}})
 	}
 	pod := object{
 		"serviceAccountName": accountName(r.NS, uid), "automountServiceAccountToken": false, "enableServiceLinks": false,

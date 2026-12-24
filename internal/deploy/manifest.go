@@ -171,8 +171,8 @@ func (m *manifest) checkName(of, name string) {
 // variable could become one of those after it is filled in.
 func (m *manifest) checkArgNames(build string, args []string) {
 	for _, a := range args {
-		if name, _, _ := strings.Cut(a, "="); strings.HasPrefix(name, "BUILDKIT_") || strings.Contains(name, "$") {
-			m.issue("build.%s.args: %s can't be set: a name can't start with BUILDKIT_ or hold a variable", build, name)
+		if name, _, _ := strings.Cut(a, "="); strings.HasPrefix(name, "BUILDKIT_") || strings.Contains(name, "$") || name == loginEnv { // buildx would fill in the login
+			m.issue("build.%s.args: %s can't be set: a name can't be DOCKER_AUTH_CONFIG, start with BUILDKIT_ or hold a variable", build, name)
 		}
 	}
 }

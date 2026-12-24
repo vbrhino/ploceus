@@ -32,6 +32,8 @@ func TestManifest(t *testing.T) {
 		"external: {}":                        `"external" is not supported`,
 		// Catches: a repository that tells the builder which frontend to run or which cache folders to open.
 		"build: {a: {args: [BUILDKIT_SYNTAX=x]}}": "BUILDKIT_SYNTAX can't be set",
+		// Catches: an argument without a value, which buildx fills from its own environment: the login of the registry.
+		"build: {a: {args: [DOCKER_AUTH_CONFIG]}}": "DOCKER_AUTH_CONFIG can't be set",
 		// Catches: such a name that only shows after the variables are filled in.
 		"build: {a: {args: {'BUILDKIT${NOPE}_CACHE_MOUNT_NS': other}}}": "can't be set",
 	} {

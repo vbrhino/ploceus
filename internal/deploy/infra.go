@@ -393,8 +393,19 @@ func helm(k kube.Cluster, files map[string]string, args ...string) *exec.Cmd {
 	if config.Env("PLOCEUS_PLAIN_HTTP", "true") == "true" {
 		args = append(args, "--plain-http")
 	}
-	return tools.Command(k, files, nil, append([]string{"helm", "--namespace", k.NS}, args...)...)
+	var vars map[string]string
+	if login := loginFile(); login != "" { // for Helm only: the commands of a repository never get it
+		files = maps.Clone(files)
+		if files == nil {
+			files = map[string]string{}
+		}
+		files["/registry.json"], vars = login, map[string]string{helmLogin: "/registry.json"}
+	}
+	return tools.Command(k, files, vars, append([]string{"helm", "--namespace", k.NS}, args...)...)
 }
+
+// helmLogin names the file in which Helm finds logins.
+const helmLogin = "HELM_REGISTRY_CONFIG"
 
 // printedBy is what a command prints on stdout and on stderr, for one that a cancel and the limit of a Job can end.
 func printedBy(cmd *exec.Cmd) (out []byte, said string, err error) {

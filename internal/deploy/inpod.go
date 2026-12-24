@@ -38,7 +38,11 @@ func (inPod) Command(k kube.Cluster, files, vars map[string]string, command ...s
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = time.Second // what it started can hold its output open
 	for _, name := range slices.Sorted(maps.Keys(vars)) {
-		cmd.Env = append(cmd.Env, name+"="+vars[name])
+		value := vars[name]
+		if name == helmLogin { // it names one of the files
+			value = files[value]
+		}
+		cmd.Env = append(cmd.Env, name+"="+value)
 	}
 	return cmd
 }
@@ -66,6 +70,9 @@ func (p inPod) Build(k kube.Cluster, b Build, out io.Writer) (digest string, err
 	}
 	args = append(args, "--opt", "build-arg:BUILDKIT_CACHE_MOUNT_NS="+k.NS) // as on a laptop
 	cmd := exec.Command(p.buildctl, args...)
+	if login := loginFile(); login != "" {
+		cmd.Env = append(os.Environ(), "DOCKER_CONFIG="+filepath.Dir(login)) // where buildctl reads its config.json
+	}
 	stdout, stderr := piped(out), piped(out)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.SysProcAttr, cmd.WaitDelay = &syscall.SysProcAttr{Setpgid: true}, time.Second
@@ -78,9 +85,18 @@ func (p inPod) Build(k kube.Cluster, b Build, out io.Writer) (digest string, err
 	return digestOf(meta.Name())
 }
 
-func (inPod) Has(image string) (has, asked bool) {
-	code, err := exec.Command("curl", "-sI", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}", "-H", "Accept: "+manifestTypes, image).Output()
-	return err == nil && string(code) == "200", true
+func (inPod) Has(image string) (has, asked bool, err error) {
+	login, err := curlLogin()
+	if err != nil {
+		return false, true, err
+	}
+	cmd := exec.Command("curl", "-sI", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}", "-H", "Accept: "+manifestTypes, "-K", "-", image)
+	cmd.Stdin = strings.NewReader(login)
+	code, err := cmd.Output()
+	if string(code) == "401" {
+		return false, true, loginRefused(login != "")
+	}
+	return err == nil && string(code) == "200", true, nil
 }
 
 // asInPod makes this process deploy as a pod does, and print to out. The function it returns puts all back.

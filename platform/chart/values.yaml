@@ -12,6 +12,7 @@ storage:
 registry:
   address: ""     # host:port, without a scheme. The nodes and the builder reach it by this name
   insecure: false # plain http
+  login: ""       # a Secret of type kubernetes.io/dockerconfigjson in ploceus-builds; empty for a registry without a login
   hostAliases: [] # names that the pods which build have to be told, such as [{ip: 10.0.0.1, hostnames: [registry]}]
 
 certificates:

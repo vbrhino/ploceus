@@ -23,9 +23,13 @@ import (
 
 // deployScript works on a copy, because the deploy commands rewrite k8s files in place.
 const deployScript = `set -euo pipefail
-for image in $1; do # before anything is printed: the exit code then says that these have to be built again
-  [ "$(curl -sI -m 5 -o /dev/null -w '%{http_code}' -H 'Accept: ` + manifestTypes + `' "$image")" = 200 ] || exit 88
-done; src=$2; shift 2
+if [ -n "$1" ]; then # before anything is printed: the exit code then says why nothing was done
+  codes=$({ cat; for image in $1; do printf 'url = "%s"\noutput = "/dev/null"\n' "$image"; done; } |
+    curl -sI -m 5 -w '%{http_code}\n' -H 'Accept: ` + manifestTypes + `' -K - || true) # stdin holds the login
+  case $codes in *401*) exit 89;; esac
+  [ "$(sort -u <<<"$codes")" = 200 ] || exit 88
+fi
+src=$2; shift 2
 mkdir -p /work && cd /work
 tar -C "$src" --exclude=./.git --exclude=node_modules --exclude=target -cf - . | tar -xf -
 export PLOCEUS_ENV=/tmp/ploceus.env; touch "$PLOCEUS_ENV"
@@ -36,7 +40,7 @@ while [ $# -gt 0 ]; do
   bash -eo pipefail -c "$c"
 done`
 
-const imageGoneCode = 88 // as in deployScript
+const imageGoneCode, refusedCode = 88, 89 // as in deployScript
 
 var errImageGone = errors.New("the registry doesn't have the last image any more")
 
@@ -251,19 +255,42 @@ func (m *manifest) runCommands(k kube.Cluster, vars map[string]string, a *attemp
 	}
 	var log bytes.Buffer
 	cmd := tools.Command(k, map[string]string{"/src": m.dir}, vars, args...)
+	login, err := curlLogin()
+	if err != nil {
+		return state, "", err
+	}
+	if len(unchecked) > 0 {
+		cmd.Stdin = strings.NewReader(login)
+	}
 	stdout, stderr := piped(output), piped(output)
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(stdout, &log, watch), stderr
 	err = run(cmd)
 	stdout.Close()
 	stderr.Close()
 	if err != nil {
-		var exit *exec.ExitError
-		if len(unchecked) > 0 && log.Len() == 0 && errors.As(err, &exit) && exit.ExitCode() == imageGoneCode {
-			return state, "", errImageGone
+		if len(unchecked) > 0 && log.Len() == 0 {
+			if why := notStarted(err, login != ""); why != nil {
+				return state, "", why
+			}
 		}
 		return state, "", fmt.Errorf("deploy command%s: %w", m.failedStep(log.String()), err)
 	}
 	return state, log.String(), nil
+}
+
+// notStarted reads why deployScript ended before the first command; nil for any other end.
+func notStarted(err error, sent bool) error {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return nil
+	}
+	switch exit.ExitCode() {
+	case imageGoneCode:
+		return errImageGone
+	case refusedCode:
+		return loginRefused(sent)
+	}
+	return nil
 }
 
 // awaitNeeds waits for what this deploy needs, also when somebody else woke it. Without an infra section and with nothing
@@ -330,7 +357,9 @@ func (m *manifest) images(k kube.Cluster, vars map[string]string, last map[strin
 		reuse := reusable(build, source, time.Now())
 		if reuse {
 			address := registryURL() + "/v2/" + repo + "/manifests/" + build.Digest
-			switch has, asked := tools.Has(address); {
+			switch has, asked, err := tools.Has(address); {
+			case err != nil:
+				return fmt.Errorf("build %s: %w", name, err)
 			case !asked:
 				p.Unchecked = append(p.Unchecked, address)
 			case !has:

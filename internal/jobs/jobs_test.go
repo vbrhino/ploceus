@@ -18,7 +18,7 @@ import (
 const oldUID, newUID = "11111111-aaaa", "22222222-bbbb"
 
 var (
-	settings = Settings{Image: "platform:1", Builder: "buildkit:1"}
+	settings = Settings{Image: "platform:1", Builder: "buildkit:1", Login: "registry-login"}
 	asked    = Request{NS: "demo", Repo: "shop", Kind: Deploy, By: "alice", Ref: "main", Entry: catalog.Entry{Name: "shop", Repository: "https://git.example/shop"}}
 )
 

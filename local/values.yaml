@@ -5,6 +5,7 @@ storage: {class: ploceus, provisioner: rancher.io/local-path}
 registry:
   address: registry.local:5000
   insecure: true
+  login: registry-login # local/up.sh makes the Secret
   hostAliases: [{ip: 172.30.77.10, hostnames: [registry.local]}]
 builder: {nodePort: 31234}
 network: {pods: 10.42.0.0/16} # the pods of k3s

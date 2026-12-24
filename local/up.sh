@@ -66,6 +66,38 @@ builder_secret() { # <namespace> <name> <certificate> <key>
     --from-file=key.pem="$B/$4" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 }
 kubectl get namespace ploceus-system >/dev/null 2>&1 || kubectl create namespace ploceus-system >/dev/null
+# The registry asks for a login, which the nodes, the builds and the admin have. .state/registry.json holds it, in the
+# form of Docker's config.json. It goes by files and stdin, never as an argument of a command.
+L=$S/registry.json
+toolbox=alpine/k8s:1.34.1
+( umask 077; kept ploceus-builds registry-login .dockerconfigjson "$L.new" ) # all checkouts take that of the cluster
+if [ -s "$L.new" ]; then mv "$L.new" "$L"; else rm -f "$L.new"; fi
+if [ ! -s "$L" ]; then
+  ( umask 077; openssl rand -hex 24 | jq -R '{auths: {"registry.local:5000": {auth: ("ploceus:" + . | @base64)}}}' > "$L.new" )
+  mv "$L.new" "$L"
+fi
+login() { jq -er ".auths[\"registry.local:5000\"].auth | $1" "$L"; }
+# The node first, or every pull fails as soon as the registry asks. A running k3s sends the header of hosts.toml with
+# each pull and reads its own file only when it starts. Never restart it here: that restarts every environment.
+node() { docker exec -i ploceus-k3s sh -c "umask 077; $1"; }
+replace() { node "cat > $1.new && mv $1.new $1"; }
+login '@base64d | split(":") as [$user, $password] | {mirrors: {"registry.local:5000": {endpoint: ["http://registry.local:5000"]}},
+  configs: {"registry.local:5000": {auth: {username: $user, password: $password}}}}' | replace /etc/rancher/k3s/login.yaml
+echo 'private-registry: /etc/rancher/k3s/login.yaml' | replace /etc/rancher/k3s/config.yaml
+hosts=/var/lib/rancher/k3s/agent/etc/containerd/certs.d/registry.local:5000/hosts.toml
+for _ in $(seq 60); do docker exec ploceus-k3s test -f "$hosts" && break; sleep 1; done # a new k3s writes it late
+login '"[host.\"http://registry.local:5000/v2\".header]\n  Authorization = \"Basic \(.)\""' |
+  node 'f=/var/lib/rancher/k3s/agent/etc/containerd/certs.d/registry.local:5000/hosts.toml
+    { sed "/^\[host\.\"http:\/\/registry\.local:5000\/v2\"\.header\]/,\$d" "$f" && cat; } > "$f.new" && mv "$f.new" "$f"'
+# What the registry answers to who asks with these settings of curl, from stdin: 000 when it doesn't answer.
+status() { docker run --rm -i --network ploceus "$toolbox" curl -s -m 5 -o /dev/null -w '%{http_code}' -K - http://registry.local:5000/v2/ || true; }
+without_login() { status </dev/null; }
+with_login() { login '"header = \"Authorization: Basic \(.)\""' | status; }
+write_htpasswd() {
+  login '@base64d | split(":")[1]' | docker run --rm -i "$toolbox" python3 -W ignore -c \
+    'import crypt,sys; print("ploceus:"+crypt.crypt(sys.stdin.readline().strip(), crypt.mksalt(crypt.METHOD_BLOWFISH)))' > "$S/htpasswd"
+  docker cp "$S/htpasswd" ploceus-registry:/etc/docker/registry/htpasswd
+}
 # The builder needs its Secret before it starts, and the chart is rendered with the certificate of the webhook.
 builder_secret ploceus-system buildkit-tls daemon.pem daemon-key.pem
 if [ ! -f "$S/tls.crt" ]; then
@@ -86,7 +118,9 @@ export BUILDX_CONFIG=$S/buildx
 docker buildx rm ploceus-tls >/dev/null 2>&1 || true
 docker buildx create --name ploceus-tls --driver remote --driver-opt "cacert=$B/ca.pem" --driver-opt "cert=$B/cert.pem" \
   --driver-opt "key=$B/key.pem" tcp://127.0.0.1:18034 >/dev/null
-docker buildx --builder ploceus-tls build platform --provenance=false --metadata-file "$S/image.json" \
+# A registry that asks already has to take this login, or the build can't push. A new htpasswd counts at once.
+if [ "$(without_login)" = 401 ] && [ "$(with_login)" != 200 ]; then write_htpasswd; fi
+DOCKER_AUTH_CONFIG=$(cat "$L") docker buildx --builder ploceus-tls build platform --provenance=false --metadata-file "$S/image.json" \
   --output type=image,push=true,name=registry.local:5000/ploceus/ploceus:dev --progress=quiet
 
 # Killed halfway, Helm refuses every next run. This removes only its note, no object.
@@ -105,10 +139,35 @@ if [ "$(server pod/server-0 '{.status.conditions[?(@.type=="Ready")].status}' 2>
   kubectl -n ploceus-system delete pod server-0 --wait=false >/dev/null
 fi
 builder_secret ploceus-builds builder-client cert.pem key.pem
+kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes.io/dockerconfigjson \
+  --from-file=.dockerconfigjson="$L" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 wait $eso
 kubectl apply -f local/vault.yaml >/dev/null
 kubectl -n ploceus-system rollout status deployment/webhook --timeout=120s
 kubectl -n ploceus-system rollout status deployment/waker --timeout=60s >/dev/null
 kubectl -n ploceus-system rollout status statefulset/server --timeout=120s >/dev/null
-./local/publish-infra.sh demo 1.4.0
+
+# Last: from here on the registry asks. Its images are in a volume of its container, which is never made again.
+config=/etc/docker/registry/config.yml
+docker exec ploceus-registry cat $config > "$S/registry.yml"
+sed '/^auth:/,$d' "$S/registry.yml" > "$S/registry.open.yml"
+{ cat "$S/registry.open.yml"; printf 'auth:\n  htpasswd: {realm: ploceus, path: /etc/docker/registry/htpasswd}\n'; } > "$S/registry.login.yml"
+restart_with() { # <settings of the registry>
+  docker cp "$1" ploceus-registry:$config
+  docker restart ploceus-registry >/dev/null
+  for _ in $(seq 30); do [ "$(without_login)" != 000 ] && return; sleep 1; done
+}
+give_up() { # <why>
+  trap - EXIT
+  restart_with "$S/registry.open.yml"
+  echo "$1: the registry is as it was, without a login" >&2
+  exit 1
+}
+trap 'give_up "stopped before the node was seen to take the login"' EXIT
+if [ "$(without_login)" = 200 ]; then write_htpasswd; restart_with "$S/registry.login.yml"; fi
+[ "$(without_login) $(with_login)" = "401 200" ] || give_up "the registry doesn't ask for the login and take it"
+docker exec ploceus-k3s crictl pull registry.local:5000/ploceus/ploceus:dev >/dev/null ||
+  give_up "the running node doesn't take the login of the registry"
+trap - EXIT
+./local/publish-infra.sh demo 1.4.0 # pushes with the login
 echo "Ploceus is up: http://<name>-<namespace>.ploceus.localhost:18088"

@@ -13,7 +13,13 @@ import (
 	"github.com/vbrhino/ploceus/internal/stop"
 )
 
-var appliedLine = regexp.MustCompile(`(?m)^([a-z][a-z0-9.-]*/[a-z0-9][a-z0-9.-]*) (?:created|configured|unchanged|serverside-applied)\s*$`)
+// resource is the name of one as kubectl prints it, such as "deployment.apps/shop".
+const resource = `[a-z][a-z0-9.-]*/[a-z0-9][a-z0-9.-]*`
+
+var (
+	appliedLine  = regexp.MustCompile(`(?m)^(` + resource + `) (?:created|configured|unchanged|serverside-applied)\s*$`)
+	resourceName = regexp.MustCompile(`^` + resource + `$`)
+)
 
 // appliedResources reads what kubectl reports, such as "deployment.apps/shop created".
 func appliedResources(log string) []string {
@@ -100,6 +106,12 @@ func remove(k kube.Cluster, out io.Writer, resources []string) error {
 	}
 	if stopAsked() {
 		return stop.ErrStopped
+	}
+	// A developer can write the record. kubectl would take "-f=<file>" from it and print what is in the file.
+	for _, r := range resources {
+		if !resourceName.MatchString(r) {
+			return fmt.Errorf("the record of the environment lists %q, which names no resource; nothing was removed", r)
+		}
 	}
 	bounded, done := untilStopped(k) // a finalizer can hold a delete for ever
 	defer done()
