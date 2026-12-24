@@ -1,0 +1,227 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/vbrhino/ploceus/internal/audit"
+)
+
+// notes is a log that keeps what it is told, and marks in the calls of the fake kubectl when.
+type notes struct {
+	mu      sync.Mutex
+	broken  error
+	marks   bool
+	entries []audit.Entry // as they stand in the log
+}
+
+func (n *notes) mark(text string) {
+	if !n.marks {
+		return
+	}
+	file, err := os.OpenFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err == nil {
+		defer file.Close()
+		_, _ = file.WriteString(text + "\n")
+	}
+}
+
+func (n *notes) Begin(e audit.Entry) (string, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.broken != nil {
+		return "", n.broken
+	}
+	n.mark("BEGIN")
+	e.Outcome = "asked"
+	n.entries = append(n.entries, e)
+	return "key", nil
+}
+
+func (n *notes) End(_ string, e audit.Entry) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.mark("END")
+	n.entries[len(n.entries)-1] = e
+}
+
+func (n *notes) Refused(e audit.Entry) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	e.Outcome = "refused"
+	n.entries = append(n.entries, e)
+}
+
+// served is the server in the cluster with a log.
+func served() *Service { return &Service{Audit: &notes{}} }
+
+// changing matches the calls by which kubectl changes something.
+var changing = regexp.MustCompile(`(^| )(patch|apply|delete|label|annotate|create|rollout restart) `)
+
+// changes are the changes of the server, each with a body that it accepts, and a fake cluster in which each does something.
+func changes(t *testing.T) (map[string]string, func() string) {
+	calls := cluster(t, append(noBeta, `*"get -o json deployments,statefulsets"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1}}]}';;`)...)
+	bodies := map[string]string{}
+	for _, r := range (&Service{}).Routes() {
+		if !r.Changes || r.Laptop {
+			continue
+		}
+		body := `{"action":"` + r.Action + `"}`
+		switch r.Action {
+		case "create":
+			body = `{"action":"create","owner":"bob"}`
+		case "restart":
+			body = `{"action":"restart","workload":"web"}`
+		case "delete":
+			body = `{"action":"delete","confirm":"alpha"}`
+		}
+		bodies[r.Action] = body
+	}
+	return bodies, calls
+}
+
+func post(s *Service, ns, body string) *httptest.ResponseRecorder {
+	res := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/environments/"+ns, strings.NewReader(body))
+	req.Header.Set("X-Ploceus-Name", "bea")
+	Mux(s.Routes()).ServeHTTP(res, req)
+	return res
+}
+
+// Catches: a change of the table without a trace, or one that is written down only after it happened.
+func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
+	bodies, calls := changes(t)
+	for action, body := range bodies {
+		log := &notes{marks: true}
+		ns := "alpha"
+		if action == "create" {
+			ns = "beta"
+		}
+		res := post(&Service{Audit: log}, ns, body)
+		made := strings.Split(calls(), "\n")
+		begin, end := slices.Index(made, "BEGIN"), slices.Index(made, "END")
+		first := slices.IndexFunc(made, changing.MatchString)
+		if res.Code != 200 || begin < 0 || first < begin || end < first {
+			t.Errorf("%s: %d %s, calls %q", action, res.Code, res.Body, made)
+		}
+		want := audit.Entry{Who: "bea", Action: action, Env: ns, Outcome: "done"}
+		want.What = map[string]string{"create": "bob", "restart": "web"}[action]
+		if len(log.entries) != 1 || log.entries[0] != want {
+			t.Errorf("%s: %+v", action, log.entries)
+		}
+	}
+}
+
+// Catches: a change that goes on while the log is full, missing or not there at all.
+func TestNothingChangesWithoutALog(t *testing.T) {
+	bodies, calls := changes(t)
+	for action, body := range bodies {
+		ns := "alpha"
+		if action == "create" {
+			ns = "beta"
+		}
+		for _, s := range []*Service{{}, {Audit: &notes{broken: errors.New("etcd is full")}}} {
+			res := post(s, ns, body)
+			if made := calls(); res.Code != 503 || !strings.Contains(res.Body.String(), "nothing was changed") || slices.ContainsFunc(strings.Split(made, "\n"), changing.MatchString) {
+				t.Errorf("%s: %d %s, calls %s", action, res.Code, res.Body, made)
+			}
+		}
+	}
+}
+
+// Catches: the most telling entries missing: who tried what they may not.
+func TestARefusalIsLogged(t *testing.T) {
+	calls := cluster(t)
+	was := allowed
+	t.Cleanup(func() { allowed = was })
+	allowed = func(Person, Route, string) error { return Problem{http.StatusForbidden, "not yours"} }
+	log := &notes{}
+	res := post(&Service{Audit: log}, "alpha", `{"action":"restart","workload":"web"}`)
+	want := audit.Entry{Who: "bea", Action: "restart", Env: "alpha", What: "web", Outcome: "refused"}
+	if made := calls(); res.Code != 403 || len(log.entries) != 1 || log.entries[0] != want || slices.ContainsFunc(strings.Split(made, "\n"), changing.MatchString) {
+		t.Errorf("%d %s, %+v, calls %s", res.Code, res.Body, log.entries, made)
+	}
+}
+
+// Catches: names that lead nowhere, sent over and over, pushing real entries out of the ring.
+func TestWhatCanNeverHappenIsNotLogged(t *testing.T) {
+	cluster(t)
+	was := allowed
+	t.Cleanup(func() { allowed = was })
+	log := &notes{}
+	s := &Service{Audit: log}
+	for _, refuse := range []bool{false, true} {
+		allowed = func(Person, Route, string) error {
+			if refuse {
+				return Problem{http.StatusForbidden, "not yours"}
+			}
+			return nil
+		}
+		for _, c := range [][2]string{{"gone", `{"action":"sleep"}`}, {"alpha", `{"action":"restart","workload":"No"}`},
+			{"alpha", `{"action":"delete","confirm":"x"}`}, {"alpha", `{"action":"create","owner":""}`}, {"alpha", `{"action":"connect"}`}} {
+			if res := post(s, c[0], c[1]); res.Code < 400 {
+				t.Errorf("%v: %d %s", c, res.Code, res.Body)
+			}
+		}
+	}
+	if len(log.entries) != 0 {
+		t.Errorf("%+v", log.entries)
+	}
+}
+
+// Catches: every entry reading "done", or one that holds the text of an error, which may hold a secret.
+func TestTheEntrySaysHowItEndedButNotWhy(t *testing.T) {
+	cluster(t, `*"get -o json deployments,statefulsets"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1}}]}';;`,
+		`*"rollout restart"*) echo 'token s3cret is wrong' >&2; exit 1;;`)
+	log := &notes{}
+	res := post(&Service{Audit: log}, "alpha", `{"action":"restart","workload":"web"}`)
+	raw, err := json.Marshal(log.entries)
+	if res.Code != 502 || !strings.Contains(res.Body.String(), "s3cret") || err != nil || len(log.entries) != 1 || log.entries[0].Outcome != "failed" || strings.Contains(string(raw), "s3cret") {
+		t.Errorf("%d %s, %s", res.Code, res.Body, raw)
+	}
+}
+
+// Catches: a secret in the log through a field of an input that nobody chose to write down.
+func TestAnEntryHoldsOnlyWhatIsTagged(t *testing.T) {
+	var rows []Route
+	for _, r := range (&Service{Laptop: &laptop{}}).Routes() {
+		if r.Method == http.MethodPost {
+			rows = append(rows, r)
+		}
+	}
+	chosen := []string{"owner", "repo", "workload", "ref"}
+	var seen []string
+	for _, r := range rows {
+		body := `{"action":"` + r.Action + `"`
+		for name := range fields(r.in) {
+			body += `,"` + name + `":"mark-` + name + `"`
+		}
+		_, c, err := read(rows, httptest.NewRequest("POST", "/api/environments/alpha", strings.NewReader(body+"}")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(entryOf(Person{Name: "bea"}, r, "alpha", c))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name := range fields(r.in) {
+			there := strings.Contains(string(raw), "mark-"+name)
+			if there != slices.Contains(chosen, name) {
+				t.Errorf("%s: field %s in the entry: %v, %s", r.Action, name, there, raw)
+			}
+			seen = append(seen, name)
+		}
+	}
+	if !slices.Contains(seen, "confirm") {
+		t.Errorf("no field that stays out: %v", seen)
+	}
+}

@@ -58,7 +58,7 @@ func (p Policy) with(values map[string]string) (Policy, error) {
 		if !known {
 			return p, fmt.Errorf("unknown setting %q", name)
 		}
-		d, err := parsePeriod(values[name])
+		d, err := ParsePeriod(values[name])
 		if err != nil {
 			return p, fmt.Errorf("%s: %w", name, err)
 		}
@@ -67,8 +67,8 @@ func (p Policy) with(values map[string]string) (Policy, error) {
 	return p, p.validate()
 }
 
-// parsePeriod also reads whole days, such as 3d, and never.
-func parsePeriod(text string) (time.Duration, error) {
+// ParsePeriod also reads whole days, such as 3d, and never.
+func ParsePeriod(text string) (time.Duration, error) {
 	if text == "never" {
 		return never, nil
 	}
@@ -126,13 +126,18 @@ func ReadPolicy(k kube.Cluster) (Policy, error) {
 
 // Of returns the policy for one environment: an admin can give it other times.
 func (p Policy) Of(n kube.Namespace) (Policy, error) {
+	return p.with(ownTimes(n))
+}
+
+// ownTimes are the times that an environment was given for itself.
+func ownTimes(n kube.Namespace) map[string]string {
 	own := map[string]string{}
 	for name, key := range map[string]string{"sleep-after": kube.SleepAnnotation, "delete-after": kube.DeleteAnnotation} {
 		if text, ok := n.Metadata.Annotations[key]; ok {
 			own[name] = text
 		}
 	}
-	return p.with(own)
+	return own
 }
 
 func ShowPolicy(out io.Writer) error {

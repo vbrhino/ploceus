@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/api"
+	"github.com/vbrhino/ploceus/internal/audit"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/ui"
 )
@@ -20,12 +21,14 @@ func Run() error {
 	if !kube.InCluster() { // it listens to everybody and has no login: the network policy of the cluster keeps them out
 		return errors.New("server runs inside the cluster; on your machine: ploceus ui")
 	}
-	pages, err := ui.ClusterHandler(&api.Service{})
+	log := audit.New(os.Stdout)
+	pages, err := ui.ClusterHandler(&api.Service{Audit: log})
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go log.Keep(ctx)
 	web := &http.Server{Addr: ":8080", Handler: pages, ReadHeaderTimeout: 5 * time.Second}
 	failed := make(chan error, 1)
 	go func() { failed <- web.ListenAndServe() }()

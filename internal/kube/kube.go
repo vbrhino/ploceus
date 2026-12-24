@@ -71,7 +71,7 @@ func open(identity, ns string) (Cluster, error) {
 		}
 		// kubectl passes over a file that isn't there.
 		if _, err := os.Stat(k.Config); err != nil {
-			return k, fmt.Errorf("no kubeconfig at %s: %w", PodKubeconfig, err)
+			return k, fmt.Errorf("no kubeconfig at %s, which %s names; install the platform again: %w", k.Config, PodKubeconfig, err)
 		}
 		return k, nil
 	}
@@ -99,7 +99,7 @@ func (k Cluster) Command(args ...string) *exec.Cmd {
 	if k.NS != "" {
 		args = append([]string{"-n", k.NS}, args...)
 	}
-	// Given any such flag, kubectl no longer takes the account of its pod by itself: without a file it asks localhost.
+	// Given --request-timeout, kubectl no longer takes the account of its pod by itself: without a file it asks localhost.
 	if k.Steady && (k.Config != "" || !InCluster()) {
 		args = append([]string{"--request-timeout=8s"}, args...)
 	}

@@ -2,8 +2,9 @@
 
 The web UI asks it, on `127.0.0.1` only, on your machine or through `ploceus ui --cluster`; the code is [internal/api](../internal/api).
 A POST carries the header `X-Ploceus: 1` and a JSON body whose `action` picks the row; a field that the row does not list is refused.
-An error is its reason as plain text: 400 for a request that is refused, 403 without the header, for another host, or for an environment that the server in the cluster may not look into, 404 for a job, a repository to deploy or, on the server, an environment that is not there, 409 for what is blocked or busy, or what the server can't do and somebody does on their own machine (marked `laptop`), and 502 for everything else.
+An error is its reason as plain text: 400 for a request that is refused, 403 without the header, for another host, or for an environment that the server in the cluster may not look into, 404 for a job, a repository to deploy or, on the server, an environment that is not there, 409 for what is blocked or busy, or what the server can't do and somebody does on their own machine (marked `laptop`), 503 when the server in the cluster can't write its audit log, so that it changes nothing, and 502 for everything else.
 That last one is a failed cluster or tool, but also some mistakes of who asks, such as an unknown repository in `branches` or a malformed namespace when an environment or its logs are read.
+On the server, every change of a row marked `changes` is in the [audit log](guide.md#one-address-for-a-team).
 
 <!-- generated from internal/api: don't edit below -->
 
@@ -17,9 +18,9 @@ That last one is a failed cluster or tool, but also some mistakes of who asks, s
 | `GET /api/environments/{ns}/logs/{name}` |  | path `ns`, `name` | [Output](#output) |  | Last log lines of a workload |
 | `GET /api/environments/{ns}/yaml/{kind}/{name}` |  | path `ns`, `kind`, `name` | [Output](#output) |  | YAML of a workload or a volume, never of a secret |
 | `GET /api/environments/{ns}/deploylog/{repo}` |  | path `ns`, `repo` | [Output](#output) |  | Output of the last deploy of a repository on this machine |
-| `POST /api/environments/{ns}` | `create` | path `ns`; body `owner` | [Output](#output) | changes, laptop | Create the environment |
-| `POST /api/environments/{ns}` | `persist` | path `ns` | [Output](#output) | changes, laptop | Never sleep or delete it |
-| `POST /api/environments/{ns}` | `unpersist` | path `ns` | [Output](#output) | changes, laptop | Let it sleep and be deleted again |
+| `POST /api/environments/{ns}` | `create` | path `ns`; body `owner` | [Output](#output) | changes | Create the environment |
+| `POST /api/environments/{ns}` | `persist` | path `ns` | [Output](#output) | changes | Never sleep or delete it |
+| `POST /api/environments/{ns}` | `unpersist` | path `ns` | [Output](#output) | changes | Let it sleep and be deleted again |
 | `POST /api/environments/{ns}` | `extend` | path `ns` | [Output](#output) | changes | Call off an announced deletion |
 | `POST /api/environments/{ns}` | `sleep` | path `ns` | [Output](#output) | changes | Stop everything; volumes stay |
 | `POST /api/environments/{ns}` | `wake` | path `ns`; body `repo` (may be left out) | [Output](#output) | changes | Queue what sleeps to start |
@@ -28,7 +29,7 @@ That last one is a failed cluster or tool, but also some mistakes of who asks, s
 | `POST /api/environments/{ns}` | `disconnect` | path `ns` | empty object | changes, laptop | Take its services off localhost again |
 | `POST /api/environments/{ns}` | `deploy` | path `ns`; body `repo`, `ref` (may be left out) | [Started](#started) | changes, laptop | Deploy a repository; without ref the working copy. Answers with the job |
 | `POST /api/environments/{ns}` | `destroy` | path `ns`; body `repo`, `confirm` | [Started](#started) | changes, laptop | Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job |
-| `POST /api/environments/{ns}` | `delete` | path `ns`; body `confirm` | [Output](#output) | changes, laptop | Delete the environment; confirm repeats its name |
+| `POST /api/environments/{ns}` | `delete` | path `ns`; body `confirm` | [Output](#output) | changes | Delete the environment; confirm repeats its name |
 | `GET /api/jobs` |  |  | list of [Job](#job) |  | Deploys and removals started here |
 | `GET /api/jobs/{id}` |  | path `id`; query `from` (integer) | [JobLog](#joblog) |  | Output of one job from a position on |
 

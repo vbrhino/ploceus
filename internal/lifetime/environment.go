@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/template"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
@@ -18,7 +21,19 @@ import (
 //go:embed env.yaml.tmpl
 var envTemplate string
 
+// Create makes an environment, or makes it again, and stores the credentials for it on this machine.
 func Create(out io.Writer, ns, owner string, own map[string]string) error {
+	return create(out, ns, owner, own, kube.Admin, writeCredentials)
+}
+
+// CreateIn is Create for the server, with a cluster that the caller opened. It hands out no credentials: the server can't
+// check who asks.
+func CreateIn(out io.Writer, k kube.Cluster, ns, owner string) error {
+	return create(out, ns, owner, nil, func() (kube.Cluster, error) { return k, nil }, nil)
+}
+
+// create hands out credentials with keys; nil makes none.
+func create(out io.Writer, ns, owner string, own map[string]string, open func() (kube.Cluster, error), keys func(kube.Cluster, string) error) error {
 	if !kube.EnvironmentName(ns) || !kube.NamePattern.MatchString(owner) {
 		return errors.New("env create needs a valid <ns> and --owner")
 	}
@@ -28,7 +43,7 @@ func Create(out io.Writer, ns, owner string, own map[string]string) error {
 	if _, err := DefaultPolicy.with(own); err != nil {
 		return err
 	}
-	k, err := kube.Admin()
+	k, err := open()
 	if err != nil {
 		return err
 	}
@@ -40,6 +55,11 @@ func Create(out io.Writer, ns, owner string, own map[string]string) error {
 		return fmt.Errorf("namespace %q exists and is not a Ploceus environment", ns)
 	case err == nil && existing.Metadata.Labels[kube.OwnerLabel] != owner:
 		return fmt.Errorf("environment %q belongs to %s", ns, existing.Metadata.Labels[kube.OwnerLabel])
+	case err == nil && existing.Metadata.DeletionTimestamp != nil:
+		return fmt.Errorf("environment %q is still being deleted; try again in a moment", ns)
+	}
+	if keys == nil { // only an admin changes times, and apply drops what the template doesn't say
+		own = ownTimes(existing)
 	}
 	p, err := ReadPolicy(k)
 	if err != nil {
@@ -56,26 +76,46 @@ func Create(out io.Writer, ns, owner string, own map[string]string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := k.Run([]byte(doc.String()), "apply", "-f", "-"); err != nil {
+	if err := apply(k, []byte(doc.String())); err != nil {
 		return err
 	}
-	if len(config.Current.Variables) == 0 {
-		return finish(out, k, ns, owner, p)
+	if len(config.Current.Variables) > 0 {
+		// The last limit on a request wins: the one of the server would cut the wait off.
+		if _, err := k.In(ns).Run(nil, "wait", "--for=condition=Ready", "externalsecret/ploceus-variables", "--timeout=150s", "--request-timeout=160s"); err != nil {
+			return fmt.Errorf("vault variables did not arrive: %w", err)
+		}
 	}
-	if _, err := k.In(ns).Run(nil, "wait", "--for=condition=Ready", "externalsecret/ploceus-variables", "--timeout=150s"); err != nil {
-		return fmt.Errorf("vault variables did not arrive: %w", err)
-	}
-	return finish(out, k, ns, owner, p)
+	return finish(out, k, ns, owner, own, p, keys)
 }
 
-func finish(out io.Writer, k kube.Cluster, ns, owner string, p Policy) error {
+// apply repeats what is refused for want of a right: the server gets its rights in a new environment from the template
+// itself, and they arrive a moment later.
+func apply(k kube.Cluster, doc []byte) error {
+	_, err := k.Run(doc, "apply", "-f", "-")
+	for try := 1; try < 10 && kube.Forbidden(err); try++ {
+		time.Sleep(time.Second)
+		_, err = k.Run(doc, "apply", "-f", "-")
+	}
+	return err
+}
+
+func finish(out io.Writer, k kube.Cluster, ns, owner string, own map[string]string, p Policy, keys func(kube.Cluster, string) error) error {
 	if err := k.In(ns).Touch(); err != nil { // apply leaves an announced deletion in place
 		return err
 	}
-	if err := writeCredentials(k.In(ns), ns); err != nil {
-		return err
+	if keys != nil {
+		if err := keys(k.In(ns), ns); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(out, "environment %s ready for %s: %s\n", ns, owner, p)
+	if keys == nil {
+		command := "ploceus env create " + ns + " --owner " + owner
+		for _, name := range slices.Sorted(maps.Keys(own)) { // without them the command would drop them
+			command += " --" + name + " " + own[name]
+		}
+		fmt.Fprintf(out, "no credentials were made; to deploy, connect or run, a cluster admin runs: %s\n", command)
+	}
 	return nil
 }
 
@@ -139,6 +179,11 @@ func Persist(out io.Writer, ns string, on bool) error {
 	if err != nil {
 		return err
 	}
+	return PersistIn(out, k, ns, on)
+}
+
+// PersistIn is Persist with a cluster that the caller opened.
+func PersistIn(out io.Writer, k kube.Cluster, ns string, on bool) error {
 	var n kube.Namespace
 	if err := k.Get(&n, "namespace", ns); err != nil {
 		return err
@@ -153,7 +198,7 @@ func Persist(out io.Writer, ns string, on bool) error {
 	if err := k.In(ns).Touch(); err != nil { // idle time starts now, not when it was made persistent
 		return err
 	}
-	_, err = k.Run(nil, "label", "namespace", ns, "--overwrite", change)
+	_, err := k.Run(nil, "label", "namespace", ns, "--overwrite", change)
 	fmt.Fprintf(out, "%s persistent: %t\n", ns, on)
 	return err
 }
@@ -169,14 +214,7 @@ func Delete(out io.Writer, ns string, yes bool) error {
 	if err != nil {
 		return err
 	}
-	var n kube.Namespace
-	if err := k.Get(&n, "namespace", ns); err != nil {
-		return err
-	}
-	if !n.Managed() {
-		return fmt.Errorf("namespace %q is not a Ploceus environment", ns)
-	}
-	if _, err := k.Run(nil, "delete", "namespace", ns); err != nil {
+	if err := deleteNamespace(k, ns); err != nil {
 		return err
 	}
 	for _, suffix := range []string{".yaml", ".toolbox.yaml"} {
@@ -184,6 +222,28 @@ func Delete(out io.Writer, ns string, yes bool) error {
 	}
 	fmt.Fprintln(out, "deleted", ns)
 	return nil
+}
+
+// DeleteIn is Delete for the server: there are no files to remove, and it doesn't wait until the namespace is gone,
+// which takes longer than a call of the server may.
+func DeleteIn(out io.Writer, k kube.Cluster, ns string) error {
+	if err := deleteNamespace(k, ns, "--wait=false"); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, ns, "is being deleted")
+	return nil
+}
+
+func deleteNamespace(k kube.Cluster, ns string, flags ...string) error {
+	var n kube.Namespace
+	if err := k.Get(&n, "namespace", ns); err != nil {
+		return err
+	}
+	if !n.Managed() {
+		return fmt.Errorf("namespace %q is not a Ploceus environment", ns)
+	}
+	_, err := k.Run(nil, append([]string{"delete", "namespace", ns}, flags...)...)
+	return err
 }
 
 func List(out io.Writer) error {

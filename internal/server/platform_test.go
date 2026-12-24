@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vbrhino/ploceus/internal/audit"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"sigs.k8s.io/yaml"
 )
@@ -91,7 +92,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		}
 	}
 	slices.SortFunc(bound, func(a, b binding) int { return strings.Compare(a.role, b.role) })
-	if want := []binding{{"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
+	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
 		t.Errorf("bindings %v", bound)
 	}
 	var rules []string
@@ -103,7 +104,12 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		}
 	}
 	slices.Sort(rules)
+	var ring []string
+	for i := range audit.Ring {
+		ring = append(ring, audit.Name(i))
+	}
 	want := []string{
+		"audit: |configmaps|" + strings.Join(ring, ",") + "|get,patch",
 		"open-server: |pods/portforward|server-0|get,create",
 		"open-server: |pods|server-0|get",
 		"ploceus-server-environment: apps|deployments,statefulsets||get,list,patch",
@@ -114,7 +120,13 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"ploceus-server-environment: |pods,events,persistentvolumeclaims||get,list",
 		"ploceus-server-environment: |pods/log||get",
 		"ploceus-server: |configmaps|ploceus-activity|get,list",
-		"ploceus-server: |namespaces||get,list",
+		"ploceus-server: |namespaces||get,list,create,patch,delete",
+		// Both kept to environments by a policy of the API server.
+		"ploceus-server: rbac.authorization.k8s.io|rolebindings||get,create,patch",
+		"ploceus-server: rbac.authorization.k8s.io|clusterroles|admin,ploceus-server-environment|bind",
+		"ploceus-server-environment: |configmaps||create",
+		"ploceus-server-environment: |serviceaccounts,limitranges,resourcequotas||get,create,patch",
+		"ploceus-server-environment: external-secrets.io|externalsecrets||get,list,watch,create,patch",
 		"policy: |configmaps|ploceus-policy|get",
 		// The shared infra is open to every account in the cluster.
 		"shared-state: |configmaps|ploceus-shared,ploceus-relay|get",
@@ -124,6 +136,18 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(rules, want) {
 		t.Errorf("rules:\n%s", strings.Join(rules, "\n"))
+	}
+}
+
+// Catches: a ConfigMap of the ring that is not installed, so that every change is refused when its turn comes; or one
+// that is installed with data, so that installing again empties it.
+func TestTheRingOfTheAuditLogIsInstalled(t *testing.T) {
+	all := platform(t, "server.yaml")
+	for i := range audit.Ring {
+		o, there := all["ConfigMap "+audit.Name(i)]
+		if !there || o.Metadata.Namespace != "ploceus-system" || o.Data != nil {
+			t.Errorf("%s: %+v", audit.Name(i), o)
+		}
 	}
 }
 
@@ -183,11 +207,25 @@ func TestThePodOfTheServerHasAKubeconfig(t *testing.T) {
 		}
 	}
 	var config struct {
-		Clusters []struct{ Cluster map[string]string }
-		Users    []struct{ User map[string]string }
+		Clusters []struct {
+			Name    string
+			Cluster map[string]string
+		}
+		Users []struct {
+			Name string
+			User map[string]string
+		}
+		Contexts []struct {
+			Name    string
+			Context struct{ Cluster, User string }
+		}
+		CurrentContext string `json:"current-context"`
 	}
 	if err := yaml.Unmarshal([]byte(text), &config); err != nil || len(config.Clusters) != 1 || len(config.Users) != 1 {
 		t.Fatalf("no kubeconfig at %q: %v %q", file, err, text)
+	}
+	if len(config.Contexts) != 1 || config.CurrentContext != config.Contexts[0].Name || config.Contexts[0].Context.Cluster != config.Clusters[0].Name || config.Contexts[0].Context.User != config.Users[0].Name {
+		t.Errorf("current-context %q leads elsewhere: %+v", config.CurrentContext, config.Contexts)
 	}
 	const account = "/var/run/secrets/kubernetes.io/serviceaccount/"
 	if want := map[string]string{"server": "https://kubernetes.default.svc", "certificate-authority": account + "ca.crt"}; !maps.Equal(config.Clusters[0].Cluster, want) {
@@ -254,4 +292,64 @@ func selectsServer(selector any) bool {
 		}
 	}
 	return true
+}
+
+// Catches: rights that are there before their fence, or a fence that is open: another account, fewer operations, a failure
+// that lets through, or a binding that only warns.
+func TestThePolicyStandsBeforeTheRole(t *testing.T) {
+	all := objects(t, "server.yaml")
+	index := func(kind, name string) int {
+		return slices.IndexFunc(all, func(o object) bool { return o.Kind == kind && o.Metadata.Name == name })
+	}
+	bound := platform(t, "server.yaml")["ClusterRoleBinding ploceus-server"].Subjects[0]
+	account := `request.userInfo.username == "system:serviceaccount:` + bound.Namespace + ":" + bound.Name + `"`
+	role := index("ClusterRole", "ploceus-server")
+	for name, covers := range map[string]string{
+		"ploceus-server-namespaces":   `[{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE","UPDATE","DELETE"],"resources":["namespaces"]}]`,
+		"ploceus-server-rolebindings": `[{"apiGroups":["rbac.authorization.k8s.io"],"apiVersions":["v1"],"operations":["CREATE","UPDATE"],"resources":["rolebindings"]}]`,
+	} {
+		policy, binding := index("ValidatingAdmissionPolicy", name), index("ValidatingAdmissionPolicyBinding", name)
+		if policy < 0 || binding < 0 || policy > role || binding > role {
+			t.Errorf("%s: policy %d, binding %d, role %d", name, policy, binding, role)
+			continue
+		}
+		var spec struct {
+			FailurePolicy    string
+			MatchConstraints struct{ ResourceRules []map[string]any }
+			MatchConditions  []struct{ Expression string }
+		}
+		raw, _ := json.Marshal(all[policy].Spec)
+		if err := json.Unmarshal(raw, &spec); err != nil {
+			t.Fatal(err)
+		}
+		rules, _ := json.Marshal(spec.MatchConstraints.ResourceRules)
+		if spec.FailurePolicy != "Fail" || string(rules) != covers || len(spec.MatchConditions) != 1 || spec.MatchConditions[0].Expression != account {
+			t.Errorf("%s: %s", name, raw)
+		}
+		if raw, _ := json.Marshal(all[binding].Spec); string(raw) != `{"policyName":"`+name+`","validationActions":["Deny"]}` {
+			t.Errorf("binding %s: %s", name, raw)
+		}
+	}
+}
+
+// Catches: a server without its settings, so that its environments get no variables: no mount, another path, or a
+// ConfigMap that the local cluster doesn't write before the server starts.
+func TestThePodOfTheServerHasItsSettings(t *testing.T) {
+	raw, err := json.Marshal(pod(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`{"name":"PLOCEUS_CONFIG","value":"/etc/ploceus-config/config.yaml"}`, `"mountPath":"/etc/ploceus-config","name":"config"`, `{"configMap":{"name":"ploceus-config"},"name":"config"}`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("no %s in %s", want, raw)
+		}
+	}
+	up, err := os.ReadFile("../../local/up.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := strings.Index(string(up), "create configmap ploceus-config --from-literal=config.yaml=")
+	if written < 0 || written > strings.Index(string(up), "platform/server.yaml") {
+		t.Error("local/up.sh doesn't write ploceus-config before the server")
+	}
 }

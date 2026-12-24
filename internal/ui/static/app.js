@@ -67,7 +67,6 @@ function route() {
 const go = (ns, key = "") => { location.hash = "#/ns/" + encodeURIComponent(ns) + (key && "/" + key.split("/").map(encodeURIComponent).join("/")); };
 // The server in the cluster can't do what needs a laptop: the page says which command does, there.
 const deployAway = ns => `Deploy from your machine: ploceus deploy <folder> -n ${ns}`;
-const createAway = "A cluster admin makes one on their own machine: ploceus env create <name> --owner <who>";
 const deployButton = ns => button("Deploy repo", "", () => deploySheet(ns), { className: "primary", ...(state.noDeploys && { disabled: true, title: deployAway(ns) }) });
 const last = () => { const n = localStorage.getItem("ns"); return state.envs.some(e => e.name === n) ? n : state.envs[0]?.name; };
 
@@ -183,7 +182,7 @@ function drawWake(ns) {
 }
 
 const envSelect = ns => el("select", { "aria-label": "Environment", onchange: e => e.target.value === "+" ? (e.target.value = ns, newDialog()) : go(e.target.value) },
-  state.envs.map(e => el("option", { value: e.name, textContent: e.name + (e.deleteAt ? " (will be deleted)" : ""), selected: e.name === ns })), !state.cluster && el("option", { value: "+", textContent: "New environment..." }));
+  state.envs.map(e => el("option", { value: e.name, textContent: e.name + (e.deleteAt ? " (will be deleted)" : ""), selected: e.name === ns })), el("option", { value: "+", textContent: "New environment..." }));
 
 // An environment that the server may not look into still has the choice of the others, and says what to do.
 function closedPage(ns, why) {
@@ -230,7 +229,7 @@ function toggleMenu(ns) {
   const admin = () => [info.persistent ? button("Stop keeping", "", run("unpersist")) : button("Keep forever", "", run("persist")),
     button("New environment", "", () => { close(); newDialog(); }), button("Delete environment", "", () => { close(); deleteDialog(ns); }, { className: "danger" })];
   $("more").after(el("div", { id: "menu" }, asleep ? button("Wake", "", run("wake")) : button("Sleep", "", run("sleep")),
-    state.cluster ? el("p", { className: "soft", textContent: "A cluster admin makes, keeps and deletes environments: see Local." }) : admin(),
+    admin(),
     el("p", { className: "soft", textContent: lifetime(info) })));
   setTimeout(() => document.addEventListener("click", e => { if (!e.target.closest(".menuwrap")) close(); }, { once: true }));
 }
@@ -445,11 +444,14 @@ function nameDialog() {
 }
 function newDialog() {
   const name = el("input", rule), owner = el("input", { ...rule, value: localStorage.getItem("owner") || "" });
+  const progress = el("p", { className: "soft", role: "status" });
   dialog("New environment", ["Create", "primary"], async () => {
+    progress.textContent = "Making it. Waiting for its variables can take a few minutes.";
     await act(name.value, { action: "create", owner: owner.value });
-    localStorage.setItem("owner", owner.value);
+    if (!state.cluster) localStorage.setItem("owner", owner.value); // on the server that key is who you are
     go(name.value);
-  }, el("label", {}, "Name", name), el("label", {}, "Owner", owner), el("p", { className: "soft", textContent: "Lowercase letters, digits and hyphens." }));
+  }, el("label", {}, "Name", name), el("label", {}, "Owner", owner), el("p", { className: "soft", textContent: "Lowercase letters, digits and hyphens." }),
+    state.cluster && el("p", { className: "soft", textContent: "No credentials are made here: to deploy, connect or run, ask a cluster admin." }), progress);
 }
 /* Panels slide over the environment, which stays exactly where it is. */
 let opener = null;
@@ -509,7 +511,7 @@ const panels = {
         ...block("Services on localhost", "Every service gets its own port on your machine.", `ploceus connect -n ${at}`),
         ...block("Run a service here", "It gets the variables it has in the environment.", `ploceus run <workload> -n ${at} -- <command>`),
         ...block("Send your last commit", "Add --watch to send every new commit. Run it in the folder of the repo.", `ploceus push -n ${at}`),
-        ...block("Make, keep or delete an environment", "For cluster admins.", "ploceus env create <name> --owner <who>\nploceus env persist <name>\nploceus env delete <name> --yes")].flat();
+        ...block("Credentials for an environment", "An environment made on this page has none: deploy, connect and run need them. For cluster admins: if it has times of its own, add them with --sleep-after and --delete-after, or it follows the policy again.", `ploceus env create ${at} --owner <who>`)].flat();
     }
     if (!ns || !view) return [title, el("p", { className: "soft", textContent: "Create an environment first." })];
     const { on, here, ports } = view.local;
@@ -534,7 +536,7 @@ const panels = {
 };
 function emptyPage() {
   $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: "No environments yet" }),
-    el("p", { textContent: "An environment is your own place to run repos together." }), state.cluster ? el("p", { textContent: createAway }) : button("New environment", "", newDialog, { className: "primary" }))));
+    el("p", { textContent: "An environment is your own place to run repos together." }), button("New environment", "", newDialog, { className: "primary" }))));
 }
 
 /* Routing and polling */

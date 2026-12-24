@@ -42,6 +42,9 @@ if [ ! -f "$S/tls.crt" ]; then
 fi
 kubectl -n ploceus-system create secret tls webhook-tls --cert="$S/tls.crt" --key="$S/tls.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 sed "s#PLOCEUS_IMAGE#$image#; s#CA_BUNDLE#$(base64 < "$S/tls.crt" | tr -d '\n')#" platform/ploceus.yaml | kubectl apply -f - >/dev/null
+# The settings of the server, for the variables of new environments. It reads them when it starts.
+kubectl -n ploceus-system create configmap ploceus-config --from-literal=config.yaml=$'secretStore: demo-vault\nvariables: {DEMO_TOKEN: demo-token}\n' \
+  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 sed "s#PLOCEUS_IMAGE#$image#" platform/server.yaml | kubectl apply -f - >/dev/null
 wait $eso
 kubectl apply -f platform/vault.yaml >/dev/null

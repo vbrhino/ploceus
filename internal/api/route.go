@@ -22,10 +22,17 @@ type Route struct {
 	Laptop       bool   // needs the machine of the person who asks
 	in, out      reflect.Type
 	read         func(r *http.Request, body json.RawMessage) (call, error)
+	log          Log // of a change on the server; nil where nothing is written down
 }
 
 // call is a route with its input read, ready to run.
-type call func(context.Context) (any, error)
+type call struct {
+	check        func() error                                      // of the input, without asking the cluster; may be nil
+	there        func(context.Context) error                       // whether what the path names exists; may be nil
+	hold         func(context.Context) (release func(), err error) // waits for its turn; may be nil
+	run          func(context.Context) (any, error)
+	what, detail string // for the audit log: the fields of the input that are tagged so
+}
 
 // route ties a function to a path. In says with its tags where a field comes from: path, query or the body (json).
 // A field from the path or the query has json:"-", so the body can't set it.
@@ -37,13 +44,31 @@ func route[In, Out any](r Route, run func(context.Context, In) (Out, error)) Rou
 		var in In
 		if post {
 			if err := Decode(body, &in, required); err != nil {
-				return nil, err
+				return call{}, err
 			}
 		}
 		fill(reflect.ValueOf(&in).Elem(), req)
-		return func(ctx context.Context) (any, error) { return run(ctx, in) }, nil
+		c := call{run: func(ctx context.Context) (any, error) { return run(ctx, in) }}
+		if checked, ok := any(in).(interface{ check() error }); ok {
+			c.check = checked.check
+		}
+		c.what, c.detail = tagged(reflect.ValueOf(in))
+		return c, nil
 	}
 	return r
+}
+
+// tagged gives the fields that may stand in the audit log. A field without the tag never does.
+func tagged(in reflect.Value) (what, detail string) {
+	for _, f := range reflect.VisibleFields(in.Type()) {
+		switch f.Tag.Get("audit") {
+		case "what":
+			what = in.FieldByIndex(f.Index).String()
+		case "detail":
+			detail = in.FieldByIndex(f.Index).String()
+		}
+	}
+	return what, detail
 }
 
 // fill sets the fields that come from the path and the query. A number that isn't one counts as 0.
@@ -86,28 +111,28 @@ func Mux(routes []Route) *http.ServeMux {
 // read picks the row a request is for, and reads its input.
 func read(rows []Route, r *http.Request) (Route, call, error) {
 	if r.Method != http.MethodPost {
-		run, err := rows[0].read(r, nil)
-		return rows[0], run, err
+		c, err := rows[0].read(r, nil)
+		return rows[0], c, err
 	}
 	invalid := Problem{http.StatusBadRequest, "invalid request"}
 	if ns := r.PathValue("ns"); ns != "" && !kube.EnvironmentName(ns) {
-		return Route{}, nil, invalid
+		return Route{}, call{}, invalid
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
 	var body map[string]json.RawMessage
 	if err != nil || json.Unmarshal(raw, &body) != nil {
-		return Route{}, nil, invalid
+		return Route{}, call{}, invalid
 	}
 	var action string
 	_ = json.Unmarshal(body["action"], &action)
 	i := slices.IndexFunc(rows, func(row Route) bool { return row.Action == action })
 	if i < 0 {
-		return Route{}, nil, Problem{http.StatusBadRequest, "unknown action"}
+		return Route{}, call{}, Problem{http.StatusBadRequest, "unknown action"}
 	}
 	delete(body, "action")
 	if raw, err = json.Marshal(body); err != nil {
-		return Route{}, nil, invalid
+		return Route{}, call{}, invalid
 	}
-	run, err := rows[i].read(r, raw)
-	return rows[i], run, err
+	c, err := rows[i].read(r, raw)
+	return rows[i], c, err
 }

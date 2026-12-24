@@ -16,6 +16,7 @@ func TestEnvCreateNeverTakesOver(t *testing.T) {
 		"other owner":       {kubetest.Environment("bob"), "belongs to bob"},
 		"absent":            {`echo 'Error from server (NotFound): namespaces "alpha" not found' >&2; exit 1`, ""},
 		"own environment":   {kubetest.Environment("alice"), ""},
+		"being deleted":     {`echo '{"metadata":{"name":"alpha","deletionTimestamp":"2001-01-01T00:00:00Z","labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice"}}}'`, "still being deleted"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls := kubetest.Kubectl(t, c.reply)

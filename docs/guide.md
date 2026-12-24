@@ -14,7 +14,7 @@
 
 ## Install a release
 
-A release has binaries for Linux and macOS on the [releases page](https://github.com/vbrhino/ploceus/releases), and an image at `ghcr.io/vbrhino/ploceus`. To build it yourself, see [Contributing](../CONTRIBUTING.md). Either way it is for a local cluster only.
+There is no release yet; [build it yourself](../CONTRIBUTING.md). A release will have binaries for Linux and macOS on the [releases page](https://github.com/vbrhino/ploceus/releases), and an image at `ghcr.io/vbrhino/ploceus`. Either way it is for a local cluster only.
 
 Check that a download was built from a tag by the release workflow of this repository, with the [GitHub CLI](https://cli.github.com):
 
@@ -156,7 +156,7 @@ Without `--ref`, `deploy` sends the files as they are. With it, what isn't commi
 
 ## One address for a team
 
-The same UI also runs in the cluster, as the server. It shows every environment, its services, logs and YAML, and can put to sleep, wake, restart and call off a deletion.
+The same UI also runs in the cluster, as the server. It shows every environment, its services, logs and YAML, and can put to sleep, wake, restart and call off a deletion. It makes, keeps and deletes environments too.
 
 > **Everybody who is invited can do all of that in every environment.** There is no login yet, and the name the server is given isn't checked. Invite only people you trust with it.
 
@@ -177,9 +177,32 @@ These work only on your own machine, or for a cluster admin:
 |---|---|
 | Deploy | `ploceus deploy <folder> -n demo` |
 | Services on localhost, run a service | `ploceus connect -n demo`, `ploceus run` |
-| Make, keep, delete an environment | `ploceus env create`, `env persist`, `env delete` |
+| Get the credentials of an environment made on the server, for `deploy`, `connect` and `run` | `ploceus env create demo --owner <who>`, by a cluster admin. If it has times of its own, add `--sleep-after` and `--delete-after`, or it follows the policy again |
+
+- An environment that the server makes follows the policy and gets the variables of the server's settings, the ConfigMap `ploceus-config` in `ploceus-system`. The server reads it when it starts. It makes no credentials.
+- The server can touch environments only. The API server itself refuses it any other namespace, a namespace without Pod Security `baseline`, and a role for anybody but the accounts it is for. That needs Kubernetes 1.30 or newer.
 
 The server shows the YAML of a workload without the values of its variables.
+
+The server writes down every change that somebody asks for, before it makes it, and how it ended. A cluster admin reads that log, newest first:
+
+```bash
+ploceus audit                        # everything
+ploceus audit -n demo --since 7d     # one environment, the last week
+```
+
+| In the log | Not in the log |
+|---|---|
+| when, the name, the action, the environment | secrets, variables, output, why something failed |
+| the owner, repository or workload that the action is about | what can't happen on the server: wrong input, an environment that isn't there, what needs a laptop |
+| `asked`, `done`, `refused` or `failed` | what is done with a key of your own: `deploy`, `kubectl`, the other commands. The audit log of Kubernetes covers that |
+| | what the janitor and the waker do by themselves |
+
+- Names are not checked until people can log in: every entry says `(not checked)`.
+- When the log can't be written, the server changes nothing and says why. An entry that stays on `asked` is a change that the server didn't see the end of.
+- It outlives the environment. It keeps at least the last 7500 entries, unless they are old: once a day, a part of the log whose newest entry is older than 90 days is emptied.
+- After 100 refused changes within an hour, one entry counts the rest.
+- The output of the server has the same entries, as lines of JSON with `"log":"audit"`.
 
 An environment that was made without the server's rights in it says so on its page. An admin adds them:
 
@@ -219,7 +242,7 @@ ploceus env create demo --owner me --delete-after 30d             # for one envi
 - `never` is allowed for sleeping and deleting.
 - The announcement comes `--warning` before the end.
 - After a shorter `--delete-after`, every environment still gets its full warning first.
-- `env create` on an environment that exists, without times, makes it follow the policy again.
+- `env create` on an environment that exists, without times, makes it follow the policy again. Making it again on the server keeps its times.
 
 ## Coding agents
 

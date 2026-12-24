@@ -15,6 +15,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | connection to the cluster | `internal/laptop` (connect, run, replace), with its helper processes guard and reaper |
 | In the cluster | server | `internal/server`: the web UI and its API, opened with `internal/laptop` by `ui --cluster` |
 | | waker | `internal/wake` (queue, measured memory), `internal/lease` (who runs a replaced service) |
+| | audit log of the server | `internal/audit` |
 | | janitor | `internal/lifetime` (environments, policy, sleeping, deleting) |
 | | webhook | `internal/webhook` |
 | | relay, one per replaced service | `internal/relay` (both ends of its protocol) |

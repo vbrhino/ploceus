@@ -50,6 +50,7 @@ const usage = `ploceus <command> [args] [flags]
   ui [--addr 127.0.0.1:18090]           catalog and environments in the browser
       [--cluster]                       those of the server in the cluster, as far as it can do them
   server invite <name>                  for cluster admins: a kubeconfig that opens the server, for 30 days
+  audit [-n ns] [--since 7d]            for cluster admins: who asked the server for which change, newest first
   status | sleep  -n <ns>
   wake [repo] -n <ns> [--no-wait]       queue what sleeps; infra first, and only while a node has room
   logs | restart <workload>  -n <ns>
@@ -107,6 +108,7 @@ func dispatch(args []string, out io.Writer) error {
 	off := fs.Bool("off", false, "")
 	yes := fs.Bool("yes", false, "")
 	ref := fs.String("ref", "", "")
+	since := fs.String("since", "", "")
 	build := fs.Bool("build", false, "")
 	untilEOF := fs.Bool("until-eof", false, "")
 	readOnly := fs.Bool("read-only", false, "")
@@ -192,6 +194,8 @@ func dispatch(args []string, out io.Writer) error {
 			return laptop.Connect(out, *ns)
 		}
 		return laptop.Run(out, *ns, arg(1), *envFile, command, *replace, ports)
+	case "audit":
+		return showAudit(out, os.Stderr, *ns, *since)
 	case "status":
 		return status(out, *ns)
 	case "logs":

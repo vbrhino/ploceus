@@ -137,13 +137,15 @@ model.route = () => ({ key: "env/shop", ns: "sam-dev" });
 Object.assign(state, { cluster: true, noDeploys: true, view: { ...healthy, local: undefined } });
 const local = vm.runInContext("panels.local()", model).flatMap(texts).join("|");
 assert(local.includes("ploceus connect -n sam-dev") && !local.includes("|Connect|"), local);
+// Catches: the command for credentials, run as shown, drops the times of an environment without a word about it.
+assert(local.includes("--delete-after"), local);
 const redrawn = () => { model.detail.shown = ""; model.detail("sam-dev"); return texts(box); };
 assert(!redrawn().includes("Remove"), texts(box).join("|"));
 Object.assign(state, { cluster: false, noDeploys: false, view: healthy });
 assert(redrawn().includes("Remove"), "the laptop keeps Remove"); // or the check above proves nothing
 
-// Catches: a page that doesn't heed where it comes from, so the server's offers to deploy, make, keep or delete, and never
-// asks for a name.
+// Catches: a page that doesn't heed where it comes from, so the server's offers to deploy and never asks for a name, or
+// holds back what the server can do: make, keep and delete.
 let menu, asked = 0;
 const more = { setAttribute() {}, after: m => { menu = m; } };
 Object.assign(model, { $: id => id === "menu" ? null : more, document: { addEventListener() {} }, setTimeout: () => 0, localStorage: { getItem: () => null }, guarded: f => f,
@@ -154,9 +156,29 @@ await model.start();
 assert.equal(asked, 1, "the server asks for a name");
 assert.equal(vm.runInContext('deployButton("sam-dev").disabled', model), true);
 const offered = () => { menu = null; model.toggleMenu("sam-dev"); return texts(menu).join("|"); };
-assert(!/Keep forever|New environment|Delete environment/.test(offered()) && /Sleep|Wake/.test(offered()), offered());
+assert(/Keep forever\|New environment\|Delete environment/.test(offered()) && /Sleep|Wake/.test(offered()), offered());
 Object.assign(state, { cluster: false, noDeploys: false });
-assert(/Keep forever\|New environment\|Delete environment/.test(offered()) && !vm.runInContext('deployButton("sam-dev").disabled', model), offered());
+assert(!vm.runInContext('deployButton("sam-dev").disabled', model), "the laptop can deploy");
+// Catches: the server's page offers no new environment in the choice, doesn't say that it comes without credentials, or
+// takes whoever makes one for its owner.
+let dialog;
+const stored = {};
+Object.assign(model, { dialog: (title, submit, onsubmit, ...content) => { dialog = { onsubmit, content: content.filter(Boolean) }; }, act: async () => {}, go: () => {},
+  localStorage: { getItem: () => "alice", setItem: (key, value) => { stored[key] = value; } } });
+vm.runInContext(piece("const envSelect", "// An environment that the server may not") + piece("const rule", "/* Panels slide"), model);
+const create = async cluster => {
+  Object.assign(state, { cluster });
+  model.newDialog();
+  await dialog.onsubmit();
+  return dialog.content.flatMap(texts).join("|");
+};
+Object.assign(state, { cluster: true });
+const choice = texts(vm.runInContext('envSelect("sam-dev")', model)).join("|");
+assert(choice.includes("New environment..."), choice);
+assert((await create(true)).includes("No credentials are made here"));
+assert.equal(stored.owner, undefined, "the name on the server");
+assert(!(await create(false)).includes("No credentials"));
+assert.equal(stored.owner, "alice", "the laptop remembers the owner"); // or the check above proves nothing
 model.$ = () => box; // as before
 
 assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(app), "text from the cluster may only be set as text");

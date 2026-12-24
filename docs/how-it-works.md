@@ -48,6 +48,10 @@ The **janitor** runs every ten minutes. It puts idle environments to sleep, whic
 
 When this happens is a policy in the ConfigMap `ploceus-policy`, which only a cluster admin can write. When the janitor can't read it, it does nothing. It reads the policy and the activity again right before it deletes.
 
+## The audit log
+
+The server writes an entry before a change and writes it again with the outcome, and without the first write nothing changes. The entries are keys in a ring of sixteen ConfigMaps in `ploceus-system`, 500 in each, and the next one is emptied when the current one is full. A ConfigMap whose newest entry is older than 90 days is emptied too. Each entry also goes to the output of the server.
+
 ## A service on your laptop
 
 `run --replace` puts a small **relay** where the service was, and starts your command only after the old pods are gone. Your machine then renews a lease every ten seconds. Without a renewal for 60 seconds, the waker brings the original back; before that, after 45 seconds, your machine stops its own copy.
@@ -59,7 +63,7 @@ When this happens is a policy in the ConfigMap `ploceus-policy`, which only a cl
 | Developer | manage their own namespaces, use the shared infra |
 | Waker, janitor | scale workloads and keep notes on them, read the load of nodes, delete expired environments. They can't read pods or secrets |
 | Webhook | fill in Ingress hosts and the storage class of volumes |
-| Server | list environments; in an environment, read workloads, pods, logs, events, Ingresses, volumes and the notes of Ploceus, and change workloads. No secrets |
+| Server | list, make, keep and delete environments; in an environment, read workloads, pods, logs, events, Ingresses, volumes and the notes of Ploceus, change workloads, and apply what an environment is made of. No secrets. A policy of the API server keeps it to environments. In `ploceus-system`: read and write the sixteen ConfigMaps of the audit log |
 | Invited person | open a port-forward to the server, and like every account connect to the shared infra |
 
 The exact rules are in [platform/](../platform) and [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). [SECURITY.md](../SECURITY.md) lists what to know before you use it.

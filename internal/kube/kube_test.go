@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -31,7 +32,8 @@ func TestATimeLimitInAPodNeedsItsKubeconfig(t *testing.T) {
 		}
 	}
 	t.Setenv(PodKubeconfig, file+".gone")
-	if _, err := Admin(); err == nil {
-		t.Error("a missing file passes")
+	// Catches: an error that names neither the file nor what to do about it.
+	if _, err := Admin(); err == nil || !strings.Contains(err.Error(), file+".gone, which "+PodKubeconfig+" names; install the platform again") {
+		t.Errorf("a missing file: %v", err)
 	}
 }

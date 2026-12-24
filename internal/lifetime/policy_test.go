@@ -14,14 +14,14 @@ import (
 
 func TestPeriods(t *testing.T) {
 	for text, want := range map[string]time.Duration{"8h": 8 * time.Hour, "3d": 3 * kubetest.Day, "90m": 90 * time.Minute, "8h0m0s": 8 * time.Hour, "never": never} {
-		got, err := parsePeriod(text)
-		again, _ := parsePeriod(Period(got))
+		got, err := ParsePeriod(text)
+		again, _ := ParsePeriod(Period(got))
 		if err != nil || got != want || again != want {
 			t.Errorf("%s: %s, written as %s, err %v", text, got, Period(got), err)
 		}
 	}
 	for _, text := range []string{"", "3", "d", "3 days", "1.5d", "99999999d", "2000000h", "Never"} {
-		if got, err := parsePeriod(text); err == nil && got < 36500*kubetest.Day {
+		if got, err := ParsePeriod(text); err == nil && got < 36500*kubetest.Day {
 			t.Errorf("%q was read as %s", text, got)
 		}
 	}

@@ -19,7 +19,9 @@ import (
 // Service does what the routes ask.
 type Service struct {
 	Laptop Laptop // nil where there is no machine of a person: the server in the cluster
+	Audit  Log    // of the server; without one it changes nothing. A laptop writes none
 	recent recent
+	making recent // only its slots: a new environment may wait minutes for its variables
 }
 
 // Routes is every path of the API.
@@ -39,9 +41,9 @@ func (s *Service) Routes() []Route {
 		route(get(environment+"/logs/{name}", "Last log lines of a workload"), s.logs),
 		route(get(environment+"/yaml/{kind}/{name}", "YAML of a workload or a volume, never of a secret"), s.yaml),
 		route(get(environment+"/deploylog/{repo}", "Output of the last deploy of a repository on this machine"), s.deployLog),
-		route(onLaptop(post("create", "Create the environment")), s.create),
-		route(onLaptop(post("persist", "Never sleep or delete it")), s.persist(true)),
-		route(onLaptop(post("unpersist", "Let it sleep and be deleted again")), s.persist(false)),
+		route(post("create", "Create the environment"), s.create),
+		route(post("persist", "Never sleep or delete it"), s.persist(true)),
+		route(post("unpersist", "Let it sleep and be deleted again"), s.persist(false)),
 		route(post("extend", "Call off an announced deletion"), s.extend),
 		route(post("sleep", "Stop everything; volumes stay"), s.sleep),
 		route(post("wake", "Queue what sleeps to start"), s.wake),
@@ -50,15 +52,24 @@ func (s *Service) Routes() []Route {
 		route(onLaptop(post("disconnect", "Take its services off localhost again")), s.link(false)),
 		route(onLaptop(post("deploy", "Deploy a repository; without ref the working copy. Answers with the job")), s.deploy),
 		route(onLaptop(post("destroy", "Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job")), s.destroy),
-		route(onLaptop(post("delete", "Delete the environment; confirm repeats its name")), s.remove),
+		route(post("delete", "Delete the environment; confirm repeats its name"), s.remove),
 		route(get("/api/jobs", "Deploys and removals started here"), s.listJobs),
 		route(get("/api/jobs/{id}", "Output of one job from a position on"), s.jobLog),
 	}
 	if s.Laptop == nil {
+		var log Log = noLog{}
+		if s.Audit != nil {
+			log = s.Audit
+		}
 		for i := range rows {
+			if rows[i].Changes {
+				rows[i].log = log
+			}
 			switch {
 			case rows[i].Laptop:
 				rows[i].read = elsewhere(rows[i].Action)
+			case rows[i].Action == "create": // its environment need not exist yet
+				rows[i] = s.inItsOwnTime(rows[i])
 			case strings.Contains(rows[i].Path, "{ns}"):
 				rows[i] = s.inEnvironmentOnly(rows[i])
 			}
@@ -96,34 +107,55 @@ type inDeployLog struct {
 
 type inCreate struct {
 	inEnvironment
-	Owner string `json:"owner"`
+	Owner string `json:"owner" audit:"what"`
+}
+
+func (in inCreate) check() error {
+	if !kube.NamePattern.MatchString(in.Owner) {
+		return Problem{http.StatusBadRequest, "invalid owner"}
+	}
+	return nil
 }
 
 type inWake struct {
 	inEnvironment
-	Repo string `json:"repo,omitempty"`
+	Repo string `json:"repo,omitempty" audit:"what"`
 }
 
 type inRestart struct {
 	inEnvironment
-	Workload string `json:"workload"`
+	Workload string `json:"workload" audit:"what"`
+}
+
+func (in inRestart) check() error {
+	if !kube.NamePattern.MatchString(in.Workload) {
+		return Problem{http.StatusBadRequest, "invalid workload"}
+	}
+	return nil
 }
 
 type inDeploy struct {
 	inEnvironment
-	Repo string `json:"repo"`
-	Ref  string `json:"ref,omitempty"`
+	Repo string `json:"repo" audit:"what"`
+	Ref  string `json:"ref,omitempty" audit:"detail"`
 }
 
 type inDestroy struct {
 	inEnvironment
-	Repo    string `json:"repo"`
+	Repo    string `json:"repo" audit:"what"`
 	Confirm string `json:"confirm"`
 }
 
 type inDelete struct {
 	inEnvironment
 	Confirm string `json:"confirm"`
+}
+
+func (in inDelete) check() error {
+	if in.Confirm != in.NS {
+		return Problem{http.StatusBadRequest, "type the name of the environment to confirm"}
+	}
+	return nil
 }
 
 type inJob struct {
@@ -267,15 +299,30 @@ func output(do func(io.Writer) error) (Output, error) {
 }
 
 func (s *Service) create(_ context.Context, in inCreate) (Output, error) {
-	if !kube.NamePattern.MatchString(in.Owner) {
-		return Output{}, Problem{http.StatusBadRequest, "invalid owner"}
-	}
-	return output(func(out io.Writer) error { return lifetime.Create(out, in.NS, in.Owner, nil) })
+	return output(func(out io.Writer) error {
+		if s.Laptop != nil {
+			return lifetime.Create(out, in.NS, in.Owner, nil)
+		}
+		k, err := s.keeper()
+		if err != nil {
+			return err
+		}
+		return lifetime.CreateIn(out, k, in.NS, in.Owner)
+	})
 }
 
 func (s *Service) persist(on bool) func(context.Context, inEnvironment) (Output, error) {
 	return func(_ context.Context, in inEnvironment) (Output, error) {
-		return output(func(out io.Writer) error { return lifetime.Persist(out, in.NS, on) })
+		return output(func(out io.Writer) error {
+			if s.Laptop != nil {
+				return lifetime.Persist(out, in.NS, on)
+			}
+			k, err := s.keeper()
+			if err != nil {
+				return err
+			}
+			return lifetime.PersistIn(out, k, in.NS, on)
+		})
 	}
 }
 
@@ -310,9 +357,6 @@ func (s *Service) wake(_ context.Context, in inWake) (Output, error) {
 }
 
 func (s *Service) restart(_ context.Context, in inRestart) (Output, error) {
-	if !kube.NamePattern.MatchString(in.Workload) {
-		return Output{}, Problem{http.StatusBadRequest, "invalid workload"}
-	}
 	return output(func(out io.Writer) error {
 		k, err := s.changer(in.NS)
 		if err != nil {
@@ -328,11 +372,19 @@ func (s *Service) link(on bool) func(context.Context, inEnvironment) (Empty, err
 }
 
 func (s *Service) remove(_ context.Context, in inDelete) (Output, error) {
-	if in.Confirm != in.NS {
-		return Output{}, Problem{http.StatusBadRequest, "type the name of the environment to confirm"}
+	if s.Laptop != nil {
+		_ = s.Laptop.Connect(in.NS, false) // what this UI keeps on localhost; it refuses when it keeps nothing
 	}
-	_ = s.Laptop.Connect(in.NS, false) // what this UI keeps on localhost; it refuses when it keeps nothing
-	return output(func(out io.Writer) error { return lifetime.Delete(out, in.NS, true) })
+	return output(func(out io.Writer) error {
+		if s.Laptop != nil {
+			return lifetime.Delete(out, in.NS, true)
+		}
+		k, err := s.keeper()
+		if err != nil {
+			return err
+		}
+		return lifetime.DeleteIn(out, k, in.NS)
+	})
 }
 
 func (s *Service) destroy(_ context.Context, in inDestroy) (Started, error) {

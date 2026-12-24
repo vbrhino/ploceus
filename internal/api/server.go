@@ -27,24 +27,45 @@ func (s *Service) place(context.Context, None) (Place, error) {
 func elsewhere(action string) func(*http.Request, json.RawMessage) (call, error) {
 	return func(r *http.Request, _ json.RawMessage) (call, error) {
 		ns, command := r.PathValue("ns"), "ploceus ui"
-		switch action {
-		case "connect":
+		if action == "connect" {
 			command = "ploceus connect -n " + ns
-		case "create":
-			command = "ploceus env create " + ns + " --owner <who>"
-		case "persist":
-			command = "ploceus env persist " + ns
-		case "unpersist":
-			command = "ploceus env persist " + ns + " --off"
-		case "delete":
-			command = "ploceus env delete " + ns + " --yes"
 		}
-		who := "this works only on your own machine"
-		if strings.HasPrefix(command, "ploceus env ") { // it takes the credentials of the admin
-			who = "only a cluster admin can do this, on their own machine"
-		}
-		return nil, Problem{http.StatusConflict, who + ": " + command}
+		return call{}, Problem{http.StatusConflict, "this works only on your own machine: " + command}
 	}
+}
+
+// inItsOwnTime runs a route that may take minutes in places of its own, so that it holds up nobody who only asks.
+func (s *Service) inItsOwnTime(r Route) Route {
+	read := r.read
+	r.read = func(req *http.Request, body json.RawMessage) (call, error) {
+		c, err := read(req, body)
+		if err != nil {
+			return c, err
+		}
+		c.hold = func(ctx context.Context) (func(), error) { return s.turn(ctx, &s.making) }
+		return c, nil
+	}
+	return r
+}
+
+// turn waits for a place of places; giving it back ends what was kept of earlier answers.
+func (s *Service) turn(ctx context.Context, places *recent) (func(), error) {
+	release, err := places.slot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		s.recent.drop()
+		release()
+	}, nil
+}
+
+// keeper opens the cluster as the server itself, to make, keep or remove an environment. Like changer, without the
+// context of the request.
+func (s *Service) keeper() (kube.Cluster, error) {
+	k, err := kube.Admin()
+	k.Steady, k.OwnClock = true, true
+	return k, err
 }
 
 // inEnvironmentOnly keeps a route of one environment to environments: a name without their label answers 404, so the API
@@ -52,27 +73,21 @@ func elsewhere(action string) func(*http.Request, json.RawMessage) (call, error)
 func (s *Service) inEnvironmentOnly(r Route) Route {
 	read, changes := r.read, r.Changes
 	r.read = func(req *http.Request, body json.RawMessage) (call, error) {
-		run, err := read(req, body)
+		c, err := read(req, body)
 		if err != nil {
-			return nil, err
+			return c, err
 		}
-		ns := req.PathValue("ns")
-		return func(ctx context.Context) (any, error) {
-			if err := s.isEnvironment(ctx, ns); err != nil {
-				return nil, mayNotLook(ns, err)
-			}
-			if changes {
-				// Each change starts kubectl processes too. The wait ends with the request; a change that began goes on.
-				release, err := s.recent.slot(ctx)
-				if err != nil {
-					return nil, err
-				}
-				defer release()
-				defer s.recent.drop()
-			}
+		ns, run := req.PathValue("ns"), c.run
+		c.there = func(ctx context.Context) error { return mayNotLook(ns, s.isEnvironment(ctx, ns)) }
+		if changes {
+			// Each change starts kubectl processes too. The wait ends with the request; a change that began goes on.
+			c.hold = func(ctx context.Context) (func(), error) { return s.turn(ctx, &s.recent) }
+		}
+		c.run = func(ctx context.Context) (any, error) {
 			v, err := run(ctx)
 			return v, mayNotLook(ns, err)
-		}, nil
+		}
+		return c, nil
 	}
 	return r
 }

@@ -17,11 +17,64 @@ apiVersion: v1
 kind: ServiceAccount
 metadata: {name: server, namespace: ploceus-system}
 ---
+# Rights can't say "only environments". The server makes namespaces and bindings, so the API server itself refuses what
+# goes further. Needs Kubernetes 1.30. These stand before the roles that need them.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: ploceus-server-namespaces}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules: [{apiGroups: [""], apiVersions: [v1], resources: [namespaces], operations: [CREATE, UPDATE, DELETE]}]
+  matchConditions: [{name: server, expression: 'request.userInfo.username == "system:serviceaccount:ploceus-system:server"'}]
+  validations:
+    - expression: 'request.operation == "CREATE" || oldObject.metadata.?labels[?"ploceus.dev/env"].orValue("") == "true"'
+      message: the server only touches environments
+    - expression: >-
+        request.operation == "DELETE" || (object.metadata.?labels[?"ploceus.dev/env"].orValue("") == "true"
+        && object.metadata.?labels[?"pod-security.kubernetes.io/enforce"].orValue("") == "baseline"
+        && !object.metadata.?labels[?"pod-security.kubernetes.io/enforce-version"].hasValue())
+      message: an environment has its label and Pod Security baseline
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-server-namespaces}
+spec: {policyName: ploceus-server-namespaces, validationActions: [Deny]}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: ploceus-server-rolebindings}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules: [{apiGroups: [rbac.authorization.k8s.io], apiVersions: [v1], resources: [rolebindings], operations: [CREATE, UPDATE]}]
+  matchConditions: [{name: server, expression: 'request.userInfo.username == "system:serviceaccount:ploceus-system:server"'}]
+  validations:
+    - expression: 'namespaceObject.metadata.?labels[?"ploceus.dev/env"].orValue("") == "true"'
+      message: the server only binds roles in environments
+    - expression: 'object.roleRef.kind == "ClusterRole" && object.roleRef.name in ["admin", "ploceus-server-environment"]'
+      message: the server binds no other role
+    # Who gets which role: the server can't take admin itself, and can't let anybody else in.
+    - expression: >-
+        object.?subjects.orValue([]).all(s, s.kind == "ServiceAccount" && (
+        object.roleRef.name == "ploceus-server-environment"
+        ? s.name == "server" && s.?namespace.orValue("") == "ploceus-system"
+        : s.name == "developer" && s.?namespace.orValue("") == request.namespace
+        || s.name == "env-" + request.namespace && s.?namespace.orValue("") == "ploceus-builds"))
+      message: the server gives a role only to the account it is for
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-server-rolebindings}
+spec: {policyName: ploceus-server-rolebindings, validationActions: [Deny]}
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata: {name: ploceus-server}
 rules:
-  - {apiGroups: [""], resources: [namespaces], verbs: [get, list]}
+  - {apiGroups: [""], resources: [namespaces], verbs: [get, list, create, patch, delete]}
+  - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], verbs: [get, create, patch]}
+  - {apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles], resourceNames: [admin, ploceus-server-environment], verbs: [bind]}
   # announced deletions, asked by name
   - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity], verbs: [get, list]}
 ---
@@ -43,6 +96,91 @@ rules:
   - {apiGroups: [""], resources: [pods/log], verbs: [get]}
   - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity, ploceus-infra, ploceus-repos, ploceus-deploys, ploceus-times], verbs: [get]}
   - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity], verbs: [patch]}
+  # To make an environment again, and to wait for its variables.
+  - {apiGroups: [""], resources: [configmaps], verbs: [create]}
+  - {apiGroups: [""], resources: [serviceaccounts, limitranges, resourcequotas], verbs: [get, create, patch]}
+  - {apiGroups: [external-secrets.io], resources: [externalsecrets], verbs: [get, list, watch, create, patch]}
+---
+# The audit log, a ring that the server writes. No data here: installing again then leaves the entries alone.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-0, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-1, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-2, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-3, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-4, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-5, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-6, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-7, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-8, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-9, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-10, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-11, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-12, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-13, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-14, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-audit-15, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}}
+---
+# By name: a right to create, or one on every ConfigMap here, would include the policy and the settings.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: audit, namespace: ploceus-system}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [ploceus-audit-0, ploceus-audit-1, ploceus-audit-2, ploceus-audit-3, ploceus-audit-4, ploceus-audit-5, ploceus-audit-6, ploceus-audit-7, ploceus-audit-8, ploceus-audit-9, ploceus-audit-10, ploceus-audit-11, ploceus-audit-12, ploceus-audit-13, ploceus-audit-14, ploceus-audit-15]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: audit, namespace: ploceus-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: audit}
+subjects: [{kind: ServiceAccount, name: server, namespace: ploceus-system}]
 ---
 # With a time limit on a call, kubectl uses the account of its pod only through a file. It names the token, which is
 # read again when Kubernetes renews it.
@@ -84,11 +222,12 @@ spec:
             - {name: HOME, value: /tmp}
             - {name: PLOCEUS_HOME, value: /tmp/state}
             - {name: PLOCEUS_KUBECONFIG, value: /etc/ploceus/config}
+            - {name: PLOCEUS_CONFIG, value: /etc/ploceus-config/config.yaml}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 2}
           resources: {requests: {memory: 128Mi}, limits: {memory: 768Mi}}
-          volumeMounts: [{name: tmp, mountPath: /tmp}, {name: kubeconfig, mountPath: /etc/ploceus, readOnly: true}]
-      volumes: [{name: tmp, emptyDir: {}}, {name: kubeconfig, configMap: {name: server-kubeconfig}}]
+          volumeMounts: [{name: tmp, mountPath: /tmp}, {name: kubeconfig, mountPath: /etc/ploceus, readOnly: true}, {name: config, mountPath: /etc/ploceus-config, readOnly: true}]
+      volumes: [{name: tmp, emptyDir: {}}, {name: kubeconfig, configMap: {name: server-kubeconfig}}, {name: config, configMap: {name: ploceus-config}}]
 ---
 apiVersion: v1
 kind: Service

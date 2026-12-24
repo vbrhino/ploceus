@@ -72,7 +72,8 @@ func TestAnotherNamespaceIsNoEnvironment(t *testing.T) {
 	calls := cluster(t)
 	s := &Service{}
 	for _, c := range [][3]string{{"GET", "", ""}, {"GET", "/logs/web", ""}, {"GET", "/yaml/Deployment/web", ""}, {"GET", "/deploylog/shop", ""},
-		{"POST", "", `{"action":"sleep"}`}, {"POST", "", `{"action":"restart","workload":"web"}`}} {
+		{"POST", "", `{"action":"sleep"}`}, {"POST", "", `{"action":"restart","workload":"web"}`},
+		{"POST", "", `{"action":"persist"}`}, {"POST", "", `{"action":"delete","confirm":"kube-system"}`}} {
 		res := ask(s, c[0], "/api/environments/kube-system"+c[1], c[2])
 		made := calls()
 		if res.Code != http.StatusNotFound || strings.Contains(made, "-n kube-system") {
@@ -101,7 +102,7 @@ func TestYAMLOnTheServerHidesValues(t *testing.T) {
 // Catches: every open page starts kubectl processes of its own, or an answer of before a change is shown after it.
 func TestOneQuestionForManyPeople(t *testing.T) {
 	calls := cluster(t, `*"get -o json deployments,statefulsets,jobs"*) sleep 0.3; echo '{"items":[]}';;`)
-	s := &Service{}
+	s := served()
 	s.recent.kept = time.Hour // a slow machine must not turn the second read into a new question
 	mux := Mux(s.Routes())
 	read := func() {
@@ -240,7 +241,7 @@ func TestTheServerTellsTheTimeItself(t *testing.T) {
 // Catches: everybody who presses Sleep at once starts kubectl processes at once, until the pod is out of memory.
 func TestOnlyAFewChangesAtATime(t *testing.T) {
 	cluster(t, `*"get -o json deployments,statefulsets") echo start >> "$PLOCEUS_HOME/changes"; sleep 0.3; echo end >> "$PLOCEUS_HOME/changes"; echo '{"items":[]}';;`)
-	mux := Mux((&Service{}).Routes())
+	mux := Mux((served()).Routes())
 	var wg sync.WaitGroup
 	for range 3 * atOnce {
 		wg.Go(func() {
@@ -271,10 +272,14 @@ func TestOnlyAFewChangesAtATime(t *testing.T) {
 func TestAChangeGoesOnAndItsCallsEndInTime(t *testing.T) {
 	const workloads = `{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1}}]}`
 	for action, change := range map[string]string{"sleep": "patch Deployment web", "wake": "patch configmap " + kube.Activity,
-		"restart": "rollout restart deployment/web", "extend": "patch configmap " + kube.Activity} {
+		"restart": "rollout restart deployment/web", "extend": "patch configmap " + kube.Activity,
+		"persist": "label namespace alpha", "delete": "delete namespace alpha"} {
 		calls := cluster(t, `*"get -o json deployments,statefulsets") : > "$PLOCEUS_HOME/began"; sleep 0.3; echo '`+workloads+`';;`,
-			`*"patch configmap"*) : > "$PLOCEUS_HOME/began"; sleep 0.3;;`)
+			`*"patch configmap"*) : > "$PLOCEUS_HOME/began"; sleep 0.3;;`, `*"delete namespace"*) : > "$PLOCEUS_HOME/began"; sleep 0.3;;`)
 		body := `{"action":"` + action + `"}`
+		if action == "delete" {
+			body = `{"action":"delete","confirm":"alpha"}`
+		}
 		if action == "restart" {
 			body = `{"action":"restart","workload":"web"}`
 		}
@@ -282,7 +287,7 @@ func TestAChangeGoesOnAndItsCallsEndInTime(t *testing.T) {
 		res, done := httptest.NewRecorder(), make(chan struct{})
 		go func() {
 			defer close(done)
-			Mux((&Service{}).Routes()).ServeHTTP(res, httptest.NewRequest("POST", "/api/environments/alpha", strings.NewReader(body)).WithContext(ctx))
+			Mux((served()).Routes()).ServeHTTP(res, httptest.NewRequest("POST", "/api/environments/alpha", strings.NewReader(body)).WithContext(ctx))
 		}()
 		kubetest.Eventually(t, "start of "+action, func() bool {
 			_, err := os.Stat(filepath.Join(os.Getenv("PLOCEUS_HOME"), "began"))
@@ -301,4 +306,73 @@ func TestAChangeGoesOnAndItsCallsEndInTime(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Catches: a delete that asks the laptop that the server doesn't have, or that waits for the namespace to go, which the
+// server may not watch and which takes longer than its calls.
+func TestTheServerDeletesWithoutALaptop(t *testing.T) {
+	calls := cluster(t)
+	res := ask(served(), "POST", "/api/environments/alpha", `{"action":"delete","confirm":"alpha"}`)
+	if made := calls(); res.Code != 200 || !strings.Contains(made, "delete namespace alpha --wait=false") {
+		t.Errorf("%d %s, calls %s", res.Code, res.Body, made)
+	}
+}
+
+// Catches: a new environment answered with "there is none", also from what was kept before it was made; one held up
+// because others already wait for the cluster; or calls without a time limit that keep its place for ever.
+func TestTheServerMakesAnEnvironmentBesideTheQuestions(t *testing.T) {
+	calls := cluster(t, noBeta...)
+	s := served()
+	s.recent.kept = time.Hour
+	ask(s, "GET", "/api/environments/beta", "")
+	calls()
+	var release []func()
+	for range atOnce {
+		free, err := s.recent.slot(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		release = append(release, free)
+	}
+	res := create(s, 20*time.Second)
+	if made := calls(); res.Code != 200 || !strings.Contains(made, "--request-timeout=8s apply -f -") {
+		t.Errorf("%d %s, calls %s", res.Code, res.Body, made)
+	}
+	for _, free := range release {
+		free()
+	}
+	ask(s, "GET", "/api/environments/beta", "")
+	if made := calls(); !strings.Contains(made, "get -o json namespace beta") {
+		t.Errorf("answered from before it was made: %s", made)
+	}
+}
+
+// Catches: new environments without a limit, each with kubectl processes that may wait for minutes.
+func TestOnlyAFewEnvironmentsAreMadeAtATime(t *testing.T) {
+	calls := cluster(t, noBeta...)
+	s := served()
+	for range atOnce {
+		free, err := s.making.slot(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer free()
+	}
+	res := create(s, 200*time.Millisecond)
+	if made := calls(); res.Code == 200 || strings.Contains(made, "apply") {
+		t.Errorf("%d %s, calls %s", res.Code, res.Body, made)
+	}
+}
+
+// noBeta are the cases of a cluster where the environment beta can be made.
+var noBeta = []string{`*"get -o json namespace beta"*) echo 'Error from server (NotFound): namespaces "beta" not found' >&2; exit 1;;`,
+	`*"get -o json configmap ploceus-policy"*) echo '{"data":{}}';;`}
+
+// create asks for the environment beta and waits no longer than told.
+func create(s *Service, within time.Duration) *httptest.ResponseRecorder {
+	ctx, leave := context.WithTimeout(context.Background(), within)
+	defer leave()
+	res := httptest.NewRecorder()
+	Mux(s.Routes()).ServeHTTP(res, httptest.NewRequest("POST", "/api/environments/beta", strings.NewReader(`{"action":"create","owner":"bob"}`)).WithContext(ctx))
+	return res
 }

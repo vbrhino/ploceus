@@ -597,7 +597,14 @@ Y
   is "an invitation is written" "$?$(jq -r .kind "$home/server_key.yaml")" 0Config
   port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'); base=http://127.0.0.1:$port
   PLOCEUS_HOME=$home $P ui --cluster --addr "127.0.0.1:$port" > "$T/server-$R.log" 2>&1 & pid=$!
-  post() { curl -s -o "$T/server-$R.reply" -w '%{http_code}' -H 'X-Ploceus: 1' -d "$1" "$base/api/environments/$ns"; }
+  post() { curl -s -o "$T/server-$R.reply" -w '%{http_code}' -H 'X-Ploceus: 1' -H "X-Ploceus-Name: $person" -d "$1" "$base/api/environments/${2:-$ns}"; }
+  # Really asked of the API server, as the server: "auth can-i" doesn't know admission. Only a refusal by the policy is "no".
+  tried() {
+    local said; said=$(kubectl "$@" --as=system:serviceaccount:ploceus-system:server --dry-run=server 2>&1) && { echo -n "yes "; return; }
+    if grep -q "ValidatingAdmissionPolicy 'ploceus-server-" <<<"$said"; then echo -n "no "; else echo -n "$said "; fi
+  }
+  namespace() { echo "{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"new-$R\",\"labels\":{$1}}}" | tried create -f -; }
+  gives() { tried -n "$1" create rolebinding probe --clusterrole="$2" --serviceaccount="$3"; }
   until_is "the page is served and says where it runs" "echo \"\$(curl -s $base/ | grep -c '<title>Ploceus') \$(curl -s $base/api/place | jq -r .cluster)\"" "1 true"
   is "a call with a time limit in the pod reaches the API server" "$(kubectl -n ploceus-system exec server-0 -- sh -c 'KUBECONFIG=$PLOCEUS_KUBECONFIG kubectl --request-timeout=8s get namespace ploceus-system -o name')" namespace/ploceus-system
   is "an invited person sees the environments" "$(curl -s "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").owner")" alice
@@ -623,14 +630,52 @@ Y
   until_is "wake through the server" "kubectl -n $ns get deploy web -o jsonpath={.spec.replicas}" 1 60
   announced "$ns" "$(jq -nr 'now | todate')" "$(jq -nr 'now + 86400 | todate')"
   is "extend through the server calls off a deletion" "$(post '{"action":"extend"}') $(delete_at "$ns")" "200 "
-  local confirm="{\"action\":\"delete\",\"confirm\":\"$ns\"}" # outside $(...): bash 3.2 would brace-expand it
-  is "what needs a laptop says so" "$(post '{"action":"connect"}')$(post "$confirm")" 409409
+  is "what needs a laptop says so" "$(post '{"action":"connect"}')$(post '{"action":"disconnect"}')" 409409
+
+  audited() { $P audit -n "$ns" --since 1h; }
+  is "a change is in the audit log, with a name that nobody checked" "$(audited | grep -c "$person (not checked).*sleep.*done")" 1
+  post '{"action":"restart","workload":"not-there"}' >/dev/null
+  is "one that failed is there too, without the reason" "$(audited | grep -c 'restart.*not-there  *-  *failed$')" 1
+  local image; image=$(kubectl -n ploceus-system get statefulset server -o jsonpath='{.spec.template.spec.containers[0].image}')
+  kubectl apply -f <(sed "s#PLOCEUS_IMAGE#$image#" platform/server.yaml) >/dev/null
+  is "installing again keeps the log" "$(audited | grep -c 'sleep.*done')" 1
+  is "a developer of an environment can't read the log" "$(as ".state/$ns.yaml" get configmap/ploceus-audit-0 -n ploceus-system)" no
+
+  local made=made-$R env='"ploceus.dev/env":"true"' psa='"pod-security.kubernetes.io/enforce":"baseline"'
+  # Outside $(...): bash 3.2 would brace-expand them.
+  local create='{"action":"create","owner":"bob"}' remove="{\"action\":\"delete\",\"confirm\":\"$made\"}"
+  is "the server makes an environment, with its variables" "$(post "$create" "$made") $(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/owner}') $(kubectl -n "$made" get secret ploceus-variables -o jsonpath='{.data.DEMO_TOKEN}' | base64 -d)" "200 bob dummy-token-from-mock-vault"
+  is "and hands out no key" "$(grep -c 'no credentials were made' "$T/server-$R.reply") $(kubectl -n ploceus-system exec server-0 -- sh -c "ls /tmp/state 2>/dev/null | grep -c $made")" "1 0"
+  $P env create "$made" --owner bob --delete-after 30d >/dev/null || bad "env create"
+  is "and makes it again, with the times an admin gave it" "$(post "$create" "$made") $(kubectl get ns "$made" -o jsonpath='{.metadata.annotations.ploceus\.dev/delete-after}')" "200 30d"
+  is "the server keeps an environment and lets it go" "$(post '{"action":"persist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')$(post '{"action":"unpersist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')" 200true200
+  local people='{"action":"delete","confirm":"ploceus-people"}'
+  local more='[{"op":"add","path":"/subjects/-","value":{"kind":"ServiceAccount","name":"server","namespace":"ploceus-system"}}]'
+  is "the server deletes nothing but an environment" "$(post "$people" ploceus-people) $(kubectl get ns ploceus-people -o name)" "404 namespace/ploceus-people"
+
+  is "it may make a namespace only as an environment with Pod Security" \
+    "$(namespace "$env,$psa")$(namespace "$env")$(namespace "$psa")$(namespace "$env,$psa,\"pod-security.kubernetes.io/enforce-version\":\"v1.0\"")" "yes no no no "
+  is "it may change environments only, and not their Pod Security" \
+    "$(tried label namespace "$made" probe=x)$(tried label namespace ploceus-people ploceus.dev/env=true pod-security.kubernetes.io/enforce=baseline --overwrite)$(tried label namespace "$made" pod-security.kubernetes.io/enforce=privileged --overwrite)" "yes no no "
+  is "it may delete environments only" "$(tried delete namespace "$made" --wait=false)$(tried delete namespace ploceus-people --wait=false)" "yes no "
+  is "it binds roles in environments only" "$(gives "$made" admin "$made:developer")$(gives kube-system admin kube-system:developer)" "yes no "
+  is "it can't make itself admin of an environment" \
+    "$(gives "$made" ploceus-server-environment ploceus-system:server)$(gives "$made" admin ploceus-system:server)" "yes no "
+  is "a role goes only to the account it is for" \
+    "$(gives "$made" admin "ploceus-builds:env-$made")$(gives "$made" admin "ploceus-builds:env-$ns")$(gives "$made" admin "$made:default")$(gives "$made" ploceus-server-environment "$made:developer")$(gives "$made" ploceus-server "$made:developer")" "yes no no no no "
+  is "a binding that exists falls under the same rule" \
+    "$(tried -n "$made" annotate rolebinding developer probe=x)$(tried -n "$made" patch rolebinding developer --type=json -p "$more")" "yes no "
+
+  is "the server deletes an environment" "$(post "$remove" "$made")" 200
+  until_is "and it is gone" "kubectl get ns $made --ignore-not-found -o name" "" 90
   kubectl -n "$ns" delete rolebinding ploceus-server >/dev/null
   until_is "an environment without the binding says how to add it" "curl -s $base/api/environments/$ns | grep -c 'create rolebinding ploceus-server'" 1 20
   kubectl -n ploceus-people delete serviceaccount "$person" >/dev/null
   until_is "a removed account is refused" "kubectl --kubeconfig $home/server_key.yaml -n ploceus-system get pod server-0 2>&1 | grep -cE 'You must be logged in|provide credentials'" 1 60
   kill $pid; wait $pid 2>/dev/null
   $P env delete "$ns" --yes >/dev/null
+  # Nothing left of the environment first: else it proves nothing.
+  is "the log outlives the environment" "$(kubectl get ns "$ns" --ignore-not-found -o name)$(audited | grep -c 'sleep.*done')" 1
 }
 
 left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }
@@ -639,7 +684,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp server; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=21 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=14 ui=34 mcp=31 server=19 cleanup=2; do
+for e in service=21 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=14 ui=34 mcp=31 server=38 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,cleanup}.out | grep -E '^(PASS|FAIL)'
