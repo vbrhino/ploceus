@@ -38,4 +38,5 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 |---|---|
 | Unit tests | the decisions, with time and cluster as input |
 | `test/e2e.sh` | the behaviour in a real cluster, one group per subject |
+| `test/speed.sh` | an unchanged deploy and a wake stay within a limit |
 | `site/test.mjs` | the demo knows everything the UI asks |

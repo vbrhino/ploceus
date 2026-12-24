@@ -68,6 +68,24 @@ func TestAnUnchangedDeployStartsFewProcesses(t *testing.T) {
 	}
 }
 
+// Catches: pods read beside the clock, so that a slow answer makes them look older and the deploy skips the wait too early.
+func TestThePodsAreReadAfterTheClock(t *testing.T) {
+	f := fakeCluster(t)
+	dir := running(t, f)
+	deployed(t, f, dir, Options{})
+	f.flag("slow-clock")
+	calls, _ := deployed(t, f, dir, Options{})
+	clock := -1 // the last one: the deploy asks the time before this too
+	for i, c := range calls {
+		if strings.Contains(c, "--dry-run=server") {
+			clock = i
+		}
+	}
+	if pods := slices.Index(calls, "get -o json pods"); clock < 0 || pods < clock {
+		t.Errorf("clock is call %d, pods call %d:\n%s", clock, pods, strings.Join(calls, "\n"))
+	}
+}
+
 // Catches: infra that looks up to date while another deploy is changing it, so this one goes on in the middle of that.
 func TestInfraThatSomebodyHoldsIsNotTakenAsUpToDate(t *testing.T) {
 	f := fakeCluster(t)

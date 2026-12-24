@@ -281,6 +281,10 @@ func TestStartSetsRequestsInTheSamePatch(t *testing.T) {
 		if c.Metadata.ResourceVersion != "7" || c.Spec.Replicas != 2 || c.Metadata.Annotations[kube.WakingKey] == nil || c.Metadata.Annotations[givenKey] == nil {
 			t.Errorf("incomplete: %s", got[0])
 		}
+		// Catches: a released workload without the record that its start is added to later.
+		if wakes := c.Metadata.Annotations[kube.WakesKey]; wakes == nil || !strings.Contains(*wakes, queueStep) {
+			t.Errorf("no record of the wake: %s", got[0])
+		}
 		if gone, ok := c.Metadata.Annotations[kube.ReplicasKey]; !ok || gone != nil {
 			t.Errorf("still marked asleep: %s", got[0])
 		}

@@ -34,11 +34,11 @@ A deploy that succeeds ends with the time each of its steps took, and how long t
 
 When no Deployment or StatefulSet changed, nothing restarts; to have pods pick up a changed ConfigMap, put a hash of it in its name, as kustomize's `configMapGenerator` does.
 
-The same source isn't built again within a day in the same environment: the deploy takes the last image, when the registry still has it. The source is the build's folder, `Dockerfile`, `.dockerignore`, target, arguments and platform. The deploy commands always run.
+The same source isn't built again within a day in the same environment: the deploy takes the last image, when the registry still has it. The last build counts only after a deploy whose commands succeeded. The source is the build's folder, `Dockerfile`, `.dockerignore`, target, arguments and platform. The deploy commands always run.
 
 - `ploceus deploy --build` builds anyway, for example for a newer base image.
 - A Dockerfile with `ADD` always builds, and so does a folder of more than 20,000 files or 200 MB.
-- Name `.git` and build output in `.dockerignore`, without patterns: otherwise every change there builds.
+- Name `.git` and build output in `.dockerignore`, without patterns: otherwise every change there builds. A `.dockerignore` with a `!` line leaves nothing out: then everything counts.
 
 "Done" means that every service is ready. Kubernetes can only tell with a readiness probe; a container without one counts as ready as soon as it starts. A deploy and the UI name the containers that lack one.
 

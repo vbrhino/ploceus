@@ -176,6 +176,9 @@ func (f fake) kubectl(args []string) {
 		args = args[1:]
 	}
 	line := strings.Join(args, " ")
+	if slices.Contains(args, "--dry-run=server") && f.flagged("slow-clock") {
+		time.Sleep(500 * time.Millisecond) // before the lock, so that a call beside it gets ahead
+	}
 	lock, err := os.OpenFile(f.path("lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil || syscall.Flock(int(lock.Fd()), syscall.LOCK_EX) != nil { // one call at a time, as the API server writes
 		fail("no lock")
@@ -221,6 +224,9 @@ func (f fake) kubectl(args []string) {
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(cm)
 	case strings.HasPrefix(line, "patch configmap "):
+		if args[2] == kube.TimesState && f.flagged("unwritable") {
+			fail("Error from server (Forbidden)")
+		}
 		f.patch(args[2], args[3], args[5])
 	default:
 		fail("unexpected: " + line)

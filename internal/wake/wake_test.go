@@ -181,6 +181,7 @@ func TestQueueTakesInfraBeforeServices(t *testing.T) {
 	}
 }
 
+// Catches: a conflict that ends the wake, and a request stamped with the clock of the laptop, which the waker counts from.
 func TestWakeRetriesWhenAWorkloadChangedMeanwhile(t *testing.T) {
 	calls := kubetest.Kubectl(t, kubetest.Environment("alice"))
 	k, err := kube.Developer("alpha")
@@ -192,6 +193,9 @@ func TestWakeRetriesWhenAWorkloadChangedMeanwhile(t *testing.T) {
 	}
 	if got := strings.Count(calls(), "patch Deployment redis"); got != 2 {
 		t.Errorf("a conflict must be tried again, saw %d patches", got)
+	}
+	if !strings.Contains(calls(), `"ploceus.dev/wake-requested":"2001-01-01T00:00:00Z"`) {
+		t.Error("not the time of the cluster:", calls())
 	}
 }
 

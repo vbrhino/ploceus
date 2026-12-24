@@ -117,8 +117,12 @@ func alreadyRuns(k kube.Cluster, before []kube.Workload, resources []string) (af
 	var failed [3]error
 	var reads sync.WaitGroup // one after the other they take longer than all the rest of this step
 	reads.Go(func() { after, failed[0] = k.Workloads() })
-	reads.Go(func() { now, failed[1] = k.Time() })
-	reads.Go(func() { failed[2] = k.Get(&pods, "pods") })
+	reads.Go(func() {
+		// Not side by side: a pod read before a slow clock answers looks older than it is.
+		if now, failed[1] = k.Time(); failed[1] == nil {
+			failed[2] = k.Get(&pods, "pods")
+		}
+	})
 	reads.Wait()
 	return after, errors.Join(failed[:]...) == nil && undisturbed(before, after, pods.Items, resources, now)
 }

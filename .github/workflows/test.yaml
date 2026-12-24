@@ -59,6 +59,17 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: e2e-output, path: .state/test/*.out, include-hidden-files: true, retention-days: 7}
+  speed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env: {PLOCEUS_K3S_MEMORY: 10g}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - run: ./local/up.sh
+      - run: ./test/speed.sh
   coverage:
     needs: [unit, e2e]
     runs-on: ubuntu-latest

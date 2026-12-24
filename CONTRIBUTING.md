@@ -8,6 +8,7 @@ Bugs and ideas are welcome as an [issue](https://github.com/vbrhino/ploceus/issu
 ./local/up.sh        # local cluster; run it again to roll out your change
 go test ./...
 ./test/e2e.sh        # about two minutes, in namespaces of its own
+./test/speed.sh      # deploy and wake within their limits; on a quiet machine
 ```
 
 A pull request runs the same checks.

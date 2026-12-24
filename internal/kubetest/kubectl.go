@@ -35,6 +35,7 @@ func Kubectl(t *testing.T, namespaceReply string) (calls func() string) {
 	script := `#!/bin/sh
 echo "$*" >> "` + dir + `/calls"
 case "$*" in
+  *ploceus-clock*) printf 2001-01-01T00:00:00Z;;
   *jsonpath=*server*) printf https://127.0.0.1:1;;
   *"get -o json namespace"*) ` + namespaceReply + `;;
   *"get -o json deployments,statefulsets"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"redis","resourceVersion":"7","annotations":{"ploceus.dev/replicas":"1"}},"spec":{"replicas":0}}]}';;

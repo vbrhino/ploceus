@@ -191,17 +191,19 @@ for (const [ref, skips] of [["main", true], ["other", false]]) {
 const measured = await env(ns);
 const stepsOf = list => list[0].steps.map(s => s.name).join();
 assert.equal(measured.times.orders.length, 3);
-assert.match(stepsOf(measured.times.orders), /^Read manifest,Prepare infra,.*Build service,.*Wait until it runs$/);
+assert.match(stepsOf(measured.times.orders), /^Check out,Read manifest,Prepare infra,.*Build service,.*Wait until it runs$/);
 assert(measured.workloads.some(x => x.infra && x.wakes.length && stepsOf(x.wakes) === "In the queue,Starting"));
 // Catches: a tab Times that shows nothing, or not the steps of what is on the page.
 state.view = measured;
 Object.assign(state, { jobs: [], items: [], envs: [], tab: "times" });
 const woken = measured.workloads.find(x => x.infra && x.wakes.length);
-for (const [key, shown] of [["env/orders", ["Build service", "Total"]], [`${woken.kind}/${woken.name}`, ["In the queue", "Starting", "Total"]]]) {
+const inSeconds = steps => (steps.reduce((sum, s) => sum + s.ms, 0) / 1000).toFixed(1) + " s";
+for (const [key, list, step] of [["env/orders", measured.times.orders, "Build service"], [`${woken.kind}/${woken.name}`, woken.wakes, "Starting"]]) {
   model.route = () => ({ key });
   model.detail(ns);
-  const page = texts(box);
-  for (const text of shown) assert(page.includes(text), `${key}: ${page.join("|")}`);
+  const page = texts(box), latest = text => page[page.indexOf(text) + 1]; // a row: its title, then the latest first
+  assert.equal(latest(step), inSeconds(list[0].steps.filter(s => s.name === step)), `${key}: ${page.join("|")}`);
+  assert.equal(latest("Total"), inSeconds(list[0].steps), `${key}: ${page.join("|")}`);
 }
 // Catches: a wake that was cut off reads as a very fast one.
 const queued = { name: "In the queue", ms: 2000 };

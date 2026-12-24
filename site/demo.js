@@ -150,6 +150,11 @@ function deploy(env, r, ref) {
     return start(env, r.name, "deploy", todo, attempt);
   }
   const job = start(env, r.name, "deploy", todo, attempt);
+  // As internal/deploy/deploy.go: checking out is a step, but not in the log, which doesn't exist yet.
+  if (ref) {
+    jobs[job.id - 1].marks.push(["Check out", rounded(Date.now(), 100)]);
+    todo[0][0] = 0.8;
+  }
   const woken = wake(env, mine);
   const missing = r.needs.filter(n => parts[n] && !env.components.includes(n)), all = [...env.components, ...missing].sort().join(", ");
   const image = `registry.local:5000/${env.name}/${r.name}-service`, apps = Object.keys(r.apps);
