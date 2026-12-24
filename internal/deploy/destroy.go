@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -32,13 +33,17 @@ func appliedResources(log string) []string {
 	return found
 }
 
-// Destroy removes what the repo's last deploy applied, then the infra nobody else needs. Volumes stay.
+// Destroy removes what the repo's deploys applied, then the infra nobody else needs. Volumes stay.
 func Destroy(out io.Writer, name, ns string) error { return destroy(out, name, ns, nil) }
 
 // destroy is Destroy. seen, when set, is the ID of the deploy that was on record when the removal was asked for: one that
 // waited removes nothing of a later deploy.
 func destroy(out io.Writer, name, ns string, seen *string) error {
 	k, err := kube.Developer(ns)
+	if err != nil {
+		return err
+	}
+	lists, err := k.Leftovers() // before the record: a name on its way from the one to the other must not be missed
 	if err != nil {
 		return err
 	}
@@ -51,7 +56,8 @@ func destroy(out io.Writer, name, ns string, seen *string) error {
 		return err
 	}
 	record, runs := repos[name]
-	if !runs && entry == "" {
+	list := lists[name]
+	if !runs && entry == "" && len(list) == 0 {
 		return fmt.Errorf("%q is not deployed in %s", name, ns)
 	}
 	if seen != nil {
@@ -59,28 +65,17 @@ func destroy(out io.Writer, name, ns string, seen *string) error {
 			return err
 		}
 	}
-	if !runs && !kube.ParseAttempt(entry).Applied { // an applied one without a record is a removal that stopped halfway
-		fmt.Fprintf(out, "no deployed version of %s is on record here; what its commands made before they failed stays\n", name)
-	}
-	var mine []string
-	for _, r := range record.Resources {
-		shared := slices.ContainsFunc(slices.Sorted(maps.Keys(repos)), func(other string) bool {
-			return other != name && slices.Contains(repos[other].Resources, r)
-		})
-		switch {
-		case strings.HasPrefix(r, "persistentvolumeclaim/"):
-			fmt.Fprintln(out, "kept", r)
-		case shared:
-			fmt.Fprintln(out, "kept", r, "(also applied by another repo)")
-		default:
-			mine = append(mine, r)
-		}
-	}
-	if err := remove(k, out, mine); err != nil {
+	warnCutOff(out, name, entry)
+	if err := removeApplied(k, out, name, record.Resources, list); err != nil {
 		return err
 	}
 	if err := k.RecordRepo(name, nil); err != nil {
 		return err
+	}
+	if len(list) > 0 { // names that were added meanwhile stay
+		if _, err := k.ChangeLeftovers(name, nil, list); err != nil {
+			return err
+		}
 	}
 	vars, err := variables(k)
 	if err != nil {
@@ -99,6 +94,134 @@ func destroy(out io.Writer, name, ns string, seen *string) error {
 	return forget(k, name, entry) // last, so that a destroy that stopped halfway can be repeated
 }
 
+// warnCutOff says when a deploy never wrote its end: it was cut off or still runs, and its commands may go on unseen.
+func warnCutOff(out io.Writer, name, entry string) {
+	if a := kube.ParseAttempt(entry); entry != "" && a.Ended == "" && !a.Applied {
+		fmt.Fprintf(out, "%s: its deploy never wrote its end and may still be going on; what it makes after this isn't known. Deploy again and remove it to be sure\n", name)
+	}
+}
+
+// liveObject is as much of a live one as a removal decides on. The rest, which can be a Secret, is never read or printed.
+type liveObject struct {
+	APIVersion, Kind string
+	Metadata         struct {
+		Name                string
+		Labels, Annotations map[string]string
+	}
+}
+
+// name is the one kubectl prints, however the record spelled it.
+func (o liveObject) name() string {
+	kind := strings.ToLower(o.Kind)
+	if group, _, grouped := strings.Cut(o.APIVersion, "/"); grouped {
+		kind += "." + group
+	}
+	return kind + "/" + o.Metadata.Name
+}
+
+// removeApplied deletes the live objects that the record and the list name, apart from those somebody else still uses.
+func removeApplied(k kube.Cluster, out io.Writer, repo string, record, list []string) error {
+	if slices.Contains(list, kube.MoreLeftovers) {
+		fmt.Fprintln(out, "note: more was applied than the environment keeps names of; what isn't named here stays")
+	}
+	names := slices.Concat(record, list)
+	names = slices.DeleteFunc(names, func(r string) bool { return r == kube.MoreLeftovers })
+	slices.Sort(names)
+	names = slices.Compact(names)
+	live, err := living(k, names)
+	if err != nil || len(live) == 0 {
+		return err
+	}
+	// Right before the delete, in one call: a name on its way from a list to a record must not be missed.
+	state, err := k.State()
+	if err = errors.Join(err, state.Unreadable); err != nil {
+		return fmt.Errorf("what the other repositories applied isn't known, so nothing was removed: %w", err)
+	}
+	others := map[string]bool{}
+	for other, r := range state.Repos {
+		if other != repo {
+			for _, name := range r.Resources {
+				others[name] = true
+			}
+		}
+	}
+	for other, listed := range state.Leftovers {
+		if other != repo {
+			for _, name := range listed {
+				others[name] = true
+			}
+		}
+	}
+	mine, kept := sortOut(live, others)
+	for _, line := range kept {
+		fmt.Fprintln(out, "kept", line)
+	}
+	return remove(k, out, mine)
+}
+
+// sortOut divides the live objects into those to delete and those to keep, with the reason.
+func sortOut(live []liveObject, others map[string]bool) (mine, kept []string) {
+	for _, o := range live {
+		name := o.name()
+		switch {
+		case strings.HasPrefix(name, "persistentvolumeclaim/"):
+			kept = append(kept, name)
+		case others[name]:
+			kept = append(kept, name+" (also applied by another repo)")
+		case o.Metadata.Annotations["meta.helm.sh/release-name"] == kube.InfraRelease:
+			kept = append(kept, name+" (part of the infra)")
+		case strings.HasPrefix(name, "service/") && o.Metadata.Labels[kube.AliasLabel] == "true":
+			kept = append(kept, name+" (points at the shared infra)")
+		default:
+			mine = append(mine, name)
+		}
+	}
+	return mine, kept
+}
+
+// A developer can write the record and the list. kubectl would take "-f=<file>" from them and print what is in the file.
+func checkNames(resources []string) error {
+	for _, r := range resources {
+		if !resourceName.MatchString(r) {
+			return fmt.Errorf("the record of the environment lists %q, which names no resource; nothing was removed", r)
+		}
+	}
+	return nil
+}
+
+// living reads the objects with these names; one that is gone is not in the answer.
+func living(k kube.Cluster, names []string) ([]liveObject, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	if stopAsked() {
+		return nil, stop.ErrStopped
+	}
+	if err := checkNames(names); err != nil {
+		return nil, err
+	}
+	bounded, done := untilStopped(k)
+	defer done()
+	text, err := bounded.Run(nil, append([]string{"get", "-o", "json", "--ignore-not-found"}, names...)...)
+	if err != nil {
+		return nil, fmt.Errorf("nothing was removed: %w", err)
+	}
+	if strings.TrimSpace(text) == "" {
+		return nil, nil
+	}
+	var answer struct { // one object, or a List of them
+		liveObject
+		Items []liveObject
+	}
+	if err := json.Unmarshal([]byte(text), &answer); err != nil { // the answer stays out of the error
+		return nil, errors.New("kubectl get answered something else than objects; nothing was removed")
+	}
+	if answer.Kind == "List" {
+		return answer.Items, nil
+	}
+	return []liveObject{answer.liveObject}, nil
+}
+
 // remove deletes what the deploy applied, and says what kubectl said, also when the delete is cut off.
 func remove(k kube.Cluster, out io.Writer, resources []string) error {
 	if len(resources) == 0 {
@@ -107,11 +230,8 @@ func remove(k kube.Cluster, out io.Writer, resources []string) error {
 	if stopAsked() {
 		return stop.ErrStopped
 	}
-	// A developer can write the record. kubectl would take "-f=<file>" from it and print what is in the file.
-	for _, r := range resources {
-		if !resourceName.MatchString(r) {
-			return fmt.Errorf("the record of the environment lists %q, which names no resource; nothing was removed", r)
-		}
+	if err := checkNames(resources); err != nil {
+		return err
 	}
 	bounded, done := untilStopped(k) // a finalizer can hold a delete for ever
 	defer done()

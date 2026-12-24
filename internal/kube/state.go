@@ -119,6 +119,9 @@ type State struct {
 	Applied   Applied
 	InfraBusy bool // somebody holds the lock on infra
 	Workloads []Workload
+	// What every repository applied and its record doesn't name. Unreadable says why that isn't known; no deploy stops for it.
+	Leftovers  map[string][]string
+	Unreadable error
 }
 
 func (k Cluster) State() (State, error) {
@@ -156,6 +159,7 @@ func (k Cluster) State() (State, error) {
 		return s, err
 	}
 	_, s.InfraBusy = data[InfraLock]
+	s.Leftovers, s.Unreadable = ReadLeftovers(data[LeftoversState])
 	// A repository without infra deploys also when this record is broken; whoever needs it reads it again and says why.
 	if infra, found := data[InfraState]; found {
 		consumers, applied, err := readInfra(infra)

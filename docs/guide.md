@@ -184,7 +184,9 @@ Only one deploy of a repository runs in an environment at a time, wherever it wa
 
 A deploy gives up after five crashes or ten minutes. Kubernetes doesn't: it goes on starting the service, with up to five minutes in between. So one that waited for something else can still recover, and deploying again without a change doesn't help.
 
-`ploceus destroy` also works for a repository whose first deploy failed. What its commands had already made stays.
+`ploceus destroy` removes what the deploys of a repository applied, also by one that failed, the first one too, and what a later deploy no longer applies. `ploceus status` says how many such objects are still there. It keeps volumes, what another repository applied, and what is part of the infra.
+
+Only what `kubectl` prints is known, such as `deployment.apps/shop created`. So not what `helm` makes, or a command whose output is `-o yaml` or goes to `/dev/null`.
 
 ## The infra chart
 
@@ -219,7 +221,7 @@ If it has times of its own, add `--sleep-after` and `--delete-after`, or it foll
 | Goal | Command |
 |---|---|
 | Deploy the last commit | `ploceus push -n demo` |
-| Do that for every new commit | `ploceus push --watch`; while another deploy of the repository runs, the commit waits for it |
+| Do that for every new commit | `ploceus push --watch`; while another deploy of the repository runs, the commit waits for it. When another one takes over, such as after your machine slept, it says so and waits for the next commit |
 | Deploy a branch or a commit | `ploceus deploy <folder> -n demo --ref <branch or commit>` |
 | All services on localhost | `ploceus connect -n demo` |
 | Run a service here, against the environment | `ploceus run demo-api -n demo -- <command>` |

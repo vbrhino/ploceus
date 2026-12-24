@@ -305,7 +305,7 @@ func TestOnlyItsOwnJobGoesOnWithAnEntry(t *testing.T) {
 			dir := inAPod(t, f)
 			f.set("shop", c.entry)
 			_, err := PrepareJob(io.Discard, Source{Dir: dir, Name: "shop"}, jobCluster, Pod{Job: c.job, Name: jobPod.Name})
-			if !errors.Is(err, errOvertaken) || f.entry("shop") != c.entry || f.flagged("buildctl-ran") {
+			if !errors.Is(err, ErrOvertaken) || f.entry("shop") != c.entry || f.flagged("buildctl-ran") {
 				t.Errorf("%v: %s", err, f.entry("shop"))
 			}
 		})

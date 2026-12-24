@@ -71,6 +71,9 @@ func TestAnUnchangedDeployStartsFewProcesses(t *testing.T) {
 	if len(calls) > 17 || !strings.Contains(said, "already run") || !strings.Contains(said, "infra 1.0.0: up to date (redis)") {
 		t.Errorf("%d processes. Each one makes every deploy slower: read more in one call, or at the same time\n%s\n%s", len(calls), strings.Join(calls, "\n"), said)
 	}
+	if strings.Contains(strings.Join(calls, "\n"), "configmap "+kube.LeftoversState) {
+		t.Errorf("an unchanged deploy asks for the list:\n%s", strings.Join(calls, "\n"))
+	}
 }
 
 // Catches: pods read beside the clock, so that a slow answer makes them look older and the deploy skips the wait too early.

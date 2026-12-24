@@ -22,10 +22,29 @@ var beatEvery = 30 * time.Second // tests beat faster
 // Tests replace both: the flag behind them can't be reset.
 var askToStop, stopAsked = stop.Ask, stop.Asked
 
+var askOvertaken = stop.Overtaken
+
 // ErrRunning is in the error of a deploy that another one of the repository keeps out.
 var ErrRunning = errors.New("another deploy")
 
-var errOvertaken = errors.New("another deploy or a destroy of this repository came after it")
+// ErrOvertaken is in the error of a deploy whose entry another deploy or a destroy took.
+var ErrOvertaken = errors.New("another deploy or a destroy of this repository came after it")
+
+// overtakenError is that error. What else went wrong stays in it.
+type overtakenError struct {
+	ns  string
+	err error // nil when the deploy itself ended well
+}
+
+func (e overtakenError) Error() string {
+	text := fmt.Sprintf("%v in %s, so this one stopped; what it applied stays", ErrOvertaken, e.ns)
+	if e.err != nil && !errors.Is(e.err, stop.ErrStopped) {
+		text += "; " + e.err.Error()
+	}
+	return text
+}
+
+func (e overtakenError) Unwrap() []error { return []error{ErrOvertaken, e.err} }
 
 const (
 	// Bytes as they stand in the record, which stays below 1 KiB per repository.
@@ -47,6 +66,7 @@ type attempt struct {
 	record  kube.Attempt
 	written string        // what is in the cluster, as far as we know
 	lost    bool          // the entry is no longer ours to write
+	gone    bool          // and another deploy or a destroy has taken it
 	ahead   time.Duration // the clock of the cluster minus ours
 	ended   bool
 	applied bool
@@ -132,7 +152,7 @@ func resume(k kube.Cluster, repo, job, pod, commit string) (*attempt, error) {
 	}
 	record := kube.ParseAttempt(entry)
 	if job == "" || record.Job != job || record.Ended != "" || record.Pod != "" && record.Pod != pod {
-		return nil, errOvertaken
+		return nil, ErrOvertaken
 	}
 	record.Pod = pod
 	if commit != "" {
@@ -162,8 +182,12 @@ func (a *attempt) beat() {
 				return
 			case <-time.After(beatEvery):
 			}
-			if errors.Is(a.save(), errOvertaken) { // after any other error the next beat or the end tries again
-				askToStop()
+			if errors.Is(a.save(), ErrOvertaken) { // after any other error the next beat or the end tries again
+				if a.overtaken() {
+					askOvertaken()
+				} else { // the server wrote the end of the Job
+					askToStop()
+				}
 				return
 			}
 		}
@@ -214,7 +238,7 @@ func (a *attempt) save() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.lost {
-		return errOvertaken
+		return ErrOvertaken
 	}
 	a.record.Seen = time.Now().Add(a.ahead).UTC().Format(stampForm)
 	if a.ended {
@@ -247,8 +271,8 @@ func (a *attempt) reclaim(next string) error {
 		return nil
 	}
 	if held := kube.ParseAttempt(now); held.ID != a.record.ID || held.Ended != "" {
-		a.lost = true
-		return errOvertaken
+		a.lost, a.gone = true, held.ID != a.record.ID
+		return ErrOvertaken
 	}
 	return a.k.RecordAttempt(a.repo, now, next)
 }
@@ -261,10 +285,20 @@ func (a *attempt) stillOurs() error {
 		return err
 	}
 	if kube.ParseAttempt(entry).ID != a.record.ID {
-		askToStop()
+		a.mu.Lock()
+		a.lost, a.gone = true, true
+		a.mu.Unlock()
+		askOvertaken()
 		return stop.ErrStopped
 	}
 	return nil
+}
+
+// overtaken says whether another deploy or a destroy is known to have taken the entry.
+func (a *attempt) overtaken() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.gone
 }
 
 // encode leaves <, > and & as they are: escaped they take six times the room.
@@ -330,6 +364,22 @@ func States(k kube.Cluster, all map[string]kube.Attempt) map[string]string {
 	return states
 }
 
+// printLeftovers counts what a destroy would remove that the record doesn't name. Volumes stay.
+func printLeftovers(out io.Writer, repo string, list, record []string) {
+	n := 0
+	for _, r := range list {
+		if r != kube.MoreLeftovers && !slices.Contains(record, r) && !strings.HasPrefix(r, "persistentvolumeclaim/") {
+			n++
+		}
+	}
+	switch {
+	case n == 1:
+		fmt.Fprintf(out, "%s: 1 object that isn't part of what is on record is still here; destroy removes it too\n", repo)
+	case n > 1:
+		fmt.Fprintf(out, "%s: %d objects that aren't part of what is on record are still here; destroy removes them too\n", repo, n)
+	}
+}
+
 func version(ref, commit string) string {
 	if ref == "" {
 		ref = "working copy"
@@ -343,12 +393,16 @@ func RepoStatus(k kube.Cluster, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	lists, unread := k.Leftovers() // before the records: a name on its way to one must not be missed
 	repos, err := k.Repos()
 	if err != nil {
 		return err
 	}
+	if unread != nil {
+		fmt.Fprintf(out, "note: %v\n", unread)
+	}
 	states := States(k, attempts)
-	names := slices.Concat(slices.Collect(maps.Keys(repos)), slices.Collect(maps.Keys(attempts)))
+	names := slices.Concat(slices.Collect(maps.Keys(repos)), slices.Collect(maps.Keys(attempts)), slices.Collect(maps.Keys(lists)))
 	slices.Sort(names)
 	for _, name := range slices.Compact(names) {
 		r, runs := repos[name]
@@ -370,6 +424,9 @@ func RepoStatus(k kube.Cluster, out io.Writer) error {
 			fmt.Fprintf(out, "%s: deploying since %s (%s)\n", name, a.Started, what)
 		case states[name] == "unfinished":
 			fmt.Fprintf(out, "%s: last deploy started %s (%s) and never ended; deploy again to finish it\n", name, a.Started, what)
+		}
+		if states[name] != "running" {
+			printLeftovers(out, name, lists[name], r.Resources)
 		}
 	}
 	return nil

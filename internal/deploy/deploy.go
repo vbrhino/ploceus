@@ -72,6 +72,7 @@ func LogFile(ns, repo string) string {
 
 func Run(s Source, ns string) error {
 	defer stop.Gently()()
+	defer stop.OvertakenEnded() // after the beat has ended, which can set it
 	watch = &stopwatch{begun: time.Now()}
 	if !s.CheckingOut.IsZero() {
 		watch.begun = s.CheckingOut
@@ -103,6 +104,9 @@ func Run(s Source, ns string) error {
 	output = printed
 	took, before, err := timed(a, func() error { return m.deployTo(k, s, a) })
 	printed.flush()
+	if a.overtaken() {
+		err = overtakenError{ns, err}
+	}
 	if err != nil {
 		err = printed.hideIn(err)
 		fmt.Fprintf(log, "error: %v\n==> %s Failed\n", err, kube.Now()) // main prints the error itself
@@ -217,7 +221,10 @@ func (m *manifest) apply(k kube.Cluster, vars map[string]string, a *attempt, p P
 	if known := state.Repos[m.name].Created; known != "" {
 		created = known
 	}
-	if err := k.RecordRepo(m.name, &kube.Repo{Commit: p.Commit, Ref: p.Ref, Created: created, At: kube.Now(),
+	if a.overtaken() { // the record is that of the newer deploy; what was applied here is on the list
+		return stop.ErrStopped
+	}
+	if err := m.record(k, a, state, &kube.Repo{Commit: p.Commit, Ref: p.Ref, Created: created, At: kube.Now(),
 		Manifest: m.text, Resources: resources, Builds: p.Builds}); err != nil {
 		return err
 	}
@@ -263,10 +270,12 @@ func (m *manifest) runCommands(k kube.Cluster, vars map[string]string, a *attemp
 		cmd.Stdin = strings.NewReader(login)
 	}
 	stdout, stderr := piped(output), piped(output)
-	cmd.Stdout, cmd.Stderr = io.MultiWriter(stdout, &log, watch), stderr
+	names := collect(a, slices.Concat(state.Repos[m.name].Resources, state.Leftovers[m.name]))
+	cmd.Stdout, cmd.Stderr = io.MultiWriter(stdout, &log, watch, names), stderr
 	err = run(cmd)
 	stdout.Close()
 	stderr.Close()
+	names.end(err != nil)
 	if err != nil {
 		if len(unchecked) > 0 && log.Len() == 0 {
 			if why := notStarted(err, login != ""); why != nil {

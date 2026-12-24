@@ -103,7 +103,7 @@ func TestOneDeployOfARepositoryAtATime(t *testing.T) {
 	f.clock("2001-01-01T00:10:00Z") // silent for longer than any deploy that runs
 	next := mustBegin(t, f, "def")
 	next.quiet()
-	if err := old.save(); !errors.Is(err, errOvertaken) || kube.ParseAttempt(f.entry("shop")).Commit != "def" {
+	if err := old.save(); !errors.Is(err, ErrOvertaken) || kube.ParseAttempt(f.entry("shop")).Commit != "def" {
 		t.Errorf("an old deploy goes on beside a new one: %v, %s", err, f.entry("shop"))
 	}
 	// The same second is not the same deploy.
@@ -115,7 +115,7 @@ func TestOneDeployOfARepositoryAtATime(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.set("shop", entry)
-	if err := old.save(); !errors.Is(err, errOvertaken) || f.entry("shop") != entry {
+	if err := old.save(); !errors.Is(err, ErrOvertaken) || f.entry("shop") != entry {
 		t.Errorf("taken for our own: %v, %s", err, f.entry("shop"))
 	}
 }
@@ -198,7 +198,7 @@ func TestATakenOverDeployAppliesNothing(t *testing.T) {
 	a := mustBegin(t, f, "abc")
 	defer a.end(nil)
 	f.meanwhile(`{"id":"another","commit":"new"}`) // written when the deploy records its activity
-	if err := m.deployTo(f.k, Source{Commit: "abc"}, a); !errors.Is(err, stop.ErrStopped) || f.flagged("ran") || !asked.Load() {
+	if err := m.deployTo(f.k, Source{Commit: "abc"}, a); !errors.Is(err, stop.ErrStopped) || f.flagged("ran") || !asked.Load() || !a.overtaken() {
 		t.Errorf("%v, ran %v", err, f.flagged("ran"))
 	}
 }

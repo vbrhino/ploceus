@@ -113,7 +113,8 @@ func Push(out io.Writer, dir, ns string, watch bool) error {
 			}
 			sent, waiting = head, ""
 			if err != nil {
-				if !watch || errors.Is(err, stop.ErrStopped) {
+				// One that was overtaken stopped too, but the watch goes on.
+				if !watch || !errors.Is(err, deploy.ErrOvertaken) && errors.Is(err, stop.ErrStopped) {
 					return err
 				}
 				fmt.Fprintln(out, "error:", err)

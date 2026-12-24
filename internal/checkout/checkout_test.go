@@ -1,8 +1,10 @@
 package checkout
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/kubetest"
+	"github.com/vbrhino/ploceus/internal/stop"
 )
 
 // repository is a checkout on main with one commit, and in the working copy a change that isn't committed.
@@ -161,5 +164,82 @@ func TestAWatchPushesTheCommitThatHadToWait(t *testing.T) {
 	defer mu.Unlock()
 	if len(sent) != 4 || sent[3] != head || names[3] != "main" || strings.Count(said.String(), "this commit follows") != 1 {
 		t.Errorf("%v\n%s", sent, said)
+	}
+}
+
+// Catches: a watch that ends when another deploy overtook its own, sends that commit again, or can't be ended by
+// Ctrl-C after it.
+func TestAWatchGoesOnAfterADeployThatWasOvertaken(t *testing.T) {
+	for name, overtaken := range map[string]error{
+		"which stopped":    errors.Join(deploy.ErrOvertaken, stop.ErrStopped),
+		"which ended well": deploy.ErrOvertaken,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, head := repository(t)
+			kubetest.Kubectl(t, kubetest.Environment("alice"))
+			var mu sync.Mutex
+			var sent []string
+			instead(t, func(s deploy.Source, _ string) error {
+				mu.Lock()
+				defer mu.Unlock()
+				sent = append(sent, s.Commit)
+				return overtaken
+			})
+			asked := stopAsked
+			done := make(chan struct{})
+			stopAsked = func() bool {
+				select {
+				case <-done:
+					return true
+				default:
+					return false
+				}
+			}
+			t.Cleanup(func() { stopAsked = asked })
+			said := &locked{}
+			ended := make(chan error, 1)
+			go func() { ended <- Push(said, dir, "alpha", true) }()
+			waits := func(n int) func() bool {
+				return func() bool { return strings.Count(said.String(), "waiting for the next commit") == n }
+			}
+			kubetest.Eventually(t, "it waits", waits(1))
+			commit := exec.Command("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qam", "v2")
+			if out, err := commit.CombinedOutput(); err != nil {
+				t.Fatalf("%v %s", err, out)
+			}
+			kubetest.Eventually(t, "the next commit goes", waits(2))
+			close(done)
+			if err := <-ended; err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(sent) != 2 || sent[0] != head || sent[1] == head || !strings.Contains(said.String(), "error: another deploy or a destroy") {
+				t.Errorf("%v\n%s", sent, said)
+			}
+		})
+	}
+}
+
+// Catches: a Ctrl-C while a deploy is overtaken that doesn't end the watch.
+func TestCtrlCEndsAWatchOfAnOvertakenDeploy(t *testing.T) {
+	if os.Getenv("WATCHES") != "" { // the flag that asks to stop can't be reset, so this runs in its own process
+		dir, _ := repository(t)
+		kubetest.Kubectl(t, kubetest.Environment("alice"))
+		instead(t, func(deploy.Source, string) error {
+			stop.Ask()
+			return errors.Join(deploy.ErrOvertaken, stop.ErrStopped)
+		})
+		if err := Push(io.Discard, dir, "alpha", true); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCtrlCEndsAWatchOfAnOvertakenDeploy$")
+	cmd.Env = append(os.Environ(), "WATCHES=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("%v: %s", err, out)
 	}
 }

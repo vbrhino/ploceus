@@ -103,6 +103,21 @@ service() {
   printf 'name: bare\ndeploy:\n  - kubectl create deployment bare --image=registry.k8s.io/pause:3.10 --dry-run=client -o yaml | kubectl apply -f -\n' > "$T/bare-$R/ploceus.yaml"
   $P deploy "$T/bare-$R" -n "$ns" > "$T/bare1-$R.log" 2>&1; $P deploy "$T/bare-$R" -n "$ns" > "$T/bare2-$R.log" 2>&1
   is "a deploy that has nothing to wait for still names a missing probe" "$?$(grep -c 'already run' "$T/bare2-$R.log")$(grep -c 'note: bare: no readiness probe on container pause' "$T/bare2-$R.log")" 011
+
+  gone() { kubectl -n "$ns" get cm "$1" 2>&1 | grep -c NotFound; }
+  mkdir -p "$T/half-$R" "$T/cut-$R"
+  printf 'name: half\ndeploy:\n  - kubectl create configmap half-made --dry-run=client -o yaml | kubectl apply -f -\n  - kubectl get service hello -o yaml | kubectl apply -f -\n  - exit 4\n' > "$T/half-$R/ploceus.yaml"
+  $P deploy "$T/half-$R" -n "$ns" >/dev/null 2>&1
+  is "status says what a failed deploy left" "$($P status -n "$ns" | grep -c "^half: 2 objects that aren't part of what is on record are still here")" 1
+  $P destroy half -n "$ns" > "$T/half-$R.log" 2>&1
+  is "destroy removes what a failed deploy applied" "$?$(gone half-made)" 01
+  is "but not what another repository has too" "$(grep -c '^kept service/hello (also applied by another repo)' "$T/half-$R.log")$(kubectl -n "$ns" get svc hello -o name)" 1service/hello
+  printf 'name: cut\ndeploy:\n  - kubectl create configmap cut-made --dry-run=client -o yaml | kubectl apply -f -\n  - sleep 60\n' > "$T/cut-$R/ploceus.yaml"
+  $P deploy "$T/cut-$R" -n "$ns" >/dev/null 2>&1 & killed=$!
+  for _ in $(seq 40); do kubectl -n "$ns" get cm ploceus-leftovers -o jsonpath='{.data.cut}' 2>/dev/null | grep cut-made >/dev/null && break; sleep 1; done
+  kill -9 $killed; wait $killed 2>/dev/null
+  $P destroy cut -n "$ns" >/dev/null
+  is "destroy removes what a killed deploy applied" "$?$(gone cut-made)" 01
   $P env delete "$ns" --yes >/dev/null; is "env delete" $? 0
 }
 
@@ -431,6 +446,11 @@ infra() {
   is "an environment without the list of infra workloads gets it without a rollout" "$(revision "$ns") $(kubectl -n "$ns" get cm ploceus-infra -o jsonpath='{.data._applied}' | jq -c '.workloads["db-seed"]')" "$rev [\"deployment.apps/postgres\"]"
   ./local/publish-infra.sh "infra-$R" 1.5.0; roll b "$ns" >/dev/null
   is "new release is picked up" "$(infra_of "$ns" | cut -d' ' -f1)" 1.5.0
+  mkdir -p "$T/repos-$R/$G/grab"
+  printf 'name: grab\ndeploy:\n  - kubectl get service redis -o yaml | kubectl apply -f -\n  - exit 4\n' > "$T/repos-$R/$G/grab/ploceus.yaml"
+  roll grab "$ns" >/dev/null
+  log=$($P destroy grab -n "$ns" 2>&1)
+  is "destroy keeps what is part of the infra" "$?$(grep -c '^kept service/redis (part of the infra)' <<<"$log")$(kubectl -n "$ns" get svc redis -o name)" 01service/redis
   repo d redis 1.3.1; log=$(roll d "$ns"); is "older pin does not downgrade running infra" "$?$(grep -c 'downgrading can damage' <<<"$log")" 11
   roll a "$ns" >/dev/null; is "refused repo leaves no trace" "$?$(kubectl -n "$ns" get cm app-d 2>&1 | grep -c NotFound)" 01
   $P env delete "$ns" --yes >/dev/null
@@ -526,6 +546,16 @@ laptop() {
   seen=$($P run demo-api -n "$ns" -- sh -c 'echo "$(curl -s -m 3 --retry 4 --retry-all-errors "$OWN") $CACHE"' 2>/dev/null | tail -1)
   is "a local command gets the variables with localhost addresses" "$seen" "demo-api SECOND http://localhost:$(jq -r '.ports["redis:6379"]' ".state/connect/$ns.json")/x"
   kill -INT $pid; wait $pid 2>/dev/null; is "nothing stays behind" "$(pgrep -f "port-forward.*$ns" | wc -l | tr -d ' ')$(curl -s -m 2 -o /dev/null -w '%{http_code}' "localhost:$port")" 0000
+  $P push "$d" --watch > "$T/taken-$R.log" 2>&1 & pid=$!
+  for _ in $(seq 90); do grep -q 'waiting for the next' "$T/taken-$R.log" && break; sleep 1; done
+  echo '  - sleep 40' >> "$d/ploceus.yaml"; commit three
+  for _ in $(seq 60); do [ "$(kubectl -n "$ns" get cm ploceus-deploys -o jsonpath='{.data.mine}' | jq -r .commit)" = "$(git -C "$d" rev-parse HEAD)" ] && break; sleep 1; done
+  kubectl -n "$ns" patch cm ploceus-deploys --type=merge -p '{"data":{"mine":"{\"id\":\"another\"}"}}' >/dev/null
+  for _ in $(seq 90); do grep -q 'so this one stopped' "$T/taken-$R.log" && break; sleep 1; done
+  edit '/sleep 40/d' "$d/ploceus.yaml"; edit 's/SECOND/FOURTH/' "$d/Dockerfile"; commit four
+  until_is "a watch that is overtaken says so, goes on and sends the next commit" \
+    "echo \"\$(grep -c 'so this one stopped' $T/taken-$R.log)\$(kill -0 $pid && echo runs) \$(curl -s -m 2 http://demo-api-$ns.ploceus.localhost:18088/)\"" "1runs demo-api FOURTH" 90
+  kill $pid; wait $pid 2>/dev/null
   $P env delete "$ns" --yes >/dev/null; rm -f ".state/connect/$ns.json"
 }
 
@@ -892,8 +922,8 @@ fetch() {
 # Deploys that the server starts, each in a Job. It restarts the server, so it runs after the groups that use it: server and fetch.
 jobs_() {
   G="jobs"; local ns=jobs-$R other=next-$R gns=gitjobs-$R d=$T/jobs-$R image port pid base commit name uid new code
-  local id first log second bea token start
-  local shop=shop-$R probe=probe-$R slow=slow-$R paused=paused-$R out=out-$R link=link-$R gone=gone-$R
+  local id first log second bea token start made
+  local shop=shop-$R probe=probe-$R slow=slow-$R paused=paused-$R out=out-$R link=link-$R gone=gone-$R half=half-$R
   mkdir -p "$d/bundles" "$d/home"
   # repo <name>: commits what is in $d/<name> and bundles it for the Git server.
   repo() {
@@ -904,7 +934,7 @@ jobs_() {
   fixture "$d/$shop"; { printf 'infra: {needs: [redis]}\n'; sed "s/^name: hello/name: $shop/" test/fixture/ploceus.yaml; } > "$d/$shop/ploceus.yaml"
   repo "$shop" shop
   commit=$(git -C "$d/$shop" rev-parse HEAD)
-  mkdir -p "$d/$probe" "$d/$slow" "$d/$paused" "$d/$out" "$d/$link"
+  mkdir -p "$d/$probe" "$d/$slow" "$d/$paused" "$d/$out" "$d/$link" "$d/$half"
   # What the commands of a repository find. They write it where only their own environment is.
   cat > "$d/$probe/ploceus.yaml" <<Y
 deploy:
@@ -924,12 +954,13 @@ Y
   printf 'deploy:\n  - sleep 30\n' > "$d/$paused/ploceus.yaml"
   printf 'build: {out: {context: ../../builder}}\ndeploy: [echo]\n' > "$d/$out/ploceus.yaml"
   printf 'build: {link: {context: away}}\ndeploy: [echo]\n' > "$d/$link/ploceus.yaml"; ln -s ../../builder "$d/$link/away"
-  repo "$probe" probe; repo "$slow" slow; repo "$paused" paused; repo "$out" out; repo "$link" link
+  printf 'deploy:\n  - kubectl create configmap half-made --dry-run=client -o yaml | kubectl apply -f -\n  - exit 4\n' > "$d/$half/ploceus.yaml"
+  repo "$half" half; repo "$probe" probe; repo "$slow" slow; repo "$paused" paused; repo "$out" out; repo "$link" link
   image=$(kubectl -n ploceus-system get statefulset server -o jsonpath='{.spec.template.spec.containers[0].image}')
   gitserver "$gns" "$image" "$d/bundles"
   kubectl -n ploceus-builds create secret generic "git-shop-$R" --from-literal=token=the-key-of-shop >/dev/null
   entryof() { echo "\"$1\":\"{repository: 'http://git.$gns:8080/$2.git', branch: main, insecure: true${3:+, credential: $3}}\""; }
-  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{$(entryof "$shop" shop "git-shop-$R"),$(entryof "$probe" probe),$(entryof "$slow" slow),$(entryof "$paused" paused),$(entryof "$out" out),$(entryof "$link" link),$(entryof "$gone" gone)$(for i in 1 2 3 4 5; do printf ',%s' "$(entryof "wait$i-$R" paused)"; done)}}" >/dev/null
+  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{$(entryof "$shop" shop "git-shop-$R"),$(entryof "$probe" probe),$(entryof "$slow" slow),$(entryof "$paused" paused),$(entryof "$out" out),$(entryof "$link" link),$(entryof "$gone" gone),$(entryof "$half" half)$(for i in 1 2 3 4 5; do printf ',%s' "$(entryof "wait$i-$R" paused)"; done)}}" >/dev/null
 
   $P env create "$ns" --owner alice >/dev/null || bad "env create"; $P env create "$other" --owner bob >/dev/null || bad "env create"
   kubectl -n "$other" run web --image=busybox:1.37 --labels=app=web -- httpd -f -p 8080 >/dev/null
@@ -966,7 +997,7 @@ true null" 300
   start_of "$out" >/dev/null; start_of "$link" >/dev/null
   until_is "a build folder that leads out of the repository is refused, by .. and by a link" "for r in $out $link; do ended \$r | grep -c '^true .*inside the repository'; done" "1
 1" 180
-  start_of "$gone" >/dev/null
+  start_of "$gone" >/dev/null; start_of "$half" >/dev/null
   until_is "a repository that doesn't exist says so in the record" "ended $gone | grep -c '^true .*no repository at'" 1 120
   start_of "$paused" >/dev/null
   until_is "a deploy goes on" "deploying $paused" 1 180
@@ -979,6 +1010,11 @@ true null" 300
   post "{\"action\":\"destroy\",\"repo\":\"$shop\",\"confirm\":\"$shop\"}" >/dev/null
   until_is "destroy through the server removes it and the infra only it needed" "kubectl -n $ns get deploy hello redis --ignore-not-found -o name | wc -l | tr -d ' '; kubectl -n $ns get cm ploceus-repos -o json | jq -r '.data[\"$shop\"]'" "0
 null" 180
+  for _ in $(seq 120); do [[ $(ended "$half") = true* ]] && break; sleep 1; done
+  made=$(kubectl -n "$ns" get cm half-made --ignore-not-found -o name)
+  post "{\"action\":\"destroy\",\"repo\":\"$half\",\"confirm\":\"$half\"}" >/dev/null
+  until_is "destroy through the server removes what a failed deploy applied" \
+    "echo \"$made \$(kubectl -n $ns get cm half-made --ignore-not-found -o name | wc -l | tr -d ' ') \$(kubectl -n $ns get cm ploceus-leftovers -o json | jq -r '.data[\"$half\"]')\"" "configmap/half-made 0 null" 180
 
   # A deploy of another person's machine: it goes on without the connection, and everybody sees and cancels it.
   log_of() { got "$1/api/jobs/$2?from=0" | jq -r .text; }
@@ -1035,7 +1071,7 @@ null" 180
   got -o /dev/null -H 'X-Ploceus: 1' -d '{}' "$base/api/signout"
   is "a session ends when signing out" "$(got -o /dev/null -w '%{http_code}' "$base/api/me")" 401
   kill $pid; wait $pid 2>/dev/null
-  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{\"$shop\":null,\"$probe\":null,\"$slow\":null,\"$paused\":null,\"$out\":null,\"$link\":null,\"$gone\":null$(for i in 1 2 3 4 5; do printf ',\"wait%s-%s\":null' "$i" "$R"; done)}}" >/dev/null
+  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{\"$shop\":null,\"$probe\":null,\"$slow\":null,\"$paused\":null,\"$out\":null,\"$link\":null,\"$gone\":null,\"$half\":null$(for i in 1 2 3 4 5; do printf ',\"wait%s-%s\":null' "$i" "$R"; done)}}" >/dev/null
   kubectl -n ploceus-builds delete secret "git-shop-$R" >/dev/null
   kubectl delete ns "$gns" >/dev/null; $P env delete "$other" --yes >/dev/null; rm -rf "${d:?}/home"
 }
@@ -1118,7 +1154,7 @@ jobs_ > "$T/jobs.out" 2>&1; wait
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=22 lifecycle=18 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=35 mcp=31 registry=5 server=43 fetch=6 jobs=27 chart=4 cleanup=2; do
+for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=43 fetch=6 jobs=28 chart=4 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,registry,server,fetch,jobs,chart,cleanup}.out | grep -E '^(PASS|FAIL)'

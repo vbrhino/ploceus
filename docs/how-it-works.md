@@ -8,6 +8,8 @@ All state is in the cluster, on the objects themselves. There is no database, an
 
 What runs of a repository is in the ConfigMap `ploceus-repos`: commit, manifest and what was applied. `destroy` and `wake` go by it, and only a deploy whose commands succeeded changes it. How the last deploy ended is in `ploceus-deploys`.
 
+What a repository applied and its record doesn't name is in `ploceus-leftovers`, one list per repository, written while the commands run. `destroy` removes what is on the record or the list. It reads the live objects, and keeps a volume, what another repository has on its record or list, what is part of the release `infra`, and a Service that points at shared infra. When a record, a list or an object can't be read, it removes nothing. A list holds 32 KiB of names at most.
+
 The time per step of the last five deploys that succeeded is in `ploceus-times`, one entry per repository; `destroy` removes it. A deploy whose entry was taken over or removed keeps none.
 
 A deploy renews its entry every 30 seconds, by the clock of the cluster. After two minutes without that it no longer counts as running.

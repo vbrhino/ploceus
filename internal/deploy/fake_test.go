@@ -63,9 +63,10 @@ func fakeCluster(t *testing.T) fake {
 // stops replaces the stop flag, which can't be reset.
 func stops(t *testing.T) *atomic.Bool {
 	asked := &atomic.Bool{}
-	ask, isAsked := askToStop, stopAsked
+	ask, isAsked, overtake := askToStop, stopAsked, askOvertaken
 	askToStop, stopAsked = func() { asked.Store(true) }, asked.Load
-	t.Cleanup(func() { askToStop, stopAsked = ask, isAsked })
+	askOvertaken = askToStop
+	t.Cleanup(func() { askToStop, stopAsked, askOvertaken = ask, isAsked, overtake })
 	return asked
 }
 
@@ -109,6 +110,25 @@ func (f fake) write(t *testing.T, name, text string) {
 	if err := os.WriteFile(f.path(name), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// live answers for the objects that are asked for: what a test wrote in "live", else one of each name.
+func (f fake) live(names []string) {
+	if f.flagged("live") {
+		fmt.Print(f.read("live"))
+		return
+	}
+	var items []string
+	for _, name := range names {
+		kind, short, _ := strings.Cut(name, "/")
+		kind, group, grouped := strings.Cut(kind, ".")
+		version := "v1"
+		if grouped {
+			version = group + "/v1"
+		}
+		items = append(items, fmt.Sprintf(`{"apiVersion":%q,"kind":%q,"metadata":{"name":%q}}`, version, kind, short))
+	}
+	fmt.Printf(`{"kind":"List","items":[%s]}`, strings.Join(items, ","))
 }
 
 // list is every ConfigMap, followed by the workloads.
@@ -221,6 +241,20 @@ func (f fake) kubectl(args []string) {
 		fmt.Print(f.read("secret"))
 	case strings.HasPrefix(line, "delete configmap "):
 		f.unflag("cm-" + args[2])
+	case strings.HasPrefix(line, "delete --ignore-not-found "):
+		for _, name := range args[2:] {
+			fmt.Printf("%q deleted\n", name)
+		}
+	case strings.HasPrefix(line, "get -o json --ignore-not-found "):
+		if f.flagged("no-get") {
+			fail("Error from server (Forbidden)")
+		}
+		f.live(args[4:])
+		if change := f.read("after-get"); change != "" { // somebody else writes right after the read
+			name, value, _ := strings.Cut(change, " ")
+			f.put(name, "other", value)
+		}
+		f.flag("got")
 	case strings.HasPrefix(line, "get -o json configmap "):
 		if args[4] == kube.TimesState && f.flagged("unreadable") {
 			fail("Error from server (Forbidden)")
@@ -274,6 +308,20 @@ func (f fake) patch(name, how, change string) {
 			Data     map[string]*string
 		}
 		_ = json.Unmarshal([]byte(change), &merge)
+		if name == kube.LeftoversState && f.flagged("neighbour") {
+			f.unflag("neighbour")
+			cm.Data["other"] = `["service/theirs"]`
+			cm.Data["shop"] = `["service/earlier"]`
+			f.store(name, cm)
+			cm, _ = f.load(name) // with its new version
+		}
+		if name == kube.LeftoversState && f.flagged("fail-once") {
+			f.unflag("fail-once")
+			fail("Error from server (Forbidden)")
+		}
+		if name == kube.ReposState && f.flagged("no-record") {
+			fail("Error from server (Forbidden)")
+		}
 		if name == kube.DeploysState && f.flagged("conflict") {
 			f.unflag("conflict")
 			f.store(name, cm) // the neighbour
