@@ -36,7 +36,7 @@ type object struct {
 // templates is the chart. Its files with rights are plain YAML, so that they are read here as they stand.
 const templates = "../../platform/chart/templates/"
 
-var withRights = []string{"builds.yaml", "ploceus.yaml", "server.yaml"}
+var withRights = []string{"builds.yaml", "environments.yaml", "ploceus.yaml", "server.yaml"}
 
 // objects gives those of a file with rights.
 func objects(t *testing.T, file string) (all []object) {
@@ -228,7 +228,7 @@ func everything(t *testing.T) (all []object) {
 func TestTheServerHasNoOtherRights(t *testing.T) {
 	// The last two are bound in each environment, and to the people.
 	bound, rules := rightsOf(t, "server", "ploceus-server-environment", "open-server")
-	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"RoleBinding", "ploceus-system", "catalog"}, {"RoleBinding", "ploceus-people", "people"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-builds", "server-jobs"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
+	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"RoleBinding", "ploceus-system", "catalog"}, {"RoleBinding", "ploceus-people", "people"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-probe", "probe"}, {"RoleBinding", "ploceus-builds", "server-jobs"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
 		t.Errorf("bindings %v", bound)
 	}
 	var ring []string
@@ -258,6 +258,10 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"ploceus-server-environment: external-secrets.io|externalsecrets||get,list,watch,create,patch",
 		"ploceus-server-environment: networking.k8s.io|networkpolicies||get,create,patch",
 		"policy: |configmaps|ploceus-policy|get",
+		// In a namespace that holds nothing: what the server asks before it answers.
+		"probe: external-secrets.io|externalsecrets||create",
+		"probe: rbac.authorization.k8s.io|rolebindings|ploceus-server|delete",
+		"probe: |serviceaccounts/token|default|create",
 		"server-jobs: batch|jobs||get,list,create,patch,delete",
 		"server-jobs: |pods||get,list",
 		"server-jobs: |pods/exec||get,create",
@@ -525,18 +529,27 @@ func selectsServer(selector any) bool {
 	return true
 }
 
-// Catches: a fence that is open: another account, fewer operations, a failure that lets through, a binding that only
-// warns, or a policy that the server doesn't wait for.
+// Catches: a fence that is open: another account or namespace, fewer operations or resources, a failure that lets
+// through, a binding that only warns, or a policy that the server doesn't wait for.
 func TestThePolicyFencesTheServer(t *testing.T) {
-	all := objects(t, "server.yaml")
-	index := func(kind, name string) int {
-		return slices.IndexFunc(all, func(o object) bool { return o.Kind == kind && o.Metadata.Name == name })
-	}
 	bound := platform(t, "server.yaml")["ClusterRoleBinding ploceus-server"].Subjects[0]
-	account := `request.userInfo.username == "system:serviceaccount:` + bound.Namespace + ":" + bound.Name + `"`
-	covered := map[string]string{
-		"ploceus-server-namespaces":   `[{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE","UPDATE","DELETE"],"resources":["namespaces"]}]`,
-		"ploceus-server-rolebindings": `[{"apiGroups":["rbac.authorization.k8s.io"],"apiVersions":["v1"],"operations":["CREATE","UPDATE"],"resources":["rolebindings"]}]`,
+	account := "system:serviceaccount:" + bound.Namespace + ":" + bound.Name
+	server := []string{`request.userInfo.username == "` + account + `"`}
+	const person = `{"matchExpressions":[{"key":"ploceus.dev/person","operator":"Exists"}]}`
+	type fenced struct {
+		file, rules, selector string
+		conditions            []string
+	}
+	covered := map[string]fenced{
+		"ploceus-server-namespaces":   {"server.yaml", `[{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE","UPDATE","DELETE"],"resources":["namespaces"]}]`, "null", server},
+		"ploceus-server-rolebindings": {"server.yaml", `[{"apiGroups":["rbac.authorization.k8s.io"],"apiVersions":["v1"],"operations":["CREATE","UPDATE"],"resources":["rolebindings"]}]`, "null", server},
+		"ploceus-person-keys":         {"environments.yaml", `[{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE"],"resources":["serviceaccounts/token","secrets"]}]`, person, nil},
+		"ploceus-person-rolebindings": {"environments.yaml", `[{"apiGroups":["rbac.authorization.k8s.io"],"apiVersions":["v1"],"operations":["CREATE","UPDATE","DELETE"],"resources":["rolebindings"]}]`, person, []string{
+			`!authorizer.group("rbac.authorization.k8s.io").resource("rolebindings").check("delete").allowed()`,
+			`request.userInfo.username != "` + account + `" || request.operation == "DELETE"`,
+		}},
+		"ploceus-person-sources": {"environments.yaml", `[{"apiGroups":["external-secrets.io"],"apiVersions":["v1"],"operations":["CREATE","UPDATE"],"resources":["externalsecrets","secretstores"]},` +
+			`{"apiGroups":["external-secrets.io"],"apiVersions":["*"],"operations":["CREATE","UPDATE"],"resources":["pushsecrets"]}]`, person, nil},
 	}
 	var awaited, installed []string
 	for _, f := range fences {
@@ -552,28 +565,93 @@ func TestThePolicyFencesTheServer(t *testing.T) {
 	if want := slices.Sorted(maps.Keys(covered)); !slices.Equal(installed, want) || !slices.Equal(awaited, want) {
 		t.Errorf("installed %v, awaited %v", installed, awaited)
 	}
-	for name, covers := range covered {
-		policy, binding := index("ValidatingAdmissionPolicy", name), index("ValidatingAdmissionPolicyBinding", name)
-		if policy < 0 || binding < 0 {
-			t.Errorf("%s: policy %d, binding %d", name, policy, binding)
+	for name, want := range covered {
+		all := platform(t, want.file)
+		policy, there := all["ValidatingAdmissionPolicy "+name]
+		binding, bound := all["ValidatingAdmissionPolicyBinding "+name]
+		if !there || !bound {
+			t.Errorf("%s: policy %t, binding %t", name, there, bound)
 			continue
 		}
 		var spec struct {
 			FailurePolicy    string
-			MatchConstraints struct{ ResourceRules []map[string]any }
+			MatchConstraints map[string]json.RawMessage
 			MatchConditions  []struct{ Expression string }
 		}
-		raw, _ := json.Marshal(all[policy].Spec)
+		raw, _ := json.Marshal(policy.Spec)
 		if err := json.Unmarshal(raw, &spec); err != nil {
 			t.Fatal(err)
 		}
-		rules, _ := json.Marshal(spec.MatchConstraints.ResourceRules)
-		if spec.FailurePolicy != "Fail" || string(rules) != covers || len(spec.MatchConditions) != 1 || spec.MatchConditions[0].Expression != account {
+		selector := "null"
+		if s := spec.MatchConstraints["namespaceSelector"]; s != nil {
+			selector = string(s)
+		}
+		var conditions []string
+		for _, c := range spec.MatchConditions {
+			conditions = append(conditions, c.Expression)
+		}
+		// Nothing else narrows what it matches.
+		narrowed := len(spec.MatchConstraints) - 1 - map[bool]int{true: 1}[want.selector != "null"]
+		if spec.FailurePolicy != "Fail" || string(spec.MatchConstraints["resourceRules"]) != want.rules || selector != want.selector || narrowed != 0 || !slices.Equal(conditions, want.conditions) {
 			t.Errorf("%s: %s", name, raw)
 		}
-		if raw, _ := json.Marshal(all[binding].Spec); string(raw) != `{"policyName":"`+name+`","validationActions":["Deny"]}` {
+		if raw, _ := json.Marshal(binding.Spec); string(raw) != `{"policyName":"`+name+`","validationActions":["Deny"]}` {
 			t.Errorf("binding %s: %s", name, raw)
 		}
+	}
+}
+
+// Catches: a rule of an environment with a person that lets more through or refuses what has to go on, such as the name
+// of a request, which is empty when bindings are deleted all at once, or an update of finalizers.
+func TestTheRulesOfAnEnvironmentWithAPerson(t *testing.T) {
+	const settled = "variables.same || !variables.external || "
+	for name, want := range map[string][]string{
+		"ploceus-person-keys": {
+			`request.resource.resource != "serviceaccounts" || ("system:nodes" in request.userInfo.groups && object.spec.?boundObjectRef.?kind.orValue("") == "Pod")`,
+			`request.resource.resource != "secrets" || object.?type.orValue("") != "kubernetes.io/service-account-token"`,
+		},
+		"ploceus-person-rolebindings": {
+			`name = request.operation == "DELETE" ? oldObject.metadata.name : object.metadata.?name.orValue("")`,
+			`variables.name != "developer" && !variables.name.startsWith("ploceus-")`,
+			`request.operation == "DELETE" || object.?subjects.orValue([]).all(s, s.kind == "ServiceAccount" && s.?namespace.orValue(request.namespace) == request.namespace)`,
+		},
+		"ploceus-person-sources": {
+			`same = request.operation == "UPDATE" && object.spec == oldObject.spec`,
+			`external = request.resource.resource == "externalsecrets"`,
+			"keys = {{ (.Values.environments | default dict).variables | default dict | values | uniq | sortAlpha | toJson }}",
+			"variables.same || variables.external",
+			settled + `(object.spec.?secretStoreRef.?kind.orValue("") == "ClusterSecretStore" && object.spec.?secretStoreRef.?name.orValue("") == {{ (.Values.environments | default dict).secretStore | default "" | toJson }})`,
+			settled + `object.spec.?data.orValue([]).all(d, !has(d.sourceRef) && d.remoteRef.key in variables.keys)`,
+			settled + `object.spec.?dataFrom.orValue([]).all(d, !has(d.sourceRef) && !has(d.find) && has(d.extract) && d.extract.key in variables.keys)`,
+		},
+	} {
+		var spec struct {
+			Variables   []struct{ Name, Expression string }
+			Validations []struct{ Expression, Message, Reason string }
+		}
+		raw, _ := json.Marshal(platform(t, "environments.yaml")["ValidatingAdmissionPolicy "+name].Spec)
+		if err := json.Unmarshal(raw, &spec); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, v := range spec.Variables {
+			got = append(got, v.Name+" = "+v.Expression)
+		}
+		for _, v := range spec.Validations {
+			got = append(got, v.Expression)
+			// With a reason, such as Forbidden, the server would repeat a refusal as if rights were on their way.
+			if v.Message == "" || v.Reason != "" {
+				t.Errorf("%s: %+v", name, v)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s:\n%s", name, strings.Join(got, "\n"))
+		}
+	}
+	// The probe has the label of a person, so that the policies match it, and isn't an environment.
+	probe := platform(t, "environments.yaml")["Namespace ploceus-probe"]
+	if want := map[string]string{"ploceus.dev/person": "none", "pod-security.kubernetes.io/enforce": "restricted"}; !maps.Equal(probe.Metadata.Labels, want) {
+		t.Errorf("labels of the probe %v", probe.Metadata.Labels)
 	}
 }
 

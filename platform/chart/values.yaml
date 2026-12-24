@@ -38,6 +38,7 @@ environments: {}
 
 # How people sign in; without it the server answers nobody. clientID of a GitHub App, address of the page as the browser
 # has it, organisations to restrict it to; authorize, token and api for something else than github.com; insecure
-# allows http, for a cluster of your own. The client secret is no value: make the Secret ploceus-login in
+# allows http, for a cluster of your own. issuer is the address of an OpenID Connect provider instead of GitHub, as it
+# writes it: then clientID and address, without authorize, token, api and organisations. The client secret is no value: make the Secret ploceus-login in
 # ploceus-system, with the key client-secret.
 login: {}

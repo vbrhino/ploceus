@@ -3,6 +3,8 @@ package lifetime
 import (
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"text/template"
@@ -54,6 +56,30 @@ func TestUnpersistRestartsIdleTimeFirst(t *testing.T) {
 	touched, unlabelled := strings.Index(calls(), "patch configmap ploceus-activity"), strings.Index(calls(), "label namespace alpha")
 	if touched < 0 || unlabelled < touched {
 		t.Fatalf("activity must be renewed before the label goes:\n%s", calls())
+	}
+}
+
+// Catches: "env create" that fails halfway on an environment with a person, where no token is given, or that forgets the
+// times; and no file for environments without one.
+func TestAnEnvironmentOfAPersonGetsNoKeyFile(t *testing.T) {
+	for name, person := range map[string]string{"with a person": `,"ploceus.dev/person":"k1"`, "without": ""} {
+		t.Run(name, func(t *testing.T) {
+			calls := kubetest.Kubectl(t, `echo '{"metadata":{"name":"alpha","labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice"`+person+`}}}'`)
+			var out strings.Builder
+			if err := Create(&out, "alpha", "alice", map[string]string{"delete-after": "30d"}); err != nil {
+				t.Fatal(err)
+			}
+			made, keys := calls(), person == ""
+			_, err := os.Stat(filepath.Join(os.Getenv("PLOCEUS_HOME"), "alpha.toolbox.yaml"))
+			if strings.Contains(made, "create token") != keys || (err == nil) != keys {
+				t.Errorf("file %v, calls %s", err, made)
+			}
+			said := out.String()
+			if strings.Contains(said, "no credentials were made: this environment is used through the server\n") == keys || !strings.Contains(said, "30d") ||
+				!strings.Contains(made, "apply -f -") || !strings.Contains(made, "patch configmap ploceus-activity") {
+				t.Errorf("answer %q, calls %s", said, made)
+			}
+		})
 	}
 }
 

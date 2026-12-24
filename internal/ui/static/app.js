@@ -79,7 +79,7 @@ function signedOut(why) {
     } catch (e) { said.textContent = e.message; }
   };
   $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: "Ploceus" }), said,
-    button("Sign in with GitHub", "", signIn, { className: "primary" }))));
+    button("Sign in", "", signIn, { className: "primary" }))));
 }
 // Whether the page may go on. A code without the key of this tab is a link that somebody else made: nothing is sent.
 async function signedIn() {
@@ -591,7 +591,7 @@ async function newDialog() {
     go(name.value);
   }, !none && el("label", {}, "Name", name), owner && el("label", {}, "Owner", owner), teams.length > 0 && el("label", {}, "Team", team), !none && el("p", { className: "soft", textContent: "Lowercase letters, digits and hyphens." }),
     none && el("p", { className: "why", textContent: "You are in no team, and an environment belongs to one. A global admin makes teams and puts you in one." }),
-    state.cluster && el("p", { className: "soft", textContent: "No credentials are made here: to connect or run, or to deploy from your machine, ask a cluster admin." }), progress);
+    state.cluster && el("p", { className: "soft", textContent: "No credentials are made here: use it through this page." }), progress);
 }
 /* Panels slide over the environment, which stays exactly where it is. */
 let opener = null;
@@ -689,7 +689,7 @@ const panels = {
         ...block("Services on localhost", "Every service gets its own port on your machine.", `ploceus connect -n ${at}`),
         ...block("Run a service here", "It gets the variables it has in the environment.", `ploceus run <workload> -n ${at} -- <command>`),
         ...block("Send your last commit", "Add --watch to send every new commit. Run it in the folder of the repo.", `ploceus push -n ${at}`),
-        ...block("Credentials for an environment", "An environment made on this page has none: deploy, connect and run need them. For cluster admins: if it has times of its own, add them with --sleep-after and --delete-after, or it follows the policy again.", `ploceus env create ${at} --owner <who>`)].flat();
+        ...block("Credentials for an environment", "An environment made on this page can't have any. This command is for one made from the command line: deploy, connect and run need its credentials. For cluster admins: if it has times of its own, add them with --sleep-after and --delete-after, or it follows the policy again.", `ploceus env create ${at} --owner <who>`)].flat();
     }
     if (!ns || !view) return [title, el("p", { className: "soft", textContent: "Create an environment first." })];
     const { on, here, ports } = view.local;

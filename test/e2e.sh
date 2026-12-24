@@ -875,7 +875,7 @@ Y
   making() { curl -s -w ' %{http_code}' -H "Authorization: Bearer $1" -H 'X-Ploceus: 1' -d "$create" "$base/api/environments/$2"; }
   first=$(making "$guss" "$same"); second=$(making "$twins" "$same")
   is "another account with the same name can't take an environment" "${first##* } $second $(labels "$same")" \
-    "200 environment \"$same\" belongs to another person, shown as gus-$R
+    "200 environment \"$same\" belongs to another person, shown as gus-$R; pick another name
  502 gus-$R ${guss%%.*} $blue"
   making "$guss" "$race" > "$T/race1-$R" & first=$!
   making "$twins" "$race" > "$T/race2-$R" & second=$!
@@ -911,6 +911,108 @@ Y
     "$(gives "$made" admin "ploceus-builds:env-$made-$uid")$(gives "$made" admin "ploceus-builds:env-$made")$(gives "$made" admin "ploceus-builds:env-$made-$others")$(gives "$made" admin "ploceus-builds:env-$ns-$others")$(gives "$made" admin "$made:default")$(gives "$made" ploceus-server-environment "$made:developer")$(gives "$made" ploceus-server "$made:developer")" "yes no no no no no no "
   is "a binding that exists falls under the same rule" \
     "$(tried -n "$made" annotate rolebinding developer probe=x)$(tried -n "$made" patch rolebinding developer --type=json -p "$more")" "yes no "
+
+  # What may be made in an environment with a person, asked of the API server as that environment's developer, as a
+  # cluster admin and as External Secrets.
+  local developer=system:serviceaccount:$made:developer operator=system:serviceaccount:external-secrets:external-secrets
+  # fenced <account, empty for the cluster admin> <policy> <kubectl arguments>: "yes", "no" when that policy refuses, else
+  # what was said. What a yes gives, such as a token, is not printed.
+  fenced() {
+    local account=$1 policy=$2 said; shift 2
+    said=$(kubectl "$@" ${account:+"--as=$account"} 2>&1) && { echo -n "yes "; return; }
+    if grep -q "ValidatingAdmissionPolicy '$policy' .*denied request" <<<"$said"; then echo -n "no "; else echo -n "$said "; fi
+  }
+  keys() { fenced "$1" ploceus-person-keys "${@:2}"; }
+  binds() { fenced "$developer" ploceus-person-rolebindings -n "$made" "$@"; }
+  sources() { fenced "" ploceus-person-sources -n "$1" create -f - --dry-run=server; }
+  is "only pods get tokens in an environment with a person" \
+    "$(for who in "$developer" "" "$operator"; do keys "$who" -n "$made" create token developer; done)$(keys "" -n "$ns" create token developer)" "no no no yes "
+  local forever='{"apiVersion":"v1","kind":"Secret","metadata":{"name":"forever","annotations":{"kubernetes.io/service-account.name":"developer"}},"type":"kubernetes.io/service-account-token"}'
+  is "nobody makes a permanent token there, and an ordinary Secret is made" \
+    "$(for who in "$developer" "" "$operator"; do keys "$who" -n "$made" create -f - --dry-run=server <<<"$forever"; done)$(keys "$developer" -n "$made" create secret generic probe --from-literal=a=b --dry-run=server)" "no no no yes "
+  local image; image=$(kubectl -n ploceus-system get statefulset server -o jsonpath='{.spec.template.spec.containers[0].image}')
+  kubectl -n "$made" apply --as="$developer" -f - >/dev/null <<Y
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: app}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: app}
+rules: [{apiGroups: [""], resources: [configmaps], resourceNames: [greeting], verbs: [get]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: app}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: app}
+subjects: [{kind: ServiceAccount, name: app, namespace: $made}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: greeting}
+data: {word: hello}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: app}
+spec:
+  serviceAccountName: app
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: c
+      image: $image
+      env: [{name: HOME, value: /tmp}]
+      command: [sh, -c, "until kubectl get configmap greeting -o jsonpath='{.data.word}'; do sleep 1; done; echo; sleep 99999"]
+Y
+  until_is "an app with its own account, role and binding reads with the token of its pod" "kubectl -n $made logs app | tail -1" hello 90
+  # binding <subject>: whether the developer may bind it.
+  binding() { echo "{\"apiVersion\":\"rbac.authorization.k8s.io/v1\",\"kind\":\"RoleBinding\",\"metadata\":{\"name\":\"probe\"},\"roleRef\":{\"apiGroup\":\"rbac.authorization.k8s.io\",\"kind\":\"ClusterRole\",\"name\":\"view\"},\"subjects\":[$1]}" | binds create -f - --dry-run=server; }
+  local app="{\"kind\":\"ServiceAccount\",\"name\":\"app\"" outside='"apiGroup":"rbac.authorization.k8s.io"'
+  local mine="$app,\"namespace\":\"$made\"}" short="$app}" theirs="$app,\"namespace\":\"$ns\"}"
+  local user="{\"kind\":\"User\",$outside,\"name\":\"somebody\"}" group="{\"kind\":\"Group\",$outside,\"name\":\"system:authenticated\"}"
+  is "a binding there is only for accounts of that environment" \
+    "$(for subject in "$mine" "$short" "$theirs" "$user" "$group"; do binding "$subject"; done)" "yes yes no no no "
+  is "the bindings of Ploceus stay as they are, and an own one goes" \
+    "$(binds annotate rolebinding developer probe=x --dry-run=server)$(binds delete rolebinding developer --dry-run=server)$(binds delete rolebinding ploceus-server --dry-run=server)$(binds create rolebinding ploceus-people --clusterrole=view --serviceaccount="$made:app" --dry-run=server)$(binds delete rolebinding app --dry-run=server)" "no no no no yes "
+  # For real: --raw has no dry run, and "delete --all" goes one by one.
+  local all; all=$(binds delete --raw "/apis/rbac.authorization.k8s.io/v1/namespaces/$made/rolebindings")
+  kubectl -n "$made" create rolebinding own --clusterrole=view --serviceaccount="$made:app" --as="$developer" >/dev/null
+  kubectl -n "$made" label rolebinding own "probe=$R" --as="$developer" >/dev/null
+  local labelled; labelled=$(kubectl -n "$made" get rolebinding -l "probe=$R" -o name)
+  kubectl -n "$made" delete rolebinding -l "probe=$R" --as="$developer" >/dev/null
+  is "they can't be removed all at once either, and by label an own one goes" \
+    "$all$(kubectl -n "$made" get rolebinding developer ploceus-server -o name | wc -l | tr -d ' ') $labelled $(kubectl -n "$made" get rolebinding own --ignore-not-found -o name)" "no 2 rolebinding.rbac.authorization.k8s.io/own "
+  # secret <what it takes> [store]: whether that ExternalSecret may be made.
+  secret() { echo "{\"apiVersion\":\"external-secrets.io/v1\",\"kind\":\"ExternalSecret\",\"metadata\":{\"name\":\"probe\"},\"spec\":{\"secretStoreRef\":{\"kind\":\"ClusterSecretStore\",\"name\":\"${2:-demo-vault}\"},$1}}" | sources "$made"; }
+  local named='"data":[{"secretKey":"a","remoteRef":{"key":"demo-token"}}]' unnamed='"data":[{"secretKey":"a","remoteRef":{"key":"another"}}]'
+  local extract='"dataFrom":[{"extract":{"key":"demo-token"}}]' other='"dataFrom":[{"extract":{"key":"another"}}]'
+  local find='"dataFrom":[{"find":{"name":{"regexp":".*"}}}]'
+  local generator='"dataFrom":[{"sourceRef":{"generatorRef":{"apiVersion":"generators.external-secrets.io/v1alpha1","kind":"Password","name":"probe"}}}]'
+  is "an ExternalSecret there names only keys of the settings, in their store" \
+    "$(secret "$named")$(secret "$extract")$(secret "$unnamed")$(secret "$other")$(secret "$named" another)$(secret "$find")$(secret "$generator")" "yes yes no no no no no "
+  local store='{"apiVersion":"external-secrets.io/v1","kind":"SecretStore","metadata":{"name":"probe"},"spec":{"provider":{"fake":{"data":[{"key":"a","value":"b"}]}}}}'
+  local push='{"apiVersion":"external-secrets.io/v1alpha1","kind":"PushSecret","metadata":{"name":"probe"},"spec":{"secretStoreRefs":[{"kind":"ClusterSecretStore","name":"demo-vault"}],"selector":{"secret":{"name":"probe"}},"data":[{"match":{"secretKey":"a","remoteRef":{"remoteKey":"b"}}}]}}'
+  is "no secret store of its own and no pushed secrets there, as there may be without a person" \
+    "$(sources "$made" <<<"$store")$(sources "$made" <<<"$push")$(sources "$ns" <<<"$push")" "no no yes "
+  # One from before it had a person, with a key that the settings don't name: External Secrets still has to get it away.
+  local kept=unnamed-$R before
+  $P env create "$kept" --owner alice >/dev/null || bad "env create"
+  kubectl -n "$kept" apply -f - >/dev/null <<Y
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata: {name: stale}
+spec:
+  secretStoreRef: {kind: ClusterSecretStore, name: demo-vault}
+  data: [{secretKey: a, remoteRef: {key: another}}]
+Y
+  for _ in $(seq 60); do [ -n "$(kubectl -n "$kept" get externalsecret stale -o jsonpath='{.metadata.finalizers}')" ] && break; sleep 1; done
+  [ -n "$(kubectl -n "$kept" get externalsecret stale -o jsonpath='{.metadata.finalizers}')" ] || bad "External Secrets put no finalizer on it, so its deletion shows nothing"
+  kubectl label namespace "$kept" ploceus.dev/person=none >/dev/null
+  local third='{"spec":{"data":[{"secretKey":"a","remoteRef":{"key":"a-third"}}]}}'
+  before=$(fenced "" ploceus-person-sources -n "$kept" annotate externalsecret stale probe=x --dry-run=server)$(fenced "" ploceus-person-sources -n "$kept" patch externalsecret stale --type=merge -p "$third" --dry-run=server)
+  kubectl delete namespace "$kept" --wait=false >/dev/null
+  until_is "a key that is no longer named takes a note and no other key, and its environment is deleted" \
+    "echo \"$before\$(kubectl get ns $kept --ignore-not-found -o name)\"" "yes no " 90
 
   is "the server deletes an environment" "$(post "$remove" "$made")" 200
   until_is "and it is gone" "kubectl get ns $made --ignore-not-found -o name" "" 90
@@ -1063,7 +1165,7 @@ Y
   entryof() { echo "\"$1\":\"{repository: 'http://git.$gns:8080/$2.git', branch: main, insecure: true${3:+, credential: $3}}\""; }
   kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{$(entryof "$shop" shop "git-shop-$R"),$(entryof "$probe" probe),$(entryof "$slow" slow),$(entryof "$paused" paused),$(entryof "$out" out),$(entryof "$link" link),$(entryof "$gone" gone),$(entryof "$half" half)$(for i in 1 2 3 4 5; do printf ',%s' "$(entryof "wait$i-$R" paused)"; done)}}" >/dev/null
 
-  $P env create "$ns" --owner alice >/dev/null || bad "env create"; $P env create "$other" --owner bob >/dev/null || bad "env create"
+  $P env create "$other" --owner bob >/dev/null || bad "env create"
   kubectl -n "$other" run web --image=busybox:1.37 --labels=app=web -- httpd -f -p 8080 >/dev/null
   kubectl -n "$other" expose pod web --port 8080 >/dev/null; kubectl -n "$other" wait --for=condition=Ready pod/web --timeout=60s >/dev/null
   cp .state/admin.yaml "$d/home/admin.yaml"
@@ -1085,6 +1187,9 @@ Y
   serve_page
   start=$(begin "$base"); token=$(redeem "$base" "$start" "$(approved "$start" alice:1001)" | jq -r .session)
   got -o /dev/null -H 'X-Ploceus: 1' -d "{\"action\":\"make\",\"person\":\"${token%%.*}\",\"login\":\"alice\"}" "$base/api/teams/e2e-jobs-$R"
+  # Made by the server, so it has a person: its builds, deploys and commands run under the policies for one.
+  local create="{\"action\":\"create\",\"team\":\"e2e-jobs-$R\"}"
+  [ "$(post "$create")" = 200 ] || bad "the server makes the environment: $(cat "$d/reply")"
 
   is "the server deploys from its catalog, without a checkout" "$(start_of "$shop")" 200
   until_is "and it is recorded with its commit" "kubectl -n $ns get cm ploceus-repos -o json | jq -r '.data[\"$shop\"] | fromjson | .commit'; ended $shop" "$commit
@@ -1275,6 +1380,56 @@ Y
   until_is "and takes it back when nobody waits" asked 0
 )
 
+# A provider that speaks OpenID Connect in place of the one of the settings: the stand-in again. It changes the settings
+# of the server and restarts it, so it runs alone.
+openid() (
+  G=openid; d=$T/openid-$R; olga=olga-$R; idp=http://login.ploceus-login.svc:8080; pid=''
+  mkdir -p "$d/home"; cp .state/admin.yaml "$d/home/admin.yaml"
+  serve_page() {
+    port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'); base=http://127.0.0.1:$port
+    PLOCEUS_HOME=$d/home $P ui --cluster --addr "127.0.0.1:$port" > "$d/ui.log" 2>&1 & pid=$!
+    for _ in $(seq 60); do curl -s -o /dev/null "$base/api/place" && break; sleep 1; done
+  }
+  # A new pod reads the settings at once; a mounted ConfigMap of a running one follows after a while.
+  reopen() {
+    [ -z "$pid" ] || { kill "$pid"; wait "$pid"; } 2>/dev/null
+    kubectl -n ploceus-system delete pod server-0 >/dev/null
+    # The new one has to be there first: the status of the set can still be that of the old one.
+    for _ in $(seq 180); do
+      [ "$(kubectl -n ploceus-system get pod server-0 -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ] && break; sleep 1
+    done
+    kubectl -n ploceus-system rollout status statefulset/server --timeout=180s >/dev/null
+    serve_page
+  }
+  settings() { kubectl -n ploceus-system patch cm ploceus-login --type=merge -p "$1" >/dev/null; }
+  enter() { local began; began=$(begin "$base"); redeem "$base" "$began" "$(approved "$began" "$1")"; }
+  me() { curl -s -H "Authorization: Bearer $1" "$base/api/me"; }
+  serve_page
+  token=$(enter alice:1001 | jq -r .session)
+  before=$(kubectl -n ploceus-system get cm ploceus-login -o json | jq -c '{data}')
+  after=$(jq -c --arg i "$idp" '{data:{"login.yaml":((.data["login.yaml"]|split("\n")|map(select(test("^(clientID|address):")))|join("\n"))+"\ninsecure: true\nissuer: "+$i+"\n")}}' <<<"$before")
+  person=$(printf '%s\n%s' "$idp" "u-72$R" | shasum -a 256 | cut -c1-20)
+  # The settings come back and the admin of this run goes, however this ends.
+  restore() {
+    settings "$before"
+    kubectl -n ploceus-people patch cm admins --type=merge -p "{\"data\":{\"$person\":null}}" >/dev/null
+    kubectl -n ploceus-people delete cm "person-$person" --ignore-not-found >/dev/null
+    reopen
+  }
+  trap 'restore; kill "$pid" 2>/dev/null' EXIT
+  settings "$after"; reopen
+  is "after a change of provider the session of the old admin counts no more" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "$base/api/me")" 401
+  is "with no admin of it, a sign-in gives no session and says who to name" "$(enter "$olga:72$R")" \
+    "No admin has been named yet: ploceus people add '$olga' --id 'u-72$R' --issuer $idp --admin"
+  $P people add "$olga" --id "u-72$R" --issuer "$idp" --admin --yes >/dev/null || bad "people add"
+  start=$(begin "$base"); back=$(approved "$start" "$olga:72$R")
+  is "named that way they sign in" "$(me "$(redeem "$base" "$start" "$back" | jq -r .session)" | jq -r .login)" "$olga"
+  is "and the same code again gives no session" "$(redeem "$base" "$start" "$back" | grep -c '"session"')" 0
+  restore
+  is "with the settings back the old session works" "$(me "$token" | jq -r .login)" alice
+  trap 'kill "$pid" 2>/dev/null' EXIT
+)
+
 left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }
 start=$SECONDS
 rm -f "$T"/*.out
@@ -1284,15 +1439,16 @@ fetch > "$T/fetch.out" 2>&1 & with_server="$with_server $!"
 # shellcheck disable=SC2086
 wait $with_server
 jobs_ > "$T/jobs.out" 2>&1; wait
+openid > "$T/openid.out" 2>&1
 room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=65 fetch=6 jobs=28 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=74 fetch=6 jobs=28 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
-cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,registry,server,fetch,jobs,room,chart,cleanup}.out | grep -E '^(PASS|FAIL)'
-grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,registry,server,fetch,jobs,room,chart,cleanup}.out | head -20
+cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,registry,server,fetch,jobs,openid,room,chart,cleanup}.out | grep -E '^(PASS|FAIL)'
+grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,registry,server,fetch,jobs,openid,room,chart,cleanup}.out | head -20
 echo "$(grep -h ^PASS "$T"/*.out | wc -l | tr -d ' ') passed, $(grep -h ^FAIL "$T"/*.out | wc -l | tr -d ' ') failed, $((SECONDS-start))s (run $R)"
 ! grep -q ^FAIL "$T"/*.out

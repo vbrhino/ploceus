@@ -217,6 +217,9 @@ func TestFind(t *testing.T) {
 	}{
 		{"010", "", Account{Issuer: GitHub, Subject: "10", Login: "bob"}},
 		{"7", other, Account{Issuer: other, Subject: "7", Login: "bob"}},
+		{"010", other, Account{Issuer: other, Subject: "010", Login: "bob"}},
+		{"-AbC|x y", other + "/", Account{Issuer: other, Subject: "-AbC|x y", Login: "bob"}},
+		{"010", "https://GitHub.com/", Account{Issuer: GitHub, Subject: "10", Login: "bob"}},
 	} {
 		if got, err := Find("http://127.0.0.1:1", "bob", c.number, c.issuer); err != nil || got != c.want {
 			t.Errorf("%s: %v %+v", c.number, err, got)
@@ -264,6 +267,12 @@ func TestFindRefuses(t *testing.T) {
 		{"bob", "0", "", "--id is the number"},
 		{"bob", "-3", "", "--id is the number"},
 		{"bob", "0x10", "", "--id is the number"},
+		{"bob", "abc", GitHub, "--id is the number"},
+		{"bob", " abc", other, "--id is the sub"},
+		{"bob", "abc ", other, "--id is the sub"},
+		{"bob", "a\nb", other, "--id is the sub"},
+		{"bob", "bé", other, "--id is the sub"},
+		{"bob", strings.Repeat("a", 256), other, "--id is the sub"},
 	} {
 		lookupTime = 10 * time.Second
 		if c.name == "slow" { // only here: a busy machine would miss a short time elsewhere

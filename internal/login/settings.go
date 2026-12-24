@@ -29,9 +29,12 @@ type Settings struct {
 	Token         string   `json:"token"`
 	API           string   `json:"api"`
 	Insecure      bool     `json:"insecure"` // allows http
+	// OpenID is the setting "issuer": the address of an OpenID Connect provider, as written. It takes the place of the
+	// addresses above and of the organisations.
+	OpenID string `json:"issuer"`
 
 	Secret string `json:"-"`
-	Issuer string `json:"-"` // the start of Authorize, never a setting: it decides whose accounts these are
+	Issuer string `json:"-"` // of OpenID, else the start of Authorize: it decides whose accounts these are
 }
 
 // Where the pod of the server has the two files: platform/chart/templates/server.yaml mounts them there.
@@ -88,6 +91,9 @@ func (s *Settings) check() error {
 
 // provider fills in the addresses of the provider, and the issuer.
 func (s *Settings) provider() error {
+	if s.OpenID != "" {
+		return s.openID()
+	}
 	if s.Authorize == "" {
 		if s.Token != "" || s.API != "" {
 			return off("token and api go with authorize: set all three, or none for github.com")
@@ -122,6 +128,32 @@ func (s *Settings) provider() error {
 	return nil
 }
 
+// openID takes the issuer alone: its addresses are the provider's to say, and an ignored organisation would let
+// everybody ask.
+func (s *Settings) openID() error {
+	var more []string
+	for _, setting := range []struct {
+		name string
+		set  bool
+	}{{"authorize", s.Authorize != ""}, {"token", s.Token != ""}, {"api", s.API != ""}, {"organisations", len(s.Organisations) > 0}} {
+		if setting.set {
+			more = append(more, setting.name)
+		}
+	}
+	if len(more) > 0 {
+		return off("with issuer, leave %s out", strings.Join(more, ", "))
+	}
+	issuer, err := people.Issuer(s.OpenID)
+	if err != nil {
+		return off("issuer is not an address: %v", err)
+	}
+	if u, err := url.Parse(issuer); err != nil || u.Hostname() == "github.com" {
+		return off("github.com doesn't go in issuer: leave issuer out")
+	}
+	s.Issuer = issuer
+	return s.scheme(s.OpenID)
+}
+
 func (s *Settings) scheme(address string) error {
 	u, err := url.Parse(address)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" {
@@ -151,7 +183,7 @@ func (s *Settings) page() error {
 		return off("%q is not the name or address of a host", host)
 	}
 	real := false
-	for _, provider := range []string{s.Authorize, s.Token, s.API} {
+	for _, provider := range []string{s.Authorize, s.Token, s.API, s.OpenID} {
 		real = real || strings.HasPrefix(strings.ToLower(provider), "https:")
 	}
 	if real && loopback(host, ip, noIP) {
@@ -180,10 +212,14 @@ func (s Settings) Host() string {
 	return host
 }
 
-// Provider is the one of these settings.
+// Provider is the one of these settings. An OpenID Connect provider is asked for its addresses here, not in Read, which
+// every request runs.
 func (s Settings) Provider() (Provider, error) {
 	if s.Issuer == "" {
 		return nil, errors.New("sign-in is off")
+	}
+	if s.OpenID != "" {
+		return discovered(s)
 	}
 	return github{s}, nil
 }

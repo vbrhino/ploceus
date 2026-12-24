@@ -1,4 +1,4 @@
-// The stand-in for GitHub of the local cluster: see package standin. It checks nobody.
+// The stand-in for GitHub and for an OpenID Connect provider of the local cluster: see package standin. It checks nobody.
 package main
 
 import (
@@ -12,6 +12,7 @@ import (
 
 func main() {
 	server := &http.Server{Addr: ":8080", ReadHeaderTimeout: 5 * time.Second,
-		Handler: standin.Handler(standin.Config{ClientID: os.Getenv("CLIENT_ID"), Back: os.Getenv("BACK")})}
+		Handler: standin.Handler(standin.Config{ClientID: os.Getenv("CLIENT_ID"), Back: os.Getenv("BACK"),
+			Issuer: os.Getenv("ISSUER"), Browser: os.Getenv("BROWSER")})}
 	log.Fatal(server.ListenAndServe())
 }

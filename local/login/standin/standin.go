@@ -1,5 +1,6 @@
-// Package standin speaks the calls of GitHub that a sign-in makes, for the local cluster and for tests. It checks
-// nobody: whoever reaches it is who they say they are. Nothing of the platform may import it.
+// Package standin speaks the calls of GitHub and of an OpenID Connect provider that a sign-in makes, for the local
+// cluster and for tests. It checks nobody: whoever reaches it is who they say they are. Nothing of the platform may
+// import it.
 package standin
 
 import (
@@ -21,6 +22,8 @@ type Config struct {
 	ClientID string
 	Secret   string // empty: any is taken
 	Back     string // the callback
+	Issuer   string // of OpenID Connect; empty: from the request
+	Browser  string // where the browser reaches it for OpenID Connect; empty: at the issuer
 }
 
 type account struct {
@@ -30,7 +33,7 @@ type account struct {
 
 type grant struct {
 	account
-	challenge, redirect string
+	challenge, redirect, nonce string
 }
 
 type standin struct {
@@ -47,6 +50,9 @@ func Handler(c Config) http.Handler {
 	mux.HandleFunc("GET /login/oauth/authorize", s.authorize)
 	mux.HandleFunc("POST /login/oauth/access_token", s.exchange)
 	mux.HandleFunc("GET /user", s.user)
+	mux.HandleFunc("GET /.well-known/openid-configuration", s.discovery)
+	mux.HandleFunc("GET /oidc/authorize", s.openIDAuthorize)
+	mux.HandleFunc("POST /oidc/token", s.openIDToken)
 	return mux
 }
 
@@ -115,7 +121,7 @@ func (s *standin) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	code := random()
 	s.mu.Lock()
-	s.codes[code] = grant{account{id, name}, q.Get("code_challenge"), redirect}
+	s.codes[code] = grant{account{id, name}, q.Get("code_challenge"), redirect, q.Get("nonce")}
 	s.mu.Unlock()
 	back := to.Query()
 	back.Set("code", code)
@@ -124,22 +130,30 @@ func (s *standin) authorize(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, to.String(), http.StatusFound)
 }
 
-func (s *standin) exchange(w http.ResponseWriter, r *http.Request) {
+// redeem uses up the code of a request, and says whether it came with the verifier and the callback of that code.
+func (s *standin) redeem(r *http.Request) (grant, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g, known := s.codes[r.PostFormValue("code")]
 	delete(s.codes, r.PostFormValue("code")) // a code works once
 	sum := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
+	return g, known && base64.RawURLEncoding.EncodeToString(sum[:]) == g.challenge && same(r.PostFormValue("redirect_uri"), g.redirect)
+}
+
+func (s *standin) exchange(w http.ResponseWriter, r *http.Request) {
+	g, known := s.redeem(r)
 	secret := r.PostFormValue("client_secret")
 	w.Header().Set("Content-Type", "application/json")
 	switch {
 	case r.PostFormValue("client_id") != s.ClientID || secret == "" || s.Secret != "" && secret != s.Secret:
 		fmt.Fprint(w, `{"error":"incorrect_client_credentials"}`)
-	case !known || base64.RawURLEncoding.EncodeToString(sum[:]) != g.challenge || !same(r.PostFormValue("redirect_uri"), g.redirect):
+	case !known:
 		fmt.Fprint(w, `{"error":"bad_verification_code"}`)
 	default:
 		token := random()
+		s.mu.Lock()
 		s.tokens[token] = g.account
+		s.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": token, "token_type": "bearer"})
 	}
 }

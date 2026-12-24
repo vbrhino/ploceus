@@ -56,7 +56,7 @@ const forbidden = "Error from server (Forbidden): serviceaccounts is forbidden"
 func TestCreateForTheServerMakesNoKeyAndWaitsForTheVariables(t *testing.T) {
 	calls, applied, home := server(t, absent, "0", "")
 	var out strings.Builder
-	if err := CreateIn(&out, kube.Cluster{Steady: true, OwnClock: true}, made()); err != nil {
+	if err := CreateIn(&out, kube.Cluster{Steady: true, OwnClock: true}, made(), DefaultPolicy); err != nil {
 		t.Fatal(err)
 	}
 	made := calls()
@@ -70,7 +70,7 @@ func TestCreateForTheServerMakesNoKeyAndWaitsForTheVariables(t *testing.T) {
 	if !strings.Contains(made, "externalsecret/ploceus-variables --timeout=150s --request-timeout=160s\n") {
 		t.Errorf("calls %s", made)
 	}
-	if !strings.Contains(out.String(), "ploceus env create alpha --owner alice") {
+	if !strings.Contains(out.String(), "no credentials were made: this environment is used through the server\n") || strings.Contains(out.String(), "env create") {
 		t.Errorf("answer %q", out.String())
 	}
 }
@@ -78,7 +78,7 @@ func TestCreateForTheServerMakesNoKeyAndWaitsForTheVariables(t *testing.T) {
 // Catches: a new environment refused to the server, whose rights in it arrive a moment after it was made.
 func TestCreateAppliesAgainUntilTheRightsAreThere(t *testing.T) {
 	calls, _, _ := server(t, absent, "2", forbidden)
-	if err := CreateIn(io.Discard, kube.Cluster{}, made()); err != nil {
+	if err := CreateIn(io.Discard, kube.Cluster{}, made(), DefaultPolicy); err != nil {
 		t.Fatal(err)
 	}
 	if n := strings.Count(calls(), "apply -f -"); n != 3 {
@@ -89,13 +89,13 @@ func TestCreateAppliesAgainUntilTheRightsAreThere(t *testing.T) {
 // Catches: an error that no waiting solves, repeated until the person gives up.
 func TestCreateRepeatsOnlyWhatIsForbidden(t *testing.T) {
 	calls, _, _ := server(t, absent, "2", "error: invalid manifest")
-	if err := CreateIn(io.Discard, kube.Cluster{}, made()); err == nil || strings.Count(calls(), "apply -f -") != 1 {
+	if err := CreateIn(io.Discard, kube.Cluster{}, made(), DefaultPolicy); err == nil || strings.Count(calls(), "apply -f -") != 1 {
 		t.Error(err, calls())
 	}
 }
 
-// Catches: an environment that is made again gets its Namespace written, which changes its times, person or team, or a
-// command for credentials that drops the times that an admin gave it.
+// Catches: an environment that is made again gets its Namespace written, which changes its times, person or team, an
+// answer that drops the times that an admin gave it, or one that names a command which the API server now refuses.
 func TestAnEnvironmentThatExistsKeepsItsNamespace(t *testing.T) {
 	calls, applied, _ := server(t, `echo '{"metadata":{"name":"alpha","labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice","ploceus.dev/person":"k1","ploceus.dev/team":"blue"},"annotations":{"ploceus.dev/delete-after":"30d","ploceus.dev/sleep-after":"2h"}}}'`, "0", "")
 	n, err := Claim(kube.Cluster{}, "alpha", Holder{Person: "k1", Team: "blue", Owner: "alice-renamed"})
@@ -103,19 +103,20 @@ func TestAnEnvironmentThatExistsKeepsItsNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	if err := CreateIn(&out, kube.Cluster{}, n); err != nil {
+	if err := CreateIn(&out, kube.Cluster{}, n, DefaultPolicy); err != nil {
 		t.Fatal(err)
 	}
 	if doc, made := applied(), calls(); strings.Contains(doc, "kind: Namespace") || strings.Contains(made, "create -f -") || strings.Contains(made, "label namespace") {
 		t.Errorf("applied %s, calls %s", doc, made)
 	}
-	if !strings.Contains(out.String(), "ploceus env create alpha --owner alice --delete-after 30d --sleep-after 2h\n") {
+	if said := out.String(); !strings.Contains(said, "2h") || !strings.Contains(said, "30d") || strings.Contains(said, "env create") {
 		t.Errorf("answer %q", out.String())
 	}
 }
 
 // Catches: an environment taken over by a name, one without a person taken, one of another team or person finished, a
-// namespace that isn't ours or is going away written into, and of two at once the second winning.
+// namespace that isn't ours or is going away written into, one that can't be asked about taken for absent, and of two at
+// once the second winning.
 func TestClaim(t *testing.T) {
 	mine := Holder{Person: "k1", Team: "blue", Owner: "alice"}
 	ours := func(labels, more string) string {
@@ -128,8 +129,9 @@ func TestClaim(t *testing.T) {
 		"not ours":      {`{"metadata":{"name":"alpha","labels":{"ploceus.dev/person":"k1","ploceus.dev/team":"blue"}}}`, "is not a Ploceus environment"},
 		"going away":    {ours(same, `"deletionTimestamp":"2030-01-01T00:00:00Z",`), "is still being deleted"},
 		"no person":     {ours("", ""), "has no person: a cluster admin finishes it: ploceus env create alpha --owner alice"},
-		"the same name": {ours(`,"ploceus.dev/person":"k2","ploceus.dev/team":"blue"`, ""), "belongs to another person, shown as alice"},
-		"another team":  {ours(`,"ploceus.dev/person":"k1","ploceus.dev/team":"red"`, ""), "belongs to team red, not to team blue"},
+		"the same name": {ours(`,"ploceus.dev/person":"k2","ploceus.dev/team":"blue"`, ""), "belongs to another person, shown as alice; pick another name"},
+		"another team":  {ours(`,"ploceus.dev/person":"k1","ploceus.dev/team":"red"`, ""), "belongs to team red, not to team blue; pick team red"},
+		"not answered":  {"broken", "Unable to connect"},
 	} {
 		// Twice: found at the first look, and made by somebody else between the look and the create.
 		for _, late := range []bool{false, true} {
@@ -138,11 +140,14 @@ func TestClaim(t *testing.T) {
 				script := `#!/bin/sh
 cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
-  *"get -o json namespace "*) [ -f there ] && cat there || { echo 'Error from server (NotFound): namespaces "alpha" not found' >&2; exit 1; };;
+  *"get -o json namespace "*) [ ! -f broken ] || { echo 'Unable to connect to the server' >&2; exit 1; }; [ -f there ] && cat there || { echo 'Error from server (NotFound): namespaces "alpha" not found' >&2; exit 1; };;
   *"create -f -"*) cat > made; if [ -f later ]; then mv later there; fi; [ ! -f there ] || { echo 'Error from server (AlreadyExists): namespaces "alpha" already exists' >&2; exit 1; };;
 esac`
 				file := "there"
-				if late {
+				switch {
+				case c.found == "broken":
+					file = "broken"
+				case late:
 					file = "later"
 				}
 				for name, text := range map[string]string{"kubectl": script, file: c.found} {
@@ -161,7 +166,7 @@ esac`
 					t.Fatalf("%v", err)
 				}
 				made, _ := os.ReadFile(filepath.Join(dir, "made"))
-				if tried := c.found == "" || late; tried != (len(made) > 0) {
+				if tried := c.found == "" || late && c.found != "broken"; tried != (len(made) > 0) {
 					t.Errorf("made %s", made)
 				}
 				if len(made) > 0 && (!strings.Contains(string(made), "kind: Namespace") || strings.Contains(string(made), "kind: RoleBinding")) {

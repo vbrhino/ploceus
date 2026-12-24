@@ -85,6 +85,7 @@
         "authorize": {"type": "string", "pattern": "^https?://[^@?# ]+$"},
         "token": {"type": "string", "pattern": "^https?://[^@?# ]+$"},
         "api": {"type": "string", "pattern": "^https?://[^@?# ]+$"},
+        "issuer": {"type": "string", "pattern": "^https?://[^@?# ]+$"},
         "insecure": {"type": "boolean"}
       }
     },

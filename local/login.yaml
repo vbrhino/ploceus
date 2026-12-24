@@ -1,4 +1,4 @@
-# A stand-in for GitHub, so that the local cluster has a sign-in. It checks nobody: never install it where others can
+# A stand-in for GitHub and for an OpenID Connect provider, so that the local cluster has a sign-in. It checks nobody: never install it where others can
 # reach it. local/values.yaml points the server at it.
 apiVersion: v1
 kind: Namespace
@@ -22,6 +22,8 @@ spec:
           env:
             - {name: CLIENT_ID, value: ploceus-local}
             - {name: BACK, value: "http://127.0.0.1:18091/"} # login.address in local/values.yaml
+            - {name: ISSUER, value: "http://login.ploceus-login.svc:8080"} # of OpenID Connect, as the server reaches it
+            - {name: BROWSER, value: "http://login.ploceus.localhost:18088"}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           readinessProbe: {tcpSocket: {port: 8080}, periodSeconds: 2}
           resources: {requests: {memory: 16Mi}, limits: {memory: 64Mi}}

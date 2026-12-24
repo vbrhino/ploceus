@@ -2,7 +2,6 @@ package login
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,9 +26,8 @@ func (g github) SignInURL(key string) string {
 
 // Identify swaps the code for a token of the account, asks who that is, and drops the token.
 func (g github) Identify(ctx context.Context, code, state, key string) (Identity, error) {
-	// A link that somebody else made: the browser has no key that fits.
-	if subtle.ConstantTimeCompare([]byte(state), []byte(hash("state:"+key))) != 1 {
-		return Identity{}, Refused("this sign-in was started somewhere else; start again")
+	if err := started(state, key); err != nil {
+		return Identity{}, err
 	}
 	token, err := g.exchange(ctx, code, key)
 	if err != nil {

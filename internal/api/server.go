@@ -117,6 +117,11 @@ func (s *Service) createHere(ctx context.Context, in inCreate) (Output, error) {
 	if err != nil {
 		return Output{}, err
 	}
+	// Before the Namespace is made: with a policy that can't be read it would stay without the rest.
+	policy, err := lifetime.ReadPolicy(k)
+	if err != nil {
+		return Output{}, err
+	}
 	a, _ := ctx.Value(askedKey{}).(asked)
 	var n kube.Namespace
 	read := false
@@ -135,7 +140,7 @@ func (s *Service) createHere(ctx context.Context, in inCreate) (Output, error) {
 		}
 		return Output{}, err
 	}
-	return output(func(out io.Writer) error { return lifetime.CreateIn(out, k, n) })
+	return output(func(out io.Writer) error { return lifetime.CreateIn(out, k, n, policy) })
 }
 
 // ownerName makes a name at the provider fit a label and a command line. It is only shown: rights go by the key.

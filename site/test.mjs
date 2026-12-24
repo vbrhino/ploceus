@@ -181,6 +181,8 @@ const local = vm.runInContext("panels.local()", model).flatMap(texts).join("|");
 assert(local.includes("ploceus connect -n sam-dev") && !local.includes("|Connect|"), local);
 // Catches: the command for credentials, run as shown, drops the times of an environment without a word about it.
 assert(local.includes("--delete-after"), local);
+// Catches: the command offered as the way to the credentials of an environment made on the page, which has none.
+assert(local.includes("An environment made on this page can't have any."), local);
 const redrawn = () => { model.detail.shown = ""; model.detail("sam-dev"); return texts(box); };
 assert(!redrawn().includes("Remove"), texts(box).join("|"));
 Object.assign(state, { cluster: false, noDeploys: false, view: healthy });
@@ -251,7 +253,7 @@ const create = async cluster => {
 Object.assign(state, { cluster: true });
 const choice = texts(vm.runInContext('envSelect("sam-dev")', model)).join("|");
 assert(choice.includes("New environment..."), choice);
-assert((await create(true)).includes("No credentials are made here"));
+assert((await create(true)).includes("No credentials are made here: use it through this page."));
 assert.equal(stored.owner, undefined, "the name on the server");
 assert(!(await create(false)).includes("No credentials"));
 assert.equal(stored.owner, "alice", "the laptop remembers the owner"); // or the check above proves nothing
@@ -321,25 +323,26 @@ assert(v.said().includes("bea|Sign out"), v.said());
 // Catches: signing out that leaves the session in the browser, or a page that stays as it was.
 await texts(v.nodes.who) && await v.nodes.who.children[1].onclick();
 assert.deepEqual([v.sent.at(-1)[0], v.local.size, v.page.state.signedOut, v.nav.hidden], ["/api/signout", 0, true, true]);
-assert(v.said().includes("Sign in with GitHub"), v.said());
+assert(v.said().includes("Sign in"), v.said());
 // Catches: a link that somebody else made signing this browser in as them.
 v = await visit("?code=theirs&state=s");
 assert.deepEqual([v.on, v.sent, v.steps], [false, [], ["address /#/ns/a"]]);
-assert(v.said().includes("Not signed in|Sign in with GitHub"), v.said());
+assert(v.said().includes("Not signed in|Sign in"), v.said());
 // Catches: saying no at GitHub and seeing a page as if nothing was asked.
 v = await visit("?error=access_denied&state=s", { key: "k" });
 assert.deepEqual([v.on, v.sent], [false, []]);
 assert(v.said().includes("Not signed in"), v.said());
 // Catches: a refusal that isn't shown, such as whom to ask.
 v = await visit("?code=c&state=s", { key: "k", answer: { session: [403, "bea isn't approved"] } });
-assert(!v.on && v.said().includes("bea isn't approved|Sign in with GitHub") && !v.local.size, v.said());
+assert(!v.on && v.said().includes("bea isn't approved|Sign in") && !v.local.size, v.said());
 // Catches: a session that is over and stays in the browser, or a page that goes on asking with it.
 v = await visit("", { session: "old", answer: { me: [401, "sign in first"] } });
 assert.deepEqual([v.on, v.local.size, v.page.state.signedOut, v.page.turn], [false, 0, true, 1]);
-assert(v.said().includes("Sign in with GitHub"), v.said());
+assert(v.said().includes("Sign in"), v.said());
 // Catches: a button that doesn't go to GitHub, or forgets the key that this tab needs when it comes back.
 v = await visit("");
 const signIn = v.nodes.app.children[0].children[0].children.at(-1);
+assert.equal(signIn.textContent, "Sign in"); // whatever the provider is
 await signIn.onclick();
 assert.deepEqual([v.steps, v.tab.get("key")], [["ask /api/login", "to https://gh.test"], "k2"]);
 // Catches: a page at another address that says nothing when asked to sign in.
@@ -404,9 +407,9 @@ assert(toBlocked.includes("Not approved|You aren't approved for this installatio
 const blocked = { me: [200, { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z" }] };
 v = await visit("", { session: "s", answer: blocked, wait: (next, ms) => { if (ms === 10000) { blocked.me = [401, "sign in first"]; next(); } } });
 assert.deepEqual([v.on, v.local.size, v.sent.length], [false, 0, 2]);
-assert(v.said().includes("Sign in with GitHub") && !v.said().includes("Waiting for approval"), v.said());
+assert(v.said().includes("Sign in") && !v.said().includes("Waiting for approval"), v.said());
 v = await visit("?code=c&state=s", { key: "k", answer: { session: [403, "You have no access"] } });
-assert(v.said().includes("You have no access|Sign in with GitHub"), v.said());
+assert(v.said().includes("You have no access|Sign in"), v.said());
 // Catches: a page that goes on asking after "Sign out" while it waits.
 v = await visit("", { session: "s", answer: { me: [200, { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z" }] },
   wait: (next, ms, { page }) => { if (ms === 10000) { page.signedOut(""); next(); } } });

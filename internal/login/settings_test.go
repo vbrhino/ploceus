@@ -42,7 +42,7 @@ func TestWrongSettingsKeepSignInOff(t *testing.T) {
 		"no address":           {"clientID: app\n", "s", "clientID and address"},
 		"empty":                {"{}\n", "s", "clientID and address"},
 		"no secret":            {good, "\n", "Secret ploceus-login"},
-		"an unknown field":     {good + "issuer: https://github.com\n", "s", "can't be read"},
+		"an unknown field":     {good + "tenant: a\n", "s", "can't be read"},
 		"http":                 {"clientID: app\naddress: http://ploceus.example\n", "s", "insecure: true"},
 		"http of a provider":   {good + "authorize: http://p.example/a\ntoken: https://p.example/t\napi: https://p.example\n", "s", "insecure: true"},
 		"only an api":          {good + "api: https://p.example\n", "s", "go with authorize"},

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 )
 
@@ -24,6 +25,14 @@ type Identity struct{ Issuer, Subject, Login string }
 type Refused string
 
 func (r Refused) Error() string { return string(r) }
+
+// started refuses a way back that doesn't fit the key: a link that somebody else made.
+func started(state, key string) error {
+	if subtle.ConstantTimeCompare([]byte(state), []byte(hash("state:"+key))) != 1 {
+		return Refused("this sign-in was started somewhere else; start again")
+	}
+	return nil
+}
 
 // NewKey is 32 random bytes as text: the key of a sign-in.
 func NewKey() string {

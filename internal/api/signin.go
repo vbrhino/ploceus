@@ -75,6 +75,14 @@ func noAdmin(issuer string) error {
 	return Problem{http.StatusServiceUnavailable, "No admin has been named yet: " + command + " --admin"}
 }
 
+// firstAdmin says what who installs runs after a sign-in of their own. Name and sub are the provider's words and end up
+// in a shell, so they are quoted for one.
+func firstAdmin(who login.Identity, issuer string) error {
+	quoted := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	return Problem{http.StatusServiceUnavailable, "No admin has been named yet: ploceus people add " + quoted(who.Login) +
+		" --id " + quoted(who.Subject) + " --issuer " + issuer + " --admin"}
+}
+
 // settings are those of sign-in; without them the server is closed.
 func (s *Service) settings() (login.Settings, error) {
 	if s.People == nil || s.Login == nil {
@@ -154,7 +162,8 @@ func (s *Service) signIn(ctx context.Context, _ None) (SignIn, error) {
 	if err != nil {
 		return SignIn{}, err
 	}
-	if !d.HasAdmin(settings.Issuer) {
+	// An OpenID Connect provider can give a sub that only this application sees: who installs learns it by signing in.
+	if settings.OpenID == "" && !d.HasAdmin(settings.Issuer) {
 		return SignIn{}, noAdmin(settings.Issuer)
 	}
 	provider, err := settings.Provider()
@@ -195,6 +204,8 @@ func (s *Service) newSession(ctx context.Context, in inSession) (Session, error)
 	token, err := s.openSession(who)
 	var denied people.NotApproved
 	switch {
+	case errors.Is(err, people.ErrNoAdmin) && settings.OpenID != "":
+		return Session{}, firstAdmin(who, settings.Issuer)
 	case errors.Is(err, people.ErrNoAdmin):
 		return Session{}, noAdmin(settings.Issuer)
 	case errors.Is(err, people.ErrFull):

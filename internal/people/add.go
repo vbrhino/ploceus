@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
@@ -45,16 +46,31 @@ func Find(api, name, number, issuer string) (Account, error) {
 		defer cancel()
 		return lookup(ctx, http.DefaultClient, api, name)
 	}
-	// Base 10, and written again: 010 is account 10, not another person.
-	n, err := strconv.ParseInt(number, 10, 64)
-	if err != nil || n <= 0 {
-		return Account{}, fmt.Errorf("--id is the number of the account, not %q", number)
-	}
-	issuer, err = Issuer(cmp.Or(issuer, GitHub))
+	issuer, err := Issuer(cmp.Or(issuer, GitHub))
 	if err != nil {
 		return Account{}, err
 	}
-	return Account{Issuer: issuer, Subject: strconv.FormatInt(n, 10), Login: shown(name)}, nil
+	subject, err := subjectOf(issuer, number)
+	if err != nil {
+		return Account{}, err
+	}
+	return Account{Issuer: issuer, Subject: subject, Login: shown(name)}, nil
+}
+
+// subjectOf is what --id says of an account: at GitHub its number, at another provider the text that it calls sub.
+func subjectOf(issuer, id string) (string, error) {
+	if issuer == GitHub {
+		// Base 10, and written again: 010 is account 10, not another person.
+		n, err := strconv.ParseInt(id, 10, 64)
+		if err != nil || n <= 0 {
+			return "", fmt.Errorf("--id is the number of the account, not %q", id)
+		}
+		return strconv.FormatInt(n, 10), nil
+	}
+	if len(id) > 255 || strings.TrimSpace(id) != id || strings.ContainsFunc(id, func(r rune) bool { return r < ' ' || r > '~' }) {
+		return "", fmt.Errorf("--id is the sub of the account, not %q: at most 255 printable ASCII characters, without a space at either end", id)
+	}
+	return id, nil
 }
 
 func lookup(ctx context.Context, client *http.Client, api, name string) (Account, error) {

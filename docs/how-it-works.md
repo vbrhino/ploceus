@@ -99,9 +99,11 @@ The server writes an entry before a change and writes it again with the outcome,
 
 ## Signing in
 
-The page asks the server to start. The server makes a key, gives it to the page, and gives the address of GitHub with a `state` and a PKCE challenge that both follow from the key. So it keeps nothing: the code that GitHub sends back counts only together with the key of the tab that started, and a link that somebody else made signs nobody in. GitHub sends the code to the address of the settings, whatever the request says.
+The page asks the server to start. The server makes a key, gives it to the page, and gives the address of the provider with a `state` and a PKCE challenge that both follow from the key. So it keeps nothing: the code that the provider sends back counts only together with the key of the tab that started, and a link that somebody else made signs nobody in. The provider sends the code to the address of the settings, whatever the request says.
 
-The server exchanges the code, asks GitHub for the number and the name of the account, and drops the token of GitHub. A person is the provider and that number; the name is only shown. Somebody unknown is written down as waiting, at most 50 at a time.
+With an OpenID Connect provider (the setting `issuer`) the server first reads its discovery document, whose `issuer` must be the setting as written, and keeps it for 5 minutes. The address it gives the page also has a `nonce` that follows from the key. The server exchanges the code at the token endpoint and reads who signed in from the ID token in the answer: `iss` is the setting, `aud` the client ID and nothing else, it hasn't expired (one minute of difference between clocks counts), and the `nonce` is that of this sign-in. Its signature isn't checked: the token comes straight from the provider over TLS. A person is the issuer and the `sub`. Without a global admin of that issuer the sign-in still runs, writes nothing, and answers with the `people add` command.
+
+With GitHub the server exchanges the code, asks it for the number and the name of the account, and drops the token of GitHub. A person is the provider and that number; the name is only shown. Somebody unknown is written down as waiting, at most 50 at a time.
 
 ```
 first sign-in ──► waiting ──► approved          (a global admin, on the page or with "ploceus people add")
@@ -140,11 +142,13 @@ The NetworkPolicy `ploceus-environment` lets the pods of an environment in from 
 
 | Who | May |
 |---|---|
-| Developer | manage their own namespaces, use the shared infra |
+| Developer | manage their own namespaces, use the shared infra. In an environment with a person [less](guide.md#what-cant-be-made-in-an-environment-with-a-person) |
 | Waker, janitor | scale workloads and keep notes on them, among them the placeholder that asks for a node, read the load of nodes, delete expired environments. They can't read pods or secrets |
 | Webhook | fill in Ingress hosts and the storage class of volumes |
-| Server | read and write the people and the teams in `ploceus-people`; list, make, keep and delete environments; in an environment, read workloads, pods, logs, events, Ingresses, volumes and the notes of Ploceus, change workloads, apply what an environment is made of, keep the record of its deploys, and make its deploy account admin there. No secrets. A policy of the API server keeps it to environments. In `ploceus-builds`: make and remove Jobs and the accounts they run as, and read their pods. In `ploceus-system`: read and write the sixteen ConfigMaps of the audit log |
+| Server | read and write the people and the teams in `ploceus-people`; list, make, keep and delete environments; in an environment, read workloads, pods, logs, events, Ingresses, volumes and the notes of Ploceus, change workloads, apply what an environment is made of, keep the record of its deploys, and make its deploy account admin there. No secrets. A policy of the API server keeps it to environments. In `ploceus-probe`, which holds nothing: ask for a token of `default`, remove the binding `ploceus-server` and make ExternalSecrets, to see that the policies refuse. In `ploceus-builds`: make and remove Jobs and the accounts they run as, and read their pods. In `ploceus-system`: read and write the sixteen ConfigMaps of the audit log |
 | Job of a deploy | admin in its one environment, and like every account connect to the shared infra |
 | Invited person | open a port-forward to the server, and like every account connect to the shared infra. They can't read the people |
+
+Policies of the API server limit what rights can't say. Two keep the server to environments. Three match every namespace with the label `ploceus.dev/person`: only the kubelet gets tokens there, bindings are for accounts of the same namespace, and ExternalSecrets name only the store and keys of the settings, which the chart writes into the policy. An update that leaves the `spec` of such an object as it is always passes, so External Secrets can take its finalizer off. The server answers only after each policy refused a request; it asks in `ploceus-probe`, a namespace with that label and nothing in it. Without External Secrets and without a `secretStore` in the settings, the policy for External Secrets is passed over.
 
 The exact rules are in [platform/chart/templates/](../platform/chart/templates) and [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). [SECURITY.md](../SECURITY.md) lists what to know before you use it.

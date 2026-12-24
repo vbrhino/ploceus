@@ -87,7 +87,7 @@ kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes
 
 - `webhook-ca.pem` is the certificate of the authority that signed `webhook.pem`; for a self-signed one it is `webhook.pem` itself. `'not' failed` on `certificates.webhook.ca` means that the file doesn't start with `-----BEGIN CERTIFICATE-----`, or holds a private key.
 - Run `helm test` after the server is ready: one that isn't there looks as closed as one behind a policy.
-- The server answers only after the API server refused what each of its two admission policies forbids. Until then it isn't ready, and its log names the policy.
+- The server answers only after the API server refused what each of its five admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
 - Upgrade with the same command and the same file; environments go on meanwhile. Never uninstall to upgrade, and don't let Helm roll back or clean up after a failed run: both delete what people made.
 - An upgrade that was killed leaves a note that stops the next one. Delete it, which removes no object, and upgrade again: `kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)'`.
 - `storage.class` can't change after the installation.
@@ -283,9 +283,9 @@ These work only on your own machine, or for a cluster admin:
 |---|---|
 | Deploy what isn't pushed, or what the catalog doesn't list | `ploceus deploy <folder> -n demo` |
 | Services on localhost, run a service | `ploceus connect -n demo`, `ploceus run` |
-| Get the credentials of an environment made on the server, for `deploy`, `connect` and `run` | `ploceus env create demo --owner <who>`, by a cluster admin. If it has times of its own, add `--sleep-after` and `--delete-after`, or it follows the policy again |
+| `deploy`, `connect` and `run` with credentials of an environment | `ploceus env create demo --owner <who>`, by a cluster admin. An environment that the server made has a person and [gets none](#what-cant-be-made-in-an-environment-with-a-person) |
 
-- An environment that the server makes follows the policy and gets the variables of the server's settings: `environments` in the values of the [chart](#install-with-the-chart). An upgrade with other ones restarts the server. It makes no credentials.
+- An environment that the server makes follows the policy and gets the variables of the server's settings: `environments` in the values of the [chart](#install-with-the-chart). An upgrade with other ones restarts the server. It makes no credentials, and `ploceus env create` makes none for it either.
 - The server can touch environments only. The API server itself refuses it any other namespace, a namespace without Pod Security `baseline`, and a role for anybody but the accounts it is for: that of the developers of an environment, and that of its deploys, whose name ends in the UID of the environment. That needs Kubernetes 1.30 or newer.
 
 The server shows the YAML of a workload without the values of its variables.
@@ -336,9 +336,29 @@ kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-e
 - One that was made by `ploceus env create`, or before environments had a person, belongs to nobody. It works as it did, but the server doesn't make it again: a cluster admin does.
 - Of two who make the same name at once, one gets it.
 
+### What can't be made in an environment with a person
+
+Every key in such an environment belongs to a pod there, and nobody from outside gets rights in it. The API server itself refuses the rest, and says why.
+
+| Refused | For | Instead |
+|---|---|---|
+| a token of a ServiceAccount, such as with `kubectl create token`, by External Secrets or by a certificate manager | everybody, cluster admins too | the token that Kubernetes mounts in a pod, also one in a `serviceAccountToken` volume for another audience |
+| a permanent token: a Secret of type `kubernetes.io/service-account-token` | everybody, cluster admins too | the same |
+| a RoleBinding for a user, a group or an account of another namespace | everybody but a cluster admin | bind a ServiceAccount of the environment |
+| changing, removing or making the bindings `developer` and `ploceus-...` | everybody but a cluster admin; the server makes its own | a binding with another name |
+| an ExternalSecret with a key that `environments.variables` doesn't name, with another store than `environments.secretStore`, with `find` or with `sourceRef` | everybody, cluster admins too | have an admin add the key to the settings |
+| a SecretStore, and a PushSecret | everybody, cluster admins too | the store of the settings |
+
+- Pods, Helm, variables, deploys from the server, and an app with its own account, role and binding go on as elsewhere. The environment can be deleted as usual.
+- `ploceus env create` on it applies everything, sets its times and says that no credentials were made. So nobody deploys, connects or runs there from their own machine: use the page, or an environment that `ploceus env create` made. It applies the settings of the machine it runs on: with another store or key than the installation has, the ExternalSecret is refused, so keep them the same.
+- A ClusterSecretStore that logs in with an account has to name the namespace of that account; without it, it asks for tokens in the environment.
+- A ClusterExternalSecret for all namespaces is refused in these for a key that the settings don't name.
+- What was made before an environment had a person stays. A file of `ploceus env create` ends by itself, after at most 30 days. A permanent token, a binding for somebody from outside and a SecretStore don't: remove those yourself.
+- External Secrets 2.15 and older lets who is admin in an environment make a SecretStore, which can send the token of its controller to any address. In an environment without a person nothing stops that: use 3.0 or later.
+
 ### Who is let in
 
-Who installs names a first global admin. Until there is one, nobody signs in. Everybody else [asks](#asking-to-be-let-in), or is added with the command.
+Who installs names a first global admin. Until there is one, nobody gets a session. Everybody else [asks](#asking-to-be-let-in), or is added with the command.
 
 ```bash
 ploceus people add octocat --admin         # shows number, name and age of the account at GitHub
@@ -347,8 +367,8 @@ ploceus people                             # who is on the list, and the days th
 ```
 
 - It needs the credentials of the admin of the cluster. The people are ConfigMaps in `ploceus-people`.
-- A person is the provider and the number of the account there. The name is only shown: who takes over a name is somebody else.
-- `--id <number>` gives the number without asking GitHub, `--issuer <address>` names another provider than `https://github.com`.
+- A person is the provider and the number of the account there, at an [OpenID Connect provider](#another-provider-than-github) its `sub`. The name is only shown: who takes over a name is somebody else.
+- `--id <number>` gives the number without asking GitHub, `--issuer <address>` names another provider than `https://github.com`. With such a provider `--id` is the `sub` of the account, taken as written.
 - Without `--admin` the person is let in and nobody is made admin; who is a global admin stays one. Somebody who isn't approved and is still named in the ConfigMap `admins` is refused: add `--admin`, or remove the entry first.
 - It gives no team, also to who asked for one, and removes what teams still hold of somebody who wasn't approved. A global admin puts them in a team under "Teams".
 - After an interruption, run it again. It doesn't lift a block: a global admin [unblocks](#refusing-and-blocking) on the page.
@@ -407,9 +427,9 @@ A global admin sees "Teams" at the top of the page.
 
 ### Signing in
 
-The server asks every question for a session, apart from where it runs and the two steps of signing in. GitHub says who somebody is; [the list](#who-is-let-in) says what they may. Who waits or is approved gets a session. Without the settings, without a global admin, or when the list can't be read, the server answers nothing else.
+The server asks every question for a session, apart from where it runs and the two steps of signing in. The provider, GitHub or an [OpenID Connect one](#another-provider-than-github), says who somebody is; [the list](#who-is-let-in) says what they may. Who waits or is approved gets a session. Without the settings, without a global admin of that provider, or when the list can't be read, the server answers nothing else.
 
-> **The server has no address of its own yet, so only the stand-in of the local cluster signs in.** GitHub sends a code to any port of `127.0.0.1`, so a program on the machine of whoever signs in could receive it. GitHub sign-in needs an address with a name, never `127.0.0.1` or `localhost`, and Ploceus refuses those with GitHub.
+> **The server has no address of its own yet, so only the stand-in of the local cluster signs in.** GitHub sends a code to any port of `127.0.0.1`, so a program on the machine of whoever signs in could receive it. Sign-in with a real provider needs an address with a name, never `127.0.0.1` or `localhost`, and Ploceus refuses those with a provider over https.
 
 - A session lasts 12 hours. It goes on when the server restarts and ends with "Sign out". A person has at most ten.
 - The page keeps the session in the browser and sends it in the `Authorization` header. There are no cookies.
@@ -438,7 +458,38 @@ kubectl -n ploceus-system create secret generic ploceus-login --from-file=client
 
 - Both are read each time they are needed; no restart.
 - For `organisations`, the GitHub App needs to read the members of each organisation, and be installed there. An invitation that isn't accepted is no membership.
-- `authorize`, `token` and `api` name another provider than github.com, and `insecure: true` allows one over http. The stand-in in `local/` uses them. It checks nobody: whoever reaches it is whoever they say.
+- `authorize`, `token` and `api` name a provider that speaks like GitHub, and `insecure: true` allows one over http. The stand-in in `local/` uses them. It checks nobody: whoever reaches it is whoever they say.
+
+#### Another provider than GitHub
+
+A provider that speaks OpenID Connect takes one setting, `issuer`: its address as it writes it itself, in the `issuer` of `<issuer>/.well-known/openid-configuration` and in `iss` of its tokens. A path is part of it, so two tenants on one host are two providers. Leave `authorize`, `token`, `api` and `organisations` out, and don't use it for github.com.
+
+```yaml
+login:
+  clientID: <client ID>
+  address: https://ploceus.example
+  issuer: https://id.example/tenant
+```
+
+The client secret goes in the Secret `ploceus-login`, as above. At the provider, make a client that is:
+
+- confidential, with the authorization code flow;
+- allowed one redirect address: `address` with `/`, such as `https://ploceus.example/`;
+- the only audience of its ID tokens: a token that names another one too is refused. `azp`, when there, is the client ID.
+
+The name that is shown is `preferred_username` in the ID token, up to the first `@`. A provider that leaves it out there shows people by their `sub`.
+
+**The first admin.** A `sub` can differ per application, so only a sign-in tells it. With no global admin of the provider, a sign-in gives no session and answers with the command:
+
+1. Sign in yourself on the page.
+2. Run the command of your own sign-in, and no other: whoever has an account at the provider and reaches the page gets one. It shows name and `sub`.
+3. Run it again with `--yes`, and sign in.
+
+**A change of provider.** People belong to their provider. After a change only the global admins of the new one count, sessions of the old one are refused, and you name a first admin again. What was written about the old provider stays, and counts again when you set it back.
+
+- The provider and its endpoints need https; `insecure: true` is for a cluster of your own only. An issuer over https never leads to an endpoint over http.
+- The server trusts the certificate authorities of its image only, so a provider with a certificate of a private authority doesn't work.
+- The server asks the provider for its endpoints at a sign-in and keeps the answer for 5 minutes, a failure for 10 seconds.
 
 ## Repositories for the server
 
@@ -610,6 +661,8 @@ secretStore: vault                             # ClusterSecretStore for the vari
 variables: {API_TOKEN: api-token}              # variable: key in that store
 loginRequired: [registry.example]              # registries that refuse anonymous pulls
 ```
+
+In an [environment with a person](#what-cant-be-made-in-an-environment-with-a-person) `secretStore` and the keys of `variables` are the only ones that an ExternalSecret may name. There they are those of the chart's `environments`.
 
 A catalog lists repositories by address, or by a path relative to the catalog:
 

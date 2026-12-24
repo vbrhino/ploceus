@@ -165,7 +165,7 @@ func TestAnEnvironmentOfSomebodyElseSaysWhy(t *testing.T) {
 	calls, made := making(t, blueList("bea", "approved", ""),
 		`*"get -o json namespace beta"*) echo '{"metadata":{"name":"beta","labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"bea","ploceus.dev/person":"other","ploceus.dev/team":"blue"}}}';;`)
 	res := create(inBlue(), 20*time.Second)
-	if calls := calls(); res.Code != 502 || res.Body.String() != "environment \"beta\" belongs to another person, shown as bea\n" || made() != "" || slices.ContainsFunc(strings.Split(calls, "\n"), changing.MatchString) {
+	if calls := calls(); res.Code != 502 || res.Body.String() != "environment \"beta\" belongs to another person, shown as bea; pick another name\n" || made() != "" || slices.ContainsFunc(strings.Split(calls, "\n"), changing.MatchString) {
 		t.Errorf("%d %s, calls %s", res.Code, res.Body, calls)
 	}
 }
@@ -188,6 +188,16 @@ func TestWhoIsBlockedIsLoggedOnlyForATeam(t *testing.T) {
 		if res.Code != 403 || res.Body.String() != notApproved+"\n" || len(log.entries) != want || want == 1 && (log.entries[0].Team != "blue" || log.entries[0].Outcome != "refused") {
 			t.Errorf("%s: %d %s %+v", team, res.Code, res.Body, log.entries)
 		}
+	}
+}
+
+// Catches: a Namespace that stays without binding, network policy and quota, because the policy was read only after it
+// was made.
+func TestNoNamespaceIsMadeWithoutThePolicy(t *testing.T) {
+	calls, made := making(t, blueList("bea", "approved", ""), `*"get -o json configmap ploceus-policy"*) echo '{"data":{"sleep-after":"soon"}}';;`)
+	res := create(inBlue(), 20*time.Second)
+	if calls := calls(); res.Code == 200 || !strings.Contains(res.Body.String(), "ploceus-policy") || made() != "" || slices.ContainsFunc(strings.Split(calls, "\n"), changing.MatchString) {
+		t.Errorf("%d %s, calls %s", res.Code, res.Body, calls)
 	}
 }
 

@@ -1,0 +1,126 @@
+# What may be made in an environment with a person: every key there belongs to a pod, nobody from outside gets rights in
+# it, and the secret store gives only what the settings name. The API server itself refuses the rest.
+
+# Holds nothing. The server asks here for what each policy refuses, before there is any environment with a person.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ploceus-probe
+  annotations: {helm.sh/resource-policy: keep}
+  labels: {ploceus.dev/person: none, pod-security.kubernetes.io/enforce: restricted}
+---
+# Rights are checked before admission: without these the server would never hear what the policies say.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: probe, namespace: ploceus-probe}
+rules:
+  - {apiGroups: [""], resources: [serviceaccounts/token], resourceNames: [default], verbs: [create]}
+  - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], resourceNames: [ploceus-server], verbs: [delete]}
+  - {apiGroups: [external-secrets.io], resources: [externalsecrets], verbs: [create]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: ploceus-server, namespace: ploceus-probe}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: probe}
+subjects: [{kind: ServiceAccount, name: server, namespace: ploceus-system}]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: ploceus-person-keys}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules: [{apiGroups: [""], apiVersions: [v1], resources: [serviceaccounts/token, secrets], operations: [CREATE]}]
+    namespaceSelector:
+      matchExpressions: [{key: ploceus.dev/person, operator: Exists}]
+  validations:
+    - expression: >-
+        request.resource.resource != "serviceaccounts" || ("system:nodes" in request.userInfo.groups && object.spec.?boundObjectRef.?kind.orValue("") == "Pod")
+      message: in an environment with a person only pods get tokens
+    - expression: >-
+        request.resource.resource != "secrets" || object.?type.orValue("") != "kubernetes.io/service-account-token"
+      message: in an environment with a person there are no permanent tokens
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-person-keys}
+spec: {policyName: ploceus-person-keys, validationActions: [Deny]}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: ploceus-person-rolebindings}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules: [{apiGroups: [rbac.authorization.k8s.io], apiVersions: [v1], resources: [rolebindings], operations: [CREATE, UPDATE, DELETE]}]
+    namespaceSelector:
+      matchExpressions: [{key: ploceus.dev/person, operator: Exists}]
+  # Who may delete bindings in the whole cluster is a cluster admin, under any login, or a controller that cleans up.
+  # What the server may make here, ploceus-server-rolebindings says.
+  matchConditions:
+    - name: not-the-cluster
+      expression: >-
+        !authorizer.group("rbac.authorization.k8s.io").resource("rolebindings").check("delete").allowed()
+    - name: not-the-server
+      expression: >-
+        request.userInfo.username != "system:serviceaccount:ploceus-system:server" || request.operation == "DELETE"
+  # Deleted all at once, request.name is empty.
+  variables:
+    - name: name
+      expression: >-
+        request.operation == "DELETE" ? oldObject.metadata.name : object.metadata.?name.orValue("")
+  validations:
+    - expression: >-
+        variables.name != "developer" && !variables.name.startsWith("ploceus-")
+      message: the bindings of Ploceus stay as they are
+    # An account without a namespace is one of the namespace of the binding, for Kubernetes too.
+    - expression: >-
+        request.operation == "DELETE" || object.?subjects.orValue([]).all(s, s.kind == "ServiceAccount" && s.?namespace.orValue(request.namespace) == request.namespace)
+      message: a binding is only for accounts of this environment
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-person-rolebindings}
+spec: {policyName: ploceus-person-rolebindings, validationActions: [Deny]}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: ploceus-person-sources}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [external-secrets.io], apiVersions: [v1], resources: [externalsecrets, secretstores], operations: [CREATE, UPDATE]}
+      - {apiGroups: [external-secrets.io], apiVersions: ["*"], resources: [pushsecrets], operations: [CREATE, UPDATE]}
+    namespaceSelector:
+      matchExpressions: [{key: ploceus.dev/person, operator: Exists}]
+  variables:
+    # External Secrets patches its finalizer on the object. An update like that always passes, or an environment whose
+    # key left the settings could never be deleted.
+    - name: same
+      expression: >-
+        request.operation == "UPDATE" && object.spec == oldObject.spec
+    - name: external
+      expression: >-
+        request.resource.resource == "externalsecrets"
+    - name: keys
+      expression: >-
+        {{ (.Values.environments | default dict).variables | default dict | values | uniq | sortAlpha | toJson }}
+  validations:
+    - expression: >-
+        variables.same || variables.external
+      message: an environment with a person has no secret store of its own and pushes no secrets
+    - expression: >-
+        variables.same || !variables.external || (object.spec.?secretStoreRef.?kind.orValue("") == "ClusterSecretStore" && object.spec.?secretStoreRef.?name.orValue("") == {{ (.Values.environments | default dict).secretStore | default "" | toJson }})
+      message: only the secret store of the settings
+    - expression: >-
+        variables.same || !variables.external || object.spec.?data.orValue([]).all(d, !has(d.sourceRef) && d.remoteRef.key in variables.keys)
+      message: only keys that the settings of Ploceus name
+    - expression: >-
+        variables.same || !variables.external || object.spec.?dataFrom.orValue([]).all(d, !has(d.sourceRef) && !has(d.find) && has(d.extract) && d.extract.key in variables.keys)
+      message: only keys that the settings of Ploceus name
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-person-sources}
+spec: {policyName: ploceus-person-sources, validationActions: [Deny]}

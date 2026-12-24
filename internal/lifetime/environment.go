@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -21,7 +19,8 @@ import (
 //go:embed env.yaml.tmpl
 var envTemplate string
 
-// Create makes an environment, or makes it again, and stores the credentials for it on this machine.
+// Create makes an environment, or makes it again, and stores the credentials for it on this machine. One with a person
+// gets none: the API server refuses a token there.
 func Create(out io.Writer, ns, owner string, own map[string]string) error {
 	if !kube.EnvironmentName(ns) || !kube.NamePattern.MatchString(owner) {
 		return errors.New("env create needs a valid <ns> and --owner")
@@ -58,7 +57,11 @@ func Create(out io.Writer, ns, owner string, own map[string]string) error {
 	if err != nil {
 		return err
 	}
-	return settle(out, k, append(namespace, rest...), ns, owner, own, p, writeCredentials)
+	keys := writeCredentials
+	if _, person := existing.Metadata.Labels[kube.PersonLabel]; person {
+		keys = nil
+	}
+	return settle(out, k, append(namespace, rest...), ns, owner, p, keys)
 }
 
 func foreign(ns string) error {
@@ -116,29 +119,27 @@ func mayFinish(n kube.Namespace, ns string, h Holder) error {
 	case labels[kube.PersonLabel] == "":
 		return fmt.Errorf("environment %q has no person: a cluster admin finishes it: ploceus env create %s --owner %s", ns, ns, labels[kube.OwnerLabel])
 	case labels[kube.PersonLabel] != h.Person:
-		return fmt.Errorf("environment %q belongs to another person, shown as %s", ns, labels[kube.OwnerLabel])
+		return fmt.Errorf("environment %q belongs to another person, shown as %s; pick another name", ns, labels[kube.OwnerLabel])
 	case labels[kube.TeamLabel] != h.Team:
-		return fmt.Errorf("environment %q belongs to team %s, not to team %s", ns, labels[kube.TeamLabel], h.Team)
+		return fmt.Errorf("environment %q belongs to team %s, not to team %s; pick team %s", ns, labels[kube.TeamLabel], h.Team, labels[kube.TeamLabel])
 	}
 	return nil
 }
 
 // CreateIn gives a Namespace that Claim made or found the rest of an environment. It hands out no credentials: the
-// server can't check who asks.
-func CreateIn(out io.Writer, k kube.Cluster, n kube.Namespace) error {
-	ns, owner, own := n.Metadata.Name, n.Metadata.Labels[kube.OwnerLabel], ownTimes(n)
-	p, err := ReadPolicy(k)
+// server can't check who asks. The policy is read before the Namespace is claimed: one that can't be read leaves none
+// behind without the rest.
+func CreateIn(out io.Writer, k kube.Cluster, n kube.Namespace, p Policy) error {
+	ns, owner := n.Metadata.Name, n.Metadata.Labels[kube.OwnerLabel]
+	p, err := p.with(ownTimes(n))
 	if err != nil {
-		return err
-	}
-	if p, err = p.with(own); err != nil {
 		return err
 	}
 	_, rest, err := render(values{NS: ns, Owner: owner})
 	if err != nil {
 		return err
 	}
-	return settle(out, k, rest, ns, owner, own, p, nil)
+	return settle(out, k, rest, ns, owner, p, nil)
 }
 
 type values struct {
@@ -158,7 +159,7 @@ func render(v values) (namespace, rest []byte, err error) {
 }
 
 // settle applies doc and waits for the variables; keys nil hands out no credentials.
-func settle(out io.Writer, k kube.Cluster, doc []byte, ns, owner string, own map[string]string, p Policy, keys func(kube.Cluster, string) error) error {
+func settle(out io.Writer, k kube.Cluster, doc []byte, ns, owner string, p Policy, keys func(kube.Cluster, string) error) error {
 	if err := apply(k, doc); err != nil {
 		return err
 	}
@@ -168,7 +169,7 @@ func settle(out io.Writer, k kube.Cluster, doc []byte, ns, owner string, own map
 			return fmt.Errorf("vault variables did not arrive: %w", err)
 		}
 	}
-	return finish(out, k, ns, owner, own, p, keys)
+	return finish(out, k, ns, owner, p, keys)
 }
 
 // apply repeats what is refused for want of a right: the server gets its rights in a new environment from the template
@@ -182,7 +183,7 @@ func apply(k kube.Cluster, doc []byte) error {
 	return err
 }
 
-func finish(out io.Writer, k kube.Cluster, ns, owner string, own map[string]string, p Policy, keys func(kube.Cluster, string) error) error {
+func finish(out io.Writer, k kube.Cluster, ns, owner string, p Policy, keys func(kube.Cluster, string) error) error {
 	if err := k.In(ns).Touch(); err != nil { // apply leaves an announced deletion in place
 		return err
 	}
@@ -193,11 +194,7 @@ func finish(out io.Writer, k kube.Cluster, ns, owner string, own map[string]stri
 	}
 	fmt.Fprintf(out, "environment %s ready for %s: %s\n", ns, owner, p)
 	if keys == nil {
-		command := "ploceus env create " + ns + " --owner " + owner
-		for _, name := range slices.Sorted(maps.Keys(own)) { // without them the command would drop them
-			command += " --" + name + " " + own[name]
-		}
-		fmt.Fprintf(out, "no credentials were made; to connect or run, or to deploy from your machine, a cluster admin runs: %s\n", command)
+		fmt.Fprintln(out, "no credentials were made: this environment is used through the server")
 	}
 	return nil
 }

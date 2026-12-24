@@ -129,7 +129,7 @@ if [ "$(asked without_login)" = 401 ] && [ "$(asked with_login)" != 200 ]; then 
 DOCKER_AUTH_CONFIG=$(cat "$L") docker buildx --builder ploceus-tls build platform --provenance=false --metadata-file "$S/image.json" \
   --output type=image,push=true,name=registry.local:5000/ploceus/ploceus:dev --progress=quiet
 
-# The stand-in for GitHub, which local/login.yaml runs. It checks nobody.
+# The stand-in for a provider of sign-in, which local/login.yaml runs. It checks nobody.
 mkdir -p "$S/login"
 CGO_ENABLED=0 GOOS=linux go build -o "$S/login/login" ./local/login/fakegithub
 DOCKER_AUTH_CONFIG=$(cat "$L") docker buildx --builder ploceus-tls build "$S/login" -f local/login/Dockerfile --provenance=false \

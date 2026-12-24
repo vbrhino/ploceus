@@ -56,7 +56,7 @@ const usage = `ploceus <command> [args] [flags]
   audit [-n ns] [--since 7d]            for cluster admins: who asked the server for which change, newest first
   people                                for cluster admins: who may use this installation
   people add <github name> [--admin] [--yes]
-      [--id number --issuer address]    let somebody in, as global admin with --admin; writes only with --yes.
+      [--id id --issuer address]        let somebody in, as global admin with --admin; writes only with --yes.
                                         With --id GitHub isn't asked
   status | sleep  -n <ns>
   wake [repo] -n <ns> [--no-wait]       queue what sleeps; infra first, and only while a node has room
