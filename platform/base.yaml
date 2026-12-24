@@ -37,7 +37,7 @@ spec:
       hostAliases: [{ip: 172.30.77.10, hostnames: [registry.local]}]
       containers:
         - name: buildkit
-          image: moby/buildkit:v0.27.0
+          image: moby/buildkit:v0.35.2
           # TLS is for the port only; the readiness probe uses the socket.
           args: [--addr, "tcp://0.0.0.0:1234", --addr, "unix:///run/buildkit/buildkitd.sock",
             --tlscacert, /certs/ca.pem, --tlscert, /certs/cert.pem, --tlskey, /certs/key.pem]
