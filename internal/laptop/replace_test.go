@@ -605,63 +605,65 @@ func (f *laptopCluster) returned(t *testing.T, queued bool) {
 	}
 }
 
-func TestReplaceAndGiveBack(t *testing.T) {
-	for _, kind := range []string{"Deployment", "StatefulSet"} {
-		f := newFakeCluster(t, kind)
-		s := f.replace(t, kind == "Deployment")
-		f.replacedAndServed(t, s)
+// Two tests, so that they can run side by side.
+func TestReplaceAndGiveBackADeployment(t *testing.T)  { replaceAndGiveBack(t, "Deployment") }
+func TestReplaceAndGiveBackAStatefulSet(t *testing.T) { replaceAndGiveBack(t, "StatefulSet") }
 
-		if kind == "Deployment" {
-			f.mu.Lock() // another pod for the relay
-			for _, p := range f.pods {
-				if p.owner == "dev-shop" {
-					p.gone = time.Now()
-				}
-			}
-			f.mu.Unlock()
-			time.Sleep(100 * time.Millisecond)
-			kubetest.Eventually(t, "answer through a new pod", func() bool { return f.ask("again") == "local hi again" })
-			f.mu.Lock()
-			for _, pid := range f.forwards {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			}
-			f.mu.Unlock()
-			kubetest.Eventually(t, "answer through a new port-forward", func() bool { return f.ask("still") == "local hi still" })
+func replaceAndGiveBack(t *testing.T, kind string) {
+	f := newFakeCluster(t, kind)
+	s := f.replace(t, kind == "Deployment")
+	f.replacedAndServed(t, s)
 
-			k := kube.Cluster{Config: "x", NS: "alpha"}
-			if _, err := prepareReplace(k, io.Discard, "shop", []string{"sh"}, nil); err == nil || !strings.Contains(err.Error(), "since 20") {
-				t.Errorf("a second session: %v", err)
-			}
-			state := kube.State{}
-			state.Workloads, _ = k.Workloads()
-			state.Repos, _ = k.Repos()
-			if err := lease.RefuseReplaced(state, "store"); err == nil || !strings.Contains(err.Error(), "shop runs on laptop") {
-				t.Errorf("deploy over a replaced workload: %v", err)
-			}
-			if err := lease.RefuseReplaced(state, "other"); err != nil {
-				t.Errorf("deploy of another repo: %v", err)
+	if kind == "Deployment" {
+		f.mu.Lock() // another pod for the relay
+		for _, p := range f.pods {
+			if p.owner == "dev-shop" {
+				p.gone = time.Now()
 			}
 		}
-		_ = s.cmd.Process.Signal(os.Interrupt)
-		select {
-		case err := <-s.done:
-			if err != nil {
-				t.Errorf("%s: %v", kind, err)
-			}
-		case <-time.After(40 * time.Second):
-			t.Fatal("it doesn't end")
+		f.mu.Unlock()
+		time.Sleep(100 * time.Millisecond)
+		kubetest.Eventually(t, "answer through a new pod", func() bool { return f.ask("again") == "local hi again" })
+		f.mu.Lock()
+		for _, pid := range f.forwards {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
-		if s.appRuns() {
-			t.Error("the app outlived its session")
+		f.mu.Unlock()
+		kubetest.Eventually(t, "answer through a new port-forward", func() bool { return f.ask("still") == "local hi still" })
+
+		k := kube.Cluster{Config: "x", NS: "alpha"}
+		if _, err := prepareReplace(k, io.Discard, "shop", []string{"sh"}, nil); err == nil || !strings.Contains(err.Error(), "since 20") {
+			t.Errorf("a second session: %v", err)
 		}
-		f.returned(t, true)
-		// Catches: the wait in the queue counted from the clock of the laptop.
-		if w, _ := f.workload("shop"); w.Metadata.Annotations[kube.QueuedKey] != clusterTime {
-			t.Errorf("queued at %q", w.Metadata.Annotations[kube.QueuedKey])
+		state := kube.State{}
+		state.Workloads, _ = k.Workloads()
+		state.Repos, _ = k.Repos()
+		if err := lease.RefuseReplaced(state, "store"); err == nil || !strings.Contains(err.Error(), "shop runs on laptop") {
+			t.Errorf("deploy over a replaced workload: %v", err)
 		}
-		if _, there := f.workload("dev-shop"); there {
-			t.Error("dev-shop is still there")
+		if err := lease.RefuseReplaced(state, "other"); err != nil {
+			t.Errorf("deploy of another repo: %v", err)
 		}
+	}
+	_ = s.cmd.Process.Signal(os.Interrupt)
+	select {
+	case err := <-s.done:
+		if err != nil {
+			t.Errorf("%s: %v", kind, err)
+		}
+	case <-time.After(40 * time.Second):
+		t.Fatal("it doesn't end")
+	}
+	if s.appRuns() {
+		t.Error("the app outlived its session")
+	}
+	f.returned(t, true)
+	// Catches: the wait in the queue counted from the clock of the laptop.
+	if w, _ := f.workload("shop"); w.Metadata.Annotations[kube.QueuedKey] != clusterTime {
+		t.Errorf("queued at %q", w.Metadata.Annotations[kube.QueuedKey])
+	}
+	if _, there := f.workload("dev-shop"); there {
+		t.Error("dev-shop is still there")
 	}
 }
 
