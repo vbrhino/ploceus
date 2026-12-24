@@ -13,6 +13,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/jobs"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/people"
 )
 
 // Runner knows what became of the deploys and removals that were started, and can end them.
@@ -48,6 +49,12 @@ func (r onLaptop) DeployLog(_ context.Context, ns, repo string) (string, error) 
 // meant: that is the one of the Job.
 type inJobs struct{ s *Service }
 
+// jobsNow is what is kept for the list: the Jobs, and the environments of that moment to say who may see them.
+type jobsNow struct {
+	states []jobs.State
+	envs   []kube.Namespace
+}
+
 // jobName is what a Job of the server is called; anything else would reach kubectl as it is.
 var jobName = regexp.MustCompile(`^d[0-9a-f]{10}-[0-9]+$`)
 
@@ -56,20 +63,24 @@ func (r inJobs) Jobs(ctx context.Context) ([]Job, error) {
 	if !jobs.Configured() {
 		return list, nil
 	}
-	states, err := shared(ctx, r.s, "jobs", func(ctx context.Context) ([]jobs.State, error) {
+	now, err := shared(ctx, r.s, "jobs", func(ctx context.Context) (jobsNow, error) {
 		k, err := r.s.admin(ctx)
 		if err != nil {
-			return nil, err
+			return jobsNow{}, err
 		}
 		envs, err := k.Environments()
 		if err != nil {
-			return nil, err
+			return jobsNow{}, err
 		}
-		return jobs.States(k, envs)
+		states, err := jobs.States(k, envs)
+		return jobsNow{states, envs}, err
 	})
-	a, _ := ctx.Value(askedKey{}).(asked)
-	for _, j := range states {
-		if allowed(a.who, a.route, j.NS) != nil {
+	seen := map[string]bool{} // the names of the environments that who asks may see
+	for _, n := range now.envs {
+		seen[n.Metadata.Name] = can(ctx, people.RightSee, whereIs(n)) == nil
+	}
+	for _, j := range now.states {
+		if !seen[j.NS] {
 			continue
 		}
 		// The record of a deploy is stamped before its Job is made. The page would take it for that of an earlier deploy, and
@@ -88,25 +99,8 @@ func noJob(id string) error {
 	return Problem{http.StatusNotFound, "there is no deploy or removal " + id + "; a Job is kept for a week at most"}
 }
 
-// find is the Job of an id and the environment it belongs to, for whoever may do this there. It asks the cluster now:
-// what changes something decides on it.
-func (r inJobs) find(ctx context.Context, k kube.Cluster, id string) (jobs.Job, string, error) {
-	if !jobName.MatchString(id) {
-		return jobs.Job{}, "", noJob("of that name")
-	}
-	j, err := job(k, id)
-	if err != nil {
-		return j, "", err
-	}
-	envs, err := k.Environments()
-	if err != nil {
-		return j, "", err
-	}
-	return mayHave(ctx, j, envs)
-}
-
-// look is find for reading: the Job and the environments are read once for everybody who asks at about the same time.
-// Who may have it is decided for each.
+// look is the environment of a Job, for whoever may read it: the Job and the environments are read once for everybody who
+// asks at about the same time. Who may have it is decided for each.
 func (r inJobs) look(ctx context.Context, id string) (ns string, err error) {
 	if !jobName.MatchString(id) {
 		return "", noJob("of that name")
@@ -132,8 +126,11 @@ func (r inJobs) look(ctx context.Context, id string) (ns string, err error) {
 	if err != nil {
 		return "", err
 	}
-	_, ns, err = mayHave(ctx, j, envs)
-	return ns, err
+	n, there := jobs.EnvironmentOf(envs, j)
+	if !there {
+		return "", noJob(id)
+	}
+	return n.Metadata.Name, mayHave(ctx, n, id)
 }
 
 func job(k kube.Cluster, id string) (jobs.Job, error) {
@@ -149,13 +146,14 @@ func gone(err error, id string) error {
 	return err
 }
 
-func mayHave(ctx context.Context, j jobs.Job, envs []kube.Namespace) (jobs.Job, string, error) {
-	n, there := jobs.EnvironmentOf(envs, j)
-	if !there {
-		return j, "", noJob(j.Metadata.Name)
+// mayHave says whether who asks may have the Job of this environment. One that they can't see is as one that isn't there.
+func mayHave(ctx context.Context, n kube.Namespace, id string) error {
+	at := whereIs(n)
+	if can(ctx, people.RightSee, at) != nil {
+		return noJob(id)
 	}
-	a, _ := ctx.Value(askedKey{}).(asked)
-	return j, n.Metadata.Name, allowed(a.who, a.route, n.Metadata.Name)
+	asking, _ := ctx.Value(askedKey{}).(asked)
+	return allowed(asking.who, asking.route, at)
 }
 
 // output is what a Job printed so far, read once for everybody who looks at the same time.
@@ -198,16 +196,29 @@ func (r inJobs) JobLog(ctx context.Context, id string, from int) (JobLog, error)
 }
 
 func (r inJobs) Cancel(ctx context.Context, ns, id string, by Person) error {
+	if !jobName.MatchString(id) {
+		return noJob("of that name")
+	}
 	k, err := r.s.keeper() // a change that began goes on, also when the page is closed
 	if err != nil {
 		return err
 	}
-	j, of, err := r.find(ctx, k, id)
+	// Asked now, never kept: what changes something decides on it.
+	j, err := job(k, id)
 	if err != nil {
 		return err
 	}
-	if of != ns {
-		return noJob(id + " in " + ns)
+	envs, err := k.Environments()
+	if err != nil {
+		return err
+	}
+	// Before anything else: what is said about the right names the environment of the path.
+	n, there := jobs.EnvironmentOf(envs, j)
+	if !there || n.Metadata.Name != ns {
+		return noJob(id)
+	}
+	if err := mayHave(ctx, n, id); err != nil {
+		return err
 	}
 	err = jobs.Cancel(k, j, by.Login, by.Key != "")
 	var refused jobs.Refused

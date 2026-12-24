@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/people"
 )
 
 const jobID = "d0123456789-10"
@@ -90,7 +92,7 @@ func TestTheJobOfAnotherEnvironmentIsNotGiven(t *testing.T) {
 	}{
 		"of the one before":   {"0000ffff-0000", "alpha", false, 404},
 		"under another name":  {"1234abcd-0000", "beta", false, 404},
-		"that may not be had": {"1234abcd-0000", "alpha", true, 403},
+		"that may not be had": {"1234abcd-0000", "alpha", true, 404},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, calls, put := withJobs(t)
@@ -101,9 +103,9 @@ func TestTheJobOfAnotherEnvironmentIsNotGiven(t *testing.T) {
   *"get -o json namespace beta"*) echo '{"metadata":{"name":"beta","labels":{"ploceus.dev/env":"true"}}}';;`, 1))
 			if c.refused {
 				was := allowed
-				allowed = func(_ Person, _ Route, ns string) error {
-					if ns == "alpha" {
-						return Problem{403, "not yours"}
+				allowed = func(_ Person, r Route, at where) error {
+					if at.ns == "alpha" && r.Right == people.RightSee {
+						return Problem{404, "not yours"}
 					}
 					return nil
 				}
@@ -113,7 +115,8 @@ func TestTheJobOfAnotherEnvironmentIsNotGiven(t *testing.T) {
 				}
 			}
 			calls()
-			if res := post(s, c.path, cancel); res.Code != c.status {
+			// The words of an unknown Job, whatever is the reason.
+			if res := post(s, c.path, cancel); res.Code != c.status || res.Body.String() != noJob(jobID).Error()+"\n" {
 				t.Errorf("cancel: %d %s", res.Code, res.Body)
 			}
 			if c.path == "alpha" && read(s) != c.status {
@@ -244,7 +247,7 @@ func TestFollowingALogAsksTheClusterOnce(t *testing.T) {
 	}
 	was := allowed
 	t.Cleanup(func() { allowed = was })
-	allowed = func(Person, Route, string) error { return Problem{403, "not yours"} }
+	allowed = func(Person, Route, where) error { return Problem{403, "not yours"} }
 	if log, _ := read(); log != 403 {
 		t.Errorf("refused: %d", log)
 	}

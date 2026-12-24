@@ -26,8 +26,8 @@ func TestEveryRowPassesAllowed(t *testing.T) {
 	was := allowed
 	t.Cleanup(func() { allowed = was })
 	var about []string
-	allowed = func(_ Person, r Route, ns string) error {
-		about = []string{r.Method, r.Path, r.Action, ns}
+	allowed = func(_ Person, r Route, at where) error {
+		about = []string{r.Method, r.Path, r.Action, at.ns}
 		return Problem{http.StatusTeapot, "refused"}
 	}
 	s := &Service{Laptop: &laptop{}}
@@ -36,8 +36,15 @@ func TestEveryRowPassesAllowed(t *testing.T) {
 		body := ""
 		if r.Method == http.MethodPost {
 			body = `{"action":"` + r.Action + `"`
-			for name := range fields(r.in) {
-				body += `,"` + name + `":"x"`
+			for name := range fields(r.in) { // input that passes: it is checked before the right
+				value := "x"
+				switch {
+				case name == "person":
+					value = bea
+				case name == "confirm" && r.Action == "delete":
+					value = "alpha"
+				}
+				body += `,"` + name + `":"` + value + `"`
 			}
 			body += "}"
 		}
@@ -55,8 +62,8 @@ func TestEveryRowPassesAllowed(t *testing.T) {
 	}
 
 	cluster(t, `*"get -o json namespaces"*) echo '{"items":[{"metadata":{"name":"alpha"}},{"metadata":{"name":"beta"}}]}';;`)
-	allowed = func(_ Person, r Route, ns string) error {
-		if r.Path == "/api/environments" && ns == "beta" {
+	allowed = func(_ Person, r Route, at where) error {
+		if r.Path == "/api/environments" && at.ns == "beta" {
 			return Problem{http.StatusForbidden, "not yours"}
 		}
 		return nil

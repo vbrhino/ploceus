@@ -755,6 +755,8 @@ Y
   local eve=66$R bob=67$R eves bobs
   # as_of <session> <path> [curl arguments]: the status of what that session asks.
   as_of() { local s=$1 path=$2; shift 2; curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $s" -H 'X-Ploceus: 1' "$@" "$base/api/$path"; }
+  # listed <session>: the names of the environments in its list.
+  listed() { curl -s -H "Authorization: Bearer $1" "$base/api/environments" | jq -r '.[].name' | sort | tr '\n' ' '; }
   start=$(begin "$base"); eves=$(redeem "$base" "$start" "$(approved "$start" "eve-$R:$eve")" | jq -r .session)
   is "a stranger can call nothing" "$(as_of "$eves" environments) $(as_of "$eves" jobs) $(as_of "$eves" people)" "403 403 403"
   start=$(begin "$base"); back=$(approved "$start" alice:1001); token=$(redeem "$base" "$start" "$back" | jq -r .session)
@@ -766,7 +768,7 @@ Y
   is "somebody new waits" "$(curl -s -H "Authorization: Bearer $bobs" "$base/api/me" | jq -r .state) $(as_of "$bobs" environments)" "waiting 403"
   is "and can't approve himself" "$(as_of "$bobs" "people/${bobs%%.*}" -d "$approval")" 403
   is "an admin approves him" "$(as_of "$token" "people/${bobs%%.*}" -d "$approval")" 200
-  is "and his session sees the environments, without a new sign-in" "$(curl -s -H "Authorization: Bearer $bobs" "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").owner")" alice
+  is "and his session sees the environments, without a new sign-in" "$(as_of "$bobs" environments) $(listed "$bobs")" "200 "
   # enter <name> <number>: a new sign-in of that account; its session, or why there is none.
   enter() { local began; began=$(begin "$base"); redeem "$base" "$began" "$(approved "$began" "$1:$2")"; }
   session() { enter "$1" "$2" | jq -r .session; }
@@ -885,6 +887,39 @@ Y
   is "of two who make it at once, one gets it" "$(printf '%s\n' "$first" "$second" | sort | tr '\n' ' ')$(labels "$race")" "200 502 gus-$R $winner $blue"
   is "one from before is nobody's to make again, and sleeps and wakes as before" \
     "$(post "$create") $(grep -c 'has no person' "$T/server-$R.reply") $(post '{"action":"sleep"}') $(post '{"action":"wake"}')" "502 1 200 200"
+  # Rights. Carol is put in the green team and makes an environment there; a Job of the blue one that never starts.
+  local theirs=theirs-$R job=d0000000000-$R
+  teamed "$token" "$green" member "$again" "carol-$R" >/dev/null
+  curl -s -o /dev/null -H "Authorization: Bearer $again" -H 'X-Ploceus: 1' -d "{\"action\":\"create\",\"team\":\"$green\"}" "$base/api/environments/$theirs"
+  kubectl -n ploceus-builds create job "$job" --image=busybox:1.37 --dry-run=client -o json -- true |
+    jq --arg ns "$made" --arg uid "$(kubectl get ns "$made" -o jsonpath='{.metadata.uid}')" \
+      '.spec.suspend=true | .metadata.labels={"ploceus.dev/environment":$ns,"ploceus.dev/environment-uid":$uid}' |
+    kubectl apply -f - >/dev/null || bad "a Job of $made"
+  local all_listed; all_listed=$(listed "$token" | tr ' ' '\n' | grep -cx "$theirs")
+  is "a member sees the environments of their team and no other, right after the global admin listed all" \
+    "$all_listed $(listed "$guss")" "1 $(printf '%s\n' "$made" "$race" "$same" | sort | tr '\n' ' ')"
+  # answer <session> <path> <name in it> [curl arguments]: body and status, with the name replaced.
+  answer() { curl -s -w ' %{http_code}' -H "Authorization: Bearer $1" -H 'X-Ploceus: 1' "${@:4}" "$base/api/$2" | sed "s/$3/X/g"; }
+  # as_one_that_is_not <path> <name> <one there is none of> [curl arguments]: whether both answer the same.
+  as_one_that_is_not() {
+    local hidden absent; hidden=$(answer "$again" "$1/$2" "$2" "${@:4}"); absent=$(answer "$again" "$1/$3" "$3" "${@:4}")
+    if [ "$hidden" = "$absent" ]; then echo -n "${hidden##* } "; else echo -n "$hidden and $absent "; fi
+  }
+  is "one of another team answers exactly as one that isn't there, for reading, changing and its Job" \
+    "$(as_one_that_is_not environments "$made" "gone-$R")$(as_one_that_is_not environments "$made" "gone-$R" -d '{"action":"sleep"}')$(as_one_that_is_not jobs "$job" "d1111111111-$R")$(as_of "$guss" "jobs/$job")" \
+    "404 404 404 200"
+  kubectl -n ploceus-builds delete job "$job" >/dev/null
+  # sleeps <session> <environment>: the status.
+  sleeps() { as_of "$1" "environments/$2" -d '{"action":"sleep"}'; }
+  is "a member can't change the environment of a teammate, and the owner can" "$(sleeps "$twins" "$same") $(sleeps "$guss" "$same")" "403 200"
+  teamed "$token" "$blue" admin "$twins" "gus-$R" >/dev/null
+  is "a team admin changes and keeps an environment of their team, and gets 404 for one of another team" \
+    "$(sleeps "$twins" "$same") $(as_of "$twins" "environments/$same" -d '{"action":"persist"}') $(as_of "$twins" "environments/$same" -d '{"action":"unpersist"}') $(sleeps "$twins" "$theirs")" \
+    "200 200 200 404"
+  teamed "$token" "$blue" drop "$guss" "gus-$R" >/dev/null
+  is "an owner who is taken out of the team sees nothing, and one without a team is only for the global admin" \
+    "$(as_of "$guss" "environments/$same") $(listed "$guss")$(as_of "$twins" "environments/$ns") $(as_of "$token" "environments/$ns")" "404 404 200"
+  $P env delete "$theirs" --yes >/dev/null; kubectl wait --for=delete "namespace/$theirs" --timeout=90s >/dev/null # its team goes below
   # removal <team>: the status.
   removal() { as_of "$token" "teams/$1" -d '{"action":"remove"}'; }
   is "a team with an environment stays, an empty one goes" \
@@ -925,8 +960,6 @@ Y
   keys() { fenced "$1" ploceus-person-keys "${@:2}"; }
   binds() { fenced "$developer" ploceus-person-rolebindings -n "$made" "$@"; }
   sources() { fenced "" ploceus-person-sources -n "$1" create -f - --dry-run=server; }
-  is "only pods get tokens in an environment with a person" \
-    "$(for who in "$developer" "" "$operator"; do keys "$who" -n "$made" create token developer; done)$(keys "" -n "$ns" create token developer)" "no no no yes "
   local forever='{"apiVersion":"v1","kind":"Secret","metadata":{"name":"forever","annotations":{"kubernetes.io/service-account.name":"developer"}},"type":"kubernetes.io/service-account-token"}'
   is "nobody makes a permanent token there, and an ordinary Secret is made" \
     "$(for who in "$developer" "" "$operator"; do keys "$who" -n "$made" create -f - --dry-run=server <<<"$forever"; done)$(keys "$developer" -n "$made" create secret generic probe --from-literal=a=b --dry-run=server)" "no no no yes "
@@ -965,13 +998,18 @@ spec:
       command: [sh, -c, "until kubectl get configmap greeting -o jsonpath='{.data.word}'; do sleep 1; done; echo; sleep 99999"]
 Y
   until_is "an app with its own account, role and binding reads with the token of its pod" "kubectl -n $made logs app | tail -1" hello 90
+  local bound; bound=$(keys "$developer" -n "$made" create token app --bound-object-kind Pod --bound-object-name app --bound-object-uid "$(kubectl -n "$made" get pod app -o jsonpath='{.metadata.uid}')")
+  is "only pods get tokens in an environment with a person" \
+    "$(for who in "$developer" "" "$operator"; do keys "$who" -n "$made" create token developer; done)$bound$(keys "" -n "$ns" create token developer)" "no no no no yes "
   # binding <subject>: whether the developer may bind it.
   binding() { echo "{\"apiVersion\":\"rbac.authorization.k8s.io/v1\",\"kind\":\"RoleBinding\",\"metadata\":{\"name\":\"probe\"},\"roleRef\":{\"apiGroup\":\"rbac.authorization.k8s.io\",\"kind\":\"ClusterRole\",\"name\":\"view\"},\"subjects\":[$1]}" | binds create -f - --dry-run=server; }
   local app="{\"kind\":\"ServiceAccount\",\"name\":\"app\"" outside='"apiGroup":"rbac.authorization.k8s.io"'
   local mine="$app,\"namespace\":\"$made\"}" short="$app}" theirs="$app,\"namespace\":\"$ns\"}"
   local user="{\"kind\":\"User\",$outside,\"name\":\"somebody\"}" group="{\"kind\":\"Group\",$outside,\"name\":\"system:authenticated\"}"
+  local add="[{\"op\":\"add\",\"path\":\"/subjects/-\",\"value\":$user}]" added
+  added=$(binds patch rolebinding app --type=json -p "$add" --dry-run=server)
   is "a binding there is only for accounts of that environment" \
-    "$(for subject in "$mine" "$short" "$theirs" "$user" "$group"; do binding "$subject"; done)" "yes yes no no no "
+    "$(for subject in "$mine" "$short" "$theirs" "$user" "$group"; do binding "$subject"; done)$added" "yes yes no no no no "
   is "the bindings of Ploceus stay as they are, and an own one goes" \
     "$(binds annotate rolebinding developer probe=x --dry-run=server)$(binds delete rolebinding developer --dry-run=server)$(binds delete rolebinding ploceus-server --dry-run=server)$(binds create rolebinding ploceus-people --clusterrole=view --serviceaccount="$made:app" --dry-run=server)$(binds delete rolebinding app --dry-run=server)" "no no no no yes "
   # For real: --raw has no dry run, and "delete --all" goes one by one.
@@ -988,8 +1026,9 @@ Y
   local extract='"dataFrom":[{"extract":{"key":"demo-token"}}]' other='"dataFrom":[{"extract":{"key":"another"}}]'
   local find='"dataFrom":[{"find":{"name":{"regexp":".*"}}}]'
   local generator='"dataFrom":[{"sourceRef":{"generatorRef":{"apiVersion":"generators.external-secrets.io/v1alpha1","kind":"Password","name":"probe"}}}]'
+  local elsewhere='"data":[{"secretKey":"a","remoteRef":{"key":"demo-token"},"sourceRef":{"storeRef":{"kind":"ClusterSecretStore","name":"another"}}}]'
   is "an ExternalSecret there names only keys of the settings, in their store" \
-    "$(secret "$named")$(secret "$extract")$(secret "$unnamed")$(secret "$other")$(secret "$named" another)$(secret "$find")$(secret "$generator")" "yes yes no no no no no "
+    "$(secret "$named")$(secret "$extract")$(secret "$unnamed")$(secret "$other")$(secret "$named" another)$(secret "$find")$(secret "$generator")$(secret "$elsewhere")" "yes yes no no no no no no "
   local store='{"apiVersion":"external-secrets.io/v1","kind":"SecretStore","metadata":{"name":"probe"},"spec":{"provider":{"fake":{"data":[{"key":"a","value":"b"}]}}}}'
   local push='{"apiVersion":"external-secrets.io/v1alpha1","kind":"PushSecret","metadata":{"name":"probe"},"spec":{"secretStoreRefs":[{"kind":"ClusterSecretStore","name":"demo-vault"}],"selector":{"secret":{"name":"probe"}},"data":[{"match":{"secretKey":"a","remoteRef":{"remoteKey":"b"}}}]}}'
   is "no secret store of its own and no pushed secrets there, as there may be without a person" \
@@ -1444,7 +1483,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=74 fetch=6 jobs=28 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=79 fetch=6 jobs=28 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

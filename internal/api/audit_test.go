@@ -285,7 +285,7 @@ func TestARefusalIsLogged(t *testing.T) {
 	calls := cluster(t)
 	was := allowed
 	t.Cleanup(func() { allowed = was })
-	allowed = func(Person, Route, string) error { return Problem{http.StatusForbidden, "not yours"} }
+	allowed = func(Person, Route, where) error { return Problem{http.StatusForbidden, "not yours"} }
 	log := &notes{}
 	res := post(signed(&Service{Audit: log}), "alpha", `{"action":"restart","workload":"web"}`)
 	want := audit.Entry{Who: "bea", ID: bea, Checked: true, Action: "restart", Env: "alpha", What: "web", Outcome: "refused"}
@@ -302,7 +302,7 @@ func TestWhatCanNeverHappenIsNotLogged(t *testing.T) {
 	log := &notes{}
 	s := eveSees(signed(&Service{Audit: log}), "create")
 	for _, refuse := range []bool{false, true} {
-		allowed = func(Person, Route, string) error {
+		allowed = func(Person, Route, where) error {
 			if refuse {
 				return Problem{http.StatusForbidden, "not yours"}
 			}

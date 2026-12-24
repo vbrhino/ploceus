@@ -9,14 +9,15 @@ import (
 	"strings"
 
 	"github.com/vbrhino/ploceus/internal/audit"
+	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/people"
 )
 
 // Person is who asks: the key and the name of whoever signed in. On a laptop there is no sign-in, and both are empty.
 type Person struct {
 	Key, Login   string
-	State, Since string // of who isn't approved: their state, and since when they asked
-	Admin        bool   // a global admin; on a laptop whoever it is
+	State, Since string       // of who isn't approved: their state, and since when they asked
+	Actor        people.Actor // as the table takes them: empty of who isn't approved; on a laptop whoever it is may all
 }
 
 // asked is what a function of the table needs to know of the request.
@@ -44,8 +45,8 @@ func (noLog) End(string, audit.Entry)           {}
 func (noLog) Refused(audit.Entry)               {}
 func (noLog) Note(audit.Entry)                  {}
 
-// enter runs one request: who, may they, can it happen, write it down, do it. Mux reaches no function of the table
-// without passing here. Without a session nothing is said about what was asked: not even whether it can be read.
+// enter runs one request: who, can it be read, where is it, may they, write it down, do it. Mux reaches no function of the
+// table without passing here. Without a session nothing is said about what was asked: not even whether it can be read.
 func enter(rows []Route, r *http.Request) (any, error) {
 	// The strictest of the rows that share a path, before the body says which one is meant.
 	need := slices.MinFunc(rows, func(a, b Route) int { return cmp.Compare(a.Who, b.Who) })
@@ -64,17 +65,11 @@ func enter(rows []Route, r *http.Request) (any, error) {
 	ns := r.PathValue("ns")
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	ctx := context.WithValue(r.Context(), askedKey{}, asked{who, row, r.Host, token})
-	if refusal == nil {
-		refusal = allowed(who, row, ns)
+	at, wrong := where{ns: ns}, error(nil)
+	if refusal == nil || row.log != nil { // for who is refused anyway the place is only asked to write it down
+		at, wrong = c.possible(ctx, ns)
 	}
-	if refusal != nil {
-		// Only what could happen is written down, or names that lead nowhere push the rest out of the log.
-		if row.log != nil && c.possible(ctx) == nil {
-			row.log.Refused(entryOf(who, row, ns, c))
-		}
-		return nil, refusal
-	}
-	if err := c.possible(ctx); err != nil {
+	if err := ruling(who, refusal, row, at, wrong, entryOf(who, row, ns, c)); err != nil {
 		return nil, err
 	}
 	if c.hold != nil {
@@ -84,26 +79,59 @@ func enter(rows []Route, r *http.Request) (any, error) {
 		}
 		defer release()
 	}
+	if c.fresh != nil {
+		// The wait can have been long: the person, the place and the right are read once more.
+		now, refusal := need.door(r, need.Who)
+		at, wrong = c.fresh(ctx)
+		c.team = at.Team
+		if err := ruling(now, refusal, row, at, wrong, entryOf(who, row, ns, c)); err != nil {
+			return nil, err
+		}
+		who = now
+		ctx = context.WithValue(ctx, askedKey{}, asked{who, row, r.Host, token})
+	}
 	if row.log == nil {
 		return c.run(ctx)
 	}
 	return logged(ctx, row.log, entryOf(who, row, ns, c), c.run)
 }
 
-// possible is what can be told before anything happens: the input, and whether what the path names is there. A team that
-// the request names goes before the one that was found.
-func (c *call) possible(ctx context.Context) error {
+// ruling says why a request goes no further. In this order: the refusal of the door, an error of the place, the right,
+// and only then that there is nothing at that place, so that hidden and absent go the same way.
+func ruling(who Person, refusal error, row Route, at where, wrong error, entry audit.Entry) error {
+	if refusal == nil {
+		var p Problem
+		if wrong != nil && (!errors.As(wrong, &p) || p.Status != http.StatusNotFound) {
+			return wrong
+		}
+		refusal = allowed(who, row, at)
+	}
+	if refusal == nil {
+		return wrong
+	}
+	// Only what could happen is written down, or names that lead nowhere push the rest out of the log.
+	if row.log != nil && wrong == nil {
+		row.log.Refused(entry)
+	}
+	return refusal
+}
+
+// possible is what can be told before anything happens: the input, and where what the path names is. A team that the
+// request names goes into the log before the one that was found.
+func (c *call) possible(ctx context.Context, ns string) (where, error) {
+	at := where{ns: ns}
 	if c.check != nil {
 		if err := c.check(); err != nil {
-			return err
+			return at, err
 		}
 	}
-	if c.there != nil {
-		found, err := c.there(ctx)
-		c.team = cmp.Or(c.team, found)
-		return err
+	if c.there == nil {
+		return at, nil
 	}
-	return nil
+	found, team, err := c.there(ctx)
+	found.ns = ns
+	c.team = cmp.Or(c.team, team)
+	return found, err
 }
 
 func entryOf(who Person, row Route, ns string, c call) audit.Entry {
@@ -126,11 +154,62 @@ func logged(ctx context.Context, log Log, e audit.Entry, run func(context.Contex
 	return v, err
 }
 
-// allowed is the only place that decides about rights. Whoever the door let in may do everything, apart from what takes
-// a global admin. It is a variable for the test that proves that nothing goes around it.
-var allowed = func(who Person, row Route, _ string) error {
-	if row.GlobalAdmin && !who.Admin {
-		return Problem{http.StatusForbidden, people.OnlyAdmins}
+// where is the place of what a request is about.
+type where struct {
+	ns    string
+	owner string // the name on the label, for a refusal
+	people.Spot
+}
+
+// whereIs reads the place of an environment. A namespace that is none has no person and no team.
+func whereIs(n kube.Namespace) where {
+	at := where{ns: n.Metadata.Name}
+	if n.Managed() {
+		labels := n.Metadata.Labels
+		at.owner, at.Spot = labels[kube.OwnerLabel], people.SpotOf(labels[kube.PersonLabel], labels[kube.TeamLabel], n.Metadata.Annotations[kube.SharedAnnotation])
 	}
-	return nil
+	return at
+}
+
+// allowed is the only place that decides about rights, for a request and for each thing that it gives. It is a variable
+// for the test that proves that nothing goes around it.
+var allowed = func(who Person, row Route, at where) error {
+	switch row.Right {
+	case people.RightSee, people.RightChange, people.RightOwn, people.RightTimes:
+		// Who may not see an environment hears the same about every one that they ask for, also one that isn't there.
+		if !people.May(who.Actor, people.RightSee, at.Spot) {
+			return noEnvironment(at.ns)
+		}
+	}
+	if people.May(who.Actor, row.Right, at.Spot) {
+		return nil
+	}
+	return Problem{http.StatusForbidden, whyNot(row.Right, at)}
+}
+
+// whyNot says whom to ask.
+func whyNot(right people.Right, at where) string {
+	switch right {
+	case people.RightCreate:
+		return people.NotInTeam(at.Team)
+	case people.RightChange:
+		return "environment " + at.ns + " is of " + at.owner + ": ask them to share it with you, or an admin of team " + at.Team
+	case people.RightOwn:
+		return "only the owner of environment " + at.ns + " and the admins of team " + at.Team + " may do that"
+	case people.RightTimes:
+		return "only an admin of team " + at.Team + " decides whether environment " + at.ns + " is kept"
+	case people.RightPeopleList:
+		return "only admins may see who is let in"
+	case people.RightNone:
+		return "nobody may do that"
+	}
+	return people.OnlyAdmins
+}
+
+// can asks allowed about one thing that a request gives, or one thing more.
+func can(ctx context.Context, right people.Right, at where) error {
+	a, _ := ctx.Value(askedKey{}).(asked)
+	row := a.route
+	row.Right = right
+	return allowed(a.who, row, at)
 }

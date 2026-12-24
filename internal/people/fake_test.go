@@ -32,6 +32,8 @@ type cluster struct {
 	Meanwhile   map[int]map[string]stored // somebody else's objects, there just before the nth write
 	Hold        string                    // a write of this kind waits until the test lets it go
 	Used        []string                  // environments of team blue
+	Going       []string                  // those of them that are being deleted
+	Appear      []string                  // made in team blue with the first write
 }
 
 // The test binary is the fake: linked as kubectl, helm or docker.
@@ -152,8 +154,15 @@ func fakeKubectl(dir string, args []string) int {
 		if team != "blue" {
 			c.Used = nil
 		}
+		if team == "blue" && c.Writes > 0 {
+			c.Used = append(c.Used, c.Appear...)
+		}
 		for _, name := range c.Used { // one that is being deleted is still there
-			items = append(items, map[string]any{"metadata": map[string]any{"name": name, "deletionTimestamp": "2001-02-03T04:05:06Z"}})
+			meta := map[string]any{"name": name}
+			if slices.Contains(c.Going, name) {
+				meta["deletionTimestamp"] = "2001-02-03T04:05:06Z"
+			}
+			items = append(items, map[string]any{"metadata": meta})
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"items": items})
 		return 0

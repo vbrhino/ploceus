@@ -2,9 +2,10 @@
 
 The web UI asks it, on `127.0.0.1` only, on your machine or through `ploceus ui --cluster`; the code is [internal/api](../internal/api).
 A POST carries the header `X-Ploceus: 1` and a JSON body whose `action` picks the row; a field that the row does not list is refused.
-An error is its reason as plain text: 400 for a request that is refused, 403 without the header, for another host, or for an environment that the server in the cluster may not look into, 404 for a job, a repository to deploy or, on the server, an environment that is not there, 409 for what is blocked or busy, or what the server can't do and somebody does on their own machine (marked `laptop`), 503 when the server in the cluster can't write its audit log, so that it changes nothing, and 502 for everything else.
+An error is its reason as plain text: 400 for a request that is refused, 403 without the header, for another host, for an environment that the server in the cluster may not look into, or for what the row's right doesn't give who asks, 404 for a job, a repository to deploy or, on the server, an environment that is not there or that who asks may not see, 409 for what is blocked or busy, or what the server can't do and somebody does on their own machine (marked `laptop`), 503 when the server in the cluster can't write its audit log, so that it changes nothing, and 502 for everything else.
 That last one is a failed cluster or tool, but also some mistakes of who asks, such as an unknown repository in `branches` or a malformed namespace when an environment or its logs are read.
 On the server, every change of a row marked `changes` is in the [audit log](guide.md#one-address-for-a-team).
+On the server, the marks of a row name the right that it takes: [the guide](guide.md#who-may-do-what) says who has it, and `may.go` in [internal/people](../internal/people) decides it. On your own machine, rows take none.
 
 <!-- generated from internal/api: don't edit below -->
 
@@ -22,34 +23,34 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `POST /api/people/{key}` | `refuse` | path `key`; body `login` | empty object | changes, global admin | Refuse who waits; they can ask again after 14 days |
 | `POST /api/people/{key}` | `block` | path `key`; body `login`, `confirm` | [Reach](#reach) | changes, global admin | End the sessions of a person and let them in no more; confirm repeats their name |
 | `POST /api/people/{key}` | `unblock` | path `key`; body `login` | empty object | changes, global admin | Let in who was blocked |
-| `GET /api/teams` |  |  | list of [Team](#team) | global admin | Every team, with who is in it |
+| `GET /api/teams` |  |  | list of [Team](#team) | each | The teams that you are in, with who is in them; a global admin gets every team |
 | `POST /api/teams/{team}` | `make` | path `team`; body `person`, `login` | empty object | changes, global admin | Make a team, with its first admin |
 | `POST /api/teams/{team}` | `admin` | path `team`; body `person`, `login` | empty object | changes, global admin | Make somebody an admin of a team |
 | `POST /api/teams/{team}` | `member` | path `team`; body `person`, `login` | empty object | changes, global admin | Make somebody a member of a team |
 | `POST /api/teams/{team}` | `drop` | path `team`; body `person`, `login` | empty object | changes, global admin | Take somebody out of a team |
 | `POST /api/teams/{team}` | `remove` | path `team` | empty object | changes, global admin | Remove a team that has no environments |
-| `GET /api/catalog` |  |  | list of [Item](#item) |  | Repositories that can be deployed |
-| `GET /api/branches` |  | query `repo` | list of string | laptop | Branches of a repository |
-| `GET /api/environments` |  |  | list of [Summary](#summary) |  | All environments |
-| `GET /api/environments/{ns}` |  | path `ns` | [Environment](#environment) |  | What runs in an environment, and whether it is on localhost |
-| `GET /api/environments/{ns}/logs/{name}` |  | path `ns`, `name` | [Output](#output) |  | Last log lines of a workload |
-| `GET /api/environments/{ns}/yaml/{kind}/{name}` |  | path `ns`, `kind`, `name` | [Output](#output) |  | YAML of a workload or a volume, never of a secret |
-| `GET /api/environments/{ns}/deploylog/{repo}` |  | path `ns`, `repo` | [Output](#output) |  | Output of the last deploy of a repository: that of this machine, on the server that of the Job of its last deploy, empty when that ran elsewhere |
-| `POST /api/environments/{ns}` | `create` | path `ns`; body `owner` (may be left out), `team` (may be left out) | [Output](#output) | changes | Create the environment; on the server in a team, on your own machine for an owner |
-| `POST /api/environments/{ns}` | `persist` | path `ns` | [Output](#output) | changes | Never sleep or delete it |
-| `POST /api/environments/{ns}` | `unpersist` | path `ns` | [Output](#output) | changes | Let it sleep and be deleted again |
-| `POST /api/environments/{ns}` | `extend` | path `ns` | [Output](#output) | changes | Call off an announced deletion |
-| `POST /api/environments/{ns}` | `sleep` | path `ns` | [Output](#output) | changes | Stop everything; volumes stay |
-| `POST /api/environments/{ns}` | `wake` | path `ns`; body `repo` (may be left out) | [Output](#output) | changes | Queue what sleeps to start |
-| `POST /api/environments/{ns}` | `restart` | path `ns`; body `workload` | [Output](#output) | changes | Restart a workload |
-| `POST /api/environments/{ns}` | `connect` | path `ns` | empty object | changes, laptop | Put every service on localhost |
-| `POST /api/environments/{ns}` | `disconnect` | path `ns` | empty object | changes, laptop | Take its services off localhost again |
-| `POST /api/environments/{ns}` | `deploy` | path `ns`; body `repo`, `ref` (may be left out) | [Started](#started) | changes | Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job |
-| `POST /api/environments/{ns}` | `destroy` | path `ns`; body `repo`, `confirm` | [Started](#started) | changes | Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job |
-| `POST /api/environments/{ns}` | `cancel` | path `ns`; body `job` | empty object | changes | Stop a deploy or a removal that runs, after the step it is in, or one that waits |
-| `POST /api/environments/{ns}` | `delete` | path `ns`; body `confirm` | [Output](#output) | changes | Delete the environment; confirm repeats its name |
-| `GET /api/jobs` |  |  | list of [Job](#job) |  | Deploys and removals that go on, and the last ones that ended: those started here, on the server those of every environment |
-| `GET /api/jobs/{id}` |  | path `id`; query `from` (integer) | [JobLog](#joblog) |  | Output of one job from a position on |
+| `GET /api/catalog` |  |  | list of [Item](#item) | each | Repositories that can be deployed |
+| `GET /api/branches` |  | query `repo` | list of string | laptop, each | Branches of a repository |
+| `GET /api/environments` |  |  | list of [Listed](#listed) | each | The environments that you may see |
+| `GET /api/environments/{ns}` |  | path `ns` | [Environment](#environment) | see | What runs in an environment, and whether it is on localhost |
+| `GET /api/environments/{ns}/logs/{name}` |  | path `ns`, `name` | [Output](#output) | see | Last log lines of a workload |
+| `GET /api/environments/{ns}/yaml/{kind}/{name}` |  | path `ns`, `kind`, `name` | [Output](#output) | see | YAML of a workload or a volume, never of a secret |
+| `GET /api/environments/{ns}/deploylog/{repo}` |  | path `ns`, `repo` | [Output](#output) | see | Output of the last deploy of a repository: that of this machine, on the server that of the Job of its last deploy, empty when that ran elsewhere |
+| `POST /api/environments/{ns}` | `create` | path `ns`; body `owner` (may be left out), `team` (may be left out) | [Output](#output) | changes, create | Create the environment; on the server in a team, on your own machine for an owner |
+| `POST /api/environments/{ns}` | `persist` | path `ns` | [Output](#output) | changes, times | Never sleep or delete it |
+| `POST /api/environments/{ns}` | `unpersist` | path `ns` | [Output](#output) | changes, times | Let it sleep and be deleted again |
+| `POST /api/environments/{ns}` | `extend` | path `ns` | [Output](#output) | changes, change | Call off an announced deletion |
+| `POST /api/environments/{ns}` | `sleep` | path `ns` | [Output](#output) | changes, change | Stop everything; volumes stay |
+| `POST /api/environments/{ns}` | `wake` | path `ns`; body `repo` (may be left out) | [Output](#output) | changes, change | Queue what sleeps to start |
+| `POST /api/environments/{ns}` | `restart` | path `ns`; body `workload` | [Output](#output) | changes, change | Restart a workload |
+| `POST /api/environments/{ns}` | `connect` | path `ns` | empty object | changes, laptop, change | Put every service on localhost |
+| `POST /api/environments/{ns}` | `disconnect` | path `ns` | empty object | changes, laptop, change | Take its services off localhost again |
+| `POST /api/environments/{ns}` | `deploy` | path `ns`; body `repo`, `ref` (may be left out) | [Started](#started) | changes, change | Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job |
+| `POST /api/environments/{ns}` | `destroy` | path `ns`; body `repo`, `confirm` | [Started](#started) | changes, change | Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job |
+| `POST /api/environments/{ns}` | `cancel` | path `ns`; body `job` | empty object | changes, change | Stop a deploy or a removal that runs, after the step it is in, or one that waits |
+| `POST /api/environments/{ns}` | `delete` | path `ns`; body `confirm` | [Output](#output) | changes, own | Delete the environment; confirm repeats its name |
+| `GET /api/jobs` |  |  | list of [Job](#job) | each | Deploys and removals that go on, and the last ones that ended: those started here, on the server those of the environments that you may see |
+| `GET /api/jobs/{id}` |  | path `id`; query `from` (integer) | [JobLog](#joblog) | each | Output of one job from a position on |
 
 ### Place
 
@@ -80,6 +81,7 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `since` | string | may be left out; when they asked to be let in |
 | `team` | string | may be left out; of who is waiting, the team that they ask for |
 | `teams` | list of string | may be left out; of who is waiting and of a global admin every team, of who is approved those they are in; nothing for anybody else |
+| `admin` | boolean | may be left out; a global admin |
 
 ### Applicant
 
@@ -107,7 +109,7 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | Field | Type | |
 |---|---|---|
 | `name` | string |  |
-| `members` | list of [Teammate](#teammate) | those who are approved or blocked, by name |
+| `members` | list of [Teammate](#teammate) | those who are approved, and for who decides about the team those who are blocked, by name |
 
 ### Item
 
@@ -122,7 +124,7 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `branch` | string | may be left out; the one that the catalog of the server proposes |
 | `blocker` | string |  |
 
-### Summary
+### Listed
 
 | Field | Type | |
 |---|---|---|
@@ -133,6 +135,9 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `persistent` | boolean |  |
 | `deleteAt` | string | only when announced |
 | `volumes` | integer | counted only when announced |
+| `team` | string | may be left out; on the server |
+| `may` | list of string | may be left out; on the server: of change, own and times what who asks may; empty: they may only look |
+| `shared` | list of [Sharer](#sharer) | may be left out; with whom it is shared, for who may delete it |
 
 ### Environment
 
@@ -193,6 +198,13 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `name` | string |  |
 | `role` | string | one of member, admin |
 | `blocked` | boolean | may be left out |
+
+### Sharer
+
+| Field | Type | |
+|---|---|---|
+| `key` | string |  |
+| `name` | string |  |
 
 ### Applied
 

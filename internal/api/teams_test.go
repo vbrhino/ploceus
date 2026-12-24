@@ -39,7 +39,11 @@ func TestARefusedChangeHasItsTeam(t *testing.T) {
 	cluster(t)
 	was := allowed
 	t.Cleanup(func() { allowed = was })
-	allowed = func(Person, Route, string) error { return Problem{http.StatusForbidden, "not yours"} }
+	var looked string // the team of the place, which is the one asked for and not always that of the entry
+	allowed = func(_ Person, _ Route, at where) error {
+		looked = at.Team
+		return Problem{http.StatusForbidden, "not yours"}
+	}
 	for name, c := range map[string]struct {
 		body, state, asked, want string
 	}{
@@ -58,8 +62,12 @@ func TestARefusedChangeHasItsTeam(t *testing.T) {
 			d.People[eve] = p
 		})
 		res := send(s, change{"/api/people/" + eve, c.body})
-		if res.Code != 403 || len(log.entries) != 1 || log.entries[0].Team != c.want {
-			t.Errorf("%s: %d %s %+v", name, res.Code, res.Body, log.entries)
+		place := "" // of who doesn't wait, the team that they asked for counts for no right
+		if c.state == people.Waiting && c.asked == "blue" {
+			place = "blue"
+		}
+		if res.Code != 403 || len(log.entries) != 1 || log.entries[0].Team != c.want || looked != place {
+			t.Errorf("%s: %d %s %+v, place %q", name, res.Code, res.Body, log.entries, looked)
 		}
 	}
 	log := &notes{}
@@ -73,8 +81,8 @@ func TestARefusedChangeHasItsTeam(t *testing.T) {
 // Catches: an entry with the team that was found in place of the one that the request names.
 func TestTheTeamOfTheRequestGoesFirst(t *testing.T) {
 	for asked, want := range map[string]string{"blue": "blue", "": "green"} {
-		c := call{team: asked, there: func(context.Context) (string, error) { return "green", nil }}
-		if err := c.possible(t.Context()); err != nil || c.team != want {
+		c := call{team: asked, there: func(context.Context) (where, string, error) { return where{}, "green", nil }}
+		if _, err := c.possible(t.Context(), ""); err != nil || c.team != want {
 			t.Errorf("%q: %q %v", asked, c.team, err)
 		}
 	}
@@ -114,7 +122,7 @@ func TestMeNamesTheTeamsOfWhoAsks(t *testing.T) {
 		admin bool
 		want  string
 	}{
-		"global admin": {people.Approved, true, `{"login":"carl","teams":["blue","green"]}`},
+		"global admin": {people.Approved, true, `{"login":"carl","teams":["blue","green"],"admin":true}`},
 		"member":       {people.Approved, false, `{"login":"carl","teams":["blue"]}`},
 		"refused":      {people.Refused, false, `"state":"refused"`},
 		"blocked":      {people.Blocked, false, `"state":"blocked"`},
@@ -142,7 +150,7 @@ func TestMeNamesTheTeamsOfWhoAsks(t *testing.T) {
 		d.People[bea] = p
 		d.Admins = map[string]bool{"carl": true}
 	}), "GET", "/api/me", "", "Bearer "+token)
-	if want := `"team":"green","teams":["blue","green"]`; res.Code != 200 || !strings.Contains(res.Body.String(), want) {
+	if want := `"team":"green","teams":["blue","green"]}`; res.Code != 200 || !strings.Contains(res.Body.String(), want) {
 		t.Errorf("waiting: %d %s", res.Code, res.Body)
 	}
 }
@@ -241,6 +249,21 @@ func TestTheListOfTeams(t *testing.T) {
 		team.Blocked = map[string]string{"hal": people.TeamAdmin}
 		d.Teams["blue"] = team
 	})
+	// Who is in a team sees that one; who decides about it sees who is blocked, too.
+	d, err := s.People.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, role := range map[string]string{"a member": people.Member, "a team admin": people.TeamAdmin} {
+		delete(d.Admins, bea)
+		d.Admins["dora"], d.Teams["blue"].Roles[bea] = true, role
+		body := bare(s, "GET", "/api/teams", "", "Bearer "+token).Body.String()
+		if !strings.HasPrefix(body, `[{"name":"blue"`) || strings.Contains(body, "green") || strings.Contains(body, "hal") != (role == people.TeamAdmin) {
+			t.Errorf("%s: %s", name, body)
+		}
+	}
+	d.Admins[bea], d.Teams["blue"].Roles[bea] = true, people.TeamAdmin
+	delete(d.Admins, "dora")
 	res := bare(s, "GET", "/api/teams", "", "Bearer "+token)
 	members := `{"key":"` + bea + `","name":"bea","role":"admin"},{"key":"carl","name":"carl","role":"member"}`
 	for _, name := range more {

@@ -26,6 +26,10 @@ type Summary struct {
 	Persistent  bool   `json:"persistent"`
 	DeleteAt    string `json:"deleteAt" doc:"only when announced"`
 	Volumes     int    `json:"volumes" doc:"counted only when announced"`
+	// The server filters by these; they are never sent.
+	PersonLabel string `json:"-"`
+	TeamLabel   string `json:"-"`
+	SharedWith  string `json:"-"`
 }
 
 // Environments lists what the admin can see, without what is being deleted.
@@ -44,7 +48,8 @@ func Environments(k kube.Cluster) ([]Summary, error) {
 		if n.Metadata.DeletionTimestamp != nil {
 			continue
 		}
-		e := Summary{Name: n.Metadata.Name, Owner: n.Metadata.Labels[kube.OwnerLabel], Persistent: n.Metadata.Labels[kube.KeepLabel] == "true"}
+		e := Summary{Name: n.Metadata.Name, Owner: n.Metadata.Labels[kube.OwnerLabel], Persistent: n.Metadata.Labels[kube.KeepLabel] == "true",
+			PersonLabel: n.Metadata.Labels[kube.PersonLabel], TeamLabel: n.Metadata.Labels[kube.TeamLabel], SharedWith: n.Metadata.Annotations[kube.SharedAnnotation]}
 		if times, wrong := p.Of(n); wrong == nil {
 			e.SleepAfter, e.DeleteAfter = lifetime.Period(times.SleepAfter), lifetime.Period(times.DeleteAfter)
 		}

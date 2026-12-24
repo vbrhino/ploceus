@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -38,61 +39,64 @@ type Service struct {
 // Routes is every path of the API.
 func (s *Service) Routes() []Route {
 	const environment = "/api/environments/{ns}"
-	get := func(path, about string) Route { return Route{Method: http.MethodGet, Path: path, About: about} }
-	post := func(action, about string) Route {
-		return Route{Method: http.MethodPost, Path: environment, Action: action, About: about, Changes: true}
+	get := func(right people.Right, path, about string) Route {
+		return Route{Method: http.MethodGet, Path: path, About: about, Right: right}
+	}
+	post := func(right people.Right, action, about string) Route {
+		return Route{Method: http.MethodPost, Path: environment, Action: action, About: about, Changes: true, Right: right}
 	}
 	onLaptop := func(r Route) Route { r.Laptop = true; return r }
 	open := func(who Access, r Route) Route { r.Who = who; return r }
-	admins := func(r Route) Route { r.GlobalAdmin = true; return r }
 	decision := func(action, about string) Route {
-		return Route{Method: http.MethodPost, Path: "/api/people/{key}", Action: action, About: about, Changes: true}
+		return Route{Method: http.MethodPost, Path: "/api/people/{key}", Action: action, About: about, Changes: true, Right: people.RightGlobal}
 	}
-	signing := func(path, about string) Route { return Route{Method: http.MethodPost, Path: path, About: about} }
+	signing := func(path, about string) Route {
+		return Route{Method: http.MethodPost, Path: path, About: about, Right: people.RightOpen}
+	}
 	teamed := func(action, about string) Route {
-		return Route{Method: http.MethodPost, Path: "/api/teams/{team}", Action: action, About: about, Changes: true}
+		return Route{Method: http.MethodPost, Path: "/api/teams/{team}", Action: action, About: about, Changes: true, Right: people.RightGlobal}
 	}
 	rows := []Route{
-		route(open(Anybody, get("/api/place", "Where this runs, and what works there")), s.place),
+		route(open(Anybody, get(people.RightOpen, "/api/place", "Where this runs, and what works there")), s.place),
 		route(open(Anybody, signing("/api/login", "Start a sign-in: the address of the provider, and a key that the browser keeps")), s.signIn),
 		route(open(Anybody, signing("/api/session", "End a sign-in with what the provider gave: the token of a session")), s.newSession),
 		route(open(SignedIn, signing("/api/signout", "End the session")), s.signOut),
-		route(open(SignedIn, get("/api/me", "Who is signed in")), s.me),
+		route(open(SignedIn, get(people.RightOpen, "/api/me", "Who is signed in")), s.me),
 		route(open(SignedIn, signing("/api/me", "Pick the team that you ask for, while you wait")), s.pickTeam),
-		route(admins(get("/api/people", "Who waits to be let in, the longest first")), s.waiting),
-		route(admins(get("/api/people/decided", "Who doesn't wait: approved, refused and blocked, by name")), s.others),
-		route(admins(decision("approve", "Let in who waits or was refused")), s.approve),
-		route(admins(decision("refuse", "Refuse who waits; they can ask again after 14 days")), s.refuse),
-		route(admins(decision("block", "End the sessions of a person and let them in no more; confirm repeats their name")), s.block),
-		route(admins(decision("unblock", "Let in who was blocked")), s.unblock),
-		route(admins(get("/api/teams", "Every team, with who is in it")), s.teams),
-		route(admins(teamed(people.Make, "Make a team, with its first admin")), s.changeTeam(people.Make)),
-		route(admins(teamed(people.MakeAdmin, "Make somebody an admin of a team")), s.changeTeam(people.MakeAdmin)),
-		route(admins(teamed(people.MakeMember, "Make somebody a member of a team")), s.changeTeam(people.MakeMember)),
-		route(admins(teamed(people.Drop, "Take somebody out of a team")), s.changeTeam(people.Drop)),
-		route(admins(teamed(people.Remove, "Remove a team that has no environments")), s.removeTeam),
-		route(get("/api/catalog", "Repositories that can be deployed"), s.catalog),
-		route(onLaptop(get("/api/branches", "Branches of a repository")), s.branches),
-		route(get("/api/environments", "All environments"), s.environments),
-		route(get(environment, "What runs in an environment, and whether it is on localhost"), s.environment),
-		route(get(environment+"/logs/{name}", "Last log lines of a workload"), s.logs),
-		route(get(environment+"/yaml/{kind}/{name}", "YAML of a workload or a volume, never of a secret"), s.yaml),
-		route(get(environment+"/deploylog/{repo}", "Output of the last deploy of a repository: that of this machine, on the server that of the Job of its last deploy, empty when that ran elsewhere"), s.deployLog),
-		route(post("create", "Create the environment; on the server in a team, on your own machine for an owner"), s.create),
-		route(post("persist", "Never sleep or delete it"), s.persist(true)),
-		route(post("unpersist", "Let it sleep and be deleted again"), s.persist(false)),
-		route(post("extend", "Call off an announced deletion"), s.extend),
-		route(post("sleep", "Stop everything; volumes stay"), s.sleep),
-		route(post("wake", "Queue what sleeps to start"), s.wake),
-		route(post("restart", "Restart a workload"), s.restart),
-		route(onLaptop(post("connect", "Put every service on localhost")), s.link(true)),
-		route(onLaptop(post("disconnect", "Take its services off localhost again")), s.link(false)),
-		route(post("deploy", "Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job"), s.deploy),
-		route(post("destroy", "Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job"), s.destroy),
-		route(post("cancel", "Stop a deploy or a removal that runs, after the step it is in, or one that waits"), s.cancel),
-		route(post("delete", "Delete the environment; confirm repeats its name"), s.remove),
-		route(get("/api/jobs", "Deploys and removals that go on, and the last ones that ended: those started here, on the server those of every environment"), s.listJobs),
-		route(get("/api/jobs/{id}", "Output of one job from a position on"), s.jobLog),
+		route(get(people.RightGlobal, "/api/people", "Who waits to be let in, the longest first"), s.waiting),
+		route(get(people.RightGlobal, "/api/people/decided", "Who doesn't wait: approved, refused and blocked, by name"), s.others),
+		route(decision("approve", "Let in who waits or was refused"), s.approve),
+		route(decision("refuse", "Refuse who waits; they can ask again after 14 days"), s.refuse),
+		route(decision("block", "End the sessions of a person and let them in no more; confirm repeats their name"), s.block),
+		route(decision("unblock", "Let in who was blocked"), s.unblock),
+		route(get(people.RightEach, "/api/teams", "The teams that you are in, with who is in them; a global admin gets every team"), s.teams),
+		route(teamed(people.Make, "Make a team, with its first admin"), s.changeTeam(people.Make)),
+		route(teamed(people.MakeAdmin, "Make somebody an admin of a team"), s.changeTeam(people.MakeAdmin)),
+		route(teamed(people.MakeMember, "Make somebody a member of a team"), s.changeTeam(people.MakeMember)),
+		route(teamed(people.Drop, "Take somebody out of a team"), s.changeTeam(people.Drop)),
+		route(teamed(people.Remove, "Remove a team that has no environments"), s.removeTeam),
+		route(get(people.RightEach, "/api/catalog", "Repositories that can be deployed"), s.catalog),
+		route(onLaptop(get(people.RightEach, "/api/branches", "Branches of a repository")), s.branches),
+		route(get(people.RightEach, "/api/environments", "The environments that you may see"), s.environments),
+		route(get(people.RightSee, environment, "What runs in an environment, and whether it is on localhost"), s.environment),
+		route(get(people.RightSee, environment+"/logs/{name}", "Last log lines of a workload"), s.logs),
+		route(get(people.RightSee, environment+"/yaml/{kind}/{name}", "YAML of a workload or a volume, never of a secret"), s.yaml),
+		route(get(people.RightSee, environment+"/deploylog/{repo}", "Output of the last deploy of a repository: that of this machine, on the server that of the Job of its last deploy, empty when that ran elsewhere"), s.deployLog),
+		route(post(people.RightCreate, "create", "Create the environment; on the server in a team, on your own machine for an owner"), s.create),
+		route(post(people.RightTimes, "persist", "Never sleep or delete it"), s.persist(true)),
+		route(post(people.RightTimes, "unpersist", "Let it sleep and be deleted again"), s.persist(false)),
+		route(post(people.RightChange, "extend", "Call off an announced deletion"), s.extend),
+		route(post(people.RightChange, "sleep", "Stop everything; volumes stay"), s.sleep),
+		route(post(people.RightChange, "wake", "Queue what sleeps to start"), s.wake),
+		route(post(people.RightChange, "restart", "Restart a workload"), s.restart),
+		route(onLaptop(post(people.RightChange, "connect", "Put every service on localhost")), s.link(true)),
+		route(onLaptop(post(people.RightChange, "disconnect", "Take its services off localhost again")), s.link(false)),
+		route(post(people.RightChange, "deploy", "Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job"), s.deploy),
+		route(post(people.RightChange, "destroy", "Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job"), s.destroy),
+		route(post(people.RightChange, "cancel", "Stop a deploy or a removal that runs, after the step it is in, or one that waits"), s.cancel),
+		route(post(people.RightOwn, "delete", "Delete the environment; confirm repeats its name"), s.remove),
+		route(get(people.RightEach, "/api/jobs", "Deploys and removals that go on, and the last ones that ended: those started here, on the server those of the environments that you may see"), s.listJobs),
+		route(get(people.RightEach, "/api/jobs/{id}", "Output of one job from a position on"), s.jobLog),
 	}
 	for i := range rows {
 		rows[i].door = s.door
@@ -269,22 +273,76 @@ func (s *Service) branches(_ context.Context, in inRepo) ([]string, error) {
 	return s.Laptop.Branches(in.Repo)
 }
 
-func (s *Service) environments(ctx context.Context, _ None) ([]view.Summary, error) {
+// Listed is an environment in the list, with what who asks may do with it. On a laptop that is everything, and left out.
+type Listed struct {
+	view.Summary
+	Team   string   `json:"team,omitempty" doc:"on the server"`
+	May    []string `json:"may,omitzero" doc:"on the server: of change, own and times what who asks may; empty: they may only look"`
+	Shared []Sharer `json:"shared,omitempty" doc:"with whom it is shared, for who may delete it"`
+}
+
+// Sharer is somebody whom an environment is shared with.
+type Sharer struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+}
+
+var errSomeUnread = errors.New("some environments couldn't be read; the output of the server says which")
+
+func (s *Service) environments(ctx context.Context, _ None) ([]Listed, error) {
 	all, err := shared(ctx, s, "environments", func(ctx context.Context) ([]view.Summary, error) {
 		k, err := s.admin(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return view.Environments(k)
-	})
-	a, _ := ctx.Value(askedKey{}).(asked)
-	list := []view.Summary{}
-	for _, e := range all {
-		if allowed(a.who, a.route, e.Name) == nil {
-			list = append(list, e)
+		list, err := view.Environments(k)
+		// What went wrong with single ones names environments of others: on the server it goes to the output.
+		if err != nil && list != nil && s.Laptop == nil {
+			fmt.Fprintln(os.Stderr, "not every environment can be read:", err)
+			err = errSomeUnread
 		}
+		return list, err
+	})
+	if errors.Is(err, errSomeUnread) && can(ctx, people.RightGlobal, where{}) != nil {
+		err = nil
+	}
+	list := []Listed{}
+	for _, e := range all {
+		at := where{ns: e.Name, owner: e.Owner, Spot: people.SpotOf(e.PersonLabel, e.TeamLabel, e.SharedWith)}
+		if can(ctx, people.RightSee, at) != nil {
+			continue
+		}
+		listed := Listed{Summary: e}
+		if s.Laptop == nil {
+			if wrong := s.mayWith(ctx, &listed, at); wrong != nil {
+				return nil, wrong
+			}
+		}
+		list = append(list, listed)
 	}
 	return list, err
+}
+
+// mayWith says on the server what who asks may do with an environment that they see.
+func (s *Service) mayWith(ctx context.Context, e *Listed, at where) error {
+	e.Team, e.May = at.Team, []string{}
+	for _, r := range []struct {
+		right people.Right
+		name  string
+	}{{people.RightChange, "change"}, {people.RightOwn, "own"}, {people.RightTimes, "times"}} {
+		if can(ctx, r.right, at) == nil {
+			e.May = append(e.May, r.name)
+		}
+	}
+	var err error
+	if len(at.Shared) > 0 && can(ctx, people.RightOwn, at) == nil {
+		var d people.Directory
+		d, err = s.directory()
+		for _, key := range at.Shared {
+			e.Shared = append(e.Shared, Sharer{key, d.People[key].Login})
+		}
+	}
+	return err
 }
 
 func (s *Service) environment(ctx context.Context, in inEnvironment) (Environment, error) {
@@ -367,8 +425,8 @@ func (s *Service) create(ctx context.Context, in inCreate) (Output, error) {
 	if s.Laptop == nil {
 		return s.createHere(ctx, in)
 	}
-	if in.Owner == "" {
-		return Output{}, Problem{http.StatusBadRequest, "invalid owner"}
+	if in.Owner == "" { // the check of the input saw a team
+		return Output{}, Problem{http.StatusBadRequest, "give an owner: a team is for the server"}
 	}
 	return output(func(out io.Writer) error { return lifetime.Create(out, in.NS, in.Owner, nil) })
 }

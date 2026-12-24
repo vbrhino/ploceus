@@ -26,7 +26,7 @@ const (
 )
 
 // OnlyAdmins is what who isn't a global admin is told.
-const OnlyAdmins = "only a global admin may see and decide who is let in, and about teams"
+const OnlyAdmins = "only a global admin may do that"
 
 // ErrFull is who asks while openRequests wait already.
 var ErrFull = errors.New("too many people are waiting")
@@ -133,7 +133,7 @@ func (d Directory) otherAdmin(key, issuer string) bool {
 // Decide makes what an admin decided, when who asks is still an admin and it still can be done.
 func Decide(k kube.Cluster, c Decision, now time.Time) error {
 	return Change(k, func(d Directory) ([]Write, error) {
-		if !d.admin(c.By, c.Issuer) {
+		if !May(d.Actor(c.By, c.Issuer), RightGlobal, Spot{}) {
 			return nil, Denial(OnlyAdmins)
 		}
 		p, known := d.People[c.Key]
@@ -191,10 +191,10 @@ func (d Directory) approve(person Write, p Person, c Decision, now time.Time) ([
 	return append(append(writes, d.leave(p.Key, team)...), person), nil
 }
 
-// block takes away what was left behind for who isn't approved, such as the role of an approval that stopped halfway,
-// which an unblock would make count. And it takes the right of a global admin away first: stopped there, they are in and no admin, and blocking again
-// finishes it. The other way round the right would come back with an unblock. Who asks is an admin and somebody else,
-// so one remains.
+// block writes in this order: the right of a global admin goes first. Stopped there, they are in and no admin, and
+// blocking again finishes it; the other way round the right would come back with an unblock. Who asks is an admin and
+// somebody else, so one remains. It also takes away what was left behind for who isn't approved, such as the role of an
+// approval that stopped halfway, which an unblock would make count.
 func (d Directory) block(person Write, p Person) []Write {
 	var writes []Write
 	if _, named := d.grants[p.Key]; named {

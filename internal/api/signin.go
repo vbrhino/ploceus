@@ -32,7 +32,7 @@ const signInsAtOnce = 4
 // they are known, for the log.
 func (s *Service) door(r *http.Request, need Access) (Person, error) {
 	if s.Laptop != nil || need == Anybody {
-		return Person{Admin: s.Laptop != nil}, nil
+		return Person{Actor: people.Actor{Admin: s.Laptop != nil}}, nil
 	}
 	settings, err := s.settings()
 	if err != nil {
@@ -54,7 +54,7 @@ func (s *Service) door(r *http.Request, need Access) (Person, error) {
 	if !d.HasAdmin(settings.Issuer) {
 		return Person{}, noAdmin(settings.Issuer)
 	}
-	who := Person{Key: p.Key, Login: p.Login, Admin: d.Admins[p.Key]}
+	who := Person{Key: p.Key, Login: p.Login, Actor: d.Actor(p.Key, settings.Issuer)}
 	if p.State != people.Approved {
 		who.State, who.Since = p.State, p.Asked
 	}
@@ -135,6 +135,7 @@ type Me struct {
 	Since string   `json:"since,omitempty" doc:"when they asked to be let in"`
 	Team  string   `json:"team,omitempty" doc:"of who is waiting, the team that they ask for"`
 	Teams []string `json:"teams,omitempty" doc:"of who is waiting and of a global admin every team, of who is approved those they are in; nothing for anybody else"`
+	Admin bool     `json:"admin,omitempty" doc:"a global admin"`
 }
 
 // onlyHere refuses what a laptop has no use for.
@@ -285,12 +286,13 @@ func (s *Service) me(ctx context.Context, _ None) (Me, error) {
 	if err != nil {
 		return Me{}, err
 	}
+	answer.Admin = can(ctx, people.RightGlobal, where{}) == nil
 	// Who is refused or blocked and kept a session is told no name.
 	p := d.People[a.who.Key]
 	switch {
 	case p.State == people.Waiting:
 		answer.Teams, answer.Team = d.TeamNames(), d.Asked(p)
-	case d.Admins[p.Key]:
+	case answer.Admin:
 		answer.Teams = d.TeamNames()
 	case p.State == people.Approved:
 		for _, name := range d.TeamNames() {

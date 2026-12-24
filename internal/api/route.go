@@ -11,17 +11,18 @@ import (
 	"strconv"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/people"
 )
 
 // Route is one thing that can be asked. The mux and docs/api.md go by the list of these.
 type Route struct {
 	Method, Path string
-	Action       string // only for POST: the field "action" of the body
-	About        string // one sentence, for docs/api.md
-	Changes      bool   // changes something
-	Laptop       bool   // needs the machine of the person who asks
-	Who          Access // of the server: who may ask. Left out, an approved person
-	GlobalAdmin  bool   // of the server: only a global admin may
+	Action       string       // only for POST: the field "action" of the body
+	About        string       // one sentence, for docs/api.md
+	Changes      bool         // changes something
+	Laptop       bool         // needs the machine of the person who asks
+	Who          Access       // of the server: who may ask. Left out, an approved person
+	Right        people.Right // what it takes; a row without one is refused
 	door         func(*http.Request, Access) (Person, error)
 	in, out      reflect.Type
 	read         func(r *http.Request, body json.RawMessage) (call, error)
@@ -31,8 +32,11 @@ type Route struct {
 // call is a route with its input read, ready to run.
 type call struct {
 	check func() error // of the input, without asking the cluster; may be nil
-	// there says whether what the path names exists, and the team it found for the audit log; may be nil.
-	there              func(context.Context) (team string, err error)
+	// there says where what the path names is, and the team it found for the audit log; may be nil. A thing that isn't
+	// there is a Problem 404.
+	there func(context.Context) (at where, team string, err error)
+	// fresh reads the place of a change of an environment once more, when it has its turn; may be nil.
+	fresh              func(context.Context) (where, error)
 	hold               func(context.Context) (release func(), err error) // waits for its turn; may be nil
 	run                func(context.Context) (any, error)
 	what, team, detail string // for the audit log: the fields of the input that are tagged so

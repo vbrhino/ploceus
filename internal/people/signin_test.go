@@ -219,7 +219,7 @@ func TestASessionFromStartToEnd(t *testing.T) {
 	}
 	other := in.signIn("alice:1001")
 	in.restart()
-	if status, body := in.me(session); status != 200 || body != `{"login":"alice"}` {
+	if status, body := in.me(session); status != 200 || body != `{"login":"alice","admin":true}` {
 		t.Error("after a restart", status, body)
 	}
 	if status, body := in.as(session, "POST", here, "/api/signout", "{}"); status != 200 {
@@ -278,7 +278,7 @@ func (in *installation) waits(session, login string) {
 func TestARenamedAccount(t *testing.T) {
 	in := installed(t, admin())
 	session := in.signIn("alicia:1001")
-	if status, body := in.me(session); status != 200 || body != `{"login":"alicia"}` {
+	if status, body := in.me(session); status != 200 || body != `{"login":"alicia","admin":true}` {
 		t.Error(status, body)
 	}
 	before := in.state().Writes
@@ -317,7 +317,7 @@ func TestFromAskingToApproved(t *testing.T) {
 	if status, body := in.me(eve); status != 200 || body != `{"login":"eve"}` {
 		t.Error("after the approval", status, body)
 	}
-	const only = "only a global admin may see and decide who is let in, and about teams\n"
+	const only = "only a global admin may do that\n"
 	if status, body := approve(eve, "2", "bob"); status != 403 || body != only {
 		t.Error("approved without being admin", status, body)
 	}

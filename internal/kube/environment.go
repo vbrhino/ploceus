@@ -7,6 +7,7 @@ const (
 	EnvLabel         = "ploceus.dev/env"
 	SleepAnnotation  = "ploceus.dev/sleep-after"
 	DeleteAnnotation = "ploceus.dev/delete-after"
+	SharedAnnotation = "ploceus.dev/shared-with" // keys with commas; only the server writes it
 	KeepLabel        = "ploceus.dev/persistent"
 	Activity         = "ploceus-activity"
 )

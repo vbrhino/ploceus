@@ -4,7 +4,16 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+
+	"github.com/vbrhino/ploceus/internal/people"
 )
+
+// rightMarks are the rights as docs/api.md shows them. Who may use an open row shows the mark of its access.
+var rightMarks = map[people.Right]string{
+	people.RightEach: "each", people.RightCreate: "create", people.RightSee: "see", people.RightChange: "change",
+	people.RightOwn: "own", people.RightTimes: "times", people.RightPeople: "people", people.RightPeopleList: "people list",
+	people.RightGlobal: "global admin",
+}
 
 // Describe gives the routes and their answers as Markdown, for docs/api.md.
 func Describe(routes []Route) string {
@@ -45,8 +54,8 @@ func Describe(routes []Route) string {
 		if r.Who != Approved {
 			marks = append(marks, map[Access]string{SignedIn: "signed in", Anybody: "anybody"}[r.Who])
 		}
-		if r.GlobalAdmin {
-			marks = append(marks, "global admin")
+		if mark := rightMarks[r.Right]; mark != "" {
+			marks = append(marks, mark)
 		}
 		action := ""
 		if r.Action != "" {

@@ -177,11 +177,13 @@ function route() {
 const go = (ns, key = "") => { location.hash = "#/ns/" + encodeURIComponent(ns) + (key && "/" + key.split("/").map(encodeURIComponent).join("/")); };
 // The server in the cluster can't do what needs a laptop: the page says which command does, there.
 const deployAway = ns => `Deploy from your machine: ploceus deploy <folder> -n ${ns}`;
-const deployButton = ns => button("Deploy repo", "", () => deploySheet(ns), { className: "primary", ...(state.noDeploys && { disabled: true, title: deployAway(ns) }) });
+const deployButton = ns => may(ns, "change") ? button("Deploy repo", "", () => deploySheet(ns), { className: "primary", ...(state.noDeploys && { disabled: true, title: deployAway(ns) }) }) : "";
 const last = () => { const n = localStorage.getItem("ns"); return state.envs.some(e => e.name === n) ? n : state.envs[0]?.name; };
 
 /* Model: the tree on the left */
 const kinds = { PersistentVolumeClaim: "Volume" };
+// Whether who looks may do this there: "change", "own" or "times". On a laptop everything; on the server only what "may" names.
+const may = (ns, what) => !state.cluster || !!state.envs.find(e => e.name === ns)?.may?.includes(what);
 function workloadStatus(w) {
   const trouble = w.trouble.state && [["Crashing", "Can't start"].includes(w.trouble.state) ? "bad" : "wait", w.trouble.state];
   if (w.kind === "Job") return w.phase === "Running" && trouble || [{ Completed: "ok", Failed: "bad" }[w.phase] || "wait", w.phase];
@@ -257,10 +259,10 @@ function namespacePage(ns) {
       el("section", { id: "tree", "aria-label": "Repos and resources" }, searchBox("Filter", q => { state.filter = q; drawTree(ns); }), el("div", { id: "rows" })),
       el("section", { id: "right" }, el("div", { id: "ending", role: "status", hidden: true }), el("div", { id: "wake", role: "status", hidden: true }), el("article", { id: "detail" }))));
     $("nshead").dataset.stamp = "";
-    $("actions").replaceChildren(deployButton(ns),
-      el("div", { className: "menuwrap" }, button("", "more", () => toggleMenu(ns), { id: "more", "aria-label": "Environment actions", "aria-expanded": "false" })));
+    delete $("actions").dataset.stamp;
     detail.shown = "";
   }
+  drawActions(ns);
   drawHead(ns);
   if ($("drawer").dataset.panel === "local" && localStamp() !== $("drawer").dataset.stamp) redrawLocal();
   drawEnding(ns);
@@ -269,20 +271,29 @@ function namespacePage(ns) {
   detail(ns);
 }
 
+// Drawn anew when the right to change comes or goes.
+function drawActions(ns) {
+  const stamp = JSON.stringify([ns, may(ns, "change")]);
+  if ($("actions").dataset.stamp === stamp) return;
+  $("actions").dataset.stamp = stamp;
+  $("actions").replaceChildren(...[deployButton(ns),
+    el("div", { className: "menuwrap" }, button("", "more", () => toggleMenu(ns), { id: "more", "aria-label": "Environment actions", "aria-expanded": "false" }))].filter(Boolean));
+}
+
 /* The ending band warns before an environment is deleted, also when that is not the one on screen. */
 const ending = e => new Date(e.deleteAt) < new Date() ? "any moment now" : "on " + later(e.deleteAt, 0);
 function drawEnding(ns) {
   const here = state.envs.find(e => e.name === ns && e.deleteAt), others = state.envs.filter(e => e.name !== ns && e.deleteAt);
-  const title = here && `${ns} will be deleted ${ending(here)}`;
-  const text = here && `It has not been used for a long time. ${here.volumes ? `Its ${here.volumes === 1 ? "volume" : here.volumes + " volumes"} and all data in ${here.volumes === 1 ? "it" : "them"} will be lost. ` : ""}Extend to start its idle time again.`;
-  const band = $("ending"), stamp = JSON.stringify([title, text, others.map(e => [e.name, ending(e)])]);
+  const title = here && `${ns} will be deleted ${ending(here)}`, change = may(ns, "change");
+  const text = here && `It has not been used for a long time. ${here.volumes ? `Its ${here.volumes === 1 ? "volume" : here.volumes + " volumes"} and all data in ${here.volumes === 1 ? "it" : "them"} will be lost. ` : ""}${change ? "Extend to start its idle time again." : ""}`;
+  const band = $("ending"), stamp = JSON.stringify([title, text, change, others.map(e => [e.name, ending(e)])]);
   if (band.dataset.stamp === stamp) return;
   const focus = state.toEnding === ns ? ns : band.contains(document.activeElement) && document.activeElement.dataset.env;
   state.toEnding = "";
   band.dataset.stamp = stamp;
   band.hidden = !here && !others.length;
   band.replaceChildren(...(here ? [el("div", {}, el("b", { textContent: title }), el("span", { className: "soft", textContent: text })),
-      button("Extend", "", guarded(async () => { await act(ns, { action: "extend" }); await refresh(); $("more").focus(); }), { className: "primary", "data-env": ns, "aria-label": "Extend " + ns })] : []),
+      change ? button("Extend", "", guarded(async () => { await act(ns, { action: "extend" }); await refresh(); $("more").focus(); }), { className: "primary", "data-env": ns, "aria-label": "Extend " + ns }) : ""] : []),
     ...(others.length ? [el("p", {}, here ? "Also:" : "Will be deleted:", others.map(e => button(`${e.name} ${ending(e)}`, "", () => { state.toEnding = e.name; go(e.name); }, { "data-env": e.name })))] : []));
   if (focus) ([...band.querySelectorAll("button")].find(b => b.dataset.env === focus) || $("more")).focus();
 }
@@ -297,11 +308,11 @@ function drawWake(ns) {
   const [title, text, button_] = queued.length + starting.length
     ? [starting.length ? `Waking: ${starting.map(w => w.name).join(", ")} starting` : "Waiting for room in the cluster", queued.length ? `${queued.length} still queued: ${why}. You can close this page.` : "Almost there.", button("Cancel, back to sleep", "", run("sleep"))]
     : asleep.length ? [asleep.length === all.length ? "Sleeping" : `${asleep.length} of ${all.length} sleeping`, state.envs.find(e => e.name === ns)?.deleteAt ? "Waking it also calls off the deletion." : "Volumes are kept.", button("Wake", "", run("wake"), { className: "primary" })] : [];
-  const stamp = JSON.stringify([title, text]);
+  const change = may(ns, "change"), stamp = JSON.stringify([title, text, change]);
   if ($("wake").dataset.stamp === stamp) return;
   $("wake").dataset.stamp = stamp;
   $("wake").hidden = !title;
-  $("wake").replaceChildren(...(title ? [el("div", {}, el("b", { textContent: title }), el("span", { className: "soft", textContent: text })), button_] : []));
+  $("wake").replaceChildren(...(title ? [el("div", {}, el("b", { textContent: title }), el("span", { className: "soft", textContent: text })), change ? button_ : ""] : []));
 }
 
 const envSelect = ns => el("select", { "aria-label": "Environment", onchange: e => e.target.value === "+" ? (e.target.value = ns, newDialog()) : go(e.target.value) },
@@ -349,9 +360,9 @@ function toggleMenu(ns) {
   const info = state.envs.find(e => e.name === ns), asleep = state.view.workloads.some(w => w.asleep);
   const run = action => guarded(async () => { close(); await act(ns, { action }); await refresh(); });
   $("more").setAttribute("aria-expanded", "true");
-  const admin = () => [info.persistent ? button("Stop keeping", "", run("unpersist")) : button("Keep forever", "", run("persist")),
-    button("New environment", "", () => { close(); newDialog(); }), button("Delete environment", "", () => { close(); deleteDialog(ns); }, { className: "danger" })];
-  $("more").after(el("div", { id: "menu" }, asleep ? button("Wake", "", run("wake")) : button("Sleep", "", run("sleep")),
+  const admin = () => [may(ns, "times") && (info.persistent ? button("Stop keeping", "", run("unpersist")) : button("Keep forever", "", run("persist"))),
+    button("New environment", "", () => { close(); newDialog(); }), may(ns, "own") && button("Delete environment", "", () => { close(); deleteDialog(ns); }, { className: "danger" })];
+  $("more").after(el("div", { id: "menu" }, may(ns, "change") && (asleep ? button("Wake", "", run("wake")) : button("Sleep", "", run("sleep"))),
     admin(),
     el("p", { className: "soft", textContent: lifetime(info) })));
   setTimeout(() => document.addEventListener("click", e => { if (!e.target.closest(".menuwrap")) close(); }, { once: true }));
@@ -361,7 +372,8 @@ function toggleMenu(ns) {
 let token = 0;
 function detail(ns) {
   const nodes = tree(ns), node = find(nodes, route().key) || nodes[0], box = $("detail");
-  const stamp = JSON.stringify([ns, node ? { ...node, children: node.children?.map(c => [c.key, c.w.url, c.w.trouble.reason, c.status]) } : [state.view.last, state.envs.find(e => e.name === ns)], state.tab]);
+  const change = may(ns, "change");
+  const stamp = JSON.stringify([ns, node ? { ...node, children: node.children?.map(c => [c.key, c.w.url, c.w.trouble.reason, c.status]) } : [state.view.last, state.envs.find(e => e.name === ns)], state.tab, change]);
   if (stamp === detail.shown) return;
   const same = detail.key === ns + "/" + node?.key + "/" + state.tab + "/" + (node?.job?.id || "") + "/" + (node?.record?.at || "") + "/" + (node?.deploy?.ended || "");
   detail.shown = stamp;
@@ -369,12 +381,12 @@ function detail(ns) {
     detail.key = "";
     const info = state.envs.find(e => e.name === ns);
     box.replaceChildren(el("div", { className: "empty" }, el("h2", { textContent: "This nest is still empty" }),
-      el("p", { textContent: `${state.noDeploys ? deployAway(ns) + "." : "Pick a repository from the catalog to start."}${info?.persistent || info?.deleteAt ? "" : " " + lifetime(info)}` }), deployButton(ns)));
+      el("p", { textContent: `${state.noDeploys ? deployAway(ns) + "." : change ? "Pick a repository from the catalog to start." : "Nothing is deployed here."}${info?.persistent || info?.deleteAt ? "" : " " + lifetime(info)}` }), deployButton(ns)));
     return;
   }
   detail.key = ns + "/" + node.key + "/" + state.tab + "/" + (node.job?.id || "") + "/" + (node.record?.at || "") + "/" + (node.deploy?.ended || "");
   const w = node.w, env = node.key.startsWith("env/"), busy = node.job?.running || node.deploy?.state === "running", item = env && state.items.find(i => i.name === node.name);
-  const actions = env ? [node.job?.running && !node.job.cancelled && button("Cancel", "", () => cancelDialog(ns, node.job)),
+  const actions = !change ? [] : env ? [node.job?.running && !node.job.cancelled && button("Cancel", "", () => cancelDialog(ns, node.job)),
       item && !item.blocker && !state.noDeploys && button("Deploy again", "", () => deploySheet(ns, node.name, (node.record || node.deploy)?.ref), { disabled: !!busy }),
       !state.noDeploys && (node.record || node.deploy) && button("Remove", "", () => destroyDialog(ns, node.name), { disabled: !!busy })]
     : w && ["Deployment", "StatefulSet"].includes(w.kind) ? [!w.asleep && !w.laptop && button("Restart", "", guarded(async () => { await act(ns, { action: "restart", workload: w.name }); await refresh(); }))] : [];
@@ -519,7 +531,7 @@ function deploySheet(ns, preset, ref) {
   const list = el("div", { className: "list" }), options = el("div", { className: "options" }, el("p", { className: "soft", textContent: "Choose a repo on the left." }));
   // The server can't list branches: there it is typed, and the catalog fills in one.
   const branch = state.cluster ? el("input", { autocomplete: "off" }) : el("select", {});
-  const target = el("select", {}, state.envs.map(e => el("option", { value: e.name, textContent: e.name, selected: e.name === ns })));
+  const target = el("select", {}, state.envs.filter(e => may(e.name, "change")).map(e => el("option", { value: e.name, textContent: e.name, selected: e.name === ns })));
   const draw = () => {
     const ready = state.items.filter(i => !i.blocker), hits = ready.filter(i => (i.name + " " + i.description).toLowerCase().includes(query));
     list.replaceChildren(...hits.map(i => repoRow(i, { onclick: () => choose(i), "aria-pressed": String(i === chosen) })),
@@ -633,7 +645,7 @@ const panels = {
     const others = (state.others || []).map(p => personRow(p, [p.admin ? "global admin" : p.state, `number ${p.number}`, p.team && `team ${p.team}`, p.state !== "approved" && Date.parse(p.since) && `since ${moment(p.since)}`].filter(Boolean).join(", "),
       p.state === "refused" && button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name, team: p.team }); }), { "aria-label": "Approve " + p.name }),
       p.state === "blocked" ? decisionButton("Unblock", p) : !p.you && decisionButton("Block", p)));
-    return [panelHead("Waiting"), el("p", { className: "soft", textContent: "Whoever is approved can do everything here, in every environment. A name can look like that of somebody else: check the number." }),
+    return [panelHead("Waiting"), el("p", { className: "soft", textContent: "Whoever is approved sees the environments of their teams and changes their own; a team admin changes all of their team. A name can look like that of somebody else: check the number." }),
       state.said && el("div", { className: "why", role: "status" }, state.said.map(line => el("p", { textContent: line }))),
       rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is waiting." }),
       others.length && el("h2", { textContent: "Everybody else" }), others.length && el("div", { className: "list" }, others)].filter(Boolean);
@@ -660,7 +672,7 @@ const panels = {
           button("Add as admin", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "admin", person: p.key, login: p.name }); }), { "aria-label": "Add an admin to " + t.name })),
         el("div", { className: "buttons" }, button("Remove team", "", () => removalDialog(t.name), { className: "danger", "aria-label": "Remove team " + t.name }))];
     });
-    return [panelHead("Teams"), el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one. It doesn't limit yet what anybody may do." }),
+    return [panelHead("Teams"), el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one: only that team sees it, and its owner and the team admins change it." }),
       el("form", { className: "buttons", onsubmit: make }, name, first, el("button", { type: "submit", className: "primary", textContent: "Make team" })),
       ...teams].filter(Boolean);
   },
@@ -670,7 +682,9 @@ const panels = {
       const hits = state.items.filter(i => (i.name + " " + i.description + " " + i.needs.join(" ")).toLowerCase().includes(q));
       count.textContent = `${hits.length} of ${state.items.length} repositories` + (state.cluster ? "" : `, ${hits.filter(i => !i.blocker).length} ready to deploy`);
       list.replaceChildren(...hits.map(i => {
-        const row = repoRow(i, {}, i.blocker || state.noDeploys ? "" : button("Deploy", "", () => deploySheet(route().ns || last(), i.name), { "aria-label": "Deploy " + i.name }));
+        // With environments and none that may be changed, there is nowhere to deploy to.
+        const nowhere = state.envs.length && !state.envs.some(e => may(e.name, "change"));
+        const row = repoRow(i, {}, i.blocker || state.noDeploys || nowhere ? "" : button("Deploy", "", () => deploySheet(route().ns || last(), i.name), { "aria-label": "Deploy " + i.name }));
         row.children[0].append(...[i.needs.length && "Infra: " + i.needs.join(", "), state.cluster && i.repository, i.branch && "Branch: " + i.branch].filter(Boolean).map(t => el("span", { textContent: t })));
         return row;
       }));
@@ -689,7 +703,7 @@ const panels = {
         ...block("Services on localhost", "Every service gets its own port on your machine.", `ploceus connect -n ${at}`),
         ...block("Run a service here", "It gets the variables it has in the environment.", `ploceus run <workload> -n ${at} -- <command>`),
         ...block("Send your last commit", "Add --watch to send every new commit. Run it in the folder of the repo.", `ploceus push -n ${at}`),
-        ...block("Credentials for an environment", "An environment made on this page can't have any. This command is for one made from the command line: deploy, connect and run need its credentials. For cluster admins: if it has times of its own, add them with --sleep-after and --delete-after, or it follows the policy again.", `ploceus env create ${at} --owner <who>`)].flat();
+        ...block("Credentials for an environment", "An environment made on this page can't have any. This command is for one made from the command line: deploy, connect and run need its credentials. For cluster admins: if it has times of its own, add them with --sleep-after and --delete-after, or it follows the policy again. <who> is the name on the label of the environment, not a login.", `ploceus env create ${at} --owner <who>`)].flat();
     }
     if (!ns || !view) return [title, el("p", { className: "soft", textContent: "Create an environment first." })];
     const { on, here, ports } = view.local;
@@ -713,15 +727,16 @@ const panels = {
       ...block("Use it from an AI agent (MCP over stdio)", "ploceus mcp")];
   },
 };
-// Who waits, for a global admin of the server, and who else is known. Who isn't one is told once, and the page doesn't
-// ask again.
+// Who waits, for a global admin of the server, and who else is known. Who is told that they aren't one any more isn't
+// asked about it again.
 async function requests() {
-  if (!state.cluster || state.notAdmin) return;
+  if (!state.cluster) return;
+  if (!state.me?.admin) return noRequests();
   let list, others, teams;
   try { list = await api("people"); others = await api("people/decided"); teams = await api("teams"); } catch (e) {
     if (e.status !== 403) throw e;
-    state.notAdmin = true;
-    return;
+    state.me.admin = false; // they were one when they signed in
+    return noRequests();
   }
   $("asking").hidden = false;
   $("asking").textContent = list.length ? `Waiting (${list.length})` : "Waiting";
@@ -733,6 +748,10 @@ async function requests() {
   const shown = JSON.stringify([others, teams]), open = $("drawer").dataset.panel;
   if (open === "waiting" || open === "teams" && shown !== state.teamsStamp) $("drawer").replaceChildren(...panels[open]());
   state.teamsStamp = shown;
+}
+function noRequests() {
+  $("asking").hidden = $("teaming").hidden = true;
+  if (["waiting", "teams"].includes($("drawer").dataset.panel)) closePanel();
 }
 const moment = stamp => new Date(stamp).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const personRow = (p, about, ...buttons) => el("div", { className: "item" }, el("div", {},
@@ -756,7 +775,7 @@ function removalDialog(team) {
 // What each decision does, said before it is made.
 function question(label, p) {
   if (label === "Refuse") return "They get no session. They can ask again after 14 days.";
-  if (label === "Unblock") return "They are approved again and can do everything here, after they sign in anew. It doesn't make them a global admin again. Their roles in teams count again.";
+  if (label === "Unblock") return "They are approved again, after they sign in anew. It doesn't make them a global admin again. Their roles in teams count again, and with them what they may do.";
   return "Their sessions end and signing in gives them none." + (p.admin ? " They stop being a global admin, and unblocking doesn't give that back." : "") +
     " Keys that an admin gave out as files keep working, and what they started in environments goes on.";
 }

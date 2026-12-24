@@ -1,6 +1,6 @@
 package api
 
-// The teams, for the global admins of the server.
+// The teams of the server: whoever is in one sees it, and global admins change them.
 
 import (
 	"cmp"
@@ -17,7 +17,7 @@ import (
 // Team is a team with who has a role in it.
 type Team struct {
 	Name    string     `json:"name"`
-	Members []Teammate `json:"members" doc:"those who are approved or blocked, by name"`
+	Members []Teammate `json:"members" doc:"those who are approved, and for who decides about the team those who are blocked, by name"`
 }
 
 // Teammate is a person in a team.
@@ -64,25 +64,26 @@ func (s *Service) ofATeam(r Route) Route {
 		}
 		// The person is in the body, so the field that the log has of it says who.
 		name, person := req.PathValue("team"), c.detail
-		c.there = func(context.Context) (string, error) {
+		c.there = func(context.Context) (where, string, error) {
+			at := where{Spot: people.Spot{Team: name}}
 			d, err := s.directory()
 			if err != nil {
-				return "", err
+				return at, "", err
 			}
 			if _, known := d.People[person]; !known && r.Action != people.Remove {
-				return "", noSuchPerson
+				return at, "", noSuchPerson
 			}
 			if _, exists := d.Teams[name]; !exists && r.Action != people.Make {
-				return "", Problem{http.StatusNotFound, "there is no team " + name}
+				return at, "", Problem{http.StatusNotFound, "there is no team " + name}
 			}
-			return "", nil
+			return at, "", nil
 		}
 		return c, nil
 	}
 	return r
 }
 
-func (s *Service) teams(context.Context, None) ([]Team, error) {
+func (s *Service) teams(ctx context.Context, _ None) ([]Team, error) {
 	if err := s.onlyHere(); err != nil {
 		return nil, err
 	}
@@ -96,6 +97,10 @@ func (s *Service) teams(context.Context, None) ([]Team, error) {
 	}
 	list := []Team{}
 	for _, name := range d.TeamNames() {
+		at := where{Spot: people.Spot{Team: name}}
+		if can(ctx, people.RightCreate, at) != nil { // who has a role in it
+			continue
+		}
 		team := Team{Name: name, Members: []Teammate{}}
 		add := func(roles map[string]string, blocked bool) {
 			for key, role := range roles {
@@ -105,7 +110,9 @@ func (s *Service) teams(context.Context, None) ([]Team, error) {
 			}
 		}
 		add(d.Teams[name].Roles, false)
-		add(d.Teams[name].Blocked, true)
+		if can(ctx, people.RightPeople, at) == nil {
+			add(d.Teams[name].Blocked, true)
+		}
 		slices.SortFunc(team.Members, func(a, b Teammate) int { return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Key, b.Key)) })
 		list = append(list, team)
 	}

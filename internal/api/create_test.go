@@ -41,7 +41,7 @@ func TestWhoAnEnvironmentBelongsTo(t *testing.T) {
 		"a member":         {"Bea_B[bot]", "approved", "member", 200, "bea-b-bot", ""},
 		"a long name":      {strings.Repeat("a", 39) + "-b", "approved", "admin", 200, strings.Repeat("a", 39), ""},
 		"no letter":        {"___", "approved", "member", 200, bea, ""},
-		"dropped just now": {"bea", "approved", "none", 400, "", "you aren't in team blue"},
+		"dropped just now": {"bea", "approved", "none", 403, "", "you aren't in team blue"},
 		"blocked just now": {"bea", "blocked", "member", 403, "", notApproved},
 		"team gone":        {"bea", "approved", "", 400, "", "there is no team blue"},
 	} {
@@ -68,10 +68,10 @@ func TestWhoAnEnvironmentBelongsTo(t *testing.T) {
 	}
 }
 
-// Catches: a member refused, or somebody who isn't in the team let through to the lock, and an entry for what can't
-// happen. Who is no global admin goes by the roles.
+// Catches: a member refused, or somebody who isn't in the team let through to the lock or left out of the log. Who is no
+// global admin goes by the roles.
 func TestOnlyOfATeamThatOneIsIn(t *testing.T) {
-	for role, want := range map[string]int{people.Member: 200, people.TeamAdmin: 200, "": 400} {
+	for role, want := range map[string]int{people.Member: 200, people.TeamAdmin: 200, "": 403} {
 		calls, _ := making(t, blueList("bea", "approved", "member"))
 		log := &notes{}
 		s := with(func(d *people.Directory) {
@@ -80,7 +80,7 @@ func TestOnlyOfATeamThatOneIsIn(t *testing.T) {
 			d.Teams = map[string]people.Team{"blue": {Roles: map[string]string{bea: role}}}
 		}, log)
 		res := create(s, 20*time.Second)
-		if made := calls(); res.Code != want || len(log.entries) != map[int]int{200: 1, 400: 0}[want] || want == 400 && made != "" {
+		if made := calls(); res.Code != want || len(log.entries) != 1 || want == 403 && (made != "" || log.entries[0].Outcome != "refused" || log.entries[0].Team != "blue") {
 			t.Errorf("%q: %d %s %+v, calls %s", role, res.Code, res.Body, log.entries, made)
 		}
 	}
@@ -94,7 +94,7 @@ func TestAnEntryHasTheTeamOfTheEnvironment(t *testing.T) {
 	for team, labels := range map[string]string{"blue": `,"` + kube.TeamLabel + `":"blue"`, "": ""} {
 		for _, refuse := range []bool{false, true} {
 			cluster(t, `*"get -o json namespace alpha"*) echo '{"metadata":{"name":"alpha","labels":{"`+kube.EnvLabel+`":"true"`+labels+`}}}';;`)
-			allowed = func(Person, Route, string) error {
+			allowed = func(Person, Route, where) error {
 				if refuse {
 					return Problem{403, "not yours"}
 				}
@@ -220,7 +220,7 @@ func TestANewEnvironmentNeedsATeamOrAnOwner(t *testing.T) {
 	}{
 		"server, neither": {inBlue(), `{"action":"create"}`, "give a team, or on your own machine an owner\n"},
 		"laptop, neither": {&Service{Laptop: &laptop{}}, `{"action":"create"}`, "give a team, or on your own machine an owner\n"},
-		"laptop, a team":  {&Service{Laptop: &laptop{}}, `{"action":"create","team":"blue"}`, "invalid owner\n"},
+		"laptop, a team":  {&Service{Laptop: &laptop{}}, `{"action":"create","team":"blue"}`, "give an owner: a team is for the server\n"},
 	} {
 		res := httptest.NewRecorder()
 		Mux(c.s.Routes()).ServeHTTP(res, request("POST", "/api/environments/beta", strings.NewReader(c.body)))

@@ -80,7 +80,7 @@ func fields(t reflect.Type) iter.Seq2[string, reflect.StructField] {
 
 func optional(f reflect.StructField) bool {
 	_, options, _ := strings.Cut(f.Tag.Get("json"), ",")
-	return options == "omitempty"
+	return options == "omitempty" || options == "omitzero"
 }
 
 // Decode refuses what the schema doesn't know: a misspelt argument that is ignored gives an answer to another question.

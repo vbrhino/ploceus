@@ -89,19 +89,24 @@ func (s *Service) ofAPerson(r Route) Route {
 			return c, err
 		}
 		key := req.PathValue("key")
-		c.there = func(context.Context) (string, error) {
+		c.there = func(context.Context) (where, string, error) {
+			var at where
 			d, err := s.directory()
 			if err != nil {
-				return "", err
+				return at, "", err
 			}
 			p, known := d.People[key]
-			switch {
-			case !known:
-				return "", noSuchPerson
-			case r.Action == people.Approve:
-				return "", nil
+			if !known {
+				return at, "", noSuchPerson
 			}
-			return d.Asked(p), nil
+			// Only who waits: the team that somebody refused asked for is no right of its admins.
+			if p.State == people.Waiting {
+				at.Team = d.Asked(p)
+			}
+			if r.Action == people.Approve {
+				return at, "", nil
+			}
+			return at, d.Asked(p), nil
 		}
 		return c, nil
 	}

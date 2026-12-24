@@ -214,7 +214,7 @@ An environment without the NetworkPolicy `ploceus-environment` is open. A cluste
 ploceus env create demo --owner <its owner>
 ```
 
-If it has times of its own, add `--sleep-after` and `--delete-after`, or it follows the policy again. Making it again on the server adds it too, and keeps the times.
+`<its owner>` is the name on the label `ploceus.dev/owner` of the namespace, not a login. If it has times of its own, add `--sleep-after` and `--delete-after`, or it follows the policy again. Making it again on the server adds it too, and keeps the times.
 
 ## Work on your own machine
 
@@ -258,9 +258,9 @@ Leave out the command and name a file:
 
 ## One address for a team
 
-The same UI also runs in the cluster, as the server. It shows every environment, its services, logs and YAML, and can put to sleep, wake, restart and call off a deletion. It makes, keeps and deletes environments too (what it makes belongs to [a person and a team](#environments-of-a-person-and-a-team)), and [deploys and removes repositories](#deploy-from-the-server) of its catalog.
+The same UI also runs in the cluster, as the server. It shows the environments that you [may see](#who-may-do-what), their services, logs and YAML, and can put to sleep, wake, restart and call off a deletion. It makes, keeps and deletes environments too (what it makes belongs to [a person and a team](#environments-of-a-person-and-a-team)), and [deploys and removes repositories](#deploy-from-the-server) of its catalog.
 
-> **Everybody who is invited and approved can do all of that in every environment.** Approve only people you trust with it.
+> **Who may do what goes by [teams](#who-may-do-what).** Whoever may change an environment can run any repository of the catalog there and is admin of what it runs: approve only people you trust with that.
 
 An invitation opens the way to the server, and [signing in](#signing-in) says who somebody is there. Both are needed.
 
@@ -333,7 +333,7 @@ kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-e
 
 - It takes a role in the team; a global admin can pick every team. Anybody else who is in no team makes none.
 - Making one that exists finishes it for the same person and the same team, also after a new name at the provider. Anybody else is refused, also with the same name, and a global admin too. Person, team and times don't change by it.
-- One that was made by `ploceus env create`, or before environments had a person, belongs to nobody. It works as it did, but the server doesn't make it again: a cluster admin does.
+- One that was made by `ploceus env create`, or before environments had a person, belongs to nobody. On the server only global admins see and change it, and it doesn't make it again: a cluster admin does.
 - Of two who make the same name at once, one gets it.
 
 ### What can't be made in an environment with a person
@@ -382,7 +382,7 @@ A global admin sees "Waiting" at the top of the page: everybody who waits, with 
 
 "Approve" lets them in, as a member of the team that stands beside their number, or of none when there is none. When they picked another one meanwhile, or the team is gone, the approval is refused: look at the list again. An approval takes away what other teams still held of them.
 
-> **Whoever is approved can do all that the server can, in every environment.** [Teams](#teams) and their roles don't limit that yet; only deciding who is let in, and the teams, are for global admins.
+An approval opens no environment by itself: what somebody sees and changes goes by their [teams](#who-may-do-what). Deciding who is let in, and the teams, are for global admins.
 
 - At most 50 wait. Who comes after that reads "Too many people are waiting" until there is room. Who is approved or waits already signs in as before.
 - A request is gone 14 days after asking; its owner can then ask again.
@@ -407,7 +407,7 @@ A global admin sees "Waiting" at the top of the page: everybody who waits, with 
 
 ### Teams
 
-A team is a list of people with a role each: `member` or `admin`. A person can be in several. A role in a team is what it takes to make an [environment](#environments-of-a-person-and-a-team) in it. It gives no other right: everybody who is approved can do everything in every environment.
+A team is a list of people with a role each: `member` or `admin`. A person can be in several. A role in a team is what it takes to make an [environment](#environments-of-a-person-and-a-team) in it, and to see the environments of that team.
 
 A global admin sees "Teams" at the top of the page.
 
@@ -424,6 +424,27 @@ A global admin sees "Teams" at the top of the page.
 - A team keeps at least one admin: the last one can't be taken out or made a member. A block can leave it without one, and says so.
 - A team is a ConfigMap `team-<name>` in `ploceus-people`, with an entry for each person.
 - Every change is in the [audit log](#one-address-for-a-team).
+
+### Who may do what
+
+On the server, in an environment of a person and a team:
+
+| | Member | Its owner | Admin of the team |
+|---|---|---|---|
+| Make an environment in the team | yes | yes | yes |
+| See it: services, logs, YAML, deploy logs, what is going on | yes | yes | yes |
+| Sleep, wake, restart, deploy, remove, cancel, call off a deletion | no | yes | yes |
+| Delete it | no | yes | yes |
+| Never sleep or delete it, and undo that | no | no | yes |
+
+- The owner is the person on its label, and only while they have a role in its team.
+- Somebody without a role in the team sees nothing of it: the page and the API answer as for one that isn't there.
+- A global admin may do all of this in every environment. An environment without a person or a team is for global admins only.
+- A member who owns an environment can't keep it for ever: ask an admin of the team.
+- [`GET /api/teams`](api.md) answers with the teams that you are in, and tells who is blocked there to admins of that team and to global admins. The page shows "Teams" to global admins only.
+- The page shows only the buttons that you may use. Lists leave out what you may not see.
+- A right that ends counts from the next request, also for a change that waits its turn. Nothing that began ends when a right goes: a deploy that runs, or a Job that waits, goes on.
+- On your own machine there are no rights: the page does what your credentials can.
 
 ### Signing in
 
@@ -537,8 +558,8 @@ A server that wants a certain user name with it gets a second file, `--from-lite
 
 | On the page | |
 |---|---|
-| Who sees it | everybody in the environment: that it waits or runs, who started it, its log from the first line, how it ended, and why a removal failed |
-| Cancel | beside one that waits or runs, for everybody in the environment. What was applied or removed stays |
+| Who sees it | whoever [may see](#who-may-do-what) the environment: that it waits or runs, who started it, its log from the first line, how it ended, and why a removal failed |
+| Cancel | beside one that waits or runs, for whoever may change the environment. What was applied or removed stays |
 | A cancelled one that runs | stops after the step it is in. A change that Helm makes to the infra is finished first. A step that doesn't end is ended with the Job, 3 minutes after the cancel, or after Helm is done: at the latest 12 minutes after the cancel while Helm is at work and in a removal, else 15; its log is then gone |
 | A cancelled one that waits | never starts, and leaves no log. A removal of this kind is in the audit log only |
 | The record | the last deploy says who cancelled it, unless it had already succeeded |

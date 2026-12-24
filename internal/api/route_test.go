@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/people"
 )
 
 var update = flag.Bool("update", false, "write docs/api.md")
@@ -108,6 +109,7 @@ func TestInputComesFromWhereItSays(t *testing.T) {
 		return Empty{}, nil
 	})
 	row.door = func(*http.Request, Access) (Person, error) { return Person{}, nil }
+	row.Right = people.RightOpen
 	mux := Mux([]Route{row})
 	for body, status := range map[string]int{`{"action":"a","repo":"r"}`: 200, `{"action":"a","repo":"r","NS":"other"}`: 400} {
 		res := httptest.NewRecorder()

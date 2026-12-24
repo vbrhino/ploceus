@@ -222,7 +222,7 @@ const more = { setAttribute() {}, after: m => { menu = m; } };
 Object.assign(model, { $: id => id === "menu" ? null : more, document: { addEventListener() {} }, setTimeout: () => 0, localStorage: { getItem: () => null }, guarded: f => f,
   api: async path => path === "place" ? { cluster: true, deploys: false } : [], refresh: async () => {}, signedIn: async () => { asked++; return true; } });
 vm.runInContext(piece("const spell", "function ago(") + piece("const deployAway", "const last =") + piece("function toggleMenu(", "/* Detail panel */") + piece("async function start()", "guarded(start)"), model);
-Object.assign(state, { envs: [{ name: "sam-dev" }] });
+Object.assign(state, { envs: [{ name: "sam-dev", may: ["change", "own", "times"] }] });
 await model.start();
 assert.equal(asked, 1, "the server asks to sign in");
 // Catches: a catalog that can't be read leaving the page without its environments.
@@ -285,6 +285,13 @@ fields.length = 0;
 await model.newDialog();
 assert.equal(fields.at(-1).value, "alice", "the owner of the laptop");
 assert(!raw.includes(0), String(raw));
+// Catches: a dialog opened with the teams of before, or nothing said, when who is here can't be asked.
+const told_of = [];
+Object.assign(state, { cluster: true });
+Object.assign(model, { api: async () => { throw new Error("who may sign in can't be read; try again"); }, fail: e => told_of.push(e.message) });
+model.dialog = () => told_of.push("a dialog");
+await model.newDialog();
+assert.deepEqual(told_of, ["who may sign in can't be read; try again"]);
 Object.assign(model, { el: element, api: answers });
 model.$ = () => box; // as before
 
@@ -552,17 +559,73 @@ const logsTab = vm.createContext({
 vm.runInContext(piece("async function workloadLogs", "/* Choosing a repo"), logsTab);
 await logsTab.workloadLogs(pane, ns, { name: "web" }, () => drawn.length < 2);
 assert.deepEqual(drawn, ["web sleeps", "up"]);
+// Catches: a button on the server that changes what who looks may not change, one that stays after the right went, one
+// that is gone on a laptop, a "false" on the page where a button was left out, and a deploy offered to an environment
+// that may not be changed.
+const spot = {}, shown_ = () => ({ dataset: {}, children: [], contains: () => false, querySelector: () => null, querySelectorAll: () => [], setAttribute() {}, focus() {},
+  replaceChildren(...all) { assert(all.every(c => typeof c === "object" || typeof c === "string"), "drawn: " + all); this.children = all; }, after(menu) { this.menu = menu; } });
+const rights = vm.createContext({ state: {}, el: element, button: (textContent, _, onclick, props = {}) => ({ textContent, ...props, children: [] }),
+  $: id => id === "menu" ? null : spot[id] ||= shown_(), document: { addEventListener() {} }, setTimeout: () => 0, guarded: f => f, dot: () => "", badge: () => "",
+  deployLogs: async () => {}, workloadLogs: async () => {}, searchBox: () => element("div"), panelHead: () => element("div") });
+vm.runInContext(piece("const later =", "function route(") + piece("const deployAway", "const last =") + piece("/* Model", "/* Namespace page */") +
+  piece("function drawActions", "const envSelect") + piece("function toggleMenu(", "async function showText") + piece("const repoRow", "function deploySheet(") +
+  "const panels = {" + piece("  catalog() {", "  local() {") + "};", rights);
+const part_ = (name, repo, more) => ({ kind: "Deployment", name, repo, wanted: 1, ready: 1, trouble: { state: "", reason: "" }, ...more });
+const offers = (cluster, may) => {
+  Object.assign(rights.state, { cluster, noDeploys: false, tab: "logs", items: [{ name: "shop", description: "", needs: [], blocker: "" }],
+    envs: [{ name: "a", deleteAt: "2099-01-01T00:00:00Z", volumes: 0, may }], jobs: [{ id: "7", ns: "a", repo: "shop", kind: "deploy", running: true, started: since(1) }],
+    view: { workloads: [part_("web", "shop"), part_("db", "", { asleep: true, wanted: 0 })], repos: { shop: { ref: "main" } }, deploys: {}, times: {}, infra: { version: "", components: [] } } });
+  const all = [];
+  for (const draw of ["drawActions", "drawEnding", "drawWake"]) rights[draw]("a");
+  for (const key of ["env/shop", "Deployment/web"]) {
+    rights.route = () => ({ key });
+    rights.detail("a");
+    all.push(...texts(spot.detail));
+  }
+  spot.more = shown_();
+  rights.toggleMenu("a");
+  all.push(...["actions", "ending", "wake"].flatMap(id => texts(spot[id])), ...texts(spot.more.menu), ...vm.runInContext("panels.catalog()", rights).flatMap(texts));
+  const offered = ["Deploy repo", "Extend", "Wake", "Keep forever", "New environment", "Delete environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
+  return offered.filter(b => all.includes(b));
+};
+const changes = ["Deploy repo", "Extend", "Wake", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
+const everything = ["Deploy repo", "Extend", "Wake", "Keep forever", "New environment", "Delete environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
+assert.deepEqual(offers(false, undefined), everything, "a laptop");
+assert.deepEqual(offers(true, []), ["New environment"], "may only look, right after who may all");
+assert.deepEqual(offers(true, ["change", "own", "times"]), everything, "the rights came back");
+assert.deepEqual(offers(true, undefined), ["New environment"], "no may on the server");
+assert.deepEqual(offers(true, ["change"]), ["Deploy repo", "Extend", "Wake", "New environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"]);
+assert.deepEqual(offers(true, ["own"]), ["New environment", "Delete environment"]);
+assert.deepEqual(offers(true, ["times"]), ["Keep forever", "New environment"]);
+// Catches: who may only look told to pick a repository, in an environment with nothing in it.
+const emptyNest = may => {
+  Object.assign(rights.state, { cluster: true, envs: [{ name: "a", may }], jobs: [], view: { workloads: [], repos: {}, deploys: {}, times: {}, infra: { version: "", components: [] } } });
+  rights.route = () => ({ key: "" });
+  rights.detail("a");
+  return texts(spot.detail).join("|");
+};
+assert.match(emptyNest([]), /Nothing is deployed here\./);
+assert.match(emptyNest(["change"]), /Pick a repository from the catalog/);
+const options = [];
+Object.assign(rights, { el: (tag, props, ...children) => { const e = { ...element(tag, props, ...children), tagName: tag }; if (tag === "option") options.push(props.value); return e; },
+  api: async () => [] });
+spot.sheet = { replaceChildren() {}, showModal() {}, close() {} };
+vm.runInContext(piece("function deploySheet(", "/* Small dialogs */"), rights);
+Object.assign(rights.state, { cluster: true, envs: [{ name: "theirs", may: [] }, { name: "mine", may: ["change"] }] });
+rights.deploySheet("theirs");
+assert.deepEqual(options, ["mine"]);
+
 // Catches: a list of who waits that shows no number or link, a button that approves somebody else or sends another name,
 // a list that isn't read and drawn again after a decision, a decision that is made without the question, one that sends
 // another action, a block that doesn't say what it doesn't reach, and a page that goes on asking for the list when it was
 // told that this is no admin.
-const nodes = {}, posted = [], waiter = { key: "0123456789abcdef0123", name: "eve", number: "666", state: "waiting", since: "2026-01-02T03:04:05Z", profile: "https://github.com/eve" };
+const nodes = {}, posted = [], closed = [], waiter = { key: "0123456789abcdef0123", name: "eve", number: "666", state: "waiting", since: "2026-01-02T03:04:05Z", profile: "https://github.com/eve" };
 const known = [{ ...waiter, name: "amy", state: "approved", admin: true }, { ...waiter, name: "bo", state: "refused", since: "a while ago" }, { ...waiter, name: "cy", state: "blocked" }];
 let listed_ = async path => path === "people" ? [waiter] : known, asked_to, drawer = [];
 const blue = { name: "blue", members: [{ key: "1".repeat(20), name: "amy", role: "admin" }, { key: "2".repeat(20), name: "gil", role: "member" }] };
 let teams_ = [];
 const adminPage = vm.createContext({
-  state: { cluster: true }, rule: {}, el: element, button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
+  state: { cluster: true, me: { admin: true } }, rule: {}, el: element, closePanel: () => closed.push("closed"), button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
   panelHead: title => element("h1", { textContent: title }), guarded: f => f, fail: () => {},
   $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {}, replaceChildren: (...all) => { drawer = all; } }),
   dialog: (title, submit, onsubmit, ...content) => { asked_to = { title, submit: onsubmit, said: content.flatMap(texts).join("|"), typed: content.at(-1).children.at(-1) }; },
@@ -684,8 +747,19 @@ assert(drawer.flatMap(texts).includes("blue"), "a change of the teams isn't draw
 listed_ = async () => { throw Object.assign(new Error("no"), { status: 403 }); };
 posted.length = 0;
 await adminPage.requests();
+// Catches: who lost the right of admin keeps the buttons and the open panel.
+assert.deepEqual([nodes.asking.hidden, nodes.teaming.hidden, closed], [true, true, ["closed"]]);
 await adminPage.requests();
 assert.equal(posted.length, 1, "asks again after a 403");
+// Catches: who is no global admin is shown the panels, or the server is asked for them.
+for (const me of [{}, undefined]) {
+  Object.assign(adminPage.state, { me });
+  nodes.asking.hidden = nodes.teaming.hidden = false;
+  nodes.drawer.dataset.panel = "";
+  posted.length = 0;
+  await adminPage.requests();
+  assert.deepEqual([nodes.asking.hidden, nodes.teaming.hidden, posted], [true, true, []]);
+}
 // Catches: a button of the bar without its panel, or the one for who waits gone.
 const html = read("../internal/ui/static/index.html");
 const named = [...html.matchAll(/data-panel="(\w+)"/g)].map(m => m[1]);

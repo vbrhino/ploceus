@@ -354,8 +354,9 @@ func TestOrphanedTeams(t *testing.T) {
 	}
 }
 
-// Catches: a team gone that still has environments, one being deleted included; "removed" while it is there; and a
-// team that changed since it was read taken away without a second look.
+// Catches: a team gone that still has environments, one being deleted included; who is told to delete what is being
+// deleted already; "removed" while it is there; and a team that changed since it was read taken away without a second
+// look, at its environments too.
 func TestATeamThatCantBeRemoved(t *testing.T) {
 	alice := Key(GitHub, "1001")
 	for name, c := range map[string]struct {
@@ -366,8 +367,13 @@ func TestATeamThatCantBeRemoved(t *testing.T) {
 		denied       bool
 		wantedWrites int
 	}{
-		"empty":             {nil, alice, "blue", "", false, false, 1},
-		"environments":      {func(c *cluster) { c.Used = []string{"alpha", "beta"} }, alice, "blue", "team blue has environments, so it stays: alpha, beta; delete them first", true, true, 0},
+		"empty":              {nil, alice, "blue", "", false, false, 1},
+		"environments":       {func(c *cluster) { c.Used = []string{"alpha", "beta"} }, alice, "blue", "team blue has environments, so it stays: alpha, beta; delete them first", true, true, 0},
+		"some being deleted": {func(c *cluster) { c.Used, c.Going = []string{"alpha", "beta"}, []string{"beta"} }, alice, "blue", "alpha, beta; delete them first", true, true, 0},
+		"all being deleted":  {func(c *cluster) { c.Used, c.Going = []string{"alpha"}, []string{"alpha"} }, alice, "blue", "so it stays: alpha; they are being deleted: wait and try again", true, true, 0},
+		"made meanwhile": {func(c *cluster) {
+			c.Meanwhile, c.Appear = map[int]map[string]stored{1: {"team-blue": {kindTeam, 2, nil}}}, []string{"gamma"}
+		}, alice, "blue", "so it stays: gamma; delete them first", true, true, 1},
 		"no list":           {func(c *cluster) { c.Broken = "namespaces" }, alice, "blue", "the environments of the team can't be listed", true, false, 0},
 		"delete fails":      {func(c *cluster) { c.Fail = map[int]string{1: "Error from server (Forbidden): no"} }, alice, "blue", "(Forbidden)", true, false, 1},
 		"changed meanwhile": {func(c *cluster) { c.Meanwhile = map[int]map[string]stored{1: {"team-blue": {kindTeam, 2, nil}}} }, alice, "blue", "", false, false, 2},

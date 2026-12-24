@@ -1,0 +1,108 @@
+package people
+
+// The table of who may what.
+
+import (
+	"maps"
+	"slices"
+	"strings"
+)
+
+// Right is what something asks of who does it.
+type Right int
+
+const (
+	RightNone       Right = iota // nobody: whatever was given no right
+	RightOpen                    // anybody
+	RightEach                    // whoever is approved, about each thing that they may see
+	RightCreate                  // make an environment in a team
+	RightSee                     // see an environment
+	RightChange                  // change what runs in it
+	RightOwn                     // what is up to its owner, such as deleting it
+	RightTimes                   // decide whether it is kept
+	RightPeople                  // decide about the people of a team
+	RightPeopleList              // see who is let in
+	RightGlobal                  // what is up to global admins
+)
+
+// Actor is who does something, with the roles that count. The zero value may nothing that isn't open.
+type Actor struct {
+	Key   string
+	Admin bool              // a global admin
+	Roles map[string]string // by team: Member or TeamAdmin
+}
+
+// Spot is the place of what is done: of an environment its person, its team and whom it is shared with.
+type Spot struct {
+	Person, Team string
+	Shared       []string
+}
+
+// SpotOf reads the place from what a Namespace holds. A text that is no key is shared with nobody.
+func SpotOf(person, team, shared string) Spot {
+	keys := slices.DeleteFunc(strings.Split(shared, ","), func(key string) bool { return !IsKey(key) })
+	return Spot{Person: person, Team: team, Shared: keys}
+}
+
+// May says whether an actor has a right at a place.
+func May(a Actor, right Right, at Spot) bool {
+	role := a.Roles[at.Team]
+	switch {
+	case right == RightNone:
+		return false
+	case right == RightOpen, a.Admin:
+		return true
+	case right == RightEach:
+		return a.Key != ""
+	case right == RightCreate:
+		return role != ""
+	case right == RightPeople:
+		return role == TeamAdmin
+	case right == RightPeopleList:
+		return slices.Contains(slices.Collect(maps.Values(a.Roles)), TeamAdmin)
+	}
+	return mayThere(a.Key, role, right, at)
+}
+
+// mayThere is May about an environment. Without its person or its team nobody has a right in it.
+func mayThere(key, role string, right Right, at Spot) bool {
+	if at.Person == "" || at.Team == "" || role == "" {
+		return false
+	}
+	lead := role == TeamAdmin
+	switch right {
+	case RightSee:
+		return true
+	case RightChange:
+		return lead || at.Person == key || slices.Contains(at.Shared, key)
+	case RightOwn:
+		return lead || at.Person == key
+	case RightTimes:
+		return lead
+	}
+	return false
+}
+
+// Actor is the person with this key as May takes them: empty for who isn't approved or is of another provider.
+func (d Directory) Actor(key, issuer string) Actor {
+	if p := d.People[key]; p.State != Approved || p.Issuer != issuer {
+		return Actor{}
+	}
+	a := Actor{Key: key, Admin: d.Admins[key], Roles: map[string]string{}}
+	for name, t := range d.Teams {
+		if role := t.Roles[key]; role != "" {
+			a.Roles[name] = role
+		}
+	}
+	return a
+}
+
+// NotInTeam is what who has no role in a team is told about making an environment there.
+func NotInTeam(team string) string {
+	return "you aren't in team " + team + "; a global admin puts you in one"
+}
+
+// NoRight is why something isn't done for want of a right.
+type NoRight string
+
+func (n NoRight) Error() string { return string(n) }

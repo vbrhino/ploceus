@@ -140,6 +140,8 @@ The NetworkPolicy `ploceus-environment` lets the pods of an environment in from 
 
 ## Permissions
 
+Kubernetes gives people no rights for the page of the server: the server has them, and decides by itself what a signed-in person may. Each row of its [API](api.md) names a right, and one table ([may.go](../internal/people/may.go)) says who has it, from the roles in teams and the labels of the environment. The keys in the annotation `ploceus.dev/shared-with` of its namespace may change it too, while they have a role in its team. The right is asked before a change, and again after it waited its turn. [The guide](guide.md#who-may-do-what) has the table.
+
 | Who | May |
 |---|---|
 | Developer | manage their own namespaces, use the shared infra. In an environment with a person [less](guide.md#what-cant-be-made-in-an-environment-with-a-person) |

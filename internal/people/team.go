@@ -86,18 +86,18 @@ func (d *Directory) countRoles() {
 	}
 }
 
-// MayMake says why the person with this key can't make an environment in a team: that takes a role in it, or a global
-// admin. A person who isn't approved, or of another provider, is ErrNotApproved.
+// MayMake says why the person with this key can't make an environment in a team: for want of the right it is NoRight. A
+// person who isn't approved, or of another provider, is ErrNotApproved.
 func (d Directory) MayMake(key, team, issuer string) error {
-	if p := d.People[key]; p.State != Approved || p.Issuer != issuer {
+	a := d.Actor(key, issuer)
+	if a.Key == "" {
 		return ErrNotApproved
 	}
-	t, exists := d.Teams[team]
-	switch {
+	switch _, exists := d.Teams[team]; {
 	case !exists:
 		return Denial("there is no team " + team + "; pick another one")
-	case t.Roles[key] == "" && !d.admin(key, issuer):
-		return Denial("you aren't in team " + team + "; a global admin puts you in one")
+	case !May(a, RightCreate, Spot{Team: team}):
+		return NoRight(NotInTeam(team))
 	}
 	return nil
 }
@@ -165,11 +165,12 @@ func (d Directory) leave(key, but string) []Write {
 type TeamChange struct {
 	Action, Team, Key, Login, By, Issuer string
 	environments                         []string // of the team, read inside the lock of a removal
+	going                                bool     // every one of them is being deleted
 }
 
 // planTeam decides what an action on a team writes.
 func planTeam(d Directory, c TeamChange, now time.Time) ([]Write, error) {
-	if !d.admin(c.By, c.Issuer) {
+	if !May(d.Actor(c.By, c.Issuer), RightGlobal, Spot{}) {
 		return nil, Denial(OnlyAdmins)
 	}
 	t, exists := d.Teams[c.Team]
@@ -218,7 +219,11 @@ func planTeam(d Directory, c TeamChange, now time.Time) ([]Write, error) {
 // removeTeam keeps a team that has environments, one that is being deleted too: they would belong to nothing.
 func removeTeam(c TeamChange, t Team) ([]Write, error) {
 	if len(c.environments) > 0 {
-		return nil, Denial(fmt.Sprintf("team %s has environments, so it stays: %s; delete them first", c.Team, strings.Join(c.environments, ", ")))
+		advice := "delete them first"
+		if c.going {
+			advice = "they are being deleted: wait and try again"
+		}
+		return nil, Denial(fmt.Sprintf("team %s has environments, so it stays: %s; %s", c.Team, strings.Join(c.environments, ", "), advice))
 	}
 	w := teamWrite(c.Team, t)
 	w.remove = true
@@ -234,9 +239,10 @@ func ChangeTeam(k kube.Cluster, c TeamChange, now time.Time) error {
 			if err := k.In("").Get(&list, "namespaces", "-l", kube.TeamLabel+"="+c.Team); err != nil {
 				return nil, fmt.Errorf("the environments of the team can't be listed: %w", err)
 			}
-			c.environments = nil
+			c.environments, c.going = nil, true
 			for _, n := range list.Items {
 				c.environments = append(c.environments, n.Metadata.Name)
+				c.going = c.going && n.Metadata.DeletionTimestamp != nil
 			}
 		}
 		return planTeam(d, c, now)
