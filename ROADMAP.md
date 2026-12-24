@@ -12,8 +12,8 @@ From a tool for one developer to a platform that a whole organisation shares. No
 
 | Stage | Result | For whom |
 |:---|:---|:---|
-| **Today** | Environments that sleep, wake in a queue and clean up; a service on your laptop | One developer, a local cluster |
-| **1. Solid ground** | Code with clear borders, no needless waiting, failures that explain themselves, and an MCP server that agents work with fluently | Contributors, and coding agents on a laptop |
+| **Today** | Environments that sleep, wake in a queue and clean up; a service on your laptop; failures that explain themselves; an MCP server | One developer, a local cluster, and coding agents on that laptop |
+| **1. Solid ground** (done) | Code with clear borders, no needless waiting, failures that explain themselves, and an MCP server that agents work with fluently | Contributors, and coding agents on a laptop |
 | **2. In the cluster** | One installation with one address, on any cluster | A small team that trusts each other |
 | **3. Login, teams and admins** | Everybody signs in, is approved, and can do only what the role allows | An organisation with several teams |
 | **4. Every day** | Fast, for a price that an admin sets; works from an IDE, syncs files, grows the cluster when needed | Developers who use it all day |
@@ -60,6 +60,8 @@ flowchart LR
 Every step is one pull request, works by itself and leaves the end-to-end checks green.
 
 ### 1. Solid ground
+
+Done: all of it is in what Ploceus does today.
 
 **1.1 Packages** · [#6](https://github.com/vbrhino/ploceus/issues/6)
 
