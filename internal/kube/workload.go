@@ -3,6 +3,8 @@ package kube
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -168,6 +170,13 @@ func (k Cluster) Logs(name string, lines int) (string, error) {
 		kind = "job"
 	}
 	return k.Run(nil, "logs", kind+"/"+name, "--tail="+strconv.Itoa(lines), "--all-containers", "--all-pods", "--prefix", "--timestamps")
+}
+
+// PrintLogs writes what "ploceus logs" shows of a workload.
+func (k Cluster) PrintLogs(out io.Writer, name string) error {
+	text, err := k.Logs(name, 500)
+	fmt.Fprint(out, text)
+	return err
 }
 
 // CrashLog gives what a container wrote before it ended the last time, or writes now when it didn't end yet.

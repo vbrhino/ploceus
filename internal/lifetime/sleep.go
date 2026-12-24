@@ -9,6 +9,13 @@ import (
 	"github.com/vbrhino/ploceus/internal/kube"
 )
 
+// PutToSleep is "ploceus sleep".
+func PutToSleep(out io.Writer, k kube.Cluster) error {
+	n, err := Sleep(k, nil)
+	fmt.Fprintf(out, "sleep %s: %d workloads\n", k.NS, n)
+	return err
+}
+
 // Sleep scales to zero and remembers the count in the same patch, so an interrupted run can be repeated. It also cancels
 // a wake that is still queued. The guard runs before each change; the janitor uses it to notice new activity.
 func Sleep(k kube.Cluster, guard func() bool) (int, error) {

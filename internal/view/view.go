@@ -1,4 +1,4 @@
-// Package view reads an environment for whoever shows it: the UI and the MCP server.
+// Package view reads an environment for whoever shows it: the API and the MCP server.
 package view
 
 import (
@@ -24,8 +24,8 @@ type Summary struct {
 	SleepAfter  string `json:"sleepAfter"`
 	DeleteAfter string `json:"deleteAfter"`
 	Persistent  bool   `json:"persistent"`
-	DeleteAt    string `json:"deleteAt"` // only when announced
-	Volumes     int    `json:"volumes"`  // counted only when announced
+	DeleteAt    string `json:"deleteAt" doc:"only when announced"`
+	Volumes     int    `json:"volumes" doc:"counted only when announced"`
 }
 
 // Environments lists what the admin can see, without what is being deleted.
@@ -70,15 +70,15 @@ type Workload struct {
 	Kind    string `json:"kind"`
 	Created string `json:"created"`
 	Updated string `json:"updated"`
-	Queued  string `json:"queued"` // why it still waits
+	Queued  string `json:"queued" doc:"why it still waits"`
 	Waking  bool   `json:"waking"`
-	Phase   string `json:"phase"` // jobs and volumes
+	Phase   string `json:"phase" doc:"jobs and volumes"`
 	Memory  string `json:"memory"`
-	Laptop  string `json:"laptop"`  // where it runs instead
-	NoProbe string `json:"noProbe"` // containers of a repo's workload without a readiness probe
+	Laptop  string `json:"laptop" doc:"where it runs instead"`
+	NoProbe string `json:"noProbe" doc:"containers of a repo's workload without a readiness probe"`
 
 	Trouble  kube.Trouble `json:"trouble"`
-	Restarts string       `json:"restarts"` // how often what runs now had to start again
+	Restarts string       `json:"restarts" doc:"how often what runs now had to start again"`
 	Wakes    []kube.Took  `json:"wakes"`
 }
 
@@ -88,7 +88,7 @@ type Environment struct {
 	Workloads []Workload             `json:"workloads"`
 	Repos     map[string]kube.Repo   `json:"repos"`
 	Deploys   map[string]Deploy      `json:"deploys"`
-	Times     map[string][]kube.Took `json:"times"` // of the last deploys of every repo
+	Times     map[string][]kube.Took `json:"times" doc:"of the last deploys of every repo"`
 
 	attempts map[string]kube.Attempt
 	pods     []kube.Pod

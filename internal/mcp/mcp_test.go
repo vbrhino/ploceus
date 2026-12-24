@@ -544,7 +544,7 @@ func TestProtocol(t *testing.T) {
 	}
 	for arguments, want := range map[string]string{
 		`{"namespace":"--all-namespaces"}`: "invalid namespace", `{"namespace":"admin"}`: "invalid namespace", `{"namespace":"beta"}`: "a person creates one",
-		`{}`: "missing argument: namespace", `{"namespace":3}`: "namespace must be string", `{"namespace":"alpha","x":1}`: "unknown field",
+		`{}`: `{"error":"missing argument: namespace"}`, `{"namespace":3}`: "namespace must be string", `{"namespace":"alpha","x":1}`: "unknown field",
 	} {
 		if r := c.call("status", arguments); !r.Result.IsError || !strings.Contains(r.Result.Content[0].Text, want) {
 			t.Errorf("%s: %+v", arguments, r)

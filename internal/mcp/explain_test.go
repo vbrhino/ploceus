@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/vbrhino/ploceus/internal/api"
 	"reflect"
 	"strings"
 	"testing"
@@ -135,7 +136,7 @@ func TestExplainNamesTheCauses(t *testing.T) {
 	if err := json.Unmarshal(encode(got), &sent); err != nil {
 		t.Fatal(err)
 	}
-	if err := fits(published(t, schemaOf(reflect.TypeFor[explainAnswer]())), sent); err != nil {
+	if err := fits(published(t, api.SchemaOf(reflect.TypeFor[explainAnswer]())), sent); err != nil {
 		t.Error(err)
 	}
 	if !strings.Contains(calls(), "logs crash-a-1 -c c --tail=500 --previous") {

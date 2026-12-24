@@ -535,7 +535,7 @@ Y
   kubectl -n "$ns" create cm gate --from-literal=open=yes >/dev/null; kubectl -n "$ns" delete pod -l a=late >/dev/null
   until_is "and has recovered once the service runs" outcome recovered 120
   $P destroy late -n "$ns" >/dev/null; kubectl -n "$ns" delete cm gate >/dev/null
-  is "destroy needs confirmation" "$(post '{"action":"destroy","repo":"shop"}')" 400
+  is "destroy needs confirmation" "$(post '{"action":"destroy","repo":"shop","confirm":"other"}')" 400
   deploy_ui '{"action":"destroy","repo":"shop","confirm":"shop"}' "destroy the repo"
   is "destroy forgets its last deploy" "$(kubectl -n "$ns" get cm ploceus-deploys -o jsonpath='{.data.shop}')" ""
   is "repo and the infra only it needed are gone" "$(kubectl -n "$ns" get deploy,svc,ingress -o name | tr '\n' ' ')$(infra_of "$ns")" "1.4.0 "

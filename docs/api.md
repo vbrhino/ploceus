@@ -1,0 +1,199 @@
+# The API
+
+The web UI asks it, on `127.0.0.1` only; the code is [internal/api](../internal/api).
+A POST carries the header `X-Ploceus: 1` and a JSON body whose `action` picks the row; a field that the row does not list is refused.
+An error is its reason as plain text: 400 for a request that is refused, 403 without the header or for another host, 404 for a job or a repository to deploy that is not there, 409 for what is blocked or busy, and 502 for everything else.
+That last one is a failed cluster or tool, but also some mistakes of who asks, such as an unknown repository in `branches` or a malformed namespace when an environment or its logs are read.
+
+<!-- generated from internal/api: don't edit below -->
+
+| Path | Action | Input | Answer | Marks | What |
+|---|---|---|---|---|---|
+| `GET /api/catalog` |  |  | list of [Item](#item) |  | Repositories that can be deployed |
+| `GET /api/branches` |  | query `repo` | list of string | laptop | Branches of a repository |
+| `GET /api/environments` |  |  | list of [Summary](#summary) |  | All environments |
+| `GET /api/environments/{ns}` |  | path `ns` | [Environment](#environment) |  | What runs in an environment, and whether it is on localhost |
+| `GET /api/environments/{ns}/logs/{name}` |  | path `ns`, `name` | [Output](#output) |  | Last log lines of a workload |
+| `GET /api/environments/{ns}/yaml/{kind}/{name}` |  | path `ns`, `kind`, `name` | [Output](#output) |  | YAML of a workload or a volume, never of a secret |
+| `GET /api/environments/{ns}/deploylog/{repo}` |  | path `ns`, `repo` | [Output](#output) |  | Output of the last deploy of a repository on this machine |
+| `POST /api/environments/{ns}` | `create` | path `ns`; body `owner` | [Output](#output) | changes | Create the environment |
+| `POST /api/environments/{ns}` | `persist` | path `ns` | [Output](#output) | changes | Never sleep or delete it |
+| `POST /api/environments/{ns}` | `unpersist` | path `ns` | [Output](#output) | changes | Let it sleep and be deleted again |
+| `POST /api/environments/{ns}` | `extend` | path `ns` | [Output](#output) | changes | Call off an announced deletion |
+| `POST /api/environments/{ns}` | `sleep` | path `ns` | [Output](#output) | changes | Stop everything; volumes stay |
+| `POST /api/environments/{ns}` | `wake` | path `ns`; body `repo` (may be left out) | [Output](#output) | changes | Queue what sleeps to start |
+| `POST /api/environments/{ns}` | `restart` | path `ns`; body `workload` | [Output](#output) | changes | Restart a workload |
+| `POST /api/environments/{ns}` | `connect` | path `ns` | empty object | changes, laptop | Put every service on localhost |
+| `POST /api/environments/{ns}` | `disconnect` | path `ns` | empty object | changes, laptop | Take its services off localhost again |
+| `POST /api/environments/{ns}` | `deploy` | path `ns`; body `repo`, `ref` (may be left out) | [Started](#started) | changes, laptop | Deploy a repository; without ref the working copy. Answers with the job |
+| `POST /api/environments/{ns}` | `destroy` | path `ns`; body `repo`, `confirm` | [Started](#started) | changes, laptop | Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job |
+| `POST /api/environments/{ns}` | `delete` | path `ns`; body `confirm` | [Output](#output) | changes | Delete the environment; confirm repeats its name |
+| `GET /api/jobs` |  |  | list of [Job](#job) |  | Deploys and removals started here |
+| `GET /api/jobs/{id}` |  | path `id` (integer); query `from` (integer) | [JobLog](#joblog) |  | Output of one job from a position on |
+
+### Item
+
+| Field | Type | |
+|---|---|---|
+| `name` | string |  |
+| `description` | string |  |
+| `owner` | string |  |
+| `repository` | string |  |
+| `needs` | list of string |  |
+| `version` | string |  |
+| `blocker` | string |  |
+
+### Summary
+
+| Field | Type | |
+|---|---|---|
+| `name` | string |  |
+| `owner` | string |  |
+| `sleepAfter` | string |  |
+| `deleteAfter` | string |  |
+| `persistent` | boolean |  |
+| `deleteAt` | string | only when announced |
+| `volumes` | integer | counted only when announced |
+
+### Environment
+
+| Field | Type | |
+|---|---|---|
+| `last` | string |  |
+| `infra` | [Applied](#applied) |  |
+| `workloads` | list of [Workload](#workload) |  |
+| `repos` | map of [Repo](#repo) |  |
+| `deploys` | map of [Deploy](#deploy) |  |
+| `times` | map of list of [Took](#took) | of the last deploys of every repo |
+| `local` | [Local](#local) |  |
+
+### Output
+
+| Field | Type | |
+|---|---|---|
+| `output` | string |  |
+
+### Started
+
+| Field | Type | |
+|---|---|---|
+| `id` | integer |  |
+
+### Job
+
+| Field | Type | |
+|---|---|---|
+| `id` | integer |  |
+| `repo` | string |  |
+| `ns` | string |  |
+| `kind` | string | one of deploy, destroy |
+| `running` | boolean |  |
+| `failed` | boolean |  |
+| `started` | string | only of a deploy |
+| `began` | boolean | the deploy got far enough for the environment to remember it |
+
+### JobLog
+
+| Field | Type | |
+|---|---|---|
+| `running` | boolean |  |
+| `failed` | boolean |  |
+| `next` | integer | give this as from |
+| `text` | string |  |
+
+### Applied
+
+| Field | Type | |
+|---|---|---|
+| `chart` | string |  |
+| `version` | string |  |
+| `components` | list of string |  |
+| `shared` | list of string | may be left out |
+| `workloads` | map of list of string |  |
+
+### Workload
+
+| Field | Type | |
+|---|---|---|
+| `name` | string |  |
+| `ready` | integer |  |
+| `wanted` | integer |  |
+| `asleep` | boolean |  |
+| `infra` | boolean |  |
+| `url` | string |  |
+| `repo` | string |  |
+| `kind` | string |  |
+| `created` | string |  |
+| `updated` | string |  |
+| `queued` | string | why it still waits |
+| `waking` | boolean |  |
+| `phase` | string | jobs and volumes |
+| `memory` | string |  |
+| `laptop` | string | where it runs instead |
+| `noProbe` | string | containers of a repo's workload without a readiness probe |
+| `trouble` | [Trouble](#trouble) |  |
+| `restarts` | string | how often what runs now had to start again |
+| `wakes` | list of [Took](#took) |  |
+
+### Repo
+
+| Field | Type | |
+|---|---|---|
+| `commit` | string |  |
+| `ref` | string |  |
+| `at` | string |  |
+| `created` | string |  |
+| `manifest` | string |  |
+| `resources` | list of string |  |
+| `builds` | map of [Build](#build) | may be left out |
+
+### Deploy
+
+| Field | Type | |
+|---|---|---|
+| `state` | string |  |
+| `reason` | string |  |
+| `applied` | boolean |  |
+| `commit` | string |  |
+| `ref` | string |  |
+| `started` | string |  |
+| `ended` | string |  |
+
+### Took
+
+| Field | Type | |
+|---|---|---|
+| `at` | string |  |
+| `steps` | list of [Step](#step) |  |
+
+### Local
+
+| Field | Type | |
+|---|---|---|
+| `on` | boolean |  |
+| `here` | boolean |  |
+| `ports` | map of integer |  |
+
+### Trouble
+
+| Field | Type | |
+|---|---|---|
+| `state` | string |  |
+| `reason` | string |  |
+
+### Build
+
+| Field | Type | |
+|---|---|---|
+| `source` | string |  |
+| `digest` | string |  |
+| `at` | string |  |
+
+### Step
+
+| Field | Type | |
+|---|---|---|
+| `name` | string |  |
+| `ms` | integer |  |
+
+<!-- end of the generated part -->

@@ -1,13 +1,11 @@
 package mcp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"reflect"
-	"strings"
+
+	"github.com/vbrhino/ploceus/internal/api"
 )
 
 type tool struct {
@@ -40,37 +38,13 @@ func define[In, Out any](name, description string, h hints, run func(In) (Out, e
 
 // defineWaiting is for a tool that waits, and has to end when nobody wants its answer any more.
 func defineWaiting[In, Out any](name, description string, h hints, run func(context.Context, In) (Out, error)) tool {
-	input := schemaOf(reflect.TypeFor[In]())
-	return tool{Name: name, Description: description, Annotations: h, InputSchema: input, OutputSchema: schemaOf(reflect.TypeFor[Out]()),
+	input := api.SchemaOf(reflect.TypeFor[In]())
+	return tool{Name: name, Description: description, Annotations: h, InputSchema: input, OutputSchema: api.SchemaOf(reflect.TypeFor[Out]()),
 		run: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			var in In
-			if err := decode(raw, &in, input["required"].([]string)); err != nil {
-				return nil, err
+			if err := api.Decode(raw, &in, input["required"].([]string)); err != nil {
+				return nil, refusal(err.Error())
 			}
 			return run(ctx, in)
 		}}
-}
-
-// decode refuses what the schema doesn't know: a misspelt argument that is ignored gives an answer to another question.
-func decode(raw json.RawMessage, into any, required []string) error {
-	if len(raw) == 0 || string(raw) == "null" {
-		raw = json.RawMessage("{}")
-	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(into); err != nil {
-		var kind *json.UnmarshalTypeError
-		if errors.As(err, &kind) && kind.Field != "" {
-			return refusal(fmt.Sprintf("%s must be %s, not %s", kind.Field, schemaOf(kind.Type)["type"], kind.Value))
-		}
-		return refusal("invalid arguments: " + strings.TrimPrefix(err.Error(), "json: "))
-	}
-	var given map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &given)
-	for _, name := range required {
-		if v := string(given[name]); v == "" || v == `""` || v == "null" {
-			return refusal("missing argument: " + name)
-		}
-	}
-	return nil
 }

@@ -9,6 +9,7 @@ Bugs and ideas are welcome as an [issue](https://github.com/vbrhino/ploceus/issu
 go test ./...
 ./test/e2e.sh        # about two minutes, in namespaces of its own
 ./test/speed.sh      # deploy and wake within their limits; on a quiet machine
+go test ./internal/api -update   # writes docs/api.md, after a change of the API
 ```
 
 A pull request runs the same checks.

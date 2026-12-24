@@ -9,7 +9,8 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | Runs | Role | Files |
 |---|---|---|
 | On your machine | command line | `cmd/ploceus`, `internal/deploy` (deploy, push, destroy), `internal/lifetime` |
-| | web UI, MCP server | `internal/ui` (its page in `static/`), `internal/mcp`; both read an environment with `internal/view` |
+| | web UI, MCP server | `internal/ui` (its page in `static/`), `internal/mcp` |
+| | API | `internal/api`: every path of [the API](api.md) and what it does; MCP describes its tools with it. The API and MCP read an environment with `internal/view` |
 | | connection to the cluster | `internal/laptop` (connect, run, replace), with its helper processes guard and reaper |
 | In the cluster | waker | `internal/wake` (queue, measured memory), `internal/lease` (who runs a replaced service) |
 | | janitor | `internal/lifetime` (environments, policy, sleeping, deleting) |
@@ -31,6 +32,7 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 7. **Kubernetes through `kubectl`.** It brings its own login and version rules, and every call can be repeated by hand.
 8. **The least permissions.** They are in [platform/](../platform) and, for an environment, in [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). A test guards them.
 9. **Few dependencies.** The standard library first. A new module needs a reason in the pull request.
+10. **The API is one table.** A new path or action is a row in `Routes`, and [api.md](api.md) is written from it.
 
 ## Tests
 

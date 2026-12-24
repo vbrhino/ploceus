@@ -18,16 +18,9 @@ func sleepWake(out io.Writer, ns, verb, repo string, wait bool) error {
 		return err
 	}
 	if verb == "sleep" {
-		n, err := lifetime.Sleep(k, nil)
-		fmt.Fprintf(out, "sleep %s: %d workloads\n", ns, n)
-		return err
+		return lifetime.PutToSleep(out, k)
 	}
-	if err := k.Touch(); err != nil {
-		return err
-	}
-	n, err := wake.Request(k, repo)
-	fmt.Fprintf(out, "wake %s: %d workloads queued\n", ns, n)
-	if err != nil || !wait {
+	if err := wake.Queue(out, k, repo); err != nil || !wait {
 		return err
 	}
 	if repo == "" {
@@ -80,7 +73,5 @@ func logs(out io.Writer, ns, name string) error {
 	if err != nil {
 		return err
 	}
-	text, err := k.Logs(name, 500)
-	fmt.Fprint(out, text)
-	return err
+	return k.PrintLogs(out, name)
 }

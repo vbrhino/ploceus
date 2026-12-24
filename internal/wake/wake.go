@@ -388,6 +388,16 @@ func queue(k kube.Cluster, repo string, use InfraUse, at func() string) (int, er
 	return count, errors.Join(failures...)
 }
 
+// Queue is "ploceus wake" without the wait: somebody is here, so idle time starts again, then what sleeps is queued.
+func Queue(out io.Writer, k kube.Cluster, repo string) error {
+	if err := k.Touch(); err != nil {
+		return err
+	}
+	n, err := Request(k, repo)
+	fmt.Fprintf(out, "wake %s: %d workloads queued\n", k.NS, n)
+	return err
+}
+
 // Await reports progress until nothing is queued or starting among the workloads that pick returns.
 func Await(k kube.Cluster, out io.Writer, pick func([]kube.Workload) []kube.Workload) error {
 	said, begun := "", time.Now()
