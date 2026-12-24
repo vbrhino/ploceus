@@ -17,7 +17,7 @@
 
 ## Install a release
 
-There is no release yet; [build it yourself](../CONTRIBUTING.md). A release will have binaries for Linux and macOS on the [releases page](https://github.com/vbrhino/ploceus/releases), and an image at `ghcr.io/vbrhino/ploceus`. Either way it is for a local cluster only.
+There is no release yet; [build it yourself](../CONTRIBUTING.md). A release will have binaries for Linux and macOS on the [releases page](https://github.com/vbrhino/ploceus/releases), and an image at `ghcr.io/vbrhino/ploceus`. The binaries work with a local cluster only; the [chart](#install-with-the-chart) installs the image in [a cluster that has what it needs](#install-with-the-chart).
 
 Check that a download was built from a tag by the release workflow of this repository, with the [GitHub CLI](https://cli.github.com):
 
@@ -40,7 +40,7 @@ chmod +x ploceus-linux-amd64
 
 `platform/chart` holds everything that Ploceus runs in a cluster. `local/up.sh` installs it for you, with [local/values.yaml](../local/values.yaml). A cluster admin installs it from a checkout; it is not published. The command line works with a local cluster only.
 
-The cluster needs Kubernetes 1.30, an ingress controller, network policies and a registry that the nodes can read. Build the image from a checkout and push it there:
+The cluster needs Kubernetes 1.30 to 1.37, tested at every change (take one that still gets fixes), an ingress controller, network policies and a registry that the nodes can read. The chart takes a released image by its digest, `ghcr.io/vbrhino/ploceus@sha256:<digest>`. Or build the image from a checkout and push it to your registry:
 
 ```bash
 CGO_ENABLED=0 GOOS=linux go build -o platform/ploceus-linux ./cmd/ploceus
@@ -79,9 +79,11 @@ kubectl -n ploceus-system rollout status statefulset/server
 helm -n ploceus-system test ploceus --logs     # "closed": this cluster enforces network policies
 ```
 
+- `webhook-ca.pem` is the certificate of the authority that signed `webhook.pem`; for a self-signed one it is `webhook.pem` itself. `'not' failed` on `certificates.webhook.ca` means that the file doesn't start with `-----BEGIN CERTIFICATE-----`, or holds a private key.
 - Run `helm test` after the server is ready: one that isn't there looks as closed as one behind a policy.
 - The server answers only after the API server refused what each of its two admission policies forbids. Until then it isn't ready, and its log names the policy.
-- Upgrade with the same command and the same file. Never uninstall to upgrade, and don't let Helm roll back or clean up after a failed run: both delete what people made.
+- Upgrade with the same command and the same file; environments go on meanwhile. Never uninstall to upgrade, and don't let Helm roll back or clean up after a failed run: both delete what people made.
+- An upgrade that was killed leaves a note that stops the next one. Delete it, which removes no object, and upgrade again: `kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)'`.
 - `storage.class` can't change after the installation.
 - A server whose image didn't start stays stuck, also after a good upgrade: `kubectl -n ploceus-system delete pod server-0`.
 

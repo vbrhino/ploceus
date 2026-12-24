@@ -41,24 +41,47 @@ jobs:
       - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
         with: {go-version-file: go.mod}
   e2e:
+    name: e2e (${{ matrix.kubernetes }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env: {PLOCEUS_K3S_MEMORY: 10g, PLOCEUS_COVER: 1, GOCOVERDIR: "${{ github.workspace }}/.state/cover"}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: # oldest and newest supported version, as in platform/chart/Chart.yaml and docs/guide.md
+          - {kubernetes: "1.30", k3s: "rancher/k3s:v1.30.14-k3s2@sha256:5f02ba89b28861574b1677d91943b57f55f5fe0b451d539f83e650c8925fd9a2"}
+          - {kubernetes: "1.37", k3s: "rancher/k3s:v1.37.4-k3s1@sha256:df13d70f3ae9f8b4fc60516ef6c78d6f7da7367e41016611ed9a7f2e9b804f9a", coverage: true}
+    env: {PLOCEUS_K3S: "${{ matrix.k3s }}", PLOCEUS_K3S_MEMORY: 10g, PLOCEUS_COVER: 1, GOCOVERDIR: "${{ github.workspace }}/.state/cover"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod}
       - run: mkdir -p .state/cover && ./local/up.sh
+      - run: | # an ignored setting would test one version twice
+          docker exec ploceus-k3s kubectl version -o json | jq -e --arg v "$WANT" '"\(.serverVersion.major).\(.serverVersion.minor)" == $v'
+        env: {WANT: "${{ matrix.kubernetes }}"}
       - run: ./ploceus check local/demo/demo-api # writes the shared part of the coverage before anything runs in parallel
       - run: ./test/e2e.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: matrix.coverage # coverage.sh takes one
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: cover-e2e, path: .state/cover, include-hidden-files: true, retention-days: 1}
       - if: failure()
         run: docker exec ploceus-k3s sh -c "kubectl get pods,externalsecrets,events -A | tail -150; kubectl -n external-secrets logs deploy/external-secrets --tail=60"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: e2e-output, path: .state/test/*.out, include-hidden-files: true, retention-days: 7}
+        with: {name: "e2e-output-${{ matrix.kubernetes }}", path: .state/test/*.out, include-hidden-files: true, retention-days: 7}
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env: {PLOCEUS_K3S_MEMORY: 10g}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 0} # the previous version and the tags
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod}
+      - run: ./test/upgrade.sh "$(git describe --tags --match 'v*' --abbrev=0 HEAD^1 2>/dev/null || git rev-parse HEAD^1)"
+      - if: failure()
+        run: docker exec ploceus-k3s sh -c "kubectl get pods,events -A | tail -150"
   speed:
     runs-on: ubuntu-latest
     timeout-minutes: 15

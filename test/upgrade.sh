@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# upgrade.sh <commit>   installs that version, fills two environments, upgrades to this one and looks whether they noticed.
+# For CI: it makes the local cluster from nothing and checks out another commit here.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+fail=0 asking=''
+is() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
+app() { # a service with data, which the demo doesn't have
+  kubectl -n "$1" apply -f - >/dev/null <<'Y'
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  serviceName: db
+  selector: {matchLabels: {a: db}}
+  template:
+    metadata: {labels: {a: db}}
+    spec:
+      terminationGracePeriodSeconds: 0
+      containers: [{name: c, image: "busybox:1.37", command: [sh, -c, "test -f /d/x || echo first > /d/x; sleep 99999"], volumeMounts: [{name: d, mountPath: /d}]}]
+  volumeClaimTemplates: [{metadata: {name: d}, spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Mi}}}}]
+Y
+  kubectl -n "$1" rollout status sts/db --timeout=120s >/dev/null
+  kubectl -n "$1" exec db-0 -- sh -c 'echo kept > /d/x'
+}
+# What belongs to people. The parts of Ploceus itself get a new image, so only their identity counts.
+theirs() { "$tmp/snapshot.sh" | awk '/^(Deployment|StatefulSet|CronJob|Service)\//{print $1, $2; next} {print}'; }
+
+main() { # bash reads a function as a whole, so the checkout can replace this file
+  local new url=http://demo-api-runs.ploceus.localhost:18088/
+  if docker inspect ploceus-k3s >/dev/null 2>&1; then echo "there is a local cluster already; this test is for CI" >&2; exit 1; fi
+  if [ -n "$(git status --porcelain)" ]; then echo "there are changed files here" >&2; exit 1; fi
+  new=$(git rev-parse HEAD); tmp=$(mktemp -d); export KUBECONFIG=$PWD/.state/admin.yaml
+  sed "s#^cd .*#cd '$PWD'#" test/snapshot.sh > "$tmp/snapshot.sh"; chmod +x "$tmp/snapshot.sh"
+  trap '[ -z "$asking" ] || kill "$asking" 2>/dev/null || true' EXIT
+
+  echo "== from $(git log -1 --format='%h %s' "$1")"
+  git checkout -q --detach "$1"; ./local/up.sh
+  for ns in runs sleeps; do ./ploceus env create "$ns" --owner alice; ./ploceus deploy local/demo/demo-api -n "$ns"; app "$ns"; done
+  ./ploceus policy set --delete-after 30d
+  ./ploceus sleep -n sleeps
+  for _ in $(seq 60); do [ -z "$(kubectl -n sleeps get pods -o name)" ] && break; sleep 1; done
+  # A route that isn't there yet is not an interruption by the upgrade.
+  curl -sf -o /dev/null -m 5 --retry 60 --retry-delay 1 --retry-all-errors "$url" || { echo "$url doesn't answer before the upgrade" >&2; exit 1; }
+  theirs > "$tmp/before"
+  (while :; do curl -s -m 5 -o /dev/null -w '%{http_code}\n' "$url" || true; sleep 0.5; done) > "$tmp/answers" & asking=$!
+
+  echo "== to $new"
+  git checkout -q --detach "$new"; ./local/up.sh
+  kill "$asking"; wait "$asking" 2>/dev/null || true; asking=''
+  theirs > "$tmp/after"
+  is "environments, policy and the builder are untouched" "$(diff "$tmp/before" "$tmp/after" | grep '^<' || true)" ""
+  is "a running service answered all the time" "$(grep -c '^200$' "$tmp/answers" | sed 's/^[1-9][0-9]*$/yes/') $(grep -vc '^200$' "$tmp/answers" || true)" "yes 0"
+  is "the policy still counts" "$(./ploceus policy | grep -c 30d)" 1
+  ./ploceus wake -n sleeps >/dev/null; kubectl -n sleeps rollout status sts/db --timeout=120s >/dev/null
+  is "a sleeping environment wakes with its data" "$(kubectl -n sleeps exec db-0 -- cat /d/x)" kept
+  is "an environment of before takes a deploy" "$(./ploceus deploy local/demo/demo-api -n runs >/dev/null 2>&1; echo $?)" 0
+
+  echo "== an upgrade that is killed halfway"
+  # --set-string, as chart.sh gives the image: a --set would lose against it.
+  ./local/chart.sh upgrade --wait --set-string "image=registry.local:5000/ploceus/ploceus@sha256:$(printf '0%.0s' $(seq 64))" >/dev/null 2>&1 & asking=$!
+  # Not at the first sign of the release: Helm notes that before it changes anything. The server is the hardest to repair.
+  for _ in $(seq 60); do [[ $(kubectl -n ploceus-system get sts server -o jsonpath='{..image}') == *@sha256:00000000* ]] && break; sleep 1; done
+  docker kill "$(docker ps -q --filter ancestor=alpine/k8s:1.34.1)" >/dev/null; wait "$asking" || true; asking=''
+  is "it leaves the release halfway" "$(kubectl -n ploceus-system get secret -l owner=helm,name=ploceus,status=pending-upgrade -o name | wc -l | tr -d ' ')" 1
+  is "and the next run finishes it" "$(./local/up.sh >/dev/null 2>&1; echo $?) $(kubectl -n ploceus-system get secret -l owner=helm,name=ploceus,status=deployed -o name | wc -l | tr -d ' ')" "0 1"
+  exit $fail
+}
+main "$@"

@@ -39,7 +39,7 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 			dir := t.TempDir()
 			serves := c.waits == ""
 			// Anything that isn't asked as a dry run succeeds, so that a fence that changes the cluster never opens.
-			script := "#!/bin/sh\ncase \"$*\" in\n*--dry-run=server*) ;;\n*) echo \"$*\" >> '" + dir + "/worked'; exit 0;;\nesac\ncase \"$*\" in\n*'create namespace'*) " +
+			script := "#!/bin/sh\ncase \"$*\" in\n*--dry-run=server*) echo >> '" + dir + "/asked';;\n*) echo \"$*\" >> '" + dir + "/worked'; exit 0;;\nesac\ncase \"$*\" in\n*'create namespace'*) " +
 				c.namespace + ";;\n*'-n kube-system create rolebinding'*'--clusterrole=admin --serviceaccount=ploceus-system:server'*) " + c.rolebinding + ";;\nesac\n"
 			if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {
 				t.Fatal(err)
@@ -67,10 +67,25 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 			web := &http.Server{Addr: addr, Handler: http.NotFoundHandler(), ReadHeaderTimeout: time.Second}
 			go func() { ended <- serve(ctx, web, audit.New(os.Stderr), 10*time.Millisecond) }()
 			answers := false
-			for end := time.Now().Add(map[bool]time.Duration{true: 10 * time.Second, false: 500 * time.Millisecond}[serves]); !answers && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			// One that waits has said so and asked several times again, however slow the machine is.
+			asked := func() int {
+				raw, _ := os.ReadFile(filepath.Join(dir, "asked"))
+				return len(raw)
+			}
+			after := -1
+			for end := time.Now().Add(10 * time.Second); !answers && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 				if conn, err := net.Dial("tcp", addr); err == nil {
 					answers = true
 					_ = conn.Close()
+				}
+				if serves {
+					continue
+				}
+				if log, _ := os.ReadFile(said.Name()); after < 0 && strings.Contains(string(log), "waiting for the admission policy "+c.waits+": ") {
+					after = asked() + 5
+				}
+				if after >= 0 && asked() >= after {
+					break
 				}
 			}
 			cancel()
