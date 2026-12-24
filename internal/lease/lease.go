@@ -35,8 +35,8 @@ func Overdue(age time.Duration) (stop, kill bool) { return age >= StopAfter, age
 
 func DevName(name string) string { return "dev-" + name }
 
-// empty means scaled to zero, and the cluster has acted on it.
-func empty(w kube.Workload) bool {
+// Empty means scaled to zero, and the cluster has acted on it.
+func Empty(w kube.Workload) bool {
 	return w.Replicas() == 0 && w.Status.Replicas == 0 && w.Status.ObservedGeneration >= w.Metadata.Generation
 }
 
@@ -140,11 +140,11 @@ func planLeases(all []kube.Workload, seen Sightings, now time.Time) (changes []C
 		switch {
 		case d != nil && d.Session() == w.ReplacedBy():
 		case d != nil && d.Session() == "" && d.Metadata.Annotations[releasedKey] == w.ReplacedBy():
-			if empty(*d) {
+			if Empty(*d) {
 				changes = append(changes, GiveBack(w, now))
 			}
 		case still(w, "alone "+w.ReplacedBy()): // its laptop may still run, and the lists aren't read at one moment
-			if d == nil || d.Session() != "" || empty(*d) {
+			if d == nil || d.Session() != "" || Empty(*d) {
 				changes = append(changes, GiveBack(w, now))
 			}
 		}
@@ -196,7 +196,7 @@ func (h *Holder) Next(w, d *kube.Workload, podsW, podsD int) (Move, error) {
 		case mine:
 			return ClearDev, nil
 		case d != nil && d.Session() == "" && d.Metadata.Annotations[releasedKey] == h.Session:
-			if podsD > 0 || !empty(*d) {
+			if podsD > 0 || !Empty(*d) {
 				return WaitForPods, nil
 			}
 			return DeleteDev, nil
@@ -218,7 +218,7 @@ func (h *Holder) Next(w, d *kube.Workload, podsW, podsD int) (Move, error) {
 		if err := h.Check(w, d, true); err != nil {
 			return 0, err
 		}
-		if podsW > 0 || !empty(*w) {
+		if podsW > 0 || !Empty(*w) {
 			return WaitForPods, nil
 		}
 		return Holds, nil

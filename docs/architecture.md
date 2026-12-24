@@ -16,7 +16,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | people: who may use this installation, named by `ploceus people` and kept with their sessions; the server reads them | `internal/people` |
 | | signing in: the settings and the provider | `internal/login`; a stand-in for the local cluster: `local/login`, which nothing else imports |
 | In the cluster | server | `internal/server`: the web UI and its API, opened with `internal/laptop` by `ui --cluster`. Its catalog of repositories: `internal/catalog` |
-| | waker | `internal/wake` (queue, measured memory), `internal/lease` (who runs a replaced service) |
+| | waker | `internal/wake` (queue, measured memory, asking for a node), `internal/lease` (who runs a replaced service) |
 | | audit log of the server | `internal/audit` |
 | | janitor | `internal/lifetime` (environments, policy, sleeping, deleting) |
 | | webhook | `internal/webhook` |

@@ -73,19 +73,20 @@ spec:
           containers:
             - {name: janitor, image: "{{ .Values.image }}", args: [janitor], env: [{name: HOME, value: /tmp}], resources: {limits: {memory: 256Mi}}}
 ---
+# The waker switches this on to ask a node autoscaler for a node: no node that exists may take its pod.
 apiVersion: apps/v1
 kind: Deployment
-metadata: {name: waker, namespace: ploceus-system}
+metadata: {name: node-request, namespace: ploceus-system}
 spec:
-  replicas: 1
+  replicas: 0
   strategy: {type: Recreate}
-  selector: {matchLabels: {app: waker}}
+  selector: {matchLabels: {app: node-request}}
   template:
-    metadata: {labels: {app: waker}}
+    metadata: {labels: {app: node-request}}
     spec:
-      serviceAccountName: janitor
-      containers:
-        - {name: waker, image: "{{ .Values.image }}", args: [waker], env: [{name: HOME, value: /tmp}, {name: PLOCEUS_MEASURED_REQUESTS, value: "on"}], resources: {requests: {memory: 64Mi}, limits: {memory: 256Mi}}}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 0
+      containers: [{name: pause, image: "registry.k8s.io/pause:3.10", resources: {requests: {cpu: 100m, memory: 1Mi}}}]
 ---
 apiVersion: apps/v1
 kind: Deployment

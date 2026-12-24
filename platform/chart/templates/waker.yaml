@@ -1,0 +1,23 @@
+# Apart from ploceus.yaml: a file that gives rights has no "if".
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: waker, namespace: ploceus-system}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: waker}}
+  template:
+    metadata: {labels: {app: waker}}
+    spec:
+      serviceAccountName: janitor
+      containers:
+        - name: waker
+          image: "{{ .Values.image }}"
+          args: [waker]
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: PLOCEUS_MEASURED_REQUESTS, value: "on"}
+            {{- if gt (int .Values.wake.maxNodes) 0 }}
+            - {name: PLOCEUS_MAX_NODES, value: "{{ int .Values.wake.maxNodes }}"}
+            {{- end }}
+          resources: {requests: {memory: 64Mi}, limits: {memory: 256Mi}}

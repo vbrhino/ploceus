@@ -65,6 +65,11 @@
       "additionalProperties": false,
       "properties": {"nodePort": {"type": "integer", "anyOf": [{"const": 0}, {"minimum": 30000, "maximum": 32767}]}}
     },
+    "wake": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"maxNodes": {"type": "integer", "minimum": 0}}
+    },
     "network": {
       "type": "object",
       "additionalProperties": false,

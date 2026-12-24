@@ -1142,6 +1142,36 @@ chart() {
   is "the check on network policies passes here" "$(./local/chart.sh test 2>&1 | grep -c '^closed')" 1
 }
 
+# A full cluster asks for a node. No autoscaler runs here, so the request stays a pod that no node takes. The first in
+# line without room holds back the whole queue: only a cluster without environments can try this.
+room() (
+  G=room; ns=room-$R; why="room not tried: other environments would wait behind it"
+  environments() { kubectl get ns -l ploceus.dev/env=true -o json | jq "[.items[]|select($1)]|length"; }
+  for _ in $(seq 120); do [ "$(environments .metadata.deletionTimestamp)" = 0 ] && break; sleep 1; done # of the groups before
+  if [ "$(environments true)" != 0 ]; then
+    if [ -n "${CI:-}" ]; then bad "$why"; else echo "$why"; fi
+    return
+  fi
+  waker() { kubectl -n ploceus-system set env deploy/waker "$1" >/dev/null; kubectl -n ploceus-system rollout status deploy/waker --timeout=90s >/dev/null; }
+  asked() { kubectl -n ploceus-system get deploy node-request -o jsonpath='{.spec.replicas}'; }
+  $P env create "$ns" --owner alice >/dev/null || bad "env create"
+  kubectl -n "$ns" apply -f - >/dev/null <<Y
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: big, annotations: {ploceus.dev/replicas: "1", ploceus.dev/wake-requested: "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}}
+spec: {replicas: 0, selector: {matchLabels: {a: big}}, template: {metadata: {labels: {a: big}}, spec: {containers: [{name: c, image: "registry.k8s.io/pause:3.10", resources: {requests: {memory: 200Gi}, limits: {memory: 200Gi}}}]}}}
+Y
+  # The setting goes away however this ends, and the request with it: the next group compares the objects of Ploceus.
+  trap 'waker PLOCEUS_MAX_NODES-; for _ in $(seq 30); do [ "$(asked)" = 0 ] && break; sleep 1; done' EXIT
+  waker PLOCEUS_MAX_NODES=2
+  until_is "a full cluster asks for a node" asked 1 150
+  until_is "with a pod that no node here may take" "kubectl -n ploceus-system get pods -l app=node-request -o json | jq '[.items[].status.conditions[]?|select(.reason==\"Unschedulable\").message|test(\"affinity\")]|any'" true
+  until_is "and the wait says so" "$P status -n $ns | grep -c 'asked for another node' | sed 's/[1-9][0-9]*/yes/'" yes
+  is "without starting the workload" "$(replicas "$ns")" "big=0 "
+  $P env delete "$ns" --yes >/dev/null
+  until_is "and takes it back when nobody waits" asked 0
+)
+
 left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }
 start=$SECONDS
 rm -f "$T"/*.out
@@ -1151,13 +1181,15 @@ fetch > "$T/fetch.out" 2>&1 & with_server="$with_server $!"
 # shellcheck disable=SC2086
 wait $with_server
 jobs_ > "$T/jobs.out" 2>&1; wait
+room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=43 fetch=6 jobs=28 chart=4 cleanup=2; do
-  G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
+for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=43 fetch=6 jobs=28 room=5 chart=4 cleanup=2; do
+  G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
+  n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
-cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,registry,server,fetch,jobs,chart,cleanup}.out | grep -E '^(PASS|FAIL)'
-grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,registry,server,fetch,jobs,chart,cleanup}.out | head -20
+cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,registry,server,fetch,jobs,room,chart,cleanup}.out | grep -E '^(PASS|FAIL)'
+grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,registry,server,fetch,jobs,room,chart,cleanup}.out | head -20
 echo "$(grep -h ^PASS "$T"/*.out | wc -l | tr -d ' ') passed, $(grep -h ^FAIL "$T"/*.out | wc -l | tr -d ' ') failed, $((SECONDS-start))s (run $R)"
 ! grep -q ^FAIL "$T"/*.out

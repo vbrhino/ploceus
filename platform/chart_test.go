@@ -149,37 +149,40 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		flags []string
 		named string
 	}{
-		"no image":                           {[]string{"--set", "image="}, `\bimage\b`},
-		"image by tag":                       {[]string{"--set", "image=registry.local:5000/ploceus/ploceus:dev"}, `\bimage\b`},
-		"no domain":                          {[]string{"--set", "domain="}, `\bdomain\b`},
-		"a domain that is taken away":        {[]string{"--set", "domain=null"}, `\bdomain\b`},
-		"no fingerprint of the builder":      {[]string{"--set", "certificates.builder.fingerprint="}, `fingerprint`},
-		"a fingerprint that is taken away":   {[]string{"--set", "certificates.builder.fingerprint=null"}, `fingerprint`},
-		"a login that is no name":            {[]string{"--set", "registry.login=a/b"}, `registry[./]login`},
-		"domain with scheme":                 {[]string{"--set", "domain=https://ploceus.localhost"}, `\bdomain\b`},
-		"port without colon":                 {[]string{"--set-string", "port=80"}, `\bport\b`},
-		"no storage class":                   {[]string{"--set", "storage.class="}, `storage[./]class`},
-		"no registry":                        {[]string{"--set", "registry.address="}, `registry[./]address`},
-		"registry with scheme":               {[]string{"--set", "registry.address=http://registry.local:5000"}, `registry[./]address`},
-		"no pod network":                     {[]string{"--set", "network.pods="}, `network[./]pods`},
-		"no authority":                       {[]string{"--set-file", "certificates.webhook.ca=" + empty}, `certificates[./]webhook[./]ca`},
-		"a key as authority":                 {[]string{"--set-file", "certificates.webhook.ca=" + key}, `certificates[./]webhook[./]ca`},
-		"a key beside the authority":         {[]string{"--set-file", "certificates.webhook.ca=" + withCA}, `certificates[./]webhook[./]ca`},
-		"a node port out of range":           {[]string{"--set", "builder.nodePort=80"}, `builder[./]nodePort`},
-		"a typing error":                     {[]string{"--set", "domian=x"}, `domian`},
-		"a password":                         {[]string{"--set", "registry.password=x"}, `password`},
-		"a password in a Secret":             {[]string{"--set", "certificates.webhook.key=x"}, `\bkey\b`},
-		"an unknown setting of environments": {[]string{"--set", "environments.repos=/x"}, `repos`},
-		"a key of the builder":               {[]string{"--set", "certificates.builder.key=x"}, `certificates[./]builder\b.*\bkey\b`},
-		"an unknown kind of certificate":     {[]string{"--set", "certificates.relay=x"}, `certificates\b.*\brelay\b`},
-		"an unknown setting of storage":      {[]string{"--set", "storage.size=x"}, `storage\b.*\bsize\b`},
-		"an unknown setting of a host alias": {[]string{"--set", "registry.hostAliases[0].port=x"}, `hostAliases[./]0\b.*\bport\b`},
-		"an unknown setting of the builder":  {[]string{"--set", "builder.memory=x"}, `builder\b.*\bmemory\b`},
-		"an unknown setting of the network":  {[]string{"--set", "network.services=x"}, `network\b.*\bservices\b`},
-		"an infra chart that isn't oci":      {[]string{"--set", "environments.infraChart=registry.local:5000/demo/demo-infra"}, `environments[./]infraChart`},
-		"a client secret as a value":         {[]string{"--set", "login.clientSecret=x"}, `clientSecret`},
-		"an address with a path":             {[]string{"--set", "login.address=https://a.example/page"}, `login[./]address`},
-		"an organisation with a path":        {[]string{"--set", "login.organisations[0]=a/b"}, `login[./]organisations`},
+		"no image":                             {[]string{"--set", "image="}, `\bimage\b`},
+		"image by tag":                         {[]string{"--set", "image=registry.local:5000/ploceus/ploceus:dev"}, `\bimage\b`},
+		"no domain":                            {[]string{"--set", "domain="}, `\bdomain\b`},
+		"a domain that is taken away":          {[]string{"--set", "domain=null"}, `\bdomain\b`},
+		"no fingerprint of the builder":        {[]string{"--set", "certificates.builder.fingerprint="}, `fingerprint`},
+		"a fingerprint that is taken away":     {[]string{"--set", "certificates.builder.fingerprint=null"}, `fingerprint`},
+		"a login that is no name":              {[]string{"--set", "registry.login=a/b"}, `registry[./]login`},
+		"domain with scheme":                   {[]string{"--set", "domain=https://ploceus.localhost"}, `\bdomain\b`},
+		"port without colon":                   {[]string{"--set-string", "port=80"}, `\bport\b`},
+		"no storage class":                     {[]string{"--set", "storage.class="}, `storage[./]class`},
+		"no registry":                          {[]string{"--set", "registry.address="}, `registry[./]address`},
+		"registry with scheme":                 {[]string{"--set", "registry.address=http://registry.local:5000"}, `registry[./]address`},
+		"no pod network":                       {[]string{"--set", "network.pods="}, `network[./]pods`},
+		"no authority":                         {[]string{"--set-file", "certificates.webhook.ca=" + empty}, `certificates[./]webhook[./]ca`},
+		"a key as authority":                   {[]string{"--set-file", "certificates.webhook.ca=" + key}, `certificates[./]webhook[./]ca`},
+		"a key beside the authority":           {[]string{"--set-file", "certificates.webhook.ca=" + withCA}, `certificates[./]webhook[./]ca`},
+		"a node port out of range":             {[]string{"--set", "builder.nodePort=80"}, `builder[./]nodePort`},
+		"a negative maximum of nodes":          {[]string{"--set", "wake.maxNodes=-1"}, `wake[./]maxNodes`},
+		"a maximum of nodes that is no number": {[]string{"--set", "wake.maxNodes=many"}, `wake[./]maxNodes`},
+		"an unknown setting of the queue":      {[]string{"--set", "wake.slots=1"}, `wake\b.*\bslots\b`},
+		"a typing error":                       {[]string{"--set", "domian=x"}, `domian`},
+		"a password":                           {[]string{"--set", "registry.password=x"}, `password`},
+		"a password in a Secret":               {[]string{"--set", "certificates.webhook.key=x"}, `\bkey\b`},
+		"an unknown setting of environments":   {[]string{"--set", "environments.repos=/x"}, `repos`},
+		"a key of the builder":                 {[]string{"--set", "certificates.builder.key=x"}, `certificates[./]builder\b.*\bkey\b`},
+		"an unknown kind of certificate":       {[]string{"--set", "certificates.relay=x"}, `certificates\b.*\brelay\b`},
+		"an unknown setting of storage":        {[]string{"--set", "storage.size=x"}, `storage\b.*\bsize\b`},
+		"an unknown setting of a host alias":   {[]string{"--set", "registry.hostAliases[0].port=x"}, `hostAliases[./]0\b.*\bport\b`},
+		"an unknown setting of the builder":    {[]string{"--set", "builder.memory=x"}, `builder\b.*\bmemory\b`},
+		"an unknown setting of the network":    {[]string{"--set", "network.services=x"}, `network\b.*\bservices\b`},
+		"an infra chart that isn't oci":        {[]string{"--set", "environments.infraChart=registry.local:5000/demo/demo-infra"}, `environments[./]infraChart`},
+		"a client secret as a value":           {[]string{"--set", "login.clientSecret=x"}, `clientSecret`},
+		"an address with a path":               {[]string{"--set", "login.address=https://a.example/page"}, `login[./]address`},
+		"an organisation with a path":          {[]string{"--set", "login.organisations[0]=a/b"}, `login[./]organisations`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := helm(t, c.flags...)
@@ -216,6 +219,7 @@ certificates:
   builder: {secret: builder-cert, fingerprint: "AB:CD"}
 builder: {nodePort: 32000}
 network: {pods: 198.51.100.0/24}
+wake: {maxNodes: 1000000}
 environments:
   secretStore: vault
   variables: {TOKEN: a-token, DEMO_TOKEN: a-token}
@@ -251,7 +255,7 @@ login:
 			`{"name":"PLOCEUS_REGISTRY","value":"images.example:443"}`, `{"name":"PLOCEUS_PLAIN_HTTP","value":"false"}`}},
 		{"webhook", webhook, []string{`"image":` + newImage, `{"name":"PLOCEUS_DOMAIN","value":"apps.example"}`,
 			`{"name":"PLOCEUS_STORAGE_CLASS","value":"fast"}`, `"secretName":"hook-cert"`}},
-		{"waker", all["Deployment ploceus-system/waker"], []string{`"image":` + newImage}},
+		{"waker", all["Deployment ploceus-system/waker"], []string{`"image":` + newImage, `{"name":"PLOCEUS_MAX_NODES","value":"1000000"}`}},
 		{"janitor", all["CronJob ploceus-system/janitor"], []string{`"image":` + newImage}},
 		{"relay", all["ConfigMap ploceus-shared/ploceus-relay"], []string{`"image":` + newImage}},
 		{"network check", all["Pod ploceus-system/network-check"], []string{`"image":` + newImage}},
@@ -285,6 +289,15 @@ login:
 	}
 	if s := text(t, bare["Service ploceus-system/buildkit"]); strings.Contains(s, "NodePort") || strings.Contains(s, "nodePort") {
 		t.Errorf("builder outside the cluster: %s", s)
+	}
+}
+
+// Catches: a queue that asks for nodes although nobody set a maximum.
+func TestNoNodeIsAskedForByDefault(t *testing.T) {
+	for name, flags := range map[string][]string{"local": nil, "zero": {"--set", "wake.maxNodes=0"}} {
+		if got := text(t, render(t, flags...)["Deployment ploceus-system/waker"]); strings.Contains(got, "PLOCEUS_MAX_NODES") {
+			t.Errorf("%s: %s", name, got)
+		}
 	}
 }
 

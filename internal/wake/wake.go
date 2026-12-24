@@ -1,6 +1,7 @@
 package wake
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,7 +38,7 @@ const (
 )
 
 type node struct {
-	name                       string
+	name, host                 string  // host is the value of the hostname label
 	memUsed, memTotal          float64 // MiB
 	cpuUsed, cpuTotal, pending float64 // cores; MiB promised to starts in flight
 }
@@ -113,6 +114,9 @@ type wakePlan struct {
 	release  []kube.Workload
 	settled  []kube.Workload   // ready, so no longer "starting"
 	messages map[string]string // why a queued workload still waits
+	full     string            // the message of those that wait for room
+	need     float64           // MiB that the first of them needs; 0 when nobody waits for room
+	starting bool              // a start still goes on, and may free memory when it ends
 }
 
 // planWake decides what may start now. Environments are served in the order they asked; without measurements only one
@@ -148,6 +152,7 @@ func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakeP
 		case w.Waking():
 			started, _ := time.Parse(time.RFC3339, w.Metadata.Annotations[kube.WakingKey])
 			if now.Sub(started) < stuckAfter {
+				p.starting = true
 				slots--
 				reserve(w)
 			}
@@ -166,7 +171,7 @@ func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakeP
 	}
 	order := slices.Sorted(maps.Keys(queue))
 	slices.SortStableFunc(order, func(a, b string) int { return strings.Compare(since[a], since[b]) })
-	full := "" // once the first in line has to wait for room, nobody overtakes
+	// Once the first in line has to wait for room (p.full), nobody overtakes.
 	for position, ns := range order {
 		waiting := queue[ns]
 		slices.SortStableFunc(waiting, func(a, b kube.Workload) int {
@@ -183,13 +188,18 @@ func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakeP
 				p.messages[w.ID()] = "waits for " + strings.Join(missing, ", ")
 				continue
 			}
-			if n := roomiest(); full == "" && n != nil && n.free() < max(memory(w), 1) {
-				full = fmt.Sprintf("no node has room: %s needs %.0f MiB, the emptiest node (%s) is at %.0f%% memory and %.0f%% CPU",
+			if stopping(w, now) {
+				p.messages[w.ID()] = "waits until its old pods have stopped"
+				continue
+			}
+			if n := roomiest(); p.full == "" && n != nil && n.free() < max(memory(w), 1) {
+				p.need = max(memory(w), 1)
+				p.full = fmt.Sprintf("no node has room: %s needs %.0f MiB, the emptiest node (%s) is at %.0f%% memory and %.0f%% CPU",
 					w.Metadata.Name, memory(w), n.name, 100*(n.memUsed+n.pending)/n.memTotal, 100*n.cpuUsed/n.cpuTotal)
 			}
 			switch {
-			case full != "":
-				p.messages[w.ID()] = full
+			case p.full != "":
+				p.messages[w.ID()] = p.full
 			case slots <= 0 && position > 0:
 				p.messages[w.ID()] = fmt.Sprintf("in line behind %d other environments", position)
 			case slots <= 0:
@@ -198,30 +208,48 @@ func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakeP
 				slots--
 				reserve(w)
 				p.release = append(p.release, w)
+				p.starting = true
 			}
 		}
 	}
 	return p
 }
 
-// readNodes returns measured use per schedulable node, or nothing when the cluster has no metrics.
-func readNodes(k kube.Cluster) ([]node, error) {
+// stopping says whether pods of before the sleep are still there. A StatefulSet counts those as ready, so after a start
+// its infra would seem to run. One that doesn't stop, on a node that is gone, holds nothing back for long.
+func stopping(w kube.Workload, now time.Time) bool {
+	queued, _ := time.Parse(time.RFC3339, w.Metadata.Annotations[kube.QueuedKey])
+	return w.Replicas() == 0 && !lease.Empty(w) && now.Sub(queued).Abs() < stuckAfter
+}
+
+// readNodes returns measured use per schedulable node, or nothing when the cluster has no metrics, and the hostname of
+// every node, whatever its state.
+func readNodes(k kube.Cluster) ([]node, []string, error) {
 	var l struct {
 		Items []struct {
-			Metadata struct{ Name string }
-			Spec     struct{ Unschedulable bool }
-			Status   struct {
+			Metadata struct {
+				Name   string
+				Labels map[string]string
+			}
+			Spec   struct{ Unschedulable bool }
+			Status struct {
 				Allocatable map[string]string
 				Conditions  []struct{ Type, Status string }
 			}
 		}
 	}
 	if err := k.Get(&l, "nodes"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	hosts, host := []string{}, map[string]string{}
+	for _, i := range l.Items {
+		host[i.Metadata.Name] = cmp.Or(i.Metadata.Labels[hostLabel], i.Metadata.Name)
+		hosts = append(hosts, host[i.Metadata.Name])
+	}
+	slices.Sort(hosts)
 	raw, err := k.Run(nil, "get", "--raw", "/apis/metrics.k8s.io/v1beta1/nodes")
 	if err != nil {
-		return nil, nil //nolint:nilerr // a cluster without metrics is fine: then one workload starts at a time
+		return nil, hosts, nil //nolint:nilerr // a cluster without metrics is fine: then one workload starts at a time
 	}
 	var m struct {
 		Items []struct {
@@ -230,7 +258,7 @@ func readNodes(k kube.Cluster) ([]node, error) {
 		}
 	}
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	usage := map[string]map[string]string{}
 	for _, i := range m.Items {
@@ -244,17 +272,18 @@ func readNodes(k kube.Cluster) ([]node, error) {
 			healthy = healthy && (c.Type == "Ready") == (c.Status == "True")
 		}
 		if healthy {
-			found = append(found, node{name: i.Metadata.Name, memUsed: quantity(u["memory"]) / (1 << 20), memTotal: quantity(i.Status.Allocatable["memory"]) / (1 << 20),
+			found = append(found, node{name: i.Metadata.Name, host: host[i.Metadata.Name], memUsed: quantity(u["memory"]) / (1 << 20), memTotal: quantity(i.Status.Allocatable["memory"]) / (1 << 20),
 				cpuUsed: quantity(u["cpu"]), cpuTotal: quantity(i.Status.Allocatable["cpu"])})
 		}
 	}
 	if len(found) == 0 && len(m.Items) > 0 { // measured, but every node is cordoned or under pressure
-		return []node{{name: "none available", memTotal: 1, memUsed: 1, cpuTotal: 1, cpuUsed: 1}}, nil
+		return []node{{name: "none available", memTotal: 1, memUsed: 1, cpuTotal: 1, cpuUsed: 1}}, hosts, nil
 	}
-	return found, nil
+	return found, hosts, nil
 }
 
-func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings) error {
+// Round releases what may start now. With room it also tends the request for another node; nil asks for none.
+func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings, room *NodeRequest) error {
 	envs, err := k.Environments()
 	if err != nil {
 		return err
@@ -267,18 +296,24 @@ func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings) error
 	if err := k.Get(&l, "deployments,statefulsets", "-A"); err != nil {
 		return err
 	}
+	placeholder := findPlaceholder(l.Items) // now: the next line drops it from the list
 	all := slices.DeleteFunc(l.Items, func(w kube.Workload) bool { return !managed[w.Metadata.Namespace] })
 	leases := lease.Tend(k, all, seen)
 	all = slices.DeleteFunc(all, func(w kube.Workload) bool { return !w.Queued() && !w.Waking() })
 	if len(all) == 0 {
-		return leases
+		return errors.Join(leases, dropChanged(room.tend(k, placeholder, wakePlan{}, now, nil, nil)))
 	}
-	nodes, err := readNodes(k)
+	nodes, hosts, err := readNodes(k)
 	if err != nil {
 		return errors.Join(leases, err)
 	}
 	p := planWake(all, nodes, slots, now)
-	failures := []error{leases}
+	// Before the starts: a request that stands holds the room they need.
+	asked := room.tend(k, placeholder, p, now, hosts, nodes)
+	if errors.Is(asked, kube.ErrChanged) {
+		p.release = nil // decide again before anything starts
+	}
+	failures := []error{leases, asked}
 	for _, w := range p.settled {
 		failures = append(failures, k.Annotate(w, map[string]any{kube.WakingKey: nil, kube.WakesKey: started(w, now)}, nil))
 	}
@@ -290,8 +325,12 @@ func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings) error
 			failures = append(failures, k.Annotate(w, map[string]any{kube.MessageKey: m}, nil))
 		}
 	}
-	failures = slices.DeleteFunc(failures, func(err error) bool { return errors.Is(err, kube.ErrChanged) }) // the next round is soon
-	return errors.Join(failures...)
+	return dropChanged(failures...)
+}
+
+// dropChanged joins what went wrong. A change in the meantime is nothing to report: the next round is soon.
+func dropChanged(failures ...error) error {
+	return errors.Join(slices.DeleteFunc(failures, func(err error) bool { return errors.Is(err, kube.ErrChanged) })...)
 }
 
 // release starts a queued workload and logs what became of it.
@@ -304,7 +343,7 @@ func release(k kube.Cluster, log io.Writer, w kube.Workload, now time.Time) erro
 	err = startWorkload(k, w, map[string]any{kube.ReplicasKey: nil, kube.QueuedKey: nil, kube.MessageKey: nil, kube.NeedsKey: nil, kube.WakingKey: at, kube.WakesKey: released(w, now)}, count)
 	switch {
 	case errors.Is(err, kube.ErrChanged):
-		fmt.Fprintf(log, "%s %s not started: it changed in the meantime, the next round tries again\n", at, w.ID())
+		fmt.Fprintf(log, "%s %s not started: it changed in the meantime, the waker decides again\n", at, w.ID())
 	case err != nil:
 		return fmt.Errorf("%s: %w", w.ID(), err)
 	default:
@@ -322,10 +361,15 @@ func Run() error {
 	if err != nil || slots < 1 {
 		return errors.New("PLOCEUS_WAKE_SLOTS must be a positive number")
 	}
+	most, err := maxNodes()
+	if err != nil {
+		return err
+	}
+	room := &NodeRequest{Max: most} // with 0 it only takes back what an earlier setting left
 	go keepMeasuring(k)
 	seen := lease.Sightings{}
 	for {
-		if err := Round(k, slots, time.Now(), seen); err != nil {
+		if err := Round(k, slots, time.Now(), seen, room); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 		}
 		time.Sleep(wakeTick)

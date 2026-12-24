@@ -158,7 +158,7 @@ func TestAStatusOfBeforeTheLastChangeIsNotReady(t *testing.T) {
 func TestTheLogSaysWhetherAWorkloadStarted(t *testing.T) {
 	for answer, want := range map[string]string{
 		"exit 0":                    "2030-01-01T09:00:00Z start env0/Deployment/db\n",
-		"echo Conflict >&2; exit 1": "2030-01-01T09:00:00Z env0/Deployment/db not started: it changed in the meantime, the next round tries again\n",
+		"echo Conflict >&2; exit 1": "2030-01-01T09:00:00Z env0/Deployment/db not started: it changed in the meantime, the waker decides again\n",
 		"echo refused >&2; exit 1":  "",
 	} {
 		dir := t.TempDir()

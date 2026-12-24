@@ -36,6 +36,15 @@ type Container struct {
 	ReadinessProbe *struct{}
 }
 
+// Affinity is what the waker reads back of the node affinity it writes itself.
+type Affinity struct {
+	NodeAffinity struct {
+		RequiredDuringSchedulingIgnoredDuringExecution struct {
+			NodeSelectorTerms []struct{ MatchExpressions []struct{ Values []string } }
+		}
+	}
+}
+
 type Workload struct {
 	Kind     string
 	Metadata struct {
@@ -48,6 +57,7 @@ type Workload struct {
 		Replicas *int
 		Template struct {
 			Spec struct {
+				Affinity   *Affinity
 				Containers []Container
 			}
 		}

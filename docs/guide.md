@@ -466,6 +466,8 @@ Logs of a service without a pod say so at once: that it sleeps, or has no pod ye
 
 `wake` gives up with an error after 15 minutes, and so do `connect`, `run` and a deploy while they wait for a wake. The cluster goes on: what is queued still starts when it can, and `ploceus status` says what it waits for. A deploy that gave up doesn't finish by itself: deploy again. `ploceus wake -n demo --no-wait` returns as soon as everything is queued.
 
+A StatefulSet that was just put to sleep wakes once its old pod has stopped, or after ten minutes in the queue.
+
 An environment sleeps after 8 hours without use, and is deleted with its volumes after 7 days asleep. The date is announced 3 days ahead, in the UI and in `ploceus env list`. Any use of the environment calls it off.
 
 ### Other times
@@ -483,6 +485,19 @@ ploceus env create demo --owner me --delete-after 30d             # for one envi
 - The announcement comes `--warning` before the end.
 - After a shorter `--delete-after`, every environment still gets its full warning first.
 - `env create` on an environment that exists, without times, makes it follow the policy again. Making it again on the server keeps its times.
+
+### With a node autoscaler
+
+A full cluster keeps the rest of the queue waiting. With `wake.maxNodes` in the [values of the chart](#install-with-the-chart) it asks for another node instead, one at a time, until everybody is awake or the cluster has that many nodes. Without it, `0`, it asks for none.
+
+```yaml
+wake: {maxNodes: 5}   # all nodes count, those of the control plane and those that aren't ready too
+```
+
+- Give the autoscaler the same maximum. It also adds nodes by itself, for pods that don't fit; those count.
+- The request is a pod of `ploceus-system`, `node-request`, with the image `registry.k8s.io/pause:3.10`: the nodes have to be able to pull it.
+- It needs the metrics API: without it the queue never finds the cluster full.
+- While a node is asked for, an upgrade may reset the request; the waker asks again. If Helm 4 refuses the upgrade, add `--force-conflicts`.
 
 ## Coding agents
 

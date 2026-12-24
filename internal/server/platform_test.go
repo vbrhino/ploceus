@@ -226,40 +226,11 @@ func everything(t *testing.T) (all []object) {
 // Catches: a binding in any file that gives the server more, directly or through a group that every account is in, or a
 // rule that slips into one of its roles, Secrets among them. Without the binding to the policy the list of environments fails.
 func TestTheServerHasNoOtherRights(t *testing.T) {
-	isServer := func(o object) bool {
-		return slices.ContainsFunc(o.Subjects, func(s subject) bool {
-			return s.Kind == "ServiceAccount" && s.Name == "server" ||
-				s.Kind == "User" && s.Name == "system:serviceaccount:ploceus-system:server" ||
-				s.Kind == "Group" && slices.Contains([]string{"system:authenticated", "system:serviceaccounts", "system:serviceaccounts:ploceus-system"}, s.Name)
-		})
-	}
-	all := everything(t)
-	var bound []binding
-	roles := []string{"ploceus-server-environment", "open-server"} // bound in each environment, and to the people
-	for _, o := range all {
-		for _, s := range o.Subjects {
-			if s.Name == "server" && s.Namespace != "ploceus-system" {
-				t.Errorf("%s binds the account server of %q", o.Metadata.Name, s.Namespace)
-			}
-		}
-		if strings.HasSuffix(o.Kind, "RoleBinding") && isServer(o) {
-			bound = append(bound, binding{o.Kind, o.Metadata.Namespace, o.RoleRef.Name})
-			roles = append(roles, o.RoleRef.Name)
-		}
-	}
-	slices.SortFunc(bound, func(a, b binding) int { return strings.Compare(a.role, b.role) })
+	// The last two are bound in each environment, and to the people.
+	bound, rules := rightsOf(t, "server", "ploceus-server-environment", "open-server")
 	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"RoleBinding", "ploceus-system", "catalog"}, {"RoleBinding", "ploceus-people", "people"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-builds", "server-jobs"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
 		t.Errorf("bindings %v", bound)
 	}
-	var rules []string
-	for _, o := range all {
-		if strings.HasSuffix(o.Kind, "Role") && slices.Contains(roles, o.Metadata.Name) {
-			for _, r := range o.Rules {
-				rules = append(rules, o.Metadata.Name+": "+strings.Join(r.APIGroups, ",")+"|"+strings.Join(r.Resources, ",")+"|"+strings.Join(r.ResourceNames, ",")+"|"+strings.Join(r.Verbs, ","))
-			}
-		}
-	}
-	slices.Sort(rules)
 	var ring []string
 	for i := range audit.Ring {
 		ring = append(ring, audit.Name(i))
@@ -301,6 +272,63 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 	if !slices.Equal(rules, want) {
 		t.Errorf("rules:\n%s", strings.Join(rules, "\n"))
 	}
+}
+
+// Catches: a right that the waker or the janitor, which share an account, get without being noticed, such as to make
+// deployments or to change nodes.
+func TestTheJanitorHasNoOtherRights(t *testing.T) {
+	bound, rules := rightsOf(t, "janitor")
+	if want := []binding{{"ClusterRoleBinding", "", "ploceus-janitor"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
+		t.Errorf("bindings %v", bound)
+	}
+	want := []string{
+		"ploceus-janitor: apps|deployments,statefulsets||get,list,patch",
+		"ploceus-janitor: metrics.k8s.io|pods||list",
+		"ploceus-janitor: |configmaps|ploceus-activity|get,patch",
+		"ploceus-janitor: |namespaces||get,list,delete",
+		"ploceus-janitor: ,metrics.k8s.io|nodes||get,list",
+		"policy: |configmaps|ploceus-policy|get",
+		"shared-state: |configmaps|ploceus-shared,ploceus-relay|get",
+		"shared-state: |pods/portforward||get,create",
+		"shared-state: |services,pods||get,list",
+	}
+	slices.Sort(want)
+	if !slices.Equal(rules, want) {
+		t.Errorf("rules:\n%s", strings.Join(rules, "\n"))
+	}
+}
+
+// rightsOf gives every binding of an account of ploceus-system, its groups included, and the rules of their roles and of
+// the roles that are bound elsewhere.
+func rightsOf(t *testing.T, account string, roles ...string) (bound []binding, rules []string) {
+	t.Helper()
+	holds := func(s subject) bool {
+		return s.Kind == "ServiceAccount" && s.Name == account ||
+			s.Kind == "User" && s.Name == "system:serviceaccount:ploceus-system:"+account ||
+			s.Kind == "Group" && slices.Contains([]string{"system:authenticated", "system:serviceaccounts", "system:serviceaccounts:ploceus-system"}, s.Name)
+	}
+	all := everything(t)
+	for _, o := range all {
+		for _, s := range o.Subjects {
+			if s.Name == account && s.Namespace != "ploceus-system" {
+				t.Errorf("%s binds the account %s of %q", o.Metadata.Name, account, s.Namespace)
+			}
+		}
+		if strings.HasSuffix(o.Kind, "RoleBinding") && slices.ContainsFunc(o.Subjects, holds) {
+			bound = append(bound, binding{o.Kind, o.Metadata.Namespace, o.RoleRef.Name})
+			roles = append(roles, o.RoleRef.Name)
+		}
+	}
+	slices.SortFunc(bound, func(a, b binding) int { return strings.Compare(a.role, b.role) })
+	for _, o := range all {
+		if strings.HasSuffix(o.Kind, "Role") && slices.Contains(roles, o.Metadata.Name) {
+			for _, r := range o.Rules {
+				rules = append(rules, o.Metadata.Name+": "+strings.Join(r.APIGroups, ",")+"|"+strings.Join(r.Resources, ",")+"|"+strings.Join(r.ResourceNames, ",")+"|"+strings.Join(r.Verbs, ","))
+			}
+		}
+	}
+	slices.Sort(rules)
+	return bound, rules
 }
 
 // Catches: a ClusterRole that runs commands in pods, which a binding can then give in every namespace.

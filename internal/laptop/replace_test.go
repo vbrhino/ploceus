@@ -678,7 +678,7 @@ func TestAKilledSessionStopsItsCommandAndTheWakerGivesBack(t *testing.T) {
 
 	k, seen := kube.Cluster{Config: "x", NS: "alpha"}, lease.Sightings{}
 	round := func() {
-		if err := wake.Round(k, 4, time.Now(), seen); err != nil && !strings.Contains(err.Error(), "unknown call") { // no metrics here
+		if err := wake.Round(k, 4, time.Now(), seen, nil); err != nil && !strings.Contains(err.Error(), "unknown call") { // no metrics here
 			t.Error(err)
 		}
 	}

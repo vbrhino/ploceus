@@ -54,9 +54,28 @@ A team that wakes everything at once overloads the nodes. So waking is a request
 - At most four starts at a time in the whole cluster (`PLOCEUS_WAKE_SLOTS`). One that takes longer than ten minutes gives up its place.
 - Only when a node has room: below 80% CPU, and below 85% memory with the new workload and the starts in progress included.
 
+A StatefulSet counts a pod that is still stopping as ready. So one that was just put to sleep is released only when its old pod has stopped, or after ten minutes in the queue.
+
 What waits says why, in the UI and in `ploceus status`.
 
 The waker notes on every workload, in the annotation `ploceus.dev/wakes`, how long it waited and how long its start took, the last five times. It writes this in the patches that start the workload and end the start.
+
+### A full cluster
+
+A node autoscaler acts on a pod that can't be scheduled, and goes by requests. The queue goes by measured use, so it releases nothing that would make an autoscaler act. With `wake.maxNodes` the waker therefore asks with a placeholder, the Deployment `node-request` in `ploceus-system`, which the chart ships without replicas.
+
+- It asks after a minute without room, and only while nothing is starting.
+- The pod may not go to any node that exists, by their hostname labels, so only a new node can take it.
+- It requests what the first workload that waits needs, plus 1 GiB for what a fresh node already uses, divided by the 85% that the queue fills.
+- One request at a time, and it doesn't change while it stands. The waker takes it back when nobody waits for room, when a new node is measured, or when the cluster has `wake.maxNodes` nodes, ready or not, before it starts anything.
+
+Its limits:
+
+- Without the metrics API it does nothing.
+- A node that uses more than 1 GiB when it is new can be too small; then the waker asks for the next one.
+- The scheduler picks the node of a workload by requests, so it can still land on an old node.
+- Every node takes a minute of waiting, the time the autoscaler needs and the first measurement; several can take longer than the 15 minutes that `wake` waits.
+- For a workload that fits no kind of node, or whose volume is bound where no node can come, the request stays until it no longer waits.
 
 ## Measured memory
 
@@ -97,7 +116,7 @@ The NetworkPolicy `ploceus-environment` lets the pods of an environment in from 
 | Who | May |
 |---|---|
 | Developer | manage their own namespaces, use the shared infra |
-| Waker, janitor | scale workloads and keep notes on them, read the load of nodes, delete expired environments. They can't read pods or secrets |
+| Waker, janitor | scale workloads and keep notes on them, among them the placeholder that asks for a node, read the load of nodes, delete expired environments. They can't read pods or secrets |
 | Webhook | fill in Ingress hosts and the storage class of volumes |
 | Server | read and write the people in `ploceus-people`; list, make, keep and delete environments; in an environment, read workloads, pods, logs, events, Ingresses, volumes and the notes of Ploceus, change workloads, apply what an environment is made of, keep the record of its deploys, and make its deploy account admin there. No secrets. A policy of the API server keeps it to environments. In `ploceus-builds`: make and remove Jobs and the accounts they run as, and read their pods. In `ploceus-system`: read and write the sixteen ConfigMaps of the audit log |
 | Job of a deploy | admin in its one environment, and like every account connect to the shared infra |

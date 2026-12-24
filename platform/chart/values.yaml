@@ -26,6 +26,9 @@ certificates:
 builder:
   nodePort: 0 # 30000 to 32767 to reach the builder from outside the cluster; 0: inside only
 
+wake:
+  maxNodes: 0 # with a node autoscaler: a full cluster asks for nodes up to this many; 0: it asks for none
+
 network:
   pods: "" # the address range of the pods, such as 10.244.0.0/16: deploy commands may not reach it
 
