@@ -53,6 +53,10 @@ func (s *Service) Routes() []Route {
 	signing := func(path, about string) Route {
 		return Route{Method: http.MethodPost, Path: path, About: about, Right: people.RightOpen}
 	}
+	// Of who asks alone, and no change that is written down.
+	each := func(path, about string) Route {
+		return Route{Method: http.MethodPost, Path: path, About: about, Right: people.RightEach}
+	}
 	teamed := func(action, about string) Route {
 		return Route{Method: http.MethodPost, Path: "/api/teams/{team}", Action: action, About: about, Changes: true, Right: people.RightGlobal}
 	}
@@ -61,6 +65,9 @@ func (s *Service) Routes() []Route {
 		route(open(Anybody, signing("/api/login", "Start a sign-in: the address of the provider, and a key that the browser keeps")), s.signIn),
 		route(open(Anybody, signing("/api/session", "End a sign-in with what the provider gave: the token of a session")), s.newSession),
 		route(open(SignedIn, signing("/api/signout", "End the session")), s.signOut),
+		route(each("/api/terminal", "Say yes to a command line, on the page: a code that is good for a minute"), s.grant),
+		route(open(Anybody, signing("/api/terminal/session", "Trade a code and the secret of its command for a session of 12 hours")), s.redeem),
+		route(each("/api/key", "A key for Kubernetes that lasts an hour, for the session of a command line"), s.issueKey),
 		route(open(SignedIn, get(people.RightOpen, "/api/me", "Who is signed in")), s.me),
 		route(open(SignedIn, signing("/api/me", "Pick the team that you ask for, while you wait")), s.pickTeam),
 		route(get(people.RightGlobal, "/api/people", "Who waits to be let in, the longest first"), s.waiting),

@@ -1,0 +1,118 @@
+package api
+
+// Signing in on a command line, and its keys for Kubernetes. No code, secret, session or key goes into a log or an error.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/vbrhino/ploceus/internal/people"
+)
+
+var challengePattern = regexp.MustCompile(`^[A-Z2-7]{52}$`)
+
+type inTerminal struct {
+	Challenge string `json:"challenge" doc:"the hash of the secret of the command that asks"`
+}
+
+func (in inTerminal) check() error {
+	if !challengePattern.MatchString(in.Challenge) {
+		return Problem{http.StatusBadRequest, "invalid request"}
+	}
+	return nil
+}
+
+// Code is what the page takes to the command that asked.
+type Code struct {
+	Code string `json:"code"`
+}
+
+type inRedeem struct {
+	Code   string `json:"code" doc:"from the page"`
+	Secret string `json:"secret" doc:"of the command that asked"`
+}
+
+// Terminal is the session of a command line.
+type Terminal struct {
+	Session string `json:"session"`
+	Login   string `json:"login"`
+	Seconds int    `json:"seconds" doc:"how long the session lasts"`
+}
+
+// Key is for Kubernetes.
+type Key struct {
+	Key     string `json:"key"`
+	Seconds int    `json:"seconds" doc:"how long it lasts"`
+}
+
+func (s *Service) grant(ctx context.Context, in inTerminal) (Code, error) {
+	if err := s.onlyHere(); err != nil {
+		return Code{}, err
+	}
+	settings, err := s.settings()
+	if err != nil {
+		return Code{}, err
+	}
+	a, _ := ctx.Value(askedKey{}).(asked)
+	code, err := s.People.Grant(settings.Issuer, a.token, in.Challenge, time.Now())
+	if err != nil {
+		return Code{}, terminalProblem(settings.Issuer, "the code can't be written down", err)
+	}
+	return Code{code}, nil
+}
+
+func (s *Service) redeem(_ context.Context, in inRedeem) (Terminal, error) {
+	if err := s.onlyHere(); err != nil {
+		return Terminal{}, err
+	}
+	settings, err := s.settings()
+	if err != nil {
+		return Terminal{}, err
+	}
+	token, login, seconds, err := s.People.Redeem(settings.Issuer, in.Code, in.Secret, time.Now())
+	if err != nil {
+		return Terminal{}, terminalProblem(settings.Issuer, "the sign-in can't be written down", err)
+	}
+	key, _, _ := strings.Cut(token, ".")
+	s.note("terminal", "done", login, key)
+	return Terminal{token, login, seconds}, nil
+}
+
+// issueKey writes no line per key: kubectl asks for one every hour.
+func (s *Service) issueKey(ctx context.Context, _ None) (Key, error) {
+	if err := s.onlyHere(); err != nil {
+		return Key{}, err
+	}
+	settings, err := s.settings()
+	if err != nil {
+		return Key{}, err
+	}
+	a, _ := ctx.Value(askedKey{}).(asked)
+	key, seconds, err := s.People.IssueKey(settings.Issuer, a.token, time.Now())
+	if err != nil {
+		return Key{}, terminalProblem(settings.Issuer, "the key can't be made", err)
+	}
+	return Key{key, seconds}, nil
+}
+
+// terminalProblem is what a command line is told. What the cluster said is for who reads the output of the server.
+func terminalProblem(issuer, failed string, err error) error {
+	switch {
+	case errors.Is(err, people.ErrBadCode), errors.Is(err, people.ErrNotPage), errors.Is(err, people.ErrNotTerminal):
+		return Problem{http.StatusForbidden, err.Error()}
+	case errors.Is(err, people.ErrSessionOver):
+		return Problem{http.StatusUnauthorized, err.Error()}
+	case errors.Is(err, people.ErrNotApproved):
+		return Problem{http.StatusForbidden, notApproved}
+	case errors.Is(err, people.ErrNoAdmin):
+		return noAdmin(issuer)
+	}
+	fmt.Fprintf(os.Stderr, "%s: %v\n", failed, err)
+	return Problem{http.StatusServiceUnavailable, failed + "; try again"}
+}

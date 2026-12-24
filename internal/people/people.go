@@ -2,6 +2,7 @@
 package people
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -147,6 +148,7 @@ type Write struct {
 	Null       []string // fields that a change takes away, in the same patch as Fields
 	version    string   // empty: make it
 	remove     bool     // take the object away, as it was read
+	account    bool     // Name is the account of a person to remove, not a ConfigMap
 }
 
 // The server is one process. Without this two who ask at once would both find room for one more.
@@ -164,11 +166,13 @@ func Hold(k kube.Cluster, do func(Directory) error) error {
 	return do(d)
 }
 
-// Change reads, lets decide choose, and writes; on a conflict all three again. decide has no side effects.
+// Change reads, lets decide choose, and writes; on a conflict all three again. decide has no side effects. An account
+// that can't be removed holds nothing else up: the rest is written, and the error is a KeyStays.
 func Change(k kube.Cluster, decide func(Directory) ([]Write, error)) error {
 	changing.Lock()
 	defer changing.Unlock()
 	var last string
+	var stays error
 	_, err := kube.UntilSettled(func() (int, error) {
 		d, err := Read(k)
 		if err != nil {
@@ -178,12 +182,19 @@ func Change(k kube.Cluster, decide func(Directory) ([]Write, error)) error {
 		if err != nil {
 			return 0, err
 		}
+		stays = nil
 		for _, w := range writes { // before the first write: else half of it is done
 			if d.skipped[w.Name] {
 				return 0, fmt.Errorf("configmap %s in %s is in the way, and isn't a valid one; look at it with kubectl and remove it", w.Name, Namespace)
 			}
 		}
 		for _, w := range writes {
+			if w.account {
+				if err := removeAccount(k.In(Namespace), w.Name); err != nil {
+					stays = KeyStays{w.Name, err}
+				}
+				continue
+			}
 			last = w.Name
 			if err := write(k.In(Namespace), w); err != nil {
 				return 0, err
@@ -194,7 +205,7 @@ func Change(k kube.Cluster, decide func(Directory) ([]Write, error)) error {
 	if errors.Is(err, kube.ErrChanged) {
 		return fmt.Errorf("configmap %s in %s can't be written: it keeps changing, or it has no label %s; look at it with kubectl", last, Namespace, label)
 	}
-	return err
+	return cmp.Or(err, stays)
 }
 
 // removal is an object to take away as it was read.

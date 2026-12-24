@@ -33,6 +33,9 @@ import (
 
 // The test program also plays the other programs: kubectl, the guard, ploceus itself and the app on the laptop.
 func TestMain(m *testing.M) {
+	if os.Getenv("FAKE_SERVER") != "" {
+		playForLogin() // returns for what it doesn't play, such as the reaper
+	}
 	if filepath.Base(os.Args[0]) == "kubectl" {
 		os.Exit(kubectlMain(os.Args[1:]))
 	}

@@ -96,6 +96,31 @@ func (c *Cache) NewSession(issuer, subject, login string, logged bool, now time.
 	return token, err
 }
 
+// Grant is that of this package, after which the next read asks again: the code comes back within milliseconds.
+func (c *Cache) Grant(issuer, token, challenge string, now time.Time) (string, error) {
+	defer c.drop()
+	return Grant(c.K, issuer, token, challenge, now)
+}
+
+// Redeem is that of this package. Anybody can send this, so what is kept refuses first, without the lock; after a write
+// the next read asks again.
+func (c *Cache) Redeem(issuer, code, secret string, now time.Time) (token, login string, seconds int, err error) {
+	d, err := c.Read()
+	if err == nil {
+		_, err = d.redeemable(issuer, code, secret, now)
+	}
+	if err != nil {
+		return "", "", 0, err
+	}
+	defer c.drop()
+	return Redeem(c.K, issuer, code, secret, now)
+}
+
+// IssueKey is that of this package: nothing of the person changes, so what is kept stays.
+func (c *Cache) IssueKey(issuer, token string, now time.Time) (string, int, error) {
+	return IssueKey(c.K, issuer, token, now)
+}
+
 // Decide is that of this package, after which the next read asks again.
 func (c *Cache) Decide(d Decision, now time.Time) error {
 	defer c.drop()

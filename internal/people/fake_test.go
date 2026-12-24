@@ -30,10 +30,18 @@ type cluster struct {
 	Writes      int
 	Fail        map[int]string            // the nth write fails with this
 	Meanwhile   map[int]map[string]stored // somebody else's objects, there just before the nth write
-	Hold        string                    // a write of this kind waits until the test lets it go
-	Used        []string                  // environments of team blue
-	Going       []string                  // those of them that are being deleted
-	Appear      []string                  // made in team blue with the first write
+	Hold        string                    // a call of this kind waits until the test lets it go: a verb, or what is created
+	// The accounts of the namespace, each with its number: one that comes back is another. Removing and making them isn't
+	// counted in Writes.
+	Accounts      map[string]int
+	Made          int  // accounts ever
+	Races         bool // somebody else makes an account just before it is made
+	DeletionsFail int  // so many removals of an account fail
+	TokenFails    string
+	TokenSays     string   // the answer of create token in place of a key   // create token answers this
+	Used          []string // environments of team blue
+	Going         []string // those of them that are being deleted
+	Appear        []string // made in team blue with the first write
 }
 
 // The test binary is the fake: linked as kubectl, helm or docker.
@@ -124,6 +132,67 @@ func held(t *testing.T) (release func()) {
 	}
 }
 
+// account is what kubectl does with the accounts and their tokens.
+func (c cluster) account(dir string, args []string) (int, bool) {
+	all := strings.Join(args, " ")
+	const raw = "delete --raw /api/v1/namespaces/" + Namespace + "/serviceaccounts/"
+	switch {
+	case strings.HasPrefix(all, raw):
+		name := strings.TrimPrefix(all, raw)
+		if c.DeletionsFail > 0 {
+			c.DeletionsFail--
+			save(dir, c)
+			return refuse("InternalError", "no removal"), true
+		}
+		if _, is := c.Accounts[name]; !is {
+			return refuse("NotFound", `serviceaccounts "`+name+`" not found`), true
+		}
+		delete(c.Accounts, name)
+	case strings.HasPrefix(all, "create serviceaccount "):
+		_, is := c.Accounts[args[2]]
+		if is || c.Races {
+			if !is { // somebody else was first
+				c.Accounts = map[string]int{args[2]: 1}
+				c.Made++
+				save(dir, c)
+			}
+			return fail(`error: failed to create serviceaccount: serviceaccounts "` + args[2] + `" already exists`), true
+		}
+		if c.Accounts == nil {
+			c.Accounts = map[string]int{}
+		}
+		c.Made++
+		c.Accounts[args[2]] = c.Made
+	case strings.HasPrefix(all, "create token "):
+		if strings.Join(args[3:], " ") != "--duration=1h -o json" {
+			return refuse("Forbidden", "not a key of an hour: "+all), true
+		}
+		if c.TokenFails != "" {
+			return fail(c.TokenFails), true
+		}
+		number, is := c.Accounts[args[2]]
+		if !is {
+			return fail(`error: failed to create token: serviceaccounts "` + args[2] + `" not found`), true
+		}
+		if c.TokenSays != "" {
+			fmt.Print(c.TokenSays)
+			return 0, true
+		}
+		fmt.Printf(`{"spec":{"expirationSeconds":3600},"status":{"token":"KEY-%s-%d"}}`, args[2], number)
+	default:
+		return 0, false
+	}
+	save(dir, c)
+	return 0, true
+}
+
+// fail is what kubectl says in its own words.
+func fail(why string) int {
+	fmt.Fprintln(os.Stderr, why)
+	return 1
+}
+
+// refuse is what kubectl says when it hands on the answer of the server.
 func refuse(reason, text string) int {
 	fmt.Fprintf(os.Stderr, "Error from server (%s): %s\n", reason, text)
 	return 1
@@ -170,10 +239,13 @@ func fakeKubectl(dir string, args []string) int {
 	if !strings.HasPrefix(all, " -n "+Namespace+" ") {
 		return refuse("Forbidden", "not the namespace of people: "+all)
 	}
-	if args[2] == load(dir).Hold {
+	if h := load(dir).Hold; h != "" && (args[2] == h || args[3] == h) {
 		wait(dir, "holding", "release")
 	}
 	c := load(dir)
+	if code, is := c.account(dir, args[2:]); is {
+		return code
+	}
 	switch args[2] {
 	case "get":
 		// The label is what keeps other ConfigMaps of the namespace out of the list.

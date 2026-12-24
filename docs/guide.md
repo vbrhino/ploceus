@@ -87,7 +87,7 @@ kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes
 
 - `webhook-ca.pem` is the certificate of the authority that signed `webhook.pem`; for a self-signed one it is `webhook.pem` itself. `'not' failed` on `certificates.webhook.ca` means that the file doesn't start with `-----BEGIN CERTIFICATE-----`, or holds a private key.
 - Run `helm test` after the server is ready: one that isn't there looks as closed as one behind a policy.
-- The server answers only after the API server refused what each of its five admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
+- The server answers only after the API server refused what each of its six admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
 - Upgrade with the same command and the same file; environments go on meanwhile. Never uninstall to upgrade, and don't let Helm roll back or clean up after a failed run: both delete what people made.
 - An upgrade that was killed leaves a note that stops the next one. Delete it, which removes no object, and upgrade again: `kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)'`.
 - `storage.class` can't change after the installation.
@@ -268,7 +268,7 @@ An invitation opens the way to the server, and [signing in](#signing-in) says wh
 |---|---|
 | Cluster admin, once per person | `ploceus server invite bea > bea.yaml` |
 | The invited person | save that file as `server_key.yaml` in the folder of the credentials (`.state` beside `ploceus`, or `PLOCEUS_HOME`), then `ploceus ui --cluster`, which serves the page at `http://127.0.0.1:18091` |
-| The invited person | sign in on the page, which [asks to be let in](#asking-to-be-let-in) |
+| The invited person | sign in on the page, which [asks to be let in](#asking-to-be-let-in); once approved, also [on the command line](#signing-in-on-the-command-line) |
 | A global admin, once per person | approve on the page, under "Waiting", and put them in a [team](#teams): making an environment takes one |
 
 - The key is valid for 30 days. It opens a port-forward to the server and nothing in any environment; like every account in the cluster it may also connect to the shared infra.
@@ -398,7 +398,8 @@ An approval opens no environment by itself: what somebody sees and changes goes 
 | Unblock | who is blocked | they are approved, and sign in again. It doesn't make them a global admin again; the roles that they had in [teams](#teams) when approved count again |
 
 - A block or a refusal ends the sessions, so the next request is refused. What already began goes on.
-- **A block doesn't reach everything.** Keys that an admin gave out as files keep working: `ploceus server invite`, `ploceus env create`. What the person started in environments goes on.
+- A block ends the [keys for Kubernetes](#signing-in-on-the-command-line) of that person within about ten seconds, and none is given while it is made. When their account can't be removed, the block still counts and the answer gives the command that removes it.
+- **A block doesn't reach everything.** Keys that an admin gave out as files keep working: `ploceus server invite`, `ploceus env create`. What the person started in environments goes on, and so does a connection that is open.
 - Nobody blocks themselves: ask another admin. So the only global admin can't be blocked: a cluster admin names another one first, with `ploceus people add <name> --admin`. Blocking a global admin takes that right away.
 - A block of somebody approved leaves their roles in teams as they are, and they count for nothing while it lasts. The panel "Teams" shows them as blocked, with "Remove". When that leaves a team without an admin, the answer names it: name another one there.
 - A block of who isn't approved takes what teams hold of them away.
@@ -452,7 +453,7 @@ The server asks every question for a session, apart from where it runs and the t
 
 > **The server has no address of its own yet, so only the stand-in of the local cluster signs in.** GitHub sends a code to any port of `127.0.0.1`, so a program on the machine of whoever signs in could receive it. Sign-in with a real provider needs an address with a name, never `127.0.0.1` or `localhost`, and Ploceus refuses those with a provider over https.
 
-- A session lasts 12 hours. It goes on when the server restarts and ends with "Sign out". A person has at most ten.
+- A session lasts 12 hours. It goes on when the server restarts and ends with "Sign out", that of a terminal with `ploceus logout`. A person has at most ten, those of [terminals](#signing-in-on-the-command-line) among them.
 - The page keeps the session in the browser and sends it in the `Authorization` header. There are no cookies.
 - A decision on the page counts at the next request. A change with `kubectl`, a removal from the list too, counts within two seconds.
 
@@ -480,6 +481,29 @@ kubectl -n ploceus-system create secret generic ploceus-login --from-file=client
 - Both are read each time they are needed; no restart.
 - For `organisations`, the GitHub App needs to read the members of each organisation, and be installed there. An invitation that isn't accepted is no membership.
 - `authorize`, `token` and `api` name a provider that speaks like GitHub, and `insecure: true` allows one over http. The stand-in in `local/` uses them. It checks nobody: whoever reaches it is whoever they say.
+
+#### Signing in on the command line
+
+For `kubectl` with a key that lasts an hour, sign in once a day:
+
+```bash
+ploceus login                       # opens the browser; --no-browser prints the address only
+export KUBECONFIG=<path>            # the line that login prints
+kubectl auth whoami                 # system:serviceaccount:ploceus-people:person-<key>
+ploceus logout
+```
+
+The page shows a short code, such as `K7QX-2MPA`, and asks whether your terminal shows the same one. Saying yes gives that terminal your rights for 12 hours: it can do what you can. **Say no when the codes differ, or when you didn't just run `ploceus login` yourself.** The name of the machine on that page is what the link says; nobody checks it.
+
+- The browser has to be on the machine of the terminal, so this doesn't work over ssh.
+- The page is that of the server, at `http://127.0.0.1:18091` (`--addr`). When something else listens there, it has to be `ploceus ui --cluster`; the command then talks to the server through a port of its own.
+- The key may open a port-forward to the server and, like every account in the cluster, connect to the shared infra. In an environment it may do nothing yet. `deploy`, `connect` and `run` don't use it.
+- `kubectl` gets a new key from `ploceus` by itself while the session lasts. After that it says to run `ploceus login` again.
+- Until the server has an address, the way to it is still the file of `ploceus server invite`, and it has to be good at each renewal: it lasts 30 days.
+- You have one account, `person-<key>`, for all your machines. A logout on one ends the keys of all of them within about ten seconds; run `ploceus login` on the others, which needs no browser while their session lasts.
+- Without a network, `ploceus logout` removes the session from your machine, and the server ends it by itself at the time that it prints.
+- A connection that is open, such as `kubectl logs -f` or a port-forward, goes on until it ends, also after a logout or a block.
+- What is kept is in the folder of the credentials: `login.json`, with the session and the key, and `login_key.yaml`, which holds no secret.
 
 #### Another provider than GitHub
 

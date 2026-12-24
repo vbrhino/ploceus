@@ -750,7 +750,7 @@ Y
     kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|jobs)-$1\$" |
       while read -r name; do kubectl -n ploceus-people delete "$name" >/dev/null; done
   }
-  forget '^(eve|bob|carol|dan|fay|gus)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
+  forget '^(eve|bob|carol|dan|fay|gus|hal)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
   # New accounts with numbers of this run: they are removed again, so that the list of who waits never fills up.
   local eve=66$R bob=67$R eves bobs
   # as_of <session> <path> [curl arguments]: the status of what that session asks.
@@ -795,6 +795,83 @@ Y
  400"
   else bad "the only global admin can't be blocked: there is another one of the stand-in, so it isn't tried"; fi
   is "the audit log says who blocked" "$($P audit --since 1h | grep -c "alice  *block  .*carol-$R .*done\$")" 1
+  # A command line signs in: curl plays the page, with the session of hal.
+  local hal=73$R hals lport lpid lout=$T/login-$R.log address challenge secret="secret-$R-of-e2e" own tsession code other twice kkey account
+  hals=$(session "hal-$R" "$hal"); decision approve "$hals" "hal-$R" >/dev/null; account=person-${hals%%.*}
+  free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
+  # grant <challenge>: the code that the page takes to the listener.
+  grant() { curl -s -H "Authorization: Bearer $hals" -H 'X-Ploceus: 1' -d "{\"challenge\":\"$1\"}" "$base/api/terminal" | jq -r .code; }
+  # trade <code> <secret>: the session that they give, or nothing.
+  trade() { curl -s -H 'X-Ploceus: 1' -d "{\"code\":\"$1\",\"secret\":\"$2\"}" "$base/api/terminal/session" | jq -r '.session // empty' 2>/dev/null; }
+  given() { if [ -n "$1" ]; then echo -n "yes "; else echo -n "no "; fi; }
+  # signin: "ploceus login" to its end, with yes said on the page.
+  signin() {
+    lport=$(free_port)
+    PLOCEUS_HOME=$home $P login --no-browser --addr "127.0.0.1:$lport" > "$lout" 2>&1 & lpid=$!
+    until_is "" "grep -c '^http://' $lout" 1 60 >/dev/null
+    address=$(grep '^http://' "$lout"); challenge=$(cut -d/ -f6 <<<"$address")
+    curl -s -o /dev/null "http://127.0.0.1:$(cut -d/ -f7 <<<"$address")/?code=$(grant "$challenge")"
+    wait $lpid
+  }
+  signin; local ended=$?
+  is "login shows the code of its address, and after yes of the page it names who signed in" \
+    "$ended $(grep -c "shows the code ${challenge:0:4}-${challenge:4:4}:" "$lout") $(grep -c "^signed in as hal-$R until " "$lout")" "0 1 1"
+  challenge=$(python3 -c 'import base64,hashlib,sys;print(base64.b32encode(hashlib.sha256(sys.argv[1].encode()).digest()).decode().rstrip("="))' "$secret")
+  code=$(grant "$challenge")
+  other=$(trade "$code" "another-$secret"); tsession=$(trade "$code" "$secret"); twice=$(trade "$code" "$secret")
+  is "a code is good once, and only with its own secret" "$(given "$other")$(given "$tsession")$(given "$twice")" "no yes no "
+  code=$(grant "$challenge")
+  is "a code is no session, a page gets no key and a terminal does" \
+    "$(as_of "$code" me) $(as_of "$hals" key -d '{}') $(as_of "$tsession" key -d '{}')" "401 403 200"
+  # The key itself is in no output of a check.
+  keyed() { PLOCEUS_HOME=$home $P credentials 2>/dev/null | jq -r '.status.token // empty'; }
+  whoami() { kubectl --kubeconfig "$home/login_key.yaml" auth whoami -o 'jsonpath={.status.userInfo.username}' 2>/dev/null; }
+  kkey=$(keyed)
+  local lasts; lasts=$(python3 -c 'import base64,json,sys;p=sys.argv[1].split(".")[1];c=json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4)));print(c["exp"]-c["iat"])' "$kkey")
+  is "kubectl with the kubeconfig of login is the account of that person, for an hour" "$(whoami) $lasts" "system:serviceaccount:ploceus-people:$account 3600"
+  is "that key may open the server and nothing in an environment" \
+    "$(as "$home/login_key.yaml" create pods/server-0 --subresource=portforward -n ploceus-system)$(as "$home/login_key.yaml" get pods -n "$ns")$(as "$home/login_key.yaml" get configmaps -n ploceus-people)$(as "$home/login_key.yaml" list namespaces)" yesnonono
+  mv "$home/server_key.yaml" "$home/server_key.away"
+  local kept old; kept=$(whoami)
+  # asked_now: the kept key is made old, so the next call asks for one. The file keeps its mode.
+  asked_now() { jq '.renew="2000-01-01T00:00:00Z"' "$home/login.json" > "$home/login.old" && cat "$home/login.old" > "$home/login.json" && rm "$home/login.old"; }
+  asked_now; old=$(given "$(keyed)")
+  mv "$home/server_key.away" "$home/server_key.yaml"
+  local i five='' waits=''
+  for i in 1 2 3 4 5; do whoami > "$T/who-$R-$i" & waits="$waits $!"; done
+  # shellcheck disable=SC2086
+  wait $waits
+  for i in 1 2 3 4 5; do five="$five$(grep -c "$account" "$T/who-$R-$i")"; done
+  is "without the invitation the kept key works and no other is had, and five at once get one again" \
+    "$kept $old$five $(find "$home/login.json" -perm 600 | wc -l | tr -d ' ')" "system:serviceaccount:ploceus-people:$account no 11111 1"
+  # ended_key <key>: whether the API server refuses it.
+  ended_key() { kubectl --kubeconfig "$home/server_key.yaml" --token "$1" -n ploceus-system get pod server-0 2>&1 | grep -cE '(You must be logged in|provide credentials|Unauthorized)'; }
+  local last before; last=$(jq -r .session "$home/login.json"); kkey=$(keyed); before="$(as_of "$last" me) $(ended_key "$kkey")"
+  PLOCEUS_HOME=$home $P logout > "$lout" 2>&1 || bad "logout: $(cat "$lout")"
+  until_is "after a logout its session is over and its key ends" "echo \"$before \$(as_of $last me) \$(ended_key $kkey)\"" "200 0 401 1" 60
+  signin || bad "the second login"
+  last=$(jq -r .session "$home/login.json"); kkey=$(keyed)
+  before=$(ended_key "$kkey")
+  # Keys are asked for in a row while the block goes on.
+  ( for _ in $(seq 15); do as_of "$last" key -d '{}' >/dev/null; done ) & local asking=$!
+  said=$(decision block "$hals" "hal-$R")
+  wait $asking
+  until_is "a block ends the key at once, and none that was asked meanwhile is left" \
+    "echo \"$before \$(kubectl -n ploceus-people get serviceaccount $account --ignore-not-found -o name)|\$(ended_key $kkey) \$(as_of $last key -d '{}')\"" "0 |1 401" 60
+  # made_for <name>: an account of ploceus-people, for "create -f -".
+  made_for() { echo "{\"apiVersion\":\"v1\",\"kind\":\"ServiceAccount\",\"metadata\":{\"name\":\"$1\"}}"; }
+  # token <name> <duration>: asked as the server, and what it gives is thrown away. Only a refusal by the policy is "no".
+  token_of() {
+    local out; out=$(kubectl -n ploceus-people create token "$1" --duration="$2" --as=system:serviceaccount:ploceus-system:server 2>&1 >/dev/null) && { echo -n "yes "; return; }
+    if grep -q "ValidatingAdmissionPolicy 'ploceus-server-accounts" <<<"$out"; then echo -n "no "; else echo -n "$out "; fi
+  }
+  local probe=person-0123456789abcdef0123 may
+  kubectl -n ploceus-people delete serviceaccount "$probe" --ignore-not-found >/dev/null
+  may="$(made_for "$probe" | tried -n ploceus-people create -f -)$(made_for "not-a-person-$R" | tried -n ploceus-people create -f -)$(tried -n ploceus-people delete serviceaccount "$person")"
+  kubectl -n ploceus-people create serviceaccount "$probe" >/dev/null
+  may="$may$(token_of "$probe" 1h)$(token_of "$probe" 24h)$(token_of "$person" 1h)"
+  kubectl -n ploceus-people delete serviceaccount "$probe" >/dev/null
+  is "the server only makes accounts of people and keys of an hour for them" "$may" "yes no no yes no no "
   local dan=69$R dans key
   # asked_long_ago <key>
   asked_long_ago() { kubectl -n ploceus-people patch cm "person-$1" --type=merge -p "{\"data\":{\"asked\":\"$(jq -nr 'now - 15*86400 | todate')\"}}" >/dev/null; }
@@ -925,7 +1002,7 @@ Y
   is "a team with an environment stays, an empty one goes" \
     "$(removal "$blue") $(removal "$green") $(kubectl -n ploceus-people get configmaps "team-$blue" "team-$green" --ignore-not-found -o name)" "400 200 configmap/team-$blue"
   $P env delete "$same" --yes >/dev/null; $P env delete "$race" --yes >/dev/null
-  forget "^(eve|bob|carol|dan|fay|gus)-$R\$"; unteam "$R"
+  forget "^(eve|bob|carol|dan|fay|gus|hal)-$R\$"; unteam "$R"
   is "the server keeps an environment and lets it go" "$(post '{"action":"persist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')$(post '{"action":"unpersist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')" 200true200
   local people='{"action":"delete","confirm":"ploceus-people"}'
   local more='[{"op":"add","path":"/subjects/-","value":{"kind":"ServiceAccount","name":"server","namespace":"ploceus-system"}}]'
@@ -1483,7 +1560,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=79 fetch=6 jobs=28 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=88 fetch=6 jobs=28 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

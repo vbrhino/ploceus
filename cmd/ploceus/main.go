@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"runtime/debug"
 	"slices"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/checkout"
 	"github.com/vbrhino/ploceus/internal/config"
@@ -53,6 +54,10 @@ const usage = `ploceus <command> [args] [flags]
   ui [--addr 127.0.0.1:18090]           catalog and environments in the browser
       [--cluster]                       those of the server in the cluster, as far as it can do them; at 18091
   server invite <name>                  for cluster admins: a kubeconfig that opens the server, for 30 days
+  login [--no-browser]                  sign in to the server through the browser; kubectl then gets keys of an hour
+      [--addr 127.0.0.1:18091]          where the browser reaches the page
+  logout                                end that session, and the keys of all your machines
+  credentials                           kubectl runs this, for a key
   audit [-n ns] [--since 7d]            for cluster admins: who asked the server for which change, newest first
   people                                for cluster admins: who may use this installation
   people add <github name> [--admin] [--yes]
@@ -131,6 +136,7 @@ func dispatch(args []string, out io.Writer) error {
 	envFile := fs.String("env-file", "", "")
 	replace := fs.Bool("replace", false, "")
 	insecure := fs.Bool("insecure", false, "")
+	noBrowser := fs.Bool("no-browser", false, "")
 	admin := fs.Bool("admin", false, "")
 	id := fs.String("id", "", "")
 	issuer := fs.String("issuer", "", "")
@@ -161,6 +167,9 @@ func dispatch(args []string, out io.Writer) error {
 	}
 	if len(pos) > 0 && pos[0] == "version" { // a broken config doesn't stop it
 		return printVersion(out)
+	}
+	if len(pos) > 0 && pos[0] == "credentials" { // nor kubectl, which runs this
+		return laptop.Credentials(out, time.Now)
 	}
 	if err := config.Load(); err != nil {
 		return err
@@ -244,6 +253,10 @@ func dispatch(args []string, out io.Writer) error {
 		return serveUI(uiAddr(*addr, false))
 	case "server":
 		return server.Run()
+	case "login":
+		return laptop.Login(out, uiAddr(*addr, true), *noBrowser, time.Now)
+	case "logout":
+		return laptop.Logout(out)
 	case "server invite":
 		return lifetime.Invite(out, arg(2))
 	case "mcp":

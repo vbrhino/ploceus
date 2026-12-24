@@ -263,17 +263,23 @@ func noAccess(n people.NotApproved) string {
 	return "Your request was refused on " + on.UTC().Format(time.DateOnly)
 }
 
-func (s *Service) signOut(ctx context.Context, _ None) (Empty, error) {
+// Ended is what a logout couldn't end.
+type Ended struct {
+	Left []string `json:"left,omitempty" doc:"what the logout didn't reach"`
+}
+
+func (s *Service) signOut(ctx context.Context, _ None) (Ended, error) {
 	if err := s.onlyHere(); err != nil {
-		return Empty{}, err
+		return Ended{}, err
 	}
 	a, _ := ctx.Value(askedKey{}).(asked)
-	if err := s.People.SignOut(a.token, time.Now()); err != nil {
+	left, err := keyStays("Your key for Kubernetes works for an hour at most; an admin can end it", s.People.SignOut(a.token, time.Now()))
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "a session can't be ended:", err)
-		return Empty{}, Problem{http.StatusServiceUnavailable, "the session can't be ended; try again"}
+		return Ended{}, Problem{http.StatusServiceUnavailable, "the session can't be ended; try again"}
 	}
 	s.note("signout", "done", a.who.Login, a.who.Key)
-	return Empty{}, nil
+	return Ended{left}, nil
 }
 
 func (s *Service) me(ctx context.Context, _ None) (Me, error) {

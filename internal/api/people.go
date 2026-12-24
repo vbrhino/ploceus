@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/people"
@@ -153,22 +154,26 @@ func (s *Service) applicants(ctx context.Context, of func(people.Directory, stri
 }
 
 func (s *Service) approve(ctx context.Context, in inApproval) (Empty, error) {
-	return Empty{}, s.decide(ctx, in.inPerson, people.Approve, in.Team, "approval")
+	_, err := s.decide(ctx, in.inPerson, people.Approve, in.Team, "approval")
+	return Empty{}, err
 }
 
 func (s *Service) refuse(ctx context.Context, in inPerson) (Empty, error) {
-	return Empty{}, s.decide(ctx, in, people.Refuse, "", "refusal")
+	_, err := s.decide(ctx, in, people.Refuse, "", "refusal")
+	return Empty{}, err
 }
 
 func (s *Service) block(ctx context.Context, in inBlock) (Reach, error) {
-	if err := s.decide(ctx, in.inPerson, people.Block, "", "block"); err != nil {
+	left, err := s.decide(ctx, in.inPerson, people.Block, "", "block")
+	if err != nil {
 		return Reach{}, err
 	}
-	return Reach{unreached, s.withoutAdmin(in.Key)}, nil
+	return Reach{append(slices.Clone(unreached), left...), s.withoutAdmin(in.Key)}, nil
 }
 
 func (s *Service) unblock(ctx context.Context, in inPerson) (Empty, error) {
-	return Empty{}, s.decide(ctx, in, people.Unblock, "", "unblock")
+	_, err := s.decide(ctx, in, people.Unblock, "", "unblock")
+	return Empty{}, err
 }
 
 // withoutAdmin names the teams that a block left without one. The block stands also when they can't be read.
@@ -187,11 +192,25 @@ func (s *Service) withoutAdmin(key string) []string {
 	return []string{`The teams couldn't be read: look under "Teams" for one without an admin`}
 }
 
-// decide makes a decision of who asks; noun is what it is called when it can't be written.
-func (s *Service) decide(ctx context.Context, in inPerson, action, team, noun string) error {
-	return s.global(ctx, noun, func(by, issuer string) error {
-		return s.People.Decide(people.Decision{Action: action, Key: in.Key, Login: in.Login, Team: team, By: by, Issuer: issuer}, time.Now())
+// decide makes a decision of who asks; noun is what it is called when it can't be written. It gives what the decision
+// didn't reach.
+func (s *Service) decide(ctx context.Context, in inPerson, action, team, noun string) (left []string, err error) {
+	err = s.global(ctx, noun, func(by, issuer string) error {
+		err := s.People.Decide(people.Decision{Action: action, Key: in.Key, Login: in.Login, Team: team, By: by, Issuer: issuer}, time.Now())
+		left, err = keyStays("Their key for Kubernetes works for an hour at most", err)
+		return err
 	})
+	return left, err
+}
+
+// keyStays takes an account that couldn't be removed out of an error: all else is done, so it is said and no failure.
+func keyStays(say string, err error) ([]string, error) {
+	var stays people.KeyStays
+	if !errors.As(err, &stays) {
+		return nil, err
+	}
+	fmt.Fprintln(os.Stderr, stays)
+	return []string{say + ": kubectl -n " + people.Namespace + " delete serviceaccount " + stays.Account}, nil
 }
 
 // global makes what a global admin asks for, with their key and the provider that signs in now.

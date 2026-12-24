@@ -296,15 +296,15 @@ Object.assign(model, { el: element, api: answers });
 model.$ = () => box; // as before
 
 // Signing in, by app.js itself, in a page that only keeps what it is told.
-const visit = async (search, { session, key, answer = {}, held, wait = () => {} } = {}) => {
+const visit = async (search, { session, key, back, hash = "#/ns/a", answer = {}, held, wait = () => {} } = {}) => {
   const kept = map => ({ getItem: k => map.get(k) ?? null, setItem: (k, v) => map.set(k, v), removeItem: k => map.delete(k) });
-  const local = new Map(session ? [["session", session]] : []), tab = new Map(key ? [["key", key]] : []), nodes = {}, sent = [], steps = [];
+  const local = new Map(session ? [["session", session]] : []), tab = new Map([["key", key], ["back", back]].filter(e => e[1])), nodes = {}, sent = [], steps = [];
   const nav = {}, page = vm.createContext({
     state: { cluster: true }, turn: 0, URLSearchParams, Error, el: element, button: (text, _, onclick) => Object.assign(element("button", { textContent: text }), { onclick }),
     $: id => id === "menu" ? null : nodes[id] ||= Object.assign(element("div"), { dataset: {}, close() {} }), document: { querySelector: () => nav }, closePanel() {}, clearTimeout() {},
     setTimeout: (next, ms) => wait(next, ms, { said: () => said(), page }),
     localStorage: kept(local), sessionStorage: kept(tab),
-    location: { search, pathname: "/", hash: "#/ns/a", assign: url => steps.push("to " + url) },
+    location: { search, pathname: "/", hash, assign: url => steps.push("to " + url) },
     history: { replaceState: (_, __, url) => steps.push("address " + url) },
     fetch: async (path, init) => {
       steps.push("ask " + path);
@@ -356,6 +356,70 @@ assert.deepEqual([v.steps, v.tab.get("key")], [["ask /api/login", "to https://gh
 v = await visit("", { answer: { login: [409, "sign in at http://there"] } });
 await v.nodes.app.children[0].children[0].children.at(-1).onclick();
 assert(v.said().includes("sign in at http://there"), v.said());
+// Catches: the address of a terminal that is lost over a sign-in, that comes back a second time, or that a second try
+// after a refusal forgets; and another address touched when none was kept.
+const terminal = "#/terminal/" + "ABCDEFGH".padEnd(52, "2") + "/4711/laptop";
+const pressSignIn = v => v.nodes.app.children[0].children[0].children.at(-1).onclick();
+v = await visit("", { hash: terminal });
+await pressSignIn(v);
+assert.equal(v.tab.get("back"), terminal);
+v = await visit("?code=c&state=s", { hash: "", key: "k", back: terminal });
+assert.deepEqual([v.steps.slice(0, 3), v.tab.has("back")], [["address /", "ask /api/session", "address /" + terminal], false]);
+v = await visit("?code=c&state=s", { hash: "", key: "k", back: terminal, answer: { session: [403, "no"] } });
+await pressSignIn(v);
+assert.equal(v.tab.get("back"), terminal);
+v = await visit("?code=c&state=s", { hash: "", key: "k" });
+assert.equal(v.steps.filter(s => s.startsWith("address")).length, 1, v.steps.join());
+
+// What `ploceus login` asks, by app.js itself.
+const asking = hash => {
+  const nodes = {}, went = [], sent = [], location = { hash, replace: url => went.push(url) };
+  const page = vm.createContext({ state: { cluster: true }, location, el: element, requests: async () => {}, guarded: f => f, document: {}, fail: () => {},
+    button: (text, _, onclick) => Object.assign(element("button", { textContent: text }), { onclick }),
+    $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {} }), history: { replaceState: (_, __, url) => sent.push("address " + url) },
+    api: async (path, body) => { sent.push(path + (body ? " " + JSON.stringify(body) : "")); return path === "terminal" ? { code: "key.a b" } : []; },
+    last: () => undefined, emptyPage: () => nodes.app.replaceChildren("empty") });
+  vm.runInContext(piece("function route(", "const go =") + piece("/* `ploceus login`", "/* Routing and polling */") + piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar'), page);
+  const shown_ = () => nodes.app?.children || [], texts_ = () => shown_().flatMap(texts).join("|");
+  const find = label => { const all = e => [e, ...e.children?.flatMap(all) || []]; return shown_().flatMap(all).find(e => e.textContent === label); };
+  return { page, location, went, sent, nodes, texts: texts_, find };
+};
+// Catches: a code that doesn't come from the challenge that is sent, a question without the warning, a poll that takes
+// a button away or changes the address, and a change of the address in an open tab that shows the old question.
+let q = asking("#/terminal/" + "ABCDEFGH".padEnd(52, "2") + "/4711/sam%27s%20laptop");
+await q.page.refresh();
+assert(q.texts().includes("ABCD-EFGH|Does your terminal show this code? Only then give it your rights: it can do what you can for 12 hours. It says that it runs on sam's laptop, which isn't checked."), q.texts());
+const yes = q.find("Yes, it shows this code");
+await q.page.refresh();
+assert.deepEqual([q.find("Yes, it shows this code") === yes, q.sent], [true, []]);
+// Catches: a code that goes anywhere but to this machine, or is sent before the yes.
+await yes.onclick();
+assert.deepEqual([q.sent, q.went], [[`terminal {"challenge":"${"ABCDEFGH".padEnd(52, "2")}"}`], ["http://127.0.0.1:4711/?code=key.a%20b"]]);
+q.location.hash = "#/terminal/" + "MNOPQRST".padEnd(52, "2") + "/4712/x";
+await q.page.refresh();
+assert(q.texts().includes("MNOP-QRST"), q.texts());
+// Catches: "No" that sends something, or a question that doesn't come back after it.
+q.sent.length = 0;
+q.find("No").onclick();
+assert.equal(q.location.hash, "#/");
+await q.page.refresh();
+assert.deepEqual([q.texts(), q.sent.some(s => s.startsWith("terminal"))], ["empty", false]);
+q.location.hash = terminal;
+await q.page.refresh();
+assert(q.find("No"), q.texts());
+// Catches: a link with a way to another host, a port of the system, or a challenge that the code isn't cut from.
+const bad = "ABCDEFGH".padEnd(52, "2");
+for (const address of [`${bad}/80/x`, `${bad}/65536/x`, `${bad}/4e4/x`, `${bad}/4711@evil.test/x`, `${bad}//x`, `${bad.toLowerCase()}/4711/x`, `${bad.slice(1)}/4711/x`, `%zz/4711/x`, ""]) {
+  q = asking("#/terminal/" + address);
+  await q.page.refresh();
+  assert.deepEqual([q.texts().includes("This isn't an address of ploceus login."), !!q.find("No"), q.sent], [true, false, []], address);
+}
+// Catches: a page on a laptop that asks what only the server can answer.
+q = asking(terminal);
+q.page.state.cluster = false;
+await q.page.refresh().catch(() => {});
+assert.deepEqual([q.sent[0], !!q.find("No")], ["environments", false]);
+
 // Catches: a poll that asks without a session while the sign-in is still on its way, and puts the page back to signing
 // in, or one that goes on asking once the page asks to sign in.
 const boot = async (search, key) => {
@@ -467,7 +531,7 @@ for (const { index } of app.matchAll(/(?<!function )\bapi\(/g)) {
   let end = index + 4;
   for (let depth = 1; depth; end++) depth += { "(": 1, ")": -1 }[app[end]] || 0;
   const args = app.slice(index + 4, end - 1);
-  if (/^"(login|session|signout)"/.test(args)) continue; // the server's page only: the demo is the UI on a laptop
+  if (/^"(login|session|signout|terminal)"/.test(args)) continue; // the server's page only: the demo is the UI on a laptop
   let path;
   try { [path] = vm.runInNewContext(`[${args}]`, sample); } catch (e) { assert.fail(`can't check api(${args}): ${e.message}`); }
   await ask(path);

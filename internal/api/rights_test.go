@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -48,7 +49,8 @@ func everybody() people.Directory {
 			state = people.Approved
 		}
 		d.People[key] = people.Person{Key: key, Issuer: issuer, Login: name, State: state, Team: map[string]string{"eve": "blue"}[name],
-			Asked: time.Now().UTC().Format(time.RFC3339), Sessions: []people.Session{{Hash: hashed(key + ".t"), Until: time.Now().Add(time.Hour)}}}
+			Asked: time.Now().UTC().Format(time.RFC3339), Sessions: []people.Session{{Hash: hashed(key + ".t"), Until: time.Now().Add(time.Hour)},
+				{Hash: hashed(key + ".c"), Until: time.Now().Add(time.Hour), For: "terminal"}}}
 	}
 	return d
 }
@@ -64,6 +66,34 @@ func populated() (*Service, *notes) {
 // as asks as one of them.
 func as(s *Service, role, method, path, body string) *httptest.ResponseRecorder {
 	return bare(s, method, path, body, "Bearer "+keys[role]+".t")
+}
+
+// stored is everybody as kubectl lists their ConfigMaps, for what reads past the directory that is kept.
+func stored(t *testing.T) string {
+	t.Helper()
+	object := func(name, kind string, data map[string]string) any {
+		return map[string]any{"data": data, "metadata": map[string]any{"name": name, "resourceVersion": "1", "labels": map[string]string{"ploceus.dev/people": kind}}}
+	}
+	d := everybody()
+	admins := map[string]string{}
+	for key := range d.Admins {
+		admins[key] = `{"by":"installation"}`
+	}
+	items := []any{object("admins", "admins", admins)}
+	for i, name := range append([]string{"eve"}, roles...) {
+		p := d.People[keys[name]]
+		sessions, err := json.Marshal(p.Sessions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, object("person-"+p.Key, "person", map[string]string{"issuer": issuer, "subject": strconv.Itoa(100 + i), "login": name,
+			"state": p.State, "asked": p.Asked, "sessions": string(sessions)}))
+	}
+	raw, err := json.Marshal(map[string]any{"items": items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
 }
 
 // env is a Namespace of an environment; a label that is empty isn't there.
@@ -112,7 +142,8 @@ func world(t *testing.T, more ...string) (calls func() string) {
 }
 
 // open are the rows that anybody uses, or who is signed in.
-var open = []string{"GET /api/place", "POST /api/login", "POST /api/session", "POST /api/signout", "GET /api/me", "POST /api/me"}
+var open = []string{"GET /api/place", "POST /api/login", "POST /api/session", "POST /api/signout", "POST /api/terminal/session",
+	"GET /api/me", "POST /api/me"}
 
 func rowName(r Route) string { return strings.TrimSpace(r.Method + " " + r.Path + " " + r.Action) }
 
@@ -125,6 +156,9 @@ func address(r Route) string {
 func bodyOf(r Route) string {
 	if r.Method != http.MethodPost {
 		return ""
+	}
+	if terminal, is := terminalBodies[r.Path]; is {
+		return terminal
 	}
 	fields := map[string]string{
 		"create": `,"team":"blue"`, "restart": `,"workload":"web"`, "deploy": `,"repo":"shop"`, "destroy": `,"repo":"shop","confirm":"shop"`,
@@ -166,12 +200,18 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 		"POST /api/people/{key} unblock": global,
 		"POST /api/teams/{team} make":    global, "POST /api/teams/{team} admin": global, "POST /api/teams/{team} member": global,
 		"POST /api/teams/{team} drop": global, "POST /api/teams/{team} remove": global,
+		// Of the session of a page and of a terminal in turn: the other kind gets 403, see below.
+		"POST /api/terminal": approved, "POST /api/key": approved,
 	}
+	// The session that a row takes, when not that of the page, and one of the wrong kind for it.
+	kinds := map[string][2]string{"POST /api/terminal": {".t", ".c"}, "POST /api/key": {".c", ".t"}}
 	// What stands in a list: of these, who may see it.
 	lists := map[string]string{"GET /api/environments": `"name":"alpha"`, "GET /api/jobs": jobID}
 	sees := []string{"member", "shared", "owner", "admin", "global"}
 
-	world(t)
+	world(t, `*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`,
+		`*"create token person-"*) echo '{"spec":{"expirationSeconds":3600},"status":{"token":"a-key"}}';;`)
+	put(t, "people", stored(t))
 	s, _ := populated()
 	rows := s.Routes()
 	cells := 0
@@ -191,6 +231,12 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 				t.Fatalf("no line in this table for %s", rowName(r))
 			}
 			res := as(s, role, r.Method, address(r), bodyOf(r))
+			if kind, is := kinds[rowName(r)]; is {
+				res = bare(s, r.Method, address(r), bodyOf(r), "Bearer "+keys[role]+kind[0])
+				if wrong := bare(s, r.Method, address(r), bodyOf(r), "Bearer "+keys[role]+kind[1]); wrong.Code != 403 {
+					t.Errorf("%s, %s, the other kind of session: %d %s", rowName(r), role, wrong.Code, wrong.Body)
+				}
+			}
 			if strconv.Itoa(res.Code) != strings.Fields(want)[i] {
 				t.Errorf("%s, %s: %d %s", rowName(r), role, res.Code, res.Body)
 			}
@@ -294,12 +340,16 @@ func TestAListHasNothingOfOthers(t *testing.T) {
 	s.recent.kept = time.Hour
 	same := func(global, other string) bool { return global == other }
 	nothing := func(_, other string) bool { return other == "[]\n" }
+	// About who asks alone: no word of anybody else.
+	alone := func(_, other string) bool { return !strings.Contains(other, keys["global"]) }
 	// By row, what who is in another team gets right after a global admin asked the same.
 	cases := map[string]func(global, other string) bool{
 		"GET /api/catalog":      same, // the same for everybody
 		"GET /api/branches":     same, // the same for everybody
 		"GET /api/environments": nothing,
 		"GET /api/jobs":         nothing,
+		"POST /api/terminal":    alone,
+		"POST /api/key":         alone,
 		"GET /api/jobs/{id}":    func(_, other string) bool { return other == noJob(jobID).Error()+"\n" },
 		"GET /api/teams": func(_, other string) bool {
 			return strings.HasPrefix(other, `[{"name":"green"`) && !strings.Contains(other, "blue")
@@ -314,8 +364,8 @@ func TestAListHasNothingOfOthers(t *testing.T) {
 			t.Errorf("no case of what may leak for %s", rowName(r))
 			continue
 		}
-		first := as(s, "global", r.Method, address(r), "")
-		second := as(s, "elsewhere", r.Method, address(r), "")
+		first := as(s, "global", r.Method, address(r), bodyOf(r))
+		second := as(s, "elsewhere", r.Method, address(r), bodyOf(r))
 		if !leaks(first.Body.String(), second.Body.String()) {
 			t.Errorf("%s: %d %s, then %d %s", rowName(r), first.Code, first.Body, second.Code, second.Body)
 		}

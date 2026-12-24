@@ -66,6 +66,13 @@ func bare(s *Service, method, path, body, session string) *httptest.ResponseReco
 	return res
 }
 
+// terminalBodies are what the rows of a command line take.
+var terminalBodies = map[string]string{
+	"/api/terminal":         `{"challenge":"` + strings.Repeat("A", 52) + `"}`,
+	"/api/terminal/session": `{"code":"c","secret":"s"}`,
+	"/api/key":              `{}`,
+}
+
 // each calls every row of the table, with a body that it takes.
 func each(s *Service, call func(r Route, method, path, body string)) {
 	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1", "{key}", bea, "{team}", "blue")
@@ -88,6 +95,9 @@ func each(s *Service, call func(r Route, method, path, body string)) {
 			if r.Path == "/api/session" {
 				body = `{"code":"c","state":"s","key":"k"}`
 			}
+			if terminal, is := terminalBodies[r.Path]; is {
+				body = terminal
+			}
 		}
 		call(r, r.Method, paths.Replace(r.Path), body)
 	}
@@ -105,7 +115,7 @@ func TestNothingWithoutASession(t *testing.T) {
 			t.Errorf("%s: %s", path, res.Body)
 		}
 	})
-	if want := []string{"/api/place", "/api/login", "/api/session"}; !slices.Equal(open, want) {
+	if want := []string{"/api/place", "/api/login", "/api/session", "/api/terminal/session"}; !slices.Equal(open, want) {
 		t.Errorf("open without a session: %v", open)
 	}
 	// Nor with something that can't be read, or that only works on a laptop.
@@ -265,7 +275,9 @@ func TestALaptopHasNoSignIn(t *testing.T) {
 		{"POST", "/api/people/" + bea, `{"action":"refuse","login":"eve"}`}, {"POST", "/api/people/" + bea, `{"action":"unblock","login":"eve"}`},
 		{"POST", "/api/people/" + bea, `{"action":"block","login":"eve","confirm":"eve"}`},
 		{"GET", "/api/teams", ""}, {"POST", "/api/me", `{"team":"blue"}`},
-		{"POST", "/api/teams/blue", `{"action":"drop","person":"` + bea + `","login":"bea"}`}} {
+		{"POST", "/api/teams/blue", `{"action":"drop","person":"` + bea + `","login":"bea"}`},
+		{"POST", "/api/terminal", terminalBodies["/api/terminal"]}, {"POST", "/api/terminal/session", terminalBodies["/api/terminal/session"]},
+		{"POST", "/api/key", "{}"}} {
 		if res := ask(s, c[0], c[1], c[2]); res.Code != 409 || res.Body.String() != "there is no sign-in on your own machine\n" {
 			t.Errorf("%s: %d %s", c[1], res.Code, res.Body)
 		}
@@ -293,7 +305,8 @@ func TestARowWithoutADoorIsClosed(t *testing.T) {
 // blocked ones here kept their sessions, as after a change with kubectl.
 func TestWhoWaitsCanDoNothing(t *testing.T) {
 	calls := cluster(t)
-	signedIn := []string{"/api/place", "/api/login", "/api/session", "/api/signout", "/api/me"}
+	signedIn := []string{"/api/place", "/api/login", "/api/session", "/api/signout", "/api/terminal/session", "/api/me"}
+	anybody := []string{"/api/place", "/api/login", "/api/session", "/api/terminal/session"}
 	for name, c := range map[string]struct {
 		state string
 		age   time.Duration
@@ -305,8 +318,8 @@ func TestWhoWaitsCanDoNothing(t *testing.T) {
 		"a typo":      {"a typo", time.Hour, "you aren't approved for this installation; ask an admin\n", signedIn},
 		"refused":     {people.Refused, time.Hour, "you aren't approved for this installation; ask an admin\n", signedIn},
 		"blocked":     {people.Blocked, time.Hour, "you aren't approved for this installation; ask an admin\n", signedIn},
-		"expired":     {people.Waiting, 15 * 24 * time.Hour, "sign in first\n", signedIn[:3]},
-		"expired too": {people.Refused, 15 * 24 * time.Hour, "sign in first\n", signedIn[:3]},
+		"expired":     {people.Waiting, 15 * 24 * time.Hour, "sign in first\n", anybody},
+		"expired too": {people.Refused, 15 * 24 * time.Hour, "sign in first\n", anybody},
 	} {
 		log := &notes{}
 		s := with(func(d *people.Directory) {
@@ -318,7 +331,7 @@ func TestWhoWaitsCanDoNothing(t *testing.T) {
 			d.Admins = map[string]bool{"x": true}
 		}, log)
 		status := http.StatusForbidden
-		if len(c.open) == 3 {
+		if len(c.open) == len(anybody) {
 			status = http.StatusUnauthorized
 		}
 		var open []string

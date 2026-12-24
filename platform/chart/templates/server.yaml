@@ -18,11 +18,15 @@ apiVersion: v1
 kind: ServiceAccount
 metadata: {name: server, namespace: ploceus-system}
 ---
-# Who may sign in, and the hashes of their sessions. Only Ploceus lives in that namespace.
+# Who may sign in, the hashes of their sessions, and the account that a person's keys for Kubernetes are of. Only
+# Ploceus lives in that namespace.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: {name: people, namespace: ploceus-people}
-rules: [{apiGroups: [""], resources: [configmaps], verbs: [get, list, create, patch, delete]}]
+rules:
+  - {apiGroups: [""], resources: [configmaps], verbs: [get, list, create, patch, delete]}
+  - {apiGroups: [""], resources: [serviceaccounts], verbs: [create, delete]}
+  - {apiGroups: [""], resources: [serviceaccounts/token], verbs: [create]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -81,6 +85,30 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata: {name: ploceus-server-rolebindings}
 spec: {policyName: ploceus-server-rolebindings, validationActions: [Deny]}
+---
+# The server makes accounts and keys for who signed in, and for nobody who was invited.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: ploceus-server-accounts}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ploceus-people}}
+    resourceRules:
+      - {apiGroups: [""], apiVersions: [v1], resources: [serviceaccounts], operations: [CREATE, DELETE]}
+      - {apiGroups: [""], apiVersions: [v1], resources: [serviceaccounts/token], operations: [CREATE]}
+  matchConditions: [{name: server, expression: 'request.userInfo.username == "system:serviceaccount:ploceus-system:server"'}]
+  validations:
+    - expression: '(request.operation == "DELETE" ? oldObject.metadata.name : request.name).matches("^person-[0-9a-f]{20}$")'
+      message: the server only makes and removes accounts of people
+    # Not by request.subResource: it is left out when empty, and reading it then is an error, which refuses everything.
+    - expression: 'request.kind.kind != "TokenRequest" || object.spec.expirationSeconds <= 3600'
+      message: a key of a person lasts an hour
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-server-accounts}
+spec: {policyName: ploceus-server-accounts, validationActions: [Deny]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

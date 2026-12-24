@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/kubetest"
 	"github.com/vbrhino/ploceus/internal/lifetime"
@@ -73,6 +75,32 @@ func TestVersionNeedsNoConfig(t *testing.T) {
 	var out strings.Builder
 	if err := dispatch([]string{"version"}, &out); err != nil || !strings.HasPrefix(out.String(), "ploceus ") {
 		t.Errorf("err %v, out %q", err, out.String())
+	}
+}
+
+// Catches: kubectl left without a key by broken settings, or stopped by a line of text beside it.
+func TestCredentialsAnswersKubectl(t *testing.T) {
+	dir := t.TempDir()
+	asked := time.Now().UTC().Add(-time.Minute)
+	sign := `{"session":"s","login":"bea","until":"` + asked.Add(time.Hour).Format(time.RFC3339) + `","key":"a-key","asked":"` + asked.Format(time.RFC3339) +
+		`","renew":"` + asked.Add(time.Hour).Format(time.RFC3339) + `"}`
+	for name, text := range map[string]string{"login.json": sign, "config.yaml": "repos: ["} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PLOCEUS_HOME", dir)
+	t.Setenv("PLOCEUS_CONFIG", filepath.Join(dir, "config.yaml"))
+	var out strings.Builder
+	var answer struct {
+		Kind   string
+		Status struct{ Token string }
+	}
+	if err := dispatch([]string{"credentials"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(out.String()), &answer); err != nil || answer.Kind != "ExecCredential" || answer.Status.Token != "a-key" {
+		t.Error(err, out.String())
 	}
 }
 

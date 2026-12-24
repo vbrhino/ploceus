@@ -18,6 +18,9 @@ func Invite(out io.Writer, name string) error {
 	if !kube.NamePattern.MatchString(name) {
 		return errors.New("server invite needs a <name> of lowercase letters, digits and hyphens")
 	}
+	if strings.HasPrefix(name, "person-") {
+		return errors.New(`names that start with "person-" are those of people who signed in; choose another one`)
+	}
 	k, err := kube.Admin()
 	if err != nil {
 		return err
@@ -33,7 +36,7 @@ func Invite(out io.Writer, name string) error {
 	if err != nil {
 		return err
 	}
-	cluster, err := ownCluster(k)
+	cluster, err := kube.OwnCluster(k)
 	if err != nil {
 		return err
 	}

@@ -205,7 +205,7 @@ func writeCredentials(k kube.Cluster, ns string) error {
 	if err != nil {
 		return err
 	}
-	own, err := ownCluster(k)
+	own, err := kube.OwnCluster(k)
 	if err != nil {
 		return err
 	}
@@ -224,24 +224,6 @@ func writeCredentials(k kube.Cluster, ns string) error {
 		}
 	}
 	return nil
-}
-
-// ownCluster is the address and certificate of the cluster that k talks to, without its credentials.
-func ownCluster(k kube.Cluster) (map[string]any, error) {
-	var cfg struct {
-		Clusters []struct{ Cluster map[string]any }
-	}
-	raw, err := k.Run(nil, "config", "view", "--raw", "--minify", "-o", "json")
-	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		return nil, err
-	}
-	if len(cfg.Clusters) == 0 {
-		return nil, errors.New("the kubeconfig names no cluster")
-	}
-	return cfg.Clusters[0].Cluster, nil
 }
 
 // kubeconfig holds one token, and nothing of who made it.

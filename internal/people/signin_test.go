@@ -533,7 +533,7 @@ func TestABlockWorksAtTheNextRequest(t *testing.T) {
 	if status, body := in.decide(alice, "block", "2", "bob"); status != 200 || body != reach {
 		t.Fatal(status, body)
 	}
-	if rows, want := in.open(bob), []string{"/api/place", "/api/login", "/api/session"}; !slices.Equal(rows, want) {
+	if rows, want := in.open(bob), []string{"/api/place", "/api/login", "/api/session", "/api/terminal/session"}; !slices.Equal(rows, want) {
 		t.Error("who is blocked can call", rows)
 	}
 	if status, body, session := in.finish(in.approve("bob:2")); status != 403 || body != "You have no access\n" || session != "" {

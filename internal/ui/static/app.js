@@ -75,6 +75,8 @@ function signedOut(why) {
     try {
       const { url, key } = await api("login", {});
       sessionStorage.setItem("key", key); // only this tab can finish what it began
+      // The provider sends the browser back without what followed "#", which is what was asked for.
+      if (location.hash) sessionStorage.setItem("back", location.hash);
       location.assign(url);
     } catch (e) { said.textContent = e.message; }
   };
@@ -88,6 +90,11 @@ async function signedIn() {
     sessionStorage.removeItem("key");
     try {
       localStorage.setItem("session", (await api("session", { ...returned, key })).session);
+      const back = sessionStorage.getItem("back");
+      if (back) {
+        sessionStorage.removeItem("back");
+        history.replaceState(null, "", location.pathname + back);
+      }
     } catch (e) {
       signedOut(e.message);
       return false;
@@ -171,7 +178,8 @@ function ago(iso) {
   return unit === "day" && n < 2 ? "yesterday" : `${Math.floor(n)} ${unit}${Math.floor(n) === 1 ? "" : "s"} ago`;
 }
 function route() {
-  const [, page, ns, ...key] = location.hash.split("/").map(decodeURIComponent);
+  // An address that can't be read is taken as it stands: it is whatever somebody typed or followed.
+  const [, page, ns, ...key] = location.hash.split("/").map(part => { try { return decodeURIComponent(part); } catch { return part; } });
   return { page: page || "", ns, key: key.join("/") };
 }
 const go = (ns, key = "") => { location.hash = "#/ns/" + encodeURIComponent(ns) + (key && "/" + key.split("/").map(encodeURIComponent).join("/")); };
@@ -791,12 +799,38 @@ function emptyPage() {
     el("p", { textContent: "An environment is your own place to run repos together." }), button("New environment", "", newDialog, { className: "primary" }))));
 }
 
+/* `ploceus login` asks through the address of this page whether a terminal may act for you. */
+function terminalQuestion() {
+  const asked = state.question;
+  if (asked?.at === location.hash && $("app").children[0] === asked.node) return; // a poll mustn't take a button away
+  const { ns: challenge, key } = route(), [port, ...machine] = key.split("/");
+  const valid = /^[A-Z2-7]{52}$/.test(challenge) && /^\d+$/.test(port) && port >= 1024 && port <= 65535;
+  const yes = guarded(async () => {
+    const { code } = await api("terminal", { challenge });
+    // Only ever this machine, and never an address from the link: who made it would get the code.
+    location.replace(`http://127.0.0.1:${Number(port)}/?code=${encodeURIComponent(code)}`);
+  });
+  const question = () => [el("h2", { className: "shortcode", textContent: challenge.slice(0, 4) + "-" + challenge.slice(4, 8) }),
+    el("p", { textContent: `Does your terminal show this code? Only then give it your rights: it can do what you can for 12 hours. It says that it runs on ${machine.join("/")}, which isn't checked. If you didn't just run ploceus login yourself, say no.` }),
+    button("Yes, it shows this code", "", yes, { className: "primary" }), button("No", "", () => { location.hash = "#/"; })];
+  const node = el("main", { className: "page" }, el("div", { className: "empty" },
+    valid ? question() : el("p", { textContent: "This isn't an address of ploceus login." })));
+  for (const id of ["nshead", "actions"]) { $(id).replaceChildren(); delete $(id).dataset.stamp; }
+  $("app").replaceChildren(node);
+  state.question = { at: location.hash, node };
+  document.title = "ploceus login - Ploceus";
+}
+
 /* Routing and polling */
 let turn = 0, drawnPage = "";
 async function refresh() {
   if (state.signedOut || state.waiting) return;
   requests().catch(fail);
   const mine = ++turn, { page, ns } = route();
+  if (page === "terminal" && state.cluster) {
+    drawnPage = page; // whatever comes after it is drawn again
+    return terminalQuestion();
+  }
   const [envs, jobs] = await Promise.all([api("environments"), api("jobs")]);
   if (mine !== turn) return;
   Object.assign(state, { envs, jobs });

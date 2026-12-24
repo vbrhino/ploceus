@@ -241,6 +241,9 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"open-server: |pods/portforward|server-0|get,create",
 		"open-server: |pods|server-0|get",
 		"people: |configmaps||get,list,create,patch,delete",
+		// Kept to the accounts of people, and keys of an hour, by a policy of the API server.
+		"people: |serviceaccounts||create,delete",
+		"people: |serviceaccounts/token||create",
 		"ploceus-server-environment: apps|deployments,statefulsets||get,list,patch",
 		"ploceus-server-environment: batch|jobs||get,list",
 		"ploceus-server-environment: networking.k8s.io|ingresses||get,list",
@@ -543,7 +546,10 @@ func TestThePolicyFencesTheServer(t *testing.T) {
 	covered := map[string]fenced{
 		"ploceus-server-namespaces":   {"server.yaml", `[{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE","UPDATE","DELETE"],"resources":["namespaces"]}]`, "null", server},
 		"ploceus-server-rolebindings": {"server.yaml", `[{"apiGroups":["rbac.authorization.k8s.io"],"apiVersions":["v1"],"operations":["CREATE","UPDATE"],"resources":["rolebindings"]}]`, "null", server},
-		"ploceus-person-keys":         {"environments.yaml", `[{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE"],"resources":["serviceaccounts/token","secrets"]}]`, person, nil},
+		"ploceus-server-accounts": {"server.yaml", `[{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE","DELETE"],"resources":["serviceaccounts"]},` +
+			`{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE"],"resources":["serviceaccounts/token"]}]`,
+			`{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-people"}}`, server},
+		"ploceus-person-keys": {"environments.yaml", `[{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE"],"resources":["serviceaccounts/token","secrets"]}]`, person, nil},
 		"ploceus-person-rolebindings": {"environments.yaml", `[{"apiGroups":["rbac.authorization.k8s.io"],"apiVersions":["v1"],"operations":["CREATE","UPDATE","DELETE"],"resources":["rolebindings"]}]`, person, []string{
 			`!authorizer.group("rbac.authorization.k8s.io").resource("rolebindings").check("delete").allowed()`,
 			`request.userInfo.username != "` + account + `" || request.operation == "DELETE"`,
@@ -598,6 +604,28 @@ func TestThePolicyFencesTheServer(t *testing.T) {
 		if raw, _ := json.Marshal(binding.Spec); string(raw) != `{"policyName":"`+name+`","validationActions":["Deny"]}` {
 			t.Errorf("binding %s: %s", name, raw)
 		}
+	}
+}
+
+// Catches: a server that makes or removes the account of an invited person, or a key that lasts longer than an hour.
+func TestTheRulesOfTheAccountsOfPeople(t *testing.T) {
+	var spec struct {
+		Validations []struct{ Expression, Message string }
+	}
+	raw, _ := json.Marshal(platform(t, "server.yaml")["ValidatingAdmissionPolicy ploceus-server-accounts"].Spec)
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, v := range spec.Validations {
+		got = append(got, v.Expression+" | "+v.Message)
+	}
+	want := []string{
+		`(request.operation == "DELETE" ? oldObject.metadata.name : request.name).matches("^person-[0-9a-f]{20}$") | the server only makes and removes accounts of people`,
+		`request.kind.kind != "TokenRequest" || object.spec.expirationSeconds <= 3600 | a key of a person lasts an hour`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%s", strings.Join(got, "\n"))
 	}
 }
 
@@ -805,5 +833,31 @@ func TestAnInvitedPersonCantReadThePeople(t *testing.T) {
 				t.Errorf("%s %s gives %+v rights there", o.Kind, o.Metadata.Name, s)
 			}
 		}
+	}
+}
+
+// Catches: a right for the account of a person, or of an invited one: a second binding of their group or of a wider one,
+// and a rule more in the one they have.
+func TestTheAccountsOfPeopleMayOnlyOpenTheServer(t *testing.T) {
+	var bound, rules []string
+	for _, o := range everything(t) {
+		for _, s := range o.Subjects {
+			if s.Namespace == "ploceus-people" || slices.Contains([]string{"system:serviceaccounts:ploceus-people", "system:serviceaccounts", "system:authenticated"}, s.Name) {
+				bound = append(bound, o.Kind+" "+o.Metadata.Namespace+"/"+o.Metadata.Name+" "+o.RoleRef.Name)
+			}
+		}
+		if o.Kind == "Role" && o.Metadata.Name == "open-server" {
+			for _, r := range o.Rules {
+				rules = append(rules, strings.Join(r.Resources, ",")+" "+strings.Join(r.ResourceNames, ",")+" "+strings.Join(r.Verbs, ","))
+			}
+		}
+	}
+	// Every account may connect to the shared infra.
+	slices.Sort(bound)
+	if want := []string{"RoleBinding ploceus-shared/shared-state shared-state", "RoleBinding ploceus-system/open-server open-server"}; !slices.Equal(bound, want) {
+		t.Errorf("bindings %q", bound)
+	}
+	if want := []string{"pods server-0 get", "pods/portforward server-0 get,create"}; !slices.Equal(rules, want) {
+		t.Errorf("rules %q", rules)
 	}
 }

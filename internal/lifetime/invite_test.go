@@ -43,3 +43,12 @@ esac`
 		t.Errorf("applied %s, calls %s", applied, calls)
 	}
 }
+
+// Catches: an invitation that is the account of a person who signed in, so its file is a key of theirs.
+func TestNoInvitationTakesTheNameOfAPerson(t *testing.T) {
+	t.Setenv("PLOCEUS_HOME", t.TempDir())
+	var out strings.Builder
+	if err := Invite(&out, "person-0123456789abcdef0123"); err == nil || !strings.Contains(err.Error(), `"person-"`) || out.Len() != 0 {
+		t.Error(err, out.String())
+	}
+}

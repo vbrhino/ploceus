@@ -130,6 +130,21 @@ An environment that the server makes has the labels of its person and its team o
 
 A person in the state `blocked` or `refused`, or in one that means nothing, gets no session. Who waits or is approved gets a session: random, and kept as its SHA-256 hash in the ConfigMap of the person in `ploceus-people`. The server reads that list at most every two seconds, and after a change of its own it reads again: an answer to a question from before the change is thrown away.
 
+A command line signs in through a page that is signed in. A session has a purpose: that of a page, a code, or a terminal. Only a page makes a code, only a terminal gets a key.
+
+```
+ ploceus login                    the page, signed in                   server
+ secret, listens on 127.0.0.1
+ challenge = base32(sha256(secret))
+ shows its first 8 ──opens──► #/terminal/<challenge>/<port>/<machine>
+                              yes ── POST /api/terminal ───────────────► a code: one minute, tied to the challenge
+ ◄── http://127.0.0.1:<port>/?code=…
+ POST /api/terminal/session {code, secret} ───────────────────────────► the code becomes a session of 12 hours
+ kubectl ─► ploceus credentials ─► the kept key, or POST /api/key ────► a token of person-<key>, one hour
+```
+
+The code goes to this machine only, and is useless without the secret, which never leaves the command. Anybody can send a code, so a wrong one is refused from what is kept of the people, without a lock or a write. A key is a token of the ServiceAccount `person-<key>` in `ploceus-people`, made under the lock of the changes of people and on what was just read. A block, and the logout of a terminal, remove that account right before they write the person, in the same lock: its tokens end with it, and stopped in between, the person is still in and the same is done again. `ploceus credentials` keeps the key and asks for a new one five minutes before it ends, one program at a time.
+
 ## A service on your laptop
 
 `run --replace` puts a small **relay** where the service was, and starts your command only after the old pods are gone. Your machine then renews a lease every ten seconds. Without a renewal for 60 seconds, the waker brings the original back; before that, after 45 seconds, your machine stops its own copy. A program that your IDE started is not Ploceus's to stop, so without a command it closes the connection to the environment instead.
@@ -147,10 +162,10 @@ Kubernetes gives people no rights for the page of the server: the server has the
 | Developer | manage their own namespaces, use the shared infra. In an environment with a person [less](guide.md#what-cant-be-made-in-an-environment-with-a-person) |
 | Waker, janitor | scale workloads and keep notes on them, among them the placeholder that asks for a node, read the load of nodes, delete expired environments. They can't read pods or secrets |
 | Webhook | fill in Ingress hosts and the storage class of volumes |
-| Server | read and write the people and the teams in `ploceus-people`; list, make, keep and delete environments; in an environment, read workloads, pods, logs, events, Ingresses, volumes and the notes of Ploceus, change workloads, apply what an environment is made of, keep the record of its deploys, and make its deploy account admin there. No secrets. A policy of the API server keeps it to environments. In `ploceus-probe`, which holds nothing: ask for a token of `default`, remove the binding `ploceus-server` and make ExternalSecrets, to see that the policies refuse. In `ploceus-builds`: make and remove Jobs and the accounts they run as, and read their pods. In `ploceus-system`: read and write the sixteen ConfigMaps of the audit log |
+| Server | read and write the people and the teams in `ploceus-people`; make and remove the accounts of people there, and keys of an hour for them; list, make, keep and delete environments; in an environment, read workloads, pods, logs, events, Ingresses, volumes and the notes of Ploceus, change workloads, apply what an environment is made of, keep the record of its deploys, and make its deploy account admin there. No secrets. A policy of the API server keeps it to environments. In `ploceus-probe`, which holds nothing: ask for a token of `default`, remove the binding `ploceus-server` and make ExternalSecrets, to see that the policies refuse. In `ploceus-builds`: make and remove Jobs and the accounts they run as, and read their pods. In `ploceus-system`: read and write the sixteen ConfigMaps of the audit log |
 | Job of a deploy | admin in its one environment, and like every account connect to the shared infra |
 | Invited person | open a port-forward to the server, and like every account connect to the shared infra. They can't read the people |
 
-Policies of the API server limit what rights can't say. Two keep the server to environments. Three match every namespace with the label `ploceus.dev/person`: only the kubelet gets tokens there, bindings are for accounts of the same namespace, and ExternalSecrets name only the store and keys of the settings, which the chart writes into the policy. An update that leaves the `spec` of such an object as it is always passes, so External Secrets can take its finalizer off. The server answers only after each policy refused a request; it asks in `ploceus-probe`, a namespace with that label and nothing in it. Without External Secrets and without a `secretStore` in the settings, the policy for External Secrets is passed over.
+Policies of the API server limit what rights can't say. Two keep the server to environments. One keeps it, in `ploceus-people`, to accounts named `person-` and 20 hexadecimal digits, and to keys of at most an hour. Three match every namespace with the label `ploceus.dev/person`: only the kubelet gets tokens there, bindings are for accounts of the same namespace, and ExternalSecrets name only the store and keys of the settings, which the chart writes into the policy. An update that leaves the `spec` of such an object as it is always passes, so External Secrets can take its finalizer off. The server answers only after each policy refused a request; for the last three it asks in `ploceus-probe`, a namespace with that label and nothing in it. Without External Secrets and without a `secretStore` in the settings, the policy for External Secrets is passed over.
 
 The exact rules are in [platform/chart/templates/](../platform/chart/templates) and [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). [SECURITY.md](../SECURITY.md) lists what to know before you use it.

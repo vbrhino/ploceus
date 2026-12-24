@@ -12,7 +12,8 @@ import (
 )
 
 // fences are the admission policies that the server relies on, each with a request that it has to refuse: two keep the
-// server to environments, three keep what is made in an environment with a person.
+// server to environments, one keeps it to the accounts of people, three keep what is made in an environment with a
+// person.
 var fences = []struct {
 	policy string
 	args   []string
@@ -20,6 +21,8 @@ var fences = []struct {
 }{
 	{"ploceus-server-namespaces", []string{"create", "namespace", "ploceus-fence", "--dry-run=server"}, ""},
 	{"ploceus-server-rolebindings", []string{"-n", "kube-system", "create", "rolebinding", "ploceus-fence", "--clusterrole=admin", "--serviceaccount=ploceus-system:server", "--dry-run=server"}, ""},
+	// Not a token: of an account that isn't there, the API server says NotFound before it asks the policy.
+	{"ploceus-server-accounts", []string{"-n", "ploceus-people", "create", "serviceaccount", "ploceus-fence", "--dry-run=server"}, ""},
 	// A token has no dry run. Without the policy this gives one, of an account without rights; it is thrown away.
 	{"ploceus-person-keys", []string{"-n", "ploceus-probe", "create", "token", "default"}, ""},
 	{"ploceus-person-rolebindings", []string{"-n", "ploceus-probe", "delete", "rolebinding", "ploceus-server", "--dry-run=server"}, ""},

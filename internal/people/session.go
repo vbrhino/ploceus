@@ -24,6 +24,9 @@ const (
 type Session struct {
 	Hash  string    `json:"hash"`
 	Until time.Time `json:"until"`
+	// For is what it is for: empty the page, else code or terminal.
+	For       string `json:"for,omitempty"`
+	Challenge string `json:"challenge,omitempty"` // of a code only
 }
 
 var (
@@ -56,30 +59,45 @@ func (d Directory) HasAdmin(issuer string) bool {
 	return false
 }
 
-// Who is the person whose session the token is, in any state.
+// Who is the person whose session the token is, in any state. A code is no session, and neither is what has a purpose
+// that isn't known.
 func (d Directory) Who(issuer, token string, now time.Time) (Person, bool) {
+	p, s, ok := d.session(issuer, token, now)
+	if !ok || s.For != "" && s.For != forTerminal {
+		return Person{}, false
+	}
+	return p, true
+}
+
+// session is the entry of a token, whatever it is for, and the person whose it is.
+func (d Directory) session(issuer, token string, now time.Time) (Person, Session, bool) {
 	key, _, _ := strings.Cut(token, ".")
 	p, known := d.People[key]
 	if !known || p.Issuer != issuer || p.Gone(now) {
-		return Person{}, false
+		return Person{}, Session{}, false
 	}
 	hash := []byte(hashOf(token))
 	for _, s := range p.Sessions {
 		if subtle.ConstantTimeCompare([]byte(s.Hash), hash) == 1 && now.Before(s.Until) {
-			return p, true
+			return p, s, true
 		}
 	}
-	return Person{}, false
+	return Person{}, Session{}, false
+}
+
+// newToken is a secret of the person with this key: a session, or a code that becomes one.
+func newToken(key string) string {
+	var secret [32]byte
+	_, _ = rand.Read(secret[:]) // it never fails
+	return key + "." + base64.RawURLEncoding.EncodeToString(secret[:])
 }
 
 // NewSession lets in who is approved or waits: it keeps the hash of a new token on their object, with the name they have
 // now, and gives the token. Who is unknown, or whose request or refusal is gone, starts to wait: only when logged says
 // that the caller wrote the request down.
 func NewSession(k kube.Cluster, issuer, subject, login string, logged bool, now time.Time) (string, error) {
-	var secret [32]byte
-	_, _ = rand.Read(secret[:]) // it never fails
 	key := Key(issuer, subject)
-	token := key + "." + base64.RawURLEncoding.EncodeToString(secret[:])
+	token := newToken(key)
 	var gone []removal
 	err := Change(k, func(d Directory) ([]Write, error) {
 		gone = nil
@@ -106,7 +124,7 @@ func NewSession(k kube.Cluster, issuer, subject, login string, logged bool, now 
 		case p.State != Approved && p.State != Waiting:
 			return nil, NotApproved{p.State, p.Decided}
 		}
-		write, err := p.keep(now, append(p.Sessions, Session{hashOf(token), now.Add(sessionLife).UTC()}))
+		write, err := p.keep(now, append(p.Sessions, Session{Hash: hashOf(token), Until: now.Add(sessionLife).UTC()}))
 		maps.Copy(write.Fields, request)
 		write.Fields["login"], write.Null = shown(login), forgotten
 		if request != nil {
@@ -124,17 +142,21 @@ func NewSession(k kube.Cluster, issuer, subject, login string, logged bool, now 
 	return token, nil
 }
 
-// SignOut ends the session of a token; the others of that person go on.
+// SignOut ends the session of a token; the others of that person go on. That of a terminal takes the keys of the
+// person with it, those of other machines too.
 func SignOut(k kube.Cluster, token string, now time.Time) error {
 	key, _, _ := strings.Cut(token, ".")
 	hash := hashOf(token)
 	return Change(k, func(d Directory) ([]Write, error) {
 		p, known := d.People[key]
-		rest := slices.DeleteFunc(slices.Clone(p.Sessions), func(s Session) bool { return s.Hash == hash })
-		if !known || len(rest) == len(p.Sessions) {
+		i := slices.IndexFunc(p.Sessions, func(s Session) bool { return s.Hash == hash })
+		if !known || i < 0 {
 			return nil, nil
 		}
-		write, err := p.keep(now, rest)
+		write, err := p.keep(now, slices.Delete(slices.Clone(p.Sessions), i, i+1))
+		if p.Sessions[i].For == forTerminal {
+			return []Write{accountGone(key), write}, err
+		}
 		return []Write{write}, err
 	})
 }

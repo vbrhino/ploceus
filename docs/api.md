@@ -14,7 +14,10 @@ On the server, the marks of a row name the right that it takes: [the guide](guid
 | `GET /api/place` |  |  | [Place](#place) | anybody | Where this runs, and what works there |
 | `POST /api/login` |  |  | [SignIn](#signin) | anybody | Start a sign-in: the address of the provider, and a key that the browser keeps |
 | `POST /api/session` |  | body `code`, `state`, `key` | [Session](#session) | anybody | End a sign-in with what the provider gave: the token of a session |
-| `POST /api/signout` |  |  | empty object | signed in | End the session |
+| `POST /api/signout` |  |  | [Ended](#ended) | signed in | End the session |
+| `POST /api/terminal` |  | body `challenge` | [Code](#code) | each | Say yes to a command line, on the page: a code that is good for a minute |
+| `POST /api/terminal/session` |  | body `code`, `secret` | [Terminal](#terminal) | anybody | Trade a code and the secret of its command for a session of 12 hours |
+| `POST /api/key` |  |  | [Key](#key) | each | A key for Kubernetes that lasts an hour, for the session of a command line |
 | `GET /api/me` |  |  | [Me](#me) | signed in | Who is signed in |
 | `POST /api/me` |  | body `team` | empty object | signed in | Pick the team that you ask for, while you wait |
 | `GET /api/people` |  |  | list of [Applicant](#applicant) | global admin | Who waits to be let in, the longest first |
@@ -71,6 +74,33 @@ On the server, the marks of a row name the right that it takes: [the guide](guid
 | Field | Type | |
 |---|---|---|
 | `session` | string |  |
+
+### Ended
+
+| Field | Type | |
+|---|---|---|
+| `left` | list of string | may be left out; what the logout didn't reach |
+
+### Code
+
+| Field | Type | |
+|---|---|---|
+| `code` | string |  |
+
+### Terminal
+
+| Field | Type | |
+|---|---|---|
+| `session` | string |  |
+| `login` | string |  |
+| `seconds` | integer | how long the session lasts |
+
+### Key
+
+| Field | Type | |
+|---|---|---|
+| `key` | string |  |
+| `seconds` | integer | how long it lasts |
 
 ### Me
 

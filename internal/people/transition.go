@@ -203,5 +203,6 @@ func (d Directory) block(person Write, p Person) []Write {
 	if p.State != Approved {
 		writes = append(writes, d.leave(p.Key, "")...)
 	}
-	return append(writes, person)
+	// Right before the person: nothing can make a key in between, and stopped there they are in and blocking again finishes it.
+	return append(writes, accountGone(p.Key), person)
 }
