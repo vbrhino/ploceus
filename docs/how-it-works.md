@@ -106,7 +106,7 @@ The server exchanges the code, asks GitHub for the number and the name of the ac
 ```
 first sign-in ──► waiting ──► approved          (a global admin, on the page or with "ploceus people add")
                   may ask who they are,
-                  and sign out
+                  pick a team and sign out
 ```
 
 | From | To | How |
@@ -120,7 +120,9 @@ first sign-in ──► waiting ──► approved          (a global admin, on 
 
 Gone counts from the moment it is read, by the clock, so nothing has to run for it. The object is removed by a later first sign-in, at most 20 at a time and only as it was read. A request whose time can't be read is gone; a refusal whose date can't be read stays.
 
-A decision is made on what is read right before the write: who decides is still a global admin, and one is left. A block removes the entry in `admins` first, then writes state and sessions in one patch.
+A decision is made on what is read right before the write: who decides is still a global admin, and one is left, as nobody blocks themselves. A block removes the entry in `admins` first, then writes state and sessions in one patch.
+
+A team is a ConfigMap `team-<name>` with an entry for each person, by their key, so "one admin remains" is one write. A role counts only for who is approved. What somebody who waits asks for is a field of their ConfigMap; an approval is for the team that the admin saw, compared with that field. It writes the entry of the team first, then takes the entries in other teams away, then writes the person: stopped in between, they still wait, and approving again finishes it.
 
 A person in the state `blocked` or `refused`, or in one that means nothing, gets no session. Who waits or is approved gets a session: random, and kept as its SHA-256 hash in the ConfigMap of the person in `ploceus-people`. The server reads that list at most every two seconds, and after a change of its own it reads again: an answer to a question from before the change is thrown away.
 
@@ -139,7 +141,7 @@ The NetworkPolicy `ploceus-environment` lets the pods of an environment in from 
 | Developer | manage their own namespaces, use the shared infra |
 | Waker, janitor | scale workloads and keep notes on them, among them the placeholder that asks for a node, read the load of nodes, delete expired environments. They can't read pods or secrets |
 | Webhook | fill in Ingress hosts and the storage class of volumes |
-| Server | read and write the people in `ploceus-people`; list, make, keep and delete environments; in an environment, read workloads, pods, logs, events, Ingresses, volumes and the notes of Ploceus, change workloads, apply what an environment is made of, keep the record of its deploys, and make its deploy account admin there. No secrets. A policy of the API server keeps it to environments. In `ploceus-builds`: make and remove Jobs and the accounts they run as, and read their pods. In `ploceus-system`: read and write the sixteen ConfigMaps of the audit log |
+| Server | read and write the people and the teams in `ploceus-people`; list, make, keep and delete environments; in an environment, read workloads, pods, logs, events, Ingresses, volumes and the notes of Ploceus, change workloads, apply what an environment is made of, keep the record of its deploys, and make its deploy account admin there. No secrets. A policy of the API server keeps it to environments. In `ploceus-builds`: make and remove Jobs and the accounts they run as, and read their pods. In `ploceus-system`: read and write the sixteen ConfigMaps of the audit log |
 | Job of a deploy | admin in its one environment, and like every account connect to the shared infra |
 | Invited person | open a port-forward to the server, and like every account connect to the shared infra. They can't read the people |
 

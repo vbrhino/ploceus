@@ -349,7 +349,7 @@ func TestWithoutALaptopItSaysWhereItWorks(t *testing.T) {
 		}
 	}
 	s := signed(&Service{})
-	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1")
+	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1", "{team}", "blue")
 	for _, r := range s.Routes() {
 		body := ""
 		if r.Method == http.MethodPost {

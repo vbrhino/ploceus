@@ -291,11 +291,11 @@ func TestALongFieldIsCut(t *testing.T) {
 	installed(t)
 	l := New(io.Discard)
 	long := strings.Repeat("x", 60000)
-	if _, err := l.Begin(Entry{Who: long, Action: "wake", Env: long, What: long, Detail: long}); err != nil {
+	if _, err := l.Begin(Entry{Who: long, Action: "wake", Env: long, Team: long, What: long, Detail: long}); err != nil {
 		t.Fatal(err)
 	}
 	got, _, err := Read(admin(t))
-	if err != nil || len(got) != 1 || len(got[0].Who) > 40 || len(got[0].Env) > 40 || len(got[0].What) > 60 || len(got[0].Detail) > 100 {
+	if err != nil || len(got) != 1 || len(got[0].Who) > 40 || len(got[0].Env) > 40 || len(got[0].Team) > 40 || len(got[0].What) > 60 || len(got[0].Detail) > 100 {
 		t.Errorf("%v, %+v", err, got)
 	}
 }

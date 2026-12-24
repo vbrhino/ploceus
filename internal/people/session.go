@@ -80,7 +80,9 @@ func NewSession(k kube.Cluster, issuer, subject, login string, logged bool, now 
 	_, _ = rand.Read(secret[:]) // it never fails
 	key := Key(issuer, subject)
 	token := key + "." + base64.RawURLEncoding.EncodeToString(secret[:])
+	var gone []removal
 	err := Change(k, func(d Directory) ([]Write, error) {
+		gone = nil
 		if !d.HasAdmin(issuer) {
 			return nil, ErrNoAdmin
 		}
@@ -99,7 +101,7 @@ func NewSession(k kube.Cluster, issuer, subject, login string, logged bool, now 
 				return nil, ErrRequest
 			}
 			if known {
-				forgotten = []string{"decided", "by"}
+				forgotten = []string{"decided", "by", "team"}
 			}
 		case p.State != Approved && p.State != Waiting:
 			return nil, NotApproved{p.State, p.Decided}
@@ -107,14 +109,17 @@ func NewSession(k kube.Cluster, issuer, subject, login string, logged bool, now 
 		write, err := p.keep(now, append(p.Sessions, Session{hashOf(token), now.Add(sessionLife).UTC()}))
 		maps.Copy(write.Fields, request)
 		write.Fields["login"], write.Null = shown(login), forgotten
-		writes := []Write{write}
 		if request != nil {
-			writes = append(writes, d.expired(key, now)...)
+			gone = d.expired(key, now)
 		}
-		return writes, err
+		return []Write{write}, err
 	})
 	if err != nil {
 		return "", err
+	}
+	// After the lock is let go: each is a call of its own, and a block mustn't wait for them.
+	for _, r := range gone {
+		remove(k.In(Namespace), r)
 	}
 	return token, nil
 }

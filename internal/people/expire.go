@@ -39,12 +39,12 @@ func (p Person) Gone(now time.Time) bool {
 }
 
 // expired removes some of those who are gone, apart from who has the key.
-func (d Directory) expired(key string, now time.Time) []Write {
-	var writes []Write
+func (d Directory) expired(key string, now time.Time) []removal {
+	var gone []removal
 	for _, other := range slices.Sorted(maps.Keys(d.People)) {
-		if p := d.People[other]; other != key && p.Gone(now) && len(writes) < removedAtOnce {
-			writes = append(writes, Write{Name: "person-" + other, Delete: true, version: p.version})
+		if p := d.People[other]; other != key && p.Gone(now) && len(gone) < removedAtOnce {
+			gone = append(gone, removal{"person-" + other, p.version})
 		}
 	}
-	return writes
+	return gone
 }

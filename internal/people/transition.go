@@ -26,7 +26,7 @@ const (
 )
 
 // OnlyAdmins is what who isn't a global admin is told.
-const OnlyAdmins = "only a global admin may see and decide who is let in"
+const OnlyAdmins = "only a global admin may see and decide who is let in, and about teams"
 
 // ErrFull is who asks while openRequests wait already.
 var ErrFull = errors.New("too many people are waiting")
@@ -36,9 +36,9 @@ type Denial string
 
 func (d Denial) Error() string { return string(d) }
 
-// Decision is what an admin decided about a person. Login is the name that the admin saw, By the key of the admin, and
-// Issuer the provider that signs in now.
-type Decision struct{ Action, Key, Login, By, Issuer string }
+// Decision is what an admin decided about a person. Login is the name that the admin saw, Team for an approval the one
+// that the admin saw, By the key of the admin, and Issuer the provider that signs in now.
+type Decision struct{ Action, Key, Login, Team, By, Issuer string }
 
 // transition is what an action makes of a person: the fields to write. Of who asks only the account is known.
 func transition(d Directory, p Person, action, by string, now time.Time) (map[string]string, error) {
@@ -79,14 +79,19 @@ func transition(d Directory, p Person, action, by string, now time.Time) (map[st
 
 // done says why an action is too late: mostly what another admin did first.
 func (d Directory) done(p Person, action string) Denial {
-	switch {
-	case action == Unblock:
+	if action == Unblock {
 		return Denial(fmt.Sprintf("%s isn't blocked: the state is %q", p.Login, p.State))
-	case p.State == Approved || p.State == Refused || p.State == Blocked && action == Block:
-		return Denial(fmt.Sprintf("%s was %s by %s on %s", p.Login, p.State, cmp.Or(d.People[p.By].Login, kube.OneLine(p.By, 40), "somebody"),
-			cmp.Or(kube.OneLine(p.Decided, 40), "an unknown day")))
 	}
-	return Denial(fmt.Sprintf("%s doesn't wait: the state is %q", p.Login, p.State))
+	switch p.State {
+	case Approved, Refused, Blocked:
+		why := fmt.Sprintf("%s was %s by %s on %s", p.Login, p.State, cmp.Or(d.People[p.By].Login, kube.OneLine(p.By, 40), "somebody"),
+			cmp.Or(kube.OneLine(p.Decided, 40), "an unknown day"))
+		if p.State == Blocked && action != Block {
+			why += "; Unblock is the way to let them in again"
+		}
+		return Denial(why)
+	}
+	return Denial(fmt.Sprintf("%s has the state %q in configmap person-%s of %s, which means nothing; correct it first", p.Login, p.State, p.Key, Namespace))
 }
 
 // Waiting are those of a provider who wait, the longest first.
@@ -128,10 +133,7 @@ func (d Directory) otherAdmin(key, issuer string) bool {
 // Decide makes what an admin decided, when who asks is still an admin and it still can be done.
 func Decide(k kube.Cluster, c Decision, now time.Time) error {
 	return Change(k, func(d Directory) ([]Write, error) {
-		// Who blocks themselves is out of the admins before they are blocked, and a conflict in between must not stop it
-		// there. That they were one is what allowed asked.
-		self := c.Action == Block && c.By == c.Key
-		if !self && !d.admin(c.By, c.Issuer) {
+		if !d.admin(c.By, c.Issuer) {
 			return nil, Denial(OnlyAdmins)
 		}
 		p, known := d.People[c.Key]
@@ -140,6 +142,11 @@ func Decide(k kube.Cluster, c Decision, now time.Time) error {
 			return nil, Denial("there is no such person")
 		case p.Login != c.Login && !p.Gone(now):
 			return nil, Denial(fmt.Sprintf("the name of this account is %s now, not %s; look at the list again", p.Login, c.Login))
+		// Stopped between the two writes of a block of oneself, nobody could finish it: no admin any more, and still in.
+		case c.Action == Block && c.By == c.Key && d.otherAdmin(c.Key, c.Issuer):
+			return nil, Denial("you can't block yourself; ask another admin")
+		case c.Action == Block && c.By == c.Key:
+			return nil, Denial("you are the only global admin; a cluster admin names another one with: ploceus people add <name> --admin")
 		}
 		fields, err := transition(d, p, c.Action, c.By, now)
 		if err != nil {
@@ -150,22 +157,47 @@ func Decide(k kube.Cluster, c Decision, now time.Time) error {
 		if c.Action != Approve || p.State != Waiting {
 			person.Null = []string{"sessions"}
 		}
-		if c.Action != Block {
-			return []Write{person}, nil
+		switch c.Action {
+		case Block:
+			return d.block(person, p), nil
+		case Approve:
+			return d.approve(person, p, c, now)
 		}
-		return d.block(person, p, c.Issuer)
+		return []Write{person}, nil
 	})
 }
 
-// block takes the right of a global admin away first: stopped there, they are in and no admin, and blocking again
-// finishes it. The other way round the right would come back with an unblock.
-func (d Directory) block(person Write, p Person, issuer string) ([]Write, error) {
-	if d.admin(p.Key, issuer) && !d.otherAdmin(p.Key, issuer) {
-		return nil, Denial(p.Login + " is the only global admin; name another admin first")
+// approve gives the team that the admin saw: the object decides, never what was sent. The team is written first, so that
+// stopped there they still wait, and approving again finishes it. What other teams hold of them goes.
+func (d Directory) approve(person Write, p Person, c Decision, now time.Time) ([]Write, error) {
+	team := d.Asked(p)
+	switch _, seen := d.Teams[c.Team]; {
+	case team == c.Team:
+	case team != "":
+		return nil, Denial(fmt.Sprintf("%s asked for team %s meanwhile; look at the list again", p.Login, team))
+	case !seen:
+		return nil, Denial(fmt.Sprintf("there is no team %s any more; look at the list again", c.Team))
+	default:
+		return nil, Denial(p.Login + " asks for no team now; look at the list again")
 	}
+	var writes []Write
+	if team != "" {
+		w, err := give(team, d.Teams[team], p.Key, Member, c.By, now)
+		if err != nil {
+			return nil, err
+		}
+		writes = append(writes, w)
+	}
+	return append(append(writes, d.leave(p.Key, team)...), person), nil
+}
+
+// block takes the right of a global admin away first: stopped there, they are in and no admin, and blocking again
+// finishes it. The other way round the right would come back with an unblock. Who asks is an admin and somebody else,
+// so one remains.
+func (d Directory) block(person Write, p Person) []Write {
 	var writes []Write
 	if _, named := d.grants[p.Key]; named {
 		writes = append(writes, Write{Name: kindAdmins, Kind: kindAdmins, version: d.adminsVersion, Null: []string{p.Key}})
 	}
-	return append(writes, person), nil
+	return append(writes, person)
 }

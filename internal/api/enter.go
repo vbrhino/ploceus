@@ -90,21 +90,24 @@ func enter(rows []Route, r *http.Request) (any, error) {
 	return logged(ctx, row.log, entryOf(who, row, ns, c), c.run)
 }
 
-// possible is what can be told before anything happens: the input, and whether the environment is there.
-func (c call) possible(ctx context.Context) error {
+// possible is what can be told before anything happens: the input, and whether what the path names is there. A team that
+// the request names goes before the one that was found.
+func (c *call) possible(ctx context.Context) error {
 	if c.check != nil {
 		if err := c.check(); err != nil {
 			return err
 		}
 	}
 	if c.there != nil {
-		return c.there(ctx)
+		found, err := c.there(ctx)
+		c.team = cmp.Or(c.team, found)
+		return err
 	}
 	return nil
 }
 
 func entryOf(who Person, row Route, ns string, c call) audit.Entry {
-	return audit.Entry{Who: who.Login, ID: who.Key, Checked: who.Key != "", Action: row.Action, Env: ns, What: c.what, Detail: c.detail}
+	return audit.Entry{Who: who.Login, ID: who.Key, Checked: who.Key != "", Action: row.Action, Env: ns, Team: c.team, What: c.what, Detail: c.detail}
 }
 
 // logged writes the change down before it happens, and how it ended. Never why: errors can hold secrets.

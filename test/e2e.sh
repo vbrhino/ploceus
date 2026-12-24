@@ -745,7 +745,12 @@ Y
     kubectl -n ploceus-people get configmaps -o json | jq -r --arg p "$1" '.items[]|select((.data.login//"")|test($p)).metadata.name' |
       while read -r name; do kubectl -n ploceus-people delete configmap "$name" >/dev/null; done
   }
-  forget '^(eve|bob|carol|dan|fay)-[0-9]+$' # what a run that stopped halfway left
+  # unteam <number>: the teams of this script with such a number.
+  unteam() {
+    kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green)-$1\$" |
+      while read -r name; do kubectl -n ploceus-people delete "$name" >/dev/null; done
+  }
+  forget '^(eve|bob|carol|dan|fay|gus)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
   # New accounts with numbers of this run: they are removed again, so that the list of who waits never fills up.
   local eve=66$R bob=67$R eves bobs
   # as_of <session> <path> [curl arguments]: the status of what that session asks.
@@ -784,7 +789,7 @@ Y
   is "after an unblock a new sign-in works, and the old session doesn't" "$(as_of "$again" environments) $(as_of "$carols" environments)" "200 401"
   # Only when alice is the only one: with another admin this would block them.
   if [ "$($P people | grep -c 'http://login.ploceus.localhost:18088 .*global admin')" = 1 ]; then
-    is "the only global admin can't be blocked" "$(decision block "$token" alice)" "alice is the only global admin; name another admin first
+    is "the only global admin can't be blocked" "$(decision block "$token" alice)" "you are the only global admin; a cluster admin names another one with: ploceus people add <name> --admin
  400"
   else bad "the only global admin can't be blocked: there is another one of the stand-in, so it isn't tried"; fi
   is "the audit log says who blocked" "$($P audit --since 1h | grep -c "alice  *block  .*carol-$R .*done\$")" 1
@@ -798,7 +803,25 @@ Y
   asked_long_ago "$key"
   session "fay-$R" "70$R" >/dev/null
   is "the next one who asks removes what is over" "$(kubectl -n ploceus-people get cm "person-$key" --ignore-not-found -o name)" ""
-  forget "^(eve|bob|carol|dan|fay)-$R\$"
+  local blue=e2e-blue-$R green=e2e-green-$R gus=71$R guss me dropped
+  # teamed <session> <team> <action> <session of the person> <login>: the status.
+  teamed() { as_of "$1" "teams/$2" -d "{\"action\":\"$3\",\"person\":\"${4%%.*}\",\"login\":\"$5\"}"; }
+  is "a team is made by a global admin and by nobody else" \
+    "$(teamed "$bobs" "$blue" make "$bobs" "bob-$R") $(teamed "$token" "$blue" make "$token" alice) $(teamed "$token" "$green" make "$bobs" "bob-$R")" "403 200 200"
+  guss=$(session "gus-$R" "$gus")
+  me=$(curl -s -H "Authorization: Bearer $guss" "$base/api/me")
+  is "who waits sees names of teams and nothing else of them, and picks one" \
+    "$(jq -r --arg t "$blue" '"\(keys|join(",")) \(.teams|index($t)!=null)"' <<<"$me") $(as_of "$guss" teams) $(as_of "$guss" me -d "{\"team\":\"$blue\"}") $(curl -s -H "Authorization: Bearer $guss" "$base/api/me" | jq -r .team)" \
+    "login,since,state,teams true 403 200 $blue"
+  # approve_into <team>: the status of an approval of gus that showed this team.
+  approve_into() { as_of "$token" "people/${guss%%.*}" -d "{\"action\":\"approve\",\"login\":\"gus-$R\",\"team\":\"$1\"}"; }
+  is "an approval for another team is refused, the right one makes a member" \
+    "$(approve_into "$green") $(approve_into "$blue") $(kubectl -n ploceus-people get cm "team-$blue" -o json | jq -r --arg k "${guss%%.*}" '.data[$k]|fromjson.role')" "400 200 member"
+  dropped=$(teamed "$token" "$green" drop "$bobs" "bob-$R")
+  said=$(decision block "$bobs" "bob-$R")
+  is "the last admin of a team can't be dropped, and blocking them says so" \
+    "$dropped $(jq -r --arg t "Team $green has no admin now" '[.teams[]?|select(startswith($t))]|length' <<<"${said% *}")" "400 1"
+  forget "^(eve|bob|carol|dan|fay|gus)-$R\$"; unteam "$R"
   is "with a key for nothing else" "$(as "$home/server_key.yaml" get pods -n ploceus-system)$(as "$home/server_key.yaml" get secrets -n "$ns")$(as "$home/server_key.yaml" create pods --subresource=portforward -n ploceus-system)" nonono
   is "a developer of an environment can't open the server" "$(as ".state/$ns.yaml" create pods/server-0 --subresource=portforward -n ploceus-system)" no
   # The neighbour first: a pod that reaches nothing would pass too.
@@ -1238,7 +1261,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=57 fetch=6 jobs=28 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=61 fetch=6 jobs=28 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

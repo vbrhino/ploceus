@@ -13,7 +13,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | web UI, MCP server | `internal/ui` (its page in `static/`), `internal/mcp` |
 | | API | `internal/api`: every path of [the API](api.md) and what it does; MCP describes its tools with it. The API and MCP read an environment with `internal/view` |
 | | connection to the cluster | `internal/laptop` (connect, run, replace), with its helper processes guard and reaper |
-| | people: who may use this installation, named by `ploceus people` or approved after asking, and kept with their sessions | `internal/people` |
+| | people: who may use this installation, named by `ploceus people` or approved after asking, kept with their sessions, and their teams | `internal/people` |
 | | signing in: the settings and the provider | `internal/login`; a stand-in for the local cluster: `local/login`, which nothing else imports |
 | In the cluster | server | `internal/server`: the web UI and its API, opened with `internal/laptop` by `ui --cluster`. Its catalog of repositories: `internal/catalog` |
 | | waker | `internal/wake` (queue, measured memory, asking for a node), `internal/lease` (who runs a replaced service) |
@@ -47,13 +47,13 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 2. **Everything can be repeated.** A command that was interrupted is run again and finishes the work.
 3. **Read, decide, write.** A decision is a function without side effects: `planWake`, `planLeases`, `lifetime.next`, `mutate`. It gets the time as an argument, so a test can cover every case.
 4. **Never overwrite somebody else's change.** A write carries the `resourceVersion` that the decision was based on. On a conflict, read and decide again.
-5. **When in doubt, do nothing.** What can't be read never leads to sleeping or deleting.
+5. **When in doubt, do nothing.** What can't be read never leads to sleeping or deleting. One exception: a request for access whose time can't be read counts as gone, or a broken one would fill the list for ever.
 6. **An order that someone can see halfway is part of the design.** The waker may look between any two writes.
 7. **Kubernetes through `kubectl`.** It brings its own login and version rules, and every call can be repeated by hand.
 8. **The least permissions.** They are in [platform/chart/templates/](../platform/chart/templates) and, for an environment, in [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). A test guards them. A file there that gives rights is plain YAML, with expressions inside quotes only and no `if` or loop, so that the tests read it without Helm.
 9. **Few dependencies.** The standard library first. A new module needs a reason in the pull request.
 10. **The API is one table.** A new path or action is a row in `Routes`, and [api.md](api.md) is written from it.
-11. **Who may what is decided in `allowed`**, in `internal/api`, and nowhere else. A decision about a person asks once more where it is written, `people.Decide`: whoever takes it can have lost that right meanwhile. Who gets that far is the `Who` of a row in `Routes`, checked by the one way in: a row without one is for approved people only.
+11. **Who may what is decided in `allowed`**, in `internal/api`, and nowhere else. A decision about a person or a team asks once more where it is written, `people.Decide` and `people.ChangeTeam`: whoever takes it can have lost that right meanwhile. Who gets that far is the `Who` of a row in `Routes`, checked by the one way in: a row without one is for approved people only.
 12. **The API runs without a laptop.** A deploy is followed and cancelled through `api.Runner`, which is the Jobs on the server and the machine of a person elsewhere. What needs that machine is in `internal/laptop` or `internal/checkout`, behind `api.Laptop`, and only `cmd/ploceus` and `internal/mcp` import them. A test keeps `internal/api`, `internal/ui` and `internal/server` free of both.
 13. **An environment is its namespace with its UID, not its name.** An account or a Job of one that is gone never counts for one with its name.
 14. **A key of a repository is a file in one container.** The server never reads it, and the container that mounts it ends before anything of the repository runs.

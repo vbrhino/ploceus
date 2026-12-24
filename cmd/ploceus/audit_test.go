@@ -11,11 +11,11 @@ import (
 )
 
 // Catches: -n or --since without effect, a name shown as if somebody had checked it, text of the cluster that colours or
-// splits a line in the terminal of an admin, or damaged entries left out without a word.
+// splits a line in the terminal of an admin, damaged entries left out without a word, or the team of an entry not shown.
 func TestAuditShowsWhatWasAskedFor(t *testing.T) {
 	kubetest.Kubectl(t, kubetest.Environment("alice"))
 	entry := func(at time.Time, env, who string) string {
-		return `"` + at.Format("20060102T150405.000Z") + `-` + env + `":"{\"at\":\"` + kubetest.Stamp(at) + `\",\"who\":\"` + who + `\",\"action\":\"sleep\",\"env\":\"` + env + `\",\"outcome\":\"done\"}"`
+		return `"` + at.Format("20060102T150405.000Z") + `-` + env + `":"{\"at\":\"` + kubetest.Stamp(at) + `\",\"who\":\"` + who + `\",\"action\":\"sleep\",\"env\":\"` + env + `\",\"team\":\"team-` + env + `\",\"outcome\":\"done\"}"`
 	}
 	// The fake cluster says that it is 2001.
 	now := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -40,7 +40,7 @@ func TestAuditShowsWhatWasAskedFor(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	said, _ := os.ReadFile(problems.Name())
 	if err != nil || len(lines) != 1 || !strings.Contains(lines[0], "bea[31m root (not checked)") || strings.Contains(lines[0], "\x1b") ||
-		!strings.HasSuffix(lines[0], "done") || string(said) != "1 entry can't be read\n" {
+		!strings.HasSuffix(lines[0], "done") || !strings.Contains(lines[0], "alpha  team-alpha  ") || string(said) != "1 entry can't be read\n" {
 		t.Errorf("err %v, out %q, problems %q", err, out.String(), said)
 	}
 }

@@ -152,3 +152,25 @@ func TestASignInThatWritesNothingKeepsWhatWasRead(t *testing.T) {
 		t.Error("read", n.Load(), "times")
 	}
 }
+
+// Catches: what was read while a decision was written, before the patch, kept and given to who asks after it.
+func TestAReadDuringADecisionIsNotKept(t *testing.T) {
+	c := standing(Approved)
+	c.Hold = "patch"
+	k, _, _ := fake(t, c)
+	cache := &Cache{K: k}
+	bob := Key(GitHub, "2")
+	done := make(chan error, 1)
+	go func() { done <- cache.Decide(byAlice(Block, bob, "n2"), now) }()
+	release := held(t)
+	if d, err := cache.Read(); err != nil || d.People[bob].State != Approved {
+		t.Error("before the patch", d.People[bob].State, err)
+	}
+	release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if d, err := cache.Read(); err != nil || d.People[bob].State != Blocked {
+		t.Error("after it", d.People[bob].State, err)
+	}
+}

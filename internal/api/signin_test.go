@@ -68,7 +68,7 @@ func bare(s *Service, method, path, body, session string) *httptest.ResponseReco
 
 // each calls every row of the table, with a body that it takes.
 func each(s *Service, call func(r Route, method, path, body string)) {
-	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1", "{key}", bea)
+	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1", "{key}", bea, "{team}", "blue")
 	for _, r := range s.Routes() {
 		body := ""
 		if r.Method == http.MethodPost {
@@ -78,6 +78,12 @@ func each(s *Service, call func(r Route, method, path, body string)) {
 			}
 			if r.Action == "block" {
 				body = `{"action":"block","login":"eve","confirm":"eve"}`
+			}
+			if r.Path == "/api/me" {
+				body = `{"team":"blue"}`
+			}
+			if strings.HasPrefix(r.Path, "/api/teams/") {
+				body = `{"action":"` + r.Action + `","person":"` + bea + `","login":"bea"}`
 			}
 			if r.Path == "/api/session" {
 				body = `{"code":"c","state":"s","key":"k"}`
@@ -257,7 +263,9 @@ func TestALaptopHasNoSignIn(t *testing.T) {
 	for _, c := range [][3]string{{"POST", "/api/login", "{}"}, {"POST", "/api/session", `{"code":"c","state":"s","key":"k"}`}, {"POST", "/api/signout", "{}"},
 		{"GET", "/api/people", ""}, {"GET", "/api/people/decided", ""}, {"POST", "/api/people/" + bea, `{"action":"approve","login":"eve"}`},
 		{"POST", "/api/people/" + bea, `{"action":"refuse","login":"eve"}`}, {"POST", "/api/people/" + bea, `{"action":"unblock","login":"eve"}`},
-		{"POST", "/api/people/" + bea, `{"action":"block","login":"eve","confirm":"eve"}`}} {
+		{"POST", "/api/people/" + bea, `{"action":"block","login":"eve","confirm":"eve"}`},
+		{"GET", "/api/teams", ""}, {"POST", "/api/me", `{"team":"blue"}`},
+		{"POST", "/api/teams/blue", `{"action":"drop","person":"` + bea + `","login":"bea"}`}} {
 		if res := ask(s, c[0], c[1], c[2]); res.Code != 409 || res.Body.String() != "there is no sign-in on your own machine\n" {
 			t.Errorf("%s: %d %s", c[1], res.Code, res.Body)
 		}
@@ -292,7 +300,8 @@ func TestWhoWaitsCanDoNothing(t *testing.T) {
 		said  string
 		open  []string
 	}{
-		"waiting":     {people.Waiting, time.Hour, "you aren't approved for this installation; ask an admin\n", signedIn},
+		// Only who waits picks a team, so they alone have the second row of /api/me.
+		"waiting":     {people.Waiting, time.Hour, "you aren't approved for this installation; ask an admin\n", append(slices.Clone(signedIn), "/api/me")},
 		"a typo":      {"a typo", time.Hour, "you aren't approved for this installation; ask an admin\n", signedIn},
 		"refused":     {people.Refused, time.Hour, "you aren't approved for this installation; ask an admin\n", signedIn},
 		"blocked":     {people.Blocked, time.Hour, "you aren't approved for this installation; ask an admin\n", signedIn},
@@ -327,7 +336,7 @@ func TestWhoWaitsCanDoNothing(t *testing.T) {
 	}
 }
 
-// Catches: names of admins or environments, or anything else, told to who waits.
+// Catches: names of admins, members or environments, or anything else than the names of teams, told to who waits.
 func TestMeTellsAStrangerNothing(t *testing.T) {
 	cluster(t)
 	s := with(func(d *people.Directory) {
@@ -336,9 +345,10 @@ func TestMeTellsAStrangerNothing(t *testing.T) {
 		d.People[bea] = p
 		d.People["x"] = people.Person{Key: "x", Issuer: issuer, State: people.Approved}
 		d.Admins = map[string]bool{"x": true}
+		d.Teams = map[string]people.Team{"blue": {Roles: map[string]string{"x": people.TeamAdmin}}}
 	}, &notes{})
 	res := bare(s, "GET", "/api/me", "", "Bearer "+token)
-	if want := `{"login":"bea","state":"waiting","since":"2030-05-06T07:00:00Z"}` + "\n"; res.Code != 200 || res.Body.String() != want {
+	if want := `{"login":"bea","state":"waiting","since":"2030-05-06T07:00:00Z","teams":["blue"]}` + "\n"; res.Code != 200 || res.Body.String() != want {
 		t.Errorf("%d %s", res.Code, res.Body)
 	}
 }
@@ -390,6 +400,10 @@ func TestADecisionThatCantBeWritten(t *testing.T) {
 		if res.Code != 503 || res.Body.String() != "the "+noun+" can't be written down; try again\n" {
 			t.Errorf("%s: %d %s", action, res.Code, res.Body)
 		}
+	}
+	res := send(withEve(signed(&Service{Audit: &notes{}})), change{"/api/teams/blue", `{"action":"make","person":"` + eve + `","login":"eve"}`})
+	if res.Code != 503 || res.Body.String() != "the change of the team can't be written down; try again\n" {
+		t.Errorf("a team: %d %s", res.Code, res.Body)
 	}
 }
 

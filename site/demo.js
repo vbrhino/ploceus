@@ -262,6 +262,11 @@ function answer(path, query, body) {
     if (!["approve", "refuse", "block", "unblock"].includes(body.action)) throw new Error("unknown action");
     return body.action === "block" ? { left: ["Keys that an admin gave out as files keep working: ploceus server invite, ploceus env create", "What they started in environments goes on"] } : {};
   }
+  if (root === "teams") { // nor is there a team
+    if (!body) return [];
+    if (!["make", "admin", "member", "drop"].includes(body.action)) throw new Error("unknown action");
+    return {};
+  }
   if (body) return;
   if (root === "place") return { cluster: false, deploys: true }; // the demo is the UI on a laptop
   if (root === "me") return { login: "" }; // where there is nobody to sign in

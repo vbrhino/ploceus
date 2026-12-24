@@ -30,11 +30,12 @@ type Route struct {
 
 // call is a route with its input read, ready to run.
 type call struct {
-	check        func() error                                      // of the input, without asking the cluster; may be nil
-	there        func(context.Context) error                       // whether what the path names exists; may be nil
-	hold         func(context.Context) (release func(), err error) // waits for its turn; may be nil
-	run          func(context.Context) (any, error)
-	what, detail string // for the audit log: the fields of the input that are tagged so
+	check func() error // of the input, without asking the cluster; may be nil
+	// there says whether what the path names exists, and the team it found for the audit log; may be nil.
+	there              func(context.Context) (team string, err error)
+	hold               func(context.Context) (release func(), err error) // waits for its turn; may be nil
+	run                func(context.Context) (any, error)
+	what, team, detail string // for the audit log: the fields of the input that are tagged so
 }
 
 // route ties a function to a path. In says with its tags where a field comes from: path, query or the body (json).
@@ -55,23 +56,25 @@ func route[In, Out any](r Route, run func(context.Context, In) (Out, error)) Rou
 		if checked, ok := any(in).(interface{ check() error }); ok {
 			c.check = checked.check
 		}
-		c.what, c.detail = tagged(reflect.ValueOf(in))
+		c.what, c.team, c.detail = tagged(reflect.ValueOf(in))
 		return c, nil
 	}
 	return r
 }
 
 // tagged gives the fields that may stand in the audit log. A field without the tag never does.
-func tagged(in reflect.Value) (what, detail string) {
+func tagged(in reflect.Value) (what, team, detail string) {
 	for _, f := range reflect.VisibleFields(in.Type()) {
 		switch f.Tag.Get("audit") {
 		case "what":
 			what = in.FieldByIndex(f.Index).String()
+		case "team":
+			team = in.FieldByIndex(f.Index).String()
 		case "detail":
 			detail = in.FieldByIndex(f.Index).String()
 		}
 	}
-	return what, detail
+	return what, team, detail
 }
 
 // fill sets the fields that come from the path and the query. A number that isn't one counts as 0.

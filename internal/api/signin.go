@@ -59,10 +59,12 @@ func (s *Service) door(r *http.Request, need Access) (Person, error) {
 		who.State, who.Since = p.State, p.Asked
 	}
 	if need == Approved && p.State != people.Approved {
-		return who, Problem{http.StatusForbidden, "you aren't approved for this installation; ask an admin"}
+		return who, Problem{http.StatusForbidden, notApproved}
 	}
 	return who, nil
 }
+
+const notApproved = "you aren't approved for this installation; ask an admin"
 
 // noAdmin says what who installs runs. Only GitHub can be asked for the number of a name.
 func noAdmin(issuer string) error {
@@ -120,9 +122,11 @@ type Session struct {
 
 // Me is who is signed in.
 type Me struct {
-	Login string `json:"login" doc:"empty on your own machine"`
-	State string `json:"state,omitempty" doc:"of who isn't approved, such as waiting; who is waiting may only ask this and sign out"`
-	Since string `json:"since,omitempty" doc:"when they asked to be let in"`
+	Login string   `json:"login" doc:"empty on your own machine"`
+	State string   `json:"state,omitempty" doc:"of who isn't approved, such as waiting; who is waiting may only ask this, pick a team and sign out"`
+	Since string   `json:"since,omitempty" doc:"when they asked to be let in"`
+	Team  string   `json:"team,omitempty" doc:"of who is waiting, the team that they ask for"`
+	Teams []string `json:"teams,omitempty" doc:"of who is waiting and of a global admin every team, of who is approved those they are in; nothing for anybody else"`
 }
 
 // onlyHere refuses what a laptop has no use for.
@@ -262,5 +266,60 @@ func (s *Service) signOut(ctx context.Context, _ None) (Empty, error) {
 
 func (s *Service) me(ctx context.Context, _ None) (Me, error) {
 	a, _ := ctx.Value(askedKey{}).(asked)
-	return Me{a.who.Login, a.who.State, a.who.Since}, nil
+	answer := Me{Login: a.who.Login, State: a.who.State, Since: a.who.Since}
+	if s.Laptop != nil {
+		return answer, nil
+	}
+	d, err := s.directory()
+	if err != nil {
+		return Me{}, err
+	}
+	// Who is refused or blocked and kept a session is told no name.
+	p := d.People[a.who.Key]
+	switch {
+	case p.State == people.Waiting:
+		answer.Teams, answer.Team = d.TeamNames(), d.Asked(p)
+	case d.Admins[p.Key]:
+		answer.Teams = d.TeamNames()
+	case p.State == people.Approved:
+		for _, name := range d.TeamNames() {
+			if d.Teams[name].Roles[p.Key] != "" {
+				answer.Teams = append(answer.Teams, name)
+			}
+		}
+	}
+	return answer, nil
+}
+
+type inPick struct {
+	Team string `json:"team" doc:"one of those that GET /api/me names" audit:"team"`
+}
+
+// pickTeam isn't written down in the log: a stranger could push the rest out of it, or keep the lock busy. For that it
+// also takes one of the places of the sign-ins.
+func (s *Service) pickTeam(ctx context.Context, in inPick) (Empty, error) {
+	if err := s.onlyHere(); err != nil {
+		return Empty{}, err
+	}
+	settings, err := s.settings()
+	if err != nil {
+		return Empty{}, err
+	}
+	a, _ := ctx.Value(askedKey{}).(asked)
+	switch a.who.State {
+	case people.Waiting:
+	case "":
+		return Empty{}, Problem{http.StatusBadRequest, "you are approved already; an admin puts you in a team"}
+	default:
+		return Empty{}, Problem{http.StatusForbidden, notApproved}
+	}
+	defer s.signIns.Add(-1)
+	if s.signIns.Add(1) > signInsAtOnce {
+		return Empty{}, Problem{http.StatusServiceUnavailable, "many are signing in at once; try again"}
+	}
+	if err := written("choice", s.People.PickTeam(settings.Issuer, a.who.Key, in.Team, time.Now())); err != nil {
+		return Empty{}, err
+	}
+	s.note("team", "done", a.who.Login, a.who.Key)
+	return Empty{}, nil
 }

@@ -1,0 +1,355 @@
+package people
+
+import (
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// team is a stored one, with a role for each of these accounts of GitHub.
+func team(roles map[string]string) stored {
+	data := map[string]string{}
+	for subject, role := range roles {
+		data[Key(GitHub, subject)] = `{"role":"` + role + `"}`
+	}
+	return stored{kindTeam, 1, data}
+}
+
+// teams is standing with bob in that state, and team blue of these.
+func teams(state string, blue map[string]string) cluster {
+	c := standing(state)
+	c.Objects["team-blue"] = team(blue)
+	return c
+}
+
+// Catches: any text taken for a role, a role of who isn't approved, other entries taken for people, and one bad entry
+// that closes the server or says nothing.
+func TestARoleCounts(t *testing.T) {
+	all := objects([2]string{"1", Approved}, [2]string{"2", Blocked}, [2]string{"3", Waiting}, [2]string{"4", Approved}, [2]string{"5", Approved}, [2]string{"6", Approved})
+	blue := team(map[string]string{"1": Member, "2": TeamAdmin, "3": Member, "4": "Admin", "5": "", "7": TeamAdmin})
+	blue.Data["limits"] = "no limit"
+	blue.Data[Key(GitHub, "6")] = "admin"
+	all["team-blue"] = blue
+	all["team-all"] = team(nil)
+	all["colleagues"] = team(nil)
+	k, _, _ := fake(t, cluster{Objects: all})
+	d, err := Read(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Teams["blue"].Roles; len(got) != 1 || got[Key(GitHub, "1")] != Member {
+		t.Error(got)
+	}
+	said := strings.Join(d.Problems, "\n")
+	if len(d.Teams) != 1 || len(d.Problems) != 3 || !strings.Contains(said, Key(GitHub, "6")) || !strings.Contains(said, "team-all") || !strings.Contains(said, "colleagues") {
+		t.Error(d.TeamNames(), said)
+	}
+}
+
+// Catches: a team without an admin, a typo that makes a team or an entry, a role for who isn't approved or has another
+// name by now, a change by who is no global admin, and a write where nothing changes.
+func TestPlanTeam(t *testing.T) {
+	alice, bob := Key(GitHub, "1001"), Key(GitHub, "2")
+	// bob's role in blue after it, "-" for none, or why not.
+	for name, c := range map[string]struct {
+		state, was, action, team, login, by string
+		want                                string
+		writes                              int
+	}{
+		"make":                 {Approved, "", Make, "green", "n2", alice, TeamAdmin, 1},
+		"make one that exists": {Approved, "", Make, "blue", "n2", alice, "there is a team blue already", 0},
+		"make all":             {Approved, "", Make, "all", "n2", alice, `"all" is no name for a team`, 0},
+		"add a member":         {Approved, "", MakeMember, "blue", "n2", alice, Member, 1},
+		"add an admin":         {Approved, "", MakeAdmin, "blue", "n2", alice, TeamAdmin, 1},
+		"raise":                {Approved, Member, MakeAdmin, "blue", "n2", alice, TeamAdmin, 1},
+		"a member already":     {Approved, Member, MakeMember, "blue", "n2", alice, Member, 0},
+		"drop":                 {Approved, Member, Drop, "blue", "n2", alice, "-", 1},
+		"drop who is blocked":  {Blocked, TeamAdmin, Drop, "blue", "n2", alice, "-", 1},
+		"drop who isn't in it": {Approved, "", Drop, "blue", "n2", alice, "n2 isn't in team blue", 0},
+		"no such team":         {Approved, "", MakeMember, "gren", "n2", alice, "there is no team gren", 0},
+		"waiting":              {Waiting, "", MakeMember, "blue", "n2", alice, "n2 isn't approved, so can't have a role; approve them first", 0},
+		"blocked":              {Blocked, "", Make, "green", "n2", alice, "n2 isn't approved, so can't have a role; approve them first", 0},
+		"another name":         {Approved, "", MakeAdmin, "blue", "rob", alice, "the name of this account is n2 now, not rob; look at the list again", 0},
+		"by no global admin":   {Approved, TeamAdmin, MakeMember, "blue", "n2", bob, OnlyAdmins, 0},
+	} {
+		in := teams(c.state, map[string]string{"1001": TeamAdmin})
+		if c.was != "" {
+			in.Objects["team-blue"] = team(map[string]string{"1001": TeamAdmin, "2": c.was})
+		}
+		k, state, _ := fake(t, in)
+		err := ChangeTeam(k, TeamChange{Action: c.action, Team: c.team, Key: bob, Login: c.login, By: c.by, Issuer: GitHub}, now)
+		var got string
+		var denied Denial
+		switch {
+		case errors.As(err, &denied):
+			got = err.Error()
+		case err != nil:
+			t.Fatal(name, err)
+		default:
+			entry := state().Objects["team-"+c.team].Data[bob]
+			got = "-"
+			for _, role := range []string{Member, TeamAdmin} {
+				if strings.Contains(entry, `"role":"`+role+`"`) || entry == `{"role":"`+role+`"}` {
+					got = role
+				}
+			}
+		}
+		if got != c.want || state().Writes != c.writes {
+			t.Errorf("%s: %q, %d writes", name, got, state().Writes)
+		}
+	}
+}
+
+// Catches: a team without entries, as after a change with kubectl, taken for none and made again, or one that no admin can
+// be given to.
+func TestAnEmptyTeamIsATeam(t *testing.T) {
+	bob := Key(GitHub, "2")
+	change := func(action string) TeamChange {
+		return TeamChange{Action: action, Team: "blue", Key: bob, Login: "n2", By: Key(GitHub, "1001"), Issuer: GitHub}
+	}
+	k, state, _ := fake(t, teams(Approved, nil))
+	if err := ChangeTeam(k, change(Make), now); err == nil || err.Error() != "there is a team blue already" || state().Writes != 0 {
+		t.Error(err, state().Writes)
+	}
+	if err := ChangeTeam(k, change(MakeAdmin), now); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := Read(k); err != nil || d.Teams["blue"].Roles[bob] != TeamAdmin {
+		t.Error(err, d.Teams["blue"].Roles)
+	}
+}
+
+// Catches: a team made with an entry for a key that nobody has.
+func TestNobodyUnknownGetsARole(t *testing.T) {
+	k, state, _ := fake(t, teams(Approved, nil))
+	err := ChangeTeam(k, TeamChange{Action: Make, Team: "green", Key: Key(GitHub, "404"), By: Key(GitHub, "1001"), Issuer: GitHub}, now)
+	if err == nil || err.Error() != "there is no such person" || state().Writes != 0 {
+		t.Error(err, state().Writes)
+	}
+}
+
+// Catches: a team that nobody looks after: its last admin dropped or made a member, also when the other one is blocked
+// or of another provider, or two drop each other at once; and a blocked admin who then can't be taken out.
+func TestOneTeamAdminRemains(t *testing.T) {
+	alice, bob := Key(GitHub, "1001"), Key(GitHub, "2")
+	change := func(action, key, login string) TeamChange {
+		return TeamChange{Action: action, Team: "blue", Key: key, Login: login, By: alice, Issuer: GitHub}
+	}
+	const only = "n1001 is the only admin of team blue; make somebody else its admin first"
+	foreign := teams(Approved, map[string]string{"1001": TeamAdmin})
+	name, o := person(other, "7", Approved)
+	foreign.Objects[name] = o
+	foreign.Objects["team-blue"].Data[Key(other, "7")] = `{"role":"admin"}`
+	for what, c := range map[string]cluster{
+		"the last one":            teams(Approved, map[string]string{"1001": TeamAdmin, "2": Member}),
+		"another one is blocked":  teams(Blocked, map[string]string{"1001": TeamAdmin, "2": TeamAdmin}),
+		"one of another provider": foreign,
+	} {
+		for _, action := range []string{Drop, MakeMember} {
+			k, state, _ := fake(t, c)
+			if err := ChangeTeam(k, change(action, alice, "n1001"), now); err == nil || err.Error() != only || state().Writes != 0 {
+				t.Errorf("%s, %s: %v, %d writes", what, action, err, state().Writes)
+			}
+		}
+	}
+
+	// Catches: a blocked admin who can't be taken out, because their entry reads as that of the last one.
+	blocked, _, _ := fake(t, teams(Blocked, map[string]string{"2": TeamAdmin}))
+	if err := ChangeTeam(blocked, change(Drop, bob, "n2"), now); err != nil {
+		t.Error(err)
+	}
+
+	k, state, _ := fake(t, teams(Approved, map[string]string{"1001": TeamAdmin, "2": TeamAdmin}))
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, c := range []TeamChange{change(Drop, bob, "n2"), change(Drop, alice, "n1001")} {
+		wg.Go(func() { errs[i] = ChangeTeam(k, c, now) })
+	}
+	wg.Wait()
+	if (errs[0] == nil) == (errs[1] == nil) || len(state().Objects["team-blue"].Data) != 1 {
+		t.Error(errs, state().Objects["team-blue"].Data)
+	}
+}
+
+// asked is teams where eve waits and asked for that team, alice being admin of blue.
+func asked(name string) cluster {
+	c := teams(Approved, map[string]string{"1001": TeamAdmin})
+	c.Objects["team-green"] = team(map[string]string{"1001": TeamAdmin, "666": TeamAdmin})
+	object, eve := person(GitHub, "666", Waiting)
+	if name != "" {
+		eve.Data["team"] = name
+	}
+	c.Objects[object] = eve
+	return c
+}
+
+// Catches: somebody let into a team that no admin saw, a role that was left behind in another team counting again, and
+// an approval that was stopped between the writes and leaves them approved without their team for good.
+func TestAnApprovalIsForTheTeamShown(t *testing.T) {
+	eve := Key(GitHub, "666")
+	approve := func(shown string) Decision {
+		c := byAlice(Approve, eve, "n666")
+		c.Team = shown
+		return c
+	}
+	for name, c := range map[string]struct{ asked, shown, want string }{
+		"the team shown":    {"blue", "blue", ""},
+		"none":              {"", "", ""},
+		"one that is gone":  {"red", "", ""},
+		"another meanwhile": {"blue", "green", "n666 asked for team blue meanwhile; look at the list again"},
+		"one meanwhile":     {"blue", "", "n666 asked for team blue meanwhile; look at the list again"},
+		"gone meanwhile":    {"red", "red", "there is no team red any more; look at the list again"},
+		"none any more":     {"", "blue", "n666 asks for no team now; look at the list again"},
+	} {
+		k, state, _ := fake(t, asked(c.asked))
+		err := Decide(k, approve(c.shown), now)
+		if c.want != "" {
+			if err == nil || err.Error() != c.want || state().Writes != 0 {
+				t.Errorf("%s: %v, %d writes", name, err, state().Writes)
+			}
+			continue
+		}
+		d, readErr := Read(k)
+		if err != nil || readErr != nil || d.People[eve].State != Approved {
+			t.Fatal(name, err, readErr)
+		}
+		for _, in := range []string{"blue", "green"} {
+			want := ""
+			if in == c.shown {
+				want = Member
+			}
+			if got := d.Teams[in].Roles[eve]; got != want {
+				t.Errorf("%s: %q in %s", name, got, in)
+			}
+		}
+	}
+
+	stopped := asked("blue")
+	stopped.Fail = map[int]string{2: "Error from server (InternalError): stop"}
+	k, state, _ := fake(t, stopped)
+	if err := Decide(k, approve("blue"), now); err == nil {
+		t.Fatal("went on")
+	}
+	if got := state().Objects["person-"+eve].Data["state"]; got != Waiting || state().Objects["team-blue"].Data[eve] == "" {
+		t.Error("the team first:", got, state().Objects["team-blue"].Data)
+	}
+	if err := Decide(k, approve("blue"), now); err != nil || state().Objects["person-"+eve].Data["state"] != Approved {
+		t.Error(err)
+	}
+}
+
+// Catches: a role that a stopped approval or a removed object left behind, which counts once "people add" lets them in.
+func TestAddCountsNothingLeftBehind(t *testing.T) {
+	for _, was := range []string{"", Waiting, Refused, Approved} { // "": the person was removed
+		c := teams(Approved, map[string]string{"1001": TeamAdmin, "9": TeamAdmin})
+		if was != "" {
+			name, o := person(GitHub, "9", was)
+			c.Objects[name] = o
+		}
+		k, state, _ := fake(t, c)
+		if err := Add(new(strings.Builder), k, Account{Issuer: GitHub, Subject: "9", Login: "n9"}, false, true); err != nil {
+			t.Fatal(was, err)
+		}
+		if _, left := state().Objects["team-blue"].Data[Key(GitHub, "9")]; left != (was == Approved) {
+			t.Errorf("%q: left %v", was, left)
+		}
+	}
+}
+
+// Catches: a pick by who doesn't wait, of a team that isn't there, a write when nothing changes, and a pick that lasts
+// into a new request.
+func TestWhoWaitsPicksATeam(t *testing.T) {
+	eve := Key(GitHub, "666")
+	for name, c := range map[string]struct {
+		in     cluster
+		team   string
+		want   string
+		writes int
+	}{
+		"picks":        {asked(""), "blue", "", 1},
+		"another":      {asked("blue"), "green", "", 1},
+		"the same":     {asked("blue"), "blue", "", 0},
+		"no such team": {asked(""), "red", "there is no team red; pick another one", 0},
+		"not a name":   {asked(""), "../x", "there is no such team; pick another one", 0},
+		"approved":     {teams(Approved, nil), "blue", "you don't wait for an approval; load the page again", 0},
+		"refused":      {teams(Refused, nil), "blue", "you don't wait for an approval; load the page again", 0},
+		"blocked":      {teams(Blocked, nil), "blue", "you don't wait for an approval; load the page again", 0},
+		"expired":      {aged(Waiting, 15*24*time.Hour), "blue", "you don't wait for an approval; load the page again", 0},
+	} {
+		key := eve
+		if _, is := c.in.Objects["person-"+eve]; !is {
+			key = Key(GitHub, "2")
+		}
+		k, state, _ := fake(t, c.in)
+		wrote, err := PickTeam(k, GitHub, key, c.team, now)
+		if c.want == "" {
+			if err != nil || wrote != (c.writes == 1) || state().Objects["person-"+key].Data["team"] != c.team {
+				t.Errorf("%s: %v %v %v", name, err, wrote, state().Objects["person-"+key].Data)
+			}
+		} else if err == nil || err.Error() != c.want {
+			t.Errorf("%s: %v", name, err)
+		}
+		if state().Writes != c.writes {
+			t.Errorf("%s: %d writes", name, state().Writes)
+		}
+	}
+
+	over := asked("blue")
+	over.Objects["person-"+eve].Data["asked"] = now.Add(-30 * 24 * time.Hour).Format(time.RFC3339)
+	k, state, _ := fake(t, over)
+	if _, err := NewSession(k, GitHub, "666", "eve", true, now); err != nil {
+		t.Fatal(err)
+	}
+	if got, is := state().Objects["person-"+eve].Data["team"]; is {
+		t.Error("the new request has a team:", got)
+	}
+}
+
+// Catches: a pick that is kept from who reads after it, and one that changes nothing and throws away what was read.
+func TestOnlyAPickThatWritesAsksAgain(t *testing.T) {
+	eve := Key(GitHub, "666")
+	k, _, _ := fake(t, asked("blue"))
+	reads := 0
+	c := &Cache{K: k, Load: func() (Directory, error) {
+		reads++
+		return Read(k)
+	}}
+	read := func() string {
+		d, err := c.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.People[eve].Team
+	}
+	read()
+	if err := c.PickTeam(GitHub, eve, "blue", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PickTeam(GitHub, eve, "red", now); err == nil {
+		t.Fatal("red")
+	}
+	if read(); reads != 1 {
+		t.Error("read", reads, "times")
+	}
+	if err := c.PickTeam(GitHub, eve, "green", now); err != nil || read() != "green" || reads != 2 {
+		t.Error(err, reads)
+	}
+}
+
+// Catches: a block that leaves a team without an admin without a word, and one that names teams that have another one.
+func TestOrphanedTeams(t *testing.T) {
+	c := admins2(Blocked)
+	c.Objects["team-blue"] = team(map[string]string{"2": TeamAdmin, "1001": Member})
+	c.Objects["team-green"] = team(map[string]string{"2": TeamAdmin, "1001": TeamAdmin})
+	c.Objects["team-red"] = team(map[string]string{"2": Member})
+	k, _, _ := fake(t, c)
+	d, err := Read(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Orphaned(Key(GitHub, "2"), GitHub); strings.Join(got, ",") != "blue" {
+		t.Error(got)
+	}
+}

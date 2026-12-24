@@ -15,12 +15,18 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `POST /api/session` |  | body `code`, `state`, `key` | [Session](#session) | anybody | End a sign-in with what the provider gave: the token of a session |
 | `POST /api/signout` |  |  | empty object | signed in | End the session |
 | `GET /api/me` |  |  | [Me](#me) | signed in | Who is signed in |
+| `POST /api/me` |  | body `team` | empty object | signed in | Pick the team that you ask for, while you wait |
 | `GET /api/people` |  |  | list of [Applicant](#applicant) | global admin | Who waits to be let in, the longest first |
 | `GET /api/people/decided` |  |  | list of [Applicant](#applicant) | global admin | Who doesn't wait: approved, refused and blocked, by name |
-| `POST /api/people/{key}` | `approve` | path `key`; body `login` | empty object | changes, global admin | Let in who waits or was refused |
+| `POST /api/people/{key}` | `approve` | path `key`; body `login`, `team` (may be left out) | empty object | changes, global admin | Let in who waits or was refused |
 | `POST /api/people/{key}` | `refuse` | path `key`; body `login` | empty object | changes, global admin | Refuse who waits; they can ask again after 14 days |
 | `POST /api/people/{key}` | `block` | path `key`; body `login`, `confirm` | [Reach](#reach) | changes, global admin | End the sessions of a person and let them in no more; confirm repeats their name |
 | `POST /api/people/{key}` | `unblock` | path `key`; body `login` | empty object | changes, global admin | Let in who was blocked |
+| `GET /api/teams` |  |  | list of [Team](#team) | global admin | Every team, with who is in it |
+| `POST /api/teams/{team}` | `make` | path `team`; body `person`, `login` | empty object | changes, global admin | Make a team, with its first admin |
+| `POST /api/teams/{team}` | `admin` | path `team`; body `person`, `login` | empty object | changes, global admin | Make somebody an admin of a team |
+| `POST /api/teams/{team}` | `member` | path `team`; body `person`, `login` | empty object | changes, global admin | Make somebody a member of a team |
+| `POST /api/teams/{team}` | `drop` | path `team`; body `person`, `login` | empty object | changes, global admin | Take somebody out of a team |
 | `GET /api/catalog` |  |  | list of [Item](#item) |  | Repositories that can be deployed |
 | `GET /api/branches` |  | query `repo` | list of string | laptop | Branches of a repository |
 | `GET /api/environments` |  |  | list of [Summary](#summary) |  | All environments |
@@ -69,8 +75,10 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | Field | Type | |
 |---|---|---|
 | `login` | string | empty on your own machine |
-| `state` | string | may be left out; of who isn't approved, such as waiting; who is waiting may only ask this and sign out |
+| `state` | string | may be left out; of who isn't approved, such as waiting; who is waiting may only ask this, pick a team and sign out |
 | `since` | string | may be left out; when they asked to be let in |
+| `team` | string | may be left out; of who is waiting, the team that they ask for |
+| `teams` | list of string | may be left out; of who is waiting and of a global admin every team, of who is approved those they are in; nothing for anybody else |
 
 ### Applicant
 
@@ -83,12 +91,21 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `since` | string | when they asked; of who doesn't wait, when it was decided |
 | `admin` | boolean | may be left out; a global admin |
 | `profile` | string | may be left out; their page at GitHub |
+| `team` | string | may be left out; the team that they asked for; an approval is for this one |
 
 ### Reach
 
 | Field | Type | |
 |---|---|---|
 | `left` | list of string | what the block doesn't reach |
+| `teams` | list of string | may be left out; which teams have no admin now |
+
+### Team
+
+| Field | Type | |
+|---|---|---|
+| `name` | string |  |
+| `members` | list of [Teammate](#teammate) | those who are approved, by name |
 
 ### Item
 
@@ -165,6 +182,14 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `failed` | boolean |  |
 | `next` | integer | give this as from |
 | `text` | string |  |
+
+### Teammate
+
+| Field | Type | |
+|---|---|---|
+| `key` | string |  |
+| `name` | string |  |
+| `role` | string | one of member, admin |
 
 ### Applied
 

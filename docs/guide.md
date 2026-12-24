@@ -299,18 +299,19 @@ ploceus audit -n demo --since 7d     # one environment, the last week
 
 | In the log | Not in the log |
 |---|---|
-| when, the name, the action, the environment | secrets, variables, output, why something failed |
+| when, the name, the action, the environment, the [team](#teams) | secrets, variables, output, why something failed |
 | the owner, repository, workload or Job that the action is about, or the person who asked or was decided about | what can't happen on the server: wrong input, an environment that isn't there, what needs a laptop |
 | `asked`, `done`, `refused` or `failed` | what is done with a key of your own: `deploy`, `kubectl`, the other commands. The audit log of Kubernetes covers that |
 | | what the commands of a repository do in a deploy from the server |
 | | what the janitor and the waker do by themselves |
-| | signing in and out, apart from the first time: see the output of the server |
+| | signing in and out, apart from the first time, and picking a team while waiting: see the output of the server |
 
+- The team is that of an entry about a person or a team: the one that an approval or a change of a team names, and for a refusal or a block the one that somebody who waits or was refused asked for. An entry has none when there is none: about an environment, a first request, somebody who picked no team, somebody who is approved, who can be in several, and the entry that counts refusals.
 - The name is the one somebody signed in with. An entry that says `(not checked)` holds a name that nobody checked.
 - When the log can't be written, the server changes nothing and says why. An entry that stays on `asked` is a change that the server didn't see the end of.
 - It outlives the environment. It keeps at least the last 7500 entries, unless they are old: once a day, a part of the log whose newest entry is older than 90 days is emptied.
 - After 100 refused changes within an hour, one entry counts the rest.
-- The output of the server has the same entries, as lines of JSON with `"log":"audit"`. Signing in and out, a sign-in that is refused and what somebody who waits tries are not in the log, so `ploceus audit` doesn't show them; signing in and out, and a refused sign-in, are in the output.
+- The output of the server has the same entries, as lines of JSON with `"log":"audit"`. Signing in and out, a sign-in that is refused and what somebody who waits tries are not in the log, so `ploceus audit` doesn't show them; signing in and out, a refused sign-in and a picked team are in the output.
 
 An environment that was made without the server's rights in it says so on its page. An admin adds them:
 
@@ -337,11 +338,13 @@ ploceus people                             # who is on the list, and the days th
 
 ### Asking to be let in
 
-Whoever signs in for the first time waits. Their page shows their name, since when they wait and "Sign out", and the server answers them nothing else. It opens by itself once they are approved, without a new sign-in while their session lasts, which is 12 hours.
+Whoever signs in for the first time waits. Their page shows their name, since when they wait and "Sign out", and, when there are [teams](#teams), a choice of the one they ask for. It shows the names of the teams and nothing else of them, and the server answers them nothing else. It opens by itself once they are approved, without a new sign-in while their session lasts, which is 12 hours.
 
 A global admin sees "Waiting" at the top of the page: everybody who waits, with the number of their account at the provider, and the buttons "Approve", "Refuse" and "Block". Below them stands everybody else. A name can be chosen to look like that of somebody else, so check the number. At GitHub the name links to the profile.
 
-> **Whoever is approved can do all that the server can, in every environment.** There are no teams or roles yet; only deciding who is let in is for global admins.
+"Approve" lets them in, as a member of the team that stands beside their number, or of none when there is none. When they picked another one meanwhile, or the team is gone, the approval is refused: look at the list again. An approval takes away what other teams still held of them.
+
+> **Whoever is approved can do all that the server can, in every environment.** [Teams](#teams) and their roles don't limit that yet; only deciding who is let in, and the teams, are for global admins.
 
 - At most 50 wait. Who comes after that reads "Too many people are waiting" until there is room. Who is approved or waits already signs in as before.
 - A request is gone 14 days after asking; its owner can then ask again.
@@ -354,12 +357,32 @@ A global admin sees "Waiting" at the top of the page: everybody who waits, with 
 |---|---|---|
 | Refuse | who waits | a sign-in reads "Your request was refused on" and the day. After 14 days they may ask again. A global admin can still approve or block them |
 | Block | anybody who is on the list | a sign-in reads "You have no access", until an admin unblocks. It never ends by itself |
-| Unblock | who is blocked | they are approved, and sign in again. It doesn't make them a global admin again |
+| Unblock | who is blocked | they are approved, and sign in again. It doesn't make them a global admin again; their roles in [teams](#teams) count again |
 
 - A block or a refusal ends the sessions, so the next request is refused. What already began goes on.
 - **A block doesn't reach everything.** Keys that an admin gave out as files keep working: `ploceus server invite`, `ploceus env create`. What the person started in environments goes on.
-- The only global admin can't be blocked: name another one first. Blocking a global admin takes that right away.
+- Nobody blocks themselves: ask another admin. So the only global admin can't be blocked: a cluster admin names another one first, with `ploceus people add <name> --admin`. Blocking a global admin takes that right away.
+- A block leaves the roles in teams as they are, and they count for nothing while it lasts. When that leaves a team without an admin, the answer names it: name another one under "Teams".
 - Every decision is in the [audit log](#one-address-for-a-team), with who took it.
+
+### Teams
+
+A team is a list of people with a role each: `member` or `admin`. A person can be in several. For now that is all: a role gives no right, and everybody who is approved can do everything in every environment.
+
+A global admin sees "Teams" at the top of the page.
+
+| To | On the page |
+|---|---|
+| Make a team | a name, its first admin, "Make team" |
+| Put somebody in it | choose them, "Add as member" or "Add as admin" |
+| Change a role | "Make admin", "Make member" |
+| Take somebody out | "Remove" |
+
+- A name is written as that of an environment, and is never `all`.
+- Only who is approved gets a role. A role with another name, written with `kubectl`, gives nothing.
+- A team keeps at least one admin: the last one can't be taken out or made a member. A block can leave it without one, and says so.
+- A team is a ConfigMap `team-<name>` in `ploceus-people`, with an entry for each person. The page doesn't remove one; a cluster admin does: `kubectl -n ploceus-people delete configmap team-<name>`.
+- Every change is in the [audit log](#one-address-for-a-team).
 
 ### Signing in
 

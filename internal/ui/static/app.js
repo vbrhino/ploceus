@@ -121,18 +121,39 @@ async function approved() {
   }
   if (state.waiting) {
     state.waiting = false;
+    state.waitingStamp = "";
     document.querySelector("#bar nav").hidden = false;
     $("app").replaceChildren();
   }
   return true;
 }
+// Drawn again only when something changed, or the choice of a team closes under somebody's hand.
 function waitingPage() {
-  const { login, state: standing, since } = state.me;
+  const { login, state: standing, since, team, teams } = state.me;
+  const stamp = () => JSON.stringify([login, standing, since, state.me.team, teams]);
+  if (state.waiting && stamp() === state.waitingStamp) return;
+  state.waitingStamp = stamp();
   const text = standing === "waiting" ? `${login}, you asked to be let in on ${new Date(since).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}. An admin has to approve you. This page goes on by itself then.`
     : "You aren't approved for this installation; ask an admin.";
+  const choice = standing === "waiting" && teams && el("select", {}, el("option", { value: "", textContent: "Choose a team", disabled: true }), teams.map(name => el("option", { value: name, textContent: name })));
+  if (choice) {
+    choice.value = team || "";
+    choice.onchange = async () => {
+      fail(null);
+      try {
+        await api("me", { team: choice.value });
+        state.me.team = choice.value;
+        state.waitingStamp = stamp();
+      } catch (e) {
+        state.waitingStamp = ""; // the next look at the server draws what holds
+        fail(e);
+      }
+    };
+  }
   state.waiting = true;
   document.querySelector("#bar nav").hidden = true;
-  $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: standing === "waiting" ? "Waiting for approval" : "Not approved" }), el("p", { textContent: text, role: "status" }))));
+  $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: standing === "waiting" ? "Waiting for approval" : "Not approved" }), el("p", { textContent: text, role: "status" }),
+    choice && el("label", {}, "The team you ask for", choice))));
 }
 
 const later = (iso, h) => new Date(new Date(iso).getTime() + h * 36e5).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -599,16 +620,41 @@ function showPanel(name) {
 const panelHead = title => el("div", { className: "top" }, el("h1", { textContent: title }), button("", "close", closePanel, { className: "round", "aria-label": "Close" }));
 const panels = {
   waiting() {
-    const rows = (state.requests || []).map(p => personRow(p, `Account number ${p.number}, asked ${moment(p.since)}`,
-      button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name }); }), { className: "primary", "aria-label": "Approve " + p.name }),
+    const rows = (state.requests || []).map(p => personRow(p, [`Account number ${p.number}`, p.team && `team ${p.team}`, `asked ${moment(p.since)}`].filter(Boolean).join(", "),
+      button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name, team: p.team }); }), { className: "primary", "aria-label": "Approve " + p.name }),
       decisionButton("Refuse", p), decisionButton("Block", p)));
-    const others = (state.others || []).map(p => personRow(p, [p.admin ? "global admin" : p.state, `number ${p.number}`, p.state !== "approved" && Date.parse(p.since) && `since ${moment(p.since)}`].filter(Boolean).join(", "),
-      p.state === "refused" && button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name }); }), { "aria-label": "Approve " + p.name }),
+    const others = (state.others || []).map(p => personRow(p, [p.admin ? "global admin" : p.state, `number ${p.number}`, p.team && `team ${p.team}`, p.state !== "approved" && Date.parse(p.since) && `since ${moment(p.since)}`].filter(Boolean).join(", "),
+      p.state === "refused" && button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name, team: p.team }); }), { "aria-label": "Approve " + p.name }),
       p.state === "blocked" ? decisionButton("Unblock", p) : decisionButton("Block", p)));
     return [panelHead("Waiting"), el("p", { className: "soft", textContent: "Whoever is approved can do everything here, in every environment. A name can look like that of somebody else: check the number." }),
       state.said && el("div", { className: "why", role: "status" }, state.said.map(line => el("p", { textContent: line }))),
       rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is waiting." }),
       others.length && el("h2", { textContent: "Everybody else" }), others.length && el("div", { className: "list" }, others)].filter(Boolean);
+  },
+  teams() {
+    const approved = (state.others || []).filter(p => p.state === "approved");
+    const choice = (label, people) => el("select", { "aria-label": label }, people.map(p => el("option", { value: p.key, textContent: `${p.name}, number ${p.number}` })));
+    const chosen = select => approved.find(p => p.key === select.value);
+    const name = el("input", { ...rule, placeholder: "name of a new team", "aria-label": "Name of the new team" });
+    const first = choice("First admin of the new team", approved);
+    const make = guarded(async () => { const p = chosen(first); await changeTeam(name.value, { action: "make", person: p.key, login: p.name }); });
+    const teams = (state.teams || []).flatMap(t => {
+      const rows = t.members.map(m => el("div", { className: "item" }, el("div", {}, el("b", { textContent: m.name }), el("span", { textContent: m.role })), el("div", { className: "buttons" },
+        m.role === "admin" ? button("Make member", "", guarded(async () => { await changeTeam(t.name, { action: "member", person: m.key, login: m.name }); }), { "aria-label": `Make ${m.name} a member of ${t.name}` })
+          : button("Make admin", "", guarded(async () => { await changeTeam(t.name, { action: "admin", person: m.key, login: m.name }); }), { "aria-label": `Make ${m.name} an admin of ${t.name}` }),
+        button("Remove", "", guarded(async () => { await changeTeam(t.name, { action: "drop", person: m.key, login: m.name }); }), { "aria-label": `Remove ${m.name} from ${t.name}` }))));
+      const outside = approved.filter(p => !t.members.some(m => m.key === p.key));
+      const added = choice("Somebody to add to " + t.name, outside);
+      return [el("h2", { textContent: t.name }),
+        !t.members.some(m => m.role === "admin") && el("p", { className: "soft", textContent: "No admin: make somebody one." }),
+        rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is in it." }),
+        outside.length && el("div", { className: "buttons" }, added,
+          button("Add as member", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "member", person: p.key, login: p.name }); }), { "aria-label": "Add a member to " + t.name }),
+          button("Add as admin", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "admin", person: p.key, login: p.name }); }), { "aria-label": "Add an admin to " + t.name }))];
+    });
+    return [panelHead("Teams"), el("p", { className: "soft", textContent: "A team is a list of people and their role in it. It doesn't limit yet what anybody may do." }),
+      el("form", { className: "buttons", onsubmit: make }, name, first, el("button", { type: "submit", className: "primary", textContent: "Make team" })),
+      ...teams].filter(Boolean);
   },
   catalog() {
     const list = el("div", { className: "list" }), count = el("p", { className: "soft" });
@@ -663,18 +709,22 @@ const panels = {
 // ask again.
 async function requests() {
   if (!state.cluster || state.notAdmin) return;
-  let list, others;
-  try { list = await api("people"); others = await api("people/decided"); } catch (e) {
+  let list, others, teams;
+  try { list = await api("people"); others = await api("people/decided"); teams = await api("teams"); } catch (e) {
     if (e.status !== 403) throw e;
     state.notAdmin = true;
     return;
   }
   $("asking").hidden = false;
   $("asking").textContent = list.length ? `Waiting (${list.length})` : "Waiting";
-  const stamp = JSON.stringify([list, others, state.said]);
+  $("teaming").hidden = false;
+  const stamp = JSON.stringify([list, others, teams, state.said]);
   if (stamp === state.requestsStamp) return;
-  Object.assign(state, { requests: list, others, requestsStamp: stamp });
-  if ($("drawer").dataset.panel === "waiting") $("drawer").replaceChildren(...panels.waiting());
+  Object.assign(state, { requests: list, others, teams, requestsStamp: stamp });
+  // The teams only for what they show: somebody new who waits mustn't empty a name that is being typed.
+  const shown = JSON.stringify([others, teams]), open = $("drawer").dataset.panel;
+  if (open === "waiting" || open === "teams" && shown !== state.teamsStamp) $("drawer").replaceChildren(...panels[open]());
+  state.teamsStamp = shown;
 }
 const moment = stamp => new Date(stamp).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const personRow = (p, about, ...buttons) => el("div", { className: "item" }, el("div", {},
@@ -684,13 +734,17 @@ async function decide(p, body) {
   state.said = null;
   const answer = await api("people/" + encodeURIComponent(p.key), body);
   // What a block doesn't reach stays in the panel until the next decision.
-  if (answer.left) state.said = [`${p.name} is blocked.`, ...answer.left];
+  if (answer.left) state.said = [`${p.name} is blocked.`, ...answer.left, ...answer.teams || []];
+  await requests();
+}
+async function changeTeam(team, body) {
+  await api("teams/" + encodeURIComponent(team), body);
   await requests();
 }
 // What each decision does, said before it is made.
 function question(label, p) {
   if (label === "Refuse") return "They get no session. They can ask again after 14 days.";
-  if (label === "Unblock") return "They are approved again and can do everything here, after they sign in anew. It doesn't make them a global admin again.";
+  if (label === "Unblock") return "They are approved again and can do everything here, after they sign in anew. It doesn't make them a global admin again. Their roles in teams count again.";
   return "Their sessions end and signing in gives them none." + (p.admin ? " They stop being a global admin, and unblocking doesn't give that back." : "") +
     " Keys that an admin gave out as files keep working, and what they started in environments goes on.";
 }

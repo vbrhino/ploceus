@@ -40,6 +40,7 @@ type Person struct {
 	Key, Issuer, Subject, Login string
 	State                       string
 	Asked, Decided, By          string
+	Team                        string // the one they asked for
 	Sessions                    []Session
 	version                     string // resourceVersion
 }
@@ -48,6 +49,7 @@ type Person struct {
 type Directory struct {
 	People   map[string]Person
 	Admins   map[string]bool // the global admins: only those who are approved
+	Teams    map[string]Team // by name
 	Problems []string        // objects that are passed over, and why
 
 	grants        map[string]string // the entries of admins, also of who isn't approved
@@ -88,11 +90,12 @@ func Read(k kube.Cluster) (Directory, error) {
 	if err := k.In(Namespace).Get(&list, "configmaps", "-l", label); err != nil {
 		return Directory{}, err
 	}
-	d := Directory{People: map[string]Person{}, Admins: map[string]bool{}, grants: map[string]string{}, skipped: map[string]bool{}}
+	d := Directory{People: map[string]Person{}, Admins: map[string]bool{}, Teams: map[string]Team{}, grants: map[string]string{}, skipped: map[string]bool{}}
 	for _, o := range list.Items {
 		name, kind := o.Metadata.Name, o.Metadata.Labels[label]
 		switch {
 		case kind == kindTeam:
+			d.addTeam(o)
 		case kind == kindAdmins && name == kindAdmins:
 			d.grants, d.adminsVersion = o.Data, o.Metadata.ResourceVersion
 		case kind == kindPerson:
@@ -101,6 +104,7 @@ func Read(k kube.Cluster) (Directory, error) {
 			d.skip(name, "its name and its label don't go together")
 		}
 	}
+	d.countRoles()
 	for _, key := range slices.Sorted(maps.Keys(d.grants)) {
 		var grant struct{ By, At string }
 		if err := json.Unmarshal([]byte(d.grants[key]), &grant); err != nil {
@@ -115,7 +119,7 @@ func Read(k kube.Cluster) (Directory, error) {
 
 func (d *Directory) add(o object) {
 	p := Person{Issuer: o.Data["issuer"], Subject: o.Data["subject"], Login: shown(o.Data["login"]), State: o.Data["state"],
-		Asked: o.Data["asked"], Decided: o.Data["decided"], By: o.Data["by"], version: o.Metadata.ResourceVersion}
+		Asked: o.Data["asked"], Decided: o.Data["decided"], By: o.Data["by"], Team: o.Data["team"], version: o.Metadata.ResourceVersion}
 	p.Key = Key(p.Issuer, p.Subject)
 	if err := check(p.Issuer, p.Subject); err != nil {
 		d.skip(o.Metadata.Name, err.Error())
@@ -136,13 +140,12 @@ func (d *Directory) skip(name, why string) {
 	d.Problems = append(d.Problems, fmt.Sprintf("configmap %s in %s is passed over: %s", name, Namespace, why))
 }
 
-// Write is one object to make, to change when it was read before, or to remove as it was read.
+// Write is one object to make, or to change when it was read before.
 type Write struct {
 	Name, Kind string
 	Fields     map[string]string
 	Null       []string // fields that a change takes away, in the same patch as Fields
-	Delete     bool
-	version    string // empty: make it
+	version    string   // empty: make it
 }
 
 // The server is one process. Without this two who ask at once would both find room for one more.
@@ -181,12 +184,15 @@ func Change(k kube.Cluster, decide func(Directory) ([]Write, error)) error {
 	return err
 }
 
+// removal is an object to take away as it was read.
+type removal struct{ name, version string }
+
 // remove takes away an object that nobody counts any more. One that changed since it was read stays, and no failure
 // stops what it came along with: the next one tries again.
-func remove(k kube.Cluster, w Write) {
-	options, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]string{"resourceVersion": w.version}})
+func remove(k kube.Cluster, r removal) {
+	options, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]string{"resourceVersion": r.version}})
 	if err == nil {
-		_, err = k.Run(options, "delete", "--raw", "/api/v1/namespaces/"+Namespace+"/configmaps/"+w.Name, "-f", "-")
+		_, err = k.Run(options, "delete", "--raw", "/api/v1/namespaces/"+Namespace+"/configmaps/"+r.name, "-f", "-")
 	}
 	if err != nil && !strings.Contains(err.Error(), "(Conflict)") && !strings.Contains(err.Error(), "(NotFound)") {
 		fmt.Fprintln(os.Stderr, "an expired request isn't removed:", err)
@@ -194,10 +200,6 @@ func remove(k kube.Cluster, w Write) {
 }
 
 func write(k kube.Cluster, w Write) error {
-	if w.Delete {
-		remove(k, w)
-		return nil
-	}
 	meta := map[string]any{"name": w.Name, "labels": map[string]string{label: w.Kind}}
 	change := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": w.Fields}
 	args, stdin := []string{"create", "-f", "-"}, true

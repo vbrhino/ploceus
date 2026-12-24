@@ -99,6 +99,22 @@ func (c *Cache) Decide(d Decision, now time.Time) error {
 	return Decide(c.K, d, now)
 }
 
+// ChangeTeam is that of this package, after which the next read asks again.
+func (c *Cache) ChangeTeam(t TeamChange, now time.Time) error {
+	defer c.drop()
+	return ChangeTeam(c.K, t, now)
+}
+
+// PickTeam is that of this package, after which the next read asks again when something was written.
+func (c *Cache) PickTeam(issuer, key, team string, now time.Time) error {
+	wrote, err := PickTeam(c.K, issuer, key, team, now)
+	var denied Denial
+	if wrote || err != nil && !errors.As(err, &denied) {
+		c.drop()
+	}
+	return err
+}
+
 // SignOut is that of this package, after which the next read asks again.
 func (c *Cache) SignOut(token string, now time.Time) error {
 	defer c.drop()

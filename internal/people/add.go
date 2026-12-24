@@ -139,6 +139,9 @@ func planAdd(d Directory, a Account, admin bool, now string) ([]Write, error) {
 	person := Write{Name: "person-" + key, Kind: kindPerson, version: old.version,
 		Fields: map[string]string{"login": a.Login, "state": Approved, "decided": now, "by": installation}}
 	var writes []Write
+	if old.State != Approved { // a role that was left behind counts again with the approval
+		writes = d.leave(key, "")
+	}
 	switch {
 	case !known:
 		person.Fields["issuer"], person.Fields["subject"] = a.Issuer, a.Subject

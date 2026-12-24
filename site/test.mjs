@@ -389,13 +389,30 @@ assert(v.said().includes("You have no access|Sign in with GitHub"), v.said());
 v = await visit("", { session: "s", answer: { me: [200, { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z" }] },
   wait: (next, ms, { page }) => { if (ms === 10000) { page.signedOut(""); next(); } } });
 assert.deepEqual([v.on, v.sent.length, v.nav.hidden], [false, 1, true]);
+// Catches: a choice of teams that isn't there, sends nothing or another team, or is drawn anew at every look, so that it
+// closes under somebody's hand; and one that doesn't show what holds after it changed elsewhere.
+const picking = { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z", teams: ["blue", "green"] };
+const picks = { me: [200, picking] }, choices = [];
+const chosen = e => e?.onchange ? e : e?.children?.map(chosen).find(Boolean);
+v = await visit("", { session: "s", answer: picks, wait: (next, ms, { page }) => {
+  if (ms !== 10000) return;
+  choices.push(chosen(page.$("app")));
+  if (choices.length === 1) { choices[0].value = "blue"; choices[0].onchange().then(next); return; }
+  if (choices.length === 2) picks.me = [200, { ...picking, team: "blue" }];
+  if (choices.length === 3) picks.me = [200, { ...picking, team: "green" }];
+  if (choices.length === 4) page.signedOut("");
+  next();
+} });
+assert.deepEqual(choices[0].children.map(o => o.value), ["", "blue", "green"]);
+assert.deepEqual(v.sent.filter(s => s[2]).map(s => s.slice(0, 1).concat(s[2])), [["/api/me", '{"team":"blue"}']]);
+assert.deepEqual([choices[1] === choices[0], choices[2] === choices[0], choices[3] === choices[0], choices[3]?.value], [true, true, false, "green"]);
 assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(app), "text from the cluster may only be set as text");
 
 // Every api(...) in app.js, with sample values for the variables it uses. An unknown variable fails too: add it here.
 assert.equal(app.match(/\bfetch\(/g).length, 1, "app.js must only fetch in api()");
 await ask("environments/sam-dev", { action: "deploy", repo: "shop", ref: "main" });
 const w = { kind: "Deployment", name: "shop-web" };
-const sample = { ns: "sam-dev", p: { key: "0123456789abcdef0123", name: "sam" }, w, node: { name: "shop", job: { id: 1 } }, item: { name: "shop" }, at: { ns: "sam-dev" }, from: 0, body: undefined, encodeURIComponent };
+const sample = { ns: "sam-dev", p: { key: "0123456789abcdef0123", name: "sam" }, w, node: { name: "shop", job: { id: 1 } }, item: { name: "shop" }, at: { ns: "sam-dev" }, from: 0, body: undefined, team: "blue", choice: { value: "blue" }, encodeURIComponent };
 sample.nsPath = (name, rest = "") => "environments/" + name + rest;
 let calls = 0;
 for (const { index } of app.matchAll(/(?<!function )\bapi\(/g)) {
@@ -426,8 +443,8 @@ const actions = new Set([...app.matchAll(new RegExp(`(?:\\baction: |(?<!\\.)\\b(
 assert(calls > 5 && actions.size > 5, "found too few calls in app.js");
 const last = ["destroy", "delete"];
 for (const action of [...actions].filter(a => !last.includes(a) && a !== "cancel").concat(last.filter(a => actions.has(a)))) {
-  const person = ["approve", "refuse", "block", "unblock"].includes(action);
-  await ask(person ? "people/0123456789abcdef0123" : "environments/showcase", { action, owner: "sam", repo: "search", ref: "", workload: "search", confirm: action === "delete" ? "showcase" : "search" });
+  const person = ["approve", "refuse", "block", "unblock"].includes(action), team = ["make", "admin", "member", "drop"].includes(action);
+  await ask(person ? "people/0123456789abcdef0123" : team ? "teams/blue" : "environments/showcase", { action, owner: "sam", repo: "search", ref: "", workload: "search", confirm: action === "delete" ? "showcase" : "search" });
   await pass(90, async () => (await ask("jobs")).every(j => !j.running));
 }
 
@@ -501,17 +518,19 @@ assert.deepEqual(drawn, ["web sleeps", "up"]);
 const nodes = {}, posted = [], waiter = { key: "0123456789abcdef0123", name: "eve", number: "666", state: "waiting", since: "2026-01-02T03:04:05Z", profile: "https://github.com/eve" };
 const known = [{ ...waiter, name: "amy", state: "approved", admin: true }, { ...waiter, name: "bo", state: "refused", since: "a while ago" }, { ...waiter, name: "cy", state: "blocked" }];
 let listed_ = async path => path === "people" ? [waiter] : known, asked_to, drawer = [];
+const blue = { name: "blue", members: [{ key: "1".repeat(20), name: "amy", role: "admin" }, { key: "2".repeat(20), name: "gil", role: "member" }] };
+let teams_ = [];
 const adminPage = vm.createContext({
-  state: { cluster: true }, el: element, button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
+  state: { cluster: true }, rule: {}, el: element, button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
   panelHead: title => element("h1", { textContent: title }), guarded: f => f, fail: () => {},
   $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {}, replaceChildren: (...all) => { drawer = all; } }),
   dialog: (title, submit, onsubmit, ...content) => { asked_to = { title, submit: onsubmit, said: content.flatMap(texts).join("|"), typed: content.at(-1).children.at(-1) }; },
-  api: async (path, body) => { posted.push([path, body && JSON.stringify(body)]); return body ? body.action === "block" ? { left: ["keys stay"] } : {} : listed_(path); },
+  api: async (path, body) => { posted.push([path, body && JSON.stringify(body)]); return body ? body.action === "block" ? { left: ["keys stay"], teams: ["team blue has no admin"] } : {} : path === "teams" ? teams_ : listed_(path); },
 });
 vm.runInContext(piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()"), adminPage);
 await adminPage.requests();
 let list_ = vm.runInContext("panels.waiting()", adminPage);
-assert.deepEqual([nodes.asking.hidden, nodes.asking.textContent], [false, "Waiting (1)"]);
+assert.deepEqual([nodes.asking.hidden, nodes.asking.textContent, nodes.teaming.hidden], [false, "Waiting (1)", false]);
 assert.match(list_.flatMap(texts).join("|"), /eve\|Account number 666, asked 2 Jan.*\|Approve\|Refuse\|Block\|Everybody else\|amy\|global admin.*\|Block\|bo\|refused.*\|Approve\|Block\|cy\|blocked.*\|Unblock/);
 const buttonsOf = name => vm.runInContext("panels.waiting()", adminPage).filter(e => e.className === "list").flatMap(e => e.children.flat()).find(c => texts(c).includes(name)).children[1].children;
 const press = (name, label) => buttonsOf(name).find(x => x.textContent === label).onclick();
@@ -522,7 +541,7 @@ nodes.drawer.dataset.panel = "waiting";
 listed_ = async path => path === "people" ? [] : known;
 posted.length = 0;
 await press("eve", "Approve");
-assert.deepEqual(posted.map(p => p.join(" ")), ['people/0123456789abcdef0123 {"action":"approve","login":"eve"}', "people ", "people/decided "]);
+assert.deepEqual(posted.map(p => p.join(" ")), ['people/0123456789abcdef0123 {"action":"approve","login":"eve"}', "people ", "people/decided ", "teams "]);
 assert(drawer.flatMap(texts).includes("Nobody is waiting.") && nodes.asking.textContent === "Waiting", "the old list stays");
 for (const [name, label, sent, warns] of [["amy", "Block", '{"action":"block","login":"amy","confirm":"Amy"}', /stop being a global admin.*Keys that an admin gave out.*goes on/],
   ["cy", "Unblock", '{"action":"unblock","login":"cy"}', /sign in anew/], ["bo", "Approve", '{"action":"approve","login":"bo"}', null]]) {
@@ -540,7 +559,7 @@ for (const [name, label, sent, warns] of [["amy", "Block", '{"action":"block","l
     await asked_to.submit();
   }
   assert.equal(posted[0][1], sent);
-  if (label === "Block") assert(drawer.flatMap(texts).join("|").includes("amy is blocked.|keys stay"), "what a block doesn't reach");
+  if (label === "Block") assert(drawer.flatMap(texts).join("|").includes("amy is blocked.|keys stay|team blue has no admin"), "what a block doesn't reach");
 }
 listed_ = async () => [waiter];
 await adminPage.requests();
@@ -549,6 +568,53 @@ assert.match(asked_to.said, /14 days/);
 posted.length = 0;
 await asked_to.submit();
 assert.equal(posted[0][1], '{"action":"refuse","login":"eve"}');
+// Catches: an approval without the team that the row shows, or for another one.
+listed_ = async path => path === "people" ? [{ ...waiter, team: "blue" }] : known;
+teams_ = [blue, { name: "empty", members: [] }];
+await adminPage.requests();
+assert(vm.runInContext("panels.waiting()", adminPage).flatMap(texts).join("|").includes("Account number 666, team blue, asked"));
+posted.length = 0;
+await press("eve", "Approve");
+assert.equal(posted[0][1], '{"action":"approve","login":"eve","team":"blue"}');
+// Catches: a panel of teams without its members or a word on a team without an admin, and a button that changes another
+// team, another person or gives another role.
+const panel = () => vm.runInContext("panels.teams()", adminPage);
+assert.match(panel().flatMap(texts).join("|"), /blue\|amy\|admin\|Make member\|Remove\|gil\|member\|Make admin\|Remove\|.*empty\|No admin: make somebody one.\|Nobody is in it/);
+const all = e => [e, ...e.children?.flatMap(all) || []];
+const pressed = async label => {
+  posted.length = 0;
+  await panel().flatMap(all).find(x => x["aria-label"] === label).onclick();
+  return posted[0].join(" ");
+};
+const form = panel().find(e => e.onsubmit), [name, first] = form.children;
+name.value = "red";
+first.value = waiter.key;
+posted.length = 0;
+await form.onsubmit();
+const someone = '"person":"0123456789abcdef0123","login":"amy"';
+assert.equal(posted[0].join(" "), `teams/red {"action":"make",${someone}}`);
+assert.equal(await pressed("Make amy a member of blue"), `teams/blue {"action":"member","person":"${"1".repeat(20)}","login":"amy"}`);
+assert.equal(await pressed("Make gil an admin of blue"), `teams/blue {"action":"admin","person":"${"2".repeat(20)}","login":"gil"}`);
+assert.equal(await pressed("Remove gil from blue"), `teams/blue {"action":"drop","person":"${"2".repeat(20)}","login":"gil"}`);
+for (const [label, action] of [["Add a member to empty", "member"], ["Add an admin to empty", "admin"]]) {
+  const shown = panel(), at = shown.flatMap(all).find(x => x["aria-label"] === "Somebody to add to empty");
+  at.value = waiter.key;
+  posted.length = 0;
+  await shown.flatMap(all).find(x => x["aria-label"] === label).onclick();
+  assert.equal(posted[0].join(" "), `teams/empty {"action":"${action}",${someone}}`);
+}
+// Catches: the panel of teams drawn anew for somebody who only waits, which empties a name being typed, or not drawn
+// when a team changed.
+nodes.drawer.dataset.panel = "teams";
+listed_ = async path => path === "people" ? [waiter] : known;
+await adminPage.requests();
+drawer = [];
+listed_ = async path => path === "people" ? [] : known;
+await adminPage.requests();
+assert.equal(drawer.length, 0, "drawn anew for who waits");
+teams_ = [blue];
+await adminPage.requests();
+assert(drawer.flatMap(texts).includes("blue"), "a change of the teams isn't drawn");
 listed_ = async () => { throw Object.assign(new Error("no"), { status: 403 }); };
 posted.length = 0;
 await adminPage.requests();
@@ -559,4 +625,5 @@ const html = read("../internal/ui/static/index.html");
 const named = [...html.matchAll(/data-panel="(\w+)"/g)].map(m => m[1]);
 assert.deepEqual(named.filter(n => typeof vm.runInContext("panels", model)[n] !== "function"), []);
 assert(named.includes("waiting") && /id="asking"[^>]*data-panel="waiting"/.test(html), html);
+assert(named.includes("teams") && /id="teaming"[^>]*data-panel="teams"[^>]*hidden/.test(html), html);
 console.log(`ok: ${calls} calls, ${actions.size} actions (${[...actions].join(", ")})`);

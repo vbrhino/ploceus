@@ -151,7 +151,7 @@ func (s *Service) inEnvironmentOnly(r Route) Route {
 			return c, err
 		}
 		ns, run := req.PathValue("ns"), c.run
-		c.there = func(ctx context.Context) error { return mayNotLook(ns, s.isEnvironment(ctx, ns)) }
+		c.there = func(ctx context.Context) (string, error) { return "", mayNotLook(ns, s.isEnvironment(ctx, ns)) }
 		if changes {
 			// Each change starts kubectl processes too. The wait ends with the request; a change that began goes on.
 			c.hold = func(ctx context.Context) (func(), error) { return s.turn(ctx, &s.recent) }

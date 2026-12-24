@@ -30,7 +30,7 @@ func TestEveryRowPassesAllowed(t *testing.T) {
 		return Problem{http.StatusTeapot, "refused"}
 	}
 	s := &Service{Laptop: &laptop{}}
-	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1", "{key}", bea)
+	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1", "{key}", bea, "{team}", "blue")
 	for _, r := range s.Routes() {
 		body := ""
 		if r.Method == http.MethodPost {

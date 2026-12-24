@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
 )
@@ -29,6 +30,7 @@ type cluster struct {
 	Writes      int
 	Fail        map[int]string            // the nth write fails with this
 	Meanwhile   map[int]map[string]stored // somebody else's objects, there just before the nth write
+	Hold        string                    // a write of this kind waits until the test lets it go
 }
 
 // The test binary is the fake: linked as kubectl, helm or docker.
@@ -87,6 +89,38 @@ func fake(t *testing.T, c cluster) (k kube.Cluster, state func() cluster, calls 
 		func() string { b, _ := os.ReadFile(filepath.Join(dir, "calls")); return string(b) }
 }
 
+// wait says that a call is here, and keeps it until the test says go.
+func wait(dir, say, until string) {
+	if err := os.WriteFile(filepath.Join(dir, say), nil, 0o600); err != nil {
+		panic(err)
+	}
+	for range 3000 { // half a minute: a test that failed leaves no process behind for good
+		if _, err := os.Stat(filepath.Join(dir, until)); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// held returns once a write is held, with what lets it go.
+func held(t *testing.T) (release func()) {
+	t.Helper()
+	dir := os.Getenv("FAKE_CLUSTER")
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(dir, "holding")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no write is held")
+		}
+	}
+	return func() {
+		if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func refuse(reason, text string) int {
 	fmt.Fprintf(os.Stderr, "Error from server (%s): %s\n", reason, text)
 	return 1
@@ -110,6 +144,9 @@ func fakeKubectl(dir string, args []string) int {
 	}
 	if !strings.HasPrefix(all, " -n "+Namespace+" ") {
 		return refuse("Forbidden", "not the namespace of people: "+all)
+	}
+	if args[2] == load(dir).Hold {
+		wait(dir, "holding", "release")
 	}
 	c := load(dir)
 	switch args[2] {

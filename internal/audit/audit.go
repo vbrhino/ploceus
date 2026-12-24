@@ -41,6 +41,7 @@ type Entry struct {
 	Checked bool   `json:"checked"`      // false in every entry of a name that nobody checked
 	Action  string `json:"action"`
 	Env     string `json:"env,omitempty"`
+	Team    string `json:"team,omitempty"`
 	What    string `json:"what,omitempty"`
 	Detail  string `json:"detail,omitempty"`
 	Outcome string `json:"outcome"` // asked, done, refused or failed
@@ -372,7 +373,7 @@ func newKey(now time.Time) string {
 // clean stamps the entry, and keeps a name from making a second line or a colour in a terminal.
 func clean(e Entry, now time.Time) Entry {
 	e.At = now.UTC().Format("2006-01-02T15:04:05.000Z")
-	e.Who, e.ID, e.Env = kube.OneLine(e.Who, 40), kube.OneLine(e.ID, 40), kube.OneLine(e.Env, 40)
+	e.Who, e.ID, e.Env, e.Team = kube.OneLine(e.Who, 40), kube.OneLine(e.ID, 40), kube.OneLine(e.Env, 40), kube.OneLine(e.Team, 40)
 	e.What, e.Detail = kube.OneLine(e.What, 60), kube.OneLine(e.Detail, 100)
 	return e
 }

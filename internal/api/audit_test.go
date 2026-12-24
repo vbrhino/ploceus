@@ -121,8 +121,12 @@ func changes(t *testing.T) (map[string]change, func() string) {
 			body = `{"action":"destroy","repo":"shop","confirm":"shop"}`
 		case "cancel":
 			body = `{"action":"cancel","job":"d0123456789-1"}`
-		case "approve", "refuse", "unblock":
+		case "approve":
+			body = `{"action":"approve","login":"eve","team":"blue"}`
+		case "refuse", "unblock":
 			body = `{"action":"` + r.Action + `","login":"eve"}`
+		case "make", "admin", "member", "drop":
+			body = `{"action":"` + r.Action + `","person":"` + eve + `","login":"eve"}`
 		case "block":
 			body = `{"action":"block","login":"eve","confirm":"eve"}`
 		}
@@ -130,27 +134,74 @@ func changes(t *testing.T) (map[string]change, func() string) {
 		if r.Action == "create" {
 			ns = "beta"
 		}
-		all[r.Action] = change{strings.NewReplacer("{ns}", ns, "{key}", eve).Replace(r.Path), body}
+		all[r.Action] = change{strings.NewReplacer("{ns}", ns, "{key}", eve, "{team}", teamFor(r.Action)).Replace(r.Path), body}
 	}
 	return all, calls
 }
 
-// eveIs writes the list of the cluster: bea, the admin, and eve as the action takes her.
+// teamFor is the team that an action of these tests is about: one that exists, but for the one that is made.
+func teamFor(action string) string {
+	if action == people.Make {
+		return "green"
+	}
+	return "blue"
+}
+
+// roleOf is that of eve in team blue before the action, so that the action has something to do.
+func roleOf(action string) string {
+	switch action {
+	case people.MakeAdmin:
+		return people.Member
+	case people.MakeMember, people.Drop:
+		return people.TeamAdmin
+	}
+	return ""
+}
+
+// stateOf is that of eve before the action.
+func stateOf(action string) string {
+	switch action {
+	case people.Unblock:
+		return people.Blocked
+	case people.Make, people.MakeAdmin, people.MakeMember, people.Drop:
+		return people.Approved
+	}
+	return people.Waiting
+}
+
+// eveIs writes the list of the cluster: bea, the admin of everything and of team blue, and eve as the action takes her.
 func eveIs(t *testing.T, action string) {
 	t.Helper()
-	state := people.Waiting
-	if action == people.Unblock {
-		state = people.Blocked
+	object := func(name, kind, data string) string {
+		return `{"metadata":{"name":"` + name + `","resourceVersion":"1","labels":{"ploceus.dev/people":"` + kind + `"}},"data":{` + data + `}}`
 	}
-	object := func(key, subject, login, state string) string {
-		return `{"metadata":{"name":"person-` + key + `","resourceVersion":"1","labels":{"ploceus.dev/people":"person"}},"data":{"issuer":"` + issuer +
-			`","subject":"` + subject + `","login":"` + login + `","state":"` + state + `","asked":"` + time.Now().UTC().Format(time.RFC3339) + `"}}`
+	person := func(key, subject, login, state string) string {
+		return object("person-"+key, "person", `"issuer":"`+issuer+`","subject":"`+subject+`","login":"`+login+`","state":"`+state+
+			`","team":"blue","asked":"`+time.Now().UTC().Format(time.RFC3339)+`"`)
 	}
-	list := `{"items":[` + object(eve, "666", "eve", state) + `,` + object(bea, "1", "bea", people.Approved) +
-		`,{"metadata":{"name":"admins","resourceVersion":"1","labels":{"ploceus.dev/people":"admins"}},"data":{"` + bea + `":"{}"}}]}`
+	blue := `"` + bea + `":"{\"role\":\"admin\"}"`
+	if role := roleOf(action); role != "" {
+		blue += `,"` + eve + `":"{\"role\":\"` + role + `\"}"`
+	}
+	list := `{"items":[` + person(eve, "666", "eve", stateOf(action)) + `,` + person(bea, "1", "bea", people.Approved) + `,` +
+		object("admins", "admins", `"`+bea+`":"{}"`) + `,` + object("team-blue", "team", blue) + `]}`
 	if err := os.WriteFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "people"), []byte(list), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// eveSees is the server where the directory too has eve as the action takes her, and team blue.
+func eveSees(s *Service, action string) *Service {
+	d := directory()
+	d.People[eve] = people.Person{Key: eve, Issuer: issuer, Subject: "666", Login: "eve", State: stateOf(action), Team: "blue",
+		Asked: time.Now().UTC().Format(time.RFC3339)}
+	roles := map[string]string{bea: people.TeamAdmin}
+	if role := roleOf(action); role != "" {
+		roles[eve] = role
+	}
+	d.Teams = map[string]people.Team{"blue": {Roles: roles}}
+	s.People = &people.Cache{Load: func() (people.Directory, error) { return d, nil }}
+	return s
 }
 
 func send(s *Service, c change) *httptest.ResponseRecorder {
@@ -172,7 +223,7 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 	for action, c := range bodies {
 		eveIs(t, action)
 		log := &notes{marks: true}
-		res := send(withEve(signed(&Service{Audit: log})), c)
+		res := send(eveSees(signed(&Service{Audit: log}), action), c)
 		made := strings.Split(calls(), "\n")
 		begin, end := slices.Index(made, "BEGIN"), slices.Index(made, "END")
 		first := slices.IndexFunc(made, changing.MatchString)
@@ -187,6 +238,12 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 		want.What = map[string]string{"create": "bob", "restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1"}[action]
 		if strings.HasPrefix(c.path, "/api/people/") {
 			want.Env, want.What, want.Detail = "", "eve", eve
+			if action != people.Unblock {
+				want.Team = "blue"
+			}
+		}
+		if strings.HasPrefix(c.path, "/api/teams/") {
+			want.Env, want.Team, want.What, want.Detail = "", teamFor(action), "eve", eve
 		}
 		if len(log.entries) != 1 || log.entries[0] != want {
 			t.Errorf("%s: %+v", action, log.entries)
@@ -199,7 +256,7 @@ func TestNothingChangesWithoutALog(t *testing.T) {
 	bodies, calls := changes(t)
 	for action, c := range bodies {
 		for _, s := range []*Service{signed(signed(&Service{})), signed(&Service{Audit: &notes{broken: errors.New("etcd is full")}})} {
-			res := send(withEve(s), c)
+			res := send(eveSees(s, action), c)
 			if made := calls(); res.Code != 503 || !strings.Contains(res.Body.String(), "nothing was changed") || slices.ContainsFunc(strings.Split(made, "\n"), changing.MatchString) {
 				t.Errorf("%s: %d %s, calls %s", action, res.Code, res.Body, made)
 			}
@@ -267,7 +324,7 @@ func TestAnEntryHoldsOnlyWhatIsTagged(t *testing.T) {
 			rows = append(rows, r)
 		}
 	}
-	chosen := []string{"owner", "repo", "workload", "ref", "job", "login"}
+	chosen := []string{"owner", "repo", "workload", "ref", "job", "login", "team", "person"}
 	var seen []string
 	for _, r := range rows {
 		body := `{"action":"` + r.Action + `"`

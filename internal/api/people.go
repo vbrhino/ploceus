@@ -1,6 +1,6 @@
 package api
 
-// Who is let in, for the global admins of the server.
+// Who is let in, and the teams, for the global admins of the server.
 
 import (
 	"context"
@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/people"
@@ -25,6 +24,7 @@ type Applicant struct {
 	Since   string `json:"since" doc:"when they asked; of who doesn't wait, when it was decided"`
 	Admin   bool   `json:"admin,omitempty" doc:"a global admin"`
 	Profile string `json:"profile,omitempty" doc:"their page at GitHub"`
+	Team    string `json:"team,omitempty" doc:"the team that they asked for; an approval is for this one"`
 }
 
 type inPerson struct {
@@ -32,7 +32,19 @@ type inPerson struct {
 	Login string `json:"login" doc:"the name that the list showed" audit:"what"`
 }
 
-var personKey = regexp.MustCompile(`^[0-9a-f]{20}$`)
+type inApproval struct {
+	inPerson
+	Team string `json:"team,omitempty" doc:"the team that the list showed; left out: none" audit:"team"`
+}
+
+func (in inApproval) check() error {
+	if in.Team != "" && !people.TeamName(in.Team) {
+		return badTeam
+	}
+	return in.inPerson.check()
+}
+
+var badTeam = Problem{http.StatusBadRequest, "invalid team"}
 
 type inBlock struct {
 	inPerson
@@ -48,7 +60,8 @@ func (in inBlock) check() error {
 
 // Reach is what a block leaves as it is.
 type Reach struct {
-	Left []string `json:"left" doc:"what the block doesn't reach"`
+	Left  []string `json:"left" doc:"what the block doesn't reach"`
+	Teams []string `json:"teams,omitempty" doc:"which teams have no admin now"`
 }
 
 // What a block can't take back: nothing of it carries a person.
@@ -59,13 +72,14 @@ var unreached = []string{
 
 // check keeps anything else out of the arguments of kubectl.
 func (in inPerson) check() error {
-	if !personKey.MatchString(in.Key) {
+	if !people.IsKey(in.Key) {
 		return Problem{http.StatusBadRequest, "invalid request"}
 	}
 	return nil
 }
 
-// ofAPerson tells whether somebody has the key in the path, before anything is written down about them.
+// ofAPerson tells whether somebody has the key in the path, before anything is written down about them. An approval names
+// its team itself; a refusal and a block are of the team that was asked for.
 func (s *Service) ofAPerson(r Route) Route {
 	read := r.read
 	r.read = func(req *http.Request, body json.RawMessage) (call, error) {
@@ -74,20 +88,26 @@ func (s *Service) ofAPerson(r Route) Route {
 			return c, err
 		}
 		key := req.PathValue("key")
-		c.there = func(context.Context) error {
+		c.there = func(context.Context) (string, error) {
 			d, err := s.directory()
 			if err != nil {
-				return err
+				return "", err
 			}
-			if _, known := d.People[key]; !known {
-				return Problem{http.StatusNotFound, "there is no such person"}
+			p, known := d.People[key]
+			switch {
+			case !known:
+				return "", noSuchPerson
+			case r.Action == people.Approve:
+				return "", nil
 			}
-			return nil
+			return d.Asked(p), nil
 		}
 		return c, nil
 	}
 	return r
 }
+
+var noSuchPerson = Problem{http.StatusNotFound, "there is no such person"}
 
 func (s *Service) waiting(context.Context, None) ([]Applicant, error) {
 	return s.applicants(people.Directory.Waiting)
@@ -116,6 +136,7 @@ func (s *Service) applicants(of func(people.Directory, string, time.Time) []peop
 		if p.State != people.Waiting {
 			a.Since = p.Decided
 		}
+		a.Team = d.Asked(p)
 		if p.Issuer == people.GitHub {
 			a.Profile = people.GitHub + "/" + url.PathEscape(p.Login)
 		}
@@ -124,27 +145,50 @@ func (s *Service) applicants(of func(people.Directory, string, time.Time) []peop
 	return list, nil
 }
 
-func (s *Service) approve(ctx context.Context, in inPerson) (Empty, error) {
-	return Empty{}, s.decide(ctx, in, people.Approve, "approval")
+func (s *Service) approve(ctx context.Context, in inApproval) (Empty, error) {
+	return Empty{}, s.decide(ctx, in.inPerson, people.Approve, in.Team, "approval")
 }
 
 func (s *Service) refuse(ctx context.Context, in inPerson) (Empty, error) {
-	return Empty{}, s.decide(ctx, in, people.Refuse, "refusal")
+	return Empty{}, s.decide(ctx, in, people.Refuse, "", "refusal")
 }
 
 func (s *Service) block(ctx context.Context, in inBlock) (Reach, error) {
-	if err := s.decide(ctx, in.inPerson, people.Block, "block"); err != nil {
+	if err := s.decide(ctx, in.inPerson, people.Block, "", "block"); err != nil {
 		return Reach{}, err
 	}
-	return Reach{unreached}, nil
+	return Reach{unreached, s.withoutAdmin(in.Key)}, nil
 }
 
 func (s *Service) unblock(ctx context.Context, in inPerson) (Empty, error) {
-	return Empty{}, s.decide(ctx, in, people.Unblock, "unblock")
+	return Empty{}, s.decide(ctx, in, people.Unblock, "", "unblock")
+}
+
+// withoutAdmin names the teams that a block left without one. The block stands also when they can't be read.
+func (s *Service) withoutAdmin(key string) []string {
+	settings, err := s.settings()
+	if err == nil {
+		var d people.Directory
+		if d, err = s.directory(); err == nil {
+			var lines []string
+			for _, team := range d.Orphaned(key, settings.Issuer) {
+				lines = append(lines, "Team "+team+` has no admin now: name one under "Teams"`)
+			}
+			return lines
+		}
+	}
+	return []string{`The teams couldn't be read: look under "Teams" for one without an admin`}
 }
 
 // decide makes a decision of who asks; noun is what it is called when it can't be written.
-func (s *Service) decide(ctx context.Context, in inPerson, action, noun string) error {
+func (s *Service) decide(ctx context.Context, in inPerson, action, team, noun string) error {
+	return s.global(ctx, noun, func(by, issuer string) error {
+		return s.People.Decide(people.Decision{Action: action, Key: in.Key, Login: in.Login, Team: team, By: by, Issuer: issuer}, time.Now())
+	})
+}
+
+// global makes what a global admin asks for, with their key and the provider that signs in now.
+func (s *Service) global(ctx context.Context, noun string, make func(by, issuer string) error) error {
 	if err := s.onlyHere(); err != nil {
 		return err
 	}
@@ -153,7 +197,11 @@ func (s *Service) decide(ctx context.Context, in inPerson, action, noun string) 
 		return err
 	}
 	a, _ := ctx.Value(askedKey{}).(asked)
-	err = s.People.Decide(people.Decision{Action: action, Key: in.Key, Login: in.Login, By: a.who.Key, Issuer: settings.Issuer}, time.Now())
+	return written(noun, make(a.who.Key, settings.Issuer))
+}
+
+// written answers for a change of the people: why it isn't made, or only that it can't be written.
+func written(noun string, err error) error {
 	var denied people.Denial
 	switch {
 	case errors.As(err, &denied):

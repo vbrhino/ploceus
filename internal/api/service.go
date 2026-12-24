@@ -47,18 +47,27 @@ func (s *Service) Routes() []Route {
 		return Route{Method: http.MethodPost, Path: "/api/people/{key}", Action: action, About: about, Changes: true}
 	}
 	signing := func(path, about string) Route { return Route{Method: http.MethodPost, Path: path, About: about} }
+	teamed := func(action, about string) Route {
+		return Route{Method: http.MethodPost, Path: "/api/teams/{team}", Action: action, About: about, Changes: true}
+	}
 	rows := []Route{
 		route(open(Anybody, get("/api/place", "Where this runs, and what works there")), s.place),
 		route(open(Anybody, signing("/api/login", "Start a sign-in: the address of the provider, and a key that the browser keeps")), s.signIn),
 		route(open(Anybody, signing("/api/session", "End a sign-in with what the provider gave: the token of a session")), s.newSession),
 		route(open(SignedIn, signing("/api/signout", "End the session")), s.signOut),
 		route(open(SignedIn, get("/api/me", "Who is signed in")), s.me),
+		route(open(SignedIn, signing("/api/me", "Pick the team that you ask for, while you wait")), s.pickTeam),
 		route(admins(get("/api/people", "Who waits to be let in, the longest first")), s.waiting),
 		route(admins(get("/api/people/decided", "Who doesn't wait: approved, refused and blocked, by name")), s.others),
 		route(admins(decision("approve", "Let in who waits or was refused")), s.approve),
 		route(admins(decision("refuse", "Refuse who waits; they can ask again after 14 days")), s.refuse),
 		route(admins(decision("block", "End the sessions of a person and let them in no more; confirm repeats their name")), s.block),
 		route(admins(decision("unblock", "Let in who was blocked")), s.unblock),
+		route(admins(get("/api/teams", "Every team, with who is in it")), s.teams),
+		route(admins(teamed(people.Make, "Make a team, with its first admin")), s.changeTeam(people.Make)),
+		route(admins(teamed(people.MakeAdmin, "Make somebody an admin of a team")), s.changeTeam(people.MakeAdmin)),
+		route(admins(teamed(people.MakeMember, "Make somebody a member of a team")), s.changeTeam(people.MakeMember)),
+		route(admins(teamed(people.Drop, "Take somebody out of a team")), s.changeTeam(people.Drop)),
 		route(get("/api/catalog", "Repositories that can be deployed"), s.catalog),
 		route(onLaptop(get("/api/branches", "Branches of a repository")), s.branches),
 		route(get("/api/environments", "All environments"), s.environments),
@@ -103,6 +112,8 @@ func (s *Service) Routes() []Route {
 				rows[i] = s.inEnvironmentOnly(rows[i])
 			case strings.Contains(rows[i].Path, "{key}"):
 				rows[i] = s.ofAPerson(rows[i])
+			case strings.Contains(rows[i].Path, "{team}"):
+				rows[i] = s.ofATeam(rows[i])
 			}
 		}
 	}

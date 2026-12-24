@@ -46,8 +46,8 @@ func showAudit(out, problems io.Writer, ns, since string) error {
 		if !e.Checked && e.Who != "" {
 			who += " (not checked)"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", at.Local().Format(time.DateTime), who,
-			show(e.Action), show(e.Env), show(e.What), show(e.Detail), show(e.Outcome))
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", at.Local().Format(time.DateTime), who,
+			show(e.Action), show(e.Env), show(e.Team), show(e.What), show(e.Detail), show(e.Outcome))
 	}
 	if unreadable == 1 {
 		fmt.Fprintln(problems, "1 entry can't be read")

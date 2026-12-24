@@ -63,7 +63,7 @@ func TestApprove(t *testing.T) {
 		"nobody":         {standing(Waiting), "0123456789abcdef0123", "bob", "there is no such person"},
 		"another name":   {standing(Waiting), bob, "rob", "the name of this account is bob now, not rob; look at the list again"},
 		"approved":       {decided, bob, "bob", "bob was approved by alice on 2030-05-01T00:00:00Z"},
-		"blocked":        {standing(Blocked), bob, "bob", `bob doesn't wait: the state is "blocked"`},
+		"blocked":        {standing(Blocked), bob, "bob", "bob was blocked by somebody on 2000-01-02T03:04:05Z; Unblock is the way to let them in again"},
 		"an entry there": {named, bob, "bob", "bob is still named a global admin in configmap admins of ploceus-people, so approving would make them one: remove the entry \"" + bob + "\" there first"},
 	} {
 		if d, ok := c.in.Objects["person-"+Key(GitHub, "1001")]; ok {

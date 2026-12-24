@@ -317,7 +317,7 @@ func TestFromAskingToApproved(t *testing.T) {
 	if status, body := in.me(eve); status != 200 || body != `{"login":"eve"}` {
 		t.Error("after the approval", status, body)
 	}
-	const only = "only a global admin may see and decide who is let in\n"
+	const only = "only a global admin may see and decide who is let in, and about teams\n"
 	if status, body := approve(eve, "2", "bob"); status != 403 || body != only {
 		t.Error("approved without being admin", status, body)
 	}
@@ -327,6 +327,43 @@ func TestFromAskingToApproved(t *testing.T) {
 	in.waits(bob, "bob")
 	if status, body := approve(alice, "666", "eve"); status != 400 || !strings.HasPrefix(body, "eve was approved by alice on 2") {
 		t.Error("twice", status, body)
+	}
+}
+
+// Catches: a team that the server can't make, pick or approve for, or an approval that doesn't give the role that the
+// page then shows.
+func TestATeamFromAskingToMember(t *testing.T) {
+	in := installed(t, admin())
+	alice := in.signIn("alice:1001")
+	post := func(session, path, body string) (int, string) { return in.as(session, "POST", here, path, body) }
+	key := func(number string) string { return people.Key(in.issuer, number) }
+	if status, body := post(alice, "/api/teams/blue", `{"action":"make","person":"`+key("1001")+`","login":"alice"}`); status != 200 {
+		t.Fatal(status, body)
+	}
+	eve := in.signIn("eve:666")
+	if status, body := in.me(eve); status != 200 || !strings.Contains(body, `"teams":["blue"]`) || strings.Contains(body, "alice") {
+		t.Fatal(status, body)
+	}
+	// Catches: a pick that takes a place in the ring of the log, or that the output says nothing of.
+	logged := len(in.ring.entries)
+	if status, body := post(eve, "/api/me", `{"team":"blue"}`); status != 200 {
+		t.Fatal(status, body)
+	}
+	if len(in.ring.entries) != logged || !strings.Contains(in.out.String(), `"action":"team"`) {
+		t.Error(in.ring.entries, in.out)
+	}
+	if status, body := post(alice, "/api/people/"+key("666"), `{"action":"approve","login":"eve"}`); status != 400 || body != "eve asked for team blue meanwhile; look at the list again\n" {
+		t.Fatal(status, body)
+	}
+	if status, body := post(alice, "/api/people/"+key("666"), `{"action":"approve","login":"eve","team":"blue"}`); status != 200 {
+		t.Fatal(status, body)
+	}
+	// Catches: a second team that takes the place of the first.
+	if status, body := post(alice, "/api/teams/green", `{"action":"make","person":"`+key("666")+`","login":"eve"}`); status != 200 {
+		t.Fatal(status, body)
+	}
+	if status, body := in.me(eve); status != 200 || body != `{"login":"eve","teams":["blue","green"]}` {
+		t.Error(status, body)
 	}
 }
 
@@ -470,7 +507,7 @@ func (in *installation) decide(session, action, number, login string) (int, stri
 
 // open are the rows of the API that a session, of anybody or of nobody, doesn't get 401 for.
 func (in *installation) open(session string) (rows []string) {
-	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1", "{key}", strings.Repeat("0", 20))
+	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1", "{key}", strings.Repeat("0", 20), "{team}", "blue")
 	for _, r := range in.service().Routes() {
 		body := ""
 		if r.Method == http.MethodPost {

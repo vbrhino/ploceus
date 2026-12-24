@@ -38,6 +38,9 @@ func TestTransitions(t *testing.T) {
 	const day = 24 * time.Hour
 	const expired = "this request has expired; they can sign in again"
 	bob := Key(GitHub, "2")
+	// Catches: "doesn't wait", which says neither who blocked nor what helps.
+	const lockedOut = "n2 was blocked by somebody on 2000-01-02T03:04:05Z; Unblock is the way to let them in again"
+	mistyped := `n2 has the state "Blocked" in configmap person-` + bob + ` of ploceus-people, which means nothing; correct it first`
 	for name, c := range map[string]struct {
 		state string
 		age   time.Duration
@@ -50,10 +53,8 @@ func TestTransitions(t *testing.T) {
 		"refused long ago": {Refused, 15 * day, expired, expired, expired, expired, "asks"},
 		"approved": {Approved, 15 * day, "n2 was approved by somebody on 2000-01-02T03:04:05Z",
 			"n2 was approved by somebody on 2000-01-02T03:04:05Z", Blocked, `n2 isn't blocked: the state is "approved"`, Approved},
-		"blocked": {Blocked, 400 * day, `n2 doesn't wait: the state is "blocked"`, `n2 doesn't wait: the state is "blocked"`,
-			"n2 was blocked by somebody on 2000-01-02T03:04:05Z", Approved, "no"},
-		"a typo": {"Blocked", 0, `n2 doesn't wait: the state is "Blocked"`, `n2 doesn't wait: the state is "Blocked"`,
-			`n2 doesn't wait: the state is "Blocked"`, `n2 isn't blocked: the state is "Blocked"`, "no"},
+		"blocked": {Blocked, 400 * day, lockedOut, lockedOut, "n2 was blocked by somebody on 2000-01-02T03:04:05Z", Approved, "no"},
+		"a typo":  {"Blocked", 0, mistyped, mistyped, mistyped, `n2 isn't blocked: the state is "Blocked"`, "no"},
 	} {
 		for action, want := range map[string]string{Approve: c.approve, Refuse: c.refuse, Block: c.block, Unblock: c.unblock} {
 			k, state, _ := fake(t, aged(c.state, c.age))
@@ -118,7 +119,7 @@ func admins2(state string) cluster {
 // another provider, or two block each other at once; a block that leaves the right of admin for an unblock to bring back.
 func TestOneAdminRemains(t *testing.T) {
 	alice, bob := Key(GitHub, "1001"), Key(GitHub, "2")
-	const only = "n1001 is the only global admin; name another admin first"
+	const only = "you are the only global admin; a cluster admin names another one with: ploceus people add <name> --admin"
 	foreign := standing(Approved)
 	name, o := person(other, "7", Approved)
 	foreign.Objects[name] = o
@@ -178,16 +179,27 @@ func TestABlockRemovesAnyEntry(t *testing.T) {
 	}
 }
 
-// Catches: who blocks themselves, and whose own sign-in comes in between: out of the admins and never blocked.
-func TestBlockingYourselfIsFinished(t *testing.T) {
-	alice := Key(GitHub, "1001")
+// Catches: who blocks themselves and is stopped between the two writes: no admin any more, so nobody who can finish it.
+func TestNobodyBlocksThemselves(t *testing.T) {
+	k, state, _ := fake(t, admins2(Approved))
+	err := Decide(k, byAlice(Block, Key(GitHub, "1001"), "n1001"), now)
+	if err == nil || err.Error() != "you can't block yourself; ask another admin" || state().Writes != 0 {
+		t.Error(err, state().Writes)
+	}
+}
+
+// Catches: a patch of admins without the version that was read, so that who was taken out meanwhile still blocks, and
+// nobody is left.
+func TestABlockReadsAdminsAgain(t *testing.T) {
+	bob := Key(GitHub, "2")
 	c := admins2(Approved)
-	name, o := person(GitHub, "1001", Approved)
-	o.Version = 2
-	c.Meanwhile = map[int]map[string]stored{2: {name: o}}
+	without := admins("2")
+	without.Version = 2
+	c.Meanwhile = map[int]map[string]stored{1: {kindAdmins: without}}
 	k, state, _ := fake(t, c)
-	if err := Decide(k, byAlice(Block, alice, "n1001"), now); err != nil || state().Objects[name].Data["state"] != Blocked {
-		t.Error(err, state().Objects[name].Data)
+	err := Decide(k, byAlice(Block, bob, "n2"), now)
+	if err == nil || err.Error() != OnlyAdmins || state().Objects["person-"+bob].Data["state"] != Approved || len(state().Objects[kindAdmins].Data) != 1 {
+		t.Error(err, state().Objects["person-"+bob].Data, state().Objects[kindAdmins].Data)
 	}
 }
 
@@ -339,6 +351,33 @@ func TestTheObjectThatIsRemovedIsTheOneThatWasRead(t *testing.T) {
 		if _, there := state().Objects[gone]; err != nil || token == "" || !there || state().Writes != 2 {
 			t.Errorf("%s: %v, there %v, %d writes", what, err, there, state().Writes)
 		}
+	}
+}
+
+// Catches: a block that waits while expired requests are removed, one call after another.
+func TestTheLockIsFreeWhileExpiredRequestsGo(t *testing.T) {
+	c := expiredToo(2)
+	c.Hold = "delete"
+	k, state, _ := fake(t, c)
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewSession(k, GitHub, "900", "eve", true, now)
+		done <- err
+	}()
+	held := held(t)
+	other := make(chan error, 1)
+	go func() { other <- Change(k, func(Directory) ([]Write, error) { return nil, nil }) }()
+	select {
+	case err := <-other:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("the lock is held while an expired request is removed")
+	}
+	held()
+	if err := <-done; err != nil || len(state().Objects) != 5 {
+		t.Error(err, len(state().Objects))
 	}
 }
 
