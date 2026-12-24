@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 
 	"github.com/vbrhino/ploceus/internal/kube"
 )
@@ -56,6 +57,30 @@ func sleepOnce(k kube.Cluster, guard func() bool) (int, error) {
 		}
 	}
 	return changed, errors.Join(failures...)
+}
+
+func Restart(out io.Writer, name, ns string) error {
+	k, err := kube.Developer(ns)
+	if err != nil {
+		return err
+	}
+	return RestartIn(out, k, name)
+}
+
+// RestartIn restarts a workload with a cluster that the caller opened, and so with its time limit.
+func RestartIn(out io.Writer, k kube.Cluster, name string) error {
+	all, err := k.Workloads()
+	if err != nil {
+		return err
+	}
+	for _, w := range all {
+		if w.Metadata.Name == name {
+			text, err := k.Run(nil, "rollout", "restart", strings.ToLower(w.Kind)+"/"+name)
+			fmt.Fprint(out, text)
+			return errors.Join(err, k.Touch())
+		}
+	}
+	return fmt.Errorf("no workload %q in %s", name, k.NS)
 }
 
 // Janitor runs in the cluster. Anything it cannot read or parse is left alone.

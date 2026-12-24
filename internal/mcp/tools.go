@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/vbrhino/ploceus/internal/checkout"
 	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/lifetime"
@@ -172,7 +173,7 @@ func open(ns string) (kube.Cluster, error) {
 }
 
 func catalog(in inCatalog) (catalogAnswer, error) {
-	items, err := deploy.Catalog()
+	items, err := checkout.Catalog()
 	a := catalogAnswer{Repositories: []repository{}}
 	for _, i := range items {
 		if strings.Contains(strings.ToLower(i.Name), strings.ToLower(in.Search)) {
@@ -332,7 +333,7 @@ func restart(in inWorkload) (restartAnswer, error) {
 	if err != nil {
 		return restartAnswer{}, err
 	}
-	err = deploy.RestartIn(io.Discard, k, in.Workload)
+	err = lifetime.RestartIn(io.Discard, k, in.Workload)
 	// Not known: a restart also writes the activity, and that being gone says nothing about the workload.
 	if err != nil && strings.HasPrefix(err.Error(), "no workload") {
 		err = notRestartable(k, in.Workload)

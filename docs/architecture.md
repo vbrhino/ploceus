@@ -8,7 +8,8 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 
 | Runs | Role | Files |
 |---|---|---|
-| On your machine | command line | `cmd/ploceus`, `internal/deploy` (deploy, push, destroy), `internal/lifetime` |
+| On your machine | command line | `cmd/ploceus`, `internal/deploy` (deploy, destroy), `internal/lifetime` |
+| | checkouts | `internal/checkout`: the catalog, branches, deploying a ref, push, the deploys the web UI starts |
 | | web UI, MCP server | `internal/ui` (its page in `static/`), `internal/mcp` |
 | | API | `internal/api`: every path of [the API](api.md) and what it does; MCP describes its tools with it. The API and MCP read an environment with `internal/view` |
 | | connection to the cluster | `internal/laptop` (connect, run, replace), with its helper processes guard and reaper |
@@ -17,7 +18,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | webhook | `internal/webhook` |
 | | relay, one per replaced service | `internal/relay` (both ends of its protocol) |
 
-In `internal/deploy`: what is read from a repository (manifest, catalog), the infra chart (infra, shared infra), when a deploy is ready, how the last deploy ended, where its time went, and whether a source was built before. Which infra a service waits for: `internal/wake`.
+In `internal/deploy`: what is read from a repository (manifest), the infra chart (infra, shared infra), when a deploy is ready, how the last deploy ended, where its time went, and whether a source was built before. Which infra a service waits for: `internal/wake`.
 
 Shared by all of these: `internal/config` (settings), `internal/kube` (calling `kubectl`, what it reads, annotation keys, the state in ConfigMaps), `internal/lease` (the plan of both sides of a replaced service), `internal/stop` (a command was asked to stop). Shared by tests: `internal/kubetest` (a fake `kubectl` and port-forward).
 
@@ -33,6 +34,7 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 8. **The least permissions.** They are in [platform/](../platform) and, for an environment, in [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). A test guards them.
 9. **Few dependencies.** The standard library first. A new module needs a reason in the pull request.
 10. **The API is one table.** A new path or action is a row in `Routes`, and [api.md](api.md) is written from it.
+11. **The API runs without a laptop.** What needs the machine of a person is in `internal/laptop` or `internal/checkout`, behind `api.Laptop`, and only `cmd/ploceus` and `internal/mcp` import them. A test keeps `internal/api` and `internal/ui` free of both.
 
 ## Tests
 

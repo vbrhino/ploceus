@@ -83,7 +83,7 @@ func TestOneDeployOfARepositoryAtATime(t *testing.T) {
 			switch {
 			case err == nil:
 				won = append(won, a)
-			case !strings.Contains(err.Error(), "another deploy of shop runs in alpha (main abc, since 2001-"):
+			case !errors.Is(err, ErrRunning) || !strings.Contains(err.Error(), "another deploy of shop runs in alpha (main abc, since 2001-"):
 				t.Error(err)
 			}
 		})
@@ -178,7 +178,7 @@ func TestTheRecordSaysWhenTheInfraFailed(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			err := Run(dir, "alpha", Options{})
+			err := Run(Source{Dir: dir}, "alpha")
 			if got := kube.ParseAttempt(f.entry("shop")); err == nil || !f.flagged("ran") || got.Ended == "" || got.Infra != c.want {
 				t.Errorf("%v: %+v", err, got)
 			}
@@ -198,7 +198,7 @@ func TestATakenOverDeployAppliesNothing(t *testing.T) {
 	a := mustBegin(t, f, "abc")
 	defer a.end(nil)
 	f.meanwhile(`{"id":"another","commit":"new"}`) // written when the deploy records its activity
-	if err := m.deployTo(f.k, "abc", Options{}, a); !errors.Is(err, stop.ErrStopped) || f.flagged("ran") || !asked.Load() {
+	if err := m.deployTo(f.k, Source{Commit: "abc"}, a); !errors.Is(err, stop.ErrStopped) || f.flagged("ran") || !asked.Load() {
 		t.Errorf("%v, ran %v", err, f.flagged("ran"))
 	}
 }
@@ -208,7 +208,7 @@ func TestACancelledDeployWakesNothing(t *testing.T) {
 	f := fakeCluster(t)
 	stops(t).Store(true)
 	dir := deployable(t, f)
-	if err := Run(dir, "alpha", Options{}); !errors.Is(err, stop.ErrStopped) || strings.Contains(f.calls(), "patch configmap "+kube.Activity) {
+	if err := Run(Source{Dir: dir}, "alpha"); !errors.Is(err, stop.ErrStopped) || strings.Contains(f.calls(), "patch configmap "+kube.Activity) {
 		t.Errorf("%v\n%s", err, f.calls())
 	}
 }
@@ -240,58 +240,6 @@ func TestNoDeployBeginsWithoutTheCluster(t *testing.T) {
 	}
 }
 
-// locked takes the output of a push while the test reads it.
-type locked struct {
-	mu   sync.Mutex
-	text strings.Builder
-}
-
-func (l *locked) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.text.Write(p)
-}
-
-func (l *locked) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.text.String()
-}
-
-// Catches: a watch that drops the commit of a refused deploy, or says so at every try.
-func TestAWatchPushesTheCommitThatHadToWait(t *testing.T) {
-	f := fakeCluster(t)
-	asked := stops(t)
-	dir := deployable(t, f)
-	var head string
-	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "v1"}, {"rev-parse", "HEAD"}} {
-		out, err := git(dir, args...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		head = out
-	}
-	was := busyPause
-	busyPause = 10 * time.Millisecond
-	t.Cleanup(func() { busyPause = was })
-	holder := mustBegin(t, f, "abc")
-	said := &locked{}
-	done := make(chan error, 1)
-	go func() { done <- Push(said, dir, "alpha", true) }()
-	waitFor(t, func() bool { return strings.Contains(said.String(), "this commit follows") })
-	tries := strings.Count(f.calls(), "--dry-run=server")
-	waitFor(t, func() bool { return strings.Count(f.calls(), "--dry-run=server") > tries+1 })
-	holder.end(nil)
-	waitFor(t, func() bool { return strings.Contains(said.String(), "waiting for the next commit") })
-	asked.Store(true)
-	if err := <-done; err != nil {
-		t.Error(err)
-	}
-	if got := kube.ParseAttempt(f.entry("shop")); got.Commit != head || got.Ended == "" || strings.Count(said.String(), "this commit follows") != 1 {
-		t.Errorf("%+v\n%s", got, said)
-	}
-}
-
 // Catches: a deploy that is refused empties the log of the one that runs.
 func TestARefusedDeployLeavesTheLog(t *testing.T) {
 	f := fakeCluster(t)
@@ -305,7 +253,7 @@ func TestARefusedDeployLeavesTheLog(t *testing.T) {
 	}
 	a := mustBegin(t, f, "abc")
 	defer a.end(nil)
-	err := Run(dir, "alpha", Options{})
+	err := Run(Source{Dir: dir}, "alpha")
 	if left, _ := os.ReadFile(log); err == nil || !strings.Contains(err.Error(), "another deploy of shop") || string(left) != "==> Build\n" {
 		t.Errorf("%v: %q", err, left)
 	}

@@ -18,7 +18,8 @@ import (
 
 var NamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
 
-func inCluster() bool { return os.Getenv("KUBERNETES_SERVICE_HOST") != "" }
+// InCluster tells whether this program runs in the cluster.
+func InCluster() bool { return os.Getenv("KUBERNETES_SERVICE_HOST") != "" }
 
 // Cluster talks to the API server with one identity: a developer (namespace) or the admin.
 type Cluster struct {
@@ -28,8 +29,11 @@ type Cluster struct {
 
 func Admin() (Cluster, error) { return open("admin", "") }
 
+// EnvironmentName tells whether ns can be an environment. "admin" never is one: its credentials are those of the admin.
+func EnvironmentName(ns string) bool { return NamePattern.MatchString(ns) && ns != "admin" }
+
 func Developer(ns string) (Cluster, error) {
-	if !NamePattern.MatchString(ns) {
+	if !EnvironmentName(ns) {
 		return Cluster{}, fmt.Errorf("invalid or missing namespace %q (use -n)", ns)
 	}
 	return open(ns, ns)
@@ -37,7 +41,7 @@ func Developer(ns string) (Cluster, error) {
 
 // open refuses every API server that is not on this machine.
 func open(identity, ns string) (Cluster, error) {
-	if inCluster() {
+	if InCluster() {
 		return Cluster{NS: ns}, nil
 	}
 	k := Cluster{Config: filepath.Join(config.Home(), identity+".yaml"), NS: ns}

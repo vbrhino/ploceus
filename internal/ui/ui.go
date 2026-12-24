@@ -4,13 +4,11 @@ package ui
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
-	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/api"
@@ -19,19 +17,12 @@ import (
 //go:embed static
 var uiFiles embed.FS
 
-func Serve(addr string) error {
+// Serve serves until ctx ends.
+func Serve(ctx context.Context, addr string, service *api.Service) error {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil || host != "127.0.0.1" {
 		return fmt.Errorf("the UI only listens on 127.0.0.1, not %q", addr)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	service := api.New(ctx, exe)
-	defer service.Close()
 	pages, err := handler(addr, service)
 	if err != nil {
 		return err
@@ -39,11 +30,10 @@ func Serve(addr string) error {
 	fmt.Printf("Ploceus UI: http://%s\n", addr)
 	server := &http.Server{Addr: addr, Handler: pages, ReadHeaderTimeout: 5 * time.Second}
 	go func() { <-ctx.Done(); server.Close() }()
-	err = server.ListenAndServe()
-	if ctx.Err() != nil {
-		return nil
+	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
 	}
-	return err
+	return nil
 }
 
 // handler is everything the UI serves: the page and the API, behind the guard.

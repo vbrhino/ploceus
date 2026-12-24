@@ -1,0 +1,52 @@
+package api
+
+// Laptop is what only the machine of the person who asks can do. The server has none.
+type Laptop interface {
+	Catalog() ([]Item, error) // with why one can't be deployed from here
+	Branches(repo string) ([]string, error)
+	Local(ns string) Local
+	Connect(ns string, on bool) error
+	// Start runs a deploy or a destroy of a repository in a process of its own, with extra arguments. It gives the id of the job.
+	Start(ns, repo, kind string, extra ...string) (string, error)
+	Jobs() []Job
+	JobLog(id string, from int) (JobLog, error)
+	DeployLog(ns, repo string) string // empty when there was none here
+}
+
+// Item is one repository of the catalog.
+type Item struct {
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Owner       string   `json:"owner"`
+	Repository  string   `json:"repository"`
+	Needs       []string `json:"needs"`
+	Version     string   `json:"version"`
+	Blocker     string   `json:"blocker"`
+}
+
+// Local says which services are on localhost, and whether this UI or a command in a terminal keeps them there.
+type Local struct {
+	On    bool           `json:"on"`
+	Here  bool           `json:"here"`
+	Ports map[string]int `json:"ports"`
+}
+
+// Job is one deploy or removal, without its output.
+type Job struct {
+	ID      string `json:"id"`
+	Repo    string `json:"repo"`
+	NS      string `json:"ns"`
+	Kind    string `json:"kind" enum:"deploy,destroy"`
+	Running bool   `json:"running"`
+	Failed  bool   `json:"failed"`
+	Started string `json:"started" doc:"only of a deploy"`
+	Began   bool   `json:"began" doc:"the deploy got far enough for the environment to remember it"`
+}
+
+// JobLog is the output of a job from a position on.
+type JobLog struct {
+	Running bool   `json:"running"`
+	Failed  bool   `json:"failed"`
+	Next    int    `json:"next" doc:"give this as from"`
+	Text    string `json:"text"`
+}

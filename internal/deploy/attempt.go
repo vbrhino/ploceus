@@ -20,7 +20,8 @@ var beatEvery = 30 * time.Second // tests beat faster
 // Tests replace both: the flag behind them can't be reset.
 var askToStop, stopAsked = stop.Ask, stop.Asked
 
-var errRunning = errors.New("another deploy")
+// ErrRunning is in the error of a deploy that another one of the repository keeps out.
+var ErrRunning = errors.New("another deploy")
 
 var errOvertaken = errors.New("another deploy or a destroy of this repository came after it")
 
@@ -91,7 +92,7 @@ func (a *attempt) start() error {
 	}
 	if running != nil {
 		return fmt.Errorf("%w of %s runs in %s (%s, since %s); wait until it ends. One that was killed lets go within 2 minutes",
-			errRunning, a.repo, a.k.NS, version(running.Ref, running.Commit), running.Started)
+			ErrRunning, a.repo, a.k.NS, version(running.Ref, running.Commit), running.Started)
 	}
 	a.written = entry
 	return nil

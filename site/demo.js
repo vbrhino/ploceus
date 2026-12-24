@@ -104,7 +104,7 @@ function tick(env) {
 /* A job is a list of [seconds to wait, line or action]. An action that returns false is tried again. */
 function start(env, name, kind, todo, attempt) {
   if (jobs.some(j => j.running && j.repo === name && j.ns === env.name)) throw new Error("this repo already has a running job here");
-  const job = { id: jobs.length + 1, repo: name, ns: env.name, kind, running: true, failed: false, text: "", at: Date.now(), started: iso(Date.now()), marks: [], todo };
+  const job = { id: String(jobs.length + 1), repo: name, ns: env.name, kind, running: true, failed: false, text: "", at: Date.now(), started: iso(Date.now()), marks: [], todo };
   jobs.push(job);
   if (kind === "deploy") env.deploys[name] = { state: "running", reason: "", applied: false, commit: "", ref: "", started: iso(Date.now()), ended: "", ...attempt };
   return { id: job.id };
@@ -150,7 +150,7 @@ function deploy(env, r, ref) {
     return start(env, r.name, "deploy", todo, attempt);
   }
   const job = start(env, r.name, "deploy", todo, attempt);
-  // As internal/deploy/deploy.go: checking out is a step, but not in the log, which doesn't exist yet.
+  // As internal/checkout: checking out is a step, but not in the log, which doesn't exist yet.
   if (ref) {
     jobs[job.id - 1].marks.push(["Check out", rounded(Date.now(), 100)]);
     todo[0][0] = 0.8;

@@ -93,7 +93,7 @@ func read(rows []Route, r *http.Request) (call, error) {
 		return rows[0].read(r, nil)
 	}
 	invalid := Problem{http.StatusBadRequest, "invalid request"}
-	if ns := r.PathValue("ns"); ns != "" && !kube.NamePattern.MatchString(ns) {
+	if ns := r.PathValue("ns"); ns != "" && !kube.EnvironmentName(ns) {
 		return nil, invalid
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))

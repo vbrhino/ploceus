@@ -3,45 +3,23 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 
-	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/kube"
-	"github.com/vbrhino/ploceus/internal/laptop"
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/view"
 	"github.com/vbrhino/ploceus/internal/wake"
 )
 
-// Service does what the routes ask, and holds what lasts longer than one request.
+// Service does what the routes ask.
 type Service struct {
-	exe   string // deploy and destroy run in a process of their own
-	ctx   context.Context
-	mu    sync.Mutex
-	jobs  []*job
-	links map[string]func() // environments kept on localhost, with how to end that
-}
-
-// New gives a service whose connections to environments live as long as ctx. Close ends them.
-func New(ctx context.Context, exe string) *Service {
-	return &Service{exe: exe, ctx: ctx, links: map[string]func(){}}
-}
-
-func (s *Service) Close() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, end := range s.links {
-		end()
-	}
+	Laptop Laptop // nil where there is no machine of a person: the server in the cluster
 }
 
 // Routes is every path of the API.
@@ -52,7 +30,7 @@ func (s *Service) Routes() []Route {
 		return Route{Method: http.MethodPost, Path: environment, Action: action, About: about, Changes: true}
 	}
 	onLaptop := func(r Route) Route { r.Laptop = true; return r }
-	return []Route{
+	rows := []Route{
 		route(get("/api/catalog", "Repositories that can be deployed"), s.catalog),
 		route(onLaptop(get("/api/branches", "Branches of a repository")), s.branches),
 		route(get("/api/environments", "All environments"), s.environments),
@@ -74,6 +52,25 @@ func (s *Service) Routes() []Route {
 		route(post("delete", "Delete the environment; confirm repeats its name"), s.remove),
 		route(get("/api/jobs", "Deploys and removals started here"), s.listJobs),
 		route(get("/api/jobs/{id}", "Output of one job from a position on"), s.jobLog),
+	}
+	if s.Laptop == nil {
+		for i := range rows {
+			if rows[i].Laptop {
+				rows[i].read = elsewhere(rows[i].Action)
+			}
+		}
+	}
+	return rows
+}
+
+// elsewhere refuses what needs a laptop, before its input is read, and says what to do there.
+func elsewhere(action string) func(*http.Request, json.RawMessage) (call, error) {
+	return func(r *http.Request, _ json.RawMessage) (call, error) {
+		command := "ploceus ui"
+		if action == "connect" {
+			command = "ploceus connect -n " + r.PathValue("ns")
+		}
+		return nil, Problem{http.StatusConflict, "this works only on your own machine: " + command}
 	}
 }
 
@@ -137,21 +134,14 @@ type inDelete struct {
 }
 
 type inJob struct {
-	ID   int `path:"id" json:"-"`
-	From int `query:"from" json:"-"`
+	ID   string `path:"id" json:"-"`
+	From int    `query:"from" json:"-"`
 }
 
 // Environment is an environment as the page shows it.
 type Environment struct {
 	view.Environment
-	Local Local `json:"local"`
-}
-
-// Local says which services are on localhost, and whether this UI or a command in a terminal keeps them there.
-type Local struct {
-	On    bool           `json:"on"`
-	Here  bool           `json:"here"`
-	Ports map[string]int `json:"ports"`
+	Local *Local `json:"local,omitempty"` // left out without a laptop: it can't be connected there
 }
 
 // Output is what the command line would print.
@@ -161,33 +151,35 @@ type Output struct {
 
 // Started names the job that does the work.
 type Started struct {
-	ID int `json:"id"`
+	ID string `json:"id"`
 }
 
 // Empty is the answer that has nothing to tell.
 type Empty struct{}
 
-func (s *Service) catalog(context.Context, None) ([]deploy.Item, error) { return deploy.Catalog() }
+// catalog is empty without a laptop: the page asks it before it knows where it is.
+func (s *Service) catalog(context.Context, None) ([]Item, error) {
+	if s.Laptop == nil {
+		return []Item{}, nil
+	}
+	return s.Laptop.Catalog()
+}
 
-func findItem(name string) (deploy.Item, error) {
-	items, err := deploy.Catalog()
+func (s *Service) findItem(name string) (Item, error) {
+	items, err := s.Laptop.Catalog()
 	if err != nil {
-		return deploy.Item{}, err
+		return Item{}, err
 	}
 	for _, i := range items {
 		if i.Name == name {
 			return i, nil
 		}
 	}
-	return deploy.Item{}, fmt.Errorf("%q is not in the catalog", name)
+	return Item{}, fmt.Errorf("%q is not in the catalog", name)
 }
 
 func (s *Service) branches(_ context.Context, in inRepo) ([]string, error) {
-	item, err := findItem(in.Repo)
-	if err != nil {
-		return nil, err
-	}
-	return deploy.Branches(item.Dir), nil
+	return s.Laptop.Branches(in.Repo)
 }
 
 func (s *Service) environments(context.Context, None) ([]view.Summary, error) {
@@ -204,8 +196,12 @@ func (s *Service) environment(_ context.Context, in inEnvironment) (Environment,
 		return Environment{}, err
 	}
 	e, err := view.Read(k)
-	c := laptop.ReadConnection(k.NS)
-	return Environment{e, Local{On: c.Alive(), Here: c.PID == os.Getpid(), Ports: c.Ports}}, err
+	answer := Environment{Environment: e}
+	if s.Laptop != nil {
+		local := s.Laptop.Local(k.NS)
+		answer.Local = &local
+	}
+	return answer, err
 }
 
 func (s *Service) logs(_ context.Context, in inLogs) (Output, error) {
@@ -231,14 +227,13 @@ func (s *Service) yaml(_ context.Context, in inYAML) (Output, error) {
 
 // deployLog returns the last deploy of a repo, also when it was started from the command line.
 func (s *Service) deployLog(_ context.Context, in inDeployLog) (Output, error) {
-	if !kube.NamePattern.MatchString(in.NS) {
+	if !kube.EnvironmentName(in.NS) {
 		return Output{}, Problem{http.StatusBadRequest, "unknown namespace"}
 	}
-	raw, err := os.ReadFile(deploy.LogFile(in.NS, in.Repo))
-	if err != nil {
-		raw = nil
+	if s.Laptop == nil {
+		return Output{}, nil
 	}
-	return Output{string(raw)}, nil
+	return Output{s.Laptop.DeployLog(in.NS, in.Repo)}, nil
 }
 
 // output runs what a command does and keeps what it prints, also in front of its error.
@@ -291,55 +286,20 @@ func (s *Service) restart(_ context.Context, in inRestart) (Output, error) {
 	if !kube.NamePattern.MatchString(in.Workload) {
 		return Output{}, Problem{http.StatusBadRequest, "invalid workload"}
 	}
-	return output(func(out io.Writer) error { return deploy.Restart(out, in.Workload, in.NS) })
+	return output(func(out io.Writer) error { return lifetime.Restart(out, in.Workload, in.NS) })
 }
 
 // link puts an environment on localhost for as long as the UI runs, or ends that. Services that sleep follow once awake.
 func (s *Service) link(on bool) func(context.Context, inEnvironment) (Empty, error) {
-	return func(_ context.Context, in inEnvironment) (Empty, error) { return Empty{}, s.connect(in.NS, on) }
-}
-
-func (s *Service) connect(ns string, on bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	end := s.links[ns]
-	if !on {
-		if end == nil {
-			return errors.New("this connection was made in a terminal; end it there with Ctrl-C")
-		}
-		delete(s.links, ns)
-		end()
-		return nil
-	}
-	if end != nil {
-		return nil
-	}
-	k, err := kube.Developer(ns)
-	if err != nil {
-		return err
-	}
-	if _, err := wake.Request(k, ""); err != nil {
-		return err
-	}
-	if laptop.ReadConnection(ns).Alive() {
-		return nil
-	}
-	_, end, err = laptop.Open(k, s.ctx, os.Stderr, nil)
-	if err == nil {
-		s.links[ns] = end
-	}
-	return err
+	return func(_ context.Context, in inEnvironment) (Empty, error) { return Empty{}, s.Laptop.Connect(in.NS, on) }
 }
 
 func (s *Service) remove(_ context.Context, in inDelete) (Output, error) {
 	if in.Confirm != in.NS {
 		return Output{}, Problem{http.StatusBadRequest, "type the name of the environment to confirm"}
 	}
-	s.mu.Lock()
-	linked := s.links[in.NS] != nil
-	s.mu.Unlock()
-	if linked {
-		_ = s.connect(in.NS, false)
+	if s.Laptop != nil {
+		_ = s.Laptop.Connect(in.NS, false) // what this UI keeps on localhost; it refuses when it keeps nothing
 	}
 	return output(func(out io.Writer) error { return lifetime.Delete(out, in.NS, true) })
 }
@@ -348,133 +308,47 @@ func (s *Service) destroy(_ context.Context, in inDestroy) (Started, error) {
 	if in.Confirm != in.Repo || strings.HasPrefix(in.Repo, "-") {
 		return Started{}, Problem{http.StatusBadRequest, "confirm the repo to destroy"}
 	}
-	return s.start(in.NS, in.Repo, "destroy", "destroy", in.Repo, "-n", in.NS)
+	return s.start(in.NS, in.Repo, "destroy")
 }
 
 func (s *Service) deploy(_ context.Context, in inDeploy) (Started, error) {
-	item, err := findItem(in.Repo)
+	item, err := s.findItem(in.Repo)
 	if err != nil {
 		return Started{}, Problem{http.StatusNotFound, err.Error()}
 	}
 	if item.Blocker != "" {
 		return Started{}, Problem{http.StatusConflict, item.Blocker}
 	}
-	args := []string{"deploy", item.Dir, "-n", in.NS}
+	var extra []string
 	if in.Ref != "" {
-		if !slices.Contains(deploy.Branches(item.Dir), in.Ref) {
+		branches, err := s.Laptop.Branches(in.Repo)
+		if err != nil {
+			return Started{}, err
+		}
+		if !slices.Contains(branches, in.Ref) {
 			return Started{}, Problem{http.StatusBadRequest, "unknown branch"}
 		}
-		args = append(args, "--ref", in.Ref)
+		extra = []string{"--ref", in.Ref}
 	}
-	return s.start(in.NS, in.Repo, "deploy", args...)
+	return s.start(in.NS, in.Repo, "deploy", extra...)
 }
 
-// job is one deploy or removal started here.
-type job struct {
-	ID      int
-	Repo    string
-	NS      string
-	Kind    string
-	Running bool
-	Failed  bool
-	started string // by the clock of the cluster, else by ours
-	mu      sync.Mutex
-	log     bytes.Buffer
+func (s *Service) start(ns, repo, kind string, extra ...string) (Started, error) {
+	id, err := s.Laptop.Start(ns, repo, kind, extra...)
+	return Started{id}, err
 }
 
-func (j *job) Write(p []byte) (int, error) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.log.Write(p)
-}
-
-// start runs one background job per repo and namespace at a time.
-func (s *Service) start(ns, repo, kind string, args ...string) (Started, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, j := range s.jobs {
-		j.mu.Lock()
-		busy := j.Running && j.Repo == repo && j.NS == ns
-		j.mu.Unlock()
-		if busy {
-			return Started{}, Problem{http.StatusConflict, "this repo already has a running job here"}
-		}
-	}
-	j := &job{ID: len(s.jobs) + 1, Repo: repo, NS: ns, Kind: kind, Running: true}
-	s.jobs = append(s.jobs, j)
-	go func() {
-		if kind == "deploy" {
-			j.stamp()
-		}
-		cmd := exec.Command(s.exe, args...)
-		cmd.Stdout, cmd.Stderr = j, j
-		err := cmd.Run()
-		j.mu.Lock()
-		j.Running, j.Failed = false, err != nil
-		j.mu.Unlock()
-	}()
-	return Started{j.ID}, nil
-}
-
-// stamp notes when the job started, to compare with the start of the deploy the environment remembers. Without the
-// cluster our own clock does, which can't differ much from that of a cluster on this machine: a later deploy still wins.
-func (j *job) stamp() {
-	now := time.Now()
-	if k, err := kube.Developer(j.NS); err == nil {
-		if theirs, err := k.Time(); err == nil {
-			now = theirs
-		}
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	// The deploy derives its start from a clock of whole seconds and one call to the cluster, so it can come out early.
-	j.started = now.Add(-5 * time.Second).UTC().Format(time.RFC3339)
-}
-
-// Job is one deploy or removal, without its output.
-type Job struct {
-	ID      int    `json:"id"`
-	Repo    string `json:"repo"`
-	NS      string `json:"ns"`
-	Kind    string `json:"kind" enum:"deploy,destroy"`
-	Running bool   `json:"running"`
-	Failed  bool   `json:"failed"`
-	Started string `json:"started" doc:"only of a deploy"`
-	Began   bool   `json:"began" doc:"the deploy got far enough for the environment to remember it"`
-}
-
-// JobLog is the output of a job from a position on.
-type JobLog struct {
-	Running bool   `json:"running"`
-	Failed  bool   `json:"failed"`
-	Next    int    `json:"next" doc:"give this as from"`
-	Text    string `json:"text"`
-}
-
+// listJobs is empty without a laptop, as the page asks for them beside the environments.
 func (s *Service) listJobs(context.Context, None) ([]Job, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	list := []Job{}
-	for _, j := range s.jobs {
-		j.mu.Lock()
-		list = append(list, Job{ID: j.ID, Repo: j.Repo, NS: j.NS, Kind: j.Kind, Running: j.Running, Failed: j.Failed, Started: j.started,
-			Began: bytes.Contains(j.log.Bytes(), []byte("==> "))})
-		j.mu.Unlock()
+	if s.Laptop == nil {
+		return []Job{}, nil
 	}
-	return list, nil
+	return s.Laptop.Jobs(), nil
 }
 
 func (s *Service) jobLog(_ context.Context, in inJob) (JobLog, error) {
-	s.mu.Lock()
-	if in.ID < 1 || in.ID > len(s.jobs) {
-		s.mu.Unlock()
+	if s.Laptop == nil {
 		return JobLog{}, Problem{http.StatusNotFound, "404 page not found"}
 	}
-	j := s.jobs[in.ID-1]
-	s.mu.Unlock()
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	text := j.log.Bytes()
-	from := min(max(in.From, 0), len(text))
-	return JobLog{Running: j.Running, Failed: j.Failed, Next: len(text), Text: string(text[from:])}, nil
+	return s.Laptop.JobLog(in.ID, in.From)
 }

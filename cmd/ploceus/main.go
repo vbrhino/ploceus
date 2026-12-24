@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"slices"
 
+	"github.com/vbrhino/ploceus/internal/checkout"
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/laptop"
@@ -17,7 +18,6 @@ import (
 	"github.com/vbrhino/ploceus/internal/mcp"
 	"github.com/vbrhino/ploceus/internal/relay"
 	"github.com/vbrhino/ploceus/internal/stop"
-	"github.com/vbrhino/ploceus/internal/ui"
 	"github.com/vbrhino/ploceus/internal/wake"
 	"github.com/vbrhino/ploceus/internal/webhook"
 )
@@ -91,9 +91,8 @@ func dispatch(args []string, out io.Writer) error {
 	}
 	off := fs.Bool("off", false, "")
 	yes := fs.Bool("yes", false, "")
-	dep := deploy.Options{}
-	fs.StringVar(&dep.Ref, "ref", "", "")
-	fs.BoolVar(&dep.Build, "build", false, "")
+	ref := fs.String("ref", "", "")
+	build := fs.Bool("build", false, "")
 	untilEOF := fs.Bool("until-eof", false, "")
 	readOnly := fs.Bool("read-only", false, "")
 	version := fs.String("version", "", "")
@@ -157,14 +156,14 @@ func dispatch(args []string, out io.Writer) error {
 		if *untilEOF {
 			stop.WhenClosed(os.Stdin)
 		}
-		return deploy.Run(arg(1), *ns, dep)
+		return checkout.Deploy(arg(1), *ns, *ref, *build)
 	case "push":
-		return deploy.Push(out, arg(1), *ns, *watch)
+		return checkout.Push(out, arg(1), *ns, *watch)
 	case "connect", "run":
 		if *ns == "" {
-			root, err := deploy.RepoRoot("")
+			root, err := checkout.RepoRoot("")
 			if err == nil {
-				*ns, err = deploy.DefaultEnvironment(root)
+				*ns, err = checkout.DefaultEnvironment(root)
 			}
 			if err != nil {
 				return errors.New("which environment? add -n <ns>")
@@ -183,9 +182,9 @@ func dispatch(args []string, out io.Writer) error {
 	case "destroy":
 		return deploy.Destroy(out, arg(1), *ns)
 	case "restart":
-		return deploy.Restart(out, arg(1), *ns)
+		return lifetime.Restart(out, arg(1), *ns)
 	case "ui":
-		return ui.Serve(*addr)
+		return serveUI(*addr)
 	case "mcp":
 		protocol := os.Stdout
 		os.Stdout = os.Stderr // a stray print must not break the protocol

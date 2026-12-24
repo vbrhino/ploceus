@@ -1,4 +1,4 @@
-package deploy
+package checkout
 
 import (
 	"encoding/json"
@@ -12,11 +12,14 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/stop"
 )
 
 var busyPause = 5 * time.Second // between tries of a commit that has to wait; tests are quicker
+
+var stopAsked = stop.Asked // tests replace it: the flag behind it can't be reset
 
 func git(dir string, args ...string) (string, error) {
 	raw, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
@@ -100,7 +103,7 @@ func Push(out io.Writer, dir, ns string, watch bool) error {
 				announce(out, root, ns, head)
 			}
 			err := pushCommit(out, root, ns, head)
-			if watch && errors.Is(err, errRunning) { // it ends by itself, so this commit must not be lost
+			if watch && errors.Is(err, deploy.ErrRunning) { // it ends by itself, so this commit must not be lost
 				if head != waiting {
 					fmt.Fprintf(out, "error: %v\nthis commit follows when that one has ended; Ctrl-C to stop\n", err)
 					waiting = head
@@ -154,7 +157,7 @@ func announce(out io.Writer, root, ns, commit string) {
 
 func pushCommit(out io.Writer, root, ns, commit string) error {
 	started := time.Now()
-	if err := Run(root, ns, Options{Ref: commit, label: branch(root)}); err != nil {
+	if err := send(root, ns, commit, branch(root), false); err != nil {
 		return err
 	}
 	short, _ := git(root, "log", "-1", "--format=%h", commit)

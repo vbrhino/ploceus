@@ -2,19 +2,17 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
 )
 
@@ -38,7 +36,7 @@ func TestTheDescriptionIsTheCode(t *testing.T) {
 	if !started || !ended {
 		t.Fatalf("%s: the lines around the generated part are gone", file)
 	}
-	now := "\n" + Describe(New(t.Context(), "").Routes()) + "\n"
+	now := "\n" + Describe((&Service{}).Routes()) + "\n"
 	if *update {
 		if err := os.WriteFile(file, []byte(before+start+now+end+after), 0o644); err != nil {
 			t.Fatal(err)
@@ -58,7 +56,7 @@ func page(t *testing.T) string {
 
 // Catches: the page asks a path that nobody serves.
 func TestEveryPathIsInTheTable(t *testing.T) {
-	mux := Mux(New(t.Context(), "").Routes())
+	mux := Mux((&Service{}).Routes())
 	// The first argument of api(...): a text, or nsPath(namespace, text). What is put into a text becomes x.
 	call := regexp.MustCompile(`(function )?\bapi\(`)
 	literal := regexp.MustCompile("(\"[^\"]*\"|`[^`]*`)(\\s*\\+)?")
@@ -138,7 +136,7 @@ func nothing(t *testing.T) {
 // Catches: a field of another action, or a misspelt one, that passes without notice.
 func TestOneActionDoesNotAcceptTheInputOfAnother(t *testing.T) {
 	nothing(t)
-	res := ask(New(t.Context(), "false"), "POST", "/api/environments/alpha", `{"action":"sleep","confirm":"x"}`)
+	res := ask(&Service{Laptop: &laptop{}}, "POST", "/api/environments/alpha", `{"action":"sleep","confirm":"x"}`)
 	if res.Code != 400 || !strings.Contains(res.Body.String(), "confirm") {
 		t.Errorf("%d %s", res.Code, res.Body)
 	}
@@ -147,7 +145,7 @@ func TestOneActionDoesNotAcceptTheInputOfAnother(t *testing.T) {
 // Catches: every refusal becomes 502, and nobody can tell a mistake from a broken cluster.
 func TestAProblemKeepsItsStatus(t *testing.T) {
 	nothing(t)
-	s := New(t.Context(), "false")
+	s := &Service{Laptop: &laptop{}}
 	for _, c := range []struct {
 		method, path, body string
 		status             int
@@ -157,7 +155,6 @@ func TestAProblemKeepsItsStatus(t *testing.T) {
 		{"POST", "/api/environments/alpha", `{"action":"deploy","repo":"gone"}`, 404},
 		{"POST", "/api/environments/Bad", `{"action":"sleep"}`, 400},
 		{"POST", "/api/environments/alpha", `{"action":"fly"}`, 400},
-		{"GET", "/api/jobs/one", "", 404},
 		{"GET", "/api/environments/alpha", "", 502},
 	} {
 		if res := ask(s, c.method, c.path, c.body); res.Code != c.status {
@@ -170,7 +167,7 @@ func TestAProblemKeepsItsStatus(t *testing.T) {
 // the working copy called incomplete. Nothing runs: the input is only read.
 func TestEveryActionOfThePageIsAccepted(t *testing.T) {
 	var rows []Route
-	for _, r := range New(t.Context(), "").Routes() {
+	for _, r := range (&Service{Laptop: &laptop{}}).Routes() {
 		if r.Method == http.MethodPost {
 			rows = append(rows, r)
 		}
@@ -209,7 +206,7 @@ func TestEveryActionOfThePageIsAccepted(t *testing.T) {
 // sleeps again at once.
 func TestAnActionAnswersWhatTheCommandPrints(t *testing.T) {
 	calls := cluster(t)
-	s := New(t.Context(), "false")
+	s := &Service{Laptop: &laptop{}}
 	// Catches: a secret shown in the browser.
 	if res := ask(s, "GET", "/api/environments/alpha/yaml/Secret/x", ""); res.Code != 400 {
 		t.Errorf("secret: %d %s", res.Code, res.Body)
@@ -250,7 +247,7 @@ esac`
 // Catches: "keep" and "let go" swapped, or an extend that does nothing, so an environment is deleted that should stay.
 func TestKeepingAndExtendingReachTheEnvironment(t *testing.T) {
 	calls := cluster(t)
-	s := New(t.Context(), "false")
+	s := &Service{Laptop: &laptop{}}
 	for action, want := range map[string]string{
 		"persist":   "label namespace alpha --overwrite " + kube.KeepLabel + "=true",
 		"unpersist": "label namespace alpha --overwrite " + kube.KeepLabel + "-",
@@ -266,57 +263,110 @@ func TestKeepingAndExtendingReachTheEnvironment(t *testing.T) {
 // Catches: a failed action that loses what was printed before its error.
 func TestAFailedActionKeepsWhatItPrinted(t *testing.T) {
 	cluster(t)
-	res := ask(New(t.Context(), "false"), "POST", "/api/environments/alpha", `{"action":"wake","repo":"gone"}`)
+	res := ask(&Service{Laptop: &laptop{}}, "POST", "/api/environments/alpha", `{"action":"wake","repo":"gone"}`)
 	if want := "wake alpha: 0 workloads queued\n\"gone\" is not deployed in alpha\n"; res.Code != 502 || res.Body.String() != want {
 		t.Errorf("%d %q", res.Code, res.Body)
 	}
 }
 
-// Catches: connect and disconnect swapped, or a disconnect that leaves the connection open.
-func TestDisconnectEndsWhatConnectKeeps(t *testing.T) {
-	nothing(t)
-	s := New(t.Context(), "false")
-	ended := 0
-	s.links["alpha"] = func() { ended++ }
-	for i, action := range []string{"connect", "disconnect"} {
-		res := ask(s, "POST", "/api/environments/alpha", `{"action":"`+action+`"}`)
-		if res.Code != 200 || res.Body.String() != "{}\n" || ended != i {
-			t.Errorf("%s: %d %s, ended %d times", action, res.Code, res.Body, ended)
+// laptop notes what the API asks of one, and has an empty catalog.
+type laptop struct{ asked []string }
+
+func (l *laptop) Catalog() ([]Item, error) {
+	return []Item{{Name: "shop"}, {Name: "stuck", Blocker: "Not checked out locally"}}, nil
+}
+func (l *laptop) Branches(string) ([]string, error) { return []string{"main"}, nil }
+func (l *laptop) Local(ns string) Local {
+	return Local{On: true, Ports: map[string]int{ns + ":6379": 4}}
+}
+func (l *laptop) Jobs() []Job { return []Job{} }
+func (l *laptop) JobLog(string, int) (JobLog, error) {
+	return JobLog{}, Problem{http.StatusNotFound, "404 page not found"}
+}
+func (l *laptop) DeployLog(string, string) string { return "" }
+func (l *laptop) Connect(ns string, on bool) error {
+	l.asked = append(l.asked, fmt.Sprint(ns, " ", on))
+	return nil
+}
+func (l *laptop) Start(ns, repo, kind string, extra ...string) (string, error) {
+	l.asked = append(l.asked, fmt.Sprint(ns, " ", repo, " ", kind, extra))
+	return "1", nil
+}
+
+// Catches: connect and disconnect swapped, a branch that gets lost so the working copy goes out, a removal that the
+// laptop is told wrong, or a deleted environment that stays connected.
+func TestTheLaptopIsAskedWhatTheActionSays(t *testing.T) {
+	cluster(t)
+	l := &laptop{}
+	for _, body := range []string{`{"action":"connect"}`, `{"action":"disconnect"}`, `{"action":"destroy","repo":"shop","confirm":"shop"}`,
+		`{"action":"deploy","repo":"shop","ref":"main"}`, `{"action":"delete","confirm":"alpha"}`} {
+		if res := ask(&Service{Laptop: l}, "POST", "/api/environments/alpha", body); res.Code != 200 {
+			t.Errorf("%s: %d %s", body, res.Code, res.Body)
+		}
+	}
+	// Catches: a branch or a repository that can't be deployed reaches the laptop.
+	for body, status := range map[string]int{`{"action":"deploy","repo":"shop","ref":"other"}`: 400, `{"action":"deploy","repo":"stuck"}`: 409} {
+		if res := ask(&Service{Laptop: l}, "POST", "/api/environments/alpha", body); res.Code != status {
+			t.Errorf("%s: %d %s", body, res.Code, res.Body)
+		}
+	}
+	if want := []string{"alpha true", "alpha false", "alpha shop destroy[]", "alpha shop deploy[--ref main]", "alpha false"}; !slices.Equal(l.asked, want) {
+		t.Errorf("%v", l.asked)
+	}
+}
+
+// Catches: the page not told what is on localhost, or told that nothing is where nothing can be.
+func TestAnEnvironmentSaysWhatIsOnLocalhost(t *testing.T) {
+	cluster(t)
+	for _, c := range []struct {
+		s    *Service
+		want string
+	}{{&Service{Laptop: &laptop{}}, `"local":{"on":true,"here":false,"ports":{"alpha:6379":4}}`}, {&Service{}, ""}} {
+		res := ask(c.s, "GET", "/api/environments/alpha", "")
+		if got := res.Body.String(); res.Code != 200 || !strings.Contains(got, c.want) || c.want == "" && strings.Contains(got, `"local"`) {
+			t.Errorf("laptop %v: %d %s", c.s.Laptop != nil, res.Code, got)
 		}
 	}
 }
 
-// Catches: the list of branches of the deploy sheet empty, or of another repository.
-func TestBranchesAreThoseOfTheRepository(t *testing.T) {
-	nothing(t)
-	dir := os.Getenv("PLOCEUS_HOME")
-	for _, args := range [][]string{{"init", "-q", "-b", "main", "shop"}, {"-C", "shop", "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "x", "--allow-empty"}, {"-C", "shop", "branch", "other"}} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v %s", args, err, out)
+// Catches: a route that needs a laptop without saying so, or one that says so and still needs one for its input. In the
+// server either is a crash at the first click.
+func TestWithoutALaptopItSaysWhereItWorks(t *testing.T) {
+	cluster(t)
+	s := &Service{}
+	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1")
+	for _, r := range s.Routes() {
+		body := ""
+		if r.Method == http.MethodPost {
+			if !r.Laptop {
+				continue
+			}
+			body = `{"action":"` + r.Action + `"}`
+		}
+		res := ask(s, r.Method, paths.Replace(r.Path), body)
+		if (res.Code == 409) != r.Laptop || r.Laptop && !strings.Contains(res.Body.String(), "only on your own machine") {
+			t.Errorf("%s %s %s: %d %s", r.Method, r.Path, r.Action, res.Code, res.Body)
 		}
 	}
-	file := filepath.Join(dir, "catalog.yaml")
-	if err := os.WriteFile(file, []byte("repos: [{name: shop, path: shop}]"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	saved := config.Current.Catalogs
-	t.Cleanup(func() { config.Current.Catalogs = saved })
-	config.Current.Catalogs = []string{file}
-	res := ask(New(t.Context(), "false"), "GET", "/api/branches?repo=shop", "")
-	var got []string
-	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || !slices.Equal(slices.Sorted(slices.Values(got)), []string{"main", "other"}) {
-		t.Errorf("%d %s", res.Code, res.Body)
+	// It takes a connection along, where there is one.
+	if res := ask(s, "POST", "/api/environments/alpha", `{"action":"delete","confirm":"alpha"}`); res.Code != 200 {
+		t.Errorf("delete: %d %s", res.Code, res.Body)
 	}
 }
 
-// Catches: a position that is ignored, so the page repeats the whole log at every poll.
-func TestAJobLogStartsWhereItIsAsked(t *testing.T) {
-	j := &job{}
-	_, _ = j.Write([]byte("abc"))
-	res := ask(&Service{jobs: []*job{j}}, "GET", "/api/jobs/1?from=1", "")
-	if want := `{"running":false,"failed":false,"next":3,"text":"bc"}` + "\n"; res.Body.String() != want {
-		t.Errorf("%d %s", res.Code, res.Body)
+// Catches: "admin" taken for an environment, so that its requests run with the credentials of the admin.
+func TestAdminIsNeverAnEnvironment(t *testing.T) {
+	calls := cluster(t)
+	s := &Service{Laptop: &laptop{}}
+	for _, c := range [][2]string{{"GET", ""}, {"GET", "/logs/web"}, {"GET", "/yaml/Deployment/web"}, {"GET", "/deploylog/shop"},
+		{"POST", `{"action":"sleep"}`}, {"POST", `{"action":"persist"}`}, {"POST", `{"action":"delete","confirm":"admin"}`}} {
+		path, body := "/api/environments/admin", c[1]
+		if c[0] == "GET" {
+			path, body = path+c[1], ""
+		}
+		res := ask(s, c[0], path, body)
+		if made := calls(); res.Code < 400 || made != "" {
+			t.Errorf("%s %s %s: %d %s, calls %s", c[0], path, body, res.Code, res.Body, made)
+		}
 	}
 }

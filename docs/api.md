@@ -2,7 +2,7 @@
 
 The web UI asks it, on `127.0.0.1` only; the code is [internal/api](../internal/api).
 A POST carries the header `X-Ploceus: 1` and a JSON body whose `action` picks the row; a field that the row does not list is refused.
-An error is its reason as plain text: 400 for a request that is refused, 403 without the header or for another host, 404 for a job or a repository to deploy that is not there, 409 for what is blocked or busy, and 502 for everything else.
+An error is its reason as plain text: 400 for a request that is refused, 403 without the header or for another host, 404 for a job or a repository to deploy that is not there, 409 for what is blocked or busy, or works only on your own machine (marked `laptop`), and 502 for everything else.
 That last one is a failed cluster or tool, but also some mistakes of who asks, such as an unknown repository in `branches` or a malformed namespace when an environment or its logs are read.
 
 <!-- generated from internal/api: don't edit below -->
@@ -29,7 +29,7 @@ That last one is a failed cluster or tool, but also some mistakes of who asks, s
 | `POST /api/environments/{ns}` | `destroy` | path `ns`; body `repo`, `confirm` | [Started](#started) | changes, laptop | Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job |
 | `POST /api/environments/{ns}` | `delete` | path `ns`; body `confirm` | [Output](#output) | changes | Delete the environment; confirm repeats its name |
 | `GET /api/jobs` |  |  | list of [Job](#job) |  | Deploys and removals started here |
-| `GET /api/jobs/{id}` |  | path `id` (integer); query `from` (integer) | [JobLog](#joblog) |  | Output of one job from a position on |
+| `GET /api/jobs/{id}` |  | path `id`; query `from` (integer) | [JobLog](#joblog) |  | Output of one job from a position on |
 
 ### Item
 
@@ -65,7 +65,7 @@ That last one is a failed cluster or tool, but also some mistakes of who asks, s
 | `repos` | map of [Repo](#repo) |  |
 | `deploys` | map of [Deploy](#deploy) |  |
 | `times` | map of list of [Took](#took) | of the last deploys of every repo |
-| `local` | [Local](#local) |  |
+| `local` | [Local](#local) | may be left out |
 
 ### Output
 
@@ -77,13 +77,13 @@ That last one is a failed cluster or tool, but also some mistakes of who asks, s
 
 | Field | Type | |
 |---|---|---|
-| `id` | integer |  |
+| `id` | string |  |
 
 ### Job
 
 | Field | Type | |
 |---|---|---|
-| `id` | integer |  |
+| `id` | string |  |
 | `repo` | string |  |
 | `ns` | string |  |
 | `kind` | string | one of deploy, destroy |

@@ -3,6 +3,7 @@ package deploy
 import (
 	"encoding/base64"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -43,11 +44,12 @@ esac`
 }
 
 // deployed runs a deploy and gives the processes it started, apart from the beats of its record.
-func deployed(t *testing.T, f fake, dir string, o Options) (calls []string, said string) {
+func deployed(t *testing.T, f fake, dir string, o Source) (calls []string, said string) {
 	t.Helper()
 	_ = os.Remove(f.path("calls"))
 	log := LogFile("alpha", "shop")
-	if err := Run(dir, "alpha", o); err != nil {
+	o.Dir = dir
+	if err := Run(o, "alpha"); err != nil {
 		t.Fatal(err)
 	}
 	text, err := os.ReadFile(log)
@@ -61,8 +63,8 @@ func deployed(t *testing.T, f fake, dir string, o Options) (calls []string, said
 func TestAnUnchangedDeployStartsFewProcesses(t *testing.T) {
 	f := fakeCluster(t)
 	dir := running(t, f)
-	deployed(t, f, dir, Options{})
-	calls, said := deployed(t, f, dir, Options{})
+	deployed(t, f, dir, Source{})
+	calls, said := deployed(t, f, dir, Source{})
 	if len(calls) > 17 || !strings.Contains(said, "already run") || !strings.Contains(said, "infra 1.0.0: up to date (redis)") {
 		t.Errorf("%d processes. Each one makes every deploy slower: read more in one call, or at the same time\n%s\n%s", len(calls), strings.Join(calls, "\n"), said)
 	}
@@ -72,9 +74,9 @@ func TestAnUnchangedDeployStartsFewProcesses(t *testing.T) {
 func TestThePodsAreReadAfterTheClock(t *testing.T) {
 	f := fakeCluster(t)
 	dir := running(t, f)
-	deployed(t, f, dir, Options{})
+	deployed(t, f, dir, Source{})
 	f.flag("slow-clock")
-	calls, _ := deployed(t, f, dir, Options{})
+	calls, _ := deployed(t, f, dir, Source{})
 	clock := -1 // the last one: the deploy asks the time before this too
 	for i, c := range calls {
 		if strings.Contains(c, "--dry-run=server") {
@@ -91,7 +93,7 @@ func TestInfraThatSomebodyHoldsIsNotTakenAsUpToDate(t *testing.T) {
 	f := fakeCluster(t)
 	dir := running(t, f)
 	f.put(kube.InfraLock, "since", "2001-01-01T00:00:00Z") // long expired, so this deploy takes it over
-	if calls, _ := deployed(t, f, dir, Options{}); !slices.Contains(calls, "delete configmap "+kube.InfraLock+" --ignore-not-found") {
+	if calls, _ := deployed(t, f, dir, Source{}); !slices.Contains(calls, "delete configmap "+kube.InfraLock+" --ignore-not-found") {
 		t.Errorf("the lock was passed by:\n%s", strings.Join(calls, "\n"))
 	}
 }
@@ -104,11 +106,11 @@ func TestABrokenInfraRecordLeavesADeployWithoutInfraAlone(t *testing.T) {
 	if err := os.WriteFile(f.path("shop/ploceus.yaml"), []byte("name: shop\ndeploy: [echo]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	deployed(t, f, dir, Options{})
+	deployed(t, f, dir, Source{})
 }
 
 // built counts the builds of a deploy.
-func built(t *testing.T, f fake, dir string, o Options) (n int) {
+func built(t *testing.T, f fake, dir string, o Source) (n int) {
 	t.Helper()
 	calls, _ := deployed(t, f, dir, o)
 	for _, c := range calls {
@@ -127,17 +129,17 @@ func TestTheSameSourceIsBuiltOnce(t *testing.T) {
 	for _, step := range []struct {
 		name   string
 		change func()
-		o      Options
+		o      Source
 		want   int
 	}{
-		{"the first deploy", func() {}, Options{}, 1},
-		{"the same again", func() {}, Options{}, 0},
-		{"the same once more", func() {}, Options{}, 0},
-		{"--build", func() {}, Options{Build: true}, 1},
-		{"a changed source", func() { f.flag("shop/new") }, Options{}, 1},
-		{"a file saved while it was built", func() { f.flag("late") }, Options{Build: true}, 1},
-		{"that file taken back", func() { f.unflag("late"); f.unflag("shop/late") }, Options{}, 1},
-		{"an image that is gone", func() { f.flag("gone") }, Options{}, 1},
+		{"the first deploy", func() {}, Source{}, 1},
+		{"the same again", func() {}, Source{}, 0},
+		{"the same once more", func() {}, Source{}, 0},
+		{"--build", func() {}, Source{Build: true}, 1},
+		{"a changed source", func() { f.flag("shop/new") }, Source{}, 1},
+		{"a file saved while it was built", func() { f.flag("late") }, Source{Build: true}, 1},
+		{"that file taken back", func() { f.unflag("late"); f.unflag("shop/late") }, Source{}, 1},
+		{"an image that is gone", func() { f.flag("gone") }, Source{}, 1},
 	} {
 		step.change()
 		if got := built(t, f, dir, step.o); got != step.want {
@@ -183,7 +185,7 @@ func TestWhatTheBuilderIsAskedCounts(t *testing.T) {
 		{"another platform", func() { t.Setenv("DOCKER_DEFAULT_PLATFORM", "linux/arm64") }, 1},
 	} {
 		step.change()
-		if got := built(t, f, dir, Options{}); got != step.want {
+		if got := built(t, f, dir, Source{}); got != step.want {
 			t.Errorf("%s: %d builds", step.name, got)
 		}
 	}
@@ -193,7 +195,7 @@ func TestWhatTheBuilderIsAskedCounts(t *testing.T) {
 func TestAReusedImageKeepsItsAge(t *testing.T) {
 	f := fakeCluster(t)
 	dir := running(t, f)
-	deployed(t, f, dir, Options{})
+	deployed(t, f, dir, Source{})
 	recorded := func() kube.Repo {
 		t.Helper()
 		repos, err := f.k.Repos()
@@ -209,7 +211,16 @@ func TestAReusedImageKeepsItsAge(t *testing.T) {
 	if err := f.k.RecordRepo("shop", &repo); err != nil {
 		t.Fatal(err)
 	}
-	if n, after := built(t, f, dir, Options{}), recorded().Builds["service"]; n != 0 || after != build {
+	if n, after := built(t, f, dir, Source{}), recorded().Builds["service"]; n != 0 || after != build {
 		t.Errorf("%d builds, %+v became %+v", n, build, after)
+	}
+}
+
+// Catches: the time of unpacking a ref missing from the steps of the deploy.
+func TestCheckingOutIsAStepOfTheDeploy(t *testing.T) {
+	f := fakeCluster(t)
+	_, said := deployed(t, f, running(t, f), Source{CheckingOut: time.Now().Add(-time.Minute)})
+	if !regexp.MustCompile(`(?m)^ +6\d\.\d s  Check out$`).MatchString(said) {
+		t.Error(said)
 	}
 }

@@ -1,10 +1,11 @@
 package ui
 
 import (
-	"context"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,7 +14,7 @@ import (
 
 // Catches: the page or the API served without the guard, or the two not fitting in one mux.
 func TestOnlyThisPageIsServed(t *testing.T) {
-	pages, err := handler("127.0.0.1:1", api.New(context.Background(), "false"))
+	pages, err := handler("127.0.0.1:1", &api.Service{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,5 +48,21 @@ func TestTheAPIComesFromTheTableOnly(t *testing.T) {
 	}
 	if found := regexp.MustCompile(`"(?:[A-Z]+ )?/api\b[^"\n]*"`).FindAll(raw, -1); found != nil {
 		t.Errorf("ui.go names paths of the API: %s", found)
+	}
+}
+
+// Catches: an import that slips in, so that the server starts and then fails for want of a laptop.
+func TestTheClusterPartNeedsNoLaptop(t *testing.T) {
+	const module = "github.com/vbrhino/ploceus/internal/"
+	// Listed from here, and only this package: a change in what it imports builds the test again, so no cached result hides it.
+	out, err := exec.Command("go", "list", "-deps", ".").Output()
+	needed := strings.Fields(string(out))
+	if err != nil || !slices.Contains(needed, module+"api") || !slices.Contains(needed, module+"ui") {
+		t.Fatalf("go list: %v %s", err, out)
+	}
+	for _, name := range []string{"laptop", "checkout"} {
+		if slices.Contains(needed, module+name) {
+			t.Errorf("internal/api or internal/ui imports internal/%s", name)
+		}
 	}
 }

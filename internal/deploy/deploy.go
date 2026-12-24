@@ -41,17 +41,12 @@ const imageGoneCode = 88 // as in deployScript
 
 var errImageGone = errors.New("the registry doesn't have the last image any more")
 
-type Options struct {
-	Build bool   // also when the source is the same
-	Ref   string // what to deploy; empty is the working copy
-	label string // the name to show for it, when that differs
-}
-
-func (o Options) shown() string {
-	if o.label != "" {
-		return o.label
-	}
-	return o.Ref
+// Source is what a deploy sends: a folder, and what the environment is told about it.
+type Source struct {
+	Dir, Commit string
+	Ref         string    // the name to show; empty is the working copy
+	Build       bool      // also when the source is the same
+	CheckingOut time.Time // since when the folder was being made; zero when it was there
 }
 
 var (
@@ -77,24 +72,14 @@ func LogFile(ns, repo string) string {
 	return filepath.Join(config.Home(), "logs", ns, filepath.Base(repo)+".log")
 }
 
-func Run(dir, ns string, o Options) error {
+func Run(s Source, ns string) error {
 	defer stop.Gently()()
 	watch = &stopwatch{begun: time.Now()}
-	raw, _ := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
-	commit := strings.TrimSpace(string(raw))
-	if o.Ref == "HEAD" {
-		o.label = branch(dir)
-	}
-	if o.Ref != "" {
+	if !s.CheckingOut.IsZero() {
+		watch.begun = s.CheckingOut
 		watch.begin("Check out", 0) // not in the log, which doesn't exist yet
-		copied, at, err := checkout(dir, o.Ref)
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(filepath.Dir(copied))
-		dir, commit = copied, at
 	}
-	m, err := load(dir)
+	m, err := load(s.Dir)
 	if err != nil {
 		return err
 	}
@@ -111,13 +96,13 @@ func Run(dir, ns string, o Options) error {
 		return err
 	}
 	defer log.Close()
-	a, err := begin(k, m.name, commit, o.shown())
+	a, err := begin(k, m.name, s.Commit, s.Ref)
 	if err != nil {
 		return err
 	}
 	_ = log.Truncate(0) // not before: the deploy that runs writes to the same file
 	output = io.MultiWriter(os.Stdout, log)
-	took, before, err := timed(a, func() error { return m.deployTo(k, commit, o, a) })
+	took, before, err := timed(a, func() error { return m.deployTo(k, s, a) })
 	if err != nil {
 		fmt.Fprintf(log, "error: %v\n==> %s Failed\n", err, kube.Now()) // main prints the error itself
 		return err
@@ -127,7 +112,7 @@ func Run(dir, ns string, o Options) error {
 	return nil
 }
 
-func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt) error {
+func (m *manifest) deployTo(k kube.Cluster, s Source, a *attempt) error {
 	step("Read manifest")
 	if len(m.issues) > 0 {
 		return errors.New(strings.Join(m.issues, "; "))
@@ -158,7 +143,7 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt
 	}
 	a.secrets = slices.Collect(maps.Values(vars)) // before our own are added
 	vars["PLOCEUS_NAMESPACE"], vars["PLOCEUS_NAME"], vars["PLOCEUS_DOMAIN"] = k.NS, m.name, config.Domain
-	vars["PLOCEUS_GIT_COMMIT"] = commit
+	vars["PLOCEUS_GIT_COMMIT"] = s.Commit
 	fmt.Fprintf(output, "%d images, %d deploy commands\n", len(m.build), len(m.deploy))
 	a.infra = true
 	changed, err := m.ensureInfra(k, state, vars)
@@ -172,7 +157,7 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt
 		}
 	}
 	last := state.Repos[m.name].Builds
-	if o.Build {
+	if s.Build {
 		last = nil
 	}
 	builds, state, log, err := m.release(k, vars, a, last) // the state is read again: building takes a while
@@ -184,7 +169,7 @@ func (m *manifest) deployTo(k kube.Cluster, commit string, o Options, a *attempt
 	if known := state.Repos[m.name].Created; known != "" {
 		created = known
 	}
-	if err := k.RecordRepo(m.name, &kube.Repo{Commit: commit, Ref: o.shown(), Created: created, At: kube.Now(),
+	if err := k.RecordRepo(m.name, &kube.Repo{Commit: s.Commit, Ref: s.Ref, Created: created, At: kube.Now(),
 		Manifest: m.text, Resources: resources, Builds: builds}); err != nil {
 		return err
 	}

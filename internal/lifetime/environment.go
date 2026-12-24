@@ -146,6 +146,9 @@ func Delete(out io.Writer, ns string, yes bool) error {
 	if !yes {
 		return errors.New("env delete removes everything in the namespace; repeat with --yes")
 	}
+	if !kube.EnvironmentName(ns) { // its files are removed below, and admin.yaml is no environment's
+		return fmt.Errorf("invalid or missing namespace %q", ns)
+	}
 	k, err := kube.Admin()
 	if err != nil {
 		return err

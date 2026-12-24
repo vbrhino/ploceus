@@ -164,6 +164,38 @@ func Issues(dir string) ([]string, error) {
 	return m.issues, nil
 }
 
+// Description is what the catalog shows of a folder.
+type Description struct {
+	Needs   []string // nil when the repo says nothing about infra
+	Version string
+	Problem string // why it can't be deployed
+	Sources string // the deploy commands and the Dockerfiles, which name the images that are pulled
+}
+
+// Describe reads the ploceus.yaml in dir and what it builds.
+func Describe(dir string) (d Description) {
+	m, err := load(dir)
+	if err != nil {
+		d.Problem = err.Error()
+		return d
+	}
+	if m.infra != nil {
+		d.Needs, d.Version = m.infra.Needs, m.infra.Version
+	}
+	switch {
+	case len(m.issues) > 0:
+		d.Problem = "ploceus.yaml: " + m.issues[0]
+	case len(m.deploy) == 0:
+		d.Problem = "ploceus.yaml has no deploy section"
+	}
+	d.Sources = strings.Join(m.deploy, "\n")
+	for _, b := range m.build {
+		raw, _ := os.ReadFile(filepath.Join(dir, b.context, b.dockerfile))
+		d.Sources += "\n" + string(raw)
+	}
+	return d
+}
+
 func Check(out io.Writer, dirs []string) error {
 	ok := 0
 	for _, dir := range dirs {
