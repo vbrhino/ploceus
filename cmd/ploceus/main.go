@@ -53,6 +53,10 @@ const usage = `ploceus <command> [args] [flags]
       [--cluster]                       those of the server in the cluster, as far as it can do them
   server invite <name>                  for cluster admins: a kubeconfig that opens the server, for 30 days
   audit [-n ns] [--since 7d]            for cluster admins: who asked the server for which change, newest first
+  people                                for cluster admins: who may use this installation
+  people add <github name> [--admin] [--yes]
+      [--id number --issuer address]    let somebody in, as global admin with --admin; writes only with --yes.
+                                        With --id GitHub isn't asked
   status | sleep  -n <ns>
   wake [repo] -n <ns> [--no-wait]       queue what sleeps; infra first, and only while a node has room
   logs | restart <workload>  -n <ns>
@@ -126,6 +130,9 @@ func dispatch(args []string, out io.Writer) error {
 	envFile := fs.String("env-file", "", "")
 	replace := fs.Bool("replace", false, "")
 	insecure := fs.Bool("insecure", false, "")
+	admin := fs.Bool("admin", false, "")
+	id := fs.String("id", "", "")
+	issuer := fs.String("issuer", "", "")
 	ports := map[int]int{}
 	fs.Func("port", "", func(s string) error { return laptop.AddPort(ports, s) })
 	var command []string
@@ -167,7 +174,7 @@ func dispatch(args []string, out io.Writer) error {
 		return ""
 	}
 	verb := arg(0)
-	if verb == "env" || verb == "shared" || (verb == "policy" || verb == "server") && len(pos) > 1 {
+	if verb == "env" || verb == "shared" || (verb == "policy" || verb == "server" || verb == "people") && len(pos) > 1 {
 		verb += " " + arg(1)
 	}
 	switch verb {
@@ -212,6 +219,10 @@ func dispatch(args []string, out io.Writer) error {
 		return laptop.Run(out, *ns, arg(1), *envFile, command, *replace, ports)
 	case "audit":
 		return showAudit(out, os.Stderr, *ns, *since)
+	case "people":
+		return showPeople(out, os.Stderr)
+	case "people add":
+		return addPerson(out, arg(2), *id, *issuer, *admin, *yes)
 	case "status":
 		return status(out, *ns)
 	case "logs":

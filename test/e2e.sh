@@ -705,6 +705,13 @@ Y
   kubectl -n "$ns" run reach --image=busybox:1.37 --restart=Never -- sh -c "nc -z -w 3 webhook.ploceus-system 443 && echo neighbour; for to in server.ploceus-system $ip; do nc -z -w 3 \$to 8080 && echo open || echo closed; done" >/dev/null
   until_is "no pod reaches the server" "kubectl -n $ns logs reach | tr '\n' ' '" "neighbour closed closed " 60
   is "the server reads no secret and stays out of other namespaces" "$(server_can get secrets "$ns")$(server_can patch deployments kube-system)$(server_can list configmaps "$ns")$(server_can get secrets ploceus-system)" nononono
+  # An account of a provider that is none, with a number of this run: nothing else in this cluster is touched.
+  local idp=https://e2e.invalid number=1$R key
+  add() { $P people add --id "$number" --issuer "$idp" --admin --yes "admin-$R" >/dev/null; echo -n $?; }
+  is "who installs names a global admin, once when repeated" "$(add)$(add)$($P people | grep -c "^admin-$R .*global admin")" 001
+  key=$(printf '%s\n%s' "$idp" "$number" | shasum -a 256 | cut -c1-20)
+  kubectl -n ploceus-people patch cm admins --type=merge -p "{\"data\":{\"$key\":null}}" >/dev/null
+  kubectl -n ploceus-people delete cm "person-$key" >/dev/null
   kubectl -n "$ns" rollout status deploy/web --timeout=60s >/dev/null
   until_is "logs through the server" "curl -s $base/api/environments/$ns/logs/web | jq -r .output | grep -c ' up\$'" 1
   is "restart through the server" "$(post '{"action":"restart","workload":"web"}')" 200
@@ -1033,7 +1040,7 @@ jobs_ > "$T/jobs.out" 2>&1; wait
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=22 lifecycle=18 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=35 mcp=31 server=37 fetch=6 jobs=25 chart=4 cleanup=2; do
+for e in service=22 lifecycle=18 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=35 mcp=31 server=38 fetch=6 jobs=25 chart=4 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,jobs,chart,cleanup}.out | grep -E '^(PASS|FAIL)'

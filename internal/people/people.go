@@ -1,0 +1,196 @@
+// Package people is who may use this installation, as ConfigMaps in a namespace of their own.
+package people
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/vbrhino/ploceus/internal/kube"
+)
+
+// Namespace holds the people. platform/chart/templates/server.yaml makes it.
+const Namespace = "ploceus-people"
+
+// The states of a person. Any other one gives no rights.
+const (
+	Waiting  = "waiting"
+	Approved = "approved"
+	Refused  = "refused"
+	Blocked  = "blocked"
+)
+
+const (
+	label      = "ploceus.dev/people" // what an object is: kindPerson, kindAdmins or kindTeam
+	kindPerson = "person"
+	kindAdmins = "admins" // also the name of the one object of that kind
+	kindTeam   = "team"
+)
+
+type Person struct {
+	Key, Issuer, Subject, Login string
+	State                       string
+	Asked, Decided, By          string
+	version                     string // resourceVersion
+}
+
+// Directory is everybody at one moment.
+type Directory struct {
+	People   map[string]Person
+	Admins   map[string]bool // the global admins: only those who are approved
+	Problems []string        // objects that are passed over, and why
+
+	grants        map[string]string // the entries of admins, also of who isn't approved
+	adminsVersion string
+	skipped       map[string]bool // names of the objects in Problems
+}
+
+// Key is that of a person. A name can go to somebody else; the provider and its number can't.
+func Key(issuer, subject string) string {
+	sum := sha256.Sum256([]byte(issuer + "\n" + subject))
+	return hex.EncodeToString(sum[:])[:20]
+}
+
+// check refuses what can't say who somebody is. A newline separates the two in the key.
+func check(issuer, subject string) error {
+	switch {
+	case issuer == "" || strings.ContainsFunc(issuer, unicode.IsControl):
+		return fmt.Errorf("%q is not the address of a provider", issuer)
+	case subject == "" || utf8.RuneCountInString(subject) > 255 || strings.ContainsFunc(subject, unicode.IsControl):
+		return fmt.Errorf("%q is not the number of an account", subject)
+	}
+	return nil
+}
+
+// shown is a login as it is kept and printed: it comes from outside.
+func shown(login string) string { return kube.OneLine(login, 60) }
+
+type object struct {
+	Metadata struct {
+		Name, ResourceVersion string
+		Labels                map[string]string
+	}
+	Data map[string]string
+}
+
+func Read(k kube.Cluster) (Directory, error) {
+	var list struct{ Items []object }
+	if err := k.In(Namespace).Get(&list, "configmaps", "-l", label); err != nil {
+		return Directory{}, err
+	}
+	d := Directory{People: map[string]Person{}, Admins: map[string]bool{}, grants: map[string]string{}, skipped: map[string]bool{}}
+	for _, o := range list.Items {
+		name, kind := o.Metadata.Name, o.Metadata.Labels[label]
+		switch {
+		case kind == kindTeam:
+		case kind == kindAdmins && name == kindAdmins:
+			d.grants, d.adminsVersion = o.Data, o.Metadata.ResourceVersion
+		case kind == kindPerson:
+			d.add(o)
+		default:
+			d.skip(name, "its name and its label don't go together")
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(d.grants)) {
+		var grant struct{ By, At string }
+		if err := json.Unmarshal([]byte(d.grants[key]), &grant); err != nil {
+			return Directory{}, fmt.Errorf("the global admins can't be read: entry %q of configmap %s in %s: %w", key, kindAdmins, Namespace, err)
+		}
+		if d.People[key].State == Approved {
+			d.Admins[key] = true
+		}
+	}
+	return d, nil
+}
+
+func (d *Directory) add(o object) {
+	p := Person{Issuer: o.Data["issuer"], Subject: o.Data["subject"], Login: shown(o.Data["login"]), State: o.Data["state"],
+		Asked: o.Data["asked"], Decided: o.Data["decided"], By: o.Data["by"], version: o.Metadata.ResourceVersion}
+	p.Key = Key(p.Issuer, p.Subject)
+	if err := check(p.Issuer, p.Subject); err != nil {
+		d.skip(o.Metadata.Name, err.Error())
+	} else if o.Metadata.Name != "person-"+p.Key {
+		d.skip(o.Metadata.Name, "its name isn't the key of the account in it")
+	} else {
+		d.People[p.Key] = p
+	}
+}
+
+func (d *Directory) skip(name, why string) {
+	d.skipped[name] = true
+	d.Problems = append(d.Problems, fmt.Sprintf("configmap %s in %s is passed over: %s", name, Namespace, why))
+}
+
+// Write is one object to make, or to change when it was read before.
+type Write struct {
+	Name, Kind string
+	Fields     map[string]string
+	version    string // empty: make it
+}
+
+// Change reads, lets decide choose, and writes; on a conflict all three again. decide has no side effects.
+func Change(k kube.Cluster, decide func(Directory) ([]Write, error)) error {
+	var last string
+	_, err := kube.UntilSettled(func() (int, error) {
+		d, err := Read(k)
+		if err != nil {
+			return 0, err
+		}
+		writes, err := decide(d)
+		if err != nil {
+			return 0, err
+		}
+		for _, w := range writes { // before the first write: else half of it is done
+			if d.skipped[w.Name] {
+				return 0, fmt.Errorf("configmap %s in %s is in the way, and isn't a valid one; look at it with kubectl and remove it", w.Name, Namespace)
+			}
+		}
+		for _, w := range writes {
+			last = w.Name
+			if err := write(k.In(Namespace), w); err != nil {
+				return 0, err
+			}
+		}
+		return 0, nil
+	})
+	if errors.Is(err, kube.ErrChanged) {
+		return fmt.Errorf("configmap %s in %s can't be written: it keeps changing, or it has no label %s; look at it with kubectl", last, Namespace, label)
+	}
+	return err
+}
+
+func write(k kube.Cluster, w Write) error {
+	meta := map[string]any{"name": w.Name, "labels": map[string]string{label: w.Kind}}
+	change := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": w.Fields}
+	args, stdin := []string{"create", "-f", "-"}, true
+	if w.version != "" {
+		change = map[string]any{"metadata": map[string]any{"resourceVersion": w.version}, "data": w.Fields}
+		args, stdin = []string{"patch", "configmap", w.Name, "--type=merge", "-p"}, false
+	}
+	raw, err := json.Marshal(change)
+	if err != nil {
+		return err
+	}
+	if !stdin {
+		args, raw = append(args, string(raw)), nil
+	}
+	_, err = k.Run(raw, args...)
+	switch {
+	case err == nil:
+		return nil
+	case strings.Contains(err.Error(), "(AlreadyExists)"), strings.Contains(err.Error(), "(Conflict)"):
+		return kube.ErrChanged
+	case strings.Contains(err.Error(), "(NotFound)") && w.version != "": // removed since it was read
+		return kube.ErrChanged
+	case strings.Contains(err.Error(), "(NotFound)"): // a list of a namespace that isn't there is only empty
+		return fmt.Errorf("the server isn't installed here yet, see \"Install with the chart\" in the guide: %w", err)
+	}
+	return err
+}

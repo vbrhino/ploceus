@@ -1,0 +1,88 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/vbrhino/ploceus/internal/kubetest"
+	"github.com/vbrhino/ploceus/internal/people"
+)
+
+// Catches: the command not wired to its flags: an admin who isn't written, or is written under another number.
+func TestPeopleAdd(t *testing.T) {
+	calls := kubetest.Kubectl(t, "false")
+	var out strings.Builder
+	args := []string{"people", "add", "--id", "1001", "--issuer", "http://stand-in.test", "--admin", "alice"}
+	err := dispatch(args, &out)
+	if err == nil || strings.Contains(calls(), "create -f -") || !strings.Contains(out.String(), "alice, number 1001 at http://stand-in.test") {
+		t.Fatal(err, out.String())
+	}
+	out.Reset()
+	if err := dispatch(append(args, "--yes"), &out); err != nil || !strings.Contains(out.String(), "alice is a global admin\n") {
+		t.Fatal(err, out.String())
+	}
+	if n := strings.Count(calls(), "-n ploceus-people create -f -"); n != 2 {
+		t.Error(n, calls())
+	}
+}
+
+// Catches: a list that shows who isn't admin as one, in an order of chance, with what was written by hand as it is,
+// or with what is passed over left out or mixed into it.
+func TestPeopleLists(t *testing.T) {
+	kubetest.Kubectl(t, "false")
+	dir := os.Getenv("PLOCEUS_HOME")
+	object := func(number, login, state string) string {
+		return `{"metadata":{"name":"person-` + people.Key(people.GitHub, number) + `","labels":{"ploceus.dev/people":"person"}},` +
+			`"data":{"issuer":"https://github.com","subject":"` + number + `","login":"` + login + `","state":"` + state + `"}}`
+	}
+	list := `{"items":[` + object("2", "zoe", `blocked\n\u001b[31m`) + `,` + object("1", "amy", "approved") + `,` +
+		`{"metadata":{"name":"person-x","labels":{"ploceus.dev/people":"person"}}},` +
+		`{"metadata":{"name":"admins","labels":{"ploceus.dev/people":"admins"}},"data":{"` + people.Key(people.GitHub, "1") + `":"{}"}}]}`
+	script := "#!/bin/sh\ncase \"$*\" in *jsonpath=*server*) printf https://127.0.0.1:1;; *) cat \"" + dir + "/list\";; esac\n"
+	for name, text := range map[string]string{"list": list, "kubectl": script} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, problems strings.Builder
+	if err := showPeople(&out, &problems); err != nil {
+		t.Fatal(err)
+	}
+	want := "amy  1  https://github.com  approved      global admin\nzoe  2  https://github.com  blocked [31m  -\n"
+	if out.String() != want || !strings.Contains(problems.String(), "person-x") {
+		t.Errorf("%q %q", out.String(), problems.String())
+	}
+	out.Reset()
+	if err := dispatch([]string{"people"}, &out); err != nil || out.String() != want {
+		t.Errorf("%v %q", err, out.String())
+	}
+}
+
+// Catches: a developer who is told nothing but that a file is missing.
+func TestPeopleAreForClusterAdmins(t *testing.T) {
+	kubetest.Kubectl(t, "false")
+	if err := os.Remove(filepath.Join(os.Getenv("PLOCEUS_HOME"), "admin.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"people"}, {"people", "add", "--id", "1", "--yes", "bob"}} {
+		var out strings.Builder
+		if err := dispatch(args, &out); err == nil || !strings.HasPrefix(err.Error(), "people are for cluster admins") {
+			t.Error(args, err)
+		}
+	}
+}
+
+// Catches: a cluster that can't be read shown as one without people.
+func TestPeopleThatCantBeReadAreAnError(t *testing.T) {
+	kubetest.Kubectl(t, "false")
+	script := "#!/bin/sh\ncase \"$*\" in *jsonpath=*server*) printf https://127.0.0.1:1;; *) exit 1;; esac\n"
+	if err := os.WriteFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "kubectl"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := dispatch([]string{"people"}, &out); err == nil {
+		t.Error("no error")
+	}
+}

@@ -302,6 +302,22 @@ An environment that was made without the server's rights in it says so on its pa
 kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-environment --serviceaccount=ploceus-system:server
 ```
 
+### The first global admin
+
+Who installs names the people who may use this installation, starting with a global admin. Nothing asks yet who somebody is: an invitation still opens everything, whoever is on this list.
+
+```bash
+ploceus people add octocat --admin         # shows number, name and age of the account at GitHub
+ploceus people add octocat --admin --yes   # writes it
+ploceus people                             # who is on the list
+```
+
+- It needs the credentials of the admin of the cluster. The people are ConfigMaps in `ploceus-people`.
+- A person is the provider and the number of the account there. The name is only shown: who takes over a name is somebody else.
+- `--id <number>` gives the number without asking GitHub, `--issuer <address>` names another provider than `https://github.com`.
+- Without `--admin` the person is let in and nobody is made admin; who is a global admin stays one. Somebody who isn't approved and is still named in the ConfigMap `admins` is refused: add `--admin`, or remove the entry first.
+- After an interruption, run it again. It doesn't lift a block.
+
 ## Repositories for the server
 
 The server has no checkouts. Its catalog is the ConfigMap `ploceus-catalog` in `ploceus-system`, a key per repository, which a cluster admin edits with `kubectl -n ploceus-system edit configmap ploceus-catalog`:

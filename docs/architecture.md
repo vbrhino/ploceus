@@ -13,6 +13,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | web UI, MCP server | `internal/ui` (its page in `static/`), `internal/mcp` |
 | | API | `internal/api`: every path of [the API](api.md) and what it does; MCP describes its tools with it. The API and MCP read an environment with `internal/view` |
 | | connection to the cluster | `internal/laptop` (connect, run, replace), with its helper processes guard and reaper |
+| | people: who may use this installation, named by `ploceus people` | `internal/people` |
 | In the cluster | server | `internal/server`: the web UI and its API, opened with `internal/laptop` by `ui --cluster`. Its catalog of repositories: `internal/catalog` |
 | | waker | `internal/wake` (queue, measured memory), `internal/lease` (who runs a replaced service) |
 | | audit log of the server | `internal/audit` |
