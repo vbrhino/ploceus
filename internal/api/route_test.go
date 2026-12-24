@@ -286,6 +286,10 @@ func (l *laptop) JobLog(string, int) (JobLog, error) {
 	return JobLog{}, Problem{http.StatusNotFound, "404 page not found"}
 }
 func (l *laptop) DeployLog(string, string) string { return "" }
+func (l *laptop) Cancel(ns, id string) error {
+	l.asked = append(l.asked, fmt.Sprint(ns, " cancel ", id))
+	return nil
+}
 func (l *laptop) Connect(ns string, on bool) error {
 	l.asked = append(l.asked, fmt.Sprint(ns, " ", on))
 	return nil

@@ -22,7 +22,8 @@ type Service struct {
 	Laptop Laptop // nil where there is no machine of a person: the server in the cluster
 	Audit  Log    // of the server; without one it changes nothing. A laptop writes none
 	recent recent
-	making recent // only its slots: a new environment may wait minutes for its variables
+	kept   jobs.Logs // the logs of ended containers of the Jobs
+	making recent    // only its slots: a new environment may wait minutes for its variables
 }
 
 // Routes is every path of the API.
@@ -41,7 +42,7 @@ func (s *Service) Routes() []Route {
 		route(get(environment, "What runs in an environment, and whether it is on localhost"), s.environment),
 		route(get(environment+"/logs/{name}", "Last log lines of a workload"), s.logs),
 		route(get(environment+"/yaml/{kind}/{name}", "YAML of a workload or a volume, never of a secret"), s.yaml),
-		route(get(environment+"/deploylog/{repo}", "Output of the last deploy of a repository on this machine"), s.deployLog),
+		route(get(environment+"/deploylog/{repo}", "Output of the last deploy of a repository: that of this machine, on the server that of the Job of its last deploy, empty when that ran elsewhere"), s.deployLog),
 		route(post("create", "Create the environment"), s.create),
 		route(post("persist", "Never sleep or delete it"), s.persist(true)),
 		route(post("unpersist", "Let it sleep and be deleted again"), s.persist(false)),
@@ -51,11 +52,12 @@ func (s *Service) Routes() []Route {
 		route(post("restart", "Restart a workload"), s.restart),
 		route(onLaptop(post("connect", "Put every service on localhost")), s.link(true)),
 		route(onLaptop(post("disconnect", "Take its services off localhost again")), s.link(false)),
-		route(post("deploy", "Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job, which only a laptop lists in /api/jobs"), s.deploy),
-		route(post("destroy", "Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job, which only a laptop lists in /api/jobs"), s.destroy),
+		route(post("deploy", "Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job"), s.deploy),
+		route(post("destroy", "Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job"), s.destroy),
+		route(post("cancel", "Stop a deploy or a removal that runs, after the step it is in, or one that waits"), s.cancel),
 		route(post("delete", "Delete the environment; confirm repeats its name"), s.remove),
-		route(get("/api/jobs", "Deploys and removals started here; none on the server"), s.listJobs),
-		route(get("/api/jobs/{id}", "Output of one job of a laptop from a position on"), s.jobLog),
+		route(get("/api/jobs", "Deploys and removals that go on, and the last ones that ended: those started here, on the server those of every environment"), s.listJobs),
+		route(get("/api/jobs/{id}", "Output of one job from a position on"), s.jobLog),
 	}
 	if s.Laptop == nil {
 		var log Log = noLog{}
@@ -165,6 +167,11 @@ func (in inDelete) check() error {
 		return Problem{http.StatusBadRequest, "type the name of the environment to confirm"}
 	}
 	return nil
+}
+
+type inCancel struct {
+	inEnvironment
+	Job string `json:"job" audit:"what"`
 }
 
 type inJob struct {
@@ -287,14 +294,17 @@ func (s *Service) yaml(ctx context.Context, in inYAML) (Output, error) {
 }
 
 // deployLog returns the last deploy of a repo, also when it was started from the command line.
-func (s *Service) deployLog(_ context.Context, in inDeployLog) (Output, error) {
+func (s *Service) deployLog(ctx context.Context, in inDeployLog) (Output, error) {
 	if !kube.EnvironmentName(in.NS) {
 		return Output{}, Problem{http.StatusBadRequest, "unknown namespace"}
 	}
-	if s.Laptop == nil {
-		return Output{}, nil
-	}
-	return Output{s.Laptop.DeployLog(in.NS, in.Repo)}, nil
+	text, err := s.runner().DeployLog(ctx, in.NS, in.Repo)
+	return Output{text}, err
+}
+
+func (s *Service) cancel(ctx context.Context, in inCancel) (Empty, error) {
+	a, _ := ctx.Value(askedKey{}).(asked)
+	return Empty{}, s.runner().Cancel(ctx, in.NS, in.Job, a.who.Name)
 }
 
 // output runs what a command does and keeps what it prints, also in front of its error.
@@ -443,17 +453,8 @@ func (s *Service) start(ns, repo, kind string, extra ...string) (Started, error)
 	return Started{id}, err
 }
 
-// listJobs is empty without a laptop, as the page asks for them beside the environments.
-func (s *Service) listJobs(context.Context, None) ([]Job, error) {
-	if s.Laptop == nil {
-		return []Job{}, nil
-	}
-	return s.Laptop.Jobs(), nil
-}
+func (s *Service) listJobs(ctx context.Context, _ None) ([]Job, error) { return s.runner().Jobs(ctx) }
 
-func (s *Service) jobLog(_ context.Context, in inJob) (JobLog, error) {
-	if s.Laptop == nil {
-		return JobLog{}, Problem{http.StatusNotFound, "404 page not found"}
-	}
-	return s.Laptop.JobLog(in.ID, in.From)
+func (s *Service) jobLog(ctx context.Context, in inJob) (JobLog, error) {
+	return s.runner().JobLog(ctx, in.ID, in.From)
 }

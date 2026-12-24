@@ -87,12 +87,24 @@ const endings = { running: ["wait", "Deploying"], failed: ["bad", "Deploy failed
 const version = d => [d.ref || "working copy", d.commit.slice(0, 7)].filter(Boolean).join(" ");
 const tried = c => ["Deployment", "StatefulSet"].includes(c.w.kind) && c.w.wanted > 0 && !c.w.laptop && c.status[0] !== "ok"; // by Kubernetes, right now
 function deployNews({ deploy: d, record, children }) {
-  if (d?.state === "left") return "Removing it stopped halfway, or still goes on elsewhere. " + (state.cluster ? "This page doesn't show a removal that runs: wait a few minutes, then remove it again to finish." : "Remove it again to finish.");
+  if (d?.state === "left") return "Removing it stopped halfway, or still goes on elsewhere. Remove it again to finish.";
   if (d?.state === "recovered") return `It runs now, though the last deploy (${version(d)}) ended with an error ${ago(d.ended)}: ${d.reason}`;
   if (d?.state === "failed") return `The last deploy (${version(d)}) ${d.applied ? "was applied, but ended with an error" : "failed"} ${ago(d.ended)}: ${d.reason}` + (!d.applied && record ? "\nThe version below was deployed before it." : d.applied && children.some(tried) ? "\nKubernetes keeps trying, so it may still start by itself." : "");
   if (d?.state === "unfinished") return `The last deploy (${version(d)}) started ${ago(d.started)} and never ended. Deploy again to finish it.`;
   return "";
 }
+// What the deploy or removal that was started has to say, beside what the environment remembers.
+function jobNews(j) {
+  if (!j) return "";
+  const removal = j.kind === "destroy", by = name => name ? " by " + name : "";
+  if (j.running && j.cancelled) return "Stopping after this step." + (j.cancelledBy ? ` Cancelled by ${j.cancelledBy}.` : "");
+  if (j.running && j.waiting) return sentence(j.waiting);
+  if (j.running) return j.by ? `${removal ? "Removing" : "Deploying"}, by ${j.by}.` : "";
+  if (!j.failed) return "";
+  if (j.cancelled) return "Cancelled" + by(j.cancelledBy) + ".";
+  return removal && j.reason ? "Removing it failed: " + j.reason : "";
+}
+const sentence = text => text.startsWith("waits ") ? "W" + text.slice(1) + "." : text;
 // Why parts don't run. On the page of their repository a reason has to say which part it is about.
 function causes(node) {
   return (node.children || [node]).filter(c => c.w?.trouble.reason)
@@ -106,7 +118,8 @@ function tree(ns) {
     return owner ? { ...w, repo: owner.repo, infra: owner.infra } : w;
   }).sort((a, b) => (a.kind === "PersistentVolumeClaim") - (b.kind === "PersistentVolumeClaim")) };
   // The environment knows how a deploy ended once it began, but its entry may still be that of an earlier one.
-  for (const j of state.jobs) if (j.ns === ns) latest[j.repo] = j.kind === "deploy" && !j.running && j.began && new Date(v.deploys[j.repo]?.started) >= new Date(j.started) ? undefined : j;
+  // A deploy that started later also hides a removal that failed.
+  for (const j of state.jobs) if (j.ns === ns) latest[j.repo] = !j.running && (j.began || j.kind === "destroy") && new Date(v.deploys[j.repo]?.started) >= new Date(j.started) ? undefined : j;
   const names = new Set([...Object.keys(v.repos), ...Object.keys(v.deploys), ...Object.values(latest).filter(j => j?.running || (j?.failed && j.kind === "deploy")).map(j => j.repo)]);
   const leaf = w => ({ key: w.kind + "/" + w.name, name: w.name, kind: kinds[w.kind] || w.kind, status: workloadStatus(w), w });
   const nodes = [...names].sort().map(name => {
@@ -114,7 +127,7 @@ function tree(ns) {
     let deploy = v.deploys[name];
     if (deploy?.applied && deploy.state !== "running" && !v.repos[name]) deploy = { ...deploy, state: "left" }; // destroy takes the record of what runs first
     if (deploy?.state === "recovered" && children.some(c => c.status[0] === "bad")) deploy = { ...deploy, state: "failed" }; // a job that failed
-    const status = job?.running ? ["wait", job.kind === "destroy" ? "Removing" : "Deploying"] : job?.failed ? ["bad", "Failed"] : deploy?.state !== "running" && children.length && children.every(c => c.status[1] === "Sleeping") ? ["", "Sleeping"]
+    const status = job?.running ? ["wait", job.cancelled ? "Stopping" : job.waiting ? "Waiting" : job.kind === "destroy" ? "Removing" : "Deploying"] : job?.failed ? ["bad", job.cancelled ? "Cancelled" : "Failed"] : deploy?.state !== "running" && children.length && children.every(c => c.status[1] === "Sleeping") ? ["", "Sleeping"]
       : endings[deploy?.state] ? endings[deploy.state]
       : children.some(c => c.w.laptop) ? ["wait", "On a laptop"] : children.some(c => c.status[0] === "bad") ? ["bad", "Has a problem"] : children.some(c => c.status[0] === "wait") ? ["wait", "Starting"] : ["ok", "Live"];
     return { key: "env/" + name, name, kind: "Repo", status, job, deploy, record: v.repos[name], times: v.times[name], children };
@@ -251,7 +264,8 @@ function detail(ns) {
   }
   detail.key = ns + "/" + node.key + "/" + state.tab + "/" + (node.job?.id || "") + "/" + (node.record?.at || "") + "/" + (node.deploy?.ended || "");
   const w = node.w, env = node.key.startsWith("env/"), busy = node.job?.running || node.deploy?.state === "running", item = env && state.items.find(i => i.name === node.name);
-  const actions = env ? [item && !item.blocker && !state.noDeploys && button("Deploy again", "", () => deploySheet(ns, node.name, (node.record || node.deploy)?.ref), { disabled: !!busy }),
+  const actions = env ? [node.job?.running && !node.job.cancelled && button("Cancel", "", () => cancelDialog(ns, node.job)),
+      item && !item.blocker && !state.noDeploys && button("Deploy again", "", () => deploySheet(ns, node.name, (node.record || node.deploy)?.ref), { disabled: !!busy }),
       !state.noDeploys && (node.record || node.deploy) && button("Remove", "", () => destroyDialog(ns, node.name), { disabled: !!busy })]
     : w && ["Deployment", "StatefulSet"].includes(w.kind) ? [!w.asleep && !w.laptop && button("Restart", "", guarded(async () => { await act(ns, { action: "restart", workload: w.name }); await refresh(); }))] : [];
   const urls = (env ? node.children.map(c => c.w.url) : [w?.url]).filter(Boolean);
@@ -262,12 +276,13 @@ function detail(ns) {
     node.key === "infra" && ["Version", [state.view.infra.version]], node.key === "infra" && ["Parts", [state.view.infra.components.join(", ") || "none"]],
     node.key === "infra" && state.view.infra.shared?.length > 0 && ["Shared", [state.view.infra.shared.join(", ") + " (one copy for all environments)"]],
     (node.record?.created || w?.created) && ["Created", [ago(node.record?.created || w.created)]], (node.record?.at || w?.updated) && ["Updated", [ago(node.record?.at || w.updated)]]].filter(Boolean);
-  const told = env && !busy && deployNews(node), recovered = node.deploy?.state === "recovered";
+  const told = env && !busy && deployNews(node), recovered = node.deploy?.state === "recovered", started = env && jobNews(node.job);
   const news = [told, ...causes(node)].filter(Boolean);
   const tabs = node.key === "infra" || w?.kind === "PersistentVolumeClaim" ? (w ? ["yaml"] : []) : w?.kind === "Job" ? ["logs", "yaml"] : ["logs", "times", "yaml"];
   const tab = tabs.includes(state.tab) ? state.tab : tabs[0];
   const pane = same && box.querySelector(".pane") || el("div", { className: "pane" });
   box.replaceChildren(el("header", {}, el("h2", { textContent: node.name }), badge(node.status), actions.some(Boolean) && el("div", { className: "do" }, actions)),
+    started ? el("p", { className: node.job.running ? "soft" : "why", textContent: started }) : "",
     ...news.map(text => el("p", { className: recovered && text === told ? "why ok" : "why", textContent: text })),
     el("dl", { className: "facts" }, facts.map(([t, d]) => el("div", {}, el("dt", { textContent: t }), el("dd", {}, d)))),
     tabs.length ? el("div", { className: "tabs", role: "tablist" }, tabs.map(t => button({ logs: "Logs", times: "Times", yaml: "YAML" }[t], "", () => { state.tab = t; detail(ns); }, { role: "tab", "aria-selected": String(t === tab) }))) : "",
@@ -313,19 +328,23 @@ function steps(text) {
 
 const took = (from, to) => { const s = Math.round((new Date(to) - new Date(from)) / 1000); return !from || !to || s < 0 ? "" : s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
 
+const noLog = () => state.cluster ? "No log of this deploy here: it ran on another machine, or its log is no longer kept." : "No deploy log on this machine.";
+
 async function deployLogs(pane, ns, node, live) {
   const box = el("div", { className: "scroll", tabIndex: 0 }), opened = new Map();
   pane.replaceChildren(box);
   let text = "", drawn = null;
   for (let from = 0, running = true; running && live();) {
     if (node.job) {
-      const j = await api(`jobs/${node.job.id}?from=${from}`);
+      // One that was cancelled while it waited is gone.
+      const j = await api(`jobs/${node.job.id}?from=${from}`).catch(e => { if (e.status === 404) return { text: "", next: from }; throw e; });
       text += j.text; from = j.next; running = j.running;
       if (!running && j.failed && !text.includes("Failed")) text += `\n==> ${new Date().toISOString()} Failed`;
     } else { text = (await api(nsPath(ns, "/deploylog/" + encodeURIComponent(node.name)))).output; running = false; }
     if (!live()) return;
-    if (text !== drawn) {
-      drawn = text;
+    const waiting = running && !text && state.jobs.find(j => j.id === node.job?.id)?.waiting;
+    if (text + waiting !== drawn) {
+      drawn = text + waiting;
       const { list, end, endAt } = steps(text), bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
       box.replaceChildren(...(list.length ? list.map((s, i) => {
         const now = i === list.length - 1, kind = now && end === "Failed" ? "bad" : now && running ? "wait" : "ok";
@@ -333,10 +352,10 @@ async function deployLogs(pane, ns, node, live) {
           el("summary", { "data-n": String(i + 1), onclick: () => opened.set(i, !d.open) }, el("b", { textContent: s.name }), el("time", { textContent: took(s.at, list[i + 1]?.at || endAt) })),
           el("pre", { textContent: s.lines.join("\n") || "No output." }));
         return d;
-      }) : [el("p", { className: "soft", textContent: running ? "Starting" : state.cluster ? `This page shows no log of a deploy or removal, and not that a removal goes on or failed. A cluster admin finds it: kubectl -n ploceus-builds get jobs -l ploceus.dev/environment=${ns}` : "No deploy log on this machine." })]));
+      }) : [el("p", { className: "soft", textContent: running ? waiting ? sentence(waiting) : "Starting" : noLog() })]));
       if (bottom && running) box.scrollTop = box.scrollHeight;
     }
-    if (running) await new Promise(r => setTimeout(r, 700));
+    if (running) await new Promise(r => setTimeout(r, state.cluster ? 2000 : 700));
   }
   if (node.job && live()) refresh().catch(fail);
 }
@@ -428,12 +447,17 @@ function deploySheet(ns, preset, ref) {
 function dialog(title, submit, onsubmit, ...content) {
   $("dialog").replaceChildren(el("form", { onsubmit: guarded(async e => { await onsubmit?.(e); $("dialog").close(); await refresh(); }) },
     el("h2", { textContent: title }), ...content,
-    el("div", { className: "foot" }, button(submit ? "Cancel" : "Close", "", () => $("dialog").close()), submit && el("button", { type: "submit", className: submit[1], textContent: submit[0] }))));
+    el("div", { className: "foot" }, button(submit ? submit[2] || "Cancel" : "Close", "", () => $("dialog").close()), submit && el("button", { type: "submit", className: submit[1], textContent: submit[0] }))));
   $("dialog").showModal();
 }
 function destroyDialog(ns, repo) {
   dialog(`Remove ${repo}?`, ["Remove", "danger"], async () => { state.tab = "logs"; await act(ns, { action: "destroy", repo, confirm: repo }); },
     el("p", { textContent: `Removes everything this repository deployed in ${ns}, plus infra that no other repository here needs. Volumes stay.` }));
+}
+function cancelDialog(ns, job) {
+  const removal = job.kind === "destroy";
+  dialog(`Stop ${removal ? "removing" : "deploying"} ${job.repo}?`, ["Stop", "danger", "Keep going"], () => act(ns, { action: "cancel", job: job.id }),
+    el("p", { textContent: removal ? "What it already removed stays removed." : "What it already applied stays." }));
 }
 function deleteDialog(ns) {
   const typed = el("input", { autocomplete: "off", required: true });

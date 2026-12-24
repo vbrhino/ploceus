@@ -17,7 +17,7 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `GET /api/environments/{ns}` |  | path `ns` | [Environment](#environment) |  | What runs in an environment, and whether it is on localhost |
 | `GET /api/environments/{ns}/logs/{name}` |  | path `ns`, `name` | [Output](#output) |  | Last log lines of a workload |
 | `GET /api/environments/{ns}/yaml/{kind}/{name}` |  | path `ns`, `kind`, `name` | [Output](#output) |  | YAML of a workload or a volume, never of a secret |
-| `GET /api/environments/{ns}/deploylog/{repo}` |  | path `ns`, `repo` | [Output](#output) |  | Output of the last deploy of a repository on this machine |
+| `GET /api/environments/{ns}/deploylog/{repo}` |  | path `ns`, `repo` | [Output](#output) |  | Output of the last deploy of a repository: that of this machine, on the server that of the Job of its last deploy, empty when that ran elsewhere |
 | `POST /api/environments/{ns}` | `create` | path `ns`; body `owner` | [Output](#output) | changes | Create the environment |
 | `POST /api/environments/{ns}` | `persist` | path `ns` | [Output](#output) | changes | Never sleep or delete it |
 | `POST /api/environments/{ns}` | `unpersist` | path `ns` | [Output](#output) | changes | Let it sleep and be deleted again |
@@ -27,11 +27,12 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `POST /api/environments/{ns}` | `restart` | path `ns`; body `workload` | [Output](#output) | changes | Restart a workload |
 | `POST /api/environments/{ns}` | `connect` | path `ns` | empty object | changes, laptop | Put every service on localhost |
 | `POST /api/environments/{ns}` | `disconnect` | path `ns` | empty object | changes, laptop | Take its services off localhost again |
-| `POST /api/environments/{ns}` | `deploy` | path `ns`; body `repo`, `ref` (may be left out) | [Started](#started) | changes | Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job, which only a laptop lists in /api/jobs |
-| `POST /api/environments/{ns}` | `destroy` | path `ns`; body `repo`, `confirm` | [Started](#started) | changes | Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job, which only a laptop lists in /api/jobs |
+| `POST /api/environments/{ns}` | `deploy` | path `ns`; body `repo`, `ref` (may be left out) | [Started](#started) | changes | Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job |
+| `POST /api/environments/{ns}` | `destroy` | path `ns`; body `repo`, `confirm` | [Started](#started) | changes | Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job |
+| `POST /api/environments/{ns}` | `cancel` | path `ns`; body `job` | empty object | changes | Stop a deploy or a removal that runs, after the step it is in, or one that waits |
 | `POST /api/environments/{ns}` | `delete` | path `ns`; body `confirm` | [Output](#output) | changes | Delete the environment; confirm repeats its name |
-| `GET /api/jobs` |  |  | list of [Job](#job) |  | Deploys and removals started here; none on the server |
-| `GET /api/jobs/{id}` |  | path `id`; query `from` (integer) | [JobLog](#joblog) |  | Output of one job of a laptop from a position on |
+| `GET /api/jobs` |  |  | list of [Job](#job) |  | Deploys and removals that go on, and the last ones that ended: those started here, on the server those of every environment |
+| `GET /api/jobs/{id}` |  | path `id`; query `from` (integer) | [JobLog](#joblog) |  | Output of one job from a position on |
 
 ### Place
 
@@ -101,6 +102,11 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `failed` | boolean |  |
 | `started` | string | only of a deploy |
 | `began` | boolean | the deploy got far enough for the environment to remember it |
+| `by` | string | may be left out; who started it, on the server |
+| `waiting` | string | may be left out; why it hasn't started |
+| `cancelled` | boolean | may be left out; somebody cancelled it; while running it stops after its step |
+| `cancelledBy` | string | may be left out; on the server |
+| `reason` | string | may be left out; why a removal failed, on the server |
 
 ### JobLog
 

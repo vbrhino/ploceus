@@ -13,12 +13,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/stop"
 )
 
 var jobCluster = kube.Cluster{NS: "alpha", Config: "/tmp/the-kubeconfig"}
@@ -446,13 +448,198 @@ func TestARemovalInAJobLeavesALaterDeployAlone(t *testing.T) {
 			inAPod(t, f)
 			f.put(kube.ReposState, "shop", "{}")
 			f.set("shop", c.entry)
-			err := DestroyJob(io.Discard, "shop", "alpha", c.seen)
+			err := DestroyJob(io.Discard, io.Discard, "shop", "alpha", c.seen)
 			repos, _ := f.k.Repos()
 			_, there := repos["shop"]
 			if (err == nil) != c.removed || there == c.removed || !c.removed && f.entry("shop") != c.entry {
 				t.Errorf("%v, on record %t: %s", err, there, f.entry("shop"))
 			}
 		})
+	}
+}
+
+const chartOnly = `case "$*" in *"show chart"*) printf 'version: 1.0.0\ndependencies: [{name: x, alias: redis, condition: redis.enabled}]\n';;`
+
+// soon shortens the moments that a command gets after a cancel.
+func soon(t *testing.T) {
+	wasTerm, wasKill := termAfter, killAfter
+	termAfter, killAfter = 200*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { termAfter, killAfter = wasTerm, wasKill })
+}
+
+// cancelAt cancels once the program that runs has made the file.
+func cancelAt(t *testing.T, f fake, file string, asked *atomic.Bool) {
+	done := make(chan struct{})
+	t.Cleanup(func() { <-done })
+	go func() {
+		defer close(done)
+		for deadline := time.Now().Add(20 * time.Second); !f.flagged(file) && time.Now().Before(deadline); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		asked.Store(true)
+	}()
+}
+
+// Catches: a cancel that kills without the signal that a command can clean up on, that waits for ever for one that pays
+// no attention, or that leaves behind what it started.
+func TestACommandThatHangsIsStopped(t *testing.T) {
+	for name, script := range map[string]string{
+		"pays no attention":     `trap 'touch "$F/told"' TERM; (trap "" TERM; exec sleep 60) & echo $! > "$F/child"; for i in $(seq 300); do sleep 0.1; done`,
+		"ends, its child stays": `trap 'touch "$F/told"; exit 1' TERM; (trap "" TERM; exec sleep 60 >/dev/null 2>&1) & echo $! > "$F/child"; wait`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fakeCluster(t)
+			asked := stops(t)
+			soon(t)
+			dir := inAPod(t, f)
+			p := prepared(t, f, dir)
+			f.script(t, "bash", strings.ReplaceAll(script, "$F", f.dir))
+			cancelAt(t, f, "child", asked)
+			begun := time.Now()
+			err := ApplyJob(io.Discard, Source{Dir: dir, Name: "shop"}, jobCluster, jobPod, p)
+			record := kube.ParseAttempt(f.entry("shop"))
+			if !errors.Is(err, stop.ErrStopped) || !strings.HasPrefix(err.Error(), "cancelled") || time.Since(begun) > 30*time.Second || record.Reason != StoppedEarly {
+				t.Errorf("after %v: %v %s", time.Since(begun), err, f.entry("shop"))
+			}
+			if !f.flagged("told") {
+				t.Error("it was killed without a signal first")
+			}
+			child, err := strconv.Atoi(strings.TrimSpace(f.read("child")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, func() bool { return syscall.Kill(child, 0) != nil })
+		})
+	}
+}
+
+// Catches: deploy commands that still begin after a cancel.
+func TestNothingStartsAfterACancel(t *testing.T) {
+	f := fakeCluster(t)
+	asked := stops(t)
+	dir := inAPod(t, f)
+	p := prepared(t, f, dir)
+	asked.Store(true)
+	if err := ApplyJob(io.Discard, Source{Dir: dir, Name: "shop"}, jobCluster, jobPod, p); err == nil || f.flagged("pod-env") {
+		t.Errorf("%v, the commands ran: %t", err, f.flagged("pod-env"))
+	}
+}
+
+// Catches: a cancel that cuts Helm off halfway, which keeps the next deploy out, and an entry that doesn't say that Helm
+// is at work, so that the server doesn't wait for it, or that goes on saying so.
+func TestACancelWaitsForHelm(t *testing.T) {
+	f := fakeCluster(t)
+	asked := stops(t)
+	soon(t)
+	dir := inAPod(t, f)
+	f.put(kube.InfraState, kube.InfraKey, `{"chart":"oci://x/infra","version":"0.9.0","components":["redis"],"workloads":{"redis":[]}}`)
+	f.script(t, "helm", chartOnly+` *upgrade*) touch "`+f.path("upgrading")+`"; sleep 2; touch "`+f.path("upgraded")+`";; esac`)
+	during := make(chan string, 1)
+	go func() {
+		for deadline := time.Now().Add(20 * time.Second); !f.flagged("upgrading") && time.Now().Before(deadline); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		during <- kube.ParseAttempt(f.entry("shop")).Step
+		asked.Store(true)
+	}()
+	_, err := PrepareJob(io.Discard, Source{Dir: dir, Name: "shop"}, jobCluster, jobPod)
+	step := <-during
+	// Without the time Helm was done, the server counts the wait for Helm against the step after it.
+	if after := kube.ParseAttempt(f.entry("shop")); err == nil || !f.flagged("upgraded") || step != kube.StepInfra || after.Step != "" || after.Rolled == "" {
+		t.Errorf("%v, upgraded %t, step %q, then %+v", err, f.flagged("upgraded"), step, after)
+	}
+}
+
+// Catches: a deploy that somebody cancelled, and that the limit then ended, called one that took too long.
+func TestTheFirstOfCancelAndLimitIsNamed(t *testing.T) {
+	f := fakeCluster(t)
+	asked := stops(t)
+	dir := inAPod(t, f)
+	f.put(kube.InfraState, kube.InfraKey, `{"chart":"oci://x/infra","version":"0.9.0","components":["redis"],"workloads":{"redis":[]}}`)
+	f.script(t, "helm", chartOnly+` *upgrade*) touch "`+f.path("upgrading")+`"; sleep 60;; esac`)
+	was := jobLimit
+	jobLimit = 3 * time.Second
+	t.Cleanup(func() { jobLimit = was })
+	cancelAt(t, f, "upgrading", asked)
+	_, err := PrepareJob(io.Discard, Source{Dir: dir, Name: "shop"}, jobCluster, jobPod)
+	if got := kube.ParseAttempt(f.entry("shop")); err == nil || !strings.HasPrefix(err.Error(), "cancelled") || got.Reason != StoppedEarly {
+		t.Errorf("%v: %+v", err, got)
+	}
+}
+
+// Catches: a program that only the limit of a Job ends, so that a cancel does nothing while it hangs, and a delete that is
+// cut off without what kubectl said.
+func TestACancelEndsWhatTheLimitEnds(t *testing.T) {
+	for name, c := range map[string]struct {
+		helm string
+		says []string
+	}{
+		"helm show chart":   {`touch "$X"; sleep 60`, []string{"cancelled"}},
+		"helm get manifest": {chartOnly + ` *"get manifest"*) touch "$X"; sleep 60;; esac`, nil},
+		"delete":            {"", []string{"cancelled", "denied by a webhook", "finalizer"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fakeCluster(t)
+			asked := stops(t)
+			soon(t)
+			inAPod(t, f)
+			f.set("shop", ended)
+			at := "hanging"
+			if c.helm == "" {
+				f.put(kube.ReposState, "shop", `{"resources":["deployment.apps/shop"]}`)
+				f.flag("slow-delete")
+				cancelAt(t, f, "deleting", asked)
+			} else {
+				f.script(t, "helm", strings.ReplaceAll(c.helm, "$X", f.path(at)))
+				cancelAt(t, f, at, asked)
+			}
+			begun := time.Now()
+			err := DestroyJob(io.Discard, io.Discard, "shop", "alpha", "one")
+			if time.Since(begun) > 30*time.Second || (err == nil) != (c.says == nil) {
+				t.Fatalf("after %v: %v", time.Since(begun), err)
+			}
+			for _, want := range c.says {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%v doesn't say %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// Catches: a cancel that isn't named in the record, one that calls a success cancelled or hides why it failed by itself,
+// and a pod that is still ending and writes over the end that the server wrote.
+func TestTheRecordSaysWhoCancelled(t *testing.T) {
+	const rest = `"started":"2030-01-01T00:00:00Z","seen":"2030-01-01T00:00:00Z"`
+	const at = `,"ended":"2030-01-01T00:00:00Z"`
+	const by = "cancelled by alice (not checked)"
+	for name, c := range map[string]struct{ entry, want string }{
+		"open":             {`{"id":"one","job":"d1-1",` + rest + `}`, by},
+		"stopped":          {`{"id":"one","job":"d1-1",` + rest + at + `,"reason":"` + StoppedEarly + `"}`, by},
+		"done":             {`{"id":"one","job":"d1-1",` + rest + at + `}`, ""},
+		"failed by itself": {`{"id":"one","job":"d1-1",` + rest + at + `,"reason":"out of memory"}`, "out of memory"},
+		"of another Job":   {`{"id":"one","job":"d1-2",` + rest + `}`, ""},
+		"of another claim": {`{"id":"two","job":"d1-1",` + rest + `}`, ""},
+	} {
+		f := fakeCluster(t)
+		f.set("shop", c.entry)
+		if err := Cancelled(f.k, "shop", "d1-1", "one", by); err != nil || kube.ParseAttempt(f.entry("shop")).Reason != c.want {
+			t.Errorf("%s: %v %s", name, err, f.entry("shop"))
+		}
+	}
+
+	f := fakeCluster(t)
+	claim(f)
+	a, err := resume(f.k, "shop", "d1-1", "pod", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Cancelled(f.k, "shop", "d1-1", a.record.ID, by); err != nil {
+		t.Fatal(err)
+	}
+	a.end(stop.ErrStopped)
+	if got := kube.ParseAttempt(f.entry("shop")); got.Reason != by {
+		t.Errorf("%+v", got)
 	}
 }
 
@@ -466,16 +653,20 @@ func TestARemovalInAJobHidesVariables(t *testing.T) {
 	f.write(t, "secret", `{"data":{"TOKEN":"`+base64.StdEncoding.EncodeToString([]byte("one-value"))+`"}}`)
 	f.set("shop", ended)
 	f.script(t, "helm", `case "$*" in *"show chart"*) printf 'version: 1.0.0\ndependencies: [{name: x, alias: redis, condition: redis.enabled}]\n';; *upgrade*) echo "Error: bad value one-value"; exit 1;; esac`)
-	var said bytes.Buffer
-	err := DestroyJob(&said, "shop", "alpha", "one")
+	var said, why bytes.Buffer
+	err := DestroyJob(&said, &why, "shop", "alpha", "one")
 	if err == nil || strings.Contains(err.Error()+said.String(), "one-value") || !strings.Contains(err.Error(), "bad value ***") {
 		t.Errorf("%v\n%s", err, said.String())
+	}
+	// Catches: a removal whose reason the page can't show, or one with output of a command in it.
+	if why.String() != "infra: Helm can't roll out the infra" && why.String() != "Helm can't roll out the infra" {
+		t.Errorf("why %q", why.String())
 	}
 }
 
 // Catches: a half of a Job without a limit, or helm that it can't end, so that Kubernetes removes the pod with its log.
 func TestTheLimitOfAJobHoldsBeforeTheCommandsAndForARemoval(t *testing.T) {
-	destroy := func(string) error { return DestroyJob(io.Discard, "shop", "alpha", "one") }
+	destroy := func(string) error { return DestroyJob(io.Discard, io.Discard, "shop", "alpha", "one") }
 	for name, c := range map[string]struct {
 		program string
 		do      func(dir string) error
@@ -485,7 +676,7 @@ func TestTheLimitOfAJobHoldsBeforeTheCommandsAndForARemoval(t *testing.T) {
 			_, err := PrepareJob(io.Discard, Source{Dir: dir, Name: "shop"}, jobCluster, jobPod)
 			return err
 		}, ""},
-		"destroy":       {"helm", destroy, ""},
+		"destroy":       {"helm", destroy, "it took longer than"},
 		"delete, hangs": {"", destroy, "it took longer than"},
 	} {
 		t.Run(name, func(t *testing.T) {

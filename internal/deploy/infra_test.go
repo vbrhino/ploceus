@@ -51,7 +51,7 @@ const startingRedis = `{"kind":"Deployment","metadata":{"name":"redis","annotati
 func TestRolloutWaitsForQueuedInfra(t *testing.T) {
 	queued := `{"kind":"Deployment","metadata":{"name":"redis","annotations":{"ploceus.dev/wake-requested":"x","ploceus.dev/replicas":"1","meta.helm.sh/release-name":"infra"}},"spec":{"replicas":0}}`
 	k, _, calls := fakeInfra(t, queued, 1, "true")
-	if err := applyInfra(k, "shop", &kube.Needs{Needs: []string{"redis", "db"}}, nil); err != nil {
+	if err := applyInfra(k, "shop", &kube.Needs{Needs: []string{"redis", "db"}}, nil, unnoted); err != nil {
 		t.Fatal(err)
 	}
 	before, _, found := strings.Cut(calls(), " upgrade ")
@@ -63,7 +63,7 @@ func TestRolloutWaitsForQueuedInfra(t *testing.T) {
 // A rollout that fails or is killed leaves new workloads, so the old list may miss what a component now requires.
 func TestAnUnfinishedRolloutLeavesNoList(t *testing.T) {
 	k, _, calls := fakeInfra(t, "", 0, "exit 1")
-	if err := applyInfra(k, "shop", &kube.Needs{Needs: []string{"redis", "db"}}, nil); err == nil {
+	if err := applyInfra(k, "shop", &kube.Needs{Needs: []string{"redis", "db"}}, nil, unnoted); err == nil {
 		t.Fatal("the rollout failed")
 	}
 	before, after, _ := strings.Cut(calls(), " upgrade ")

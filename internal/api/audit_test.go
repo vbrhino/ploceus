@@ -69,7 +69,9 @@ var changing = regexp.MustCompile(`(^| )(patch|apply|delete|label|annotate|creat
 
 // changes are the changes of the server, each with a body that it accepts, and a fake cluster in which each does something.
 func changes(t *testing.T) (map[string]string, func() string) {
-	calls := cluster(t, append(noBeta, `*"get -o json deployments,statefulsets"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1}}]}';;`,
+	calls := cluster(t, append(noBeta, `*"get -o json job d0123456789-1"*) echo '{"metadata":{"name":"d0123456789-1","labels":{"ploceus.dev/environment":"alpha","ploceus.dev/environment-uid":"1234abcd-0000"},"annotations":{}}}';;`,
+		`*"get -o json namespaces -l"*) echo '{"items":[{"metadata":{"name":"alpha","uid":"1234abcd-0000"}}]}';;`,
+		`*"get -o json deployments,statefulsets"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1}}]}';;`,
 		`*"get -o json configmap ploceus-catalog"*) printf '%s' '{"data":{"shop":"{repository: https://git.example/team/shop, branch: main}"}}';;`,
 		`*"get -o json configmap ploceus-deploys"*) echo '{"metadata":{"resourceVersion":"1"}}';;`,
 		`*"get -o json configmap ploceus-repos"*) echo '{"data":{"shop":"{}"}}';;`)...)
@@ -92,6 +94,8 @@ func changes(t *testing.T) (map[string]string, func() string) {
 			body = `{"action":"deploy","repo":"shop"}`
 		case "destroy":
 			body = `{"action":"destroy","repo":"shop","confirm":"shop"}`
+		case "cancel":
+			body = `{"action":"cancel","job":"d0123456789-1"}`
 		}
 		bodies[r.Action] = body
 	}
@@ -123,7 +127,7 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 			t.Errorf("%s: %d %s, calls %q", action, res.Code, res.Body, made)
 		}
 		want := audit.Entry{Who: "bea", Action: action, Env: ns, Outcome: "done"}
-		want.What = map[string]string{"create": "bob", "restart": "web", "deploy": "shop", "destroy": "shop"}[action]
+		want.What = map[string]string{"create": "bob", "restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1"}[action]
 		if len(log.entries) != 1 || log.entries[0] != want {
 			t.Errorf("%s: %+v", action, log.entries)
 		}
@@ -207,7 +211,7 @@ func TestAnEntryHoldsOnlyWhatIsTagged(t *testing.T) {
 			rows = append(rows, r)
 		}
 	}
-	chosen := []string{"owner", "repo", "workload", "ref"}
+	chosen := []string{"owner", "repo", "workload", "ref", "job"}
 	var seen []string
 	for _, r := range rows {
 		body := `{"action":"` + r.Action + `"`

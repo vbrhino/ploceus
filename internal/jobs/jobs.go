@@ -37,6 +37,7 @@ const (
 	kindNote    = "ploceus.dev/kind"
 	byNote      = "ploceus.dev/by"
 	startedNote = "ploceus.dev/started"
+	entryNote   = "ploceus.dev/entry"  // the ID of the entry that was claimed for it
 	closedNote  = "ploceus.dev/closed" // the entry of an ended Job has its end
 
 	binding = "ploceus-job" // in the environment, for the account of its Jobs
@@ -55,6 +56,7 @@ type Request struct {
 	NS, Repo, Kind, By string
 	Ref                string        // of a deploy: a branch or commit
 	Entry              catalog.Entry // of a deploy: where the repository is
+	claimed            string        // of a deploy: the ID of its entry
 	seen               string        // of a destroy: the ID of the deploy on record when it was asked for
 }
 
@@ -62,6 +64,8 @@ type Request struct {
 type Job struct {
 	Metadata struct {
 		Name              string
+		UID               string // another one for every Job, also for one that gets the name of a deleted one
+		ResourceVersion   string
 		CreationTimestamp string
 		Labels            map[string]string
 		Annotations       map[string]string
@@ -151,7 +155,7 @@ func Start(k kube.Cluster, s Settings, r Request) (string, error) {
 	}
 	name := key(n.Metadata.UID, r.Repo) + "-" + strconv.Itoa(number)
 	if r.Kind == Deploy {
-		if err := deploy.Claim(env, r.Repo, r.Ref, name); err != nil {
+		if r.claimed, err = deploy.Claim(env, r.Repo, r.Ref, name); err != nil {
 			if errors.Is(err, deploy.ErrRunning) {
 				return "", Refused{err}
 			}

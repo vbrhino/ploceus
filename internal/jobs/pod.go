@@ -13,10 +13,10 @@ import (
 )
 
 // Folders are where the containers of a Job work, as its spec mounts them.
-type Folders struct{ Source, State, Token, Kubeconfig string }
+type Folders struct{ Source, State, Token, Kubeconfig, Log string }
 
 // InPod is the folders of a pod.
-var InPod = Folders{sourceDir, stateDir, tokenDir, kubeconfig}
+var InPod = Folders{sourceDir, stateDir, tokenDir, kubeconfig, "/dev/termination-log"}
 
 // Run is "job <step> <environment> <repository> [ref or seen]" in a pod: prepare, apply or destroy. prepare takes the
 // ref, destroy the ID of the deploy that was on record.
@@ -33,7 +33,12 @@ func (f Folders) Run(out io.Writer, args []string) error {
 		if len(args) > 3 {
 			seen = args[3]
 		}
-		return deploy.DestroyJob(out, repo, ns, seen)
+		why, err := os.OpenFile(f.Log, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644) // where Kubernetes reads why a container ended
+		if err != nil {
+			return err
+		}
+		defer why.Close()
+		return deploy.DestroyJob(out, why, repo, ns, seen)
 	}
 	k, err := kube.Developer(ns)
 	if err != nil {

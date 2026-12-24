@@ -126,7 +126,7 @@ func lock(k kube.Cluster, repo string) (func(), error) {
 // ensureInfra brings the environment's shared infra to what all its repos need together, before this repo is deployed.
 // A repo that says nothing about infra changes nothing; "needs: []" gives up what it asked for earlier.
 // It says whether the infra may have changed: what is up to date is seen without the lock and without a write.
-func (m *manifest) ensureInfra(k kube.Cluster, s kube.State, vars map[string]string) (changed bool, err error) {
+func (m *manifest) ensureInfra(k kube.Cluster, s kube.State, vars map[string]string, rolling func() func()) (changed bool, err error) {
 	if m.infra == nil {
 		return false, nil
 	}
@@ -144,7 +144,7 @@ func (m *manifest) ensureInfra(k kube.Cluster, s kube.State, vars map[string]str
 			return false, nil
 		}
 	}
-	return true, applyInfra(k, m.name, m.infra, vars)
+	return true, applyInfra(k, m.name, m.infra, vars, rolling)
 }
 
 func upToDate(c chart, next kube.Applied) {
@@ -157,7 +157,11 @@ func sayShared(shared []string) {
 	}
 }
 
-func applyInfra(k kube.Cluster, repo string, mine *kube.Needs, vars map[string]string) error {
+// unnoted is the rolling of a change that has no entry of its own.
+func unnoted() func() { return func() {} }
+
+// applyInfra calls rolling right before Helm changes the release, and what it gives right after.
+func applyInfra(k kube.Cluster, repo string, mine *kube.Needs, vars map[string]string, rolling func() func()) error {
 	consumers, _, err := k.Infra()
 	if err != nil {
 		return err
@@ -207,7 +211,10 @@ func applyInfra(k kube.Cluster, repo string, mine *kube.Needs, vars map[string]s
 		if err := dropAliases(k, aliases); err != nil { // an own copy needs the name first
 			return err
 		}
-		if err := rollOut(k, c, components, vars); err != nil {
+		rolled := rolling()
+		err := rollOut(k, c, components, vars)
+		rolled()
+		if err != nil {
 			return fmt.Errorf("infra: %w", err)
 		}
 		if err := applyAliases(k, aliases); err != nil {
@@ -279,14 +286,14 @@ func resolve(k kube.Cluster, consumers map[string]kube.Needs) (chart, error) {
 		}
 	}
 	var c chart
-	out, err := helm(k, nil, "show", "chart", config.Current.InfraChart, "--version", strings.Join(rules, ", ")).Output()
+	out, said, err := printedBy(helm(k, nil, "show", "chart", config.Current.InfraChart, "--version", strings.Join(rules, ", ")))
 	if err != nil {
 		var exit *exec.ExitError
-		if errors.As(err, &exit) && strings.Contains(string(exit.Stderr), "Could not locate a version") {
+		if errors.As(err, &exit) && strings.Contains(said, "Could not locate a version") {
 			return c, fmt.Errorf("no infra version satisfies %s", pins(consumers))
 		}
 		if exit != nil {
-			return c, kube.Quoted{Summary: "the infra chart can't be read", Text: "infra chart: " + strings.TrimSpace(string(exit.Stderr))}
+			return c, kube.Quoted{Summary: "the infra chart can't be read", Text: "infra chart: " + strings.TrimSpace(said)}
 		}
 		return c, err
 	}
@@ -325,7 +332,7 @@ func rollOut(k kube.Cluster, c chart, components []string, vars map[string]strin
 	quiet := k.Narrate(output)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
-	err := run(cmd) // the limit of a Job ends it
+	err := runToEnd(cmd)
 	quiet()
 	if err != nil {
 		failure := kube.Quoted{Summary: "Helm can't roll out the infra", Text: strings.TrimSpace(out.String())}
@@ -343,10 +350,10 @@ var source = regexp.MustCompile(`\A\s*# Source: [^/\n]+/charts/([^/\n]+)/`)
 
 func infraWorkloads(k kube.Cluster, c chart, components []string) (map[string][]string, error) {
 	// Not through helm: "get" refuses --plain-http.
-	out, err := tools.Command(k, nil, nil, "helm", "--namespace", k.NS, "get", "manifest", kube.InfraRelease).Output()
+	out, said, err := printedBy(tools.Command(k, nil, nil, "helm", "--namespace", k.NS, "get", "manifest", kube.InfraRelease))
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return nil, errors.New(strings.TrimSpace(string(exit.Stderr)))
+		return nil, errors.New(strings.TrimSpace(said))
 	}
 	if err != nil {
 		return nil, err
@@ -387,6 +394,14 @@ func helm(k kube.Cluster, files map[string]string, args ...string) *exec.Cmd {
 		args = append(args, "--plain-http")
 	}
 	return tools.Command(k, files, nil, append([]string{"helm", "--namespace", k.NS}, args...)...)
+}
+
+// printedBy is what a command prints on stdout and on stderr, for one that a cancel and the limit of a Job can end.
+func printedBy(cmd *exec.Cmd) (out []byte, said string, err error) {
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = run(cmd)
+	return stdout.Bytes(), stderr.String(), err
 }
 
 func InfraStatus(k kube.Cluster, out io.Writer) error {

@@ -3,6 +3,8 @@ package jobs
 import (
 	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -22,12 +24,55 @@ const (
 
 // Pod is a pod of a Job as far as we read it.
 type Pod struct {
-	Metadata struct{ Labels map[string]string }
-	Status   struct {
+	Metadata struct {
+		Name   string
+		Labels map[string]string
+	}
+	Status struct {
 		Reason, Message       string
 		InitContainerStatuses []containerStatus
 		ContainerStatuses     []containerStatus
 	}
+	trouble string // why it can't start
+}
+
+// podsOf reads pods of Jobs, and of each what keeps it from starting.
+func podsOf(k kube.Cluster, selector string) ([]Pod, error) {
+	var l struct{ Items []json.RawMessage }
+	if err := k.In(Namespace).Get(&l, "pods", "-l", selector); err != nil {
+		return nil, err
+	}
+	pods := make([]Pod, len(l.Items))
+	for i, raw := range l.Items {
+		var other kube.Pod
+		if err := errors.Join(json.Unmarshal(raw, &pods[i]), json.Unmarshal(raw, &other)); err != nil {
+			return nil, err
+		}
+		if t := other.Trouble(); t.State == "No node" || t.State == "Can't start" {
+			pods[i].trouble = t.Reason
+		}
+	}
+	return pods, nil
+}
+
+// state says whether a container has started, and whether it ended.
+func (p Pod) state(container string) (started, over bool) {
+	for _, c := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
+		if c.Name == container {
+			return c.State.Running != nil || c.State.Terminated != nil, c.State.Terminated != nil
+		}
+	}
+	return false, false
+}
+
+// running is the container that runs, empty between two of them.
+func (p Pod) running() string {
+	for _, c := range containers {
+		if started, over := p.state(c); started && !over {
+			return c
+		}
+	}
+	return ""
 }
 
 type containerStatus struct {
@@ -58,15 +103,22 @@ type seen struct {
 	entries  map[string]map[string]kube.Attempt // environment -> repository
 }
 
-type claim struct{ ns, repo, job, reason string }
+// claim is an entry to write for a Job; uid and entry tell the Job and its claim from later ones under the same name.
+type claim struct{ ns, repo, job, reason, uid, entry string }
+
+func (j Job) claim(reason string) claim {
+	return claim{j.Metadata.Labels[envLabel], j.repo(), j.Metadata.Name, reason, j.Metadata.UID, j.Metadata.Annotations[entryNote]}
+}
 
 type todo struct {
 	release, delete, closed, accounts []string
 	renew, end                        []claim
+	cancelled, dropped                []claim // ends that say who cancelled; a dropped Job is deleted after it
+	signal                            []target
 }
 
 // wantsEntry says whether a Job has something to do with the entry of its repository: it waits or fetches, so that
-// nobody else renews it, or it ended and its end may be missing.
+// nobody else renews it, it was cancelled, or it ended and its end may be missing.
 func wantsEntry(j Job, pods []Pod) bool {
 	if j.kind() != Deploy {
 		return false
@@ -74,11 +126,15 @@ func wantsEntry(j Job, pods []Pod) bool {
 	if !j.goesOn() {
 		return j.Metadata.Annotations[closedNote] == ""
 	}
-	return !building(podOf(j, pods))
+	return j.cancelledBy() != "" || !building(podOf(j, pods))
 }
 
 func podOf(j Job, pods []Pod) *Pod {
-	i := slices.IndexFunc(pods, func(p Pod) bool { return p.Metadata.Labels["job-name"] == j.Metadata.Name })
+	i := slices.IndexFunc(pods, func(p Pod) bool {
+		// The pod of a deleted Job of this name lives on for a while. Kubernetes labels each with the UID of its Job.
+		uid := p.Metadata.Labels["batch.kubernetes.io/controller-uid"]
+		return p.Metadata.Labels["job-name"] == j.Metadata.Name && (uid == "" || uid == j.Metadata.UID)
+	})
 	if i < 0 {
 		return nil
 	}
@@ -104,6 +160,13 @@ func plan(s seen, now time.Time) (t todo) {
 		switch {
 		case !j.goesOn():
 			ended[j.Metadata.Labels[keyLabel]] = append(ended[j.Metadata.Labels[keyLabel]], j)
+		case j.cancelledBy() != "":
+			if !j.Spec.Suspend {
+				going++
+			}
+			if t.stop(j, s, now) {
+				continue
+			}
 		case j.Spec.Suspend:
 			waiting = append(waiting, j)
 		default:
@@ -136,6 +199,49 @@ func plan(s seen, now time.Time) (t todo) {
 	return t
 }
 
+// stop goes on with a cancel: it asks again, as the next container doesn't know of it, and after too long it drops the
+// Job, which also goes for one that never started.
+func (t *todo) stop(j Job, s seen, now time.Time) (dropped bool) {
+	c := j.claim(j.reason())
+	if j.Spec.Suspend {
+		t.dropped = append(t.dropped, c)
+		return true
+	}
+	if overdue(j, s, now) {
+		c.reason += "; its last step didn't end"
+		t.dropped = append(t.dropped, c)
+		return true
+	}
+	if p := podOf(j, s.pods); p != nil && p.running() != "" {
+		t.signal = append(t.signal, target{p.Metadata.Name, p.running()})
+	}
+	return false
+}
+
+// overdue says whether a cancelled Job went on for too long. Its last step gets its time from the cancel, or from when
+// Helm was done. The environment writes that itself, so it can't put the end off for ever.
+func overdue(j Job, s seen, now time.Time) bool {
+	cancelled, ok := since(j.Metadata.Annotations[cancelledAtNote], now)
+	if !ok {
+		return false
+	}
+	entries, read := s.entries[j.Metadata.Labels[envLabel]]
+	entry := entries[j.repo()]
+	switch {
+	case !read || j.kind() != Deploy: // of these nobody knows whether Helm is at work
+		return cancelled > patienceHelm
+	case entry.Job != j.Metadata.Name:
+		return cancelled > patience
+	case entry.Step == kube.StepInfra:
+		return cancelled > patienceHelm
+	}
+	quiet := cancelled
+	if rolled, ok := since(entry.Rolled, now); ok {
+		quiet = min(quiet, rolled)
+	}
+	return quiet > patience || cancelled > patienceHelm+patience
+}
+
 // settle looks after the entry of one Job.
 func (t *todo) settle(j Job, s seen, now time.Time) {
 	entries, read := s.entries[j.Metadata.Labels[envLabel]]
@@ -144,14 +250,18 @@ func (t *todo) settle(j Job, s seen, now time.Time) {
 	}
 	entry := entries[j.repo()]
 	open := entry.Job == j.Metadata.Name && entry.Ended == ""
-	c := claim{ns: j.Metadata.Labels[envLabel], repo: j.repo(), job: j.Metadata.Name}
+	c := j.claim("")
+	kind, _ := j.ended()
 	switch {
+	case j.cancelledBy() != "" && kind == "Failed" && entry.Job == j.Metadata.Name && (open || entry.Reason == deploy.StoppedEarly):
+		c.reason = j.reason()
+		t.cancelled = append(t.cancelled, c)
 	case !j.goesOn() && open:
 		c.reason = why(j, podOf(j, s.pods))
 		t.end = append(t.end, c)
 	case !j.goesOn():
 		t.closed = append(t.closed, j.Metadata.Name)
-	case open:
+	case open && !building(podOf(j, s.pods)):
 		if age, ok := since(entry.Seen, now); !ok || age > staleFor {
 			t.renew = append(t.renew, c)
 		}
@@ -159,7 +269,7 @@ func (t *todo) settle(j Job, s seen, now time.Time) {
 }
 
 // why says why a Job ended without writing that itself; empty when it succeeded. Of the containers only the message of
-// fetch counts: the others run with files of the repository, or its commands.
+// fetch and that of a removal count: the others run with files of the repository, or its commands.
 func why(j Job, p *Pod) string {
 	kind, reason := j.ended()
 	switch {
@@ -178,7 +288,7 @@ func why(j Job, p *Pod) string {
 		case end == nil || end.ExitCode == 0:
 		case end.Reason == "OOMKilled":
 			return "out of memory"
-		case c.Name == "fetch" && end.Message != "":
+		case (c.Name == "fetch" || j.kind() == Destroy) && end.Message != "":
 			return end.Message
 		}
 	}
@@ -240,11 +350,10 @@ func look(k kube.Cluster) (s seen, err error) {
 	if len(s.jobs) == 0 {
 		return s, nil
 	}
-	var pods struct{ Items []Pod }
-	if err := builds.Get(&pods, "pods", "-l", keyLabel); err != nil {
+	if s.pods, err = podsOf(k, keyLabel); err != nil {
 		return s, err
 	}
-	s.pods, s.entries = pods.Items, map[string]map[string]kube.Attempt{}
+	s.entries = map[string]map[string]kube.Attempt{}
 	for _, j := range s.jobs {
 		ns := j.Metadata.Labels[envLabel]
 		if _, read := s.entries[ns]; read || !wantsEntry(j, s.pods) {
@@ -282,6 +391,15 @@ func act(k kube.Cluster, t todo) (first error) {
 	}
 	for _, c := range t.end {
 		did(deploy.Close(k.In(c.ns), c.repo, c.job, c.reason))
+	}
+	for _, c := range t.cancelled {
+		did(deploy.Cancelled(k.In(c.ns), c.repo, c.job, c.entry, c.reason))
+	}
+	for _, c := range t.dropped {
+		did(drop(k, c))
+	}
+	for _, c := range t.signal {
+		did(signal(k, c))
 	}
 	for _, name := range t.closed {
 		run("patch", "job", name, "--type=merge", "-p", `{"metadata":{"annotations":{"`+closedNote+`":"true"}}}`)

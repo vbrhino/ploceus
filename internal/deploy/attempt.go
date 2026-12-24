@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
@@ -32,12 +34,16 @@ const (
 	stampForm  = "2006-01-02T15:04:05.000Z07:00"
 )
 
+// StoppedEarly is the reason of a deploy that was asked to stop.
+const StoppedEarly = "stopped before the end"
+
 // attempt keeps what became of a deploy in the environment, and keeps a second deploy of the repository out. Only its
 // start can make the deploy fail; a later write that fails gives a note. One that finds the entry taken over also asks
 // the deploy to stop.
 type attempt struct {
 	k       kube.Cluster
 	repo    string
+	mu      sync.Mutex // one write at a time: the beat and the infra step both write
 	record  kube.Attempt
 	written string        // what is in the cluster, as far as we know
 	lost    bool          // the entry is no longer ours to write
@@ -61,33 +67,47 @@ func begin(k kube.Cluster, repo, commit, ref string) (*attempt, error) {
 }
 
 // Claim writes the entry of a deploy that a Job is going to do, unless another one of the repository runs. Nobody
-// renews it from here: who watches the Job does, until the Job takes it up.
-func Claim(k kube.Cluster, repo, ref, job string) error {
+// renews it from here: who watches the Job does, until the Job takes it up. It gives the ID of the entry.
+func Claim(k kube.Cluster, repo, ref, job string) (id string, err error) {
 	a := &attempt{k: k, repo: repo, record: kube.Attempt{ID: rand.Text()[:10], Ref: kube.OneLine(ref, refSize), Job: job}}
-	return a.start()
+	return a.record.ID, a.start()
 }
 
 // Renew keeps the entry of a Job alive while no container of it does.
 func Renew(k kube.Cluster, repo, job string) error {
-	return rewrite(k, repo, job, func(record *kube.Attempt, now string) { record.Seen = now })
+	return rewrite(k, repo, job, open, func(record *kube.Attempt, now string) { record.Seen = now })
 }
 
 // Close writes the end of a Job that ended without writing it itself. An empty reason says that it succeeded.
 func Close(k kube.Cluster, repo, job, reason string) error {
-	return rewrite(k, repo, job, func(record *kube.Attempt, now string) {
+	return rewrite(k, repo, job, open, func(record *kube.Attempt, now string) {
 		record.Seen, record.Ended, record.Reason = now, now, kube.OneLine(reason, reasonSize)
 	})
 }
 
-// rewrite changes the entry only while it is that of the Job and has no end. One that changed meanwhile is left alone:
+// Cancelled writes who cancelled the deploy of a Job as the reason of its end: the program in the Job only knows that it
+// was stopped. An end that says that it succeeded, or why it failed by itself, stays, and so does the entry of another
+// claim than the one with this ID.
+func Cancelled(k kube.Cluster, repo, job, id, reason string) error {
+	stopped := func(record kube.Attempt) bool {
+		return record.ID == id && (open(record) || record.Reason == StoppedEarly)
+	}
+	return rewrite(k, repo, job, stopped, func(record *kube.Attempt, now string) {
+		record.Seen, record.Ended, record.Reason, record.Step = now, cmp.Or(record.Ended, now), kube.OneLine(reason, reasonSize), ""
+	})
+}
+
+func open(record kube.Attempt) bool { return record.Ended == "" }
+
+// rewrite changes the entry only while it is that of the Job and may says so. One that changed meanwhile is left alone:
 // whoever changed it knows more.
-func rewrite(k kube.Cluster, repo, job string, change func(record *kube.Attempt, now string)) error {
+func rewrite(k kube.Cluster, repo, job string, may func(kube.Attempt) bool, change func(record *kube.Attempt, now string)) error {
 	entry, err := k.AttemptEntry(repo)
 	if err != nil {
 		return err
 	}
 	record := kube.ParseAttempt(entry)
-	if record.Job != job || record.Ended != "" {
+	if record.Job != job || !may(record) {
 		return nil
 	}
 	now, err := k.Time()
@@ -174,7 +194,25 @@ func (a *attempt) start() error {
 	return nil
 }
 
+// rolling notes in the entry that Helm changes the release of the infra, until the function it gives is called. The
+// server decides by it how long a cancel may take, so it is written at once. A write that fails is left to the beat.
+func (a *attempt) rolling() (done func()) {
+	note := func(step string) {
+		a.mu.Lock()
+		a.record.Step = step
+		if step == "" {
+			a.record.Rolled = time.Now().Add(a.ahead).UTC().Format(stampForm)
+		}
+		a.mu.Unlock()
+		_ = a.save()
+	}
+	note(kube.StepInfra)
+	return func() { note("") }
+}
+
 func (a *attempt) save() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.lost {
 		return errOvertaken
 	}
@@ -197,14 +235,18 @@ func (a *attempt) save() error {
 	return nil
 }
 
-// reclaim deals with an entry that changed. One of ours is an earlier write whose reply got lost. Anything else means
-// that another deploy began while this machine slept, or that destroy removed the entry.
+// reclaim deals with an entry that changed. One of ours without an end is an earlier write whose reply got lost. Anything
+// else means that another deploy began while this machine slept, that destroy removed the entry, or that the server
+// wrote the end of a Job.
 func (a *attempt) reclaim(next string) error {
 	now, err := a.k.AttemptEntry(a.repo)
 	if err != nil {
 		return err
 	}
-	if kube.ParseAttempt(now).ID != a.record.ID {
+	if now == next {
+		return nil
+	}
+	if held := kube.ParseAttempt(now); held.ID != a.record.ID || held.Ended != "" {
 		a.lost = true
 		return errOvertaken
 	}
@@ -252,7 +294,7 @@ func reasonOf(err error, secrets []string) string {
 		return errTooLong().Error()
 	}
 	if stopAsked() {
-		return "stopped before the end"
+		return StoppedEarly
 	}
 	text := err.Error()
 	var q kube.Quoted

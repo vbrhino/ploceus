@@ -1,14 +1,17 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/vbrhino/ploceus/internal/kubetest"
 	"github.com/vbrhino/ploceus/internal/lifetime"
+	"github.com/vbrhino/ploceus/internal/stop"
 )
 
 func TestEveryActivityCallsTheDeletionOff(t *testing.T) {
@@ -23,6 +26,40 @@ func TestEveryActivityCallsTheDeletionOff(t *testing.T) {
 		if err := act(); err != nil || !strings.Contains(calls(), `"delete-at":null`) {
 			t.Errorf("%s: err %v\n%s", name, err, calls())
 		}
+	}
+}
+
+// Catches: a removal that goes on although who started it closed its stdin, as the page does to cancel it.
+func TestARemovalStopsWhenItsStdinCloses(t *testing.T) {
+	if os.Getenv("REMOVES") != "" { // the flag that asks to stop can't be reset, so this runs in its own process
+		err := dispatch([]string{"destroy", "shop", "-n", "alpha", "--until-eof"}, io.Discard)
+		if !errors.Is(err, stop.ErrStopped) {
+			t.Fatal(err)
+		}
+		return
+	}
+	dir := t.TempDir()
+	script := `#!/bin/sh
+echo "$*" >> "$PLOCEUS_HOME/calls"
+case "$*" in
+  *jsonpath=*server*) printf https://127.0.0.1:1;;
+  *"get -o json configmap ploceus-repos"*) sleep 0.5; echo '{"data":{"shop":"{\\"resources\\":[\\"deployment/shop\\"]}"}}';;
+  *) echo '{}';;
+esac`
+	for name, text := range map[string]string{"kubectl": script, "admin.yaml": "", "alpha.yaml": ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("PLOCEUS_HOME", dir)
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestARemovalStopsWhenItsStdinCloses$")
+	cmd.Env, cmd.Stdin = append(os.Environ(), "REMOVES=1"), strings.NewReader("")
+	out, err := cmd.CombinedOutput()
+	calls, read := os.ReadFile(filepath.Join(dir, "calls"))
+	if err != nil || read != nil || strings.Contains(string(calls), "delete ") {
+		t.Errorf("%v %v: %s\n%s", err, read, out, calls)
 	}
 }
 

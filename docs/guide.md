@@ -113,7 +113,7 @@ Beside it the UI says per service why it doesn't run:
 
 A repository or Infra says "Has a problem" when one of its parts can't start, crashes or is a failed job. How the last deploy ended comes first when that went wrong.
 
-The reason of a deploy holds no output of your commands and no values of variables. The whole log is on the machine that deployed; for a [deploy from the server](#deploy-from-the-server) it is on its Job.
+The reason of a deploy holds no output of your commands and no values of variables. The whole log is on the machine that deployed; for a [deploy from the server](#deploy-from-the-server) the page shows it.
 
 What a deploy prints, on the screen and in its log, has `***` for every value of a variable, and for every line of one that has more. Shorter than 4 characters stays. A value that a command changed, such as with `base64`, is not found.
 
@@ -233,7 +233,7 @@ ploceus audit -n demo --since 7d     # one environment, the last week
 | In the log | Not in the log |
 |---|---|
 | when, the name, the action, the environment | secrets, variables, output, why something failed |
-| the owner, repository or workload that the action is about | what can't happen on the server: wrong input, an environment that isn't there, what needs a laptop |
+| the owner, repository, workload or Job that the action is about | what can't happen on the server: wrong input, an environment that isn't there, what needs a laptop |
 | `asked`, `done`, `refused` or `failed` | what is done with a key of your own: `deploy`, `kubectl`, the other commands. The audit log of Kubernetes covers that |
 | | what the commands of a repository do in a deploy from the server |
 | | what the janitor and the waker do by themselves |
@@ -292,9 +292,21 @@ A server that wants a certain user name with it gets a second file, `--from-lite
 
 ## Deploy from the server
 
-"Deploy repo" on the page of the server takes a repository of the catalog and a branch or commit; without one it is the branch of the catalog. "Remove" takes one away, also one that left the catalog. The page shows that a deploy goes on and how it ended, not its log yet. A removal that waits, runs or fails shows nothing on the page: only its log says why.
+"Deploy repo" on the page of the server takes a repository of the catalog and a branch or commit; without one it is the branch of the catalog. "Remove" takes one away, also one that left the catalog. A deploy or removal goes on in the cluster, also when the browser closes or the server restarts.
 
-A cluster admin finds the Job and reads its log. A Job and its log are kept at most a week, and the last three of a repository in an environment:
+| On the page | |
+|---|---|
+| Who sees it | everybody in the environment: that it waits or runs, who started it, its log from the first line, how it ended, and why a removal failed |
+| Cancel | beside one that waits or runs, for everybody in the environment. What was applied or removed stays |
+| A cancelled one that runs | stops after the step it is in. A change that Helm makes to the infra is finished first. A step that doesn't end is ended with the Job, 3 minutes after the cancel, or after Helm is done: at the latest 12 minutes after the cancel while Helm is at work and in a removal, else 15; its log is then gone |
+| A cancelled one that waits | never starts, and leaves no log. A removal of this kind is in the audit log only |
+| The record | the last deploy says who cancelled it, unless it had already succeeded |
+
+The log is that of the Job, and is kept as long: at most a week, and the last three of a repository in an environment. It has `***` for the values of variables, but shows whatever else your commands print, secrets of their own included.
+
+The page on your own machine has a Cancel too, for a deploy or removal that was started there. There a step that doesn't end is not ended for you, and a removal that already deletes goes on; end the command yourself. When `ploceus ui` itself ends, its deploys stop after their step.
+
+A cluster admin can also read the log from the Job:
 
 ```bash
 kubectl -n ploceus-builds get jobs -l ploceus.dev/environment=demo \

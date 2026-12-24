@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The test binary is the kubectl of these tests: it keeps objects in files and answers by name and by label.
@@ -126,6 +129,9 @@ func kubectl(dir string, args []string) error {
 		if _, err := os.Stat(path); err == nil {
 			return fmt.Errorf("Error from server (AlreadyExists): already exists")
 		}
+		if o["kind"] == "Job" { // as Kubernetes does: its own UID for each, and a version that every change moves on
+			meta(o)["uid"], meta(o)["resourceVersion"] = strconv.FormatInt(time.Now().UnixNano(), 36), strconv.FormatInt(time.Now().UnixNano(), 10) // versions never repeat
+		}
 		if err := save(path, o); err != nil {
 			return err
 		}
@@ -133,9 +139,17 @@ func kubectl(dir string, args []string) error {
 			return fmt.Errorf("net/http: request canceled while awaiting headers")
 		}
 		return nil
+	case "exec":
+		return nil
+	case "logs":
+		fmt.Println("of", args[1])
+		return nil
 	case "patch":
 		return patch(file(dir, kindOf(args[1]), ns, args[2]), flag("-p"))
 	case "delete":
+		if args[1] == "--raw" {
+			return deleteRaw(file(dir, "Job", "ploceus-builds", path.Base(args[2])))
+		}
 		if args[1] != "namespace" && args[2] != "-l" {
 			return os.Remove(file(dir, kindOf(args[1]), ns, args[2]))
 		}
@@ -150,11 +164,32 @@ func kubectl(dir string, args []string) error {
 	return fmt.Errorf("unknown: %v", args)
 }
 
-// patch does a merge of objects, and a test with a replace of data.
-func patch(path, change string) error {
-	o, err := load(path)
-	if err != nil {
+// deleteRaw removes a Job only while it has the UID that the options name, and only when its pods go with it.
+func deleteRaw(path string) error {
+	var options struct {
+		PropagationPolicy string
+		Preconditions     struct{ UID string }
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&options); err != nil {
 		return err
+	}
+	o, err := load(path)
+	switch {
+	case err != nil:
+		return fmt.Errorf("Error from server (NotFound): no such job")
+	case meta(o)["uid"] != options.Preconditions.UID:
+		return fmt.Errorf("Error from server (Conflict): Precondition failed: UID in precondition")
+	case options.PropagationPolicy != "Background":
+		return fmt.Errorf("the pod of the job would be left behind")
+	}
+	return os.Remove(path)
+}
+
+// patch does a merge of objects, and a test with a replace of data.
+func patch(at, change string) error {
+	o, err := load(at)
+	if err != nil {
+		return fmt.Errorf("Error from server (NotFound): %w", err)
 	}
 	data, _ := o["data"].(stored)
 	if data == nil {
@@ -172,14 +207,24 @@ func patch(path, change string) error {
 			}
 		}
 		o["data"] = data
-		return save(path, o)
+		return save(at, o)
 	}
 	var merged stored
 	if err := json.Unmarshal([]byte(change), &merged); err != nil {
 		return err
 	}
+	if version, ok := meta(o)["resourceVersion"].(string); ok && meta(o)["uid"] != nil {
+		if asked, named := meta(merged)["resourceVersion"]; named && asked != version {
+			return fmt.Errorf("Error from server (Conflict): the object has been modified")
+		}
+		n, err := strconv.Atoi(version)
+		if err != nil {
+			return err
+		}
+		merge(merged, stored{"metadata": stored{"resourceVersion": strconv.Itoa(n + 1)}})
+	}
 	merge(o, merged)
-	return save(path, o)
+	return save(at, o)
 }
 
 func merge(into, from stored) {

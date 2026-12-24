@@ -170,7 +170,7 @@ func (m *manifest) prepare(k kube.Cluster, s Source, a *attempt) (p Prepared, va
 	}
 	fmt.Fprintf(output, "%d images, %d deploy commands\n", len(m.build), len(m.deploy))
 	a.infra = true
-	changed, err := m.ensureInfra(k, state, vars)
+	changed, err := m.ensureInfra(k, state, vars, a.rolling)
 	if err != nil {
 		return p, nil, err
 	}

@@ -136,6 +136,8 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"policy: |configmaps|ploceus-policy|get",
 		"server-jobs: batch|jobs||get,list,create,patch,delete",
 		"server-jobs: |pods||get,list",
+		"server-jobs: |pods/exec||get,create",
+		"server-jobs: |pods/log||get",
 		"server-jobs: |serviceaccounts||get,list,create,delete",
 		// The shared infra is open to every account in the cluster.
 		"shared-state: |configmaps|ploceus-shared,ploceus-relay|get",
@@ -145,6 +147,17 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(rules, want) {
 		t.Errorf("rules:\n%s", strings.Join(rules, "\n"))
+	}
+}
+
+// Catches: a ClusterRole that runs commands in pods, which a binding can then give in every namespace.
+func TestNoClusterRoleRunsCommandsInPods(t *testing.T) {
+	for _, o := range everything(t) {
+		for _, r := range o.Rules {
+			if o.Kind == "ClusterRole" && slices.ContainsFunc(r.Resources, func(name string) bool { return name == "pods/exec" || name == "pods/*" || name == "*" }) {
+				t.Errorf("%s: %v", o.Metadata.Name, r.Resources)
+			}
+		}
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/stop"
 )
 
 var appliedLine = regexp.MustCompile(`(?m)^([a-z][a-z0-9.-]*/[a-z0-9][a-z0-9.-]*) (?:created|configured|unchanged|serverside-applied)\s*$`)
@@ -69,17 +70,8 @@ func destroy(out io.Writer, name, ns string, seen *string) error {
 			mine = append(mine, r)
 		}
 	}
-	if len(mine) > 0 {
-		bounded, done := untilLimit(k) // a finalizer can hold a delete for ever
-		defer done()
-		text, err := bounded.Run(nil, append([]string{"delete", "--ignore-not-found"}, mine...)...)
-		fmt.Fprint(out, text)
-		if err != nil && bounded.Context != nil && bounded.Context.Err() != nil {
-			return errTooLong()
-		}
-		if err != nil {
-			return err
-		}
+	if err := remove(k, out, mine); err != nil {
+		return err
 	}
 	if err := k.RecordRepo(name, nil); err != nil {
 		return err
@@ -92,13 +84,31 @@ func destroy(out io.Writer, name, ns string, seen *string) error {
 		p.hide(slices.Collect(maps.Values(vars)))
 	}
 	vars["PLOCEUS_NAMESPACE"] = ns
-	if err := errors.Join(k.Touch(), applyInfra(k, name, nil, vars)); err != nil {
+	if err := errors.Join(k.Touch(), applyInfra(k, name, nil, vars, unnoted)); err != nil {
 		return err
 	}
 	if err := k.RecordTimes(name, nil); err != nil {
 		return err
 	}
 	return forget(k, name, entry) // last, so that a destroy that stopped halfway can be repeated
+}
+
+// remove deletes what the deploy applied, and says what kubectl said, also when the delete is cut off.
+func remove(k kube.Cluster, out io.Writer, resources []string) error {
+	if len(resources) == 0 {
+		return nil
+	}
+	if stopAsked() {
+		return stop.ErrStopped
+	}
+	bounded, done := untilStopped(k) // a finalizer can hold a delete for ever
+	defer done()
+	text, err := bounded.Run(nil, append([]string{"delete", "--ignore-not-found"}, resources...)...)
+	fmt.Fprint(out, text)
+	if err != nil && bounded.Context != nil && bounded.Context.Err() != nil {
+		return fmt.Errorf("%w; a finalizer can hold a delete for ever, kubectl get -o yaml shows them", err)
+	}
+	return err
 }
 
 // unchanged looks at the entry right before something is removed.
@@ -109,9 +119,9 @@ func unchanged(k kube.Cluster, name, entry, seen string) error {
 	}
 	switch a := kube.ParseAttempt(entry); {
 	case entry != "" && a.State(now) == "running":
-		return fmt.Errorf("%s is being deployed in %s since %s; nothing was removed", name, k.NS, a.Started)
+		return fmt.Errorf("%s is being deployed in %s since %s; nothing was removed: remove it again after that if it is still wanted", name, k.NS, a.Started)
 	case a.ID != seen:
-		return fmt.Errorf("%s was deployed or removed in %s after this removal was asked for; nothing was removed", name, k.NS)
+		return fmt.Errorf("%s was deployed or removed in %s after this removal was asked for; nothing was removed: remove it again if that is still wanted", name, k.NS)
 	}
 	return nil
 }

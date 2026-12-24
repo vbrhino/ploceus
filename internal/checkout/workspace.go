@@ -2,6 +2,7 @@ package checkout
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -65,8 +66,11 @@ type job struct {
 	Running bool
 	Failed  bool
 	started string // by the clock of the cluster, else by ours
-	mu      sync.Mutex
-	log     bytes.Buffer
+	// The job holds the other end of its stdin, and stops after its step when that closes.
+	stdin     io.Closer
+	cancelled bool
+	mu        sync.Mutex
+	log       bytes.Buffer
 }
 
 func (j *job) Write(p []byte) (int, error) {
@@ -96,20 +100,54 @@ func (w *Workspace) Start(ns, repo, kind string, extra ...string) (string, error
 		}
 	}
 	j := &job{ID: len(w.jobs) + 1, Repo: repo, NS: ns, Kind: kind, Running: true}
-	w.jobs = append(w.jobs, j)
-	args := append([]string{kind, what, "-n", ns}, extra...)
+	cmd := exec.Command(w.exe, append([]string{kind, what, "-n", ns, "--until-eof"}, extra...)...)
+	cmd.Stdout, cmd.Stderr = j, j
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return "", err
+	}
+	j.stdin = stdin
+	w.jobs = append(w.jobs, j) // only now: what stays listed as running has to end
 	go func() {
 		if kind == "deploy" {
 			j.stamp()
 		}
-		cmd := exec.Command(w.exe, args...)
-		cmd.Stdout, cmd.Stderr = j, j
 		err := cmd.Run()
 		j.mu.Lock()
 		j.Running, j.Failed = false, err != nil
 		j.mu.Unlock()
 	}()
 	return strconv.Itoa(j.ID), nil
+}
+
+// find is the job of an id.
+func (w *Workspace) find(id string) (*job, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	i := slices.IndexFunc(w.jobs, func(j *job) bool { return strconv.Itoa(j.ID) == id })
+	if i < 0 {
+		return nil, api.Problem{Status: http.StatusNotFound, Text: "there is no deploy or removal " + id + " here"}
+	}
+	return w.jobs[i], nil
+}
+
+// Cancel closes the stdin of a job, which then ends after the step it is in. Its locks are released.
+func (w *Workspace) Cancel(ns, id string) error {
+	j, err := w.find(id)
+	if err != nil {
+		return err
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	switch {
+	case j.NS != ns:
+		return api.Problem{Status: http.StatusNotFound, Text: "there is no deploy or removal " + id + " in " + ns}
+	case !j.Running:
+		return api.Problem{Status: http.StatusConflict, Text: "it already ended"}
+	}
+	j.cancelled = true
+	_ = j.stdin.Close()
+	return nil
 }
 
 // stamp notes when the job started, to compare with the start of the deploy the environment remembers. Without the
@@ -135,7 +173,8 @@ func (w *Workspace) Jobs() []api.Job {
 	for _, j := range w.jobs {
 		j.mu.Lock()
 		list = append(list, api.Job{ID: strconv.Itoa(j.ID), Repo: j.Repo, NS: j.NS, Kind: j.Kind, Running: j.Running, Failed: j.Failed,
-			Started: j.started, Began: bytes.Contains(j.log.Bytes(), []byte("==> "))})
+			Started: j.started, Began: bytes.Contains(j.log.Bytes(), []byte("==> ")),
+			Cancelled: j.cancelled && (j.Running || j.Failed)})
 		j.mu.Unlock()
 	}
 	return list
@@ -143,14 +182,10 @@ func (w *Workspace) Jobs() []api.Job {
 
 // JobLog is the output of a job from a position on.
 func (w *Workspace) JobLog(id string, from int) (api.JobLog, error) {
-	w.mu.Lock()
-	i := slices.IndexFunc(w.jobs, func(j *job) bool { return strconv.Itoa(j.ID) == id })
-	if i < 0 {
-		w.mu.Unlock()
-		return api.JobLog{}, api.Problem{Status: http.StatusNotFound, Text: "404 page not found"}
+	j, err := w.find(id)
+	if err != nil {
+		return api.JobLog{}, err
 	}
-	j := w.jobs[i]
-	w.mu.Unlock()
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	text := j.log.Bytes()

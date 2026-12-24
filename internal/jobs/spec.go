@@ -154,7 +154,7 @@ func Spec(name string, r Request, uid, started string, s Settings) object {
 	}
 	return object{"apiVersion": "batch/v1", "kind": "Job",
 		"metadata": object{"name": name, "namespace": Namespace, "labels": labels, "annotations": map[string]string{
-			repoNote: r.Repo, refNote: r.Ref, kindNote: r.Kind, byNote: r.By, startedNote: started}},
+			repoNote: r.Repo, refNote: r.Ref, kindNote: r.Kind, byNote: r.By, startedNote: started, entryNote: r.claimed}},
 		"spec": object{"suspend": true, "backoffLimit": 0, "podReplacementPolicy": "Failed", "activeDeadlineSeconds": 3600,
 			"ttlSecondsAfterFinished": 604800, "template": object{"metadata": object{"labels": labels}, "spec": pod}}}
 }

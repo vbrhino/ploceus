@@ -189,6 +189,14 @@ function destroy(env, name) {
   }]]);
 }
 
+function cancel(env, id) {
+  const job = jobs.find(j => j.id === id && j.ns === env.name);
+  if (!job) throw new Error(`there is no deploy or removal ${id} in ${env.name}`);
+  if (!job.running) throw new Error("it already ended");
+  if (job.cancelled) return;
+  Object.assign(job, { cancelled: true, at: Date.now(), todo: [[1.5, "error: stopped before the end"], [0, "==> Failed"], [0, j => { j.failed = true; }]] });
+}
+
 function ports(env) {
   const list = {};
   let spare = 18100; // 8080 stays free for the service you run yourself
@@ -236,6 +244,7 @@ const actions = {
   disconnect: env => { env.linked = false; },
   restart: (env, { workload }) => { touch(env); Object.assign(env.workloads.find(w => w.name === workload), { ready: 0, updated: Date.now(), readyAt: Date.now() + 4000, restarts: "", pod: hex(5) }); },
   destroy: (env, { repo }) => destroy(env, repo),
+  cancel: (env, { job }) => cancel(env, job),
   delete: (env, { ns, confirm }) => { if (confirm !== ns) throw new Error("type the name of the environment to confirm"); delete envs[ns]; },
   deploy: (env, { repo, ref }) => deploy(env, repos.find(r => r.name === repo), ref),
 };
@@ -252,7 +261,7 @@ function answer(path, query, body) {
   if (root === "place") return { cluster: false, deploys: true }; // the demo is the UI on a laptop
   if (root === "catalog") return catalog;
   if (root === "branches") return repos.find(r => r.name === query.get("repo"))?.branches || [];
-  if (root === "jobs" && !name) return jobs.map(({ id, repo, ns, kind, running, failed, started, text }) => ({ id, repo, ns, kind, running, failed, started, began: text.includes("==> ") }));
+  if (root === "jobs" && !name) return jobs.map(({ id, repo, ns, kind, running, failed, started, text, cancelled }) => ({ id, repo, ns, kind, running, failed, started, began: text.includes("==> "), cancelled: !!cancelled && (running || failed) }));
   const job = root === "jobs" && jobs[name - 1];
   if (job) return { running: job.running, failed: job.failed, next: job.text.length, text: job.text.slice(Number(query.get("from"))) };
   if (root !== "environments") return;

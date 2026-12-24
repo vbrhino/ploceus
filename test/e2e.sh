@@ -607,6 +607,13 @@ Y
   is "destroy forgets its last deploy" "$(kubectl -n "$ns" get cm ploceus-deploys -o jsonpath='{.data.shop}')" ""
   is "repo and the infra only it needed are gone" "$(kubectl -n "$ns" get deploy,svc,ingress -o name | tr '\n' ' ')$(infra_of "$ns")" "1.4.0 "
   is "checkout untouched" "$(git -C "$d" status --porcelain | tr -d ' ')" MDockerfile
+  # The infra of shop went with it, so this deploy rolls it out again, under the lock.
+  post '{"action":"deploy","repo":"shop"}' >/dev/null; id=$(jq -r .id "$T/ui-$R/reply")
+  for _ in $(seq 300); do [ -n "$(kubectl -n "$ns" get cm ploceus-infra-lock -o name 2>/dev/null)" ] && break; sleep 0.2; done
+  post "{\"action\":\"cancel\",\"job\":\"$id\"}" >/dev/null
+  until_is "a cancel on your own machine ends the deploy and leaves no lock" \
+    "curl -s $base/api/jobs | jq -r '.[]|select(.id==\"$id\")|\"\(.running) \(.cancelled)\"'; kubectl -n $ns get cm ploceus-infra-lock --ignore-not-found -o name | wc -l | tr -d ' '" "false true
+0" 120
   local confirm="{\"action\":\"delete\",\"confirm\":\"$ns\"}" # outside $(...): bash 3.2 would brace-expand it
   is "delete refuses without the typed name" "$(post '{"action":"delete","confirm":"x"}')" 400
   is "delete with the typed name" "$(post "$confirm")" 200
@@ -856,9 +863,10 @@ fetch() {
   kubectl delete ns "$gns" >/dev/null; $P env delete "$ns" --yes >/dev/null; rm -rf "${d:?}/home"
 }
 
-# Deploys that the server starts, each in a Job. It restarts the server, so it runs after the other groups.
+# Deploys that the server starts, each in a Job. It restarts the server, so it runs after the groups that use it: server and fetch.
 jobs_() {
   G="jobs"; local ns=jobs-$R other=next-$R gns=gitjobs-$R d=$T/jobs-$R image port pid base commit name uid new code
+  local id first log second bea
   local shop=shop-$R probe=probe-$R slow=slow-$R paused=paused-$R out=out-$R link=link-$R gone=gone-$R
   mkdir -p "$d/bundles" "$d/home"
   # repo <name>: commits what is in $d/<name> and bundles it for the Git server.
@@ -886,7 +894,7 @@ deploy:
         --from-literal=net="\$(to registry.local 5000) \$(to web.$other 8080) \$(to server.ploceus-system 8080)" \\
         --dry-run=client -o yaml | kubectl apply -f -
 Y
-  printf 'deploy: [sleep 300]\n' > "$d/$slow/ploceus.yaml"
+  printf 'deploy: [sleep 600]\n' > "$d/$slow/ploceus.yaml"
   printf 'deploy:\n  - sleep 30\n' > "$d/$paused/ploceus.yaml"
   printf 'build: {out: {context: ../../builder}}\ndeploy: [echo]\n' > "$d/$out/ploceus.yaml"
   printf 'build: {link: {context: away}}\ndeploy: [echo]\n' > "$d/$link/ploceus.yaml"; ln -s ../../builder "$d/$link/away"
@@ -895,7 +903,7 @@ Y
   gitserver "$gns" "$image" "$d/bundles"
   kubectl -n ploceus-builds create secret generic "git-shop-$R" --from-literal=token=the-key-of-shop >/dev/null
   entryof() { echo "\"$1\":\"{repository: 'http://git.$gns:8080/$2.git', branch: main, insecure: true${3:+, credential: $3}}\""; }
-  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{$(entryof "$shop" shop "git-shop-$R"),$(entryof "$probe" probe),$(entryof "$slow" slow),$(entryof "$paused" paused),$(entryof "$out" out),$(entryof "$link" link),$(entryof "$gone" gone)}}" >/dev/null
+  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{$(entryof "$shop" shop "git-shop-$R"),$(entryof "$probe" probe),$(entryof "$slow" slow),$(entryof "$paused" paused),$(entryof "$out" out),$(entryof "$link" link),$(entryof "$gone" gone)$(for i in 1 2 3 4 5; do printf ',%s' "$(entryof "wait$i-$R" paused)"; done)}}" >/dev/null
 
   $P env create "$ns" --owner alice >/dev/null || bad "env create"; $P env create "$other" --owner bob >/dev/null || bad "env create"
   kubectl -n "$other" run web --image=busybox:1.37 --labels=app=web -- httpd -f -p 8080 >/dev/null
@@ -944,6 +952,34 @@ true null" 300
   until_is "destroy through the server removes it and the infra only it needed" "kubectl -n $ns get deploy hello redis --ignore-not-found -o name | wc -l | tr -d ' '; kubectl -n $ns get cm ploceus-repos -o json | jq -r '.data[\"$shop\"]'" "0
 null" 180
 
+  # A deploy of another person's machine: it goes on without the connection, and everybody sees and cancels it.
+  log_of() { curl -s "$1/api/jobs/$2?from=0" | jq -r .text; }
+  running() { curl -s "$base/api/jobs" | jq -r --arg i "$1" '.[]|select(.id==$i).running'; }
+  cancel() { curl -s -o "$d/reply" -w '%{http_code}' -H 'X-Ploceus: 1' -H "X-Ploceus-Name: alice" -d "{\"action\":\"cancel\",\"job\":\"$1\"}" "$base/api/environments/${2:-$ns}"; }
+  for _ in $(seq 180); do [ "$(deploying "$slow")" = 1 ] && break; start_of "$slow" >/dev/null; sleep 1; done
+  id=$(job_of "$slow"); first=$(log_of "$base" "$id" | head -1)
+  kill $pid; wait $pid 2>/dev/null; serve_page
+  is "after the connection was gone the page shows the same deploy, its log from the first line" \
+    "$(running "$id") $(grep -c . <<<"$first") $([ "$(log_of "$base" "$id" | head -1)" = "$first" ] && echo same)" "true 1 same"
+  is "a Job is not cancelled by way of another environment" "$(cancel "$id" "$other") $(running "$id")" "404 true"
+  cancel "$id" >/dev/null
+  until_is "a cancelled deploy is over within a minute, the record says who, and its log is there" \
+    "echo \"\$(running $id) \$(ended $slow) \$([ \"\$(log_of $base $id | head -1)\" = \"$first\" ] && echo same)\"" "false true cancelled by alice (not checked) same" 60
+  bea=bea-$R; mkdir -p "$d/bea"; $P server invite "$bea" > "$d/bea/server_key.yaml"
+  second=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+  PLOCEUS_HOME=$d/bea $P ui --cluster --addr "127.0.0.1:$second" > "$d/bea.log" 2>&1 & bea=$!
+  for _ in $(seq 60); do curl -s -o /dev/null "http://127.0.0.1:$second/api/place" && break; sleep 1; done
+  log=$(log_of "http://127.0.0.1:$second" "$id")
+  is "a second person, with a key of their own, sees that log and the same outcome" \
+    "$(grep -c . <<<"$log" | sed 's/^[1-9][0-9]*$/some/') $([ "$log" = "$(log_of "$base" "$id")" ] && echo same) $(curl -s "http://127.0.0.1:$second/api/environments/$ns" | jq -r ".deploys[\"$slow\"].reason")" \
+    "some same cancelled by alice (not checked)"
+  kill $bea; wait $bea 2>/dev/null; kubectl -n ploceus-people delete serviceaccount "bea-$R" >/dev/null
+  is "after it no process, no infra lock, and a new deploy starts" \
+    "$(kubectl -n ploceus-builds get pods -l "job-name=$id" -o json | jq '[.items[].status.containerStatuses[]?|select(.state.running)]|length') $(kubectl -n "$ns" get cm ploceus-infra-lock --ignore-not-found -o name | wc -l | tr -d ' ') $(start_of "$slow")" "0 0 200"
+  is "the cancel is in the audit log, with the name" "$($P audit -n "$ns" --since 1h | grep -c "alice (not checked).*cancel.*$id.*done$")" 1
+  id=$(jq -r .id "$d/reply"); cancel "$id" >/dev/null
+  for _ in $(seq 60); do [ "$(running "$id")" != true ] && break; sleep 1; done
+
   # A deploy that sleeps goes on. Its environment is deleted and made again with the same name.
   # The first one may end meanwhile: start another when none runs the commands. It is refused while one still goes on.
   uid=$(uid_of)
@@ -958,8 +994,18 @@ null" 180
   $P env delete "$ns" --yes >/dev/null
   until_is "what a laptop deletes, the server cleans up" "of $new" 0 60
 
+  # Last, as they fill the queue of the server: no other group uses it.
+  for i in 1 2 3 4; do curl -s -o /dev/null -H 'X-Ploceus: 1' -d "{\"action\":\"deploy\",\"repo\":\"wait$i-$R\"}" "$base/api/environments/$other"; done
+  for _ in $(seq 120); do
+    [ "$(kubectl -n ploceus-builds get jobs -l "ploceus.dev/environment=$other" -o json | jq '[.items[]|select(.status.active==1)]|length')" = 4 ] && break; sleep 1
+  done
+  curl -s -o "$d/reply" -H 'X-Ploceus: 1' -d "{\"action\":\"deploy\",\"repo\":\"wait5-$R\"}" "$base/api/environments/$other"; id=$(jq -r .id "$d/reply")
+  second=$(curl -s "$base/api/jobs" | jq -r --arg i "$id" '.[]|select(.id==$i).waiting')
+  is "a deploy that waits says why, and a cancel removes it" \
+    "$second $(cancel "$id" "$other") $(kubectl -n ploceus-builds get job "$id" --ignore-not-found -o name | wc -l | tr -d ' ')" "waits for 4 other deploys 200 0"
+
   kill $pid; wait $pid 2>/dev/null
-  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{\"$shop\":null,\"$probe\":null,\"$slow\":null,\"$paused\":null,\"$out\":null,\"$link\":null,\"$gone\":null}}" >/dev/null
+  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{\"$shop\":null,\"$probe\":null,\"$slow\":null,\"$paused\":null,\"$out\":null,\"$link\":null,\"$gone\":null$(for i in 1 2 3 4 5; do printf ',\"wait%s-%s\":null' "$i" "$R"; done)}}" >/dev/null
   kubectl -n ploceus-builds delete secret "git-shop-$R" >/dev/null
   kubectl delete ns "$gns" >/dev/null; $P env delete "$other" --yes >/dev/null; rm -rf "${d:?}/home"
 }
@@ -967,11 +1013,15 @@ null" 180
 left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }
 start=$SECONDS
 rm -f "$T"/*.out
-for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp server fetch; do $g > "$T/$g.out" 2>&1 & done; wait
-jobs_ > "$T/jobs.out" 2>&1
+for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp; do $g > "$T/$g.out" 2>&1 & done
+server > "$T/server.out" 2>&1 & with_server=$!
+fetch > "$T/fetch.out" 2>&1 & with_server="$with_server $!"
+# shellcheck disable=SC2086
+wait $with_server
+jobs_ > "$T/jobs.out" 2>&1; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=22 lifecycle=18 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=34 mcp=31 server=38 fetch=6 jobs=18 cleanup=2; do
+for e in service=22 lifecycle=18 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=35 mcp=31 server=38 fetch=6 jobs=25 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,jobs,cleanup}.out | grep -E '^(PASS|FAIL)'

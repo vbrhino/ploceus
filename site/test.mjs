@@ -41,6 +41,17 @@ assert.equal(says("search"), "Not fully removed"); // applied, and no record of 
 assert.match(model.deployNews({ ...node("shop"), deploy: { ...node("shop").deploy, applied: true } }), /was applied, but ended with an error [^\n]*$/);
 for (const w of state.view.workloads) if (w.repo === "shop") w.asleep = true;
 assert.equal(says("shop"), "Sleeping, Sleeping, Sleeping"); // the detail still tells of the failure
+// Catches: a page that reads "Deploying" while it waits or stops, or doesn't say who started or cancelled it, or why a
+// removal failed; and a removal that failed long ago standing over a deploy that came after it.
+const started = { repo: "shop", ns: "sam-dev", kind: "deploy", running: true, failed: false, began: true, started: since(1), by: "alice" };
+const reads = job => { state.jobs = [{ ...started, ...job }]; return [node("shop").status[1], model.jobNews(node("shop").job)].join("|"); };
+assert.equal(reads({}), "Deploying|Deploying, by alice.");
+assert.equal(reads({ waiting: "waits for 2 other deploys" }), "Waiting|Waits for 2 other deploys.");
+assert.equal(reads({ cancelled: true, cancelledBy: "bea" }), "Stopping|Stopping after this step. Cancelled by bea.");
+assert.equal(reads({ running: false, failed: true, cancelled: true, cancelledBy: "bea", began: false }), "Cancelled|Cancelled by bea.");
+const removal = { kind: "destroy", began: false, running: false, failed: true, reason: "a finalizer holds it" };
+assert.equal(reads({ ...removal, started: since(1) }), "Failed|Removing it failed: a finalizer holds it");
+assert.doesNotMatch(reads({ ...removal, started: since(60 * 48) }), /Failed\|/);
 state.jobs = [];
 
 assert.equal(says("payments"), "Deploy failed, Crashing");
@@ -102,6 +113,36 @@ for (const [name, marked] of [["orders-worker", true], ["redis", false]]) {
   assert.equal(page.includes("Readiness"), marked, page);
   assert.equal(page.includes(`Readiness|No readiness probe on container ${name}: `) && page.includes("Add a readinessProbe."), marked, page);
 }
+// Catches: a running deploy without a button to cancel it, one that is offered twice, and a question whose answer doesn't
+// cancel the job on the page.
+const buttons = [], asks = [];
+model.route = () => ({ key: "env/shop" });
+Object.assign(model, { button: (text, _, onclick) => { buttons.push({ text, onclick }); return text; }, act: async (ns, body) => asks.push([ns, body]),
+  dialog: (title, submit, onsubmit) => asks.push([title, onsubmit()]) });
+vm.runInContext(piece("function cancelDialog(", "function deleteDialog("), model);
+const cancels = job => { state.jobs = [{ ...started, id: "7", ...job }]; buttons.length = 0; model.detail.shown = ""; model.detail("sam-dev"); return buttons.filter(b => b.text === "Cancel"); };
+assert.equal(cancels({ running: false }).length + cancels({ cancelled: true }).length, 0);
+cancels({})[0].onclick();
+await 0;
+assert.deepEqual(asks.map(a => a[0]).sort(), ["Stop deploying shop?", "sam-dev"]);
+assert.equal(JSON.stringify(asks.find(a => a[0] === "sam-dev")[1]), '{"action":"cancel","job":"7"}');
+Object.assign(model, { button: () => "" });
+state.jobs = [];
+// Catches: the server's page saying that this machine has no log, and a page that stops at a job that was deleted.
+const logged = async (cluster, job, answer) => {
+  const shownIn = { replaceChildren: (...all) => { shownIn.box = all.at(-1); } };
+  const scope = vm.createContext({ state: { cluster, jobs: [] }, steps: model.steps, took: model.took, nsPath: (ns, path) => ns + path, refresh: async () => {}, fail: () => {},
+    el: element, sentence: t => t, api: answer, setTimeout: next => next() });
+  vm.runInContext(piece("const noLog", "async function workloadLogs"), scope);
+  await scope.deployLogs(shownIn, "sam-dev", { name: "shop", job }, () => true);
+  return texts(shownIn.box).join("|");
+};
+vm.runInContext(piece("// A deploy log is a list of steps", "const noLog"), model);
+model.took = vm.runInContext("took", model);
+assert.equal(await logged(true, undefined, async () => ({ output: "" })), "No log of this deploy here: it ran on another machine, or its log is no longer kept.");
+assert.equal(await logged(false, undefined, async () => ({ output: "" })), "No deploy log on this machine.");
+assert.equal(await logged(true, { id: "d" }, async () => { throw Object.assign(new Error("no"), { status: 404 }); }), "No log of this deploy here: it ran on another machine, or its log is no longer kept.");
+
 // Catches: the sentence or the red border staying when the parts recover while the deploy still reads failed.
 model.route = () => ({ key: "env/shop" });
 state.view = { ...healthy, deploys: { shop: { ...healthy.deploys.shop, state: "failed", applied: true } } };
@@ -251,7 +292,7 @@ const helpers = [...app.matchAll(/const (\w+) = action =>/g)].map(m => m[1] + "\
 const actions = new Set([...app.matchAll(new RegExp(`(?:\\baction: |(?<!\\.)\\b(?:${helpers.join("|")}))"(\\w+)"`, "g"))].map(m => m[1]));
 assert(calls > 5 && actions.size > 5, "found too few calls in app.js");
 const last = ["destroy", "delete"];
-for (const action of [...actions].filter(a => !last.includes(a)).concat(last.filter(a => actions.has(a)))) {
+for (const action of [...actions].filter(a => !last.includes(a) && a !== "cancel").concat(last.filter(a => actions.has(a)))) {
   await ask("environments/showcase", { action, owner: "sam", repo: "search", ref: "", workload: "search", confirm: action === "delete" ? "showcase" : "search" });
   await pass(90, async () => (await ask("jobs")).every(j => !j.running));
 }
@@ -277,6 +318,15 @@ for (const [ref, skips] of [["main", true], ["other", false]]) {
   const { text } = await ask("jobs/" + id + "?from=0");
   assert.deepEqual([text.includes("not built again"), text.includes("already run")], [skips, skips], ref);
 }
+// Catches: a demo where a cancelled deploy goes on, ends well or doesn't say that it was cancelled.
+const { id: stopped } = await ask("environments/" + ns, { action: "deploy", repo: "shop", ref: "main" });
+await ask("environments/" + ns, { action: "cancel", job: stopped });
+assert((await ask("jobs")).find(j => j.id === stopped).cancelled);
+await pass(10, async () => !(await ask("jobs/" + stopped + "?from=0")).running);
+const { shop } = (await env(ns)).deploys;
+assert.deepEqual([(await ask("jobs/" + stopped + "?from=0")).failed, shop.state, shop.reason], [true, "failed", "stopped before the end"]);
+await assert.rejects(async () => ask("environments/" + ns, { action: "cancel", job: stopped }), /it already ended/);
+await assert.rejects(async () => ask("environments/" + ns, { action: "cancel", job: "none" }), /there is no deploy or removal none/);
 // Catches: a demo without times after a deploy or a wake.
 const measured = await env(ns);
 const stepsOf = list => list[0].steps.map(s => s.name).join();

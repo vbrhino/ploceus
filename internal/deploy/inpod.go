@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -108,6 +109,7 @@ func PrepareJob(out io.Writer, s Source, k kube.Cluster, pod Pod) (p Prepared, e
 	defer restore()
 	watch = &stopwatch{begun: time.Now()}
 	defer endWithin(jobLimit)()
+	defer func() { err = whichStop(err) }()
 	a, err := resume(k, s.Name, pod.Job, pod.Name, s.Commit)
 	if err != nil {
 		return p, err
@@ -129,13 +131,14 @@ func PrepareJob(out io.Writer, s Source, k kube.Cluster, pod Pod) (p Prepared, e
 }
 
 // ApplyJob is Apply in the pod of a Job: the deploy commands, the record and the wait, then the end of the entry.
-func ApplyJob(out io.Writer, s Source, k kube.Cluster, pod Pod, p Prepared) error {
+func ApplyJob(out io.Writer, s Source, k kube.Cluster, pod Pod, p Prepared) (err error) {
 	defer stop.Gently()()
 	printed, restore := asInPod(out)
 	defer restore()
 	watch = &stopwatch{begun: p.Begun, names: slices.Clone(p.Steps), at: slices.Clone(p.At)}
 	left := jobLimit - time.Since(p.Begun)
 	defer endWithin(left)()
+	defer func() { err = whichStop(err) }()
 	a, err := resume(k, s.Name, pod.Job, pod.Name, "")
 	if err != nil {
 		return err
@@ -163,37 +166,50 @@ func ApplyJob(out io.Writer, s Source, k kube.Cluster, pod Pod, p Prepared) erro
 }
 
 // DestroyJob is Destroy in the pod of a Job. It claims no entry: Destroy keeps the one there is until its last step.
-// The Job may have waited, so it removes nothing when a deploy came after the one with the ID seen.
-func DestroyJob(out io.Writer, name, ns, seen string) error {
+// The Job may have waited, so it removes nothing when a deploy came after the one with the ID seen. Why it failed goes to
+// why as well, in one line without output of commands, for the page to show.
+func DestroyJob(out, why io.Writer, name, ns, seen string) (err error) {
 	defer stop.Gently()()
 	printed, restore := asInPod(out)
 	defer restore()
 	watch = &stopwatch{begun: time.Now()}
 	defer endWithin(jobLimit)()
+	defer func() {
+		if err != nil {
+			_, _ = io.WriteString(why, reasonOf(err, printed.values))
+			err = whichStop(err)
+		}
+	}()
 	if err := destroy(printed, name, ns, &seen); err != nil {
 		return printed.hideIn(err)
 	}
 	return nil
 }
 
-// limited are the commands of the deploy that go on, so that the limit can end them: asking to stop only takes effect
-// between two steps.
+// limited are the commands of a Job that go on, so that its limit and a cancel can end them: asking to stop only takes
+// effect between two steps.
 var limited struct {
 	sync.Mutex
-	over     bool
-	until    time.Time // zero outside a Job
+	job      bool // this process is a container of a Job
+	over     bool // the limit came
+	late     bool // and somebody had cancelled before that
 	commands []*exec.Cmd
 }
 
+// After a cancel a command that goes on gets a moment, then a signal, then no choice. Tests shorten both.
+var termAfter, killAfter = 10 * time.Second, 10 * time.Second
+
+const askEvery = 100 * time.Millisecond
+
 func endWithin(d time.Duration) (done func()) {
 	limited.Lock()
-	limited.until = time.Now().Add(d)
+	limited.job = true
 	limited.Unlock()
 	timer := time.AfterFunc(d, func() {
-		askToStop()
 		limited.Lock()
 		defer limited.Unlock()
-		limited.over = true
+		limited.over, limited.late = true, stopAsked() // which of the two came first
+		askToStop()
 		for _, cmd := range limited.commands {
 			if cmd.Process != nil {
 				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) // its own group: what it started ends too
@@ -204,46 +220,135 @@ func endWithin(d time.Duration) (done func()) {
 		timer.Stop()
 		limited.Lock()
 		defer limited.Unlock()
-		limited.over, limited.until, limited.commands = false, time.Time{}, nil
+		limited.job, limited.over, limited.late, limited.commands = false, false, false, nil
 	}
+}
+
+func inJob() bool {
+	limited.Lock()
+	defer limited.Unlock()
+	return limited.job
 }
 
 func tookTooLong() bool {
 	limited.Lock()
 	defer limited.Unlock()
-	return limited.over
+	return limited.over && !limited.late
 }
 
-// untilLimit is k with calls that the limit of a Job ends, and k itself outside a Job.
-func untilLimit(k kube.Cluster) (kube.Cluster, func()) {
-	limited.Lock()
-	defer limited.Unlock()
-	if limited.until.IsZero() {
+// afterStop waits until somebody asked to stop, and then for d. It is false when ended is closed before that.
+func afterStop(ended <-chan struct{}, d time.Duration) bool {
+	for !stopAsked() {
+		select {
+		case <-ended:
+			return false
+		case <-time.After(askEvery):
+		}
+	}
+	select {
+	case <-ended:
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+// untilStopped is k with calls that a cancel and the limit of a Job end, and k itself outside a Job.
+func untilStopped(k kube.Cluster) (kube.Cluster, func()) {
+	if !inJob() {
 		return k, func() {}
 	}
-	ctx, done := context.WithDeadline(context.Background(), limited.until)
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	var watching sync.WaitGroup
+	watching.Go(func() {
+		if afterStop(ended, termAfter) {
+			cancel()
+		}
+	})
 	k.Context = ctx
-	return k, done
+	return k, func() {
+		close(ended)
+		watching.Wait()
+		cancel()
+	}
 }
 
 func errTooLong() error { return fmt.Errorf("it took longer than %d minutes", int(jobLimit.Minutes())) }
 
-// run is cmd.Run for a command that the limit of a Job can end.
+var errCancelled = errors.New("cancelled, or its pod is being removed")
+
+// whichStop says in front of the error of a Job what stopped it, as the error itself seldom does.
+func whichStop(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case tookTooLong():
+		return fmt.Errorf("%w; %w", errTooLong(), err)
+	case stopAsked():
+		return fmt.Errorf("%w; %w", errCancelled, err)
+	}
+	return err
+}
+
+// run is cmd.Run for a command that a cancel and the limit of a Job can end.
 func run(cmd *exec.Cmd) error {
-	if cmd.SysProcAttr == nil {
-		return cmd.Run()
+	pid, err := begun(cmd)
+	if err != nil || pid == 0 {
+		return err
 	}
-	limited.Lock()
-	err := stop.ErrStopped
-	if !limited.over {
-		err = cmd.Start()
+	if !inJob() {
+		return cmd.Wait()
 	}
-	if err == nil {
-		limited.commands = append(limited.commands, cmd)
+	ended := make(chan struct{})
+	var watching sync.WaitGroup
+	watching.Go(func() {
+		if !afterStop(ended, termAfter) {
+			return
+		}
+		_ = syscall.Kill(-pid, syscall.SIGTERM)
+		select {
+		case <-ended:
+		case <-time.After(killAfter):
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
+	})
+	err = cmd.Wait()
+	close(ended)
+	watching.Wait()
+	if stopAsked() {
+		_ = syscall.Kill(-pid, syscall.SIGKILL) // what it started and left behind
+		if err != nil {
+			return stop.ErrStopped
+		}
 	}
-	limited.Unlock()
-	if err != nil {
+	return err
+}
+
+// runToEnd is run for helm while it changes a release: cut off halfway it keeps the next deploy out, so a cancel waits
+// for it and only the limit ends it.
+func runToEnd(cmd *exec.Cmd) error {
+	pid, err := begun(cmd)
+	if err != nil || pid == 0 {
 		return err
 	}
 	return cmd.Wait()
+}
+
+// begun starts a command that has a group of its own, and runs any other to its end: then pid is 0. In a Job nothing
+// starts once it was asked to stop.
+func begun(cmd *exec.Cmd) (pid int, err error) {
+	if cmd.SysProcAttr == nil {
+		return 0, cmd.Run()
+	}
+	limited.Lock()
+	defer limited.Unlock()
+	if limited.over || limited.job && stopAsked() {
+		return 0, stop.ErrStopped
+	}
+	if err := cmd.Start(); err != nil {
+		return 0, err
+	}
+	limited.commands = append(limited.commands, cmd)
+	return cmd.Process.Pid, nil
 }

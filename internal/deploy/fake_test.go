@@ -180,6 +180,8 @@ func (f fake) kubectl(args []string) {
 		time.Sleep(500 * time.Millisecond) // before the lock, so that a call beside it gets ahead
 	}
 	if args[0] == "delete" && f.flagged("slow-delete") {
+		fmt.Fprintln(os.Stderr, "Error from server (Forbidden): denied by a webhook")
+		f.flag("deleting")
 		time.Sleep(time.Minute)
 	}
 	lock, err := os.OpenFile(f.path("lock"), os.O_CREATE|os.O_RDWR, 0o600)

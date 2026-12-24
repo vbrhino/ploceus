@@ -26,7 +26,12 @@ type Attempt struct {
 	Infra   bool   `json:"infra,omitempty"`   // it failed while it prepared the infra, so nothing of this repository says so
 	Job     string `json:"job,omitempty"`     // the Job that runs it; empty for a laptop
 	Pod     string `json:"pod,omitempty"`     // the pod of the Job that took it up; another one does not
+	Step    string `json:"step,omitempty"`    // StepInfra while Helm changes the release of the infra
+	Rolled  string `json:"rolled,omitempty"`  // when Helm was last done with it
 }
+
+// StepInfra is the step of a deploy that must not be cut off.
+const StepInfra = "infra"
 
 // State is done, failed, running, or unfinished: no end was written and nobody renews it.
 func (a Attempt) State(now time.Time) string {

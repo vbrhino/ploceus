@@ -10,6 +10,8 @@ type Laptop interface {
 	Start(ns, repo, kind string, extra ...string) (string, error)
 	Jobs() []Job
 	JobLog(id string, from int) (JobLog, error)
+	// Cancel asks a job to stop after the step it is in.
+	Cancel(ns, id string) error
 	DeployLog(ns, repo string) string // empty when there was none here
 }
 
@@ -42,6 +44,12 @@ type Job struct {
 	Failed  bool   `json:"failed"`
 	Started string `json:"started" doc:"only of a deploy"`
 	Began   bool   `json:"began" doc:"the deploy got far enough for the environment to remember it"`
+
+	By          string `json:"by,omitempty" doc:"who started it, on the server"`
+	Waiting     string `json:"waiting,omitempty" doc:"why it hasn't started"`
+	Cancelled   bool   `json:"cancelled,omitempty" doc:"somebody cancelled it; while running it stops after its step"`
+	CancelledBy string `json:"cancelledBy,omitempty" doc:"on the server"`
+	Reason      string `json:"reason,omitempty" doc:"why a removal failed, on the server"`
 }
 
 // JobLog is the output of a job from a position on.

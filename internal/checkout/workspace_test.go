@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -112,7 +113,7 @@ esac`
 func TestAJobRunsTheCommandForItsRepository(t *testing.T) {
 	dir := catalog(t, "repos: [{name: shop, path: shop}]")
 	w := NewWorkspace("echo")
-	for kind, want := range map[string]string{"deploy": "deploy " + filepath.Join(dir, "shop") + " -n alpha --ref main\n", "destroy": "destroy gone -n alpha --ref main\n"} {
+	for kind, want := range map[string]string{"deploy": "deploy " + filepath.Join(dir, "shop") + " -n alpha --until-eof --ref main\n", "destroy": "destroy gone -n alpha --until-eof --ref main\n"} {
 		repo := map[string]string{"deploy": "shop", "destroy": "gone"}[kind]
 		id, err := w.Start("alpha", repo, kind, "--ref", "main")
 		if err != nil {
@@ -151,6 +152,41 @@ func TestOneJobOfARepositoryAtATime(t *testing.T) {
 	}
 }
 
+// Catches: a cancel that leaves the job going, one of another environment or of a job that ended, and a success that
+// reads as cancelled.
+func TestACancelClosesTheStdinOfAJob(t *testing.T) {
+	for name, c := range map[string]struct {
+		end       string
+		cancelled bool
+	}{"ends with an error": {"exit 1", true}, "had just succeeded": {"exit 0", false}} {
+		t.Run(name, func(t *testing.T) {
+			exe := filepath.Join(t.TempDir(), "waits")
+			if err := os.WriteFile(exe, []byte("#!/bin/sh\ncat >/dev/null\n"+c.end+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			w := NewWorkspace(exe)
+			id, err := w.Start("alpha", "shop", "destroy")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var p api.Problem
+			if err := w.Cancel("beta", id); !errors.As(err, &p) || p.Status != 404 || !w.Jobs()[0].Running {
+				t.Errorf("of another environment: %v", err)
+			}
+			if err := w.Cancel("alpha", id); err != nil {
+				t.Fatal(err)
+			}
+			kubetest.Eventually(t, "the job ends", func() bool { return !w.Jobs()[0].Running })
+			if got := w.Jobs()[0].Cancelled; got != c.cancelled {
+				t.Errorf("cancelled %t", got)
+			}
+			if err := w.Cancel("alpha", id); !errors.As(err, &p) || p.Status != 409 {
+				t.Errorf("once more: %v", err)
+			}
+		})
+	}
+}
+
 // Catches: a position that is ignored, so the page repeats the whole log at every poll, or an unknown id that is not a
 // 404.
 func TestAJobLogStartsWhereItIsAsked(t *testing.T) {
@@ -164,5 +200,26 @@ func TestAJobLogStartsWhereItIsAsked(t *testing.T) {
 	var p api.Problem
 	if _, err := w.JobLog("one", 0); !errors.As(err, &p) || p.Status != 404 {
 		t.Error(err)
+	}
+}
+
+// Catches: a job that couldn't be started and stays listed as running, which refuses the next one and can't be cancelled.
+func TestAJobThatCantStartIsNotListed(t *testing.T) {
+	w := NewWorkspace("/bin/true")
+	var was syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &was); err != nil {
+		t.Fatal(err)
+	}
+	none := was
+	none.Cur = 0 // no pipe can be made
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &none); err != nil {
+		t.Fatal(err)
+	}
+	_, err := w.Start("alpha", "shop", "destroy")
+	if back := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &was); back != nil {
+		t.Fatal(back)
+	}
+	if err == nil || len(w.Jobs()) != 0 {
+		t.Errorf("%v: %+v", err, w.Jobs())
 	}
 }

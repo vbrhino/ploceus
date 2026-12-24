@@ -219,6 +219,9 @@ func dispatch(args []string, out io.Writer) error {
 	case "sleep", "wake":
 		return sleepWake(out, *ns, verb, arg(1), !*noWait)
 	case "destroy":
+		if *untilEOF {
+			stop.WhenClosed(os.Stdin)
+		}
 		return deploy.Destroy(out, arg(1), *ns)
 	case "restart":
 		return lifetime.Restart(out, arg(1), *ns)

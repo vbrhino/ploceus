@@ -3,6 +3,7 @@ package jobs
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -294,5 +295,281 @@ func TestTheKubeconfigOfAJobIsForItsEnvironment(t *testing.T) {
 		if err != nil || !strings.Contains(string(raw), want) {
 			t.Errorf("no %s: %v %s", want, err, raw)
 		}
+	}
+}
+
+// running is the pod of a Job with one container that runs, or one that ended.
+func (c cluster) running(name, job, container string, over bool) {
+	state := stored{"running": stored{}}
+	if over {
+		state = stored{"terminated": stored{"exitCode": 0}}
+	}
+	c.put("Pod", Namespace, name, stored{"metadata": stored{"labels": stored{"job-name": job, keyLabel: "x"}},
+		"status": stored{"initContainerStatuses": []any{stored{"name": container, "state": state}}}})
+}
+
+// Catches: a cancel that says yes and does nothing, per place where a Job can be; one of a Job that ended; and a second
+// person who takes the name of the first.
+func TestCancel(t *testing.T) {
+	for name, c := range map[string]struct {
+		container string
+		over      bool
+		signals   string
+	}{
+		"waits":                  {},
+		"fetches":                {"fetch", false, "exec shop-pod -c fetch -- kill -TERM 1"},
+		"between two containers": {"build", true, ""},
+		"deploys":                {"deploy", false, "exec shop-pod -c deploy -- kill -TERM 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fake(t)
+			f.environment(oldUID)
+			id, err := start(t, asked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.container != "" {
+				f.put("Job", Namespace, id, merged(f.get("Job", Namespace, id), stored{"spec": stored{"suspend": false}}))
+				f.running("shop-pod", id, c.container, c.over)
+			}
+			j, err := Get(admin(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, err := Get(admin(), id) // read before the first cancel, as by a second person at the same moment
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.calls()
+			if err := Cancel(admin(), j, "alice"); err != nil {
+				t.Fatal(err)
+			}
+			calls := f.calls()
+			if got := strings.Contains(calls, "exec "); got != (c.signals != "") || !strings.Contains(calls, c.signals) {
+				t.Errorf("calls:\n%s", calls)
+			}
+			if c.container == "" {
+				if e := kube.ParseAttempt(f.entry("shop")); f.get("Job", Namespace, id) != nil || e.Ended == "" || e.Reason != "cancelled by alice (not checked)" {
+					t.Errorf("job %v, entry %+v", f.get("Job", Namespace, id), e)
+				}
+				return
+			}
+			if err := Cancel(admin(), other, "bea"); err != nil {
+				t.Fatal(err)
+			}
+			// Without the time, the server never drops one whose step hangs.
+			if again, _ := Get(admin(), id); again.cancelledBy() != "alice" || again.Metadata.Annotations[cancelledAtNote] == "" {
+				t.Errorf("noted %v", again.Metadata.Annotations)
+			}
+			f.put("Job", Namespace, id, merged(f.get("Job", Namespace, id), stored{"status": stored{"conditions": []any{stored{"type": "Complete", "status": "True"}}}}))
+			done, err := Get(admin(), id)
+			f.calls()
+			var no Refused
+			if got := Cancel(admin(), done, "bea"); err != nil || !errors.As(got, &no) || got.Error() != "it already ended" || f.calls() != "" {
+				t.Errorf("%v %v", err, got)
+			}
+		})
+	}
+}
+
+func merged(into, from stored) stored {
+	merge(into, from)
+	return into
+}
+
+// Catches: the reason why a removal failed staying in the pod, where the page can't read it.
+func TestARemovalSaysWhyItFailedWhereKubernetesReadsIt(t *testing.T) {
+	f := fake(t)
+	f.environment(oldUID)
+	t.Setenv("KUBERNETES_SERVICE_HOST", "test")
+	dir := t.TempDir()
+	in := Folders{Token: dir, Kubeconfig: filepath.Join(dir, "kubeconfig"), Log: filepath.Join(dir, "termination-log")}
+	err := in.Run(io.Discard, []string{"destroy", "demo", "shop"})
+	raw, read := os.ReadFile(in.Log)
+	if err == nil || read != nil || !strings.Contains(string(raw), `"shop" is not deployed`) {
+		t.Errorf("%v %v: %s", err, read, raw)
+	}
+}
+
+// Catches: a cancel that a round of the server only plans: a program that is not asked again, an end that doesn't say who
+// cancelled, and a Job whose step doesn't end staying for ever.
+func TestARoundCarriesOutACancel(t *testing.T) {
+	const who = "cancelled by alice (not checked)"
+	for name, c := range map[string]struct {
+		since   string
+		build   bool // its container looks after the entry
+		failed  bool
+		reason  string
+		signals bool
+		gone    bool
+	}{
+		"goes on":          {since: kube.Now(), signals: true},
+		"ended":            {since: kube.Now(), failed: true, reason: who},
+		"goes on too long": {since: "2001-01-01T00:00:00Z", reason: who + "; its last step didn't end", gone: true},
+		"a build that hangs": {since: time.Now().Add(-4 * time.Minute).UTC().Format(time.RFC3339), build: true,
+			reason: who + "; its last step didn't end", gone: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fake(t)
+			f.environment(oldUID)
+			id, err := start(t, asked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			change := stored{"spec": stored{"suspend": false}, "metadata": stored{"annotations": stored{cancelledNote: "alice", cancelledAtNote: c.since}}}
+			if c.failed {
+				change["status"] = stored{"conditions": []any{stored{"type": "Failed", "status": "True"}}}
+			}
+			f.put("Job", Namespace, id, merged(f.get("Job", Namespace, id), change))
+			container := "deploy"
+			if c.build {
+				container = "build"
+			}
+			if !c.failed {
+				f.running("shop-pod", id, container, false)
+			}
+			f.calls()
+			if err := round(admin()); err != nil {
+				t.Fatal(err)
+			}
+			calls := f.calls()
+			if got := strings.Contains(calls, "exec shop-pod -c deploy -- kill -TERM 1"); got != c.signals {
+				t.Errorf("signalled %t:\n%s", got, calls)
+			}
+			if e := kube.ParseAttempt(f.entry("shop")); e.Reason != c.reason || (e.Ended != "") != (c.reason != "") {
+				t.Errorf("entry %+v", e)
+			}
+			if gone := f.get("Job", Namespace, id) == nil; gone != c.gone {
+				t.Errorf("deleted %t", gone)
+			}
+		})
+	}
+}
+
+// Catches: a Job that was released and finds no node, listed as a deploy that is at work.
+func TestAJobThatCantStartSaysWhy(t *testing.T) {
+	f := fake(t)
+	f.environment(oldUID)
+	id, err := start(t, asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.put("Job", Namespace, id, merged(f.get("Job", Namespace, id), stored{"spec": stored{"suspend": false}}))
+	f.put("Pod", Namespace, "shop-pod", stored{"metadata": stored{"name": "shop-pod", "namespace": Namespace, "labels": stored{"job-name": id, keyLabel: key(oldUID, "shop")}},
+		"status": stored{"phase": "Pending", "conditions": []any{stored{"type": "PodScheduled", "status": "False", "reason": "Unschedulable", "message": "Insufficient cpu"}}}})
+	envs, err := admin().Environments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	states, err := States(admin(), envs)
+	if err != nil || len(states) != 1 || !strings.Contains(states[0].Waiting, "Insufficient cpu") {
+		t.Errorf("%v %+v", err, states)
+	}
+}
+
+// Catches: a round that read a Job before a cancel deleted it, and then ends or deletes the next one, which got its name.
+func TestACancelLeavesALaterJobOfTheNameAlone(t *testing.T) {
+	for _, kind := range []string{Deploy, Destroy} {
+		t.Run(kind, func(t *testing.T) {
+			f := fake(t)
+			f.environment(oldUID)
+			f.put("ConfigMap", "demo", "ploceus-repos", stored{"data": stored{"shop": "{}"}})
+			r := asked
+			r.Kind = kind
+			first, err := start(t, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j, err := Get(admin(), first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stale, err := Get(admin(), first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if j, err = note(admin(), j, "alice"); err != nil {
+				t.Fatal(err)
+			}
+			round, err := look(admin())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Cancel(admin(), j, "alice"); err != nil || f.get("Job", Namespace, first) != nil {
+				t.Fatalf("%v: %v", err, f.get("Job", Namespace, first))
+			}
+			var no Refused
+			if err := Cancel(admin(), stale, "bea"); !errors.As(err, &no) {
+				t.Errorf("a second cancel at the same moment: %v", err)
+			}
+			second, err := start(t, r)
+			if err != nil || second != first {
+				t.Fatalf("%v: %s after %s", err, second, first)
+			}
+			entry := f.entry("shop")
+			if err := act(admin(), plan(round, time.Now().UTC())); err != nil {
+				t.Error(err)
+			}
+			if err := Cancel(admin(), stale, "bea"); !errors.As(err, &no) {
+				t.Errorf("a cancel of the first: %v", err)
+			}
+			if now, err := Get(admin(), second); err != nil || now.cancelledBy() != "" || f.entry("shop") != entry {
+				t.Errorf("%v %v\n%s", err, now.Metadata.Annotations, f.entry("shop"))
+			}
+		})
+	}
+}
+
+// Catches: a cancel given up because the status of the Job changed since it was read.
+func TestACancelOfAJobThatChangedIsDecidedAgain(t *testing.T) {
+	f := fake(t)
+	f.environment(oldUID)
+	id, err := start(t, asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.put("Job", Namespace, id, merged(f.get("Job", Namespace, id), stored{"spec": stored{"suspend": false}}))
+	j, err := Get(admin(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.put("Job", Namespace, id, merged(f.get("Job", Namespace, id), stored{"metadata": stored{"resourceVersion": "9"}}))
+	if err := Cancel(admin(), j, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if now, _ := Get(admin(), id); now.cancelledBy() != "alice" {
+		t.Errorf("noted %v", now.Metadata.Annotations)
+	}
+}
+
+// Catches: the pod of a deleted Job of the same name, which lives on for a while, signalled or read for the new one.
+func TestThePodOfAnEarlierJobOfTheNameIsNotTaken(t *testing.T) {
+	f := fake(t)
+	f.environment(oldUID)
+	id, err := start(t, asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.put("Job", Namespace, id, merged(f.get("Job", Namespace, id), stored{"spec": stored{"suspend": false}}))
+	j, err := Get(admin(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, uid := range map[string]string{"a-earlier": "gone", "b-now": j.Metadata.UID} {
+		f.running(name, id, "deploy", false)
+		f.put("Pod", Namespace, name, merged(f.get("Pod", Namespace, name), stored{"metadata": stored{"name": name,
+			"labels": stored{"batch.kubernetes.io/controller-uid": uid}}}))
+	}
+	f.calls()
+	var logs Logs
+	text, _, _, err := logs.Read(admin(), id)
+	if err != nil || text != "of b-now\n" {
+		t.Errorf("%v: %q", err, text)
+	}
+	if err := Cancel(admin(), j, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := f.calls(); strings.Contains(calls, "exec a-earlier") || !strings.Contains(calls, "exec b-now") {
+		t.Errorf("calls:\n%s", calls)
 	}
 }
