@@ -135,7 +135,7 @@ func (s servicePort) inside(named []containerPort) int {
 	return s.Port
 }
 
-// replacement is one run of a local command in the place of a workload.
+// replacement is one run of a local program in the place of a workload.
 type replacement struct {
 	kube.Cluster
 	lease.Holder
@@ -146,9 +146,10 @@ type replacement struct {
 	control int
 	local   map[int]int    // port in the cluster -> port here
 	here    map[string]int // "shop:80" -> port here
+	byHand  bool           // somebody else starts the program, so ploceus can't stop it
 
 	mu      sync.Mutex
-	renewed time.Time // when the last successful renewal was sent
+	renewed renewal // when the last successful renewal was sent
 	command *guarded
 }
 
@@ -183,12 +184,18 @@ func prepareReplace(k kube.Cluster, out io.Writer, name string, command []string
 	if _, err := rand.Read(unique); err != nil {
 		return nil, err
 	}
-	r := &replacement{Cluster: k, out: out, Holder: lease.Holder{Name: name, Session: lease.NewSession(time.Now(), cmp.Or(host, "unknown"), hex.EncodeToString(unique))}}
-	path, err := exec.LookPath(command[0])
-	if err != nil {
-		return nil, err
+	r := &replacement{Cluster: k, out: out, byHand: len(command) == 0, Holder: lease.Holder{Name: name, Session: lease.NewSession(time.Now(), cmp.Or(host, "unknown"), hex.EncodeToString(unique))}}
+	if r.byHand {
+		if c := ReadConnection(k.NS); c.Alive() { // Open would leave that connection to its owner, and nothing could cut it
+			return nil, fmt.Errorf("%s is connected by process %d (ploceus connect or the UI); end that first, so that ploceus can close the connection itself", k.NS, c.PID)
+		}
+	} else {
+		path, err := exec.LookPath(command[0])
+		if err != nil {
+			return nil, err
+		}
+		command[0] = path // the variables of the workload may hold another PATH
 	}
-	command[0] = path // the variables of the workload may hold another PATH
 	all, err := k.Workloads()
 	if err != nil {
 		return nil, err
@@ -231,6 +238,9 @@ func prepareReplace(k kube.Cluster, out io.Writer, name string, command []string
 		return nil, fmt.Errorf("ConfigMap %s in %s doesn't say which image the relay has", relayState, kube.SharedNS)
 	}
 	r.image, r.listen = cm.Data["image"], r.ports(services.Items)
+	if r.byHand && len(r.listen) == 0 {
+		return nil, fmt.Errorf("%s has no TCP port; ploceus can't see when your program ends. Use -- <command>", name)
+	}
 	return r, r.assignPorts(services.Items, moved, isFree)
 }
 
@@ -243,7 +253,7 @@ func (r *replacement) assignPorts(services []service, moved map[int]int, free fu
 			return fmt.Errorf("two ports of %s lead to localhost:%d; use --port to separate them", r.Name, to)
 		}
 		if !free(to) {
-			return fmt.Errorf("the command has to listen on localhost:%d, but that is in use or not allowed; end what uses it (ploceus connect?) or use --port %d:<another port>", to, p.ContainerPort)
+			return fmt.Errorf("your program has to listen on localhost:%d, but that is in use or not allowed; end what uses it (ploceus connect?) or use --port %d:<another port>", to, p.ContainerPort)
 		}
 		r.local[p.ContainerPort], taken[to] = to, true
 	}
@@ -372,7 +382,7 @@ func (r *replacement) advance(ctx context.Context, until lease.Move) error {
 			if m, err = r.Next(w, d, podsW, podsD); err != nil {
 				return err
 			}
-			if r.Made && !r.Ending && sent.Sub(r.lastRenewal()) >= lease.BeatEvery {
+			if r.Made && !r.Ending && sent.Sub(r.lastRenewal().received) >= lease.BeatEvery {
 				err = r.renew(false)
 			}
 		}
@@ -410,7 +420,7 @@ func (r *replacement) advance(ctx context.Context, until lease.Move) error {
 	}
 }
 
-func (r *replacement) lastRenewal() time.Time {
+func (r *replacement) lastRenewal() renewal {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.renewed
@@ -438,7 +448,7 @@ func (r *replacement) renew(taken bool) error {
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.renewed = sent
+		r.renewed = renewal{sent.UnixMilli(), sent}
 		if r.command != nil {
 			r.command.renew(sent)
 		}
@@ -450,7 +460,7 @@ func (r *replacement) renew(taken bool) error {
 func (r *replacement) keep(ctx context.Context) error {
 	said := false
 	for {
-		pause := lease.BeatEvery - time.Since(r.lastRenewal())
+		pause := lease.BeatEvery - time.Since(r.lastRenewal().received)
 		if pause <= 0 {
 			pause = 2 * time.Second // the last try failed
 		}
@@ -462,7 +472,11 @@ func (r *replacement) keep(ctx context.Context) error {
 		if err := r.renew(true); errors.Is(err, lease.ErrLost) {
 			return err
 		} else if err != nil && !said {
-			fmt.Fprintf(r.out, "ploceus: can't reach the cluster, the command stops after %s without contact: %v\n", lease.StopAfter, err)
+			then := "the command stops"
+			if r.byHand {
+				then = "the connection closes"
+			}
+			fmt.Fprintf(r.out, "ploceus: can't reach the cluster, %s after %s without contact: %v\n", then, lease.StopAfter, err)
 			said = true
 		} else if err == nil {
 			said = false
@@ -470,9 +484,9 @@ func (r *replacement) keep(ctx context.Context) error {
 	}
 }
 
-// run replaces the workload for as long as the command runs. In every case the command has ended before the original
-// may return; what can't be done here any more, the waker does when the lease ends.
-func (r *replacement) run(ctx context.Context, command, environ []string) (err error) {
+// run replaces the workload for as long as then takes. In every case the program has ended, or lost its connection, before
+// the original may return; what can't be done here any more, the waker does when the lease ends.
+func (r *replacement) run(ctx context.Context, then func(context.Context, <-chan error) error) (err error) {
 	if !signal.Ignored(syscall.SIGHUP) { // a closed terminal ends it too
 		var stop context.CancelFunc
 		ctx, stop = signal.NotifyContext(ctx, syscall.SIGHUP)
@@ -529,9 +543,13 @@ func (r *replacement) run(ctx context.Context, command, environ []string) (err e
 		fmt.Fprintf(r.out, " %d -> localhost:%d", p.ContainerPort, r.local[p.ContainerPort])
 	}
 	fmt.Fprintln(r.out)
+	return then(ctx, lost)
+}
 
+// runCommand starts the command under a guard and returns when nothing of it is left.
+func (r *replacement) runCommand(ctx context.Context, lost <-chan error, command, environ []string) error {
 	r.mu.Lock()
-	g, err := startGuarded(command, environ, r.renewed)
+	g, err := startGuarded(command, environ, r.renewed.received)
 	r.command = g
 	r.mu.Unlock()
 	if err != nil {
@@ -553,7 +571,7 @@ func (r *replacement) run(ctx context.Context, command, environ []string) (err e
 	if why := r.awaitPorts(lost); why != nil {
 		return why
 	}
-	if stop, _ := lease.Overdue(time.Since(r.lastRenewal().Round(0))); stop {
+	if stop, _ := lease.Overdue(r.lastRenewal().age(time.Now())); stop {
 		return fmt.Errorf("the command was stopped: no contact with the cluster for %s, so %s returns there", lease.StopAfter, r.Name)
 	}
 	return err
@@ -561,7 +579,7 @@ func (r *replacement) run(ctx context.Context, command, environ []string) (err e
 
 // awaitPorts returns when nothing listens in the place of the original any more. A build daemon or container engine can
 // have started the program outside the process group of the command; the session goes on until it is gone.
-func (r *replacement) awaitPorts(lost chan error) error {
+func (r *replacement) awaitPorts(lost <-chan error) error {
 	said := false
 	for {
 		busy := slices.DeleteFunc(slices.Sorted(maps.Values(r.local)), isFree)
@@ -577,6 +595,42 @@ func (r *replacement) awaitPorts(lost chan error) error {
 			fmt.Fprintf(r.out, "\nWARNING: %s can return to the cluster while localhost:%d is still in use: %v\n", r.Name, busy[0], why)
 			return why
 		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// attend holds the session for a program that somebody else starts. A closed port doesn't end it, as a debugger restarts
+// the program; only being asked to stop or a lost lease does. cut closes the connection to the environment.
+func (r *replacement) attend(ctx context.Context, lost <-chan error, cut func()) error {
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	abandon := func(why error) error {
+		cut()
+		// said here too: after Ctrl-C the error isn't shown
+		fmt.Fprintf(r.out, "\nploceus closed its connection to %s; stop the program in your IDE: %v\n", r.NS, why)
+		return why
+	}
+	said := false
+	for {
+		select {
+		case why := <-lost:
+			return abandon(why)
+		case <-tick.C:
+		}
+		if stop, _ := lease.Overdue(r.lastRenewal().age(time.Now())); stop {
+			return abandon(fmt.Errorf("no contact with the cluster for %s, so %s returns there", lease.StopAfter, r.Name))
+		}
+		if ctx.Err() == nil {
+			continue // isFree takes the port for a moment, which could get in the way of a starting program
+		}
+		busy := slices.DeleteFunc(slices.Sorted(maps.Values(r.local)), isFree)
+		if len(busy) == 0 {
+			cut()
+			return nil
+		}
+		if !said {
+			said = true
+			fmt.Fprintf(r.out, "\nsomething still listens on localhost:%d; stop the program in your IDE, %s stays out of the cluster until then\n", busy[0], r.Name)
 		}
 	}
 }

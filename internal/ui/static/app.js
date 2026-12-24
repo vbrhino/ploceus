@@ -525,6 +525,7 @@ const panels = {
         el("dd", {}, el("code", { textContent: `localhost:${port}` }), button("Copy", "", async e => { const b = e.currentTarget; await navigator.clipboard.writeText(`localhost:${port}`); b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy"; }, 1500); }, { "aria-label": `Copy the address of ${key}` }))))),
       ...block("Run a service here", "It gets the variables it has in the environment, with localhost addresses. For an IDE, use --env-file <file> instead of a command.", `ploceus run ${service} -n ${ns} -- <command>`),
       ...block("Run it in place of the one in the cluster", "Its traffic comes to your machine and it stops in the cluster until your command ends, so messages are handled once.", `ploceus run ${service} --replace -n ${ns} -- <command>`),
+      ...block("Debug it from your IDE", `In place of the one in the cluster too, but your IDE starts the program. Disconnect ${ns} first, and start it with the variables of that file when the command says so. To end, press Ctrl-C and stop the program yourself: Ploceus can't, and a program that still runs can reach the environment when you connect again.`, `ploceus run ${service} --replace -n ${ns} --env-file .env`),
       ...block("Send your last commit", "Add --watch to send every new commit. Run it in the folder of the repo.", `ploceus push -n ${ns}`)].filter(Boolean);
   },
   help() {

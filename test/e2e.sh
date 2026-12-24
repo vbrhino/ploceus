@@ -572,6 +572,21 @@ Y
   is "the command is gone when its session ends" "$(curl -s -m 2 -o /dev/null -w '%{http_code}' "localhost:$port")" 000
   until_is "the original comes back" "curl -s -m 2 $url" "demo-api runs on Ploceus" 90
   is "the stand-in is gone" "$(kubectl -n "$ns" get deploy dev-demo-api 2>&1 | grep -c NotFound)" 1
+  local ide=$T/ide-$R.log env=$T/ide-$R.env
+  $P run demo-api --replace --port "8080:$port" -n "$ns" --env-file "$env" > "$ide" 2>&1 & pid=$!
+  local original="kubectl -n $ns get pods -l 'app=demo-api,!ploceus.dev/dev' -o name"
+  until_is "for an IDE the file comes when the original has stopped" "grep -q 'start demo-api now' $ide && test -s $env && echo \"written \$($original)\"" "written " 90
+  python3 "$T/local-$R.py" "$port" >/dev/null 2>&1 & local app=$!
+  until_is "a program that ploceus did not start gets the traffic" "curl -s -m 2 $url" "from the laptop" 60
+  kill -INT $pid
+  until_is "while it listens the original stays out" "grep -q 'something still listens' $ide && kill -0 $pid && echo \"waits \$($original)\"" "waits " 15
+  kill $app; wait $app 2>/dev/null; wait $pid 2>/dev/null
+  until_is "and returns once it is gone" "curl -s -m 2 $url" "demo-api runs on Ploceus" 90
+  : > "$ide"; $P run demo-api --replace --port "8080:$port" -n "$ns" --env-file "$env" > "$ide" 2>&1 & pid=$!
+  until_is "replaced for an IDE again" "grep -c 'start demo-api now' $ide" 1 90
+  kill -9 $pid; wait $pid 2>/dev/null
+  until_is "after kill -9 the environment is out of reach" "pgrep -f -- '-n $ns port-forward' | wc -l | tr -d ' '" 0 15
+  until_is "and the cluster takes the original back" "curl -s -m 2 $url" "demo-api runs on Ploceus" 150
   $P run demo-api --replace --port "8080:$port" -n "$ns" -- python3 "$T/local-$R.py" "$port" >> "$log" 2>&1 & pid=$!
   until_is "replaced again" "curl -s -m 2 $url" "from the laptop" 90
   kill -9 $pid; wait $pid 2>/dev/null
@@ -761,7 +776,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp server fetch; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=21 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=14 ui=34 mcp=31 server=38 fetch=6 cleanup=2; do
+for e in service=21 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=34 mcp=31 server=38 fetch=6 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,cleanup}.out | grep -E '^(PASS|FAIL)'

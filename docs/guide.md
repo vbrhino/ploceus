@@ -141,6 +141,7 @@ A service that wakes waits for the infra its own repository lists under `needs`.
 | Run a service here, against the environment | `ploceus run demo-api -n demo -- <command>` |
 | The same, in place of the one in the cluster | `ploceus run demo-api --replace -n demo -- <command>` |
 | The variables in a file, for an IDE | `ploceus run demo-api -n demo --env-file .env` |
+| In place of the one in the cluster, started by an IDE | `ploceus run demo-api --replace -n demo --env-file .env` |
 
 `run` translates addresses in the variables and in the Spring configuration of the repository to `localhost`. On Java 18 and later, services are also found by their own name.
 
@@ -149,11 +150,25 @@ Without `--ref`, `deploy` sends the files as they are. With it, what isn't commi
 ### `--replace`
 
 - Traffic for the service comes to your machine and the service stops in the cluster, so messages aren't handled twice.
-- Your command must listen on the same port, or use `--port 8080:9090`.
-- The service comes back when your command ends. When your machine disappears, the cluster takes it back after about a minute.
-- While it is replaced, a deploy of its repository is refused: end your command (Ctrl-C), then deploy again. If that machine is gone, wait until the service is back.
+- Your program must listen on the same port, or use `--port 8080:9090`.
+- The service comes back when your command ends (from an IDE: see below). When your machine disappears, the cluster takes it back after about a minute.
+- While it is replaced, a deploy of its repository is refused: end `ploceus run` (Ctrl-C), then deploy again. If that machine is gone, wait until the service is back.
 - When a sleeping laptop wakes up again, both can run for a fraction of a second.
-- It needs a command; it doesn't work with `--env-file` yet.
+
+#### From an IDE
+
+Leave out the command and name a file:
+
+1. `ploceus run demo-api --replace -n demo --env-file .env`, with `--port 8080:9090` when your program listens on another port. End `ploceus connect` and disconnect in the UI first.
+2. Wait for `start demo-api now`. The service has stopped in the cluster then, and the file is written.
+3. Start or debug the program in your IDE, with the variables of that file. Restart it as often as you like. Requests for the service fail until it listens on `127.0.0.1`.
+
+- Ctrl-C ends it. While something still listens on the port, Ploceus waits: stop the program in your IDE. Then it closes the connection to the environment and gives the service back.
+- Without contact with the cluster for 45 seconds, Ploceus closes the connection; the cluster takes the service back.
+- Ploceus can't stop your program, so stop it yourself. After the session it can still listen, do work that needs nothing of the environment, and reach the environment again when you connect again.
+- A suspended Ploceus (`kill -STOP`) acts like a sleeping laptop.
+- The file stays, for your run configuration. It can hold secrets, so keep it out of git.
+- A service without a TCP port can't be replaced this way; use a command.
 
 ## One address for a team
 

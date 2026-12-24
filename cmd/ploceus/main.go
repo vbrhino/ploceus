@@ -44,8 +44,9 @@ const usage = `ploceus <command> [args] [flags]
   connect -n <ns>                       every service of the environment on localhost
   run <workload> -n <ns> -- <command>   run a service here, with its variables, against the environment
       [--env-file f]                    write those variables to a file for an IDE
-      [--replace]                       in its place: its traffic comes here and it stops in the cluster
-      [--port 8080:9090]                with --replace: the command listens on 9090 instead of 8080
+      [--replace]                       in its place: its traffic comes here and it stops in the cluster;
+                                        without a command and with --env-file: you start and stop it yourself, from an IDE
+      [--port 8080:9090]                with --replace: your program listens on 9090 instead of 8080
   shared install [--version v]          for cluster admins: run the shareable infra once for everyone
   ui [--addr 127.0.0.1:18090]           catalog and environments in the browser
       [--cluster]                       those of the server in the cluster, as far as it can do them

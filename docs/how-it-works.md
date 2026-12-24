@@ -54,7 +54,7 @@ The server writes an entry before a change and writes it again with the outcome,
 
 ## A service on your laptop
 
-`run --replace` puts a small **relay** where the service was, and starts your command only after the old pods are gone. Your machine then renews a lease every ten seconds. Without a renewal for 60 seconds, the waker brings the original back; before that, after 45 seconds, your machine stops its own copy.
+`run --replace` puts a small **relay** where the service was, and starts your command only after the old pods are gone. Your machine then renews a lease every ten seconds. Without a renewal for 60 seconds, the waker brings the original back; before that, after 45 seconds, your machine stops its own copy. A program that your IDE started is not Ploceus's to stop, so without a command it closes the connection to the environment instead.
 
 ## Permissions
 

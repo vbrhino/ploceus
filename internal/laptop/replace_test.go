@@ -41,6 +41,9 @@ func TestMain(m *testing.M) {
 		case "cli": // cli <port> <command>: run shop --replace --port 8080:<port>
 			port, _ := strconv.Atoi(os.Args[2])
 			exit(Run(os.Stdout, "alpha", "shop", "", os.Args[3:], true, map[int]int{8080: port}))
+		case "ide": // ide <port> <file>: run shop --replace --port 8080:<port> --env-file <file>
+			port, _ := strconv.Atoi(os.Args[2])
+			exit(Run(os.Stdout, "alpha", "shop", os.Args[3], nil, true, map[int]int{8080: port}))
 		case "guard":
 			exit(GuardMain(os.Args[3:]))
 		case "reaper":
@@ -107,7 +110,8 @@ func kubectlMain(args []string) int {
 		fmt.Print(string(text))
 		return 0
 	}
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	here, _, _ := strings.Cut(args[len(args)-1], ":") // none for the relay: any port
+	l, err := net.Listen("tcp4", "127.0.0.1:"+here)
 	if err != nil {
 		return 1
 	}
@@ -138,6 +142,8 @@ type laptopCluster struct {
 	linger   time.Duration // how long a pod takes to stop
 	byHand   bool          // somebody started the original, so two versions are expected for a moment
 	calls    []string
+	hang     chan bool // while set, a call about services waits until this is closed
+	hung     chan bool // gets a value for each call that waits
 }
 
 func newFakeCluster(t *testing.T, kind string) *laptopCluster {
@@ -300,6 +306,15 @@ func (f *laptopCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&in)
 	f.mu.Lock()
+	if hang, hung := f.hang, f.hung; hang != nil && slices.Contains(in.Args, "services") {
+		f.mu.Unlock()
+		hung <- true
+		select {
+		case <-hang:
+		case <-r.Context().Done():
+		}
+		f.mu.Lock()
+	}
 	defer f.mu.Unlock()
 	out, err := f.answer(in.Args, in.In, in.PID)
 	if err != nil {
@@ -450,7 +465,11 @@ func (f *laptopCluster) listPods(selector string) string {
 		if !p.gone.IsZero() {
 			meta["deletionTimestamp"] = "2030-01-01T00:00:00Z"
 		}
-		items = append(items, map[string]any{"metadata": meta, "status": map[string]any{"phase": "Running"}})
+		status := map[string]any{"phase": "Running"}
+		if p.ready() {
+			status["conditions"] = []any{map[string]any{"type": "Ready", "status": "True"}}
+		}
+		items = append(items, map[string]any{"metadata": meta, "status": status})
 	}
 	raw, _ := json.Marshal(map[string]any{"items": items})
 	return string(raw)
@@ -523,7 +542,12 @@ func (f *laptopCluster) replaceWith(t *testing.T, trap, how string) *session {
 			t.Log(s.text())
 		}
 	})
-	// Never the app here and pods of the original at the same time.
+	f.neverTwo(t, s)
+	return s
+}
+
+// neverTwo fails the test when the app listens here while pods of the original run.
+func (f *laptopCluster) neverTwo(t *testing.T, s *session) {
 	stop := make(chan bool)
 	t.Cleanup(func() { close(stop) })
 	go func() {
@@ -542,7 +566,6 @@ func (f *laptopCluster) replaceWith(t *testing.T, trap, how string) *session {
 			}
 		}
 	}()
-	return s
 }
 
 // ask goes through the service, the relay and the tunnel to the app on this machine.
@@ -767,24 +790,50 @@ func TestReplaceRefusesBeforeItChangesAnything(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer taken.Close()
+	f.add("Deployment", "worker", `{"metadata":{"generation":1},"spec":{"replicas":0},"status":{}}`)
+	sh := []string{"sh"}
 	for name, c := range map[string]struct {
-		workload, command string
-		ports             map[int]int
-		says              string
+		workload string
+		command  []string // none: an IDE starts the program
+		ports    map[int]int
+		says     string
 	}{
-		"infra":             {"db", "sh", nil, "is infra"},
-		"unknown":           {"nope", "sh", nil, "choose one of"},
-		"a long name":       {strings.Repeat("a", 60), "sh", nil, "too long"},
-		"no such command":   {"shop", "no-such-command", nil, "not found"},
-		"a port in use":     {"shop", "sh", map[int]int{8080: taken.Addr().(*net.TCPAddr).Port}, "in use"},
-		"a port it has not": {"shop", "sh", map[int]int{8080: freePort(t), 9999: 1}, "no port 9999"},
+		"infra":             {"db", sh, nil, "is infra"},
+		"unknown":           {"nope", sh, nil, "choose one of"},
+		"a long name":       {strings.Repeat("a", 60), sh, nil, "too long"},
+		"no such command":   {"shop", []string{"no-such-command"}, nil, "not found"},
+		"a port in use":     {"shop", sh, map[int]int{8080: taken.Addr().(*net.TCPAddr).Port}, "in use"},
+		"a port it has not": {"shop", sh, map[int]int{8080: freePort(t), 9999: 1}, "no port 9999"},
+		// Catches: a session whose connection belongs to another process, so it can't be cut.
+		"already connected": {"shop", nil, nil, "is connected by process"},
+		// Catches: a session that can never see its program end.
+		"nothing to watch": {"worker", nil, nil, "has no TCP port"},
 	} {
-		if _, err := prepareReplace(k, io.Discard, c.workload, []string{c.command}, c.ports); err == nil || !strings.Contains(err.Error(), c.says) {
+		connection := Connection{}
+		if name == "already connected" {
+			connection.PID = os.Getpid()
+		}
+		if err := connection.write("alpha"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := prepareReplace(k, io.Discard, c.workload, c.command, c.ports); err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	if err := Run(io.Discard, "alpha", "shop", "", nil, true, nil); err == nil {
 		t.Error("without a command nobody can say when the original may return")
+	}
+	// Catches: a file that can't be written, noticed only after the original has stopped.
+	if err := (Connection{}).write("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "missing", "env")
+	if err := Run(io.Discard, "alpha", "shop", missing, nil, true, map[int]int{8080: freePort(t)}); err == nil || !strings.Contains(err.Error(), "can't write") {
+		t.Errorf("a file in a folder that isn't there: %v", err)
+	}
+	// Catches: --port without --replace, ignored without a word.
+	if err := Run(io.Discard, "alpha", "shop", "", sh, false, map[int]int{8080: 9090}); err == nil || !strings.Contains(err.Error(), "--replace") {
+		t.Errorf("--port alone: %v", err)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -792,6 +841,316 @@ func TestReplaceRefusesBeforeItChangesAnything(t *testing.T) {
 		if strings.Contains(call, "patch") || strings.Contains(call, "create") {
 			t.Errorf("changed something: %s", call)
 		}
+	}
+}
+
+// database gives the infra of the fake cluster a service, with a pod that echoes, and returns its port.
+func (f *laptopCluster) database(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		_ = kubetest.Accept(l, func(c net.Conn) { _, _ = io.Copy(c, c); c.Close() })
+	}()
+	port := freePort(t)
+	f.mu.Lock()
+	shop := f.objects["deployment/shop"]
+	container := fields(fields(fields(fields(shop["spec"])["template"])["spec"])["containers"].([]any)[0])
+	container["env"] = append(container["env"].([]any), map[string]any{"name": "DATABASE", "value": fmt.Sprintf("db:%d", port)})
+	f.mu.Unlock()
+	f.add("Service", "db", fmt.Sprintf(`{"metadata":{},"spec":{"selector":{"app":"db"},"ports":[{"port":%d,"targetPort":5432}]}}`, port))
+	kubetest.Eventually(t, "pod of the database", func() bool { return f.running("db") == 1 })
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.pods {
+		if p.owner == "db" {
+			p.control = l.Addr().String()
+		}
+	}
+	return port
+}
+
+func echoes(port int) bool {
+	c, err := net.DialTimeout("tcp4", "127.0.0.1:"+strconv.Itoa(port), time.Second)
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	fmt.Fprint(c, "ping")
+	_ = c.(*net.TCPConn).CloseWrite()
+	got, _ := io.ReadAll(c)
+	return string(got) == "ping"
+}
+
+// launchIDE is ploceus run --replace without a command, as a process of its own.
+func (f *laptopCluster) launchIDE(t *testing.T) (s *session, file string) {
+	t.Helper()
+	exe, _ := os.Executable()
+	s = &session{port: freePort(t), log: &bytes.Buffer{}, mu: &sync.Mutex{}, done: make(chan error, 1)}
+	dir := t.TempDir()
+	file = filepath.Join(dir, "env")
+	s.cmd = exec.Command(exe, "ide", strconv.Itoa(s.port), file)
+	w := lockedWriter{s.mu, s.log}
+	s.cmd.Stdout, s.cmd.Stderr, s.cmd.Dir = w, w, dir
+	s.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // Ctrl-Z does nothing in an orphaned group
+	if err := s.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { s.done <- s.cmd.Wait() }()
+	t.Cleanup(func() {
+		_ = s.cmd.Process.Kill()
+		if t.Failed() {
+			t.Log(s.text())
+		}
+	})
+	f.neverTwo(t, s)
+	return s, file
+}
+
+// fromIDE returns once the file is there.
+func (f *laptopCluster) fromIDE(t *testing.T) (s *session, file string) {
+	t.Helper()
+	s, file = f.launchIDE(t)
+	kubetest.Eventually(t, "the env file", func() bool { _, err := os.Stat(file); return err == nil })
+	if n := f.running("shop"); n != 0 {
+		t.Fatalf("the file is there while %d pods of the original run", n)
+	}
+	kubetest.Eventually(t, "the word to start", func() bool { return strings.Contains(s.text(), "start shop now") })
+	return s, file
+}
+
+// startByHand is the IDE: it starts the app with the variables of the file, and returns how to stop it.
+func startByHand(t *testing.T, s *session, file string) (kill func()) {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, _ := os.Executable()
+	app := exec.Command(exe, "testapp", strconv.Itoa(s.port))
+	app.Env = append(os.Environ(), strings.Split(strings.TrimSpace(string(raw)), "\n")...)
+	if err := app.Start(); err != nil {
+		t.Fatal(err)
+	}
+	kill = sync.OnceFunc(func() { _ = app.Process.Kill(); _ = app.Wait() })
+	t.Cleanup(kill)
+	kubetest.Eventually(t, "app", s.appRuns)
+	return kill
+}
+
+// Catches: the file written before the original stopped, a session ended by a closed port, and the original given back
+// beside a program that still listens.
+func TestReplaceFromAnIDE(t *testing.T) {
+	f := newFakeCluster(t, "Deployment")
+	db := f.database(t)
+	s, file := f.fromIDE(t)
+	if !echoes(db) {
+		t.Fatal("the database isn't reachable")
+	}
+	// Catches: the addresses of the cluster in the file.
+	if raw, _ := os.ReadFile(file); !strings.Contains(string(raw), fmt.Sprintf("DATABASE=localhost:%d\n", db)) {
+		t.Errorf("the file doesn't point here:\n%s", raw)
+	}
+	// Catches: a suspended ploceus, which can't close the connection.
+	_ = s.cmd.Process.Signal(syscall.SIGTSTP)
+	time.Sleep(300 * time.Millisecond)
+	if state, _ := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(s.cmd.Process.Pid)).Output(); strings.HasPrefix(string(state), "T") {
+		t.Fatal("Ctrl-Z suspends it")
+	}
+	kill := startByHand(t, s, file)
+	f.replacedAndServed(t, s)
+	time.Sleep(1500 * time.Millisecond) // long enough to be seen listening
+	kill()
+	time.Sleep(1500 * time.Millisecond) // the debugger takes a moment to start the program again
+	kill = startByHand(t, s, file)
+	f.replacedAndServed(t, s)
+
+	_ = s.cmd.Process.Signal(os.Interrupt)
+	// Catches: a ploceus that seems to hang after Ctrl-C, without saying why.
+	kubetest.Eventually(t, "what to do", func() bool { return strings.Contains(s.text(), "stop the program in your IDE") })
+	select {
+	case err := <-s.done:
+		t.Fatalf("ended while the program listens: %v", err)
+	case <-time.After(2 * time.Second):
+	}
+	if w, _ := f.workload("shop"); w.ReplacedBy() == "" || !echoes(db) {
+		t.Errorf("given back or cut off while the program listens: %v", w.Metadata.Annotations)
+	}
+	kill()
+	select {
+	case err := <-s.done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(40 * time.Second):
+		t.Fatal("it doesn't end")
+	}
+	if echoes(db) {
+		t.Error("the connection outlived its session")
+	}
+	f.returned(t, true)
+	if _, there := f.workload("dev-shop"); there {
+		t.Error("dev-shop is still there")
+	}
+}
+
+// duringTakeover starts a program on the port while ploceus is taking over, as with the file of an earlier session.
+func (f *laptopCluster) duringTakeover(t *testing.T) (s *session, file string, kill func()) {
+	t.Helper()
+	f.mu.Lock()
+	// The program listens while the original is still stopping, and there is time to act before ploceus connects.
+	f.byHand, f.linger = true, 3*time.Second
+	f.mu.Unlock()
+	s, file = f.launchIDE(t)
+	kubetest.Eventually(t, "the stand-in", func() bool { _, there := f.workload("dev-shop"); return there })
+	older := filepath.Join(t.TempDir(), "env")
+	if err := os.WriteFile(older, []byte("GREETING=hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return s, file, startByHand(t, s, older)
+}
+
+// waitsForTheProgram checks that nothing is given back while the program listens, and everything once it is gone.
+func (f *laptopCluster) waitsForTheProgram(t *testing.T, s *session, file string, kill func()) error {
+	t.Helper()
+	kubetest.Eventually(t, "what to do", func() bool { return strings.Contains(s.text(), "something still listens") })
+	if w, _ := f.workload("shop"); w.ReplacedBy() == "" {
+		t.Errorf("given back while the program listens: %v", w.Metadata.Annotations)
+	}
+	if _, err := os.Stat(file); err == nil || strings.Contains(s.text(), "start shop now") {
+		t.Error("it says to start")
+	}
+	kill()
+	select {
+	case err := <-s.done:
+		f.returned(t, true)
+		return err
+	case <-time.After(40 * time.Second):
+		t.Fatal("it doesn't end")
+		return nil
+	}
+}
+
+// Catches: the original given back beside a program that reaches the environment through somebody else's connection.
+func TestAnIDESessionThatSomebodyElseConnectedWaitsForTheProgram(t *testing.T) {
+	f := newFakeCluster(t, "Deployment")
+	s, file, kill := f.duringTakeover(t)
+	if err := (Connection{PID: os.Getpid()}).write("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.waitsForTheProgram(t, s, file, kill); err == nil || !strings.Contains(s.text(), "connected by process") {
+		t.Errorf("it doesn't say why: %v", err)
+	}
+}
+
+// Catches: Ctrl-C while connecting that writes the file anyway, or gives back beside a program that listens already.
+func TestCtrlCWhileConnectingWaitsForTheProgram(t *testing.T) {
+	f := newFakeCluster(t, "Deployment")
+	s, file, kill := f.duringTakeover(t)
+	hang := make(chan bool)
+	release := sync.OnceFunc(func() { close(hang) })
+	t.Cleanup(release)
+	f.mu.Lock() // the next call about services is that of the connection
+	f.hang, f.hung = hang, make(chan bool, 100)
+	f.mu.Unlock()
+	<-f.hung
+	_ = s.cmd.Process.Signal(os.Interrupt)
+	time.Sleep(500 * time.Millisecond) // nothing shows that the signal arrived
+	release()
+	if err := f.waitsForTheProgram(t, s, file, kill); err != nil {
+		t.Error(err)
+	}
+}
+
+// Catches: a lost lease that leaves the environment connected to a program that ploceus can't stop.
+func TestAnIDESessionLosesItsConnectionWithItsLease(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes a heartbeat")
+	}
+	f := newFakeCluster(t, "Deployment")
+	db := f.database(t)
+	s, file := f.fromIDE(t)
+	startByHand(t, s, file)
+	f.replacedAndServed(t, s)
+	if !echoes(db) {
+		t.Fatal("the database isn't reachable")
+	}
+	f.mu.Lock()
+	f.byHand = true
+	o := f.objects["deployment/shop"]
+	before := fmt.Sprint(o["spec"])
+	fields(o["spec"])["replicas"] = 1.0
+	f.bump(o, before)
+	f.mu.Unlock()
+	select {
+	case err := <-s.done:
+		if err == nil || !strings.Contains(s.text(), "stop the program in your IDE") {
+			t.Errorf("it ended without saying what to do: %v", err)
+		}
+		if echoes(db) || !s.appRuns() {
+			t.Errorf("database reachable %t, app runs %t", echoes(db), s.appRuns())
+		}
+	case <-time.After(40 * time.Second):
+		t.Fatal("the session goes on")
+	}
+}
+
+// Catches: no limit of its own on a session without contact, as there is no guard to apply it.
+func TestAnIDESessionIsCutOffBeforeTheLeaseEnds(t *testing.T) {
+	now := time.Now()
+	for name, last := range map[string]renewal{
+		"long ago": {now.Add(-46 * time.Second).UnixMilli(), now.Add(-46 * time.Second)},
+		// Catches: only the wall clock looked at, which somebody can set back.
+		"clock set back": {now.Add(time.Hour).UnixMilli(), now.Add(-46 * time.Second)},
+		// Catches: only the monotonic clock looked at, which stands still while a laptop sleeps.
+		"slept": {now.Add(-46 * time.Second).UnixMilli(), now},
+	} {
+		r := &replacement{out: io.Discard, renewed: last}
+		cut := false
+		ended := make(chan error, 1)
+		go func() { ended <- r.attend(context.Background(), nil, func() { cut = true }) }()
+		select {
+		case err := <-ended:
+			if err == nil || !cut {
+				t.Errorf("%s: cut %t: %v", name, cut, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: still connected", name)
+		}
+	}
+}
+
+// Catches: a connection that stays open as long as a kubectl of it hangs, which is when contact is lost.
+func TestClosingTheConnectionDoesNotWaitForAHungKubectl(t *testing.T) {
+	f := newFakeCluster(t, "Deployment")
+	db := f.database(t)
+	_, closeAll, err := Open(kube.Cluster{Config: "x", NS: "alpha"}, context.Background(), io.Discard, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kubetest.Eventually(t, "the database", func() bool { return echoes(db) })
+	hang := make(chan bool)
+	release := sync.OnceFunc(func() { close(hang) })
+	t.Cleanup(release)
+	f.mu.Lock()
+	f.hang, f.hung = hang, make(chan bool, 100)
+	f.mu.Unlock()
+	<-f.hung
+	closed := make(chan bool)
+	go func() { closeAll(); close(closed) }()
+	select {
+	case <-closed:
+		if echoes(db) {
+			t.Error("still connected")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("closing waits for the call")
+		release()
+		<-closed
 	}
 }
 

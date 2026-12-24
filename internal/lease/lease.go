@@ -16,8 +16,9 @@ import (
 //	W      replicas 0, ploceus.dev/replicas remembers the count, ploceus.dev/replaced-by names the session
 //	dev-W  gets W's traffic; ploceus.dev/session names the same session, ploceus.dev/heartbeat rises while the laptop lives
 //
-// Only one session can create dev-W, and only its owner may stop W. The laptop kills its command when it couldn't renew
-// for killAfter. The waker takes dev-W away when the heartbeat stood still for the longer Duration, and only then W returns.
+// Only one session can create dev-W, and only its owner may stop W. A laptop that couldn't renew for StopAfter stops its
+// command, or closes the connection of a program it didn't start; a command is killed after killAfter. The waker takes
+// dev-W away when the heartbeat stood still for the longer Duration, and only then W returns.
 const (
 	HeartbeatKey = "ploceus.dev/heartbeat"
 	releasedKey  = "ploceus.dev/released" // on dev-W: the session that has ended, so its W may return
@@ -29,7 +30,7 @@ const (
 	BeatEvery = 10 * time.Second
 )
 
-// Overdue says what happens to the local command when the last successful renewal was sent this long ago.
+// Overdue says what happens to the local program when the last successful renewal was sent this long ago.
 func Overdue(age time.Duration) (stop, kill bool) { return age >= StopAfter, age >= killAfter }
 
 func DevName(name string) string { return "dev-" + name }

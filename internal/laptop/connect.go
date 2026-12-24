@@ -380,12 +380,21 @@ func Open(k kube.Cluster, ctx context.Context, out io.Writer, here map[string]in
 	all = elsewhere(all, here)
 	free := func(p int) bool { return !uses(here, p) && isFree(p) }
 	c := Connection{PID: os.Getpid(), Ports: assign(all, ReadConnection(k.NS).Ports, free)}
-	f := &forwarder{Cluster: k, ports: c.Ports, here: here, log: out, on: map[string]*tunnel{}}
+	// Closing has to take the connection away at once, so cancel ends every port-forward and every call that runs.
+	ctx, cancel := context.WithCancel(ctx)
+	following := k
+	following.Context = ctx
+	f := &forwarder{Cluster: following, ports: c.Ports, here: here, log: out, on: map[string]*tunnel{}}
+	for i := range all {
+		all[i].Context = ctx
+	}
 	if err := f.sync(ctx, all); err != nil {
+		cancel()
 		f.close()
 		return c, nil, err
 	}
 	if err := c.write(k.NS); err != nil {
+		cancel()
 		f.close()
 		return c, nil, err
 	}
@@ -396,7 +405,6 @@ func Open(k kube.Cluster, ctx context.Context, out io.Writer, here map[string]in
 			}
 		}
 	}
-	ctx, cancel := context.WithCancel(ctx)
 	var busy sync.WaitGroup
 	busy.Add(1)
 	go func() {
@@ -412,7 +420,7 @@ func Open(k kube.Cluster, ctx context.Context, out io.Writer, here map[string]in
 				fmt.Fprintln(out, "connection:", err)
 			}
 			if time.Since(touched) > 10*time.Minute { // working against an environment is using it
-				_ = k.Touch()
+				_ = following.Touch()
 				touched = time.Now()
 			}
 		}
@@ -653,8 +661,12 @@ func environmentOf(k kube.Cluster, workload string) (vars map[string]string, ski
 
 // Run starts a command on this machine with the variables of a workload, against the rest of the environment.
 // With replace the command also takes the workload's place; ports says where it listens when that isn't the same port.
+// Without a command, replace writes the variables to envFile and waits while somebody else runs the program.
 func Run(out io.Writer, ns, workload, envFile string, command []string, replace bool, ports map[int]int) error {
-	if workload == "" || len(command) == 0 && envFile == "" {
+	if workload == "" || len(command) == 0 && envFile == "" || len(ports) > 0 && !replace {
+		if replace || len(ports) > 0 {
+			return errors.New("use: ploceus run <workload> --replace [--port 8080:9090] -n <ns> (-- <command> | --env-file <file>)")
+		}
 		return errors.New("use: ploceus run <workload> -n <ns> -- <command>, or --env-file <file> for an IDE")
 	}
 	k, err := kube.Developer(ns)
@@ -665,12 +677,14 @@ func Run(out io.Writer, ns, workload, envFile string, command []string, replace 
 	defer stop()
 	var r *replacement
 	here := map[string]int{}
-	if replace || len(ports) > 0 {
-		if !replace || len(command) == 0 {
-			return errors.New("use: ploceus run <workload> --replace [--port 8080:9090] -n <ns> -- <command>")
-		}
+	if replace {
 		if r, err = prepareReplace(k, out, workload, command, ports); err != nil {
 			return err
+		}
+		if r.byHand { // the file is written after the takeover, too late to find out
+			if err := canWrite(envFile); err != nil {
+				return err
+			}
 		}
 		here = r.here
 	}
@@ -681,25 +695,14 @@ func Run(out io.Writer, ns, workload, envFile string, command []string, replace 
 	if err != nil {
 		return err
 	}
-	c, closeAll, err := Open(k, context.WithoutCancel(ctx), out, here) // the command still needs it while it stops
+	if r != nil && r.byHand {
+		return r.fromIDE(ctx, k, envFile, vars, skipped)
+	}
+	_, closeAll, err := reach(ctx, k, out, here, vars, skipped, len(command) > 0)
 	if err != nil {
 		return err
 	}
 	defer closeAll()
-	c.Ports = maps.Clone(c.Ports)
-	maps.Copy(c.Ports, here)
-	set, moved, err := localVariables(vars, ns, c.Ports, len(command) > 0)
-	if err != nil {
-		return err
-	}
-	printPorts(out, c)
-	if len(moved) > 0 {
-		fmt.Fprintf(out, "\non another port; an address that is written in the code itself doesn't reach them: %s\n", strings.Join(moved, ", "))
-	}
-	fmt.Fprintf(out, "\nset to localhost: %s\n", strings.Join(set, ", "))
-	if len(skipped) > 0 {
-		fmt.Fprintf(out, "only known inside a pod, so not set: %s\n", strings.Join(skipped, ", "))
-	}
 	if envFile != "" {
 		if err := writeEnvFile(out, envFile, vars); err != nil {
 			return err
@@ -711,6 +714,83 @@ func Run(out io.Writer, ns, workload, envFile string, command []string, replace 
 		return nil
 	}
 	return runWith(ctx, r, command, vars)
+}
+
+// reach connects to the environment, points the variables at this machine and tells what it did. The connection stays
+// when ctx ends, as a program still needs it while it stops.
+func reach(ctx context.Context, k kube.Cluster, out io.Writer, here map[string]int, vars map[string]string, skipped []string, forCommand bool) (Connection, func(), error) {
+	c, closeAll, err := Open(k, context.WithoutCancel(ctx), out, here)
+	if err != nil {
+		return c, nil, err
+	}
+	all := c
+	all.Ports = maps.Clone(c.Ports)
+	maps.Copy(all.Ports, here)
+	set, moved, err := localVariables(vars, k.NS, all.Ports, forCommand)
+	if err != nil {
+		closeAll()
+		return c, nil, err
+	}
+	printPorts(out, all)
+	if len(moved) > 0 {
+		fmt.Fprintf(out, "\non another port; an address that is written in the code itself doesn't reach them: %s\n", strings.Join(moved, ", "))
+	}
+	fmt.Fprintf(out, "\nset to localhost: %s\n", strings.Join(set, ", "))
+	if len(skipped) > 0 {
+		fmt.Fprintf(out, "only known inside a pod, so not set: %s\n", strings.Join(skipped, ", "))
+	}
+	return c, closeAll, nil
+}
+
+// fromIDE replaces the workload for a program that the developer starts. It connects and writes the file only after the
+// original has stopped, so a program that is started early can't work beside it.
+func (r *replacement) fromIDE(ctx context.Context, k kube.Cluster, envFile string, vars map[string]string, skipped []string) error {
+	signal.Ignore(syscall.SIGTSTP) // suspended, ploceus couldn't close the connection
+	defer signal.Reset(syscall.SIGTSTP)
+	return r.run(ctx, func(ctx context.Context, lost <-chan error) error {
+		cut := func() {}
+		c, closeAll, err := reach(ctx, k, r.out, r.here, vars, skipped, false)
+		if err == nil {
+			cut = sync.OnceFunc(closeAll)
+			defer cut()
+			err = r.offer(ctx, c, envFile, vars)
+		}
+		if err != nil { // a program can run already, with an older file: wait for it like after Ctrl-C
+			fmt.Fprintf(r.out, "\n%v\nstop the program in your IDE, if it runs\n", err)
+			var stop context.CancelFunc
+			ctx, stop = context.WithCancel(ctx)
+			stop()
+		}
+		return errors.Join(r.attend(ctx, lost, cut), err)
+	})
+}
+
+// offer writes the file and says that the program can start, unless ploceus was asked to stop meanwhile.
+func (r *replacement) offer(ctx context.Context, c Connection, envFile string, vars map[string]string) error {
+	if c.PID != os.Getpid() {
+		return fmt.Errorf("%s was connected by process %d meanwhile; end that and run this again", r.NS, c.PID)
+	}
+	if ctx.Err() == nil {
+		if err := writeEnvFile(r.out, envFile, vars); err != nil {
+			return err
+		}
+		fmt.Fprintf(r.out, "\nstart %s now, from your IDE, with that file. Ctrl-C gives it back.\n", r.Name)
+	}
+	return nil
+}
+
+// canWrite says whether writeEnvFile will work, and leaves what is there as it is.
+func canWrite(file string) error {
+	f, err := os.OpenFile(file, os.O_WRONLY, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		if f, err = os.CreateTemp(filepath.Dir(file), ".ploceus-*"); err == nil {
+			defer os.Remove(f.Name())
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("can't write %s: %w", file, err)
+	}
+	return f.Close()
 }
 
 // localVariables points the variables at this machine. It returns the names it set and the services on another port.
@@ -768,7 +848,7 @@ func runWith(ctx context.Context, r *replacement, command []string, vars map[str
 		environ = append(environ, name+"="+value)
 	}
 	if r != nil {
-		return r.run(ctx, command, environ)
+		return r.run(ctx, func(ctx context.Context, lost <-chan error) error { return r.runCommand(ctx, lost, command, environ) })
 	}
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = os.Stdin, os.Stdout, os.Stderr, environ
