@@ -130,6 +130,35 @@ model.route = () => ({ key: "Deployment/payments" });
 model.detail("sam-dev");
 assert(texts(box).join("|").includes("Restarted|6 times, last after exit code 1"), texts(box).join("|"));
 
+// Catches: the server's page offers what only a laptop can, or its Local panel breaks for want of what is on localhost.
+vm.runInContext(piece("const panelHead", "function emptyPage()"), model);
+Object.assign(model, { button: (text, _, onclick, props = {}) => ({ textContent: text, ...props, children: [] }), searchBox: () => element("div"), closePanel: () => {} });
+model.route = () => ({ key: "env/shop", ns: "sam-dev" });
+Object.assign(state, { cluster: true, noDeploys: true, view: { ...healthy, local: undefined } });
+const local = vm.runInContext("panels.local()", model).flatMap(texts).join("|");
+assert(local.includes("ploceus connect -n sam-dev") && !local.includes("|Connect|"), local);
+const redrawn = () => { model.detail.shown = ""; model.detail("sam-dev"); return texts(box); };
+assert(!redrawn().includes("Remove"), texts(box).join("|"));
+Object.assign(state, { cluster: false, noDeploys: false, view: healthy });
+assert(redrawn().includes("Remove"), "the laptop keeps Remove"); // or the check above proves nothing
+
+// Catches: a page that doesn't heed where it comes from, so the server's offers to deploy, make, keep or delete, and never
+// asks for a name.
+let menu, asked = 0;
+const more = { setAttribute() {}, after: m => { menu = m; } };
+Object.assign(model, { $: id => id === "menu" ? null : more, document: { addEventListener() {} }, setTimeout: () => 0, localStorage: { getItem: () => null }, guarded: f => f,
+  api: async path => path === "place" ? { cluster: true, deploys: false } : [], refresh: async () => {}, nameDialog: () => asked++ });
+vm.runInContext(piece("const spell", "function ago(") + piece("const deployAway", "const last =") + piece("function toggleMenu(", "/* Detail panel */") + piece("async function start()", "guarded(start)"), model);
+Object.assign(state, { envs: [{ name: "sam-dev" }] });
+await model.start();
+assert.equal(asked, 1, "the server asks for a name");
+assert.equal(vm.runInContext('deployButton("sam-dev").disabled', model), true);
+const offered = () => { menu = null; model.toggleMenu("sam-dev"); return texts(menu).join("|"); };
+assert(!/Keep forever|New environment|Delete environment/.test(offered()) && /Sleep|Wake/.test(offered()), offered());
+Object.assign(state, { cluster: false, noDeploys: false });
+assert(/Keep forever\|New environment\|Delete environment/.test(offered()) && !vm.runInContext('deployButton("sam-dev").disabled', model), offered());
+model.$ = () => box; // as before
+
 assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(app), "text from the cluster may only be set as text");
 
 // Every api(...) in app.js, with sample values for the variables it uses. An unknown variable fails too: add it here.

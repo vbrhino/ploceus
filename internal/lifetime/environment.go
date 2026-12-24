@@ -19,7 +19,7 @@ import (
 var envTemplate string
 
 func Create(out io.Writer, ns, owner string, own map[string]string) error {
-	if !kube.NamePattern.MatchString(ns) || ns == "admin" || !kube.NamePattern.MatchString(owner) {
+	if !kube.EnvironmentName(ns) || !kube.NamePattern.MatchString(owner) {
 		return errors.New("env create needs a valid <ns> and --owner")
 	}
 	if _, own := own["warning"]; own {
@@ -85,29 +85,17 @@ func writeCredentials(k kube.Cluster, ns string) error {
 	if err != nil {
 		return err
 	}
-	var cfg struct {
-		Clusters []struct{ Cluster map[string]any }
-	}
-	raw, err := k.Run(nil, "config", "view", "--raw", "--minify", "-o", "json")
+	own, err := ownCluster(k)
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		return err
-	}
 	for file, server := range map[string]string{ns + ".yaml": "", ns + ".toolbox.yaml": config.Env("PLOCEUS_TOOLBOX_SERVER", "https://ploceus-k3s:6443")} {
-		cluster := cfg.Clusters[0].Cluster
+		cluster := own
 		if server != "" {
 			cluster = without(cluster, "server")
 			cluster["server"] = server
 		}
-		name := "ploceus-" + ns
-		b, err := json.Marshal(map[string]any{
-			"apiVersion": "v1", "kind": "Config", "current-context": name,
-			"clusters": []any{map[string]any{"name": name, "cluster": cluster}},
-			"users":    []any{map[string]any{"name": name, "user": map[string]any{"token": strings.TrimSpace(token)}}},
-			"contexts": []any{map[string]any{"name": name, "context": map[string]any{"cluster": name, "user": name, "namespace": ns}}},
-		})
+		b, err := kubeconfig("ploceus-"+ns, ns, cluster, token)
 		if err != nil {
 			return err
 		}
@@ -116,6 +104,34 @@ func writeCredentials(k kube.Cluster, ns string) error {
 		}
 	}
 	return nil
+}
+
+// ownCluster is the address and certificate of the cluster that k talks to, without its credentials.
+func ownCluster(k kube.Cluster) (map[string]any, error) {
+	var cfg struct {
+		Clusters []struct{ Cluster map[string]any }
+	}
+	raw, err := k.Run(nil, "config", "view", "--raw", "--minify", "-o", "json")
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return nil, err
+	}
+	if len(cfg.Clusters) == 0 {
+		return nil, errors.New("the kubeconfig names no cluster")
+	}
+	return cfg.Clusters[0].Cluster, nil
+}
+
+// kubeconfig holds one token, and nothing of who made it.
+func kubeconfig(name, ns string, cluster map[string]any, token string) ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"apiVersion": "v1", "kind": "Config", "current-context": name,
+		"clusters": []any{map[string]any{"name": name, "cluster": cluster}},
+		"users":    []any{map[string]any{"name": name, "user": map[string]any{"token": strings.TrimSpace(token)}}},
+		"contexts": []any{map[string]any{"name": name, "context": map[string]any{"cluster": name, "user": name, "namespace": ns}}},
+	})
 }
 
 func Persist(out io.Writer, ns string, on bool) error {

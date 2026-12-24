@@ -49,15 +49,18 @@ func TestAnEnvironmentViewJoinsWhatItsObjectsSay(t *testing.T) {
 	script := `#!/bin/sh
 case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1;;
-  *) echo '{"items":[
-    {"kind":"Deployment","metadata":{"name":"web","annotations":{"` + kube.WakesKey + `":"[{\"at\":\"x\",\"steps\":[{\"name\":\"Starting\",\"ms\":5}]}]"}},"spec":{"template":{"spec":{"containers":[{"name":"app"}]}}},"status":{"readyReplicas":1}},
+  *"get -o json namespace alpha"*) echo '{"metadata":{"labels":{"` + kube.EnvLabel + `":"true"}}}';;
+  *"get -o json configmaps ploceus-"*) cat "$PLOCEUS_HOME/records";;
+  *) cat "$PLOCEUS_HOME/objects";;
+esac`
+	objects, records := kubetest.Split(t, `{"items":[
+    {"kind":"Deployment","metadata":{"name":"web","annotations":{"`+kube.WakesKey+`":"[{\"at\":\"x\",\"steps\":[{\"name\":\"Starting\",\"ms\":5}]}]"}},"spec":{"template":{"spec":{"containers":[{"name":"app"}]}}},"status":{"readyReplicas":1}},
     {"kind":"Deployment","metadata":{"name":"redis","annotations":{"meta.helm.sh/release-name":"infra"}},"spec":{"template":{"spec":{"containers":[{"name":"redis"}]}}}},
     {"kind":"Job","metadata":{"name":"seed"},"spec":{"template":{"spec":{"containers":[{"name":"load"}]}}},"status":{"succeeded":1}},
     {"kind":"Ingress","spec":{"rules":[{"host":"web.test","http":{"paths":[{"backend":{"service":{"name":"web"}}}]}}]}},
-    {"kind":"ConfigMap","metadata":{"name":"` + kube.TimesState + `"},"data":{"shop":"[{\"at\":\"x\",\"steps\":[{\"name\":\"Apply\",\"ms\":7}]}]"}},
-    {"kind":"ConfigMap","metadata":{"name":"` + kube.ReposState + `"},"data":{"shop":"{\"resources\":[\"deployment.apps/web\",\"job.batch/seed\"]}"}}]}';;
-esac`
-	for name, text := range map[string]string{"kubectl": script, "alpha.yaml": ""} {
+    {"kind":"ConfigMap","metadata":{"name":"`+kube.TimesState+`"},"data":{"shop":"[{\"at\":\"x\",\"steps\":[{\"name\":\"Apply\",\"ms\":7}]}]"}},
+    {"kind":"ConfigMap","metadata":{"name":"`+kube.ReposState+`"},"data":{"shop":"{\"resources\":[\"deployment.apps/web\",\"job.batch/seed\"]}"}}]}`)
+	for name, text := range map[string]string{"kubectl": script, "alpha.yaml": "", "admin.yaml": "", "objects": objects, "records": records} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o700); err != nil {
 			t.Fatal(err)
 		}

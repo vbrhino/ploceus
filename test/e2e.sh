@@ -581,16 +581,64 @@ Y
   $P env delete "$ns" --yes >/dev/null
 }
 
+# The server in the cluster, opened as an invited person does it: every check through it also proves their key.
+server() {
+  G=server; local ns=srv-$R person=alice-$R home=$T/home-$R port pid base
+  as() { local key=$1; shift; kubectl --kubeconfig "$key" auth can-i "$@" 2>/dev/null; }
+  server_can() { kubectl auth can-i "$1" "$2" -n "$3" --as=system:serviceaccount:ploceus-system:server 2>/dev/null; }
+  $P env create "$ns" --owner alice >/dev/null || bad "env create"
+  kubectl -n "$ns" apply -f - >/dev/null <<'Y'
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec: {selector: {matchLabels: {a: web}}, template: {metadata: {labels: {a: web}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sh, -c, "echo up; sleep 99999"], env: [{name: TOKEN, value: not-for-the-page}]}]}}}
+Y
+  mkdir -p "$home"; $P server invite "$person" > "$home/server_key.yaml"
+  is "an invitation is written" "$?$(jq -r .kind "$home/server_key.yaml")" 0Config
+  port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'); base=http://127.0.0.1:$port
+  PLOCEUS_HOME=$home $P ui --cluster --addr "127.0.0.1:$port" > "$T/server-$R.log" 2>&1 & pid=$!
+  post() { curl -s -o "$T/server-$R.reply" -w '%{http_code}' -H 'X-Ploceus: 1' -d "$1" "$base/api/environments/$ns"; }
+  until_is "the page is served and says where it runs" "echo \"\$(curl -s $base/ | grep -c '<title>Ploceus') \$(curl -s $base/api/place | jq -r .cluster)\"" "1 true"
+  is "a call with a time limit in the pod reaches the API server" "$(kubectl -n ploceus-system exec server-0 -- sh -c 'KUBECONFIG=$PLOCEUS_KUBECONFIG kubectl --request-timeout=8s get namespace ploceus-system -o name')" namespace/ploceus-system
+  is "an invited person sees the environments" "$(curl -s "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").owner")" alice
+  is "with a key for nothing else" "$(as "$home/server_key.yaml" get pods -n ploceus-system)$(as "$home/server_key.yaml" get secrets -n "$ns")$(as "$home/server_key.yaml" create pods --subresource=portforward -n ploceus-system)" nonono
+  is "a developer of an environment can't open the server" "$(as ".state/$ns.yaml" create pods/server-0 --subresource=portforward -n ploceus-system)" no
+  # The neighbour first: a pod that reaches nothing would pass too.
+  # By its Service and by its own address: a Service that leads nowhere would read as closed.
+  local ip; ip=$(kubectl -n ploceus-system get pod server-0 -o jsonpath='{.status.podIP}')
+  kubectl -n "$ns" run reach --image=busybox:1.37 --restart=Never -- sh -c "nc -z -w 3 webhook.ploceus-system 443 && echo neighbour; for to in server.ploceus-system $ip; do nc -z -w 3 \$to 8080 && echo open || echo closed; done" >/dev/null
+  until_is "no pod reaches the server" "kubectl -n $ns logs reach | tr '\n' ' '" "neighbour closed closed " 60
+  is "the server reads no secret and stays out of other namespaces" "$(server_can get secrets "$ns")$(server_can patch deployments kube-system)$(server_can list configmaps "$ns")$(server_can get secrets ploceus-system)" nononono
+  kubectl -n "$ns" rollout status deploy/web --timeout=60s >/dev/null
+  until_is "logs through the server" "curl -s $base/api/environments/$ns/logs/web | jq -r .output | grep -c ' up\$'" 1
+  is "restart through the server" "$(post '{"action":"restart","workload":"web"}')" 200
+  is "YAML without the values of variables" "$(curl -s "$base/api/environments/$ns/yaml/Deployment/web" | jq -r .output | grep -c 'name: TOKEN')$(curl -s "$base/api/environments/$ns/yaml/Deployment/web" | grep -c not-for-the-page)" 10
+  post '{"action":"sleep"}' >/dev/null
+  until_is "sleep through the server" "kubectl -n $ns get deploy web -o jsonpath={.spec.replicas}" 0
+  post '{"action":"wake"}' >/dev/null
+  until_is "wake through the server" "kubectl -n $ns get deploy web -o jsonpath={.spec.replicas}" 1 60
+  announced "$ns" "$(jq -nr 'now | todate')" "$(jq -nr 'now + 86400 | todate')"
+  is "extend through the server calls off a deletion" "$(post '{"action":"extend"}') $(delete_at "$ns")" "200 "
+  local confirm="{\"action\":\"delete\",\"confirm\":\"$ns\"}" # outside $(...): bash 3.2 would brace-expand it
+  is "what needs a laptop says so" "$(post '{"action":"connect"}')$(post "$confirm")" 409409
+  kubectl -n "$ns" delete rolebinding ploceus-server >/dev/null
+  until_is "an environment without the binding says how to add it" "curl -s $base/api/environments/$ns | grep -c 'create rolebinding ploceus-server'" 1 20
+  kubectl -n ploceus-people delete serviceaccount "$person" >/dev/null
+  until_is "a removed account is refused" "kubectl --kubeconfig $home/server_key.yaml -n ploceus-system get pod server-0 2>&1 | grep -cE 'You must be logged in|provide credentials'" 1 60
+  kill $pid; wait $pid 2>/dev/null
+  $P env delete "$ns" --yes >/dev/null
+}
+
 left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }
 start=$SECONDS
 rm -f "$T"/*.out
-for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp; do $g > "$T/$g.out" 2>&1 & done; wait
+for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp server; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=21 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=14 ui=34 mcp=31 cleanup=2; do
+for e in service=21 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=14 ui=34 mcp=31 server=17 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
-cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,cleanup}.out | grep -E '^(PASS|FAIL)'
-grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,cleanup}.out | head -20
+cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,cleanup}.out | grep -E '^(PASS|FAIL)'
+grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,cleanup}.out | head -20
 echo "$(grep -h ^PASS "$T"/*.out | wc -l | tr -d ' ') passed, $(grep -h ^FAIL "$T"/*.out | wc -l | tr -d ' ') failed, $((SECONDS-start))s (run $R)"
 ! grep -q ^FAIL "$T"/*.out

@@ -247,6 +247,7 @@ function answer(path, query, body) {
     return actions[body.action](env, { ...body, ns: name }) || { output: "" };
   }
   if (body) return;
+  if (root === "place") return { cluster: false, deploys: true }; // the demo is the UI on a laptop
   if (root === "catalog") return catalog;
   if (root === "branches") return repos.find(r => r.name === query.get("repo"))?.branches || [];
   if (root === "jobs" && !name) return jobs.map(({ id, repo, ns, kind, running, failed, started, text }) => ({ id, repo, ns, kind, running, failed, started, began: text.includes("==> ") }));

@@ -51,7 +51,10 @@ func Environments(k kube.Cluster) ([]Summary, error) {
 		if at, ok := ends[e.Name]; ok {
 			e.DeleteAt = at.UTC().Format(time.RFC3339)
 			var claims struct{ Items []struct{} }
-			err = errors.Join(err, k.In(e.Name).Get(&claims, "persistentvolumeclaims"))
+			// The server may not look into an environment that lacks its RoleBinding; that one says so when it is opened.
+			if wrong := k.In(e.Name).Get(&claims, "persistentvolumeclaims"); !kube.Forbidden(wrong) {
+				err = errors.Join(err, wrong)
+			}
 			e.Volumes = len(claims.Items)
 		}
 		list = append(list, e)
@@ -143,13 +146,16 @@ type clusterObject struct {
 
 // Read gives one environment as a person or an agent wants to see it.
 func Read(k kube.Cluster) (Environment, error) {
-	var all struct{ Items []json.RawMessage }
-	if err := k.Get(&all, "deployments,statefulsets,jobs,pods,persistentvolumeclaims,ingresses,configmaps"); err != nil {
+	objects, records, err := list(k)
+	if err != nil {
 		return Environment{}, err
 	}
 	e := Environment{Workloads: []Workload{}, Repos: map[string]kube.Repo{}, Times: map[string][]kube.Took{}, full: map[string]kube.Workload{}}
+	for _, raw := range records {
+		e.record(raw)
+	}
 	urls := map[string]string{}
-	for _, raw := range all.Items {
+	for _, raw := range objects {
 		e.read(raw, urls)
 	}
 	e.Deploys = deploysOf(k, e.attempts)
@@ -166,6 +172,49 @@ func Read(k kube.Cluster) (Environment, error) {
 	recoveries(k, &e)
 	slices.SortFunc(e.Workloads, func(a, b Workload) int { return strings.Compare(a.Name, b.Name) })
 	return e, nil
+}
+
+// list gets the objects of an environment and, at the same time, what Ploceus keeps there. Its ConfigMaps are asked by
+// name: who may only read those can't list them, as that gives the ones of the applications too.
+func list(k kube.Cluster) (objects, records []json.RawMessage, err error) {
+	var all, kept struct{ Items []json.RawMessage }
+	var wg sync.WaitGroup
+	var wrong error
+	wg.Go(func() {
+		var out string
+		out, wrong = k.Run(nil, "get", "-o", "json", "configmaps", kube.Activity, kube.InfraState, kube.ReposState, kube.DeploysState, kube.TimesState, "--ignore-not-found")
+		if wrong == nil && strings.TrimSpace(out) != "" { // nothing at all when none of them is there
+			wrong = json.Unmarshal([]byte(out), &kept)
+		}
+	})
+	err = k.Get(&all, "deployments,statefulsets,jobs,pods,persistentvolumeclaims,ingresses")
+	wg.Wait()
+	return all.Items, kept.Items, errors.Join(err, wrong)
+}
+
+// record takes one of the ConfigMaps of Ploceus into the view.
+func (e *Environment) record(raw json.RawMessage) {
+	var o clusterObject
+	if json.Unmarshal(raw, &o) != nil {
+		return
+	}
+	switch o.Metadata.Name {
+	case kube.Activity:
+		e.Last = o.Data["last"]
+	case kube.InfraState:
+		_ = json.Unmarshal([]byte(o.Data[kube.InfraKey]), &e.Infra)
+	case kube.DeploysState:
+		e.attempts = kube.ReadAttempts(o.Data)
+	case kube.TimesState:
+		e.Times = kube.ReadTimes(o.Data)
+	case kube.ReposState:
+		for repo, record := range o.Data {
+			var r kube.Repo
+			if json.Unmarshal([]byte(record), &r) == nil {
+				e.Repos[repo] = r
+			}
+		}
+	}
 }
 
 // read takes one object of the list into the view; urls collects the address of each service.
@@ -185,24 +234,6 @@ func (e *Environment) read(raw json.RawMessage, urls map[string]string) {
 			for _, p := range rule.HTTP.Paths {
 				if rule.Host != "" && urls[p.Backend.Service.Name] == "" {
 					urls[p.Backend.Service.Name] = "http://" + rule.Host + config.HTTPPort
-				}
-			}
-		}
-	case "ConfigMap":
-		switch o.Metadata.Name {
-		case kube.Activity:
-			e.Last = o.Data["last"]
-		case kube.InfraState:
-			_ = json.Unmarshal([]byte(o.Data[kube.InfraKey]), &e.Infra)
-		case kube.DeploysState:
-			e.attempts = kube.ReadAttempts(o.Data)
-		case kube.TimesState:
-			e.Times = kube.ReadTimes(o.Data)
-		case kube.ReposState:
-			for repo, record := range o.Data {
-				var r kube.Repo
-				if json.Unmarshal([]byte(record), &r) == nil {
-					e.Repos[repo] = r
 				}
 			}
 		}

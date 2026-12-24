@@ -1,0 +1,115 @@
+# The web UI as a server in the cluster. It has no login: nobody may connect to it, and only invited people may make a
+# port-forward to it.
+
+# One account per invited person, and nothing runs here.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ploceus-people
+  labels: {pod-security.kubernetes.io/enforce: restricted}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: nothing-runs, namespace: ploceus-people}
+spec: {hard: {pods: "0"}}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: server, namespace: ploceus-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: ploceus-server}
+rules:
+  - {apiGroups: [""], resources: [namespaces], verbs: [get, list]}
+  # announced deletions, asked by name
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity], verbs: [get, list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: ploceus-server}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: ploceus-server}
+subjects: [{kind: ServiceAccount, name: server, namespace: ploceus-system}]
+---
+# Bound in each environment by the environment itself, never for the whole cluster.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: ploceus-server-environment}
+rules:
+  - {apiGroups: [apps], resources: [deployments, statefulsets], verbs: [get, list, patch]}
+  - {apiGroups: [batch], resources: [jobs], verbs: [get, list]}
+  - {apiGroups: [networking.k8s.io], resources: [ingresses], verbs: [get, list]}
+  - {apiGroups: [""], resources: [pods, events, persistentvolumeclaims], verbs: [get, list]}
+  - {apiGroups: [""], resources: [pods/log], verbs: [get]}
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity, ploceus-infra, ploceus-repos, ploceus-deploys, ploceus-times], verbs: [get]}
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity], verbs: [patch]}
+---
+# With a time limit on a call, kubectl uses the account of its pod only through a file. It names the token, which is
+# read again when Kubernetes renews it.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: server-kubeconfig, namespace: ploceus-system}
+data:
+  config: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: here
+        cluster: {server: "https://kubernetes.default.svc", certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt}
+    users:
+      - name: server
+        user: {tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token}
+    contexts:
+      - name: here
+        context: {cluster: here, user: server, namespace: ploceus-system}
+    current-context: here
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: server, namespace: ploceus-system}
+spec:
+  replicas: 1
+  serviceName: server
+  selector: {matchLabels: {app: server}}
+  template:
+    metadata: {labels: {app: server}}
+    spec:
+      serviceAccountName: server
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: server
+          image: PLOCEUS_IMAGE
+          args: [server]
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: PLOCEUS_HOME, value: /tmp/state}
+            - {name: PLOCEUS_KUBECONFIG, value: /etc/ploceus/config}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 2}
+          resources: {requests: {memory: 128Mi}, limits: {memory: 768Mi}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}, {name: kubeconfig, mountPath: /etc/ploceus, readOnly: true}]
+      volumes: [{name: tmp, emptyDir: {}}, {name: kubeconfig, configMap: {name: server-kubeconfig}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: server, namespace: ploceus-system}
+spec: {type: ClusterIP, selector: {app: server}, ports: [{port: 8080}]}
+---
+# No rule: nobody connects. A port-forward goes through the node and doesn't pass here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: server, namespace: ploceus-system}
+spec: {podSelector: {matchLabels: {app: server}}, policyTypes: [Ingress]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: open-server, namespace: ploceus-system}
+rules:
+  - {apiGroups: [""], resources: [pods], resourceNames: [server-0], verbs: [get]}
+  - {apiGroups: [""], resources: [pods/portforward], resourceNames: [server-0], verbs: [get, create]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: open-server, namespace: ploceus-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: open-server}
+subjects: [{apiGroup: rbac.authorization.k8s.io, kind: Group, name: "system:serviceaccounts:ploceus-people"}]

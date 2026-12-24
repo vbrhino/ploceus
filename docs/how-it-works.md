@@ -59,5 +59,7 @@ When this happens is a policy in the ConfigMap `ploceus-policy`, which only a cl
 | Developer | manage their own namespaces, use the shared infra |
 | Waker, janitor | scale workloads and keep notes on them, read the load of nodes, delete expired environments. They can't read pods or secrets |
 | Webhook | fill in Ingress hosts and the storage class of volumes |
+| Server | list environments; in an environment, read workloads, pods, logs, events, Ingresses, volumes and the notes of Ploceus, and change workloads. No secrets |
+| Invited person | open a port-forward to the server, and like every account connect to the shared infra |
 
 The exact rules are in [platform/](../platform) and [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). [SECURITY.md](../SECURITY.md) lists what to know before you use it.

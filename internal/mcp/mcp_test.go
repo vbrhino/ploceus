@@ -93,6 +93,7 @@ func cluster(t *testing.T) (calls func() string) {
 		"empty":      `{"items":[]}`,
 		"cm":         `{"data":{}}`,
 	}
+	files["all"], files["records"] = kubetest.Split(t, files["all"])
 	files["kubectl"] = `#!/bin/sh
 cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
@@ -107,6 +108,7 @@ case "$*" in
   *" logs deployment/early "*) echo "container is waiting to start" >&2; exit 1;;
   *"get -o json events"*) cat events;;
   *"get -o json namespaces"*) cat namespaces;;
+  *"get -o json configmaps ploceus-"*) cat records;;
   *"get -o json configmaps"*) cat empty;;
   *"get -o json configmap ploceus-repos"*) cat repos 2>/dev/null || cat cm;;
   *"get -o json configmap ploceus-infra"*) cat infra 2>/dev/null || cat cm;;
@@ -632,6 +634,11 @@ func data[T any](c *client, name, arguments string) (a T) {
 
 func put(t *testing.T, name, text string) {
 	t.Helper()
+	if name == "all" { // the view asks for the ConfigMaps of Ploceus apart
+		var records string
+		text, records = kubetest.Split(t, text)
+		put(t, "records", records)
+	}
 	_ = os.MkdirAll(filepath.Dir(filepath.Join(os.Getenv("PLOCEUS_HOME"), name)), 0o700)
 	if err := os.WriteFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), name), []byte(text), 0o600); err != nil {
 		t.Fatal(err)

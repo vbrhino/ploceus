@@ -4,6 +4,7 @@
 - [When a deploy fails](#when-a-deploy-fails)
 - [The infra chart](#the-infra-chart)
 - [Work on your own machine](#work-on-your-own-machine)
+- [One address for a team](#one-address-for-a-team)
 - [Sleep, wake and delete](#sleep-wake-and-delete)
 - [Coding agents](#coding-agents)
 - [Settings](#settings)
@@ -126,6 +127,39 @@ A service that wakes waits for the infra its own repository lists under `needs`.
 - The service comes back when your command ends. When your machine disappears, the cluster takes it back after about a minute.
 - When a sleeping laptop wakes up again, both can run for a fraction of a second.
 - It needs a command; it doesn't work with `--env-file` yet.
+
+## One address for a team
+
+The same UI also runs in the cluster, as the server. It shows every environment, its services, logs and YAML, and can put to sleep, wake, restart and call off a deletion.
+
+> **Everybody who is invited can do all of that in every environment.** There is no login yet, and the name the server is given isn't checked. Invite only people you trust with it.
+
+| Who | Command |
+|---|---|
+| Cluster admin, once per person | `ploceus server invite bea > bea.yaml` |
+| The invited person | save that file as `server_key.yaml` in the folder of the credentials (`.state` beside `ploceus`, or `PLOCEUS_HOME`), then `ploceus ui --cluster` |
+
+- The key is valid for 30 days. It opens a port-forward to the server and nothing in any environment; like every account in the cluster it may also connect to the shared infra.
+- To take it back: `kubectl -n ploceus-people delete serviceaccount bea`.
+- Without a `server_key.yaml`, `ploceus ui --cluster` uses the credentials of the admin.
+- The address of the cluster in the key is that of the admin who made it.
+- Nothing connects to the server directly: there is no Ingress, and a network policy lets nobody in. A cluster that ignores network policies lets every pod in.
+
+These work only on your own machine, or for a cluster admin:
+
+| Goal | Command |
+|---|---|
+| Deploy | `ploceus deploy <folder> -n demo` |
+| Services on localhost, run a service | `ploceus connect -n demo`, `ploceus run` |
+| Make, keep, delete an environment | `ploceus env create`, `env persist`, `env delete` |
+
+The server shows the YAML of a workload without the values of its variables.
+
+An environment that was made without the server's rights in it says so on its page. An admin adds them:
+
+```bash
+kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-environment --serviceaccount=ploceus-system:server
+```
 
 ## Sleep, wake and delete
 

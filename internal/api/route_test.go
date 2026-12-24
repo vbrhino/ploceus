@@ -196,7 +196,7 @@ func TestEveryActionOfThePageIsAccepted(t *testing.T) {
 	}
 	for _, body := range sent {
 		req := httptest.NewRequest("POST", "/api/environments/alpha", strings.NewReader(body))
-		if _, err := read(rows, req); err != nil {
+		if _, _, err := read(rows, req); err != nil {
 			t.Errorf("%s: %v", body, err)
 		}
 	}
@@ -222,13 +222,15 @@ func TestAnActionAnswersWhatTheCommandPrints(t *testing.T) {
 }
 
 // cluster is a fake kubectl with one environment, alpha, and credentials for it and for the admin. It gives the calls.
-func cluster(t *testing.T) (calls func() string) {
+// The first of the cases of a shell "case" that fits a call answers it.
+func cluster(t *testing.T, cases ...string) (calls func() string) {
 	nothing(t)
 	dir := os.Getenv("PLOCEUS_HOME")
 	script := `#!/bin/sh
 echo "$*" >> "$PLOCEUS_HOME/calls"
 case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1;;
+  ` + strings.Join(cases, "\n") + `
   *"get -o json namespace alpha"*) echo '{"metadata":{"name":"alpha","labels":{"` + kube.EnvLabel + `":"true"}}}';;
   *) echo '{"items":[]}';;
 esac`
@@ -333,24 +335,39 @@ func TestAnEnvironmentSaysWhatIsOnLocalhost(t *testing.T) {
 // server either is a crash at the first click.
 func TestWithoutALaptopItSaysWhereItWorks(t *testing.T) {
 	cluster(t)
+	// Catches: a route of the server that starts a build tool, which the server doesn't have.
+	started := filepath.Join(os.Getenv("PLOCEUS_HOME"), "started")
+	for _, tool := range []string{"docker", "helm"} {
+		if err := os.WriteFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), tool), []byte("#!/bin/sh\ntouch "+started+"\nexit 1\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	s := &Service{}
 	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1")
 	for _, r := range s.Routes() {
 		body := ""
 		if r.Method == http.MethodPost {
-			if !r.Laptop {
-				continue
-			}
 			body = `{"action":"` + r.Action + `"}`
+			if r.Action == "restart" {
+				body = `{"action":"restart","workload":"web"}`
+			}
 		}
 		res := ask(s, r.Method, paths.Replace(r.Path), body)
-		if (res.Code == 409) != r.Laptop || r.Laptop && !strings.Contains(res.Body.String(), "only on your own machine") {
+		if (res.Code == 409) != r.Laptop || r.Laptop && !strings.Contains(res.Body.String(), "own machine: ploceus ") {
 			t.Errorf("%s %s %s: %d %s", r.Method, r.Path, r.Action, res.Code, res.Body)
 		}
 	}
-	// It takes a connection along, where there is one.
-	if res := ask(s, "POST", "/api/environments/alpha", `{"action":"delete","confirm":"alpha"}`); res.Code != 200 {
-		t.Errorf("delete: %d %s", res.Code, res.Body)
+	// Catches: the page of the server told that it is on a laptop, so that it offers what only works there.
+	for _, c := range []struct {
+		s    *Service
+		want string
+	}{{s, `{"cluster":true,"deploys":false}`}, {&Service{Laptop: &laptop{}}, `{"cluster":false,"deploys":true}`}} {
+		if res := ask(c.s, "GET", "/api/place", ""); strings.TrimSpace(res.Body.String()) != c.want {
+			t.Errorf("place: %s", res.Body)
+		}
+	}
+	if _, err := os.Stat(started); err == nil {
+		t.Error("docker or helm was started")
 	}
 }
 

@@ -2,7 +2,9 @@ package kube
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -21,10 +23,16 @@ var NamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
 // InCluster tells whether this program runs in the cluster.
 func InCluster() bool { return os.Getenv("KUBERNETES_SERVICE_HOST") != "" }
 
+// PodKubeconfig names the setting of a pod that holds the file kubectl reads there.
+const PodKubeconfig = "PLOCEUS_KUBECONFIG"
+
 // Cluster talks to the API server with one identity: a developer (namespace) or the admin.
 type Cluster struct {
 	Config, NS string
 	Steady     bool // calls end in time, and Ctrl-C doesn't interrupt them
+	// Context ends the calls with it; nil where they run to their end.
+	Context  context.Context
+	OwnClock bool // Time asks this machine: asking the cluster takes the right to create
 }
 
 func Admin() (Cluster, error) { return open("admin", "") }
@@ -39,10 +47,33 @@ func Developer(ns string) (Cluster, error) {
 	return open(ns, ns)
 }
 
+// Invited is the cluster as the holder of an invitation sees it, and the admin's when there is none.
+func Invited() (Cluster, error) {
+	k, err := open(InvitationFile, "")
+	if !errors.Is(err, os.ErrNotExist) {
+		return k, err
+	}
+	if k, err = Admin(); errors.Is(err, os.ErrNotExist) {
+		return k, fmt.Errorf("no %s.yaml in %s: ask an admin for one with \"ploceus server invite <name>\" and save it there under that name", InvitationFile, config.Home())
+	}
+	return k, err
+}
+
+// InvitationFile is the kubeconfig of an invited person, without its ".yaml". No environment can have this name.
+const InvitationFile = "server_key"
+
 // open refuses every API server that is not on this machine.
 func open(identity, ns string) (Cluster, error) {
 	if InCluster() {
-		return Cluster{NS: ns}, nil
+		k := Cluster{Config: os.Getenv(PodKubeconfig), NS: ns}
+		if k.Config == "" {
+			return k, nil
+		}
+		// kubectl passes over a file that isn't there.
+		if _, err := os.Stat(k.Config); err != nil {
+			return k, fmt.Errorf("no kubeconfig at %s: %w", PodKubeconfig, err)
+		}
+		return k, nil
 	}
 	k := Cluster{Config: filepath.Join(config.Home(), identity+".yaml"), NS: ns}
 	if _, err := os.Stat(k.Config); err != nil {
@@ -59,16 +90,24 @@ func open(identity, ns string) (Cluster, error) {
 	return k, nil
 }
 
+// Forbidden tells whether the API server refused a call for want of a right.
+func Forbidden(err error) bool { return err != nil && strings.Contains(err.Error(), "(Forbidden)") }
+
 func (k Cluster) In(ns string) Cluster { k.NS = ns; return k }
 
 func (k Cluster) Command(args ...string) *exec.Cmd {
 	if k.NS != "" {
 		args = append([]string{"-n", k.NS}, args...)
 	}
-	if k.Steady {
+	// Given any such flag, kubectl no longer takes the account of its pod by itself: without a file it asks localhost.
+	if k.Steady && (k.Config != "" || !InCluster()) {
 		args = append([]string{"--request-timeout=8s"}, args...)
 	}
 	cmd := exec.Command("kubectl", args...)
+	if k.Context != nil {
+		cmd = exec.CommandContext(k.Context, "kubectl", args...)
+		cmd.WaitDelay = time.Second // what kubectl started can hold its output open
+	}
 	if k.Steady {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
@@ -101,8 +140,12 @@ func (k Cluster) Get(into any, args ...string) error {
 	return json.Unmarshal([]byte(out), into)
 }
 
-// Time is that of the cluster; the clock of a laptop can be far off.
+// Time is that of the cluster; the clock of a laptop can be far off. A pod of the server has the time of its node, and
+// those are kept equal.
 func (k Cluster) Time() (time.Time, error) {
+	if k.OwnClock {
+		return time.Now().UTC(), nil
+	}
 	// The server stamps what it would create, and creates nothing.
 	out, err := k.Run(nil, "create", "configmap", "ploceus-clock", "--dry-run=server", "-o", "jsonpath={.metadata.creationTimestamp}")
 	if err != nil {

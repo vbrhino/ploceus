@@ -161,7 +161,7 @@ func (s *server) allTools() []tool {
 }
 
 func open(ns string) (kube.Cluster, error) {
-	if !kube.NamePattern.MatchString(ns) || ns == "admin" {
+	if !kube.EnvironmentName(ns) {
 		return kube.Cluster{}, refusal(fmt.Sprintf("invalid namespace %q; environments lists them", ns))
 	}
 	k, err := kube.Developer(ns)

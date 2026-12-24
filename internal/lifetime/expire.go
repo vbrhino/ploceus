@@ -157,9 +157,14 @@ func Extend(out io.Writer, ns string) error {
 	if err != nil {
 		return err
 	}
+	return ExtendIn(out, k)
+}
+
+// ExtendIn extends with a cluster that the caller opened, and so with its time limit.
+func ExtendIn(out io.Writer, k kube.Cluster) error {
 	if err := k.Touch(); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "%s extended: its idle time starts again now\n", ns)
+	fmt.Fprintf(out, "%s extended: its idle time starts again now\n", k.NS)
 	return nil
 }

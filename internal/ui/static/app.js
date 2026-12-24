@@ -22,8 +22,10 @@ const badge = ([kind, text]) => el("span", { className: "pill" }, dot(kind), tex
 const searchBox = (placeholder, oninput, id = "") => el("div", { className: "search" }, icon("search"), el("input", { id, type: "search", placeholder, "aria-label": placeholder, oninput: e => oninput(e.target.value.trim().toLowerCase()) }));
 
 async function api(path, body) {
-  const res = await fetch("/api/" + path, body && { method: "POST", headers: { "X-Ploceus": "1" }, body: JSON.stringify(body) });
-  if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
+  const name = state.cluster && localStorage.getItem("owner");
+  const headers = { ...(body && { "X-Ploceus": "1" }), ...(name && { "X-Ploceus-Name": name }) };
+  const res = await fetch("/api/" + path, { headers, ...(body && { method: "POST", body: JSON.stringify(body) }) });
+  if (!res.ok) throw Object.assign(new Error((await res.text()).trim() || res.statusText), { status: res.status });
   return res.json();
 }
 const nsPath = (ns, rest = "") => "environments/" + encodeURIComponent(ns) + rest;
@@ -63,6 +65,10 @@ function route() {
   return { page: page || "", ns, key: key.join("/") };
 }
 const go = (ns, key = "") => { location.hash = "#/ns/" + encodeURIComponent(ns) + (key && "/" + key.split("/").map(encodeURIComponent).join("/")); };
+// The server in the cluster can't do what needs a laptop: the page says which command does, there.
+const deployAway = ns => `Deploy from your machine: ploceus deploy <folder> -n ${ns}`;
+const createAway = "A cluster admin makes one on their own machine: ploceus env create <name> --owner <who>";
+const deployButton = ns => button("Deploy repo", "", () => deploySheet(ns), { className: "primary", ...(state.noDeploys && { disabled: true, title: deployAway(ns) }) });
 const last = () => { const n = localStorage.getItem("ns"); return state.envs.some(e => e.name === n) ? n : state.envs[0]?.name; };
 
 /* Model: the tree on the left */
@@ -129,7 +135,7 @@ function namespacePage(ns) {
       el("section", { id: "tree", "aria-label": "Repos and resources" }, searchBox("Filter", q => { state.filter = q; drawTree(ns); }), el("div", { id: "rows" })),
       el("section", { id: "right" }, el("div", { id: "ending", role: "status", hidden: true }), el("div", { id: "wake", role: "status", hidden: true }), el("article", { id: "detail" }))));
     $("nshead").dataset.stamp = "";
-    $("actions").replaceChildren(button("Deploy repo", "", () => deploySheet(ns), { className: "primary" }),
+    $("actions").replaceChildren(deployButton(ns),
       el("div", { className: "menuwrap" }, button("", "more", () => toggleMenu(ns), { id: "more", "aria-label": "Environment actions", "aria-expanded": "false" })));
     detail.shown = "";
   }
@@ -176,14 +182,25 @@ function drawWake(ns) {
   $("wake").replaceChildren(...(title ? [el("div", {}, el("b", { textContent: title }), el("span", { className: "soft", textContent: text })), button_] : []));
 }
 
+const envSelect = ns => el("select", { "aria-label": "Environment", onchange: e => e.target.value === "+" ? (e.target.value = ns, newDialog()) : go(e.target.value) },
+  state.envs.map(e => el("option", { value: e.name, textContent: e.name + (e.deleteAt ? " (will be deleted)" : ""), selected: e.name === ns })), !state.cluster && el("option", { value: "+", textContent: "New environment..." }));
+
+// An environment that the server may not look into still has the choice of the others, and says what to do.
+function closedPage(ns, why) {
+  localStorage.setItem("ns", ns);
+  if ($("app").firstChild?.getAttribute?.("data-closed") === ns) return;
+  $("nshead").replaceChildren(envSelect(ns));
+  $("actions").replaceChildren();
+  $("app").replaceChildren(el("main", { className: "page", "data-closed": ns }, el("div", { className: "empty" }, el("h2", { textContent: ns }), el("p", { textContent: why }))));
+}
+
 function drawHead(ns) {
   const info = state.envs.find(e => e.name === ns), scaled = state.view.workloads.filter(w => w.wanted || w.asleep);
   const asleep = scaled.some(w => w.asleep);
   const stamp = JSON.stringify([state.envs, asleep]);
   if ($("nshead").dataset.stamp === stamp) return;
   $("nshead").dataset.stamp = stamp;
-  $("nshead").replaceChildren(el("select", { "aria-label": "Environment", onchange: e => e.target.value === "+" ? (e.target.value = ns, newDialog()) : go(e.target.value) },
-      state.envs.map(e => el("option", { value: e.name, textContent: e.name + (e.deleteAt ? " (will be deleted)" : ""), selected: e.name === ns })), el("option", { value: "+", textContent: "New environment..." })),
+  $("nshead").replaceChildren(envSelect(ns),
     asleep ? badge(["", "Sleeping"]) : "", !info?.persistent ? "" : el("span", { className: "pill", textContent: "Kept", title: "Never sleeps and is never deleted automatically" }));
 }
 
@@ -210,9 +227,11 @@ function toggleMenu(ns) {
   const info = state.envs.find(e => e.name === ns), asleep = state.view.workloads.some(w => w.asleep);
   const run = action => guarded(async () => { close(); await act(ns, { action }); await refresh(); });
   $("more").setAttribute("aria-expanded", "true");
+  const admin = () => [info.persistent ? button("Stop keeping", "", run("unpersist")) : button("Keep forever", "", run("persist")),
+    button("New environment", "", () => { close(); newDialog(); }), button("Delete environment", "", () => { close(); deleteDialog(ns); }, { className: "danger" })];
   $("more").after(el("div", { id: "menu" }, asleep ? button("Wake", "", run("wake")) : button("Sleep", "", run("sleep")),
-    info.persistent ? button("Stop keeping", "", run("unpersist")) : button("Keep forever", "", run("persist")),
-    button("New environment", "", () => { close(); newDialog(); }), button("Delete environment", "", () => { close(); deleteDialog(ns); }, { className: "danger" }), el("p", { className: "soft", textContent: lifetime(info) })));
+    state.cluster ? el("p", { className: "soft", textContent: "A cluster admin makes, keeps and deletes environments: see Local." }) : admin(),
+    el("p", { className: "soft", textContent: lifetime(info) })));
   setTimeout(() => document.addEventListener("click", e => { if (!e.target.closest(".menuwrap")) close(); }, { once: true }));
 }
 
@@ -228,13 +247,13 @@ function detail(ns) {
     detail.key = "";
     const info = state.envs.find(e => e.name === ns);
     box.replaceChildren(el("div", { className: "empty" }, el("h2", { textContent: "This nest is still empty" }),
-      el("p", { textContent: `Pick a repository from the catalog to start.${info?.persistent || info?.deleteAt ? "" : " " + lifetime(info)}` }), button("Deploy repo", "", () => deploySheet(ns), { className: "primary" })));
+      el("p", { textContent: `${state.noDeploys ? deployAway(ns) + "." : "Pick a repository from the catalog to start."}${info?.persistent || info?.deleteAt ? "" : " " + lifetime(info)}` }), deployButton(ns)));
     return;
   }
   detail.key = ns + "/" + node.key + "/" + state.tab + "/" + (node.job?.id || "") + "/" + (node.record?.at || "") + "/" + (node.deploy?.ended || "");
   const w = node.w, env = node.key.startsWith("env/"), busy = node.job?.running || node.deploy?.state === "running", item = env && state.items.find(i => i.name === node.name);
   const actions = env ? [item && !item.blocker && button("Deploy again", "", () => deploySheet(ns, node.name, (node.record || node.deploy)?.ref), { disabled: !!busy }),
-      (node.record || node.deploy) && button("Remove", "", () => destroyDialog(ns, node.name), { disabled: !!busy })]
+      !state.noDeploys && (node.record || node.deploy) && button("Remove", "", () => destroyDialog(ns, node.name), { disabled: !!busy })]
     : w && ["Deployment", "StatefulSet"].includes(w.kind) ? [!w.asleep && !w.laptop && button("Restart", "", guarded(async () => { await act(ns, { action: "restart", workload: w.name }); await refresh(); }))] : [];
   const urls = (env ? node.children.map(c => c.w.url) : [w?.url]).filter(Boolean);
   const facts = [urls.length && ["Open", urls.map(u => el("a", { href: u, target: "_blank", rel: "noopener", textContent: u }))],
@@ -315,7 +334,7 @@ async function deployLogs(pane, ns, node, live) {
           el("summary", { "data-n": String(i + 1), onclick: () => opened.set(i, !d.open) }, el("b", { textContent: s.name }), el("time", { textContent: took(s.at, list[i + 1]?.at || endAt) })),
           el("pre", { textContent: s.lines.join("\n") || "No output." }));
         return d;
-      }) : [el("p", { className: "soft", textContent: running ? "Starting" : "No deploy log on this machine." })]));
+      }) : [el("p", { className: "soft", textContent: running ? "Starting" : state.cluster ? "Deploy logs stay on the machine that deployed." : "No deploy log on this machine." })]));
       if (bottom && running) box.scrollTop = box.scrollHeight;
     }
     if (running) await new Promise(r => setTimeout(r, 700));
@@ -417,8 +436,13 @@ function deleteDialog(ns) {
   dialog(`Delete environment ${ns}?`, ["Delete", "danger"], async () => { await act(ns, { action: "delete", confirm: typed.value }); location.hash = "#/"; },
     el("p", { textContent: "Removes every repo and volume in it. This can't be undone." }), el("label", {}, `Type ${ns} to confirm`, typed));
 }
+const rule = { required: true, pattern: "[a-z0-9]([a-z0-9\\-]{0,38}[a-z0-9])?", title: "Lowercase letters, digits and hyphens", autocomplete: "off" };
+const unchecked = "The server doesn't check your name: until people can log in, it is only what you say.";
+function nameDialog() {
+  const name = el("input", rule);
+  dialog("Your name", ["Save", "primary"], () => localStorage.setItem("owner", name.value), el("label", {}, "Name", name), el("p", { className: "soft", textContent: "It goes along with what you do here. " + unchecked }));
+}
 function newDialog() {
-  const rule = { required: true, pattern: "[a-z0-9]([a-z0-9\\-]{0,38}[a-z0-9])?", title: "Lowercase letters, digits and hyphens", autocomplete: "off" };
   const name = el("input", rule), owner = el("input", { ...rule, value: localStorage.getItem("owner") || "" });
   dialog("New environment", ["Create", "primary"], async () => {
     await act(name.value, { action: "create", owner: owner.value });
@@ -460,6 +484,7 @@ function showPanel(name) {
 const panelHead = title => el("div", { className: "top" }, el("h1", { textContent: title }), button("", "close", closePanel, { className: "round", "aria-label": "Close" }));
 const panels = {
   catalog() {
+    if (state.cluster) return [panelHead("Catalog"), el("p", { className: "soft", textContent: "The catalog lists the checkouts on your own machine: open it there with ploceus ui." })];
     const list = el("div", { className: "list" }), count = el("p", { className: "soft" });
     const draw = q => {
       const hits = state.items.filter(i => (i.name + " " + i.description + " " + i.needs.join(" ")).toLowerCase().includes(q));
@@ -475,8 +500,18 @@ const panels = {
   },
   local() {
     const ns = route().ns, view = state.view, title = panelHead("Work on your own machine");
+    const block = (t, note, c) => [el("h2", { textContent: t }), el("p", { className: "soft", textContent: note }), el("pre", { textContent: c })];
+    if (state.cluster) {
+      const at = ns || "<namespace>";
+      return [title, el("p", { className: "soft", textContent: "This page comes from the server in the cluster. What follows runs on your own machine, with its own credentials for the cluster." }),
+        ...block("Deploy a repository", "Deploys can't be started from this page.", `ploceus deploy <folder> -n ${at}`),
+        ...block("Services on localhost", "Every service gets its own port on your machine.", `ploceus connect -n ${at}`),
+        ...block("Run a service here", "It gets the variables it has in the environment.", `ploceus run <workload> -n ${at} -- <command>`),
+        ...block("Send your last commit", "Add --watch to send every new commit. Run it in the folder of the repo.", `ploceus push -n ${at}`),
+        ...block("Make, keep or delete an environment", "For cluster admins.", "ploceus env create <name> --owner <who>\nploceus env persist <name>\nploceus env delete <name> --yes")].flat();
+    }
     if (!ns || !view) return [title, el("p", { className: "soft", textContent: "Create an environment first." })];
-    const { on, here, ports } = view.local, block = (t, note, c) => [el("h2", { textContent: t }), el("p", { className: "soft", textContent: note }), el("pre", { textContent: c })];
+    const { on, here, ports } = view.local;
     const toggle = action => guarded(async () => { await act(ns, { action }); await refresh(); });
     const service = view.workloads.find(w => w.repo && w.kind === "Deployment")?.name || "<workload>";
     return [title,
@@ -491,14 +526,14 @@ const panels = {
   },
   help() {
     const ns = route().ns || last() || "<namespace>", block = (t, c) => [el("h2", { textContent: t }), el("pre", { textContent: c })];
-    return [panelHead("Help"), el("p", { className: "soft", textContent: "Everything in this UI is also a command." }),
+    return [panelHead("Help"), el("p", { className: "soft", textContent: "Everything in this UI is also a command." }), state.cluster && el("p", { className: "soft", textContent: unchecked }),
       ...block("Deploy a repository", `ploceus deploy <folder> -n ${ns}`), ...block("Status", `ploceus status -n ${ns}`),
       ...block("Use it from an AI agent (MCP over stdio)", "ploceus mcp")];
   },
 };
 function emptyPage() {
   $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: "No environments yet" }),
-    el("p", { textContent: "An environment is your own place to run repos together." }), button("New environment", "", newDialog, { className: "primary" }))));
+    el("p", { textContent: "An environment is your own place to run repos together." }), state.cluster ? el("p", { textContent: createAway }) : button("New environment", "", newDialog, { className: "primary" }))));
 }
 
 /* Routing and polling */
@@ -514,7 +549,12 @@ async function refresh() {
   }
   const at = route();
   if (at.page === "ns") {
-    const view = await api(nsPath(at.ns));
+    let view;
+    try { view = await api(nsPath(at.ns)); } catch (e) {
+      if (e.status !== 403) throw e;
+      if (mine === turn) closedPage(at.ns, e.message);
+      return;
+    }
     if (mine !== turn) return;
     state.view = view;
     localStorage.setItem("ns", at.ns);
@@ -528,5 +568,12 @@ for (const b of document.querySelectorAll("#bar [data-panel]")) b.onclick = () =
 $("scrim").onclick = closePanel;
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("dialog").open && !$("sheet").open) closePanel(); });
 window.onhashchange = () => { if (route().page === "ns" && state.view && $("ns")?.dataset.ns === route().ns) { drawTree(route().ns); detail(route().ns); } refresh().catch(fail); };
-guarded(async () => { state.items = await api("catalog"); await refresh(); })();
+async function start() {
+  const place = await api("place");
+  Object.assign(state, { cluster: place.cluster, noDeploys: !place.deploys });
+  state.items = await api("catalog");
+  await refresh();
+  if (state.cluster && !localStorage.getItem("owner")) nameDialog();
+}
+guarded(start)();
 setInterval(() => { if (!document.hidden && !$("dialog").open && !$("sheet").open && !$("menu")) refresh().catch(fail); }, 3000);

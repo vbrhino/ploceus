@@ -13,7 +13,8 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | web UI, MCP server | `internal/ui` (its page in `static/`), `internal/mcp` |
 | | API | `internal/api`: every path of [the API](api.md) and what it does; MCP describes its tools with it. The API and MCP read an environment with `internal/view` |
 | | connection to the cluster | `internal/laptop` (connect, run, replace), with its helper processes guard and reaper |
-| In the cluster | waker | `internal/wake` (queue, measured memory), `internal/lease` (who runs a replaced service) |
+| In the cluster | server | `internal/server`: the web UI and its API, opened with `internal/laptop` by `ui --cluster` |
+| | waker | `internal/wake` (queue, measured memory), `internal/lease` (who runs a replaced service) |
 | | janitor | `internal/lifetime` (environments, policy, sleeping, deleting) |
 | | webhook | `internal/webhook` |
 | | relay, one per replaced service | `internal/relay` (both ends of its protocol) |
@@ -34,7 +35,8 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 8. **The least permissions.** They are in [platform/](../platform) and, for an environment, in [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). A test guards them.
 9. **Few dependencies.** The standard library first. A new module needs a reason in the pull request.
 10. **The API is one table.** A new path or action is a row in `Routes`, and [api.md](api.md) is written from it.
-11. **The API runs without a laptop.** What needs the machine of a person is in `internal/laptop` or `internal/checkout`, behind `api.Laptop`, and only `cmd/ploceus` and `internal/mcp` import them. A test keeps `internal/api` and `internal/ui` free of both.
+11. **Who may what is decided in `allowed`**, in `internal/api`, and nowhere else.
+12. **The API runs without a laptop.** What needs the machine of a person is in `internal/laptop` or `internal/checkout`, behind `api.Laptop`, and only `cmd/ploceus` and `internal/mcp` import them. A test keeps `internal/api`, `internal/ui` and `internal/server` free of both.
 
 ## Tests
 

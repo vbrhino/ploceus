@@ -76,40 +76,38 @@ func Mux(routes []Route) *http.ServeMux {
 	mux := http.NewServeMux()
 	for pattern, same := range rows {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			run, err := read(same, r)
-			if err != nil {
-				reply(w, nil, err)
-				return
-			}
-			v, err := run(r.Context())
+			v, err := enter(same, r)
 			reply(w, v, err)
 		})
 	}
 	return mux
 }
 
-func read(rows []Route, r *http.Request) (call, error) {
+// read picks the row a request is for, and reads its input.
+func read(rows []Route, r *http.Request) (Route, call, error) {
 	if r.Method != http.MethodPost {
-		return rows[0].read(r, nil)
+		run, err := rows[0].read(r, nil)
+		return rows[0], run, err
 	}
 	invalid := Problem{http.StatusBadRequest, "invalid request"}
 	if ns := r.PathValue("ns"); ns != "" && !kube.EnvironmentName(ns) {
-		return nil, invalid
+		return Route{}, nil, invalid
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
 	var body map[string]json.RawMessage
 	if err != nil || json.Unmarshal(raw, &body) != nil {
-		return nil, invalid
+		return Route{}, nil, invalid
 	}
 	var action string
 	_ = json.Unmarshal(body["action"], &action)
 	i := slices.IndexFunc(rows, func(row Route) bool { return row.Action == action })
 	if i < 0 {
-		return nil, Problem{http.StatusBadRequest, "unknown action"}
+		return Route{}, nil, Problem{http.StatusBadRequest, "unknown action"}
 	}
 	delete(body, "action")
 	if raw, err = json.Marshal(body); err != nil {
-		return nil, invalid
+		return Route{}, nil, invalid
 	}
-	return rows[i].read(r, raw)
+	run, err := rows[i].read(r, raw)
+	return rows[i], run, err
 }

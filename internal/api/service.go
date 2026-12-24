@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +19,7 @@ import (
 // Service does what the routes ask.
 type Service struct {
 	Laptop Laptop // nil where there is no machine of a person: the server in the cluster
+	recent recent
 }
 
 // Routes is every path of the API.
@@ -31,6 +31,7 @@ func (s *Service) Routes() []Route {
 	}
 	onLaptop := func(r Route) Route { r.Laptop = true; return r }
 	rows := []Route{
+		route(get("/api/place", "Where this runs, and what works there"), s.place),
 		route(get("/api/catalog", "Repositories that can be deployed"), s.catalog),
 		route(onLaptop(get("/api/branches", "Branches of a repository")), s.branches),
 		route(get("/api/environments", "All environments"), s.environments),
@@ -38,9 +39,9 @@ func (s *Service) Routes() []Route {
 		route(get(environment+"/logs/{name}", "Last log lines of a workload"), s.logs),
 		route(get(environment+"/yaml/{kind}/{name}", "YAML of a workload or a volume, never of a secret"), s.yaml),
 		route(get(environment+"/deploylog/{repo}", "Output of the last deploy of a repository on this machine"), s.deployLog),
-		route(post("create", "Create the environment"), s.create),
-		route(post("persist", "Never sleep or delete it"), s.persist(true)),
-		route(post("unpersist", "Let it sleep and be deleted again"), s.persist(false)),
+		route(onLaptop(post("create", "Create the environment")), s.create),
+		route(onLaptop(post("persist", "Never sleep or delete it")), s.persist(true)),
+		route(onLaptop(post("unpersist", "Let it sleep and be deleted again")), s.persist(false)),
 		route(post("extend", "Call off an announced deletion"), s.extend),
 		route(post("sleep", "Stop everything; volumes stay"), s.sleep),
 		route(post("wake", "Queue what sleeps to start"), s.wake),
@@ -49,29 +50,21 @@ func (s *Service) Routes() []Route {
 		route(onLaptop(post("disconnect", "Take its services off localhost again")), s.link(false)),
 		route(onLaptop(post("deploy", "Deploy a repository; without ref the working copy. Answers with the job")), s.deploy),
 		route(onLaptop(post("destroy", "Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job")), s.destroy),
-		route(post("delete", "Delete the environment; confirm repeats its name"), s.remove),
+		route(onLaptop(post("delete", "Delete the environment; confirm repeats its name")), s.remove),
 		route(get("/api/jobs", "Deploys and removals started here"), s.listJobs),
 		route(get("/api/jobs/{id}", "Output of one job from a position on"), s.jobLog),
 	}
 	if s.Laptop == nil {
 		for i := range rows {
-			if rows[i].Laptop {
+			switch {
+			case rows[i].Laptop:
 				rows[i].read = elsewhere(rows[i].Action)
+			case strings.Contains(rows[i].Path, "{ns}"):
+				rows[i] = s.inEnvironmentOnly(rows[i])
 			}
 		}
 	}
 	return rows
-}
-
-// elsewhere refuses what needs a laptop, before its input is read, and says what to do there.
-func elsewhere(action string) func(*http.Request, json.RawMessage) (call, error) {
-	return func(r *http.Request, _ json.RawMessage) (call, error) {
-		command := "ploceus ui"
-		if action == "connect" {
-			command = "ploceus connect -n " + r.PathValue("ns")
-		}
-		return nil, Problem{http.StatusConflict, "this works only on your own machine: " + command}
-	}
 }
 
 // None is the input of a route that asks for nothing.
@@ -182,46 +175,74 @@ func (s *Service) branches(_ context.Context, in inRepo) ([]string, error) {
 	return s.Laptop.Branches(in.Repo)
 }
 
-func (s *Service) environments(context.Context, None) ([]view.Summary, error) {
-	k, err := kube.Admin()
-	if err != nil {
-		return nil, err
+func (s *Service) environments(ctx context.Context, _ None) ([]view.Summary, error) {
+	all, err := shared(ctx, s, "environments", func(ctx context.Context) ([]view.Summary, error) {
+		k, err := s.admin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return view.Environments(k)
+	})
+	a, _ := ctx.Value(askedKey{}).(asked)
+	list := []view.Summary{}
+	for _, e := range all {
+		if allowed(a.who, a.route, e.Name) == nil {
+			list = append(list, e)
+		}
 	}
-	return view.Environments(k)
+	return list, err
 }
 
-func (s *Service) environment(_ context.Context, in inEnvironment) (Environment, error) {
-	k, err := kube.Developer(in.NS)
-	if err != nil {
-		return Environment{}, err
-	}
-	e, err := view.Read(k)
+func (s *Service) environment(ctx context.Context, in inEnvironment) (Environment, error) {
+	e, err := shared(ctx, s, "environment/"+in.NS, func(ctx context.Context) (view.Environment, error) {
+		k, err := s.developer(ctx, in.NS)
+		if err != nil {
+			return view.Environment{}, err
+		}
+		return view.Read(k)
+	})
 	answer := Environment{Environment: e}
-	if s.Laptop != nil {
-		local := s.Laptop.Local(k.NS)
+	if s.Laptop != nil && kube.EnvironmentName(in.NS) {
+		local := s.Laptop.Local(in.NS)
 		answer.Local = &local
 	}
 	return answer, err
 }
 
-func (s *Service) logs(_ context.Context, in inLogs) (Output, error) {
-	return output(func(out io.Writer) error {
-		k, err := kube.Developer(in.NS)
-		if err != nil {
-			return err
-		}
-		return k.PrintLogs(out, in.Name)
+func (s *Service) logs(ctx context.Context, in inLogs) (Output, error) {
+	return shared(ctx, s, "logs/"+in.NS+"/"+in.Name, func(ctx context.Context) (Output, error) {
+		return output(func(out io.Writer) error {
+			k, err := s.developer(ctx, in.NS)
+			if err != nil {
+				return err
+			}
+			return k.PrintLogs(out, in.Name)
+		})
 	})
 }
 
 // yaml shows one resource; the allowlist keeps secrets out of the browser.
-func (s *Service) yaml(_ context.Context, in inYAML) (Output, error) {
-	k, err := kube.Developer(in.NS)
+func (s *Service) yaml(ctx context.Context, in inYAML) (Output, error) {
+	k, err := s.developer(ctx, in.NS)
 	if err != nil || !kube.NamePattern.MatchString(in.Name) && len(in.Name) < 40 ||
 		!slices.Contains([]string{"Deployment", "StatefulSet", "Job", "PersistentVolumeClaim"}, in.Kind) || strings.HasPrefix(in.Name, "-") {
 		return Output{}, Problem{http.StatusBadRequest, "unknown resource"}
 	}
-	text, err := k.Run(nil, "get", kube.ResourceName(in.Kind, in.Name), "-o", "yaml")
+	name := kube.ResourceName(in.Kind, in.Name)
+	if s.Laptop != nil { // who has the laptop can read the values there anyway
+		text, err := k.Run(nil, "get", name, "-o", "yaml")
+		return Output{text}, err
+	}
+	release, err := s.recent.slot(ctx)
+	if err != nil {
+		return Output{}, err
+	}
+	defer release()
+	text, err := k.Run(nil, "get", name, "-o", "json")
+	if err != nil {
+		return Output{}, err
+	}
+	text, err = withoutValues(text)
 	return Output{text}, err
 }
 
@@ -259,12 +280,18 @@ func (s *Service) persist(on bool) func(context.Context, inEnvironment) (Output,
 }
 
 func (s *Service) extend(_ context.Context, in inEnvironment) (Output, error) {
-	return output(func(out io.Writer) error { return lifetime.Extend(out, in.NS) })
+	return output(func(out io.Writer) error {
+		k, err := s.changer(in.NS)
+		if err != nil {
+			return err
+		}
+		return lifetime.ExtendIn(out, k)
+	})
 }
 
 func (s *Service) sleep(_ context.Context, in inEnvironment) (Output, error) {
 	return output(func(out io.Writer) error {
-		k, err := kube.Developer(in.NS)
+		k, err := s.changer(in.NS)
 		if err != nil {
 			return err
 		}
@@ -274,7 +301,7 @@ func (s *Service) sleep(_ context.Context, in inEnvironment) (Output, error) {
 
 func (s *Service) wake(_ context.Context, in inWake) (Output, error) {
 	return output(func(out io.Writer) error {
-		k, err := kube.Developer(in.NS)
+		k, err := s.changer(in.NS)
 		if err != nil {
 			return err
 		}
@@ -286,7 +313,13 @@ func (s *Service) restart(_ context.Context, in inRestart) (Output, error) {
 	if !kube.NamePattern.MatchString(in.Workload) {
 		return Output{}, Problem{http.StatusBadRequest, "invalid workload"}
 	}
-	return output(func(out io.Writer) error { return lifetime.Restart(out, in.Workload, in.NS) })
+	return output(func(out io.Writer) error {
+		k, err := s.changer(in.NS)
+		if err != nil {
+			return err
+		}
+		return lifetime.RestartIn(out, k, in.Workload)
+	})
 }
 
 // link puts an environment on localhost for as long as the UI runs, or ends that. Services that sleep follow once awake.
@@ -298,9 +331,7 @@ func (s *Service) remove(_ context.Context, in inDelete) (Output, error) {
 	if in.Confirm != in.NS {
 		return Output{}, Problem{http.StatusBadRequest, "type the name of the environment to confirm"}
 	}
-	if s.Laptop != nil {
-		_ = s.Laptop.Connect(in.NS, false) // what this UI keeps on localhost; it refuses when it keeps nothing
-	}
+	_ = s.Laptop.Connect(in.NS, false) // what this UI keeps on localhost; it refuses when it keeps nothing
 	return output(func(out io.Writer) error { return lifetime.Delete(out, in.NS, true) })
 }
 

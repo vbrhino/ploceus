@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/kubetest"
 )
 
 func read() (Environment, error) {
@@ -148,10 +149,12 @@ func TestADeployRecoversOnceItsServicesRunSteadily(t *testing.T) {
 case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1;;
   *ploceus-clock*) ` + c.clock + `;;
+  *"get -o json configmaps ploceus-"*) cat "` + dir + `/records";;
   *"json events"*) echo '{"items":[]}';;
   *) cat "` + dir + `/objects";;
 esac`
-		for file, text := range map[string]string{"kubectl": script, "alpha.yaml": "", "objects": objects} {
+		others, records := kubetest.Split(t, objects)
+		for file, text := range map[string]string{"kubectl": script, "alpha.yaml": "", "objects": others, "records": records} {
 			if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
 				t.Fatal(err)
 			}

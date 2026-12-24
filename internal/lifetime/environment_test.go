@@ -4,6 +4,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/vbrhino/ploceus/internal/kubetest"
 )
@@ -50,5 +51,17 @@ func TestUnpersistRestartsIdleTimeFirst(t *testing.T) {
 	touched, unlabelled := strings.Index(calls(), "patch configmap ploceus-activity"), strings.Index(calls(), "label namespace alpha")
 	if touched < 0 || unlabelled < touched {
 		t.Fatalf("activity must be renewed before the label goes:\n%s", calls())
+	}
+}
+
+// Catches: a new environment that the server in the cluster may not look into, or one that gives it more.
+func TestANewEnvironmentLetsTheServerIn(t *testing.T) {
+	var doc strings.Builder
+	if err := template.Must(template.New("env").Parse(envTemplate)).Execute(&doc, map[string]any{"NS": "alpha", "Owner": "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	const binding = "metadata: {name: ploceus-server, namespace: alpha}\nroleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: ploceus-server-environment}\nsubjects: [{kind: ServiceAccount, name: server, namespace: ploceus-system}]"
+	if !strings.Contains(doc.String(), binding) || strings.Count(doc.String(), "name: server,") != 1 {
+		t.Errorf("%s", doc.String())
 	}
 }

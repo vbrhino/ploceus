@@ -1,4 +1,4 @@
-// Package ui serves the page of the web UI, and the API it asks, on this machine only.
+// Package ui serves the page of the web UI and the API it asks: on this machine only, or as the server in the cluster.
 package ui
 
 import (
@@ -36,22 +36,47 @@ func Serve(ctx context.Context, addr string, service *api.Service) error {
 	return nil
 }
 
-// handler is everything the UI serves: the page and the API, behind the guard.
+// handler is what the UI on a laptop serves: only at its own address.
 func handler(addr string, service *api.Service) (http.Handler, error) {
+	_, port, _ := net.SplitHostPort(addr)
+	return guarded(service, func(host string) bool { return host == addr || host == "localhost:"+port })
+}
+
+// ClusterHandler is what the server in the cluster serves. A person reaches it through a port-forward, so the port of
+// the address is theirs to choose.
+func ClusterHandler(service *api.Service) (http.Handler, error) {
+	pages, err := guarded(service, func(host string) bool {
+		name, _, err := net.SplitHostPort(host)
+		if err != nil {
+			name = host
+		}
+		return name == "127.0.0.1" || name == "localhost"
+	})
+	if err != nil {
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	// The kubelet asks by the address of the pod, so this answers before the guard, and tells nothing.
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "ok") })
+	mux.Handle("/", pages)
+	return mux, nil
+}
+
+// guarded is the page and the API behind the guard.
+func guarded(service *api.Service, known func(host string) bool) (http.Handler, error) {
 	static, err := fs.Sub(uiFiles, "static")
 	if err != nil {
 		return nil, err
 	}
 	mux := api.Mux(service.Routes())
 	mux.Handle("GET /", http.FileServerFS(static))
-	return guard(addr, mux), nil
+	return guard(known, mux), nil
 }
 
-// guard keeps other websites out: a fixed Host stops DNS rebinding, the custom header stops cross-site posts.
-func guard(addr string, next http.Handler) http.Handler {
-	_, port, _ := net.SplitHostPort(addr)
+// guard keeps other websites out: a known Host stops DNS rebinding, the custom header stops cross-site posts.
+func guard(known func(host string) bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != addr && r.Host != "localhost:"+port {
+		if !known(r.Host) {
 			http.Error(w, "unknown host", http.StatusForbidden)
 			return
 		}

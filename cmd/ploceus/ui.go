@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -19,6 +20,13 @@ type thisMachine struct {
 }
 
 var _ api.Laptop = thisMachine{}
+
+// openServer keeps the server of the cluster on addr until it is interrupted.
+func openServer(out io.Writer, addr string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	return laptop.OpenServer(ctx, out, os.Stderr, addr)
+}
 
 // serveUI serves the web UI until it is interrupted. The connections to environments then end; deploys go on.
 func serveUI(addr string) error {

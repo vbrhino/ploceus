@@ -17,6 +17,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/mcp"
 	"github.com/vbrhino/ploceus/internal/relay"
+	"github.com/vbrhino/ploceus/internal/server"
 	"github.com/vbrhino/ploceus/internal/stop"
 	"github.com/vbrhino/ploceus/internal/wake"
 	"github.com/vbrhino/ploceus/internal/webhook"
@@ -46,12 +47,14 @@ const usage = `ploceus <command> [args] [flags]
       [--port 8080:9090]                with --replace: the command listens on 9090 instead of 8080
   shared install [--version v]          for cluster admins: run the shareable infra once for everyone
   ui [--addr 127.0.0.1:18090]           catalog and environments in the browser
+      [--cluster]                       those of the server in the cluster, as far as it can do them
+  server invite <name>                  for cluster admins: a kubeconfig that opens the server, for 30 days
   status | sleep  -n <ns>
   wake [repo] -n <ns> [--no-wait]       queue what sleeps; infra first, and only while a node has room
   logs | restart <workload>  -n <ns>
   destroy <repo>  -n <ns>               remove a repo and the infra only it needed; volumes stay
   mcp [--read-only]                     MCP server on stdio; with --read-only an agent can look and change nothing
-  janitor | waker | webhook | relay             run inside the cluster`
+  server | janitor | waker | webhook | relay    run inside the cluster`
 
 // parse accepts flags before, between and after positional arguments.
 func parse(fs *flag.FlagSet, args []string) ([]string, error) {
@@ -99,6 +102,7 @@ func dispatch(args []string, out io.Writer) error {
 	noWait := fs.Bool("no-wait", false, "")
 	addr := fs.String("addr", "127.0.0.1:18090", "")
 	watch := fs.Bool("watch", false, "")
+	cluster := fs.Bool("cluster", false, "")
 	envFile := fs.String("env-file", "", "")
 	replace := fs.Bool("replace", false, "")
 	ports := map[int]int{}
@@ -130,7 +134,7 @@ func dispatch(args []string, out io.Writer) error {
 		return ""
 	}
 	verb := arg(0)
-	if verb == "env" || verb == "shared" || verb == "policy" && len(pos) > 1 {
+	if verb == "env" || verb == "shared" || (verb == "policy" || verb == "server") && len(pos) > 1 {
 		verb += " " + arg(1)
 	}
 	switch verb {
@@ -184,7 +188,14 @@ func dispatch(args []string, out io.Writer) error {
 	case "restart":
 		return lifetime.Restart(out, arg(1), *ns)
 	case "ui":
+		if *cluster {
+			return openServer(out, *addr)
+		}
 		return serveUI(*addr)
+	case "server":
+		return server.Run()
+	case "server invite":
+		return lifetime.Invite(out, arg(2))
 	case "mcp":
 		protocol := os.Stdout
 		os.Stdout = os.Stderr // a stray print must not break the protocol

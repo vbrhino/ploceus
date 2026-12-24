@@ -1,0 +1,304 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/kubetest"
+)
+
+// Catches: a route that is served around allowed, or a list that shows what allowed refuses.
+func TestEveryRowPassesAllowed(t *testing.T) {
+	calls := cluster(t)
+	was := allowed
+	t.Cleanup(func() { allowed = was })
+	var about []string
+	allowed = func(_ Person, r Route, ns string) error {
+		about = []string{r.Method, r.Path, r.Action, ns}
+		return Problem{http.StatusTeapot, "refused"}
+	}
+	s := &Service{Laptop: &laptop{}}
+	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1")
+	for _, r := range s.Routes() {
+		body := ""
+		if r.Method == http.MethodPost {
+			body = `{"action":"` + r.Action + `"`
+			for name := range fields(r.in) {
+				body += `,"` + name + `":"x"`
+			}
+			body += "}"
+		}
+		ns := ""
+		if strings.Contains(r.Path, "{ns}") {
+			ns = "alpha"
+		}
+		res := ask(s, r.Method, paths.Replace(r.Path), body)
+		if res.Code != http.StatusTeapot || !slices.Equal(about, []string{r.Method, r.Path, r.Action, ns}) {
+			t.Errorf("%s %s %s: %d %s, asked about %v", r.Method, r.Path, r.Action, res.Code, res.Body, about)
+		}
+	}
+	if made := calls(); made != "" {
+		t.Errorf("calls %s", made)
+	}
+
+	cluster(t, `*"get -o json namespaces"*) echo '{"items":[{"metadata":{"name":"alpha"}},{"metadata":{"name":"beta"}}]}';;`)
+	allowed = func(_ Person, r Route, ns string) error {
+		if r.Path == "/api/environments" && ns == "beta" {
+			return Problem{http.StatusForbidden, "not yours"}
+		}
+		return nil
+	}
+	for _, s := range []*Service{{}, {Laptop: &laptop{}}} {
+		if res := ask(s, "GET", "/api/environments", ""); !strings.Contains(res.Body.String(), "alpha") || strings.Contains(res.Body.String(), "beta") {
+			t.Errorf("list: %d %s", res.Code, res.Body)
+		}
+	}
+}
+
+// Catches: the API of the server as a window on the rest of the cluster.
+func TestAnotherNamespaceIsNoEnvironment(t *testing.T) {
+	calls := cluster(t)
+	s := &Service{}
+	for _, c := range [][3]string{{"GET", "", ""}, {"GET", "/logs/web", ""}, {"GET", "/yaml/Deployment/web", ""}, {"GET", "/deploylog/shop", ""},
+		{"POST", "", `{"action":"sleep"}`}, {"POST", "", `{"action":"restart","workload":"web"}`}} {
+		res := ask(s, c[0], "/api/environments/kube-system"+c[1], c[2])
+		made := calls()
+		if res.Code != http.StatusNotFound || strings.Contains(made, "-n kube-system") {
+			t.Errorf("%v: %d %s, calls %s", c, res.Code, res.Body, made)
+		}
+	}
+}
+
+// Catches: a secret that a repository filled into its workload, shown in the browser.
+func TestYAMLOnTheServerHidesValues(t *testing.T) {
+	const object = `{"kind":"Deployment","metadata":{"name":"web","annotations":{"kubectl.kubernetes.io/last-applied-configuration":"{\"v\":\"s3cret-applied\"}"}},
+"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"s3cret-template"}},"spec":{
+"initContainers":[{"name":"seed","env":[{"name":"TOKEN","value":"s3cret-init"}]}],
+"containers":[{"name":"app","env":[{"name":"TOKEN","value":"s3cret-app"},{"name":"FROM","valueFrom":{"secretKeyRef":{"name":"vars","key":"k"}}}]}]}}}}`
+	cluster(t, `*"get deployment.apps/web -o json"*) cat "$PLOCEUS_HOME/web";;`)
+	if err := os.WriteFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "web"), []byte(object), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := ask(&Service{}, "GET", "/api/environments/alpha/yaml/Deployment/web", "")
+	got := res.Body.String()
+	if res.Code != 200 || strings.Contains(got, "s3cret") || !strings.Contains(got, "name: TOKEN") || !strings.Contains(got, "key: k") {
+		t.Errorf("%d %s", res.Code, got)
+	}
+}
+
+// Catches: every open page starts kubectl processes of its own, or an answer of before a change is shown after it.
+func TestOneQuestionForManyPeople(t *testing.T) {
+	calls := cluster(t, `*"get -o json deployments,statefulsets,jobs"*) sleep 0.3; echo '{"items":[]}';;`)
+	s := &Service{}
+	s.recent.kept = time.Hour // a slow machine must not turn the second read into a new question
+	mux := Mux(s.Routes())
+	read := func() {
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, httptest.NewRequest("GET", "/api/environments/alpha", nil))
+		if res.Code != 200 {
+			t.Errorf("%d %s", res.Code, res.Body)
+		}
+	}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(read)
+	}
+	wg.Wait()
+	if n := strings.Count(calls(), "deployments,statefulsets,jobs"); n != 1 {
+		t.Errorf("twenty asked, %d questions", n)
+	}
+	read()
+	if made := calls(); made != "" {
+		t.Errorf("asked again at once: %s", made)
+	}
+	if res := ask(s, "POST", "/api/environments/alpha", `{"action":"sleep"}`); res.Code != 200 {
+		t.Fatalf("sleep: %d %s", res.Code, res.Body)
+	}
+	calls()
+	read()
+	if n := strings.Count(calls(), "deployments,statefulsets,jobs"); n != 1 {
+		t.Errorf("after a change: %d questions", n)
+	}
+}
+
+// Catches: a page that is closed leaves kubectl running, or takes the answer of others along.
+func TestAQuestionEndsWithTheLastWhoWaits(t *testing.T) {
+	cluster(t, `*"get -o json deployments,statefulsets,jobs"*) echo $$ > "$PLOCEUS_HOME/pid"; exec sleep 60;;`)
+	s := &Service{}
+	mux := Mux(s.Routes())
+	var done [2]chan struct{}
+	var leave [2]context.CancelFunc
+	for i := range done {
+		ctx, cancel := context.WithCancel(context.Background())
+		leave[i], done[i] = cancel, make(chan struct{})
+		defer cancel()
+		go func() {
+			defer close(done[i])
+			mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/environments/alpha", nil).WithContext(ctx))
+		}()
+	}
+	pid := 0
+	kubetest.Eventually(t, "kubectl", func() bool {
+		raw, _ := os.ReadFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "pid"))
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+		return pid > 0
+	})
+	kubetest.Eventually(t, "second who waits", func() bool {
+		s.recent.mu.Lock()
+		defer s.recent.mu.Unlock()
+		f := s.recent.flights["environment/alpha"]
+		return f != nil && f.waiting == 2
+	})
+	leave[0]()
+	<-done[0]
+	time.Sleep(300 * time.Millisecond) // time to be killed, would that happen
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatal("ended while somebody still waits")
+	}
+	leave[1]()
+	<-done[1]
+	// Well within askLimit, which would end it too.
+	for deadline := time.Now().Add(askLimit / 3); syscall.Kill(pid, 0) == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("kubectl goes on")
+		}
+	}
+}
+
+// Catches: questions that start without any limit.
+func TestOnlyAFewQuestionsAtATime(t *testing.T) {
+	var c recent
+	var now, most atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 3 * atOnce {
+		wg.Go(func() {
+			_, _ = c.get(context.Background(), strconv.Itoa(i), func(context.Context) (any, error) {
+				n := now.Add(1)
+				for seen := most.Load(); n > seen && !most.CompareAndSwap(seen, n); seen = most.Load() {
+				}
+				time.Sleep(50 * time.Millisecond)
+				now.Add(-1)
+				return nil, nil
+			})
+		})
+	}
+	wg.Wait()
+	if most.Load() > atOnce {
+		t.Errorf("%d at once", most.Load())
+	}
+}
+
+// Catches: one environment from before the server breaks the list of all, or its page doesn't say what to do.
+func TestAnEnvironmentWithoutTheRoleBinding(t *testing.T) {
+	kubetest.Expiring(t, kubetest.Aged(nil, nil), "true", map[string]string{
+		"last": kubetest.Stamp(time.Now().Add(-16 * kubetest.Day)), "delete-at": kubetest.Stamp(time.Now().Add(2 * kubetest.Day))})
+	refuse := `#!/bin/sh
+case "$*" in
+  *"-n alpha get"*) echo 'Error from server (Forbidden): persistentvolumeclaims is forbidden' >&2; exit 1;;
+esac
+exec "$KUBECTL" "$@"`
+	dir := t.TempDir()
+	path := os.Getenv("PATH")
+	fake, _, _ := strings.Cut(path, ":")
+	t.Setenv("KUBECTL", filepath.Join(fake, "kubectl"))
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(refuse), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+path)
+	s := &Service{}
+	if res := ask(s, "GET", "/api/environments", ""); res.Code != 200 || !strings.Contains(res.Body.String(), `"alpha"`) {
+		t.Errorf("list: %d %s", res.Code, res.Body)
+	}
+	res := ask(s, "GET", "/api/environments/alpha", "")
+	if res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "kubectl -n alpha create rolebinding ploceus-server --clusterrole=ploceus-server-environment") {
+		t.Errorf("one: %d %s", res.Code, res.Body)
+	}
+}
+
+// Catches: the server asks what it may not: for the time, by a trial create, so every deploy that runs reads "unfinished",
+// or for the list of all ConfigMaps.
+func TestTheServerTellsTheTimeItself(t *testing.T) {
+	calls := cluster(t, `*"get -o json configmaps ploceus-"*) echo '{"items":[{"kind":"ConfigMap","metadata":{"name":"ploceus-deploys"},"data":{"shop":"{\\"seen\\":\\"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'\\"}"}}]}';;`)
+	res := ask(&Service{}, "GET", "/api/environments/alpha", "")
+	if made := calls(); !strings.Contains(res.Body.String(), `"state":"running"`) || strings.Contains(made, "create") || strings.Contains(made, ",configmaps") {
+		t.Errorf("%d %s, calls %s", res.Code, res.Body, made)
+	}
+}
+
+// Catches: everybody who presses Sleep at once starts kubectl processes at once, until the pod is out of memory.
+func TestOnlyAFewChangesAtATime(t *testing.T) {
+	cluster(t, `*"get -o json deployments,statefulsets") echo start >> "$PLOCEUS_HOME/changes"; sleep 0.3; echo end >> "$PLOCEUS_HOME/changes"; echo '{"items":[]}';;`)
+	mux := Mux((&Service{}).Routes())
+	var wg sync.WaitGroup
+	for range 3 * atOnce {
+		wg.Go(func() {
+			res := httptest.NewRecorder()
+			mux.ServeHTTP(res, httptest.NewRequest("POST", "/api/environments/alpha", strings.NewReader(`{"action":"sleep"}`)))
+			if res.Code != 200 {
+				t.Errorf("%d %s", res.Code, res.Body)
+			}
+		})
+	}
+	wg.Wait()
+	raw, _ := os.ReadFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "changes"))
+	now, most := 0, 0
+	for _, line := range strings.Fields(string(raw)) {
+		if line == "start" {
+			now++
+		} else {
+			now--
+		}
+		most = max(most, now)
+	}
+	if most > atOnce || strings.Count(string(raw), "end") != 3*atOnce {
+		t.Errorf("%d at once", most)
+	}
+}
+
+// Catches: a closed page leaves half an environment asleep, or a call that hangs holds a change for ever.
+func TestAChangeGoesOnAndItsCallsEndInTime(t *testing.T) {
+	const workloads = `{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1}}]}`
+	for action, change := range map[string]string{"sleep": "patch Deployment web", "wake": "patch configmap " + kube.Activity,
+		"restart": "rollout restart deployment/web", "extend": "patch configmap " + kube.Activity} {
+		calls := cluster(t, `*"get -o json deployments,statefulsets") : > "$PLOCEUS_HOME/began"; sleep 0.3; echo '`+workloads+`';;`,
+			`*"patch configmap"*) : > "$PLOCEUS_HOME/began"; sleep 0.3;;`)
+		body := `{"action":"` + action + `"}`
+		if action == "restart" {
+			body = `{"action":"restart","workload":"web"}`
+		}
+		ctx, leave := context.WithCancel(context.Background())
+		res, done := httptest.NewRecorder(), make(chan struct{})
+		go func() {
+			defer close(done)
+			Mux((&Service{}).Routes()).ServeHTTP(res, httptest.NewRequest("POST", "/api/environments/alpha", strings.NewReader(body)).WithContext(ctx))
+		}()
+		kubetest.Eventually(t, "start of "+action, func() bool {
+			_, err := os.Stat(filepath.Join(os.Getenv("PLOCEUS_HOME"), "began"))
+			return err == nil
+		})
+		leave()
+		<-done
+		made := calls()
+		if res.Code != 200 || !strings.Contains(made, change) {
+			t.Errorf("%s: %d %s, calls %s", action, res.Code, res.Body, made)
+		}
+		for _, call := range strings.Split(strings.TrimSpace(made), "\n") {
+			// "config view" only reads the kubeconfig of a laptop; a pod has none.
+			if !strings.HasPrefix(call, "--request-timeout=") && !strings.Contains(call, "config view") {
+				t.Errorf("%s: without a time limit: %s", action, call)
+			}
+		}
+	}
+}
