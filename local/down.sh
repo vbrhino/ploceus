@@ -5,3 +5,4 @@ cd "$(dirname "$0")/.."
 docker rm -f -v ploceus-k3s ploceus-registry >/dev/null
 docker network rm ploceus >/dev/null
 rm -f .state/*.yaml .state/*.json .state/tls.key .state/tls.crt
+rm -rf .state/builder .state/builder.new

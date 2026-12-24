@@ -16,6 +16,9 @@ data:
   buildkitd.toml: |
     [registry."registry.local:5000"]
       http = true
+    # A "# syntax=" line in a Dockerfile runs that image as part of the builder, which could open any cache folder.
+    [frontend."gateway.v0"]
+      allowedRepositories = ["docker/dockerfile"]
     [worker.oci]
       gc = true
       maxUsedSpace = "10GB"
@@ -27,20 +30,27 @@ spec:
   serviceName: buildkit
   selector: {matchLabels: {app: buildkit}}
   template:
-    metadata: {labels: {app: buildkit}}
+    metadata:
+      labels: {app: buildkit}
+      annotations: {ploceus.dev/certificate: "BUILDER_CERTIFICATE"}
     spec:
       hostAliases: [{ip: 172.30.77.10, hostnames: [registry.local]}]
       containers:
         - name: buildkit
           image: moby/buildkit:v0.27.0
-          args: [--addr, "tcp://0.0.0.0:1234", --addr, "unix:///run/buildkit/buildkitd.sock"]
+          # TLS is for the port only; the readiness probe uses the socket.
+          args: [--addr, "tcp://0.0.0.0:1234", --addr, "unix:///run/buildkit/buildkitd.sock",
+            --tlscacert, /certs/ca.pem, --tlscert, /certs/cert.pem, --tlskey, /certs/key.pem]
           securityContext: {privileged: true}
           readinessProbe: {exec: {command: [buildctl, debug, workers]}, periodSeconds: 3}
           resources: {requests: {memory: 128Mi}, limits: {memory: 1Gi}}
           volumeMounts:
             - {name: config, mountPath: /etc/buildkit}
             - {name: cache, mountPath: /var/lib/buildkit}
-      volumes: [{name: config, configMap: {name: buildkit}}]
+            - {name: certs, mountPath: /certs, readOnly: true}
+      volumes:
+        - {name: config, configMap: {name: buildkit}}
+        - {name: certs, secret: {secretName: buildkit-tls, defaultMode: 0400}}
   volumeClaimTemplates:
     - metadata: {name: cache}
       spec: {accessModes: [ReadWriteOnce], storageClassName: ploceus, resources: {requests: {storage: 10Gi}}}

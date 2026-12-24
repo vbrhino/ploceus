@@ -120,11 +120,22 @@ func (m *manifest) parseBuild(value any) {
 					b.args = append(b.args, fmt.Sprint(a))
 				}
 				sort.Strings(b.args)
+				m.checkArgNames(name, b.args)
 			default:
 				m.issue("build.%s.%s is not supported", name, key)
 			}
 		}
 		m.build[name] = b
+	}
+}
+
+// checkArgNames refuses what would tell the builder how to build, such as which cache folders to use. A name with a
+// variable could become one of those after it is filled in.
+func (m *manifest) checkArgNames(build string, args []string) {
+	for _, a := range args {
+		if name, _, _ := strings.Cut(a, "="); strings.HasPrefix(name, "BUILDKIT_") || strings.Contains(name, "$") {
+			m.issue("build.%s.args: %s can't be set: a name can't start with BUILDKIT_ or hold a variable", build, name)
+		}
 	}
 }
 

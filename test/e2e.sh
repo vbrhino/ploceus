@@ -139,6 +139,44 @@ Y
   run_janitor "again-$R" "$ns"; $P wake -n "$ns" >/dev/null
   is "wake restores exact counts, also after a second sleep run" "$(replicas "$ns")" "keep=1 two=2 zero=0 db=1 "
   until_is "volume data survives sleep" "kubectl -n $ns exec db-0 -- cat /d/x" survived
+
+  # The builder: what is refused has an allowed call or an open port beside it, so a broken probe doesn't pass.
+  kubectl -n "$ns" create secret generic builder-client --from-file=.state/builder/ca.pem --from-file=.state/builder/cert.pem --from-file=.state/builder/key.pem >/dev/null
+  local bk; bk=$(grep -oE 'moby/buildkit:v[0-9.]+' platform/base.yaml) # one place for the version
+  sed "s#BUILDKIT_IMAGE#$bk#" <<'Y' | kubectl -n "$ns" apply -f - >/dev/null
+apiVersion: v1
+kind: Pod
+metadata: {name: ask}
+spec:
+  restartPolicy: Never
+  containers:
+    - name: c
+      image: BUILDKIT_IMAGE
+      command: [sh, -c]
+      args:
+        - |
+          ask() { timeout 20 buildctl --addr tcp://buildkit.ploceus-system:1234 "$@" debug workers >/dev/null 2>&1 && echo -n "answered " || echo -n "refused "; }
+          ask; ask --tlscacert /c/ca.pem; ask --tlscacert /c/ca.pem --tlscert /c/cert.pem --tlskey /c/key.pem
+      volumeMounts: [{name: c, mountPath: /c}]
+  volumes: [{name: c, secret: {secretName: builder-client}}]
+Y
+  until_is "the builder refuses who has no certificate" "kubectl -n $ns logs ask" "refused refused answered " 90
+  local step=$T/step-$R cache=$T/cache-$R
+  mkdir -p "$step" "$cache"; cp .state/builder/ca.pem "$step/"; echo "$R" > "$step/mark"
+  printf 'name: step\nbuild: {step: .}\ndeploy: [echo]\n' > "$step/ploceus.yaml"
+  printf 'FROM %s\nCOPY ca.pem mark /\nRUN echo "port=$(nc -z -w 3 127.0.0.1 1234 && echo open || echo closed) call=$(timeout 20 buildctl --addr tcp://127.0.0.1:1234 --tlscacert /ca.pem debug workers >/dev/null 2>&1 && echo answered || echo refused)"\n' "$bk" > "$step/Dockerfile"
+  is "a build can't use the builder" "$($P deploy "$step" -n "$ns" 2>&1 | grep -E '^#[0-9]+ [0-9.]+ port=' | cut -d' ' -f3-)" "port=open call=refused"
+  printf 'name: cache\nbuild: {cache: .}\ndeploy: [echo]\n' > "$cache/ploceus.yaml"
+  # In CI also with a frontend that is fetched; elsewhere the checks fetch nothing new.
+  # RUN in the environment: the id of a cache folder is no part of the build cache, so a step of an earlier run would do.
+  printf '%s\nFROM busybox:1.37\nENV RUN=%s\nCOPY mark /\nRUN --mount=type=cache,id=e2e-%s,target=/c echo "found=$(cat /c/mark 2>/dev/null)." && cp /mark /c/\n' "${CI:+# syntax=docker/dockerfile:1}" "$R" "$R" > "$cache/Dockerfile"
+  found() { echo "$1" > "$cache/mark"; $P deploy "$cache" -n "$2" 2>&1 | grep -E '^#[0-9]+ [0-9.]+ found=' | cut -d' ' -f3 | tr '\n' ' '; }
+  is "a cache folder stays in its environment" "$(found one "$ns")$(found two "$ns")$(found three "$other")" "found=. found=one. found=. "
+  local own=$T/own-$R; mkdir -p "$own"
+  printf 'name: own\nbuild: {own: .}\ndeploy: [echo]\n' > "$own/ploceus.yaml"
+  printf '# syntax=busybox:1.37\nFROM busybox:1.37\n' > "$own/Dockerfile"
+  $P deploy "$own" -n "$ns" > "$own.log" 2>&1
+  is "a build can't bring its own frontend" "$? $(grep -c 'is not an allowed gateway source' "$own.log" | sed 's/[1-9][0-9]*/yes/')" "1 yes"
   $P env delete "$ns" --yes >/dev/null & $P env delete "$other" --yes >/dev/null & wait
 }
 
@@ -739,11 +777,12 @@ Y
 
   pod branch "git-shop-$R" shop main; pod commit "git-shop-$R" shop "$old"
   pod nokey "" shop main; pod wrongkey "git-other-$R" shop main; pod public "" open main
-  is "a branch is fetched with the key of its repository" "$(ended branch) $(said branch 'commit|version')" "Succeeded commit $new version two "
-  is "an older commit by its number" "$(ended commit) $(said commit 'commit|version')" "Succeeded commit $old version one "
+  is "a branch is fetched with the key of its repository" "$(ended branch) $(said branch 'commit|version')$(why branch)" "Succeeded commit $new version two "
+  is "an older commit by its number" "$(ended commit) $(said commit 'commit|version')$(why commit)" "Succeeded commit $old version one "
   is "without its key there is no access, and a public one needs none" \
     "$(ended nokey) $(why nokey | grep -c 'no access') $(ended wrongkey) $(why wrongkey | grep -c 'no access') $(ended public)" "Failed 1 Failed 1 Succeeded"
   is "the next container finds no key" "$(said branch 'mounted|token files|token in source')" "mounted 0 token files 0 token in source 0 "
+  [ -z "$(why branch)$(why commit)" ] || kubectl -n ploceus-builds logs -l "ploceus.dev/e2e=$R" -c fetch --prefix
 
   $P env create "$ns" --owner alice >/dev/null || bad "env create"
   kubectl -n "$ns" run app --image=busybox:1.37 --labels=app=app -- httpd -f -p 8080 >/dev/null
@@ -776,7 +815,7 @@ rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp server fetch; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=21 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=34 mcp=31 server=38 fetch=6 cleanup=2; do
+for e in service=21 lifecycle=14 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=34 mcp=31 server=38 fetch=6 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,cleanup}.out | grep -E '^(PASS|FAIL)'

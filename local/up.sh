@@ -22,7 +22,53 @@ sed 's#https://127.0.0.1:16443#https://ploceus-k3s:6443#' "$KUBECONFIG" > "$S/ad
 chmod 600 "$KUBECONFIG" "$S/admin.toolbox.yaml"
 kubectl get nodes
 
-kubectl apply -f platform/base.yaml >/dev/null
+# The builder answers only who has a certificate of its authority. A checkout takes the ones that the cluster has, so that
+# all can build. Others are made when there are none, or a month before they end: the authority ends first.
+B=$S/builder
+usable() { # <folder>
+  local f
+  for f in ca.pem daemon.pem daemon-key.pem cert.pem key.pem; do [ -s "$1/$f" ] || return 1; done
+  for f in daemon.pem cert.pem; do openssl verify -CAfile "$1/ca.pem" "$1/$f" >/dev/null 2>&1 || return 1; done
+  openssl x509 -checkend 2592000 -noout -in "$1/ca.pem" >/dev/null
+}
+kept() { # <namespace> <Secret> <key in it> <file>; empty when there is none
+  kubectl -n "$1" get secret "$2" --ignore-not-found -o json | jq -j --arg key "$3" '.data[$key] // "" | @base64d' > "$4"
+}
+rm -rf "$B.new"
+( # not inside an "if": a cluster that can't be asked has to stop this, or everybody gets new certificates
+  umask 077; mkdir "$B.new"; cd "$B.new"
+  kept ploceus-system buildkit-tls ca.pem ca.pem
+  kept ploceus-system buildkit-tls cert.pem daemon.pem
+  kept ploceus-system buildkit-tls key.pem daemon-key.pem
+  kept ploceus-builds builder-client cert.pem cert.pem
+  kept ploceus-builds builder-client key.pem key.pem
+)
+if ! usable "$B.new" && ! usable "$B"; then
+  rm -rf "$B.new"
+  (
+    umask 077; mkdir "$B.new"; cd "$B.new"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 365 -keyout ca.key -out ca.pem -subj "/CN=ploceus builder authority" 2>/dev/null
+    signed() { # <certificate> <key> <name> <extensions>
+      openssl req -new -newkey rsa:2048 -nodes -keyout "$2" -out request.csr -subj "/CN=$3" 2>/dev/null
+      printf '%s\n' basicConstraints=CA:FALSE "$4" > extensions
+      openssl x509 -req -in request.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 365 -extfile extensions -out "$1" 2>/dev/null
+    }
+    signed daemon.pem daemon-key.pem buildkit $'subjectAltName=DNS:buildkit.ploceus-system,IP:127.0.0.1\nextendedKeyUsage=serverAuth'
+    signed cert.pem key.pem client extendedKeyUsage=clientAuth
+    rm -f ca.key ca.srl request.csr extensions # without the key of the authority nobody can make more
+  )
+fi
+# What the cluster has, or what was just made; else this checkout keeps what it had.
+if usable "$B.new"; then rm -rf "$B"; mv "$B.new" "$B"; else rm -rf "$B.new"; fi
+builder_secret() { # <namespace> <name> <certificate> <key>
+  kubectl -n "$1" create secret generic "$2" --from-file=ca.pem="$B/ca.pem" --from-file=cert.pem="$B/$3" \
+    --from-file=key.pem="$B/$4" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+}
+kubectl create namespace ploceus-system --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+builder_secret ploceus-system buildkit-tls daemon.pem daemon-key.pem
+# The builder reads its certificates when it starts: other ones give a new pod.
+sed "s#BUILDER_CERTIFICATE#$(openssl x509 -noout -fingerprint -sha256 -in "$B/daemon.pem" | cut -d= -f2)#" platform/base.yaml |
+  kubectl apply -f - >/dev/null
 helm upgrade --install external-secrets external-secrets --repo https://charts.external-secrets.io --version 3.0.0 \
   -n external-secrets --create-namespace --set webhook.create=true --set concurrent=5 --wait --timeout 4m >/dev/null &
 eso=$!
@@ -31,8 +77,11 @@ kubectl -n ploceus-system rollout status statefulset/buildkit --timeout=180s
 go build ${PLOCEUS_COVER:+-cover} -o ploceus ./cmd/ploceus   # with coverage in CI
 CGO_ENABLED=0 GOOS=linux go build -o platform/ploceus-linux ./cmd/ploceus
 export BUILDX_CONFIG=$S/buildx
-docker buildx inspect ploceus >/dev/null 2>&1 || docker buildx create --name ploceus --driver remote tcp://127.0.0.1:18034 >/dev/null
-docker buildx --builder ploceus build platform --provenance=false --metadata-file "$S/image.json" \
+# Made again each time: it holds where the certificates are, and a checkout can move.
+docker buildx rm ploceus-tls >/dev/null 2>&1 || true
+docker buildx create --name ploceus-tls --driver remote --driver-opt "cacert=$B/ca.pem" --driver-opt "cert=$B/cert.pem" \
+  --driver-opt "key=$B/key.pem" tcp://127.0.0.1:18034 >/dev/null
+docker buildx --builder ploceus-tls build platform --provenance=false --metadata-file "$S/image.json" \
   --output type=image,push=true,name=registry.local:5000/ploceus/ploceus:dev --progress=quiet
 image=registry.local:5000/ploceus/ploceus@$(jq -r '."containerimage.digest"' "$S/image.json")
 
@@ -47,6 +96,7 @@ kubectl -n ploceus-system create configmap ploceus-config --from-literal=config.
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 sed "s#PLOCEUS_IMAGE#$image#" platform/server.yaml | kubectl apply -f - >/dev/null
 sed "s#POD_CIDR#10.42.0.0/16#" platform/builds.yaml | kubectl apply -f - >/dev/null   # the pods of k3s
+builder_secret ploceus-builds builder-client cert.pem key.pem
 wait $eso
 kubectl apply -f platform/vault.yaml >/dev/null
 kubectl -n ploceus-system rollout status deployment/webhook --timeout=120s

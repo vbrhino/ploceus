@@ -146,7 +146,7 @@ func deployable(t *testing.T, f fake) (dir string) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "test") // no credentials to check
 	f.put(kube.ReposState, "other", `{}`)
 	f.put(kube.Activity, "last", "")
-	for name, text := range map[string]string{"docker": "#!/bin/sh\ntouch \"" + f.path("ran") + "\"\n", "helm": "#!/bin/sh\nexit 1\n", "shop/ploceus.yaml": "name: shop\ndeploy: [echo]\n"} {
+	for name, text := range map[string]string{"docker": "#!/bin/sh\ntouch \"" + f.path("ran") + "\"\n", "helm": "#!/bin/sh\nexit 1\n", "shop/ploceus.yaml": "name: shop\ndeploy: [echo]\n", "builder/cert.pem": ""} {
 		if err := os.MkdirAll(filepath.Dir(f.path(name)), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -398,6 +398,9 @@ func TestReasonOfAFailedToolHoldsNoOutput(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	t.Setenv("PLOCEUS_HOME", dir)
+	if err := errors.Join(os.Mkdir(filepath.Join(dir, "builder"), 0o700), os.WriteFile(filepath.Join(dir, "builder/cert.pem"), nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
 	was := output
 	output = io.Discard
 	t.Cleanup(func() { output = was })

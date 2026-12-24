@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"encoding/base64"
+	"fmt"
 	"os"
 	"regexp"
 	"slices"
@@ -23,6 +24,7 @@ func running(t *testing.T, f fake) (dir string) {
 	f.put(kube.InfraState, kube.InfraKey, `{"chart":"oci://x/infra","version":"1.0.0","components":["redis"],"workloads":{"redis":[]}}`)
 	docker := `#!/bin/sh
 printf 'docker %s %s\n' "$1" "$2" >> "` + f.path("calls") + `"
+[ "$1" != buildx ] || echo "$*" >> "` + f.path("buildx") + `"
 case "$*" in
   *"show chart"*) printf 'version: 1.0.0\ndependencies: [{name: x, alias: redis, condition: redis.enabled}]\n';;
   *metadata-file*) [ -e "` + f.path("late") + `" ] && touch "` + f.path("shop/late") + `"; while [ "$1" != --metadata-file ]; do shift; done; echo '{"containerimage.digest":"sha256:` + strings.Repeat("a", 64) + `"}' > "$2";;
@@ -107,6 +109,70 @@ func TestABrokenInfraRecordLeavesADeployWithoutInfraAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	deployed(t, f, dir, Source{})
+}
+
+// Catches: a builder that is asked without the certificate, or cache folders that all environments share.
+func TestABuildShowsItsCertificateAndHasItsOwnCacheFolders(t *testing.T) {
+	f := fakeCluster(t)
+	deployed(t, f, running(t, f), Source{})
+	create, build, _ := strings.Cut(f.read("buildx"), "\n")
+	certs := f.path("builder")
+	want := "buildx create --name ploceus-tls --driver remote --driver-opt cacert=" + certs + "/ca.pem --driver-opt cert=" + certs +
+		"/cert.pem --driver-opt key=" + certs + "/key.pem tcp://127.0.0.1:18034"
+	if create != want || !strings.HasPrefix(build, "buildx --builder ploceus-tls build ") || !strings.Contains(build, "--build-arg BUILDKIT_CACHE_MOUNT_NS=alpha") {
+		t.Errorf("asked:\n%s\n%s", create, build)
+	}
+}
+
+// Catches: an old frontend that is let in, so two environments share a cache folder, or a current one that is refused.
+func TestAFrontendThatIgnoresTheCacheFoldersIsRefused(t *testing.T) {
+	f := fakeCluster(t)
+	dir := deployable(t, f)
+	for line, refused := range map[string]bool{
+		"# syntax=docker/dockerfile:0.9-experimental":               true,
+		"# syntax=docker/dockerfile:0.9.0-experimental":             true,
+		"# syntax=docker/dockerfile:1.0-experimental":               true,
+		"# syntax = docker.io/docker/dockerfile:1.1.1-experimental": true,
+		"# syntax=docker/dockerfile:1":                              false,
+		"# syntax=docker/dockerfile:1.1.7-experimental":             false,
+	} {
+		f.unflag("ran")
+		f.write(t, "shop/Dockerfile", "\n"+line+"\nFROM scratch\n")
+		_, err := buildImage(f.k, dir, "alpha/app", buildSpec{dockerfile: "Dockerfile"}, nil)
+		if said := fmt.Sprint(err); strings.HasPrefix(said, "line 2 of the Dockerfile: ") != refused || f.flagged("ran") == refused {
+			t.Errorf("%s: %s", line, said)
+		}
+	}
+}
+
+// Catches: a checkout without a certificate, or with another one, that isn't told what to do, or any failed build that is.
+func TestABuildSaysWhenTheCertificateIsTheProblem(t *testing.T) {
+	f := fakeCluster(t)
+	dir := deployable(t, f)
+	build := func() string {
+		_, err := buildImage(f.k, dir, "alpha/app", buildSpec{}, nil)
+		return fmt.Sprint(err)
+	}
+	const waited = "#1 [internal] waiting for connection\n"
+	for printed, want := range map[string]string{
+		waited + "#1 ERROR: context deadline exceeded\nERROR: context deadline exceeded":                                                                                         "the builder can't be reached with this certificate: is the cluster up? If so, run local/up.sh: exit status 1",
+		waited + "#2 [internal] load build definition from Dockerfile\nERROR: failed to solve: tls: failed to verify certificate: x509: certificate signed by unknown authority": "exit status 1",
+		"ERROR: failed to solve: process did not complete successfully":                                                                                                          "exit status 1",
+	} {
+		f.write(t, "printed", printed+"\n")
+		if err := os.WriteFile(f.path("docker"), []byte("#!/bin/sh\ncase \"$*\" in *metadata-file*) cat \""+f.path("printed")+"\" >&2; exit 1;; esac\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if said := build(); said != want {
+			t.Errorf("%s: %q", printed, said)
+		}
+	}
+	if err := os.Remove(f.path("builder/cert.pem")); err != nil {
+		t.Fatal(err)
+	}
+	if said, want := build(), "there is no certificate for the builder: local/up.sh makes the folder .state/builder, which belongs beside the credentials"; said != want {
+		t.Errorf("%q", said)
+	}
 }
 
 // built counts the builds of a deploy.

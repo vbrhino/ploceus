@@ -32,7 +32,7 @@ chmod +x ploceus-linux-amd64
 ```
 
 - The macOS binaries are not notarized. After a download in a browser, run `xattr -d com.apple.quarantine ploceus-darwin-arm64`.
-- The binary keeps `.state` beside itself, unless `PLOCEUS_HOME` names another folder. It looks for `local/catalog.yaml` next to that folder, unless your settings name catalogs.
+- The binary keeps `.state` beside itself, unless `PLOCEUS_HOME` names another folder; builds need the folder `builder` of `local/up.sh` in it. It looks for `local/catalog.yaml` next to that folder, unless your settings name catalogs.
 
 ## Describe a repository
 
@@ -63,6 +63,13 @@ The same source isn't built again within a day in the same environment: the depl
 - `ploceus deploy --build` builds anyway, for example for a newer base image.
 - A Dockerfile with `ADD` always builds, and so does a folder of more than 20,000 files or 200 MB.
 - Name `.git` and build output in `.dockerignore`, without patterns: otherwise every change there builds. A `.dockerignore` with a `!` line leaves nothing out: then everything counts.
+
+All environments build on one builder in the cluster. It answers only who has its certificate, so no pod and no build step can use it. `local/up.sh` makes the certificates with `openssl`, keeps the one for builds in `.state/builder/` and restarts the builder when they change. They last a year; `local/up.sh` makes them again when it runs in the last month.
+
+- All checkouts on a cluster share the certificates: `local/up.sh` takes the ones that the cluster has. After new ones are made, run it in the other checkouts too.
+- `RUN --mount=type=cache` folders are kept per environment.
+- A `# syntax=` line can name `docker/dockerfile` only, and not an experimental version below 1.1.3: that one would share cache folders between environments.
+- The name of an argument can't start with `BUILDKIT_` or hold a variable.
 
 "Done" means that every service is ready. Kubernetes can only tell with a readiness probe; a container without one counts as ready as soon as it starts. A deploy and the UI name the containers that lack one.
 

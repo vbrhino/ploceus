@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -54,11 +55,6 @@ var (
 	builder      = config.Env("PLOCEUS_BUILDKIT", "tcp://127.0.0.1:18034")
 	toolboxImage = config.Env("PLOCEUS_TOOLBOX", "alpine/k8s:1.34.1")
 )
-
-func stream(cmd *exec.Cmd) error {
-	cmd.Stdout, cmd.Stderr = output, output
-	return cmd.Run()
-}
 
 // output receives everything a deploy prints; Run also copies it to a log file for the UI.
 var output io.Writer = os.Stdout
@@ -352,17 +348,64 @@ func registryURL() string {
 	return "https://" + registry
 }
 
+// builderName is as in local/up.sh. "buildx create" leaves a builder that exists as it is, so one that is asked for
+// differently needs another name.
+const builderName = "ploceus-tls"
+
+// oldFrontend matches a "syntax" line with a version of docker/dockerfile that doesn't know BUILDKIT_CACHE_MOUNT_NS.
+var oldFrontend = regexp.MustCompile(`(?i)syntax.*docker/dockerfile:((0\.\d+|1\.0)(\.\d+)?|1\.1\.[0-2])-experimental`)
+
+// neverConnected says whether buildx gave up before the build began. It waits for the builder and then only says that
+// time ran out, also when the certificate is refused.
+func neverConnected(printed string) bool {
+	return strings.Contains(printed, "[internal] waiting for connection") && !strings.Contains(printed, "[internal] load build definition")
+}
+
+func refuseOldFrontend(dockerfile string) error {
+	raw, _ := os.ReadFile(dockerfile) // the builder says what is wrong with it
+	for i, line := range strings.Split(string(raw), "\n") {
+		if oldFrontend.MatchString(line) {
+			return fmt.Errorf("line %d of the Dockerfile: this version of docker/dockerfile shares cache folders between environments, use docker/dockerfile:1", i+1)
+		}
+	}
+	return nil
+}
+
+// createBuilder gives the arguments that tell buildx where the builder is and with which certificate to ask it.
+func createBuilder() ([]string, error) {
+	certs, err := filepath.Abs(filepath.Join(config.Home(), "builder"))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(certs, "cert.pem")); err != nil { // no path: the reason goes into the cluster
+		return nil, errors.New("there is no certificate for the builder: local/up.sh makes the folder .state/builder, which belongs beside the credentials")
+	}
+	args := []string{"buildx", "create", "--name", builderName, "--driver", "remote"}
+	for _, opt := range []string{"cacert=ca.pem", "cert=cert.pem", "key=key.pem"} {
+		name, file, _ := strings.Cut(opt, "=")
+		args = append(args, "--driver-opt", name+"="+filepath.Join(certs, file))
+	}
+	return append(args, builder), nil
+}
+
 // buildImage builds on the cluster and exports the image by digest: unchanged content means no new rollout.
 func buildImage(k kube.Cluster, context, repo string, b buildSpec, values []string) (digest string, err error) {
 	meta := filepath.Join(config.Home(), fmt.Sprintf("build-%d.json", os.Getpid()))
 	defer os.Remove(meta)
 	environ := append(k.Environ(), "BUILDX_CONFIG="+filepath.Join(config.Home(), "buildx"))
-	create := exec.Command("docker", "buildx", "create", "--name", "ploceus", "--driver", "remote", builder)
+	if err := refuseOldFrontend(filepath.Join(context, b.dockerfile)); err != nil {
+		return "", err
+	}
+	how, err := createBuilder()
+	if err != nil {
+		return "", err
+	}
+	create := exec.Command("docker", how...)
 	create.Env = environ
 	if out, err := create.CombinedOutput(); err != nil && !strings.Contains(string(out), "existing instance") {
 		return "", kube.Quoted{Summary: "docker buildx create failed", Text: string(out)}
 	}
-	args := []string{"buildx", "--builder", "ploceus", "build", context, "-f", filepath.Join(context, b.dockerfile),
+	args := []string{"buildx", "--builder", builderName, "build", context, "-f", filepath.Join(context, b.dockerfile),
 		"--provenance=false", "--metadata-file", meta, "--progress=plain",
 		"--output", "type=image,push=true,name=" + registry + "/" + repo + ":dev"}
 	if b.target != "" {
@@ -371,9 +414,16 @@ func buildImage(k kube.Cluster, context, repo string, b buildSpec, values []stri
 	for _, a := range values {
 		args = append(args, "--build-arg", a)
 	}
+	// "RUN --mount=type=cache" folders are shared by name between all builds: each environment gets its own.
+	args = append(args, "--build-arg", "BUILDKIT_CACHE_MOUNT_NS="+k.NS)
 	cmd := exec.Command("docker", args...)
 	cmd.Env = environ
-	if err := stream(cmd); err != nil {
+	var said bytes.Buffer
+	cmd.Stdout, cmd.Stderr = output, io.MultiWriter(output, &said)
+	if err := cmd.Run(); err != nil {
+		if neverConnected(said.String()) {
+			err = fmt.Errorf("the builder can't be reached with this certificate: is the cluster up? If so, run local/up.sh: %w", err)
+		}
 		return "", err
 	}
 	raw, err := os.ReadFile(meta)
