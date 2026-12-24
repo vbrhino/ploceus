@@ -134,6 +134,46 @@ func TestWakeIsFairAndCareful(t *testing.T) {
 	}
 }
 
+// Catches: a status of before the sleep that counts as ready, which starts a service without its infra and ends the time of
+// the wake too early; and a workload that stays waiting once the controller has looked.
+func TestAStatusOfBeforeTheLastChangeIsNotReady(t *testing.T) {
+	for _, kind := range []string{"Deployment", "StatefulSet"} {
+		c := newCluster(1, 1)
+		db := c.find("env0/Deployment/db")
+		one := 1
+		db.Kind, db.Spec.Replicas = kind, &one
+		db.Metadata.Annotations = map[string]string{kube.WakingKey: start.Format(time.RFC3339), "meta.helm.sh/release-name": kube.InfraRelease}
+		db.Metadata.Generation, db.Status.ObservedGeneration, db.Status.ReadyReplicas = 3, 2, 1
+		if p := planWake(c.work, nil, 4, start); len(p.settled)+len(p.release) != 0 {
+			t.Errorf("%s with an old status: settled %d, released %d", kind, len(p.settled), len(p.release))
+		}
+		db.Status.ObservedGeneration = 3
+		if p := planWake(c.work, nil, 4, start); len(p.settled) != 1 || len(p.release) != 1 {
+			t.Errorf("%s once the controller looked: settled %d, released %d", kind, len(p.settled), len(p.release))
+		}
+	}
+}
+
+// Catches: a log that says a workload started while its write was refused, so that it seems to start twice.
+func TestTheLogSaysWhetherAWorkloadStarted(t *testing.T) {
+	for answer, want := range map[string]string{
+		"exit 0":                    "2030-01-01T09:00:00Z start env0/Deployment/db\n",
+		"echo Conflict >&2; exit 1": "2030-01-01T09:00:00Z env0/Deployment/db not started: it changed in the meantime, the next round tries again\n",
+		"echo refused >&2; exit 1":  "",
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte("#!/bin/sh\n"+answer+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		var log strings.Builder
+		err := release(kube.Cluster{}, &log, newCluster(1, 0).work[0], start)
+		if log.String() != want || (err == nil) != (answer == "exit 0") || want == "" && !strings.Contains(err.Error(), "env0/Deployment/db") {
+			t.Errorf("%s: logged %q, err %v", answer, log.String(), err)
+		}
+	}
+}
+
 func TestQuantity(t *testing.T) {
 	for text, want := range map[string]float64{"512Mi": 512 << 20, "2Gi": 2 << 30, "250m": 0.25, "1500000000n": 1.5, "3": 3, "": 0} {
 		if got := quantity(text); got != want {

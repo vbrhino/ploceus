@@ -54,8 +54,9 @@ func standsForOne(w kube.Workload, resources []string) bool {
 	return w.Stands() != "" && (slices.Contains(resources, kube.ResourceName("Deployment", w.Stands())) || slices.Contains(resources, kube.ResourceName("StatefulSet", w.Stands())))
 }
 
+// isReady wants a status of the latest change: right after a sleep and a wake it still counts the pods of before.
 func isReady(w kube.Workload) bool {
-	return w.Replicas() == 0 || w.Status.ReadyReplicas >= w.Replicas()
+	return w.Replicas() == 0 || w.Status.ObservedGeneration >= w.Metadata.Generation && w.Status.ReadyReplicas >= w.Replicas()
 }
 
 // needsOf returns the infra this workload waits for; nil is all of it. A list from another request doesn't count: an older
@@ -282,13 +283,7 @@ func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings) error
 		failures = append(failures, k.Annotate(w, map[string]any{kube.WakingKey: nil, kube.WakesKey: started(w, now)}, nil))
 	}
 	for _, w := range p.release {
-		count, err := strconv.Atoi(w.Metadata.Annotations[kube.ReplicasKey])
-		if err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", w.ID(), err))
-			continue
-		}
-		fmt.Printf("%s start %s\n", now.UTC().Format(time.RFC3339), w.ID())
-		failures = append(failures, startWorkload(k, w, map[string]any{kube.ReplicasKey: nil, kube.QueuedKey: nil, kube.MessageKey: nil, kube.NeedsKey: nil, kube.WakingKey: now.UTC().Format(time.RFC3339), kube.WakesKey: released(w, now)}, count))
+		failures = append(failures, release(k, os.Stdout, w, now))
 	}
 	for _, w := range all {
 		if m := p.messages[w.ID()]; m != "" && m != w.Metadata.Annotations[kube.MessageKey] {
@@ -297,6 +292,25 @@ func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings) error
 	}
 	failures = slices.DeleteFunc(failures, func(err error) bool { return errors.Is(err, kube.ErrChanged) }) // the next round is soon
 	return errors.Join(failures...)
+}
+
+// release starts a queued workload and logs what became of it.
+func release(k kube.Cluster, log io.Writer, w kube.Workload, now time.Time) error {
+	count, err := strconv.Atoi(w.Metadata.Annotations[kube.ReplicasKey])
+	if err != nil {
+		return fmt.Errorf("%s: %w", w.ID(), err)
+	}
+	at := now.UTC().Format(time.RFC3339)
+	err = startWorkload(k, w, map[string]any{kube.ReplicasKey: nil, kube.QueuedKey: nil, kube.MessageKey: nil, kube.NeedsKey: nil, kube.WakingKey: at, kube.WakesKey: released(w, now)}, count)
+	switch {
+	case errors.Is(err, kube.ErrChanged):
+		fmt.Fprintf(log, "%s %s not started: it changed in the meantime, the next round tries again\n", at, w.ID())
+	case err != nil:
+		return fmt.Errorf("%s: %w", w.ID(), err)
+	default:
+		fmt.Fprintf(log, "%s start %s\n", at, w.ID())
+	}
+	return err
 }
 
 func Run() error {
