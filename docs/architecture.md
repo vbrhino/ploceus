@@ -13,7 +13,8 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | web UI, MCP server | `internal/ui` (its page in `static/`), `internal/mcp` |
 | | API | `internal/api`: every path of [the API](api.md) and what it does; MCP describes its tools with it. The API and MCP read an environment with `internal/view` |
 | | connection to the cluster | `internal/laptop` (connect, run, replace), with its helper processes guard and reaper |
-| | people: who may use this installation, named by `ploceus people` | `internal/people` |
+| | people: who may use this installation, named by `ploceus people` and kept with their sessions; the server reads them | `internal/people` |
+| | signing in: the settings and the provider | `internal/login`; a stand-in for the local cluster: `local/login`, which nothing else imports |
 | In the cluster | server | `internal/server`: the web UI and its API, opened with `internal/laptop` by `ui --cluster`. Its catalog of repositories: `internal/catalog` |
 | | waker | `internal/wake` (queue, measured memory), `internal/lease` (who runs a replaced service) |
 | | audit log of the server | `internal/audit` |
@@ -52,7 +53,7 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 8. **The least permissions.** They are in [platform/chart/templates/](../platform/chart/templates) and, for an environment, in [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). A test guards them. A file there that gives rights is plain YAML, with expressions inside quotes only and no `if` or loop, so that the tests read it without Helm.
 9. **Few dependencies.** The standard library first. A new module needs a reason in the pull request.
 10. **The API is one table.** A new path or action is a row in `Routes`, and [api.md](api.md) is written from it.
-11. **Who may what is decided in `allowed`**, in `internal/api`, and nowhere else.
+11. **Who may what is decided in `allowed`**, in `internal/api`, and nowhere else. Who gets that far is the `Who` of a row in `Routes`, checked by the one way in: a row without one is for approved people only.
 12. **The API runs without a laptop.** A deploy is followed and cancelled through `api.Runner`, which is the Jobs on the server and the machine of a person elsewhere. What needs that machine is in `internal/laptop` or `internal/checkout`, behind `api.Laptop`, and only `cmd/ploceus` and `internal/mcp` import them. A test keeps `internal/api`, `internal/ui` and `internal/server` free of both.
 13. **An environment is its namespace with its UID, not its name.** An account or a Job of one that is gone never counts for one with its name.
 14. **A key of a repository is a file in one container.** The server never reads it, and the container that mounts it ends before anything of the repository runs.

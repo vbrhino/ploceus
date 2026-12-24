@@ -46,7 +46,7 @@ There are good tools for parts of this. Ploceus brings the parts together, and *
 
 ## Try it
 
-> **Early.** Ploceus runs against a local cluster only. There is no login yet, and commands can still change.
+> **Early.** Ploceus runs against a local cluster only. Signing in with GitHub works with a stand-in only, and commands can still change.
 
 You need Docker with about 4 GB of memory, Go, `kubectl`, `helm`, `jq` and `openssl`.
 

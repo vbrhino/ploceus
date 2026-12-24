@@ -1,0 +1,158 @@
+// Package standin speaks the calls of GitHub that a sign-in makes, for the local cluster and for tests. It checks
+// nobody: whoever reaches it is who they say they are. Nothing of the platform may import it.
+package standin
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// Config is what the app of the stand-in was made with.
+type Config struct {
+	ClientID string
+	Secret   string // empty: any is taken
+	Back     string // the callback
+}
+
+type account struct {
+	ID    int64  `json:"id"`
+	Login string `json:"login"`
+}
+
+type grant struct {
+	account
+	challenge, redirect string
+}
+
+type standin struct {
+	Config
+	mu     sync.Mutex
+	codes  map[string]grant
+	tokens map[string]account
+}
+
+// Handler serves the stand-in.
+func Handler(c Config) http.Handler {
+	s := &standin{Config: c, codes: map[string]grant{}, tokens: map[string]account{}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /login/oauth/authorize", s.authorize)
+	mux.HandleFunc("POST /login/oauth/access_token", s.exchange)
+	mux.HandleFunc("GET /user", s.user)
+	return mux
+}
+
+func random() string {
+	var b [32]byte
+	_, _ = rand.Read(b[:]) // it never fails
+	return base64.RawURLEncoding.EncodeToString(b[:])
+}
+
+// same compares two callbacks as GitHub does: on 127.0.0.1 the port doesn't count.
+func same(asked, given string) bool {
+	a, errA := url.Parse(asked)
+	g, errG := url.Parse(given)
+	if errA != nil || errG != nil {
+		return false
+	}
+	if a.Hostname() == "127.0.0.1" && g.Hostname() == "127.0.0.1" {
+		a.Host, g.Host = "127.0.0.1", "127.0.0.1"
+	}
+	return a.String() == g.String()
+}
+
+var page = template.Must(template.New("").Parse(`<!DOCTYPE html>
+<meta charset="utf-8"><meta name="color-scheme" content="dark"><title>Stand-in for GitHub</title>
+<h1>Stand-in for GitHub</h1>
+<p style="color:#ff6b9e"><strong>This checks nobody.</strong> Whoever reaches this page is who they say they are. For a local cluster only.</p>
+<form>
+{{range $name, $value := .}}<input type="hidden" name="{{$name}}" value="{{index $value 0}}">
+{{end}}<p><label>Name <input name="name" required pattern="[A-Za-z0-9\-]{1,39}"></label>
+<p><label>Number <input name="id" required type="number" min="1"></label>
+<p><button>Sign in</button>
+</form>`))
+
+// authorize gives a code for the account that was typed, or that "as=name:number" names.
+func (s *standin) authorize(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	redirect := q.Get("redirect_uri")
+	switch {
+	case q.Get("client_id") != s.ClientID:
+		http.Error(w, "unknown client", http.StatusNotFound)
+		return
+	case !same(redirect, s.Back):
+		http.Error(w, "The redirect_uri is not associated with this application.", http.StatusBadRequest)
+		return
+	case q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "":
+		http.Error(w, "a code_challenge with S256 is needed", http.StatusBadRequest)
+		return
+	}
+	name, number := q.Get("name"), q.Get("id")
+	if as := q.Get("as"); as != "" {
+		name, number, _ = strings.Cut(as, ":")
+	}
+	if name == "" && number == "" {
+		for _, k := range []string{"as", "name", "id"} {
+			q.Del(k)
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_ = page.Execute(w, q)
+		return
+	}
+	id, err := strconv.ParseInt(number, 10, 64)
+	to, bad := url.Parse(redirect)
+	if err != nil || id <= 0 || name == "" || bad != nil {
+		http.Error(w, "give a name and a number above 0", http.StatusBadRequest)
+		return
+	}
+	code := random()
+	s.mu.Lock()
+	s.codes[code] = grant{account{id, name}, q.Get("code_challenge"), redirect}
+	s.mu.Unlock()
+	back := to.Query()
+	back.Set("code", code)
+	back.Set("state", q.Get("state"))
+	to.RawQuery = back.Encode()
+	http.Redirect(w, r, to.String(), http.StatusFound)
+}
+
+func (s *standin) exchange(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g, known := s.codes[r.PostFormValue("code")]
+	delete(s.codes, r.PostFormValue("code")) // a code works once
+	sum := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
+	secret := r.PostFormValue("client_secret")
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case r.PostFormValue("client_id") != s.ClientID || secret == "" || s.Secret != "" && secret != s.Secret:
+		fmt.Fprint(w, `{"error":"incorrect_client_credentials"}`)
+	case !known || base64.RawURLEncoding.EncodeToString(sum[:]) != g.challenge || !same(r.PostFormValue("redirect_uri"), g.redirect):
+		fmt.Fprint(w, `{"error":"bad_verification_code"}`)
+	default:
+		token := random()
+		s.tokens[token] = g.account
+		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": token, "token_type": "bearer"})
+	}
+}
+
+func (s *standin) user(w http.ResponseWriter, r *http.Request) {
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	s.mu.Lock()
+	a, known := s.tokens[token]
+	s.mu.Unlock()
+	if !known {
+		http.Error(w, "Bad credentials", http.StatusUnauthorized)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(a)
+}

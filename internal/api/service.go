@@ -9,10 +9,13 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/vbrhino/ploceus/internal/jobs"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/lifetime"
+	"github.com/vbrhino/ploceus/internal/login"
+	"github.com/vbrhino/ploceus/internal/people"
 	"github.com/vbrhino/ploceus/internal/view"
 	"github.com/vbrhino/ploceus/internal/wake"
 )
@@ -21,9 +24,13 @@ import (
 type Service struct {
 	Laptop Laptop // nil where there is no machine of a person: the server in the cluster
 	Audit  Log    // of the server; without one it changes nothing. A laptop writes none
-	recent recent
-	kept   jobs.Logs // the logs of ended containers of the Jobs
-	making recent    // only its slots: a new environment may wait minutes for its variables
+	// Of the server, which answers nobody without both: who may sign in, and how that is proved.
+	People  *people.Cache
+	Login   func() (login.Settings, error)
+	signIns atomic.Int32
+	recent  recent
+	kept    jobs.Logs // the logs of ended containers of the Jobs
+	making  recent    // only its slots: a new environment may wait minutes for its variables
 }
 
 // Routes is every path of the API.
@@ -34,8 +41,14 @@ func (s *Service) Routes() []Route {
 		return Route{Method: http.MethodPost, Path: environment, Action: action, About: about, Changes: true}
 	}
 	onLaptop := func(r Route) Route { r.Laptop = true; return r }
+	open := func(who Access, r Route) Route { r.Who = who; return r }
+	signing := func(path, about string) Route { return Route{Method: http.MethodPost, Path: path, About: about} }
 	rows := []Route{
-		route(get("/api/place", "Where this runs, and what works there"), s.place),
+		route(open(Anybody, get("/api/place", "Where this runs, and what works there")), s.place),
+		route(open(Anybody, signing("/api/login", "Start a sign-in: the address of the provider, and a key that the browser keeps")), s.signIn),
+		route(open(Anybody, signing("/api/session", "End a sign-in with what the provider gave: the token of a session")), s.newSession),
+		route(open(SignedIn, signing("/api/signout", "End the session")), s.signOut),
+		route(open(SignedIn, get("/api/me", "Who is signed in")), s.me),
 		route(get("/api/catalog", "Repositories that can be deployed"), s.catalog),
 		route(onLaptop(get("/api/branches", "Branches of a repository")), s.branches),
 		route(get("/api/environments", "All environments"), s.environments),
@@ -58,6 +71,9 @@ func (s *Service) Routes() []Route {
 		route(post("delete", "Delete the environment; confirm repeats its name"), s.remove),
 		route(get("/api/jobs", "Deploys and removals that go on, and the last ones that ended: those started here, on the server those of every environment"), s.listJobs),
 		route(get("/api/jobs/{id}", "Output of one job from a position on"), s.jobLog),
+	}
+	for i := range rows {
+		rows[i].door = s.door
 	}
 	if s.Laptop == nil {
 		var log Log = noLog{}
@@ -304,7 +320,7 @@ func (s *Service) deployLog(ctx context.Context, in inDeployLog) (Output, error)
 
 func (s *Service) cancel(ctx context.Context, in inCancel) (Empty, error) {
 	a, _ := ctx.Value(askedKey{}).(asked)
-	return Empty{}, s.runner().Cancel(ctx, in.NS, in.Job, a.who.Name)
+	return Empty{}, s.runner().Cancel(ctx, in.NS, in.Job, a.who)
 }
 
 // output runs what a command does and keeps what it prints, also in front of its error.

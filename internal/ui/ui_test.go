@@ -21,11 +21,11 @@ func TestOnlyThisPageIsServed(t *testing.T) {
 		status                     int
 	}{
 		{"GET", "/", "127.0.0.1:1", "", 200},
-		{"GET", "/api/jobs", "localhost:1", "", 200},
+		{"GET", "/api/jobs", "localhost:1", "", 503}, // past the guard: this server has no sign-in
 		{"GET", "/api/jobs", "evil.example", "", 403},
 		{"GET", "/", "evil.example", "", 403},
 		{"POST", "/api/environments/alpha", "127.0.0.1:1", "", 403},
-		{"POST", "/api/environments/alpha", "127.0.0.1:1", "1", 400}, // past the guard: no action
+		{"POST", "/api/environments/alpha", "127.0.0.1:1", "1", 503}, // past the guard
 	} {
 		req := httptest.NewRequest(c.method, c.path, strings.NewReader("{}"))
 		req.Host = c.host
@@ -34,6 +34,10 @@ func TestOnlyThisPageIsServed(t *testing.T) {
 		pages.ServeHTTP(res, req)
 		if res.Code != c.status {
 			t.Errorf("%s %s of %s: %d %s", c.method, c.path, c.host, res.Code, res.Body)
+		}
+		// A sign-in comes back with its code in the address: no other site may learn it.
+		if res.Code != 403 && res.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Errorf("%s %s: %v", c.method, c.path, res.Header())
 		}
 	}
 }
@@ -49,7 +53,7 @@ func TestTheServerIsOnlyOpenedFromThisMachine(t *testing.T) {
 		status                     int
 	}{
 		{"GET", "/", "127.0.0.1:5555", "", 200},
-		{"GET", "/api/jobs", "localhost", "", 200},
+		{"GET", "/api/jobs", "localhost", "", 503},
 		{"GET", "/api/jobs", "evil.example:18090", "", 403},
 		{"GET", "/api/jobs", "127.0.0.1.evil.example", "", 403},
 		{"GET", "/healthz", "10.42.0.9:8080", "", 200},

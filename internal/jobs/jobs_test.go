@@ -341,7 +341,7 @@ func TestCancel(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.calls()
-			if err := Cancel(admin(), j, "alice"); err != nil {
+			if err := Cancel(admin(), j, "alice", false); err != nil {
 				t.Fatal(err)
 			}
 			calls := f.calls()
@@ -354,7 +354,7 @@ func TestCancel(t *testing.T) {
 				}
 				return
 			}
-			if err := Cancel(admin(), other, "bea"); err != nil {
+			if err := Cancel(admin(), other, "bea", false); err != nil {
 				t.Fatal(err)
 			}
 			// Without the time, the server never drops one whose step hangs.
@@ -365,7 +365,7 @@ func TestCancel(t *testing.T) {
 			done, err := Get(admin(), id)
 			f.calls()
 			var no Refused
-			if got := Cancel(admin(), done, "bea"); err != nil || !errors.As(got, &no) || got.Error() != "it already ended" || f.calls() != "" {
+			if got := Cancel(admin(), done, "bea", false); err != nil || !errors.As(got, &no) || got.Error() != "it already ended" || f.calls() != "" {
 				t.Errorf("%v %v", err, got)
 			}
 		})
@@ -375,6 +375,26 @@ func TestCancel(t *testing.T) {
 func merged(into, from stored) stored {
 	merge(into, from)
 	return into
+}
+
+// Catches: a name that somebody signed in with, recorded as one that nobody checked.
+func TestACancelBySomebodyWhoSignedIn(t *testing.T) {
+	f := fake(t)
+	f.environment(oldUID)
+	id, err := start(t, asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := Get(admin(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Cancel(admin(), j, "alice", true); err != nil {
+		t.Fatal(err)
+	}
+	if e := kube.ParseAttempt(f.entry("shop")); e.Reason != "cancelled by alice" {
+		t.Errorf("%q", e.Reason)
+	}
 }
 
 // Catches: the reason why a removal failed staying in the pod, where the page can't read it.
@@ -488,18 +508,18 @@ func TestACancelLeavesALaterJobOfTheNameAlone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if j, err = note(admin(), j, "alice"); err != nil {
+			if j, err = note(admin(), j, "alice", false); err != nil {
 				t.Fatal(err)
 			}
 			round, err := look(admin())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := Cancel(admin(), j, "alice"); err != nil || f.get("Job", Namespace, first) != nil {
+			if err := Cancel(admin(), j, "alice", false); err != nil || f.get("Job", Namespace, first) != nil {
 				t.Fatalf("%v: %v", err, f.get("Job", Namespace, first))
 			}
 			var no Refused
-			if err := Cancel(admin(), stale, "bea"); !errors.As(err, &no) {
+			if err := Cancel(admin(), stale, "bea", false); !errors.As(err, &no) {
 				t.Errorf("a second cancel at the same moment: %v", err)
 			}
 			second, err := start(t, r)
@@ -510,7 +530,7 @@ func TestACancelLeavesALaterJobOfTheNameAlone(t *testing.T) {
 			if err := act(admin(), plan(round, time.Now().UTC())); err != nil {
 				t.Error(err)
 			}
-			if err := Cancel(admin(), stale, "bea"); !errors.As(err, &no) {
+			if err := Cancel(admin(), stale, "bea", false); !errors.As(err, &no) {
 				t.Errorf("a cancel of the first: %v", err)
 			}
 			if now, err := Get(admin(), second); err != nil || now.cancelledBy() != "" || f.entry("shop") != entry {
@@ -534,7 +554,7 @@ func TestACancelOfAJobThatChangedIsDecidedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.put("Job", Namespace, id, merged(f.get("Job", Namespace, id), stored{"metadata": stored{"resourceVersion": "9"}}))
-	if err := Cancel(admin(), j, "alice"); err != nil {
+	if err := Cancel(admin(), j, "alice", false); err != nil {
 		t.Fatal(err)
 	}
 	if now, _ := Get(admin(), id); now.cancelledBy() != "alice" {
@@ -566,7 +586,7 @@ func TestThePodOfAnEarlierJobOfTheNameIsNotTaken(t *testing.T) {
 	if err != nil || text != "of b-now\n" {
 		t.Errorf("%v: %q", err, text)
 	}
-	if err := Cancel(admin(), j, "alice"); err != nil {
+	if err := Cancel(admin(), j, "alice", false); err != nil {
 		t.Fatal(err)
 	}
 	if calls := f.calls(); strings.Contains(calls, "exec a-earlier") || !strings.Contains(calls, "exec b-now") {

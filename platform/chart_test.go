@@ -177,6 +177,9 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"an unknown setting of the builder":  {[]string{"--set", "builder.memory=x"}, `builder\b.*\bmemory\b`},
 		"an unknown setting of the network":  {[]string{"--set", "network.services=x"}, `network\b.*\bservices\b`},
 		"an infra chart that isn't oci":      {[]string{"--set", "environments.infraChart=registry.local:5000/demo/demo-infra"}, `environments[./]infraChart`},
+		"a client secret as a value":         {[]string{"--set", "login.clientSecret=x"}, `clientSecret`},
+		"an address with a path":             {[]string{"--set", "login.address=https://a.example/page"}, `login[./]address`},
+		"an organisation with a path":        {[]string{"--set", "login.organisations[0]=a/b"}, `login[./]organisations`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := helm(t, c.flags...)
@@ -217,6 +220,14 @@ environments:
   secretStore: vault
   variables: {TOKEN: a-token, DEMO_TOKEN: a-token}
   infraChart: oci://images.example:443/infra/chart
+login:
+  clientID: an-app
+  address: https://ploceus.example
+  organisations: [acme]
+  authorize: https://git.example/authorize
+  token: https://git.example/token
+  api: https://git.example/api
+  insecure: false
 `)
 	all := render(t, "-f", other, "--set", "image=host.example:443/p/ploceus@"+digest)
 	whole := text(t, all)
@@ -250,6 +261,8 @@ environments:
 		{"builder's port", all["Service ploceus-system/buildkit"], []string{`"nodePort":32000`, `"type":"NodePort"`}},
 		{"storage", all["StorageClass /fast"], []string{`"provisioner":"disks.example/csi"`}},
 		{"what deploys need", all["ConfigMap ploceus-system/server-deploys"], []string{`"PLOCEUS_HOST_ALIASES":` + text(t, aliases), `"PLOCEUS_REGISTRY_LOGIN_SECRET":"images-login"`}},
+		{"sign-in", all["ConfigMap ploceus-system/ploceus-login"], []string{`address: https://ploceus.example`, `authorize: https://git.example/authorize`,
+			`clientID: an-app`, `insecure: false`, `- acme`, `token: https://git.example/token`, `api: https://git.example/api`}},
 		{"pods of deploys", all["NetworkPolicy ploceus-builds/builds"], []string{`"except":["198.51.100.0/24","169.254.0.0/16"]`}},
 	} {
 		got := text(t, c.got)
@@ -374,6 +387,7 @@ func TestNewSettingsRestartTheServerOnly(t *testing.T) {
 	for name, flags := range map[string][]string{
 		"of environments": {"--set", "environments.variables.OTHER=key"},
 		"of deploys":      {"--set", "registry.hostAliases[0].ip=192.0.2.7"},
+		"of sign-in":      {"--set", "login.clientID=another"},
 	} {
 		after := render(t, flags...)
 		if reflect.DeepEqual(template(before, "server"), template(after, "server")) {
@@ -463,6 +477,8 @@ func checkout(t *testing.T, programs map[string]string) (dir string, calls func(
 		write(t, filepath.Join(dir, "local", file), read(t, "../local/"+file))
 	}
 	write(t, filepath.Join(dir, "local/publish-infra.sh"), "#!/bin/sh\n")
+	// The program that "go build" would make.
+	write(t, filepath.Join(dir, "ploceus"), "#!/bin/sh\necho \"ploceus $*\" >> '"+dir+"/calls'\n")
 	for name, script := range programs {
 		write(t, filepath.Join(dir, "bin", name), "#!/bin/sh\necho \""+name+" $*\" >> '"+dir+"/calls'\n"+script+"\n")
 	}
@@ -657,40 +673,79 @@ func TestUpLocksTheRegistryLast(t *testing.T) {
 }
 
 // Catches: a cluster that goes on without images because the node doesn't hand over the login, or because the run
-// stopped between the two.
+// stopped between the two; a registry that is left open for every other trouble of the node; and a message that says
+// something else than how it is left.
 func TestUpOpensTheRegistryAgain(t *testing.T) {
-	const deaf = "*'crictl pull'*) exit 1;;"
-	const open = "version: 0.1\nhttp:\n  addr: :5000\n"
+	const (
+		refused = "*'crictl pull'*) echo 'unexpected status: 401 Unauthorized' >&2; exit 1;;"
+		busy    = "*'crictl pull'*) echo 'context deadline exceeded' >&2; exit 1;;"
+		open    = "version: 0.1\nhttp:\n  addr: :5000\n"
+		asks    = "auth:\n  htpasswd: {realm: ploceus, path: /etc/docker/registry/htpasswd}\n"
+		isOpen  = ": the registry is open, without a login; run local/up.sh again"
+	)
 	for name, c := range map[string]struct {
-		docker, said string
-		locked       bool // before the run
+		docker, said    string
+		locked, staysSo bool // before the run, and after it
 	}{
-		"a node that doesn't take it": {deaf, "the running node doesn't take the login of the registry: the registry is as it was, without a login", false},
-		"a registry that asked":       {deaf, "the running node doesn't take the login", true},
-		"a registry that doesn't ask": {"'cp '*/registry.login.yml' '*) ;;", "the registry doesn't ask for the login and take it", false},
-		"a restart that fails":        {"'restart ploceus-registry') [ ! -e $d/locked ] || exit 1;;", "stopped before the node was seen to take the login", false},
+		"a node that doesn't take it":    {refused, "the running node doesn't take the login of the registry" + isOpen, false, false},
+		"a registry that asked":          {refused, "the running node doesn't take the login of the registry" + isOpen, true, false},
+		"another trouble, locked now":    {busy, "the node can't pull from the registry" + isOpen, false, false},
+		"another trouble, locked before": {busy, "the node can't pull from the registry: the registry asks for a login; run local/up.sh again", true, true},
+		"a registry that doesn't ask":    {"'cp '*/registry.login.yml' '*) ;;", "the registry doesn't ask for the login and take it" + isOpen, false, false},
+		"a registry that is silent":      {"*'curl -s -m 5'*) cat >/dev/null; printf 000; exit;;", "the registry doesn't ask for the login and take it: the registry doesn't answer, see docker logs ploceus-registry; run local/up.sh again", false, false},
+		"a restart that fails":           {"'restart ploceus-registry') [ ! -e $d/locked ] || exit 1;;", "stopped before the node was seen to take the login" + isOpen, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, calls := cluster(t)
 			fake := read(t, filepath.Join(dir, "bin/docker"))
 			write(t, filepath.Join(dir, "bin/docker"), strings.Replace(fake, "case \"$*\" in\n", "case \"$*\" in\n"+c.docker+"\n", 1))
 			if c.locked {
-				write(t, filepath.Join(dir, ".state/registry.json"), `{"auths":{"registry.local:5000":{"auth":"`+base64.StdEncoding.EncodeToString([]byte("ploceus:held"))+`"}}}`)
-				write(t, filepath.Join(dir, "pw"), "held\n")
-				write(t, filepath.Join(dir, "locked"), "")
-				write(t, filepath.Join(dir, "config.yml"), open+"auth:\n  htpasswd: {realm: ploceus, path: /etc/docker/registry/htpasswd}\n")
+				locked(t, dir)
 			}
 			out, err := run(dir, "local/up.sh")
 			if err == nil || !strings.Contains(out, c.said) {
 				t.Errorf("%v: %s", err, out)
 			}
-			if _, err := os.Stat(filepath.Join(dir, "locked")); err == nil {
-				t.Errorf("the registry asks still:\n%s", calls())
+			if _, err := os.Stat(filepath.Join(dir, "locked")); (err == nil) != c.staysSo {
+				t.Errorf("the registry asks: %v\n%s", err == nil, calls())
 			}
-			if got := read(t, filepath.Join(dir, "config.yml")); got != open {
+			want := open
+			if c.staysSo {
+				want += asks
+			}
+			if got := read(t, filepath.Join(dir, "config.yml")); got != want {
 				t.Errorf("another config: %q", got)
 			}
 		})
+	}
+}
+
+// locked makes the registry of the fake one that asked before the run.
+func locked(t *testing.T, dir string) {
+	t.Helper()
+	write(t, filepath.Join(dir, ".state/registry.json"), `{"auths":{"registry.local:5000":{"auth":"`+base64.StdEncoding.EncodeToString([]byte("ploceus:held"))+`"}}}`)
+	write(t, filepath.Join(dir, "pw"), "held\n")
+	write(t, filepath.Join(dir, "locked"), "")
+	write(t, filepath.Join(dir, "config.yml"), "version: 0.1\nhttp:\n  addr: :5000\nauth:\n  htpasswd: {realm: ploceus, path: /etc/docker/registry/htpasswd}\n")
+}
+
+// Catches: a registry that is opened, or a run that ends, because one question got no answer.
+func TestUpAsksAgainWithoutAnAnswer(t *testing.T) {
+	for name, before := range map[string]bool{"an open registry": false, "one that asked": true} {
+		dir, calls := cluster(t)
+		if before {
+			locked(t, dir)
+		}
+		// Every question to the registry gets no answer the first time.
+		fake := read(t, filepath.Join(dir, "bin/docker"))
+		write(t, filepath.Join(dir, "bin/docker"), strings.Replace(fake, "case \"$*\" in\n",
+			"case \"$*\" in *'curl -s -m 5'*) if [ -e $d/missed ]; then rm $d/missed; else touch $d/missed; cat >/dev/null; printf 000; exit; fi;; esac\ncase \"$*\" in\n", 1))
+		if out, err := run(dir, "local/up.sh"); err != nil {
+			t.Errorf("%s: %v %s\n%s", name, err, out, calls())
+		}
+		if _, err := os.Stat(filepath.Join(dir, "locked")); err != nil {
+			t.Errorf("%s: the registry is open:\n%s", name, calls())
+		}
 	}
 }
 
@@ -792,8 +847,12 @@ esac`,
 				"rollout status statefulset/buildkit",
 				"--metadata-file",
 				"delete secret -l owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)",
-				"create secret tls webhook-tls", // with its caBundle, so that a failed build leaves the old one
+				"create secret tls webhook-tls",                                  // with its caBundle, so that a failed build leaves the old one
+				"create secret generic ploceus-login --from-file=client-secret=", // before the server starts
 				" upgrade --install ploceus /chart --take-ownership",
+				"ploceus people add alice --id 1001 --issuer http://login.ploceus.localhost:18088 --admin --yes",
+				"apply -f local/login.yaml",
+				"rollout restart deployment/login",
 				"create secret generic builder-client", // its namespace comes with the chart
 				"rollout status statefulset/server",
 			} {

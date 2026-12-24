@@ -32,3 +32,9 @@ network:
 # The settings of new environments and of deploys, as in ~/.config/ploceus/config.yaml: secretStore, variables,
 # infraChart. Without infraChart it is oci://registry.local:5000/demo/demo-infra.
 environments: {}
+
+# How people sign in; without it the server answers nobody. clientID of a GitHub App, address of the page as the browser
+# has it, organisations to restrict it to; authorize, token and api for something else than github.com; insecure
+# allows http, for a cluster of your own. The client secret is no value: make the Secret ploceus-login in
+# ploceus-system, with the key client-secret.
+login: {}

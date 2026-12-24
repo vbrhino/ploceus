@@ -99,3 +99,14 @@ func TestCredentialAnswersGit(t *testing.T) {
 	}
 	ask("get", "username=bea\npassword=s3cret\n")
 }
+
+// Catches: the page of the server served where the local cluster doesn't sign anybody in.
+func TestThePageOfTheServerIsWhereItSignsIn(t *testing.T) {
+	raw, err := os.ReadFile("../../local/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "address: http://"+uiAddr("", true)+"\n") || uiAddr("", false) == uiAddr("", true) || uiAddr("x:1", true) != "x:1" {
+		t.Errorf("the server's page is at %s", uiAddr("", true))
+	}
+}

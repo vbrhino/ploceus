@@ -114,6 +114,10 @@ func fakeKubectl(dir string, args []string) int {
 	c := load(dir)
 	switch args[2] {
 	case "get":
+		// The label is what keeps other ConfigMaps of the namespace out of the list.
+		if !strings.HasSuffix(all, " get -o json configmaps -l "+label) {
+			return refuse("Forbidden", "not the people: "+all)
+		}
 		if broken == "get" {
 			return refuse("InternalError", "no list")
 		}

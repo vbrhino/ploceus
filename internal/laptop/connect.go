@@ -34,7 +34,10 @@ import (
 const (
 	localPort  = 8080
 	firstSpare = 18100
-	pollEvery  = 2 * time.Second
+	// The pages of "ploceus ui" and "ui --cluster": a service of an environment there could read the session from the
+	// browser.
+	uiPort, clusterUIPort = 18090, 18091
+	pollEvery             = 2 * time.Second
 )
 
 //go:embed names/names.jar
@@ -195,7 +198,7 @@ func isFree(port int) bool {
 
 // assign gives every service port a port on localhost, keeping earlier choices that are still possible.
 func assign(all []endpoint, before map[string]int, free func(int) bool) map[string]int {
-	ports, taken := map[string]int{}, map[int]bool{localPort: true}
+	ports, taken := map[string]int{}, map[int]bool{localPort: true, uiPort: true, clusterUIPort: true}
 	claim := func(key string, port int) bool {
 		if port < 1024 || taken[port] || !free(port) {
 			return false

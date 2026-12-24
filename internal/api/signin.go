@@ -1,0 +1,222 @@
+package api
+
+// Signing in to the server, and the door in front of its table. A laptop has neither: whoever reaches it is its person.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/vbrhino/ploceus/internal/audit"
+	"github.com/vbrhino/ploceus/internal/login"
+	"github.com/vbrhino/ploceus/internal/people"
+)
+
+// Access is who of the server may use a route. The zero value is the strictest: a new row is closed by itself.
+type Access int
+
+const (
+	Approved Access = iota
+	SignedIn        // with a session, approved or not
+	Anybody
+)
+
+// signInsAtOnce is how many sign-ins ask the provider at the same time.
+const signInsAtOnce = 4
+
+// door says who asks, and whether somebody of that standing may use a route. With a refusal it gives the person when
+// they are known, for the log.
+func (s *Service) door(r *http.Request, need Access) (Person, error) {
+	if s.Laptop != nil || need == Anybody {
+		return Person{}, nil
+	}
+	settings, err := s.settings()
+	if err != nil {
+		return Person{}, err
+	}
+	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	signIn := Problem{http.StatusUnauthorized, "sign in first"}
+	if !bearer || token == "" {
+		return Person{}, signIn
+	}
+	d, err := s.directory()
+	if err != nil {
+		return Person{}, err
+	}
+	p, known := d.Who(settings.Issuer, token, time.Now())
+	if !known {
+		return Person{}, signIn
+	}
+	if !d.HasAdmin(settings.Issuer) {
+		return Person{}, noAdmin()
+	}
+	who := Person{p.Key, p.Login}
+	if need == Approved && p.State != people.Approved {
+		return who, Problem{http.StatusForbidden, "you aren't approved for this installation; ask an admin"}
+	}
+	return who, nil
+}
+
+func noAdmin() error {
+	return Problem{http.StatusServiceUnavailable, "No admin has been named yet: ploceus people add <name> --admin"}
+}
+
+// settings are those of sign-in; without them the server is closed.
+func (s *Service) settings() (login.Settings, error) {
+	if s.People == nil || s.Login == nil {
+		return login.Settings{}, Problem{http.StatusServiceUnavailable, "sign-in is off: this server has none"}
+	}
+	settings, err := s.Login()
+	if err != nil {
+		return login.Settings{}, Problem{http.StatusServiceUnavailable, err.Error()}
+	}
+	return settings, nil
+}
+
+// directory is who may sign in. Why it can't be read is for who reads the output of the server, not for a stranger.
+func (s *Service) directory() (people.Directory, error) {
+	d, err := s.People.Read()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "the people can't be read:", err)
+		return d, Problem{http.StatusServiceUnavailable, "who may sign in can't be read; try again"}
+	}
+	return d, nil
+}
+
+func (s *Service) note(action, outcome, name, key string) {
+	if s.Audit != nil {
+		s.Audit.Note(audit.Entry{Who: name, ID: key, Checked: key != "", Action: action, Outcome: outcome})
+	}
+}
+
+// SignIn is where to sign in, and the key that only this browser has.
+type SignIn struct {
+	URL string `json:"url"`
+	Key string `json:"key"`
+}
+
+type inSession struct {
+	Code  string `json:"code" doc:"from the provider"`
+	State string `json:"state" doc:"from the provider"`
+	Key   string `json:"key" doc:"from the start of the sign-in"`
+}
+
+// Session is what the browser keeps and sends with each request.
+type Session struct {
+	Session string `json:"session"`
+}
+
+// Me is who is signed in.
+type Me struct {
+	Login string `json:"login" doc:"empty on your own machine"`
+}
+
+// onlyHere refuses what a laptop has no use for.
+func (s *Service) onlyHere() error {
+	if s.Laptop != nil {
+		return Problem{http.StatusConflict, "there is no sign-in on your own machine"}
+	}
+	return nil
+}
+
+func (s *Service) signIn(ctx context.Context, _ None) (SignIn, error) {
+	if err := s.onlyHere(); err != nil {
+		return SignIn{}, err
+	}
+	settings, err := s.settings()
+	if err != nil {
+		return SignIn{}, err
+	}
+	// The provider sends the browser to the address of the settings and nowhere else, and what the page keeps there it
+	// doesn't have anywhere else.
+	if a, _ := ctx.Value(askedKey{}).(asked); !strings.EqualFold(a.host, settings.Host()) {
+		return SignIn{}, Problem{http.StatusConflict, "sign in at " + settings.Address}
+	}
+	d, err := s.directory()
+	if err != nil {
+		return SignIn{}, err
+	}
+	if !d.HasAdmin(settings.Issuer) {
+		return SignIn{}, noAdmin()
+	}
+	provider, err := settings.Provider()
+	if err != nil {
+		return SignIn{}, err
+	}
+	key := login.NewKey()
+	s.note("login", "asked", "", "")
+	return SignIn{provider.SignInURL(key), key}, nil
+}
+
+func (s *Service) newSession(ctx context.Context, in inSession) (Session, error) {
+	if err := s.onlyHere(); err != nil {
+		return Session{}, err
+	}
+	settings, err := s.settings()
+	if err != nil {
+		return Session{}, err
+	}
+	provider, err := settings.Provider()
+	if err != nil {
+		return Session{}, err
+	}
+	defer s.signIns.Add(-1)
+	if s.signIns.Add(1) > signInsAtOnce {
+		return Session{}, Problem{http.StatusServiceUnavailable, "many are signing in at once; try again"}
+	}
+	who, err := provider.Identify(ctx, in.Code, in.State, in.Key)
+	if err != nil {
+		s.note("session", "failed", "", "")
+		var refused login.Refused
+		if errors.As(err, &refused) {
+			return Session{}, Problem{http.StatusForbidden, err.Error()}
+		}
+		return Session{}, err
+	}
+	key := people.Key(who.Issuer, who.Subject)
+	token, err := s.People.NewSession(who.Issuer, who.Subject, who.Login, time.Now())
+	switch {
+	case errors.Is(err, people.ErrNoAdmin):
+		return Session{}, noAdmin()
+	case errors.Is(err, people.ErrNotApproved):
+		s.note("session", "refused", who.Login, key)
+		return Session{}, Problem{http.StatusForbidden, askAnAdmin(who)}
+	case err != nil:
+		s.note("session", "failed", who.Login, key)
+		fmt.Fprintln(os.Stderr, "a session can't be written:", err)
+		return Session{}, Problem{http.StatusServiceUnavailable, "the sign-in can't be written down; try again"}
+	}
+	s.note("session", "done", who.Login, key)
+	return Session{token}, nil
+}
+
+// askAnAdmin tells a stranger what an admin runs. Only GitHub can be asked for the number of a name.
+func askAnAdmin(who login.Identity) string {
+	command := "ploceus people add " + who.Login
+	if who.Issuer != people.GitHub {
+		command += " --id " + who.Subject + " --issuer " + who.Issuer
+	}
+	return who.Login + " isn't approved for this installation; ask an admin to run: " + command
+}
+
+func (s *Service) signOut(ctx context.Context, _ None) (Empty, error) {
+	if err := s.onlyHere(); err != nil {
+		return Empty{}, err
+	}
+	a, _ := ctx.Value(askedKey{}).(asked)
+	if err := s.People.SignOut(a.token, time.Now()); err != nil {
+		fmt.Fprintln(os.Stderr, "a session can't be ended:", err)
+		return Empty{}, Problem{http.StatusServiceUnavailable, "the session can't be ended; try again"}
+	}
+	s.note("signout", "done", a.who.Login, a.who.Key)
+	return Empty{}, nil
+}
+
+func (s *Service) me(ctx context.Context, _ None) (Me, error) {
+	a, _ := ctx.Value(askedKey{}).(asked)
+	return Me{a.who.Login}, nil
+}

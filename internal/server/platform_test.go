@@ -14,6 +14,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/audit"
 	"github.com/vbrhino/ploceus/internal/catalog"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/login"
 	"sigs.k8s.io/yaml"
 )
 
@@ -68,6 +69,127 @@ type binding struct{ kind, namespace, role string }
 // rights are words of what gives rights or lets something reach the server.
 var rights = regexp.MustCompile(`rbac\.authorization\.k8s\.io|NetworkPolicy|admissionregistration|kind: *(ServiceAccount|Ingress)\b|app: *server\b`)
 
+// standInFile installs the stand-in for GitHub in the local cluster. It has an Ingress, so it is read here too.
+const standInFile = "../../local/login.yaml"
+
+// beyondStandIn says what a text of that file holds that reaches further than the stand-in: another namespace, rights
+// or an account, or an Ingress to something else.
+func beyondStandIn(text string) (found []string) {
+	for _, doc := range strings.Split(text, "\n---\n") {
+		var o struct {
+			Kind     string
+			Metadata struct{ Name, Namespace string }
+			Spec     struct {
+				DefaultBackend any
+				TLS            []any
+				Rules          []struct {
+					Host string
+					HTTP struct {
+						Paths []struct {
+							Backend struct{ Service struct{ Name string } }
+						}
+					}
+				}
+				Selector map[string]any
+				Type     string
+			}
+		}
+		if err := yaml.Unmarshal([]byte(doc), &o); err != nil {
+			return []string{err.Error()}
+		}
+		what := o.Kind + " " + o.Metadata.Namespace + "/" + o.Metadata.Name
+		switch {
+		case o.Kind == "Namespace" && o.Metadata.Name == "ploceus-login":
+			continue
+		case o.Metadata.Namespace != "ploceus-login" || !slices.Contains([]string{"Deployment", "Service", "Ingress"}, o.Kind):
+			found = append(found, what)
+		case o.Kind == "Service" && (o.Spec.Type != "" || o.Spec.Selector["app"] != "login"):
+			found = append(found, what+" reaches another pod, or from outside")
+		case o.Kind == "Ingress":
+			if o.Spec.DefaultBackend != nil || o.Spec.TLS != nil {
+				found = append(found, what+" takes more than its host")
+			}
+			for _, rule := range o.Spec.Rules {
+				for _, p := range rule.HTTP.Paths {
+					if rule.Host != "login.ploceus.localhost" || p.Backend.Service.Name != "login" {
+						found = append(found, what+" lets in to "+p.Backend.Service.Name+" at "+rule.Host)
+					}
+				}
+			}
+		}
+	}
+	return found
+}
+
+// Catches: a way into the server, or rights, that come with the stand-in.
+func TestTheStandInReachesOnlyItself(t *testing.T) {
+	raw, err := os.ReadFile(standInFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found := beyondStandIn(string(raw)); found != nil {
+		t.Error(found)
+	}
+	for name, added := range map[string]string{
+		"an Ingress to the server": "kind: Ingress\nmetadata: {name: in, namespace: ploceus-system}\nspec: {rules: [{host: login.ploceus.localhost, http: {paths: [{backend: {service: {name: server}}}]}}]}",
+		"a Service of the server":  "kind: Service\nmetadata: {name: server, namespace: ploceus-login}\nspec: {selector: {app: server}}",
+		"an Ingress to another":    "kind: Ingress\nmetadata: {name: in, namespace: ploceus-login}\nspec: {rules: [{host: login.ploceus.localhost, http: {paths: [{backend: {service: {name: server}}}]}}]}",
+		"everything else":          "kind: Ingress\nmetadata: {name: in, namespace: ploceus-login}\nspec: {defaultBackend: {service: {name: login}}}",
+		"a role":                   "kind: RoleBinding\nmetadata: {name: r, namespace: ploceus-login}",
+		"an account":               "kind: ServiceAccount\nmetadata: {name: a, namespace: ploceus-login}",
+	} {
+		if beyondStandIn(string(raw)+"\n---\n"+added) == nil {
+			t.Errorf("%s passes", name)
+		}
+	}
+}
+
+// Catches: a local cluster whose settings, stand-in and first admin don't go together, so that nobody can sign in.
+func TestTheLocalClusterSignsInThroughTheStandIn(t *testing.T) {
+	raw, err := os.ReadFile("../../local/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct{ Login map[string]any }
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	settings, err := yaml.Marshal(values.Login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string][]byte{"login.yaml": settings, "client-secret": []byte("x")} {
+		if err := os.WriteFile(filepath.Join(dir, name), text, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := login.Read(filepath.Join(dir, "login.yaml"), filepath.Join(dir, "client-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stand, err := os.ReadFile(standInFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, err := os.ReadFile("../../local/up.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string]string{
+		string(stand): `{name: BACK, value: "` + s.Address + `/"}`,
+		string(up):    "--issuer " + s.Issuer + " --admin",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %s", want)
+		}
+	}
+	if !strings.Contains(string(stand), "{name: CLIENT_ID, value: "+s.ClientID+"}") || !strings.Contains(string(stand), "host: login.ploceus.localhost") ||
+		!strings.HasPrefix(s.Authorize, "http://login.ploceus.localhost:18088/") || !strings.HasPrefix(s.Token, "http://login.ploceus-login.svc:8080/") {
+		t.Errorf("%+v", s)
+	}
+}
+
 // everything gives all objects with rights. It fails on any other file that is installed and may hold one: that file
 // would not be read here.
 func everything(t *testing.T) (all []object) {
@@ -84,7 +206,7 @@ func everything(t *testing.T) (all []object) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.IsDir() || filepath.Dir(file) == filepath.Clean(templates) && slices.Contains(withRights, filepath.Base(file)) {
+		if info.IsDir() || filepath.Clean(file) == filepath.Clean(standInFile) || filepath.Dir(file) == filepath.Clean(templates) && slices.Contains(withRights, filepath.Base(file)) {
 			continue
 		}
 		raw, err := os.ReadFile(file)
@@ -126,7 +248,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		}
 	}
 	slices.SortFunc(bound, func(a, b binding) int { return strings.Compare(a.role, b.role) })
-	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"RoleBinding", "ploceus-system", "catalog"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-builds", "server-jobs"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
+	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"RoleBinding", "ploceus-system", "catalog"}, {"RoleBinding", "ploceus-people", "people"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-builds", "server-jobs"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
 		t.Errorf("bindings %v", bound)
 	}
 	var rules []string
@@ -147,6 +269,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"catalog: |configmaps|ploceus-catalog|get",
 		"open-server: |pods/portforward|server-0|get,create",
 		"open-server: |pods|server-0|get",
+		"people: |configmaps||get,list,create,patch,delete",
 		"ploceus-server-environment: apps|deployments,statefulsets||get,list,patch",
 		"ploceus-server-environment: batch|jobs||get,list",
 		"ploceus-server-environment: networking.k8s.io|ingresses||get,list",
@@ -203,15 +326,43 @@ func TestTheRingOfTheAuditLogIsInstalled(t *testing.T) {
 	}
 }
 
-// Catches: the server running as an account with other rights, or a Secret given to the pod, which takes no right at all.
-func TestThePodOfTheServerHasItsOwnAccountAndNoSecret(t *testing.T) {
+// Catches: the server running as an account with other rights, or a Secret or a token given to the pod, which takes no
+// right at all. It has one Secret: that of the sign-in, as a file that it can't change.
+func TestThePodOfTheServerHasItsOwnAccountAndNoOtherSecret(t *testing.T) {
 	spec := pod(t)
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec["serviceAccountName"] != "server" || strings.Contains(strings.ToLower(string(raw)), "secret") {
+	rest := string(raw)
+	for _, allowed := range []string{
+		`{"name":"login-secret","secret":{"optional":true,"secretName":"ploceus-login"}}`,
+		`{"mountPath":"` + path.Dir(login.SecretFile) + `","name":"login-secret","readOnly":true}`,
+	} {
+		if strings.Count(rest, allowed) != 1 {
+			t.Errorf("not once %s in %s", allowed, raw)
+		}
+		rest = strings.Replace(rest, allowed, "", 1)
+	}
+	rest = strings.ToLower(rest)
+	if spec["serviceAccountName"] != "server" || strings.Contains(rest, "secret") || strings.Contains(rest, "serviceaccounttoken") {
 		t.Errorf("%s", raw)
+	}
+}
+
+// Catches: a server that looks for its sign-in where the pod hasn't mounted it, and so stays closed.
+func TestThePodOfTheServerHasItsSignIn(t *testing.T) {
+	raw, err := json.Marshal(pod(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`{"mountPath":"` + path.Dir(login.SettingsFile) + `","name":"login","readOnly":true}`, `{"configMap":{"name":"ploceus-login","optional":true},"name":"login"}`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("no %s in %s", want, raw)
+		}
+	}
+	if path.Base(login.SettingsFile) != "login.yaml" || path.Base(login.SecretFile) != "client-secret" {
+		t.Error(login.SettingsFile, login.SecretFile)
 	}
 }
 
@@ -522,6 +673,31 @@ func TestTheDeploysOfTheServerHaveTheirSettings(t *testing.T) {
 	for _, want := range []string{`"image":"{{ .Values.image }}"`, `{"name":"PLOCEUS_JOB_IMAGE","value":"{{ .Values.image }}"}`, `"envFrom":[{"configMapRef":{"name":"server-deploys","optional":true}}]`} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("no %s in %s", want, raw)
+		}
+	}
+}
+
+// Catches: a server that nobody can sign in to, because it wasn't given its sign-in, or asks the cluster for the time
+// by a create that it has no right to.
+func TestTheServerIsGivenItsSignIn(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "test")
+	t.Setenv(kube.PodKubeconfig, "")
+	s, err := service(nil)
+	if err != nil || s.Laptop != nil || s.People == nil || s.Login == nil || !s.People.K.OwnClock || !s.People.K.Steady {
+		t.Errorf("%v %+v", err, s)
+	}
+}
+
+// Catches: an invited person, an account in the namespace of the people, who can read who is approved and the hashes of
+// their sessions.
+func TestAnInvitedPersonCantReadThePeople(t *testing.T) {
+	for _, o := range everything(t) {
+		for _, s := range o.Subjects {
+			server := s == subject{"ServiceAccount", "server", "ploceus-system"}
+			invited := s.Namespace == "ploceus-people" || strings.HasSuffix(s.Name, ":ploceus-people") || s.Name == "system:authenticated" || s.Name == "system:serviceaccounts"
+			if o.Kind == "RoleBinding" && o.Metadata.Namespace == "ploceus-people" && !server || o.Kind == "ClusterRoleBinding" && invited {
+				t.Errorf("%s %s gives %+v rights there", o.Kind, o.Metadata.Name, s)
+			}
 		}
 	}
 }

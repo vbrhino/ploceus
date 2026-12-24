@@ -50,7 +50,11 @@ func Find(api, name, number, issuer string) (Account, error) {
 	if err != nil || n <= 0 {
 		return Account{}, fmt.Errorf("--id is the number of the account, not %q", number)
 	}
-	return Account{Issuer: cmp.Or(issuer, GitHub), Subject: strconv.FormatInt(n, 10), Login: shown(name)}, nil
+	issuer, err = Issuer(cmp.Or(issuer, GitHub))
+	if err != nil {
+		return Account{}, err
+	}
+	return Account{Issuer: issuer, Subject: strconv.FormatInt(n, 10), Login: shown(name)}, nil
 }
 
 func lookup(ctx context.Context, client *http.Client, api, name string) (Account, error) {
@@ -109,8 +113,9 @@ func Add(out io.Writer, k kube.Cluster, a Account, admin, yes bool) error {
 	var done, isAdmin bool
 	err = Change(k, func(d Directory) ([]Write, error) {
 		writes, err := planAdd(d, a, admin, now.UTC().Format(time.RFC3339))
-		done = len(writes) == 0
-		isAdmin = admin || d.Admins[Key(a.Issuer, a.Subject)]
+		key := Key(a.Issuer, a.Subject)
+		isAdmin = admin || d.Admins[key]
+		done = d.People[key].State == Approved && (!admin || d.Admins[key])
 		return writes, err
 	})
 	if err != nil {
@@ -141,6 +146,10 @@ func planAdd(d Directory, a Account, admin bool, now string) ([]Write, error) {
 	case old.State == Waiting, old.State == Refused:
 		writes = append(writes, person)
 	case old.State == Approved:
+		if old.Login != a.Login { // renamed at the provider: the number decides, the name is what is shown
+			person.Fields = map[string]string{"login": a.Login}
+			writes = append(writes, person)
+		}
 	case old.State == Blocked:
 		return nil, fmt.Errorf("%s is blocked since %s; unblock first", a.Login, cmp.Or(kube.OneLine(old.Decided, 40), "an unknown time"))
 	default: // a mistyped block

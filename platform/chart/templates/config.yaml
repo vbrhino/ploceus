@@ -17,3 +17,11 @@ data:
   PLOCEUS_BUILDCTL_IMAGE: {{ include "ploceus.buildkit" . | quote }}
   PLOCEUS_HOST_ALIASES: {{ toJson .Values.registry.hostAliases | quote }}
   PLOCEUS_REGISTRY_LOGIN_SECRET: {{ .Values.registry.login | default "" | quote }}
+---
+# How people sign in, for the server. The client secret is no value: whoever installs makes the Secret ploceus-login.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-login, namespace: ploceus-system}
+data:
+  login.yaml: |
+    {{- toYaml .Values.login | nindent 4 }}

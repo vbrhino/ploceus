@@ -162,3 +162,19 @@ func TestVariablesArePointedAtThisMachine(t *testing.T) {
 		}
 	}
 }
+
+// Catches: a service of an environment on the port of the page, which could read the session from the browser.
+func TestConnectKeepsOffThePage(t *testing.T) {
+	all := endpointList(t, `[{"metadata":{"name":"a"},"spec":{"ports":[{"port":18090}]}},{"metadata":{"name":"b"},"spec":{"ports":[{"port":18091}]}}]`)
+	always := func(int) bool { return true }
+	// Also when an earlier connect gave them that port.
+	got := assign(all, map[string]int{"a:18090": 18091, "b:18091": 18090}, always)
+	for key, port := range got {
+		if port == 18090 || port == 18091 {
+			t.Errorf("%s on %d", key, port)
+		}
+	}
+	if len(got) != 2 {
+		t.Error(got)
+	}
+}

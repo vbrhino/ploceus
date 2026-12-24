@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 
 const (
 	cancelledNote   = "ploceus.dev/cancelled-by"
+	checkedNote     = "ploceus.dev/cancelled-by-checked" // "true": that name signed in
 	cancelledAtNote = "ploceus.dev/cancelled-at"
 
 	signalWithin = 10 * time.Second // one call that hangs must not hold up everything else
@@ -23,13 +25,20 @@ const (
 
 func (j Job) cancelledBy() string { return j.Metadata.Annotations[cancelledNote] }
 
-// reason is what the record of a cancelled deploy says. The name is only what the page said.
-func (j Job) reason() string { return "cancelled by " + j.cancelledBy() + " (not checked)" }
+// reason is what the record of a cancelled deploy says.
+func (j Job) reason() string {
+	said := "cancelled by " + j.cancelledBy()
+	if j.Metadata.Annotations[checkedNote] != "true" {
+		said += " (not checked)"
+	}
+	return said
+}
 
 // Cancel ends a Job gently: its program gets the signal of Ctrl-C, and ends after its step, with the lock released. One
 // that waits is deleted, as nothing of it ran. Who cancelled is noted on the Job first: tend finishes what stops here.
-func Cancel(k kube.Cluster, j Job, by string) error {
-	j, err := note(k, j, by)
+// checked says that by is a name that somebody signed in with.
+func Cancel(k kube.Cluster, j Job, by string, checked bool) error {
+	j, err := note(k, j, by, checked)
 	if err != nil {
 		return err
 	}
@@ -55,7 +64,7 @@ func ended(err error) error {
 
 // note writes on the Job who cancelled it, and gives the Job as it is then. The first name stays. The write holds for the
 // Job that was read only: after another change it is read and decided again.
-func note(k kube.Cluster, j Job, by string) (Job, error) {
+func note(k kube.Cluster, j Job, by string, checked bool) (Job, error) {
 	for range 5 {
 		if !j.goesOn() {
 			return j, refused("it already ended")
@@ -63,14 +72,17 @@ func note(k kube.Cluster, j Job, by string) (Job, error) {
 		if j.cancelledBy() != "" {
 			return j, nil
 		}
-		change, err := json.Marshal(object{"metadata": object{"resourceVersion": j.Metadata.ResourceVersion,
-			"annotations": map[string]string{cancelledNote: by, cancelledAtNote: kube.Now()}}})
+		added := map[string]string{cancelledNote: by, cancelledAtNote: kube.Now()}
+		if checked {
+			added[checkedNote] = "true"
+		}
+		change, err := json.Marshal(object{"metadata": object{"resourceVersion": j.Metadata.ResourceVersion, "annotations": added}})
 		if err != nil {
 			return j, err
 		}
 		_, err = k.In(Namespace).Run(nil, "patch", "job", j.Metadata.Name, "--type=merge", "-p", string(change))
 		if err == nil {
-			j.Metadata.Annotations[cancelledNote] = by
+			maps.Copy(j.Metadata.Annotations, added)
 			return j, nil
 		}
 		if !strings.Contains(err.Error(), "Conflict") {

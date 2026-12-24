@@ -59,5 +59,8 @@ func showPeople(out, problems io.Writer) error {
 	for _, problem := range d.Problems {
 		fmt.Fprintln(problems, problem)
 	}
+	if len(all) == 0 {
+		fmt.Fprintln(problems, "nobody is on the list; name the first admin: ploceus people add <github name> --admin")
+	}
 	return table.Flush()
 }

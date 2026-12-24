@@ -298,3 +298,34 @@ func TestFindWithoutGitHub(t *testing.T) {
 		t.Errorf("%v %+v", err, got)
 	}
 }
+
+// Catches: somebody of another provider written as one of GitHub, or without the issuer that their key is made of.
+func TestAddOfAnotherProvider(t *testing.T) {
+	k, state, _ := fake(t, cluster{})
+	if err := Add(io.Discard, k, Account{Issuer: other, Subject: "1001", Login: "alice"}, true, true); err != nil {
+		t.Fatal(err)
+	}
+	key := Key(other, "1001")
+	c := state()
+	p := c.Objects["person-"+key]
+	if p.Data["issuer"] != other || p.Data["subject"] != "1001" || p.Data["state"] != Approved || c.Objects[kindAdmins].Data[key] == "" || len(c.Objects) != 2 {
+		t.Errorf("%+v", c.Objects)
+	}
+}
+
+// Catches: a list that keeps the name a person had, or a repeat that writes although nothing changed.
+func TestAddRenewsAName(t *testing.T) {
+	k, state, _ := fake(t, cluster{Objects: objects([2]string{"1001", Approved})})
+	renamed := alice
+	renamed.Login = "alicia"
+	var out strings.Builder
+	for range 2 {
+		if err := Add(&out, k, renamed, false, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := state().Objects["person-"+Key(GitHub, "1001")]
+	if p.Data["login"] != "alicia" || p.Data["state"] != Approved || state().Writes != 1 || strings.Count(out.String(), "alicia may use this installation already\n") != 2 {
+		t.Errorf("%d writes, %+v %s", state().Writes, p, out.String())
+	}
+}

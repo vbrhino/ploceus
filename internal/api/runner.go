@@ -19,7 +19,7 @@ import (
 type Runner interface {
 	Jobs(context.Context) ([]Job, error) // those that go on, and the last ones that ended
 	JobLog(ctx context.Context, id string, from int) (JobLog, error)
-	Cancel(ctx context.Context, ns, id, by string) error
+	Cancel(ctx context.Context, ns, id string, by Person) error
 	DeployLog(ctx context.Context, ns, repo string) (string, error) // of the last deploy; empty when there is none
 }
 
@@ -38,7 +38,7 @@ func (r onLaptop) JobLog(_ context.Context, id string, from int) (JobLog, error)
 	return r.l.JobLog(id, from)
 }
 
-func (r onLaptop) Cancel(_ context.Context, ns, id, _ string) error { return r.l.Cancel(ns, id) }
+func (r onLaptop) Cancel(_ context.Context, ns, id string, _ Person) error { return r.l.Cancel(ns, id) }
 
 func (r onLaptop) DeployLog(_ context.Context, ns, repo string) (string, error) {
 	return r.l.DeployLog(ns, repo), nil
@@ -197,7 +197,7 @@ func (r inJobs) JobLog(ctx context.Context, id string, from int) (JobLog, error)
 	return log, nil
 }
 
-func (r inJobs) Cancel(ctx context.Context, ns, id, by string) error {
+func (r inJobs) Cancel(ctx context.Context, ns, id string, by Person) error {
 	k, err := r.s.keeper() // a change that began goes on, also when the page is closed
 	if err != nil {
 		return err
@@ -209,7 +209,7 @@ func (r inJobs) Cancel(ctx context.Context, ns, id, by string) error {
 	if of != ns {
 		return noJob(id + " in " + ns)
 	}
-	err = jobs.Cancel(k, j, by)
+	err = jobs.Cancel(k, j, by.Login, by.Key != "")
 	var refused jobs.Refused
 	if errors.As(err, &refused) {
 		return Problem{http.StatusConflict, err.Error()}

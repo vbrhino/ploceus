@@ -221,6 +221,17 @@ func TestTheEndStandsOnTheEntryOfTheBeginning(t *testing.T) {
 	}
 }
 
+// Catches: a sign-in that takes a place in the ring, where strangers push the changes out, or a name from the provider
+// that writes a terminal.
+func TestANoteGoesToTheOutputOnly(t *testing.T) {
+	r := installed(t)
+	var out strings.Builder
+	New(&out).Note(Entry{Who: "eve\n\x1b[31m", ID: "k", Action: "session", Outcome: "refused"})
+	if r.calls() != "" || !strings.Contains(out.String(), `"who":"eve [31m","id":"k"`) {
+		t.Errorf("calls %q, output %q", r.calls(), out.String())
+	}
+}
+
 // Catches: a ring that grows until the API server refuses it; or a first step to a ConfigMap that was never used, or from
 // the last to the first, that fails, after which nothing could be changed.
 func TestTheRingHasALimit(t *testing.T) {

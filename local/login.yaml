@@ -1,0 +1,40 @@
+# A stand-in for GitHub, so that the local cluster has a sign-in. It checks nobody: never install it where others can
+# reach it. local/values.yaml points the server at it.
+apiVersion: v1
+kind: Namespace
+metadata: {name: ploceus-login, labels: {pod-security.kubernetes.io/enforce: restricted}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: login, namespace: ploceus-login}
+spec:
+  selector: {matchLabels: {app: login}}
+  template:
+    metadata:
+      labels: {app: login}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: login
+          image: registry.local:5000/ploceus/login:dev
+          imagePullPolicy: Always
+          env:
+            - {name: CLIENT_ID, value: ploceus-local}
+            - {name: BACK, value: "http://127.0.0.1:18091/"} # login.address in local/values.yaml
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          readinessProbe: {tcpSocket: {port: 8080}, periodSeconds: 2}
+          resources: {requests: {memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: login, namespace: ploceus-login}
+spec: {selector: {app: login}, ports: [{port: 8080}]}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: login, namespace: ploceus-login}
+spec:
+  rules:
+    - host: login.ploceus.localhost
+      http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: login, port: {number: 8080}}}}]}

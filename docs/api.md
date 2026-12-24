@@ -10,7 +10,11 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 
 | Path | Action | Input | Answer | Marks | What |
 |---|---|---|---|---|---|
-| `GET /api/place` |  |  | [Place](#place) |  | Where this runs, and what works there |
+| `GET /api/place` |  |  | [Place](#place) | anybody | Where this runs, and what works there |
+| `POST /api/login` |  |  | [SignIn](#signin) | anybody | Start a sign-in: the address of the provider, and a key that the browser keeps |
+| `POST /api/session` |  | body `code`, `state`, `key` | [Session](#session) | anybody | End a sign-in with what the provider gave: the token of a session |
+| `POST /api/signout` |  |  | empty object | signed in | End the session |
+| `GET /api/me` |  |  | [Me](#me) | signed in | Who is signed in |
 | `GET /api/catalog` |  |  | list of [Item](#item) |  | Repositories that can be deployed |
 | `GET /api/branches` |  | query `repo` | list of string | laptop | Branches of a repository |
 | `GET /api/environments` |  |  | list of [Summary](#summary) |  | All environments |
@@ -40,6 +44,25 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 |---|---|---|
 | `cluster` | boolean | the server in the cluster |
 | `deploys` | boolean | deploys can be started here |
+
+### SignIn
+
+| Field | Type | |
+|---|---|---|
+| `url` | string |  |
+| `key` | string |  |
+
+### Session
+
+| Field | Type | |
+|---|---|---|
+| `session` | string |  |
+
+### Me
+
+| Field | Type | |
+|---|---|---|
+| `login` | string | empty on your own machine |
 
 ### Item
 

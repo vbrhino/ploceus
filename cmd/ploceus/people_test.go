@@ -60,6 +60,19 @@ func TestPeopleLists(t *testing.T) {
 	}
 }
 
+// Catches: an installation with nobody on the list, and no word of what to do about it.
+func TestAnEmptyListSaysHowToStart(t *testing.T) {
+	kubetest.Kubectl(t, "false")
+	script := "#!/bin/sh\ncase \"$*\" in *jsonpath=*server*) printf https://127.0.0.1:1;; *) echo '{\"items\":[]}';; esac\n"
+	if err := os.WriteFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "kubectl"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var out, problems strings.Builder
+	if err := showPeople(&out, &problems); err != nil || out.String() != "" || !strings.Contains(problems.String(), "ploceus people add <github name> --admin") {
+		t.Errorf("%v %q %q", err, out.String(), problems.String())
+	}
+}
+
 // Catches: a developer who is told nothing but that a file is missing.
 func TestPeopleAreForClusterAdmins(t *testing.T) {
 	kubetest.Kubectl(t, "false")

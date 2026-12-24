@@ -32,6 +32,18 @@ run_janitor() {
   [ -n "$(kubectl -n ploceus-system get job "$1" -o jsonpath='{.status.succeeded}{.status.failed}')" ] || bad "janitor $1 did not finish"
 }
 
+# Signing in at the server, through the stand-in of the local cluster. The page is at the address of its settings
+# there, whatever port a run forwards.
+begin() { curl -s -H 'Host: 127.0.0.1:18091' -H 'X-Ploceus: 1' -d '{}' "$1/api/login"; }
+# approved <answer of begin> <github name>:<number>: where the stand-in sends the browser to.
+approved() { curl -s -o /dev/null -w '%{redirect_url}' "$(jq -r .url <<<"$1")&as=$2"; }
+# redeem <base> <answer of begin> <that address>: what the server answers.
+redeem() {
+  curl -s -H 'X-Ploceus: 1' -d "$(jq -c --arg u "$3" '($u|split("?")[1]|split("&")|map(split("=")|{(.[0]):.[1]})|add) as $q | {code:$q.code,state:$q.state,key}' <<<"$2")" "$1/api/session"
+}
+# got <curl arguments>: asks with the session of the group.
+got() { curl -s -H "Authorization: Bearer $token" "$@"; }
+
 # A repo that rewrites its own k8s files, uses a vault variable and a generated host.
 fixture() {
   mkdir -p "$1"; cp -R test/fixture/. "$1/"; echo v1 > "$1/version"
@@ -672,7 +684,7 @@ Y
 
 # The server in the cluster, opened as an invited person does it: every check through it also proves their key.
 server() {
-  G=server; local ns=srv-$R person=alice-$R home=$T/home-$R port pid base
+  G=server; local ns=srv-$R person=alice-$R home=$T/home-$R port pid base token start back
   as() { local key=$1; shift; kubectl --kubeconfig "$key" auth can-i "$@" 2>/dev/null; }
   server_can() { kubectl auth can-i "$1" "$2" -n "$3" --as=system:serviceaccount:ploceus-system:server 2>/dev/null; }
   $P env create "$ns" --owner alice >/dev/null || bad "env create"
@@ -686,7 +698,7 @@ Y
   is "an invitation is written" "$?$(jq -r .kind "$home/server_key.yaml")" 0Config
   port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'); base=http://127.0.0.1:$port
   PLOCEUS_HOME=$home $P ui --cluster --addr "127.0.0.1:$port" > "$T/server-$R.log" 2>&1 & pid=$!
-  post() { curl -s -o "$T/server-$R.reply" -w '%{http_code}' -H 'X-Ploceus: 1' -H "X-Ploceus-Name: $person" -d "$1" "$base/api/environments/${2:-$ns}"; }
+  post() { got -o "$T/server-$R.reply" -w '%{http_code}' -H 'X-Ploceus: 1' -d "$1" "$base/api/environments/${2:-$ns}"; }
   # Really asked of the API server, as the server: "auth can-i" doesn't know admission. Only a refusal by the policy is "no".
   tried() {
     local said; said=$(kubectl "$@" --as=system:serviceaccount:ploceus-system:server --dry-run=server 2>&1) && { echo -n "yes "; return; }
@@ -696,7 +708,14 @@ Y
   gives() { tried -n "$1" create rolebinding probe --clusterrole="$2" --serviceaccount="$3"; }
   until_is "the page is served and says where it runs" "echo \"\$(curl -s $base/ | grep -c '<title>Ploceus') \$(curl -s $base/api/place | jq -r .cluster)\"" "1 true"
   is "a call with a time limit in the pod reaches the API server" "$(kubectl -n ploceus-system exec server-0 -- sh -c 'KUBECONFIG=$PLOCEUS_KUBECONFIG kubectl --request-timeout=8s get namespace ploceus-system -o name')" namespace/ploceus-system
-  is "an invited person sees the environments" "$(curl -s "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").owner")" alice
+  is "an invited person can't read who is approved" "$(as "$home/server_key.yaml" get configmaps -n ploceus-people)" no
+  is "without a session the server says nothing" "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/environments")" 401
+  start=$(begin "$base")
+  is "a stranger gets no session" "$(redeem "$base" "$start" "$(approved "$start" eve:666)" | grep -c "^eve isn't approved")" 1
+  start=$(begin "$base"); back=$(approved "$start" alice:1001); token=$(redeem "$base" "$start" "$back" | jq -r .session)
+  is "somebody who is approved signs in through the stand-in" "$(got "$base/api/me" | jq -r .login)" alice
+  is "the same code again gives no session" "$(redeem "$base" "$start" "$back" | grep -c '"session"')" 0
+  is "an invited person sees the environments" "$(got "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").owner")" alice
   is "with a key for nothing else" "$(as "$home/server_key.yaml" get pods -n ploceus-system)$(as "$home/server_key.yaml" get secrets -n "$ns")$(as "$home/server_key.yaml" create pods --subresource=portforward -n ploceus-system)" nonono
   is "a developer of an environment can't open the server" "$(as ".state/$ns.yaml" create pods/server-0 --subresource=portforward -n ploceus-system)" no
   # The neighbour first: a pod that reaches nothing would pass too.
@@ -713,12 +732,12 @@ Y
   kubectl -n ploceus-people patch cm admins --type=merge -p "{\"data\":{\"$key\":null}}" >/dev/null
   kubectl -n ploceus-people delete cm "person-$key" >/dev/null
   kubectl -n "$ns" rollout status deploy/web --timeout=60s >/dev/null
-  until_is "logs through the server" "curl -s $base/api/environments/$ns/logs/web | jq -r .output | grep -c ' up\$'" 1
+  until_is "logs through the server" "got $base/api/environments/$ns/logs/web | jq -r .output | grep -c ' up\$'" 1
   is "restart through the server" "$(post '{"action":"restart","workload":"web"}')" 200
-  is "YAML without the values of variables" "$(curl -s "$base/api/environments/$ns/yaml/Deployment/web" | jq -r .output | grep -c 'name: TOKEN')$(curl -s "$base/api/environments/$ns/yaml/Deployment/web" | grep -c not-for-the-page)" 10
+  is "YAML without the values of variables" "$(got "$base/api/environments/$ns/yaml/Deployment/web" | jq -r .output | grep -c 'name: TOKEN')$(got "$base/api/environments/$ns/yaml/Deployment/web" | grep -c not-for-the-page)" 10
   post '{"action":"sleep"}' >/dev/null
   until_is "sleep through the server" "kubectl -n $ns get deploy web -o jsonpath={.spec.replicas}" 0
-  until_is "logs of a service that sleeps say so through the server" "curl -s $base/api/environments/$ns/logs/web" "web sleeps; \"ploceus wake -n $ns\" starts it"
+  until_is "logs of a service that sleeps say so through the server" "got $base/api/environments/$ns/logs/web" "web sleeps; \"ploceus wake -n $ns\" starts it"
   # One call, timed: kubectl by itself waits 20 seconds for a pod and then leads to the same answer.
   local asked=$SECONDS said; said=$($P logs web -n "$ns" 2>&1)
   is "and on a laptop, at once" "$(grep -c 'web sleeps' <<<"$said") $((SECONDS-asked < 10))" "1 1"
@@ -729,7 +748,7 @@ Y
   is "what needs a laptop says so" "$(post '{"action":"connect"}')$(post '{"action":"disconnect"}')" 409409
 
   audited() { $P audit -n "$ns" --since 1h; }
-  is "a change is in the audit log, with a name that nobody checked" "$(audited | grep -c "$person (not checked).*sleep.*done")" 1
+  is "a change is in the audit log, with the name that signed in" "$(audited | grep -c 'alice  *[^(]*sleep.*done')" 1
   post '{"action":"restart","workload":"not-there"}' >/dev/null
   is "one that failed is there too, without the reason" "$(audited | grep -c 'restart.*not-there  *-  *failed$')" 1
   is "a developer of an environment can't read the log" "$(as ".state/$ns.yaml" get configmap/ploceus-audit-0 -n ploceus-system)" no
@@ -765,7 +784,7 @@ Y
   is "the server deletes an environment" "$(post "$remove" "$made")" 200
   until_is "and it is gone" "kubectl get ns $made --ignore-not-found -o name" "" 90
   kubectl -n "$ns" delete rolebinding ploceus-server >/dev/null
-  until_is "an environment without the binding says how to add it" "curl -s $base/api/environments/$ns | grep -c 'create rolebinding ploceus-server'" 1 20
+  until_is "an environment without the binding says how to add it" "got $base/api/environments/$ns | grep -c 'create rolebinding ploceus-server'" 1 20
   kubectl -n ploceus-people delete serviceaccount "$person" >/dev/null
   until_is "a removed account is refused" "kubectl --kubeconfig $home/server_key.yaml -n ploceus-system get pod server-0 2>&1 | grep -cE 'You must be logged in|provide credentials'" 1 60
   kill $pid; wait $pid 2>/dev/null
@@ -857,8 +876,11 @@ fetch() {
   cp .state/admin.yaml "$d/home/admin.yaml"
   port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'); base=http://127.0.0.1:$port
   PLOCEUS_HOME=$d/home $P ui --cluster --addr "127.0.0.1:$port" > "$d/ui.log" 2>&1 & pid=$!
+  for _ in $(seq 60); do curl -s -o /dev/null "$base/api/place" && break; sleep 1; done
+  local token start
+  start=$(begin "$base"); token=$(redeem "$base" "$start" "$(approved "$start" alice:1001)" | jq -r .session)
   until_is "the catalog of the server shows an entry, and a wrong one with its reason" \
-    "curl -s $base/api/catalog | jq -r '[.[]|select(.name|endswith(\"-$R\"))|\"\(.name) \(.branch) \(.blocker)\"]|join(\";\")'" \
+    "got $base/api/catalog | jq -r '[.[]|select(.name|endswith(\"-$R\"))|\"\(.name) \(.branch) \(.blocker)\"]|join(\";\")'" \
     "shop-$R main ;wrong-$R null credential is the name of a Secret: git- and then lowercase letters, digits and hyphens" 60
   kill $pid; wait $pid 2>/dev/null
   # Only the keys of this run: one that was cut off leaves only its own.
@@ -870,7 +892,7 @@ fetch() {
 # Deploys that the server starts, each in a Job. It restarts the server, so it runs after the groups that use it: server and fetch.
 jobs_() {
   G="jobs"; local ns=jobs-$R other=next-$R gns=gitjobs-$R d=$T/jobs-$R image port pid base commit name uid new code
-  local id first log second bea
+  local id first log second bea token start
   local shop=shop-$R probe=probe-$R slow=slow-$R paused=paused-$R out=out-$R link=link-$R gone=gone-$R
   mkdir -p "$d/bundles" "$d/home"
   # repo <name>: commits what is in $d/<name> and bundles it for the Git server.
@@ -918,7 +940,7 @@ Y
     PLOCEUS_HOME=$d/home $P ui --cluster --addr "127.0.0.1:$port" > "$d/ui.log" 2>&1 & pid=$!
     for _ in $(seq 60); do curl -s -o /dev/null "$base/api/place" && break; sleep 1; done
   }
-  post() { curl -s -o "$d/reply" -w '%{http_code}' -H 'X-Ploceus: 1' -H "X-Ploceus-Name: alice" -d "$1" "$base/api/environments/$ns"; }
+  post() { got -o "$d/reply" -w '%{http_code}' -H 'X-Ploceus: 1' -d "$1" "$base/api/environments/$ns"; }
   start_of() { post "{\"action\":\"deploy\",\"repo\":\"$1\"}"; }
   # The entry of a repository: whether it ended, and why it failed.
   ended() { kubectl -n "$ns" get cm ploceus-deploys -o json | jq -r --arg r "$1" '.data[$r] // "{}" | fromjson | "\(.ended != null) \(.reason)"'; }
@@ -929,6 +951,7 @@ Y
   deploying() { kubectl -n ploceus-builds get pods -l "job-name=$(job_of "$1")" -o json | jq '[.items[].status.containerStatuses[]?|select(.name=="deploy" and .state.running)]|length'; }
   may() { kubectl auth can-i create deployments -n "$ns" --as="system:serviceaccount:ploceus-builds:env-$ns-$(echo "$1" | cut -c1-8)" 2>/dev/null; }
   serve_page
+  start=$(begin "$base"); token=$(redeem "$base" "$start" "$(approved "$start" alice:1001)" | jq -r .session)
 
   is "the server deploys from its catalog, without a checkout" "$(start_of "$shop")" 200
   until_is "and it is recorded with its commit" "kubectl -n $ns get cm ploceus-repos -o json | jq -r '.data[\"$shop\"] | fromjson | .commit'; ended $shop" "$commit
@@ -951,15 +974,16 @@ true null" 300
   kubectl -n ploceus-system delete pod server-0 >/dev/null; kubectl -n ploceus-system rollout status statefulset/server --timeout=90s >/dev/null
   until_is "and ends and is recorded although the server restarts" "ended $paused" "true null" 180
   serve_page
+  is "a session goes on after a restart of the server" "$(got "$base/api/me" | jq -r .login)" alice
   is "the infra that it needs is there beside it" "$(kubectl -n "$ns" get deploy hello redis --ignore-not-found -o name | wc -l | tr -d ' ')" 2
   post "{\"action\":\"destroy\",\"repo\":\"$shop\",\"confirm\":\"$shop\"}" >/dev/null
   until_is "destroy through the server removes it and the infra only it needed" "kubectl -n $ns get deploy hello redis --ignore-not-found -o name | wc -l | tr -d ' '; kubectl -n $ns get cm ploceus-repos -o json | jq -r '.data[\"$shop\"]'" "0
 null" 180
 
   # A deploy of another person's machine: it goes on without the connection, and everybody sees and cancels it.
-  log_of() { curl -s "$1/api/jobs/$2?from=0" | jq -r .text; }
-  running() { curl -s "$base/api/jobs" | jq -r --arg i "$1" '.[]|select(.id==$i).running'; }
-  cancel() { curl -s -o "$d/reply" -w '%{http_code}' -H 'X-Ploceus: 1' -H "X-Ploceus-Name: alice" -d "{\"action\":\"cancel\",\"job\":\"$1\"}" "$base/api/environments/${2:-$ns}"; }
+  log_of() { got "$1/api/jobs/$2?from=0" | jq -r .text; }
+  running() { got "$base/api/jobs" | jq -r --arg i "$1" '.[]|select(.id==$i).running'; }
+  cancel() { got -o "$d/reply" -w '%{http_code}' -H 'X-Ploceus: 1' -d "{\"action\":\"cancel\",\"job\":\"$1\"}" "$base/api/environments/${2:-$ns}"; }
   for _ in $(seq 180); do [ "$(deploying "$slow")" = 1 ] && break; start_of "$slow" >/dev/null; sleep 1; done
   id=$(job_of "$slow"); first=$(log_of "$base" "$id" | head -1)
   kill $pid; wait $pid 2>/dev/null; serve_page
@@ -968,19 +992,19 @@ null" 180
   is "a Job is not cancelled by way of another environment" "$(cancel "$id" "$other") $(running "$id")" "404 true"
   cancel "$id" >/dev/null
   until_is "a cancelled deploy is over within a minute, the record says who, and its log is there" \
-    "echo \"\$(running $id) \$(ended $slow) \$([ \"\$(log_of $base $id | head -1)\" = \"$first\" ] && echo same)\"" "false true cancelled by alice (not checked) same" 60
+    "echo \"\$(running $id) \$(ended $slow) \$([ \"\$(log_of $base $id | head -1)\" = \"$first\" ] && echo same)\"" "false true cancelled by alice same" 60
   bea=bea-$R; mkdir -p "$d/bea"; $P server invite "$bea" > "$d/bea/server_key.yaml"
   second=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
   PLOCEUS_HOME=$d/bea $P ui --cluster --addr "127.0.0.1:$second" > "$d/bea.log" 2>&1 & bea=$!
   for _ in $(seq 60); do curl -s -o /dev/null "http://127.0.0.1:$second/api/place" && break; sleep 1; done
   log=$(log_of "http://127.0.0.1:$second" "$id")
   is "a second person, with a key of their own, sees that log and the same outcome" \
-    "$(grep -c . <<<"$log" | sed 's/^[1-9][0-9]*$/some/') $([ "$log" = "$(log_of "$base" "$id")" ] && echo same) $(curl -s "http://127.0.0.1:$second/api/environments/$ns" | jq -r ".deploys[\"$slow\"].reason")" \
-    "some same cancelled by alice (not checked)"
+    "$(grep -c . <<<"$log" | sed 's/^[1-9][0-9]*$/some/') $([ "$log" = "$(log_of "$base" "$id")" ] && echo same) $(got "http://127.0.0.1:$second/api/environments/$ns" | jq -r ".deploys[\"$slow\"].reason")" \
+    "some same cancelled by alice"
   kill $bea; wait $bea 2>/dev/null; kubectl -n ploceus-people delete serviceaccount "bea-$R" >/dev/null
   is "after it no process, no infra lock, and a new deploy starts" \
     "$(kubectl -n ploceus-builds get pods -l "job-name=$id" -o json | jq '[.items[].status.containerStatuses[]?|select(.state.running)]|length') $(kubectl -n "$ns" get cm ploceus-infra-lock --ignore-not-found -o name | wc -l | tr -d ' ') $(start_of "$slow")" "0 0 200"
-  is "the cancel is in the audit log, with the name" "$($P audit -n "$ns" --since 1h | grep -c "alice (not checked).*cancel.*$id.*done$")" 1
+  is "the cancel is in the audit log, with the name" "$($P audit -n "$ns" --since 1h | grep -c "alice  *[^(]*cancel.*$id.*done$")" 1
   id=$(jq -r .id "$d/reply"); cancel "$id" >/dev/null
   for _ in $(seq 60); do [ "$(running "$id")" != true ] && break; sleep 1; done
 
@@ -999,23 +1023,23 @@ null" 180
   until_is "what a laptop deletes, the server cleans up" "of $new" 0 60
 
   # Last, as they fill the queue of the server: no other group uses it.
-  for i in 1 2 3 4; do curl -s -o /dev/null -H 'X-Ploceus: 1' -d "{\"action\":\"deploy\",\"repo\":\"wait$i-$R\"}" "$base/api/environments/$other"; done
+  for i in 1 2 3 4; do got -o /dev/null -H 'X-Ploceus: 1' -d "{\"action\":\"deploy\",\"repo\":\"wait$i-$R\"}" "$base/api/environments/$other"; done
   for _ in $(seq 120); do
     [ "$(kubectl -n ploceus-builds get jobs -l "ploceus.dev/environment=$other" -o json | jq '[.items[]|select(.status.active==1)]|length')" = 4 ] && break; sleep 1
   done
-  curl -s -o "$d/reply" -H 'X-Ploceus: 1' -d "{\"action\":\"deploy\",\"repo\":\"wait5-$R\"}" "$base/api/environments/$other"; id=$(jq -r .id "$d/reply")
-  second=$(curl -s "$base/api/jobs" | jq -r --arg i "$id" '.[]|select(.id==$i).waiting')
+  got -o "$d/reply" -H 'X-Ploceus: 1' -d "{\"action\":\"deploy\",\"repo\":\"wait5-$R\"}" "$base/api/environments/$other"; id=$(jq -r .id "$d/reply")
+  second=$(got "$base/api/jobs" | jq -r --arg i "$id" '.[]|select(.id==$i).waiting')
   is "a deploy that waits says why, and a cancel removes it" \
     "$second $(cancel "$id" "$other") $(kubectl -n ploceus-builds get job "$id" --ignore-not-found -o name | wc -l | tr -d ' ')" "waits for 4 other deploys 200 0"
 
+  got -o /dev/null -H 'X-Ploceus: 1' -d '{}' "$base/api/signout"
+  is "a session ends when signing out" "$(got -o /dev/null -w '%{http_code}' "$base/api/me")" 401
   kill $pid; wait $pid 2>/dev/null
   kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{\"$shop\":null,\"$probe\":null,\"$slow\":null,\"$paused\":null,\"$out\":null,\"$link\":null,\"$gone\":null$(for i in 1 2 3 4 5; do printf ',\"wait%s-%s\":null' "$i" "$R"; done)}}" >/dev/null
   kubectl -n ploceus-builds delete secret "git-shop-$R" >/dev/null
   kubectl delete ns "$gns" >/dev/null; $P env delete "$other" --yes >/dev/null; rm -rf "${d:?}/home"
 }
 
-# The chart on a cluster that has it. Alone, after the others: Helm refuses a second upgrade beside the first, and the
-# log that it has to keep holds their changes.
 # The registry asks for a login: who has none gets nothing, and builds and pulls go on.
 registry() {
   G=registry; local ns=reg-$R d=$T/reg-$R image
@@ -1063,6 +1087,8 @@ Y
   $P env delete "$ns" --yes >/dev/null
 }
 
+# The chart on a cluster that has it. Alone, after the others: Helm refuses a second upgrade beside the first, and the
+# log that it has to keep holds their changes.
 chart() {
   G=chart; local before log running
   # Installing from another checkout would change what runs, and the checks below would say the wrong thing.
@@ -1092,7 +1118,7 @@ jobs_ > "$T/jobs.out" 2>&1; wait
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=22 lifecycle=18 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=35 mcp=31 registry=5 server=38 fetch=6 jobs=25 chart=4 cleanup=2; do
+for e in service=22 lifecycle=18 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=35 mcp=31 registry=5 server=43 fetch=6 jobs=27 chart=4 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
 cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,registry,server,fetch,jobs,chart,cleanup}.out | grep -E '^(PASS|FAIL)'

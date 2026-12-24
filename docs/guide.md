@@ -258,12 +258,15 @@ Leave out the command and name a file:
 
 The same UI also runs in the cluster, as the server. It shows every environment, its services, logs and YAML, and can put to sleep, wake, restart and call off a deletion. It makes, keeps and deletes environments too, and [deploys and removes repositories](#deploy-from-the-server) of its catalog.
 
-> **Everybody who is invited can do all of that in every environment.** There is no login yet, and the name the server is given isn't checked. Invite only people you trust with it.
+> **Everybody who is invited and approved can do all of that in every environment.** Approve only people you trust with it.
+
+An invitation opens the way to the server, and [signing in](#signing-in) says who somebody is there. Both are needed.
 
 | Who | Command |
 |---|---|
 | Cluster admin, once per person | `ploceus server invite bea > bea.yaml` |
-| The invited person | save that file as `server_key.yaml` in the folder of the credentials (`.state` beside `ploceus`, or `PLOCEUS_HOME`), then `ploceus ui --cluster` |
+| The invited person | save that file as `server_key.yaml` in the folder of the credentials (`.state` beside `ploceus`, or `PLOCEUS_HOME`), then `ploceus ui --cluster`, which serves the page at `http://127.0.0.1:18091` |
+| Cluster admin, once per person | [`ploceus people add <github name>`](#who-is-let-in) |
 
 - The key is valid for 30 days. It opens a port-forward to the server and nothing in any environment; like every account in the cluster it may also connect to the shared infra.
 - To take it back: `kubectl -n ploceus-people delete serviceaccount bea`.
@@ -298,12 +301,13 @@ ploceus audit -n demo --since 7d     # one environment, the last week
 | `asked`, `done`, `refused` or `failed` | what is done with a key of your own: `deploy`, `kubectl`, the other commands. The audit log of Kubernetes covers that |
 | | what the commands of a repository do in a deploy from the server |
 | | what the janitor and the waker do by themselves |
+| | signing in and out: see the output of the server |
 
-- Names are not checked until people can log in: every entry says `(not checked)`.
+- The name is the one somebody signed in with. An entry that says `(not checked)` holds a name that nobody checked.
 - When the log can't be written, the server changes nothing and says why. An entry that stays on `asked` is a change that the server didn't see the end of.
 - It outlives the environment. It keeps at least the last 7500 entries, unless they are old: once a day, a part of the log whose newest entry is older than 90 days is emptied.
 - After 100 refused changes within an hour, one entry counts the rest.
-- The output of the server has the same entries, as lines of JSON with `"log":"audit"`.
+- The output of the server has the same entries, as lines of JSON with `"log":"audit"`. Signing in and out, and a sign-in that is refused, are in the output only: not in the log, and `ploceus audit` doesn't show them.
 
 An environment that was made without the server's rights in it says so on its page. An admin adds them:
 
@@ -311,9 +315,9 @@ An environment that was made without the server's rights in it says so on its pa
 kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-environment --serviceaccount=ploceus-system:server
 ```
 
-### The first global admin
+### Who is let in
 
-Who installs names the people who may use this installation, starting with a global admin. Nothing asks yet who somebody is: an invitation still opens everything, whoever is on this list.
+Who installs names the people who may use this installation, starting with a global admin. Until there is one, nobody signs in.
 
 ```bash
 ploceus people add octocat --admin         # shows number, name and age of the account at GitHub
@@ -326,6 +330,42 @@ ploceus people                             # who is on the list
 - `--id <number>` gives the number without asking GitHub, `--issuer <address>` names another provider than `https://github.com`.
 - Without `--admin` the person is let in and nobody is made admin; who is a global admin stays one. Somebody who isn't approved and is still named in the ConfigMap `admins` is refused: add `--admin`, or remove the entry first.
 - After an interruption, run it again. It doesn't lift a block.
+- An account that was renamed keeps what it may; run `add` again to show the new name.
+
+### Signing in
+
+The server asks every question for a session, apart from where it runs and the two steps of signing in. GitHub says who somebody is; the list above says who gets a session. Without the settings, without a global admin, or when the list can't be read, the server answers nothing else.
+
+> **The server has no address of its own yet, so only the stand-in of the local cluster signs in.** GitHub sends a code to any port of `127.0.0.1`, so a program on the machine of whoever signs in could receive it. GitHub sign-in needs an address with a name, never `127.0.0.1` or `localhost`, and Ploceus refuses those with GitHub.
+
+- A session lasts 12 hours. It goes on when the server restarts and ends with "Sign out". A person has at most ten.
+- The page keeps the session in the browser and sends it in the `Authorization` header. There are no cookies.
+- A block, or a removal from the list, counts within two seconds.
+
+The settings are `login` in the values of the [chart](#install-with-the-chart):
+
+```yaml
+login:
+  clientID: <client ID of the GitHub App>
+  address: https://ploceus.example      # where the page is, port included: the only place codes are sent to
+  organisations: [my-org]               # optional: only active members of one of these
+```
+
+**On the local cluster** `local/up.sh` has set all this up with the stand-in. Run `ploceus ui --cluster`, open the page, and sign in as `alice`, number `1001`: the first global admin. Others are let in with the number and the provider, as the stand-in is not asked for them:
+
+```bash
+ploceus people add bea --id 1002 --issuer http://login.ploceus.localhost:18088
+```
+
+The client secret is no setting. Put it in the cluster from a file that isn't in a repository:
+
+```bash
+kubectl -n ploceus-system create secret generic ploceus-login --from-file=client-secret=<file>
+```
+
+- Both are read each time they are needed; no restart.
+- For `organisations`, the GitHub App needs to read the members of each organisation, and be installed there. An invitation that isn't accepted is no membership.
+- `authorize`, `token` and `api` name another provider than github.com, and `insecure: true` allows one over http. The stand-in in `local/` uses them. It checks nobody: whoever reaches it is whoever they say.
 
 ## Repositories for the server
 

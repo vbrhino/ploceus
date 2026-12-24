@@ -213,16 +213,16 @@ assert(redrawn().includes("Deploy again"), "the laptop keeps Deploy again"); // 
 assert(vm.runInContext("panels.catalog()", model).flatMap(texts).includes("Deploy"), "the laptop keeps Deploy");
 state.items = [];
 
-// Catches: a page that doesn't heed where it comes from, so the server's offers to deploy and never asks for a name, or
+// Catches: a page that doesn't heed where it comes from, so the server's offers to deploy and asks nobody to sign in, or
 // holds back what the server can do: make, keep and delete.
 let menu, asked = 0;
 const more = { setAttribute() {}, after: m => { menu = m; } };
 Object.assign(model, { $: id => id === "menu" ? null : more, document: { addEventListener() {} }, setTimeout: () => 0, localStorage: { getItem: () => null }, guarded: f => f,
-  api: async path => path === "place" ? { cluster: true, deploys: false } : [], refresh: async () => {}, nameDialog: () => asked++ });
+  api: async path => path === "place" ? { cluster: true, deploys: false } : [], refresh: async () => {}, signedIn: async () => { asked++; return true; } });
 vm.runInContext(piece("const spell", "function ago(") + piece("const deployAway", "const last =") + piece("function toggleMenu(", "/* Detail panel */") + piece("async function start()", "guarded(start)"), model);
 Object.assign(state, { envs: [{ name: "sam-dev" }] });
 await model.start();
-assert.equal(asked, 1, "the server asks for a name");
+assert.equal(asked, 1, "the server asks to sign in");
 // Catches: a catalog that can't be read leaving the page without its environments.
 const answers = model.api;
 let told;
@@ -255,7 +255,97 @@ assert((await create(true)).includes("No credentials are made here"));
 assert.equal(stored.owner, undefined, "the name on the server");
 assert(!(await create(false)).includes("No credentials"));
 assert.equal(stored.owner, "alice", "the laptop remembers the owner"); // or the check above proves nothing
+// Catches: an owner that the page doesn't take from who signed in, as GitHub writes the name.
+Object.assign(state, { cluster: true, me: { login: "Bea-B" } });
+const fields = [];
+Object.assign(model, { el: (tag, props, ...children) => { const e = element(tag, props, ...children); if (tag === "input") fields.push(e); return e; } });
+model.newDialog();
+assert.equal(fields.at(-1).value, "bea-b");
+Object.assign(model, { el: element });
 model.$ = () => box; // as before
+
+// Signing in, by app.js itself, in a page that only keeps what it is told.
+const visit = async (search, { session, key, answer = {}, held } = {}) => {
+  const kept = map => ({ getItem: k => map.get(k) ?? null, setItem: (k, v) => map.set(k, v), removeItem: k => map.delete(k) });
+  const local = new Map(session ? [["session", session]] : []), tab = new Map(key ? [["key", key]] : []), nodes = {}, sent = [], steps = [];
+  const nav = {}, page = vm.createContext({
+    state: { cluster: true }, turn: 0, URLSearchParams, Error, el: element, button: (text, _, onclick) => Object.assign(element("button", { textContent: text }), { onclick }),
+    $: id => id === "menu" ? null : nodes[id] ||= Object.assign(element("div"), { dataset: {}, close() {} }), document: { querySelector: () => nav }, closePanel() {}, clearTimeout() {}, setTimeout() {},
+    localStorage: kept(local), sessionStorage: kept(tab),
+    location: { search, pathname: "/", hash: "#/ns/a", assign: url => steps.push("to " + url) },
+    history: { replaceState: (_, __, url) => steps.push("address " + url) },
+    fetch: async (path, init) => {
+      steps.push("ask " + path);
+      sent.push([path, init.headers.Authorization, init.body]);
+      if (held && path === "/api/session") await held;
+      const usual = { place: { cluster: true, deploys: true }, catalog: [], jobs: [], environments: [] }[path.slice(5)] || { login: "bea", session: "new", url: "https://gh.test", key: "k2" };
+      const needs = ["environments", "jobs"].includes(path.slice(5)) && !init.headers.Authorization;
+      const [status, body] = answer[path.slice(5)] || (needs ? [401, "sign in first"] : [200, usual]);
+      return { ok: status === 200, status, json: async () => body, text: async () => String(body) };
+    },
+  });
+  vm.runInContext(piece("async function api(", "const nsPath") + piece("let errorTimer", "const guarded") + piece("const guarded", "/* Signing in") + piece("/* Signing in", "const later ="), page);
+  const on = held !== undefined || await page.signedIn().catch(() => false);
+  const said = () => [nodes.app, nodes.who].flatMap(e => e ? texts(e) : []).join("|");
+  return { page, on, sent, steps, local, tab, nav, nodes, said };
+};
+// Catches: a code that stays in the address, or is still there when the page asks something.
+let v = await visit("?code=c&state=s", { key: "k" });
+assert.deepEqual(v.steps, ["address /#/ns/a", "ask /api/session", "ask /api/me"]);
+assert.deepEqual([v.on, v.sent[0][2], v.sent[1][1], v.local.get("session"), v.tab.size], [true, '{"code":"c","state":"s","key":"k"}', "Bearer new", "new", 0]);
+assert(v.said().includes("bea|Sign out"), v.said());
+// Catches: signing out that leaves the session in the browser, or a page that stays as it was.
+await texts(v.nodes.who) && await v.nodes.who.children[1].onclick();
+assert.deepEqual([v.sent.at(-1)[0], v.local.size, v.page.state.signedOut, v.nav.hidden], ["/api/signout", 0, true, true]);
+assert(v.said().includes("Sign in with GitHub"), v.said());
+// Catches: a link that somebody else made signing this browser in as them.
+v = await visit("?code=theirs&state=s");
+assert.deepEqual([v.on, v.sent, v.steps], [false, [], ["address /#/ns/a"]]);
+assert(v.said().includes("Not signed in|Sign in with GitHub"), v.said());
+// Catches: saying no at GitHub and seeing a page as if nothing was asked.
+v = await visit("?error=access_denied&state=s", { key: "k" });
+assert.deepEqual([v.on, v.sent], [false, []]);
+assert(v.said().includes("Not signed in"), v.said());
+// Catches: a refusal that isn't shown, such as whom to ask.
+v = await visit("?code=c&state=s", { key: "k", answer: { session: [403, "bea isn't approved"] } });
+assert(!v.on && v.said().includes("bea isn't approved|Sign in with GitHub") && !v.local.size, v.said());
+// Catches: a session that is over and stays in the browser, or a page that goes on asking with it.
+v = await visit("", { session: "old", answer: { me: [401, "sign in first"] } });
+assert.deepEqual([v.on, v.local.size, v.page.state.signedOut, v.page.turn], [false, 0, true, 1]);
+assert(v.said().includes("Sign in with GitHub"), v.said());
+// Catches: a button that doesn't go to GitHub, or forgets the key that this tab needs when it comes back.
+v = await visit("");
+const signIn = v.nodes.app.children[0].children[0].children.at(-1);
+await signIn.onclick();
+assert.deepEqual([v.steps, v.tab.get("key")], [["ask /api/login", "to https://gh.test"], "k2"]);
+// Catches: a page at another address that says nothing when asked to sign in.
+v = await visit("", { answer: { login: [409, "sign in at http://there"] } });
+await v.nodes.app.children[0].children[0].children.at(-1).onclick();
+assert(v.said().includes("sign in at http://there"), v.said());
+// Catches: a poll that asks without a session while the sign-in is still on its way, and puts the page back to signing
+// in, or one that goes on asking once the page asks to sign in.
+const boot = async (search, key) => {
+  let release, tick, drawn = 0;
+  const held = new Promise(r => { release = r; });
+  const v = await visit(search, { key, held });
+  const nodes = v.page.$, settle = () => new Promise(r => setTimeout(r, 5));
+  Object.assign(v.page, { document: { hidden: false, querySelector: () => v.nav }, $: id => id === "menu" ? null : Object.assign(nodes(id), { childNodes: [] }),
+    route: () => ({ page: "" }), last: () => undefined, emptyPage: () => drawn++, namespacePage() {}, history: { replaceState() {} }, window: {}, drawTree() {}, detail() {},
+    setInterval: f => { tick = f; } });
+  vm.runInContext(piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar') + app.slice(app.indexOf("async function start()")), v.page);
+  await settle();
+  return { v, release: async () => { release(); await settle(); }, tick: async () => { tick(); await settle(); }, drawn: () => drawn };
+};
+let b = await boot("?code=c&state=s", "k");
+await b.tick();
+await b.release();
+assert.deepEqual([!!b.v.page.state.signedOut, b.drawn(), b.v.local.get("session")], [false, 1, "new"]);
+await b.tick();
+assert.equal(b.drawn(), 1 + 1, "the page doesn't go on asking"); // or the check above proves nothing
+b = await boot("", undefined);
+const asked_ = b.v.sent.length;
+await b.tick();
+assert.equal(b.v.sent.length, asked_, "asks while nobody is signed in");
 
 assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(app), "text from the cluster may only be set as text");
 
@@ -270,6 +360,7 @@ for (const { index } of app.matchAll(/(?<!function )\bapi\(/g)) {
   let end = index + 4;
   for (let depth = 1; depth; end++) depth += { "(": 1, ")": -1 }[app[end]] || 0;
   const args = app.slice(index + 4, end - 1);
+  if (/^"(login|session|signout)"/.test(args)) continue; // the server's page only: the demo is the UI on a laptop
   let path;
   try { [path] = vm.runInNewContext(`[${args}]`, sample); } catch (e) { assert.fail(`can't check api(${args}): ${e.message}`); }
   await ask(path);

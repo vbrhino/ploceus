@@ -87,7 +87,7 @@ func (s *Service) job(ctx context.Context, k kube.Cluster, r jobs.Request) (Star
 		return Started{}, Problem{http.StatusConflict, err.Error()}
 	}
 	a, _ := ctx.Value(askedKey{}).(asked)
-	r.By = a.who.Name
+	r.By = a.who.Login
 	name, err := jobs.Start(k, settings, r)
 	var refused jobs.Refused
 	if errors.As(err, &refused) {

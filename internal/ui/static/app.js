@@ -22,9 +22,13 @@ const badge = ([kind, text]) => el("span", { className: "pill" }, dot(kind), tex
 const searchBox = (placeholder, oninput, id = "") => el("div", { className: "search" }, icon("search"), el("input", { id, type: "search", placeholder, "aria-label": placeholder, oninput: e => oninput(e.target.value.trim().toLowerCase()) }));
 
 async function api(path, body) {
-  const name = state.cluster && localStorage.getItem("owner");
-  const headers = { ...(body && { "X-Ploceus": "1" }), ...(name && { "X-Ploceus-Name": name }) };
+  const session = state.cluster && localStorage.getItem("session");
+  const headers = { ...(body && { "X-Ploceus": "1" }), ...(session && { Authorization: "Bearer " + session }) };
   const res = await fetch("/api/" + path, { headers, ...(body && { method: "POST", body: JSON.stringify(body) }) });
+  if (res.status === 401) {
+    if (localStorage.getItem("session") === session) localStorage.removeItem("session"); // not one that came since
+    if (!state.signedOut) signedOut("");
+  }
   if (!res.ok) throw Object.assign(new Error((await res.text()).trim() || res.statusText), { status: res.status });
   return res.json();
 }
@@ -33,6 +37,7 @@ const act = (ns, body) => api(nsPath(ns), body);
 
 let errorTimer;
 function fail(error) {
+  if (error?.status === 401) return; // the page asks to sign in instead
   clearTimeout(errorTimer);
   $("error").textContent = error ? error.message : "";
   $("error").hidden = !error;
@@ -45,6 +50,61 @@ const guarded = action => async event => {
   fail(null);
   try { await action(event); } catch (e) { $("dialog").close(); $("sheet").close(); fail(e); } finally { if (b) b.disabled = false; }
 };
+
+/* Signing in, on the server. The session is kept here and goes along with every question; there are no cookies. */
+// What comes back from GitHub stands in the address: it is taken out before anything else happens with the page.
+function takeSignIn(location, history) {
+  const query = new URLSearchParams(location.search), back = { code: query.get("code"), state: query.get("state") };
+  if (!back.state) return null;
+  history.replaceState(null, "", location.pathname + location.hash);
+  return back;
+}
+const returned = takeSignIn(location, history);
+
+function signedOut(why) {
+  state.signedOut = true;
+  turn++; // what is still on its way draws nothing
+  closePanel();
+  for (const id of ["dialog", "sheet"]) $(id).close();
+  $("menu")?.remove();
+  for (const id of ["nshead", "actions", "who"]) $(id).replaceChildren();
+  delete $("nshead").dataset.stamp;
+  document.querySelector("#bar nav").hidden = true;
+  const said = el("p", { textContent: why, role: "status" });
+  const signIn = async () => {
+    try {
+      const { url, key } = await api("login", {});
+      sessionStorage.setItem("key", key); // only this tab can finish what it began
+      location.assign(url);
+    } catch (e) { said.textContent = e.message; }
+  };
+  $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: "Ploceus" }), said,
+    button("Sign in with GitHub", "", signIn, { className: "primary" }))));
+}
+// Whether the page may go on. A code without the key of this tab is a link that somebody else made: nothing is sent.
+async function signedIn() {
+  const key = sessionStorage.getItem("key");
+  if (returned?.code && key) {
+    sessionStorage.removeItem("key");
+    try {
+      localStorage.setItem("session", (await api("session", { ...returned, key })).session);
+    } catch (e) {
+      signedOut(e.message);
+      return false;
+    }
+  }
+  if (!localStorage.getItem("session")) {
+    signedOut(returned ? "Not signed in" : "");
+    return false;
+  }
+  state.me = await api("me");
+  $("who").replaceChildren(el("span", { className: "soft", textContent: state.me.login }), button("Sign out", "", guarded(async () => {
+    await api("signout", {});
+    localStorage.removeItem("session");
+    signedOut("");
+  })));
+  return true;
+}
 
 const later = (iso, h) => new Date(new Date(iso).getTime() + h * 36e5).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const spell = p => p.replace(/^(\d+)([dhm])$/, (_, n, unit) => `${n} ${{ d: "day", h: "hour", m: "minute" }[unit]}${n === "1" ? "" : "s"}`);
@@ -465,18 +525,13 @@ function deleteDialog(ns) {
     el("p", { textContent: "Removes every repo and volume in it. This can't be undone." }), el("label", {}, `Type ${ns} to confirm`, typed));
 }
 const rule = { required: true, pattern: "[a-z0-9]([a-z0-9\\-]{0,38}[a-z0-9])?", title: "Lowercase letters, digits and hyphens", autocomplete: "off" };
-const unchecked = "The server doesn't check your name: until people can log in, it is only what you say.";
-function nameDialog() {
-  const name = el("input", rule);
-  dialog("Your name", ["Save", "primary"], () => localStorage.setItem("owner", name.value), el("label", {}, "Name", name), el("p", { className: "soft", textContent: "It goes along with what you do here. " + unchecked }));
-}
 function newDialog() {
-  const name = el("input", rule), owner = el("input", { ...rule, value: localStorage.getItem("owner") || "" });
+  const name = el("input", rule), owner = el("input", { ...rule, value: (state.cluster ? state.me?.login.toLowerCase() : localStorage.getItem("owner")) || "" });
   const progress = el("p", { className: "soft", role: "status" });
   dialog("New environment", ["Create", "primary"], async () => {
     progress.textContent = "Making it. Waiting for its variables can take a few minutes.";
     await act(name.value, { action: "create", owner: owner.value });
-    if (!state.cluster) localStorage.setItem("owner", owner.value); // on the server that key is who you are
+    if (!state.cluster) localStorage.setItem("owner", owner.value); // the server's page knows who you are
     go(name.value);
   }, el("label", {}, "Name", name), el("label", {}, "Owner", owner), el("p", { className: "soft", textContent: "Lowercase letters, digits and hyphens." }),
     state.cluster && el("p", { className: "soft", textContent: "No credentials are made here: to connect or run, or to deploy from your machine, ask a cluster admin." }), progress);
@@ -558,7 +613,7 @@ const panels = {
   },
   help() {
     const ns = route().ns || last() || "<namespace>", block = (t, c) => [el("h2", { textContent: t }), el("pre", { textContent: c })];
-    return [panelHead("Help"), el("p", { className: "soft", textContent: "Everything in this UI is also a command." }), state.cluster && el("p", { className: "soft", textContent: unchecked }),
+    return [panelHead("Help"), el("p", { className: "soft", textContent: "Everything in this UI is also a command." }),
       ...block("Deploy a repository", `ploceus deploy <folder> -n ${ns}`), ...block("Status", `ploceus status -n ${ns}`),
       ...block("Use it from an AI agent (MCP over stdio)", "ploceus mcp")];
   },
@@ -571,6 +626,7 @@ function emptyPage() {
 /* Routing and polling */
 let turn = 0, drawnPage = "";
 async function refresh() {
+  if (state.signedOut) return;
   const mine = ++turn, { page, ns } = route();
   const [envs, jobs] = await Promise.all([api("environments"), api("jobs")]);
   if (mine !== turn) return;
@@ -601,11 +657,12 @@ $("scrim").onclick = closePanel;
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("dialog").open && !$("sheet").open) closePanel(); });
 window.onhashchange = () => { if (route().page === "ns" && state.view && $("ns")?.dataset.ns === route().ns) { drawTree(route().ns); detail(route().ns); } refresh().catch(fail); };
 async function start() {
+  state.starting = true; // signing in takes a while: a poll meanwhile would ask without a session
   const place = await api("place");
   Object.assign(state, { cluster: place.cluster, noDeploys: !place.deploys });
+  if (state.cluster && !await signedIn()) return;
   state.items = await api("catalog").catch(e => { fail(e); return []; }); // the environments show without it
   await refresh();
-  if (state.cluster && !localStorage.getItem("owner")) nameDialog();
 }
-guarded(start)();
-setInterval(() => { if (!document.hidden && !$("dialog").open && !$("sheet").open && !$("menu")) refresh().catch(fail); }, 3000);
+guarded(start)().finally(() => { state.starting = false; });
+setInterval(() => { if (!state.starting && !document.hidden && !$("dialog").open && !$("sheet").open && !$("menu")) refresh().catch(fail); }, 3000);

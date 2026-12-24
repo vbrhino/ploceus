@@ -20,7 +20,7 @@ var update = flag.Bool("update", false, "write docs/api.md")
 
 func ask(s *Service, method, path, body string) *httptest.ResponseRecorder {
 	res := httptest.NewRecorder()
-	Mux(s.Routes()).ServeHTTP(res, httptest.NewRequest(method, path, strings.NewReader(body)))
+	Mux(s.Routes()).ServeHTTP(res, request(method, path, strings.NewReader(body)))
 	return res
 }
 
@@ -36,7 +36,7 @@ func TestTheDescriptionIsTheCode(t *testing.T) {
 	if !started || !ended {
 		t.Fatalf("%s: the lines around the generated part are gone", file)
 	}
-	now := "\n" + Describe((&Service{}).Routes()) + "\n"
+	now := "\n" + Describe((signed(&Service{})).Routes()) + "\n"
 	if *update {
 		if err := os.WriteFile(file, []byte(before+start+now+end+after), 0o644); err != nil {
 			t.Fatal(err)
@@ -56,7 +56,7 @@ func page(t *testing.T) string {
 
 // Catches: the page asks a path that nobody serves.
 func TestEveryPathIsInTheTable(t *testing.T) {
-	mux := Mux((&Service{}).Routes())
+	mux := Mux((signed(&Service{})).Routes())
 	// The first argument of api(...): a text, or nsPath(namespace, text). What is put into a text becomes x.
 	call := regexp.MustCompile(`(function )?\bapi\(`)
 	literal := regexp.MustCompile("(\"[^\"]*\"|`[^`]*`)(\\s*\\+)?")
@@ -85,7 +85,7 @@ func TestEveryPathIsInTheTable(t *testing.T) {
 				path += "x"
 			}
 		}
-		if _, pattern := mux.Handler(httptest.NewRequest(method, "/api/"+path, nil)); pattern == "" {
+		if _, pattern := mux.Handler(request(method, "/api/"+path, nil)); pattern == "" {
 			t.Errorf("api(%s: nothing serves %s /api/%s", args, method, path)
 		}
 		calls++
@@ -103,13 +103,15 @@ func TestInputComesFromWhereItSays(t *testing.T) {
 		Repo string `json:"repo"`
 	}
 	var got []in
-	mux := Mux([]Route{route(Route{Method: "POST", Path: "/x/{ns}", Action: "a"}, func(_ context.Context, i in) (Empty, error) {
+	row := route(Route{Method: "POST", Path: "/x/{ns}", Action: "a"}, func(_ context.Context, i in) (Empty, error) {
 		got = append(got, i)
 		return Empty{}, nil
-	})})
+	})
+	row.door = func(*http.Request, Access) (Person, error) { return Person{}, nil }
+	mux := Mux([]Route{row})
 	for body, status := range map[string]int{`{"action":"a","repo":"r"}`: 200, `{"action":"a","repo":"r","NS":"other"}`: 400} {
 		res := httptest.NewRecorder()
-		mux.ServeHTTP(res, httptest.NewRequest("POST", "/x/alpha?from=7", strings.NewReader(body)))
+		mux.ServeHTTP(res, request("POST", "/x/alpha?from=7", strings.NewReader(body)))
 		if res.Code != status {
 			t.Errorf("%s: %d %s", body, res.Code, res.Body)
 		}
@@ -195,7 +197,7 @@ func TestEveryActionOfThePageIsAccepted(t *testing.T) {
 		sent = append(sent, body+"}")
 	}
 	for _, body := range sent {
-		req := httptest.NewRequest("POST", "/api/environments/alpha", strings.NewReader(body))
+		req := request("POST", "/api/environments/alpha", strings.NewReader(body))
 		if _, _, err := read(rows, req); err != nil {
 			t.Errorf("%s: %v", body, err)
 		}
@@ -327,7 +329,7 @@ func TestAnEnvironmentSaysWhatIsOnLocalhost(t *testing.T) {
 	for _, c := range []struct {
 		s    *Service
 		want string
-	}{{&Service{Laptop: &laptop{}}, `"local":{"on":true,"here":false,"ports":{"alpha:6379":4}}`}, {&Service{}, ""}} {
+	}{{&Service{Laptop: &laptop{}}, `"local":{"on":true,"here":false,"ports":{"alpha:6379":4}}`}, {signed(&Service{}), ""}} {
 		res := ask(c.s, "GET", "/api/environments/alpha", "")
 		if got := res.Body.String(); res.Code != 200 || !strings.Contains(got, c.want) || c.want == "" && strings.Contains(got, `"local"`) {
 			t.Errorf("laptop %v: %d %s", c.s.Laptop != nil, res.Code, got)
@@ -346,7 +348,7 @@ func TestWithoutALaptopItSaysWhereItWorks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := &Service{}
+	s := signed(&Service{})
 	paths := strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", "1")
 	for _, r := range s.Routes() {
 		body := ""
@@ -399,7 +401,7 @@ func TestTheServerListsItsCatalog(t *testing.T) {
 		`"shop":"repository: https://git.example/team/shop\nbranch: main\ncredential: git-shop\ndescription: Web shop\n",`+
 		`"leak":"repository: https://bea:pw@git.example/team/leak\nbranch: main\n",`+
 		`"typo":"repositry: https://git.example/team/typo\n"}}';;`)
-	res := ask(&Service{}, "GET", "/api/catalog", "")
+	res := ask(signed(&Service{}), "GET", "/api/catalog", "")
 	want := `[{"name":"leak","description":"","owner":"","repository":"","needs":[],"version":"","blocker":"the address of the repository holds no user or password: a key goes in a Secret"},` +
 		`{"name":"shop","description":"Web shop","owner":"","repository":"https://git.example/team/shop","needs":[],"version":"","branch":"main","blocker":""},` +
 		`{"name":"typo","description":"","owner":"","repository":"","needs":[],"version":"","blocker":"the entry can't be read: it takes repository, branch, credential, description and insecure"}]`
@@ -414,7 +416,7 @@ func TestTheServerListsItsCatalog(t *testing.T) {
 // Catches: a server that is newer than what is installed, without the ConfigMap, showing an error for an empty catalog.
 func TestTheServerHasAnEmptyCatalogWithoutOne(t *testing.T) {
 	cluster(t, `*"get -o json configmap ploceus-catalog"*) echo 'Error from server (NotFound): configmaps "ploceus-catalog" not found' >&2; exit 1;;`)
-	if res := ask(&Service{}, "GET", "/api/catalog", ""); res.Code != 200 || strings.TrimSpace(res.Body.String()) != "[]" {
+	if res := ask(signed(&Service{}), "GET", "/api/catalog", ""); res.Code != 200 || strings.TrimSpace(res.Body.String()) != "[]" {
 		t.Errorf("%d %s", res.Code, res.Body)
 	}
 }

@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -50,7 +51,7 @@ const usage = `ploceus <command> [args] [flags]
       [--port 8080:9090]                with --replace: your program listens on 9090 instead of 8080
   shared install [--version v]          for cluster admins: run the shareable infra once for everyone
   ui [--addr 127.0.0.1:18090]           catalog and environments in the browser
-      [--cluster]                       those of the server in the cluster, as far as it can do them
+      [--cluster]                       those of the server in the cluster, as far as it can do them; at 18091
   server invite <name>                  for cluster admins: a kubeconfig that opens the server, for 30 days
   audit [-n ns] [--since 7d]            for cluster admins: who asked the server for which change, newest first
   people                                for cluster admins: who may use this installation
@@ -124,7 +125,7 @@ func dispatch(args []string, out io.Writer) error {
 	readOnly := fs.Bool("read-only", false, "")
 	version := fs.String("version", "", "")
 	noWait := fs.Bool("no-wait", false, "")
-	addr := fs.String("addr", "127.0.0.1:18090", "")
+	addr := fs.String("addr", "", "")
 	watch := fs.Bool("watch", false, "")
 	cluster := fs.Bool("cluster", false, "")
 	envFile := fs.String("env-file", "", "")
@@ -238,9 +239,9 @@ func dispatch(args []string, out io.Writer) error {
 		return lifetime.Restart(out, arg(1), *ns)
 	case "ui":
 		if *cluster {
-			return openServer(out, *addr)
+			return openServer(out, uiAddr(*addr, true))
 		}
-		return serveUI(*addr)
+		return serveUI(uiAddr(*addr, false))
 	case "server":
 		return server.Run()
 	case "server invite":
@@ -257,4 +258,13 @@ func dispatch(args []string, out io.Writer) error {
 		return webhook.Serve()
 	}
 	return fmt.Errorf("unknown command\n%s", usage)
+}
+
+// uiAddr is where the page is served. That of the server has a port of its own: it is the address of the settings of
+// sign-in.
+func uiAddr(addr string, cluster bool) string {
+	if cluster {
+		return cmp.Or(addr, "127.0.0.1:18091")
+	}
+	return cmp.Or(addr, "127.0.0.1:18090")
 }

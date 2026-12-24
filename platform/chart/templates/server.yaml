@@ -1,5 +1,5 @@
-# The web UI as a server in the cluster. It has no login: nobody may connect to it, and only invited people may make a
-# port-forward to it.
+# The web UI as a server in the cluster. It answers who signed in and is approved; nobody may connect to it, and only
+# invited people may make a port-forward to it.
 
 # One account per invited person, and nothing runs here.
 apiVersion: v1
@@ -17,6 +17,18 @@ spec: {hard: {pods: "0"}}
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: server, namespace: ploceus-system}
+---
+# Who may sign in, and the hashes of their sessions. Only Ploceus lives in that namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: people, namespace: ploceus-people}
+rules: [{apiGroups: [""], resources: [configmaps], verbs: [get, list, create, patch, delete]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: people, namespace: ploceus-people}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: people}
+subjects: [{kind: ServiceAccount, name: server, namespace: ploceus-system}]
 ---
 # Rights can't say "only environments". The server makes namespaces and bindings, so the API server itself refuses what
 # goes further. Needs Kubernetes 1.30. These stand before the roles that need them.
@@ -256,8 +268,8 @@ spec:
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 2}
           resources: {requests: {memory: 128Mi}, limits: {memory: 768Mi}}
-          volumeMounts: [{name: tmp, mountPath: /tmp}, {name: kubeconfig, mountPath: /etc/ploceus, readOnly: true}, {name: config, mountPath: /etc/ploceus-config, readOnly: true}]
-      volumes: [{name: tmp, emptyDir: {}}, {name: kubeconfig, configMap: {name: server-kubeconfig}}, {name: config, configMap: {name: ploceus-config}}]
+          volumeMounts: [{name: tmp, mountPath: /tmp}, {name: kubeconfig, mountPath: /etc/ploceus, readOnly: true}, {name: config, mountPath: /etc/ploceus-config, readOnly: true}, {name: login, mountPath: /etc/ploceus-login, readOnly: true}, {name: login-secret, mountPath: /etc/ploceus-login-secret, readOnly: true}]
+      volumes: [{name: tmp, emptyDir: {}}, {name: kubeconfig, configMap: {name: server-kubeconfig}}, {name: config, configMap: {name: ploceus-config}}, {name: login, configMap: {name: ploceus-login, optional: true}}, {name: login-secret, secret: {secretName: ploceus-login, optional: true}}]
 ---
 apiVersion: v1
 kind: Service

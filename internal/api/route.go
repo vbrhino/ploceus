@@ -20,6 +20,8 @@ type Route struct {
 	About        string // one sentence, for docs/api.md
 	Changes      bool   // changes something
 	Laptop       bool   // needs the machine of the person who asks
+	Who          Access // of the server: who may ask. Left out, an approved person
+	door         func(*http.Request, Access) (Person, error)
 	in, out      reflect.Type
 	read         func(r *http.Request, body json.RawMessage) (call, error)
 	log          Log // of a change on the server; nil where nothing is written down
@@ -101,6 +103,7 @@ func Mux(routes []Route) *http.ServeMux {
 	mux := http.NewServeMux()
 	for pattern, same := range rows {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store") // a session and what it may see belong to nobody who comes later
 			v, err := enter(same, r)
 			reply(w, v, err)
 		})

@@ -38,6 +38,7 @@ type Person struct {
 	Key, Issuer, Subject, Login string
 	State                       string
 	Asked, Decided, By          string
+	Sessions                    []Session
 	version                     string // resourceVersion
 }
 
@@ -119,6 +120,11 @@ func (d *Directory) add(o object) {
 	} else if o.Metadata.Name != "person-"+p.Key {
 		d.skip(o.Metadata.Name, "its name isn't the key of the account in it")
 	} else {
+		// Unreadable ones are none: that person signs in again, and the others aren't bothered.
+		if raw := o.Data["sessions"]; raw != "" && json.Unmarshal([]byte(raw), &p.Sessions) != nil {
+			p.Sessions = nil
+			d.Problems = append(d.Problems, fmt.Sprintf("configmap %s in %s: its sessions can't be read; signing in again writes them anew", o.Metadata.Name, Namespace))
+		}
 		d.People[p.Key] = p
 	}
 }

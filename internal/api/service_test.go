@@ -32,7 +32,7 @@ func TestListAndUIShowAnAnnouncedDeletion(t *testing.T) {
 		if err := lifetime.List(&out); err != nil || strings.Contains(out.String(), "ploceus env extend alpha") != c.shown || !strings.HasPrefix(out.String(), "alpha\t") {
 			t.Errorf("%s: err %v, list %q", name, err, out.String())
 		}
-		res := ask(&Service{}, "GET", "/api/environments", "")
+		res := ask(signed(&Service{}), "GET", "/api/environments", "")
 		var got []view.Summary
 		if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || len(got) != 1 {
 			t.Fatalf("%s: %v %s", name, err, res.Body)
@@ -68,7 +68,7 @@ esac`
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	t.Setenv("PLOCEUS_HOME", dir)
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
-	res := ask(&Service{}, "GET", "/api/environments/alpha", "")
+	res := ask(signed(&Service{}), "GET", "/api/environments/alpha", "")
 	var got view.Environment
 	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || len(got.Workloads) != 3 {
 		t.Fatalf("%v %s", err, res.Body)

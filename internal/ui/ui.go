@@ -86,6 +86,7 @@ func guard(known func(host string) bool, next http.Handler) http.Handler {
 		}
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer") // a sign-in comes back with its code in the address
 		next.ServeHTTP(w, r)
 	})
 }

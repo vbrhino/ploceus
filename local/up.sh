@@ -93,6 +93,12 @@ login '"[host.\"http://registry.local:5000/v2\".header]\n  Authorization = \"Bas
 status() { docker run --rm -i --network ploceus "$toolbox" curl -s -m 5 -o /dev/null -w '%{http_code}' -K - http://registry.local:5000/v2/ || true; }
 without_login() { status </dev/null; }
 with_login() { login '"header = \"Authorization: Basic \(.)\""' | status; }
+# No answer is asked again: a busy machine isn't a registry that says no.
+asked() { # <without_login|with_login>
+  local code
+  for _ in 1 2 3 4 5; do code=$("$1"); [ "$code" = 000 ] || break; sleep 1; done
+  echo "$code"
+}
 write_htpasswd() {
   login '@base64d | split(":")[1]' | docker run --rm -i "$toolbox" python3 -W ignore -c \
     'import crypt,sys; print("ploceus:"+crypt.crypt(sys.stdin.readline().strip(), crypt.mksalt(crypt.METHOD_BLOWFISH)))' > "$S/htpasswd"
@@ -119,15 +125,30 @@ docker buildx rm ploceus-tls >/dev/null 2>&1 || true
 docker buildx create --name ploceus-tls --driver remote --driver-opt "cacert=$B/ca.pem" --driver-opt "cert=$B/cert.pem" \
   --driver-opt "key=$B/key.pem" tcp://127.0.0.1:18034 >/dev/null
 # A registry that asks already has to take this login, or the build can't push. A new htpasswd counts at once.
-if [ "$(without_login)" = 401 ] && [ "$(with_login)" != 200 ]; then write_htpasswd; fi
+if [ "$(asked without_login)" = 401 ] && [ "$(asked with_login)" != 200 ]; then write_htpasswd; fi
 DOCKER_AUTH_CONFIG=$(cat "$L") docker buildx --builder ploceus-tls build platform --provenance=false --metadata-file "$S/image.json" \
   --output type=image,push=true,name=registry.local:5000/ploceus/ploceus:dev --progress=quiet
+
+# The stand-in for GitHub, which local/login.yaml runs. It checks nobody.
+mkdir -p "$S/login"
+CGO_ENABLED=0 GOOS=linux go build -o "$S/login/login" ./local/login/fakegithub
+DOCKER_AUTH_CONFIG=$(cat "$L") docker buildx --builder ploceus-tls build "$S/login" -f local/login/Dockerfile --provenance=false \
+  --output type=image,push=true,name=registry.local:5000/ploceus/login:dev --progress=quiet
 
 # Killed halfway, Helm refuses every next run. This removes only its note, no object.
 kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)' >/dev/null
 # With the caBundle, not before the build: a run that stops there leaves the webhook as it is.
 kubectl -n ploceus-system create secret tls webhook-tls --cert="$S/tls.crt" --key="$S/tls.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+# The client secret of the sign-in, before the server starts. The stand-in takes any.
+[ -s "$S/login-secret" ] || ( umask 077; openssl rand -hex 24 > "$S/login-secret" )
+kubectl -n ploceus-system create secret generic ploceus-login --from-file=client-secret="$S/login-secret" \
+  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 ./local/chart.sh upgrade >/dev/null
+# The first admin of the stand-in: sign in there as alice, number 1001. The chart made the namespace of the people.
+PLOCEUS_HOME=$S ./ploceus people add alice --id 1001 --issuer http://login.ploceus.localhost:18088 --admin --yes >/dev/null
+kubectl apply -f local/login.yaml >/dev/null
+kubectl -n ploceus-login rollout restart deployment/login >/dev/null # the tag stays, the image doesn't
+kubectl -n ploceus-login rollout status deployment/login --timeout=120s >/dev/null
 # A StatefulSet doesn't replace a pod that never got ready, not even with a good image. Only that pod is deleted.
 server() { kubectl -n ploceus-system get "$1" -o jsonpath="$2"; }
 for _ in $(seq 30); do # until the revision is that of this upgrade
@@ -157,17 +178,29 @@ restart_with() { # <settings of the registry>
   docker restart ploceus-registry >/dev/null
   for _ in $(seq 30); do [ "$(without_login)" != 000 ] && return; sleep 1; done
 }
+mine= # set once this run locked the registry, or the node refused its login: only then is it opened again
 give_up() { # <why>
   trap - EXIT
-  restart_with "$S/registry.open.yml"
-  echo "$1: the registry is as it was, without a login" >&2
+  [ -z "$mine" ] || restart_with "$S/registry.open.yml"
+  case $(asked without_login) in
+  401) state="the registry asks for a login" ;;
+  200) state="the registry is open, without a login" ;;
+  *) state="the registry doesn't answer, see docker logs ploceus-registry" ;;
+  esac
+  echo "$1: $state; run local/up.sh again" >&2
   exit 1
 }
 trap 'give_up "stopped before the node was seen to take the login"' EXIT
-if [ "$(without_login)" = 200 ]; then write_htpasswd; restart_with "$S/registry.login.yml"; fi
-[ "$(without_login) $(with_login)" = "401 200" ] || give_up "the registry doesn't ask for the login and take it"
-docker exec ploceus-k3s crictl pull registry.local:5000/ploceus/ploceus:dev >/dev/null ||
-  give_up "the running node doesn't take the login of the registry"
+if [ "$(asked without_login)" = 200 ]; then mine=1; write_htpasswd; restart_with "$S/registry.login.yml"; fi
+[ "$(asked without_login) $(asked with_login)" = "401 200" ] || give_up "the registry doesn't ask for the login and take it"
+if ! said=$(docker exec ploceus-k3s crictl pull registry.local:5000/ploceus/ploceus:dev 2>&1 >/dev/null); then
+  echo "$said" >&2
+  if grep -qiE 'unauthorized|authorization failed|no basic auth' <<<"$said"; then
+    mine=1
+    give_up "the running node doesn't take the login of the registry"
+  fi
+  give_up "the node can't pull from the registry"
+fi
 trap - EXIT
 ./local/publish-infra.sh demo 1.4.0 # pushes with the login
 echo "Ploceus is up: http://<name>-<namespace>.ploceus.localhost:18088"

@@ -257,14 +257,14 @@ func TestFollowingALogAsksTheClusterOnce(t *testing.T) {
 	}
 }
 
-// Catches: a record that names somebody else than who cancelled.
+// Catches: a record that names somebody else than who cancelled, or says that nobody checked who signed in.
 func TestTheCancelCarriesTheNameOfWhoAsked(t *testing.T) {
 	s, calls, _ := withJobs(t)
 	calls()
 	if res := post(s, "alpha", `{"action":"cancel","job":"`+jobID+`"}`); res.Code != 200 {
 		t.Fatalf("%d %s", res.Code, res.Body)
 	}
-	if made := calls(); !strings.Contains(made, `"ploceus.dev/cancelled-by":"bea"`) {
+	if made := calls(); !strings.Contains(made, `"ploceus.dev/cancelled-by":"bea"`) || !strings.Contains(made, `"ploceus.dev/cancelled-by-checked":`) {
 		t.Errorf("calls:\n%s", made)
 	}
 }

@@ -42,6 +42,9 @@ func Describe(routes []Route) string {
 		if r.Laptop {
 			marks = append(marks, "laptop")
 		}
+		if r.Who != Approved {
+			marks = append(marks, map[Access]string{SignedIn: "signed in", Anybody: "anybody"}[r.Who])
+		}
 		action := ""
 		if r.Action != "" {
 			action = "`" + r.Action + "`"

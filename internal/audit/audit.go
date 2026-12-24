@@ -37,7 +37,8 @@ func Name(i int) string { return "ploceus-audit-" + strconv.Itoa(i) }
 type Entry struct {
 	At      string `json:"at"`
 	Who     string `json:"who"`
-	Checked bool   `json:"checked"` // false in every entry of a name that nobody checked
+	ID      string `json:"id,omitempty"` // the key of the person in internal/people
+	Checked bool   `json:"checked"`      // false in every entry of a name that nobody checked
 	Action  string `json:"action"`
 	Env     string `json:"env,omitempty"`
 	What    string `json:"what,omitempty"`
@@ -106,6 +107,12 @@ func (l *Log) End(begun string, e Entry) {
 	if err != nil {
 		fmt.Fprintf(l.out, "the audit log keeps %q for %s: %v\n", "asked", key, err)
 	}
+}
+
+// Note tells the output only of what changes no environment, such as a sign-in: it takes no place in the ring, so that
+// strangers can't push anything out of it.
+func (l *Log) Note(e Entry) {
+	l.print(clean(e, time.Now()))
 }
 
 // Refused writes down a change that was not allowed. Who may do nothing can't push the rest out of the ring: after many
@@ -365,7 +372,7 @@ func newKey(now time.Time) string {
 // clean stamps the entry, and keeps a name from making a second line or a colour in a terminal.
 func clean(e Entry, now time.Time) Entry {
 	e.At = now.UTC().Format("2006-01-02T15:04:05.000Z")
-	e.Who, e.Env = kube.OneLine(e.Who, 40), kube.OneLine(e.Env, 40)
+	e.Who, e.ID, e.Env = kube.OneLine(e.Who, 40), kube.OneLine(e.ID, 40), kube.OneLine(e.Env, 40)
 	e.What, e.Detail = kube.OneLine(e.What, 60), kube.OneLine(e.Detail, 100)
 	return e
 }

@@ -22,6 +22,7 @@ type notes struct {
 	broken  error
 	marks   bool
 	entries []audit.Entry // as they stand in the log
+	lines   []audit.Entry // of what goes to the output only
 }
 
 func (n *notes) mark(text string) {
@@ -54,6 +55,12 @@ func (n *notes) End(_ string, e audit.Entry) {
 	n.entries[len(n.entries)-1] = e
 }
 
+func (n *notes) Note(e audit.Entry) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.lines = append(n.lines, e)
+}
+
 func (n *notes) Refused(e audit.Entry) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -62,7 +69,7 @@ func (n *notes) Refused(e audit.Entry) {
 }
 
 // served is the server in the cluster with a log.
-func served() *Service { return &Service{Audit: &notes{}} }
+func served() *Service { return signed(&Service{Audit: &notes{}}) }
 
 // changing matches the calls by which kubectl changes something.
 var changing = regexp.MustCompile(`(^| )(patch|apply|delete|label|annotate|create|rollout restart) `)
@@ -78,7 +85,7 @@ func changes(t *testing.T) (map[string]string, func() string) {
 	t.Setenv("PLOCEUS_JOB_IMAGE", "registry.local:5000/ploceus/ploceus")
 	t.Setenv("PLOCEUS_BUILDCTL_IMAGE", "moby/buildkit")
 	bodies := map[string]string{}
-	for _, r := range (&Service{}).Routes() {
+	for _, r := range (signed(&Service{})).Routes() {
 		if !r.Changes || r.Laptop {
 			continue
 		}
@@ -104,8 +111,7 @@ func changes(t *testing.T) (map[string]string, func() string) {
 
 func post(s *Service, ns, body string) *httptest.ResponseRecorder {
 	res := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/api/environments/"+ns, strings.NewReader(body))
-	req.Header.Set("X-Ploceus-Name", "bea")
+	req := request("POST", "/api/environments/"+ns, strings.NewReader(body))
 	Mux(s.Routes()).ServeHTTP(res, req)
 	return res
 }
@@ -119,14 +125,14 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 		if action == "create" {
 			ns = "beta"
 		}
-		res := post(&Service{Audit: log}, ns, body)
+		res := post(signed(&Service{Audit: log}), ns, body)
 		made := strings.Split(calls(), "\n")
 		begin, end := slices.Index(made, "BEGIN"), slices.Index(made, "END")
 		first := slices.IndexFunc(made, changing.MatchString)
 		if res.Code != 200 || begin < 0 || first < begin || end < first {
 			t.Errorf("%s: %d %s, calls %q", action, res.Code, res.Body, made)
 		}
-		want := audit.Entry{Who: "bea", Action: action, Env: ns, Outcome: "done"}
+		want := audit.Entry{Who: "bea", ID: bea, Checked: true, Action: action, Env: ns, Outcome: "done"}
 		want.What = map[string]string{"create": "bob", "restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1"}[action]
 		if len(log.entries) != 1 || log.entries[0] != want {
 			t.Errorf("%s: %+v", action, log.entries)
@@ -142,7 +148,7 @@ func TestNothingChangesWithoutALog(t *testing.T) {
 		if action == "create" {
 			ns = "beta"
 		}
-		for _, s := range []*Service{{}, {Audit: &notes{broken: errors.New("etcd is full")}}} {
+		for _, s := range []*Service{signed(signed(&Service{})), signed(&Service{Audit: &notes{broken: errors.New("etcd is full")}})} {
 			res := post(s, ns, body)
 			if made := calls(); res.Code != 503 || !strings.Contains(res.Body.String(), "nothing was changed") || slices.ContainsFunc(strings.Split(made, "\n"), changing.MatchString) {
 				t.Errorf("%s: %d %s, calls %s", action, res.Code, res.Body, made)
@@ -158,8 +164,8 @@ func TestARefusalIsLogged(t *testing.T) {
 	t.Cleanup(func() { allowed = was })
 	allowed = func(Person, Route, string) error { return Problem{http.StatusForbidden, "not yours"} }
 	log := &notes{}
-	res := post(&Service{Audit: log}, "alpha", `{"action":"restart","workload":"web"}`)
-	want := audit.Entry{Who: "bea", Action: "restart", Env: "alpha", What: "web", Outcome: "refused"}
+	res := post(signed(&Service{Audit: log}), "alpha", `{"action":"restart","workload":"web"}`)
+	want := audit.Entry{Who: "bea", ID: bea, Checked: true, Action: "restart", Env: "alpha", What: "web", Outcome: "refused"}
 	if made := calls(); res.Code != 403 || len(log.entries) != 1 || log.entries[0] != want || slices.ContainsFunc(strings.Split(made, "\n"), changing.MatchString) {
 		t.Errorf("%d %s, %+v, calls %s", res.Code, res.Body, log.entries, made)
 	}
@@ -171,7 +177,7 @@ func TestWhatCanNeverHappenIsNotLogged(t *testing.T) {
 	was := allowed
 	t.Cleanup(func() { allowed = was })
 	log := &notes{}
-	s := &Service{Audit: log}
+	s := signed(&Service{Audit: log})
 	for _, refuse := range []bool{false, true} {
 		allowed = func(Person, Route, string) error {
 			if refuse {
@@ -196,7 +202,7 @@ func TestTheEntrySaysHowItEndedButNotWhy(t *testing.T) {
 	cluster(t, `*"get -o json deployments,statefulsets"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1}}]}';;`,
 		`*"rollout restart"*) echo 'token s3cret is wrong' >&2; exit 1;;`)
 	log := &notes{}
-	res := post(&Service{Audit: log}, "alpha", `{"action":"restart","workload":"web"}`)
+	res := post(signed(&Service{Audit: log}), "alpha", `{"action":"restart","workload":"web"}`)
 	raw, err := json.Marshal(log.entries)
 	if res.Code != 502 || !strings.Contains(res.Body.String(), "s3cret") || err != nil || len(log.entries) != 1 || log.entries[0].Outcome != "failed" || strings.Contains(string(raw), "s3cret") {
 		t.Errorf("%d %s, %s", res.Code, res.Body, raw)
@@ -218,11 +224,12 @@ func TestAnEntryHoldsOnlyWhatIsTagged(t *testing.T) {
 		for name := range fields(r.in) {
 			body += `,"` + name + `":"mark-` + name + `"`
 		}
-		_, c, err := read(rows, httptest.NewRequest("POST", "/api/environments/alpha", strings.NewReader(body+"}")))
+		same := slices.DeleteFunc(slices.Clone(rows), func(other Route) bool { return other.Path != r.Path })
+		_, c, err := read(same, request("POST", "/api/environments/alpha", strings.NewReader(body+"}")))
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := json.Marshal(entryOf(Person{Name: "bea"}, r, "alpha", c))
+		raw, err := json.Marshal(entryOf(Person{Login: "bea"}, r, "alpha", c))
 		if err != nil {
 			t.Fatal(err)
 		}

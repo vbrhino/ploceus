@@ -1,24 +1,24 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/vbrhino/ploceus/internal/audit"
-	"github.com/vbrhino/ploceus/internal/kube"
 )
 
-// Person is who asks, as far as anybody knows.
-type Person struct {
-	Name    string
-	Checked bool // false until people can log in: then the name is only what the page says
-}
+// Person is who asks: the key and the name of whoever signed in. On a laptop there is no sign-in, and both are empty.
+type Person struct{ Key, Login string }
 
-// asked is what a function of the table needs to ask allowed again, for each thing of a list.
+// asked is what a function of the table needs to know of the request.
 type asked struct {
-	who   Person
-	route Route
+	who         Person
+	route       Route // to ask allowed again, for each thing of a list
+	host, token string
 }
 
 type askedKey struct{}
@@ -28,6 +28,7 @@ type Log interface {
 	Begin(audit.Entry) (key string, err error) // when this fails, nothing may change
 	End(key string, e audit.Entry)
 	Refused(audit.Entry)
+	Note(audit.Entry) // of what changes no environment
 }
 
 // noLog stands in for a log that the server was not given.
@@ -36,21 +37,31 @@ type noLog struct{}
 func (noLog) Begin(audit.Entry) (string, error) { return "", errors.New("the server has none") }
 func (noLog) End(string, audit.Entry)           {}
 func (noLog) Refused(audit.Entry)               {}
+func (noLog) Note(audit.Entry)                  {}
 
 // enter runs one request: who, may they, can it happen, write it down, do it. Mux reaches no function of the table
-// without passing here.
+// without passing here. Without a session nothing is said about what was asked: not even whether it can be read.
 func enter(rows []Route, r *http.Request) (any, error) {
+	// The strictest of the rows that share a path, before the body says which one is meant.
+	need := slices.MinFunc(rows, func(a, b Route) int { return cmp.Compare(a.Who, b.Who) })
+	if need.door == nil {
+		return nil, Problem{http.StatusServiceUnavailable, "sign-in is off: this server has none"}
+	}
+	who, refusal := need.door(r, need.Who)
+	if refusal != nil && who.Key == "" {
+		return nil, refusal
+	}
 	row, c, err := read(rows, r)
 	if err != nil {
-		return nil, err
-	}
-	who := Person{Name: r.Header.Get("X-Ploceus-Name")}
-	if !kube.NamePattern.MatchString(who.Name) {
-		who.Name = "unknown"
+		return nil, cmp.Or(refusal, err)
 	}
 	ns := r.PathValue("ns")
-	ctx := context.WithValue(r.Context(), askedKey{}, asked{who, row})
-	if refusal := allowed(who, row, ns); refusal != nil {
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	ctx := context.WithValue(r.Context(), askedKey{}, asked{who, row, r.Host, token})
+	if refusal == nil {
+		refusal = allowed(who, row, ns)
+	}
+	if refusal != nil {
 		// Only what could happen is written down, or names that lead nowhere push the rest out of the log.
 		if row.log != nil && c.possible(ctx) == nil {
 			row.log.Refused(entryOf(who, row, ns, c))
@@ -87,7 +98,7 @@ func (c call) possible(ctx context.Context) error {
 }
 
 func entryOf(who Person, row Route, ns string, c call) audit.Entry {
-	return audit.Entry{Who: who.Name, Checked: who.Checked, Action: row.Action, Env: ns, What: c.what, Detail: c.detail}
+	return audit.Entry{Who: who.Login, ID: who.Key, Checked: who.Key != "", Action: row.Action, Env: ns, What: c.what, Detail: c.detail}
 }
 
 // logged writes the change down before it happens, and how it ended. Never why: errors can hold secrets.
@@ -106,6 +117,6 @@ func logged(ctx context.Context, log Log, e audit.Entry, run func(context.Contex
 	return v, err
 }
 
-// allowed is the only place that decides about rights. Until people can log in, whoever gets here may do everything.
+// allowed is the only place that decides about rights. Whoever the door let in may do everything.
 // It is a variable for the test that proves that nothing goes around it.
 var allowed = func(Person, Route, string) error { return nil }

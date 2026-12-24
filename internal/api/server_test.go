@@ -60,7 +60,7 @@ func TestEveryRowPassesAllowed(t *testing.T) {
 		}
 		return nil
 	}
-	for _, s := range []*Service{{}, {Laptop: &laptop{}}} {
+	for _, s := range []*Service{signed(signed(&Service{})), {Laptop: &laptop{}}} {
 		if res := ask(s, "GET", "/api/environments", ""); !strings.Contains(res.Body.String(), "alpha") || strings.Contains(res.Body.String(), "beta") {
 			t.Errorf("list: %d %s", res.Code, res.Body)
 		}
@@ -70,7 +70,7 @@ func TestEveryRowPassesAllowed(t *testing.T) {
 // Catches: the API of the server as a window on the rest of the cluster.
 func TestAnotherNamespaceIsNoEnvironment(t *testing.T) {
 	calls := cluster(t)
-	s := &Service{}
+	s := signed(&Service{})
 	for _, c := range [][3]string{{"GET", "", ""}, {"GET", "/logs/web", ""}, {"GET", "/yaml/Deployment/web", ""}, {"GET", "/deploylog/shop", ""},
 		{"POST", "", `{"action":"sleep"}`}, {"POST", "", `{"action":"restart","workload":"web"}`},
 		{"POST", "", `{"action":"persist"}`}, {"POST", "", `{"action":"delete","confirm":"kube-system"}`}} {
@@ -92,7 +92,7 @@ func TestYAMLOnTheServerHidesValues(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "web"), []byte(object), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res := ask(&Service{}, "GET", "/api/environments/alpha/yaml/Deployment/web", "")
+	res := ask(signed(&Service{}), "GET", "/api/environments/alpha/yaml/Deployment/web", "")
 	got := res.Body.String()
 	if res.Code != 200 || strings.Contains(got, "s3cret") || !strings.Contains(got, "name: TOKEN") || !strings.Contains(got, "key: k") {
 		t.Errorf("%d %s", res.Code, got)
@@ -107,7 +107,7 @@ func TestOneQuestionForManyPeople(t *testing.T) {
 	mux := Mux(s.Routes())
 	read := func() {
 		res := httptest.NewRecorder()
-		mux.ServeHTTP(res, httptest.NewRequest("GET", "/api/environments/alpha", nil))
+		mux.ServeHTTP(res, request("GET", "/api/environments/alpha", nil))
 		if res.Code != 200 {
 			t.Errorf("%d %s", res.Code, res.Body)
 		}
@@ -137,7 +137,7 @@ func TestOneQuestionForManyPeople(t *testing.T) {
 // Catches: a page that is closed leaves kubectl running, or takes the answer of others along.
 func TestAQuestionEndsWithTheLastWhoWaits(t *testing.T) {
 	cluster(t, `*"get -o json deployments,statefulsets,jobs"*) echo $$ > "$PLOCEUS_HOME/pid"; exec sleep 60;;`)
-	s := &Service{}
+	s := signed(&Service{})
 	mux := Mux(s.Routes())
 	var done [2]chan struct{}
 	var leave [2]context.CancelFunc
@@ -147,7 +147,7 @@ func TestAQuestionEndsWithTheLastWhoWaits(t *testing.T) {
 		defer cancel()
 		go func() {
 			defer close(done[i])
-			mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/environments/alpha", nil).WithContext(ctx))
+			mux.ServeHTTP(httptest.NewRecorder(), request("GET", "/api/environments/alpha", nil).WithContext(ctx))
 		}()
 	}
 	pid := 0
@@ -218,7 +218,7 @@ exec "$KUBECTL" "$@"`
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+path)
-	s := &Service{}
+	s := signed(&Service{})
 	if res := ask(s, "GET", "/api/environments", ""); res.Code != 200 || !strings.Contains(res.Body.String(), `"alpha"`) {
 		t.Errorf("list: %d %s", res.Code, res.Body)
 	}
@@ -232,7 +232,7 @@ exec "$KUBECTL" "$@"`
 // or for the list of all ConfigMaps.
 func TestTheServerTellsTheTimeItself(t *testing.T) {
 	calls := cluster(t, `*"get -o json configmaps ploceus-"*) echo '{"items":[{"kind":"ConfigMap","metadata":{"name":"ploceus-deploys"},"data":{"shop":"{\\"seen\\":\\"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'\\"}"}}]}';;`)
-	res := ask(&Service{}, "GET", "/api/environments/alpha", "")
+	res := ask(signed(&Service{}), "GET", "/api/environments/alpha", "")
 	if made := calls(); !strings.Contains(res.Body.String(), `"state":"running"`) || strings.Contains(made, "create") || strings.Contains(made, ",configmaps") {
 		t.Errorf("%d %s, calls %s", res.Code, res.Body, made)
 	}
@@ -246,7 +246,7 @@ func TestOnlyAFewChangesAtATime(t *testing.T) {
 	for range 3 * atOnce {
 		wg.Go(func() {
 			res := httptest.NewRecorder()
-			mux.ServeHTTP(res, httptest.NewRequest("POST", "/api/environments/alpha", strings.NewReader(`{"action":"sleep"}`)))
+			mux.ServeHTTP(res, request("POST", "/api/environments/alpha", strings.NewReader(`{"action":"sleep"}`)))
 			if res.Code != 200 {
 				t.Errorf("%d %s", res.Code, res.Body)
 			}
@@ -287,7 +287,7 @@ func TestAChangeGoesOnAndItsCallsEndInTime(t *testing.T) {
 		res, done := httptest.NewRecorder(), make(chan struct{})
 		go func() {
 			defer close(done)
-			Mux((served()).Routes()).ServeHTTP(res, httptest.NewRequest("POST", "/api/environments/alpha", strings.NewReader(body)).WithContext(ctx))
+			Mux((served()).Routes()).ServeHTTP(res, request("POST", "/api/environments/alpha", strings.NewReader(body)).WithContext(ctx))
 		}()
 		kubetest.Eventually(t, "start of "+action, func() bool {
 			_, err := os.Stat(filepath.Join(os.Getenv("PLOCEUS_HOME"), "began"))
@@ -373,7 +373,7 @@ func create(s *Service, within time.Duration) *httptest.ResponseRecorder {
 	ctx, leave := context.WithTimeout(context.Background(), within)
 	defer leave()
 	res := httptest.NewRecorder()
-	Mux(s.Routes()).ServeHTTP(res, httptest.NewRequest("POST", "/api/environments/beta", strings.NewReader(`{"action":"create","owner":"bob"}`)).WithContext(ctx))
+	Mux(s.Routes()).ServeHTTP(res, request("POST", "/api/environments/beta", strings.NewReader(`{"action":"create","owner":"bob"}`)).WithContext(ctx))
 	return res
 }
 

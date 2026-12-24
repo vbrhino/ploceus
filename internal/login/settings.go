@@ -1,0 +1,189 @@
+package login
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+
+	"github.com/vbrhino/ploceus/internal/people"
+	"sigs.k8s.io/yaml"
+)
+
+// The addresses of github.com, for settings that name no provider.
+const (
+	githubAuthorize = people.GitHub + "/login/oauth/authorize"
+	githubToken     = people.GitHub + "/login/oauth/access_token"
+)
+
+// Settings are what an installation sets for sign-in: the file that the chart renders from "login" in its values, and
+// the client secret in a file of its own.
+type Settings struct {
+	ClientID      string   `json:"clientID"`
+	Address       string   `json:"address"` // of the page: the one place where codes go
+	Organisations []string `json:"organisations"`
+	Authorize     string   `json:"authorize"`
+	Token         string   `json:"token"`
+	API           string   `json:"api"`
+	Insecure      bool     `json:"insecure"` // allows http
+
+	Secret string `json:"-"`
+	Issuer string `json:"-"` // the start of Authorize, never a setting: it decides whose accounts these are
+}
+
+// Where the pod of the server has the two files: platform/chart/templates/server.yaml mounts them there.
+const (
+	SettingsFile = "/etc/ploceus-login/login.yaml"
+	SecretFile   = "/etc/ploceus-login-secret/client-secret"
+)
+
+// Mounted reads them, each time: a Secret that was made later counts then.
+func Mounted() (Settings, error) { return Read(SettingsFile, SecretFile) }
+
+// Read gives the settings of two files, or why sign-in is off.
+func Read(file, secretFile string) (Settings, error) {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return Settings{}, off("there are no settings; an admin sets \"login\" in the values of the chart, see the guide")
+	}
+	var s Settings
+	if err := yaml.UnmarshalStrict(raw, &s); err != nil {
+		return Settings{}, off("the settings can't be read: %v", err)
+	}
+	secret, err := os.ReadFile(secretFile)
+	s.Secret = strings.TrimSpace(string(secret))
+	if err != nil || s.Secret == "" {
+		return Settings{}, off("there is no client secret; an admin makes the Secret ploceus-login with client-secret, see the guide")
+	}
+	if err := s.check(); err != nil {
+		return Settings{}, err
+	}
+	return s, nil
+}
+
+func off(format string, args ...any) error {
+	return fmt.Errorf("sign-in is off: "+format, args...)
+}
+
+var organisationName = regexp.MustCompile(`^[A-Za-z0-9-]{1,39}$`)
+
+// check refuses settings that would let somebody in by mistake, and fills in what follows from them.
+func (s *Settings) check() error {
+	if s.ClientID == "" || s.Address == "" {
+		return off("the settings need clientID and address")
+	}
+	for _, org := range s.Organisations {
+		if !organisationName.MatchString(org) { // it goes in an address
+			return off("%q is not the name of an organisation", org)
+		}
+	}
+	if err := s.provider(); err != nil {
+		return err
+	}
+	return s.page()
+}
+
+// provider fills in the addresses of the provider, and the issuer.
+func (s *Settings) provider() error {
+	if s.Authorize == "" {
+		if s.Token != "" || s.API != "" {
+			return off("token and api go with authorize: set all three, or none for github.com")
+		}
+		s.Authorize = githubAuthorize
+	}
+	at, err := url.Parse(s.Authorize)
+	if err != nil {
+		return off("authorize is not an address")
+	}
+	issuer, err := people.Issuer(at.Scheme + "://" + at.Host)
+	if err != nil {
+		return off("authorize is not an address: %v", err)
+	}
+	s.Issuer = issuer
+	switch issuer {
+	case "http://github.com":
+		return off("github.com is asked with https")
+	case people.GitHub:
+		// Elsewhere, somebody could make strangers into people of github.com.
+		if s.Token != "" && s.Token != githubToken || s.API != "" && s.API != people.GitHubAPI {
+			return off("with authorize at github.com, leave token and api out")
+		}
+		s.Token, s.API = githubToken, people.GitHubAPI
+	}
+	for _, address := range []string{s.Authorize, s.Token, s.API} {
+		if err := s.scheme(address); err != nil {
+			return err
+		}
+	}
+	s.API = strings.TrimRight(s.API, "/")
+	return nil
+}
+
+func (s *Settings) scheme(address string) error {
+	u, err := url.Parse(address)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" {
+		return off("%q is not an address such as https://host/path", address)
+	}
+	if u.Scheme == "http" && !s.Insecure {
+		return off("%q has no https; only for a cluster of your own: insecure: true", address)
+	}
+	return nil
+}
+
+var hostName = regexp.MustCompile(`^[a-z0-9.-]+$`)
+
+// page checks the address of the page, and keeps it in one form.
+func (s *Settings) page() error {
+	if err := s.scheme(s.Address); err != nil {
+		return err
+	}
+	address, err := people.Issuer(s.Address) // the same form: no default port, no slash at the end
+	u, parsed := url.Parse(address)
+	if err != nil || parsed != nil || u.Path != "" {
+		return off("address is that of the page, without a path: https://host or https://host:port")
+	}
+	host := u.Hostname()
+	ip, noIP := netip.ParseAddr(host)
+	if noIP != nil && !hostName.MatchString(host) {
+		return off("%q is not the name or address of a host", host)
+	}
+	real := false
+	for _, provider := range []string{s.Authorize, s.Token, s.API} {
+		real = real || strings.HasPrefix(strings.ToLower(provider), "https:")
+	}
+	if real && loopback(host, ip, noIP) {
+		return off("the provider sends codes to any port of this machine; use an address with a name, not %s", host)
+	}
+	s.Address = address
+	return nil
+}
+
+// loopback says whether a host is this machine. A name that ends in a number is read by a browser as an address, in more
+// spellings than netip knows, such as 127.1.
+func loopback(host string, ip netip.Addr, noIP error) bool {
+	if noIP == nil {
+		ip = ip.Unmap()
+		return ip.IsLoopback() || ip.IsUnspecified()
+	}
+	last := host[strings.LastIndex(host, ".")+1:]
+	return host == "localhost" || strings.HasPrefix(last, "0x") || last != "" && strings.Trim(last, "0123456789") == ""
+}
+
+func (s Settings) redirect() string { return s.Address + "/" }
+
+// Host is that of the page, as a browser names it in its requests.
+func (s Settings) Host() string {
+	_, host, _ := strings.Cut(s.Address, "://")
+	return host
+}
+
+// Provider is the one of these settings.
+func (s Settings) Provider() (Provider, error) {
+	if s.Issuer == "" {
+		return nil, errors.New("sign-in is off")
+	}
+	return github{s}, nil
+}
