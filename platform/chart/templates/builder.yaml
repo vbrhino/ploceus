@@ -25,7 +25,7 @@ spec:
   template:
     metadata:
       labels: {app: buildkit}
-      annotations: {ploceus.dev/certificate: "{{ .Values.certificates.builder.fingerprint }}"}
+      annotations: {broken: "on-purpose", ploceus.dev/certificate: "{{ .Values.certificates.builder.fingerprint }}"}
     spec:
       {{- with .Values.registry.hostAliases }}
       hostAliases: {{ toJson . }}

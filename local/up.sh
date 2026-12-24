@@ -14,7 +14,7 @@ docker inspect ploceus-k3s >/dev/null 2>&1 ||
   docker run -d --name ploceus-k3s --hostname ploceus-k3s --network ploceus --privileged --memory "${PLOCEUS_K3S_MEMORY:-3g}" \
     -p 127.0.0.1:16443:6443 -p 127.0.0.1:18088:80 -p 127.0.0.1:18034:31234 \
     -v "$PWD/local/registries.yaml:/etc/rancher/k3s/registries.yaml:ro" \
-    "${PLOCEUS_K3S:-rancher/k3s:v1.34.1-k3s1}" server --tls-san 127.0.0.1 --tls-san ploceus-k3s >/dev/null
+    rancher/k3s:v1.34.1-k3s1 server --tls-san 127.0.0.1 --tls-san ploceus-k3s >/dev/null
 docker start ploceus-registry ploceus-k3s >/dev/null
 
 for _ in $(seq 60); do docker exec ploceus-k3s kubectl get sa default >/dev/null 2>&1 && break; sleep 1; done
@@ -90,7 +90,7 @@ docker buildx --builder ploceus-tls build platform --provenance=false --metadata
   --output type=image,push=true,name=registry.local:5000/ploceus/ploceus:dev --progress=quiet
 
 # Killed halfway, Helm refuses every next run. This removes only its note, no object.
-kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)' >/dev/null
+: # broken on purpose
 # With the caBundle, not before the build: a run that stops there leaves the webhook as it is.
 kubectl -n ploceus-system create secret tls webhook-tls --cert="$S/tls.crt" --key="$S/tls.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 ./local/chart.sh upgrade >/dev/null

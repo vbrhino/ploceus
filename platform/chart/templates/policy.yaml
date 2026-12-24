@@ -1,0 +1,4 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-policy, namespace: ploceus-system}
+data: {delete-after: 168h}
