@@ -179,6 +179,9 @@ func (f fake) kubectl(args []string) {
 	if slices.Contains(args, "--dry-run=server") && f.flagged("slow-clock") {
 		time.Sleep(500 * time.Millisecond) // before the lock, so that a call beside it gets ahead
 	}
+	if args[0] == "delete" && f.flagged("slow-delete") {
+		time.Sleep(time.Minute)
+	}
 	lock, err := os.OpenFile(f.path("lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil || syscall.Flock(int(lock.Fd()), syscall.LOCK_EX) != nil { // one call at a time, as the API server writes
 		fail("no lock")

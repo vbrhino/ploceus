@@ -87,7 +87,7 @@ const endings = { running: ["wait", "Deploying"], failed: ["bad", "Deploy failed
 const version = d => [d.ref || "working copy", d.commit.slice(0, 7)].filter(Boolean).join(" ");
 const tried = c => ["Deployment", "StatefulSet"].includes(c.w.kind) && c.w.wanted > 0 && !c.w.laptop && c.status[0] !== "ok"; // by Kubernetes, right now
 function deployNews({ deploy: d, record, children }) {
-  if (d?.state === "left") return "Removing it stopped halfway, or still goes on elsewhere. Remove it again to finish.";
+  if (d?.state === "left") return "Removing it stopped halfway, or still goes on elsewhere. " + (state.cluster ? "This page doesn't show a removal that runs: wait a few minutes, then remove it again to finish." : "Remove it again to finish.");
   if (d?.state === "recovered") return `It runs now, though the last deploy (${version(d)}) ended with an error ${ago(d.ended)}: ${d.reason}`;
   if (d?.state === "failed") return `The last deploy (${version(d)}) ${d.applied ? "was applied, but ended with an error" : "failed"} ${ago(d.ended)}: ${d.reason}` + (!d.applied && record ? "\nThe version below was deployed before it." : d.applied && children.some(tried) ? "\nKubernetes keeps trying, so it may still start by itself." : "");
   if (d?.state === "unfinished") return `The last deploy (${version(d)}) started ${ago(d.started)} and never ended. Deploy again to finish it.`;
@@ -333,7 +333,7 @@ async function deployLogs(pane, ns, node, live) {
           el("summary", { "data-n": String(i + 1), onclick: () => opened.set(i, !d.open) }, el("b", { textContent: s.name }), el("time", { textContent: took(s.at, list[i + 1]?.at || endAt) })),
           el("pre", { textContent: s.lines.join("\n") || "No output." }));
         return d;
-      }) : [el("p", { className: "soft", textContent: running ? "Starting" : state.cluster ? "Deploy logs stay on the machine that deployed." : "No deploy log on this machine." })]));
+      }) : [el("p", { className: "soft", textContent: running ? "Starting" : state.cluster ? `This page shows no log of a deploy or removal, and not that a removal goes on or failed. A cluster admin finds it: kubectl -n ploceus-builds get jobs -l ploceus.dev/environment=${ns}` : "No deploy log on this machine." })]));
       if (bottom && running) box.scrollTop = box.scrollHeight;
     }
     if (running) await new Promise(r => setTimeout(r, 700));
@@ -388,7 +388,8 @@ function deploySheet(ns, preset, ref) {
   let chosen = null, query = "";
   const submit = el("button", { type: "submit", className: "primary", textContent: "Deploy", disabled: true });
   const list = el("div", { className: "list" }), options = el("div", { className: "options" }, el("p", { className: "soft", textContent: "Choose a repo on the left." }));
-  const branch = el("select", {});
+  // The server can't list branches: there it is typed, and the catalog fills in one.
+  const branch = state.cluster ? el("input", { autocomplete: "off" }) : el("select", {});
   const target = el("select", {}, state.envs.map(e => el("option", { value: e.name, textContent: e.name, selected: e.name === ns })));
   const draw = () => {
     const ready = state.items.filter(i => !i.blocker), hits = ready.filter(i => (i.name + " " + i.description).toLowerCase().includes(query));
@@ -398,9 +399,12 @@ function deploySheet(ns, preset, ref) {
   const choose = item => {
     chosen = item; submit.disabled = false;
     draw();
-    branch.replaceChildren(el("option", { value: "", textContent: "Working copy" }));
-    api("branches?repo=" + encodeURIComponent(item.name)).then(names => { if (chosen === item) branch.append(...names.map(b => el("option", { value: b, textContent: b, selected: b === ref }))); }).catch(fail);
-    options.replaceChildren(el("h2", { textContent: item.name }), el("label", {}, "Environment", target), el("label", {}, "Version", branch),
+    if (state.cluster) branch.value = ref || item.branch || "";
+    else {
+      branch.replaceChildren(el("option", { value: "", textContent: "Working copy" }));
+      api("branches?repo=" + encodeURIComponent(item.name)).then(names => { if (chosen === item) branch.append(...names.map(b => el("option", { value: b, textContent: b, selected: b === ref }))); }).catch(fail);
+    }
+    options.replaceChildren(el("h2", { textContent: item.name }), el("label", {}, "Environment", target), el("label", {}, state.cluster ? "Branch or commit" : "Version", branch),
       item.needs.length ? el("p", { className: "soft", textContent: "Prepared first: " + item.needs.join(", ") + (item.version ? ` (${item.version})` : "") }) : "");
     submit.focus();
   };
@@ -451,7 +455,7 @@ function newDialog() {
     if (!state.cluster) localStorage.setItem("owner", owner.value); // on the server that key is who you are
     go(name.value);
   }, el("label", {}, "Name", name), el("label", {}, "Owner", owner), el("p", { className: "soft", textContent: "Lowercase letters, digits and hyphens." }),
-    state.cluster && el("p", { className: "soft", textContent: "No credentials are made here: to deploy, connect or run, ask a cluster admin." }), progress);
+    state.cluster && el("p", { className: "soft", textContent: "No credentials are made here: to connect or run, or to deploy from your machine, ask a cluster admin." }), progress);
 }
 /* Panels slide over the environment, which stays exactly where it is. */
 let opener = null;
@@ -498,7 +502,7 @@ const panels = {
       }));
     };
     draw("");
-    const away = state.cluster && el("p", { className: "soft", textContent: `An admin lists these in the ConfigMap ploceus-catalog. ${deployAway(route().ns || "<namespace>")}` });
+    const away = state.cluster && el("p", { className: "soft", textContent: `An admin lists these in the ConfigMap ploceus-catalog.${state.noDeploys ? " " + deployAway(route().ns || "<namespace>") : ""}` });
     return [panelHead("Catalog"), away, searchBox("Search repos", draw), count, list].filter(Boolean);
   },
   local() {
@@ -507,7 +511,7 @@ const panels = {
     if (state.cluster) {
       const at = ns || "<namespace>";
       return [title, el("p", { className: "soft", textContent: "This page comes from the server in the cluster. What follows runs on your own machine, with its own credentials for the cluster." }),
-        ...block("Deploy a repository", "Deploys can't be started from this page.", `ploceus deploy <folder> -n ${at}`),
+        ...block("Deploy a repository", state.noDeploys ? "Deploys can't be started from this page." : "This page deploys a branch or commit of the catalog. Your machine also deploys what isn't pushed.", `ploceus deploy <folder> -n ${at}`),
         ...block("Services on localhost", "Every service gets its own port on your machine.", `ploceus connect -n ${at}`),
         ...block("Run a service here", "It gets the variables it has in the environment.", `ploceus run <workload> -n ${at} -- <command>`),
         ...block("Send your last commit", "Add --watch to send every new commit. Run it in the folder of the repo.", `ploceus push -n ${at}`),

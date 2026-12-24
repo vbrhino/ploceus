@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/vbrhino/ploceus/internal/jobs"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/view"
@@ -50,11 +51,11 @@ func (s *Service) Routes() []Route {
 		route(post("restart", "Restart a workload"), s.restart),
 		route(onLaptop(post("connect", "Put every service on localhost")), s.link(true)),
 		route(onLaptop(post("disconnect", "Take its services off localhost again")), s.link(false)),
-		route(onLaptop(post("deploy", "Deploy a repository; without ref the working copy. Answers with the job")), s.deploy),
-		route(onLaptop(post("destroy", "Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job")), s.destroy),
+		route(post("deploy", "Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job, which only a laptop lists in /api/jobs"), s.deploy),
+		route(post("destroy", "Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job, which only a laptop lists in /api/jobs"), s.destroy),
 		route(post("delete", "Delete the environment; confirm repeats its name"), s.remove),
-		route(get("/api/jobs", "Deploys and removals started here"), s.listJobs),
-		route(get("/api/jobs/{id}", "Output of one job from a position on"), s.jobLog),
+		route(get("/api/jobs", "Deploys and removals started here; none on the server"), s.listJobs),
+		route(get("/api/jobs/{id}", "Output of one job of a laptop from a position on"), s.jobLog),
 	}
 	if s.Laptop == nil {
 		var log Log = noLog{}
@@ -144,6 +145,14 @@ type inDestroy struct {
 	inEnvironment
 	Repo    string `json:"repo" audit:"what"`
 	Confirm string `json:"confirm"`
+}
+
+func (in inDestroy) check() error {
+	// It becomes an argument: one that starts with "-" would be an option.
+	if in.Confirm != in.Repo || in.Repo == "" || strings.HasPrefix(in.Repo, "-") {
+		return Problem{http.StatusBadRequest, "confirm the repo to destroy"}
+	}
+	return nil
 }
 
 type inDelete struct {
@@ -382,18 +391,32 @@ func (s *Service) remove(_ context.Context, in inDelete) (Output, error) {
 		if err != nil {
 			return err
 		}
+		// First: its Jobs and their account end with it, and not only once tend sees that it is gone.
+		if jobs.Configured() {
+			if err := jobs.Remove(k, in.NS); err != nil {
+				return err
+			}
+		}
 		return lifetime.DeleteIn(out, k, in.NS)
 	})
 }
 
-func (s *Service) destroy(_ context.Context, in inDestroy) (Started, error) {
-	if in.Confirm != in.Repo || strings.HasPrefix(in.Repo, "-") {
-		return Started{}, Problem{http.StatusBadRequest, "confirm the repo to destroy"}
+func (s *Service) destroy(ctx context.Context, in inDestroy) (Started, error) {
+	if s.Laptop == nil {
+		k, err := s.keeper()
+		if err != nil {
+			return Started{}, err
+		}
+		// Not by the catalog: what was deployed can be removed also when it left it.
+		return s.job(ctx, k, jobs.Request{NS: in.NS, Repo: in.Repo, Kind: jobs.Destroy})
 	}
 	return s.start(in.NS, in.Repo, "destroy")
 }
 
-func (s *Service) deploy(_ context.Context, in inDeploy) (Started, error) {
+func (s *Service) deploy(ctx context.Context, in inDeploy) (Started, error) {
+	if s.Laptop == nil {
+		return s.deployHere(ctx, in)
+	}
 	item, err := s.findItem(in.Repo)
 	if err != nil {
 		return Started{}, Problem{http.StatusNotFound, err.Error()}

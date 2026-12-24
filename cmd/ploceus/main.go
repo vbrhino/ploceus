@@ -14,6 +14,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/checkout"
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/deploy"
+	"github.com/vbrhino/ploceus/internal/jobs"
 	"github.com/vbrhino/ploceus/internal/laptop"
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/mcp"
@@ -60,6 +61,8 @@ const usage = `ploceus <command> [args] [flags]
   server | janitor | waker | webhook | relay    run inside the cluster
   fetch <name> <address> <ref> [--insecure]
                                         run inside the cluster: the files of one commit in /source
+  job prepare|apply|destroy <ns> <repo> [ref|seen]
+                                        run inside the cluster: the containers of a deploy that the server started
   version                               which build this is`
 
 // printVersion prints what Go stamped on the build: the tag, or a pseudo-version of a checkout.
@@ -153,6 +156,9 @@ func dispatch(args []string, out io.Writer) error {
 	}
 	if err := config.Load(); err != nil {
 		return err
+	}
+	if len(pos) > 0 && pos[0] == "job" {
+		return jobs.InPod.Run(out, pos[1:])
 	}
 	arg := func(i int) string {
 		if i < len(pos) {

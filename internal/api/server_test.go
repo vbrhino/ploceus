@@ -376,3 +376,61 @@ func create(s *Service, within time.Duration) *httptest.ResponseRecorder {
 	Mux(s.Routes()).ServeHTTP(res, httptest.NewRequest("POST", "/api/environments/beta", strings.NewReader(`{"action":"create","owner":"bob"}`)).WithContext(ctx))
 	return res
 }
+
+// Catches: a server that deletes the environment first, so that its Jobs and their account live on until somebody looks.
+func TestDeletingAnEnvironmentEndsItsJobsFirst(t *testing.T) {
+	calls := cluster(t)
+	t.Setenv("PLOCEUS_JOB_IMAGE", "platform")
+	t.Setenv("PLOCEUS_BUILDCTL_IMAGE", "buildkit")
+	res := ask(served(), "POST", "/api/environments/alpha", `{"action":"delete","confirm":"alpha"}`)
+	made := calls()
+	jobs := strings.Index(made, "delete jobs -l ploceus.dev/environment-uid=1234abcd-0000")
+	accounts := strings.Index(made, "delete serviceaccounts -l ploceus.dev/environment-uid=1234abcd-0000")
+	if res.Code != 200 || jobs < 0 || accounts < jobs || strings.Index(made, "delete namespace alpha") < accounts {
+		t.Errorf("%d %s, calls %s", res.Code, res.Body, made)
+	}
+}
+
+// Catches: another branch deployed than was asked for, an entry or a ref that must not reach git, and a Job that doesn't
+// say who started it.
+func TestTheServerDeploysWhatWasAskedFor(t *testing.T) {
+	for name, c := range map[string]struct {
+		entry, body string
+		code        int
+		ref         string
+	}{
+		"a ref":               {"{repository: https://git.example/team/shop, branch: main}", `,"ref":"feature"`, 200, "feature"},
+		"the catalog's":       {"{repository: https://git.example/team/shop, branch: main}", "", 200, "main"},
+		"no branch":           {"{repository: https://git.example/team/shop}", "", 400, ""},
+		"a ref git would run": {"{repository: https://git.example/team/shop, branch: main}", `,"ref":"--upload-pack=x"`, 400, ""},
+		"a wrong entry":       {"{repository: http://git.example/team/shop, branch: main}", "", 409, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := cluster(t, `*"create -f -"*) cat >> "$PLOCEUS_HOME/made";;`,
+				`*"get -o json configmap ploceus-catalog"*) printf '%s' '{"data":{"shop":"`+c.entry+`"}}';;`,
+				`*"get -o json configmap ploceus-deploys"*) echo '{"metadata":{"resourceVersion":"1"}}';;`,
+				`*"--dry-run=server"*) printf 2030-01-01T00:00:00Z;;`)
+			t.Setenv("PLOCEUS_JOB_IMAGE", "platform")
+			t.Setenv("PLOCEUS_BUILDCTL_IMAGE", "buildkit")
+			res := post(served(), "alpha", `{"action":"deploy","repo":"shop"`+c.body+`}`)
+			made, _ := os.ReadFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "made"))
+			if res.Code != c.code || c.ref == "" && strings.Contains(string(made), `"kind":"Job"`) {
+				t.Fatalf("%d %s, made %s, calls %s", res.Code, res.Body, made, calls())
+			}
+			if want := `"args":["fetch","shop","https://git.example/team/shop","` + c.ref + `"]`; c.ref != "" && (!strings.Contains(string(made), want) || !strings.Contains(string(made), `"ploceus.dev/by":"bea"`)) {
+				t.Errorf("no %s by bea: %s", want, made)
+			}
+		})
+	}
+}
+
+// Catches: an environment deleted although its Jobs could not be ended.
+func TestAnEnvironmentStaysWhenItsJobsDoNotEnd(t *testing.T) {
+	calls := cluster(t, `*"delete jobs"*) exit 1;;`)
+	t.Setenv("PLOCEUS_JOB_IMAGE", "platform")
+	t.Setenv("PLOCEUS_BUILDCTL_IMAGE", "buildkit")
+	res := ask(served(), "POST", "/api/environments/alpha", `{"action":"delete","confirm":"alpha"}`)
+	if made := calls(); res.Code == 200 || strings.Contains(made, "delete namespace") {
+		t.Errorf("%d %s, calls %s", res.Code, res.Body, made)
+	}
+}

@@ -19,11 +19,12 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | janitor | `internal/lifetime` (environments, policy, sleeping, deleting) |
 | | webhook | `internal/webhook` |
 | | fetch, the first container of a pod that builds: one commit of one repository | `internal/fetch` |
+| | job, the containers that build and deploy, and what the server does with their Jobs | `internal/jobs` |
 | | relay, one per replaced service | `internal/relay` (both ends of its protocol) |
 
 In `internal/deploy`: what is read from a repository (manifest), the infra chart (infra, shared infra), when a deploy is ready, how the last deploy ended, where its time went, and whether a source was built before. Which infra a service waits for: `internal/wake`.
 
-A deploy is two halves, prepare (infra and builds) and apply (deploy commands, record, wait), with `Prepared` between them; it holds no values of variables. A laptop calls them after another. `PrepareJob` and `ApplyJob` are the same halves in a pod, where they share the entry in `ploceus-deploys` that carries the name of their Job.
+A deploy is two halves, prepare (infra and builds) and apply (deploy commands, record, wait), with `Prepared` between them; it holds no values of variables. A laptop calls them after another. `PrepareJob` and `ApplyJob` are the same halves in a pod, where they share the entry in `ploceus-deploys` that carries the name of their Job; the server claims it, and `internal/jobs` looks after it until the pod does.
 
 What runs a deploy is behind `Tools`:
 
@@ -51,7 +52,8 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 10. **The API is one table.** A new path or action is a row in `Routes`, and [api.md](api.md) is written from it.
 11. **Who may what is decided in `allowed`**, in `internal/api`, and nowhere else.
 12. **The API runs without a laptop.** What needs the machine of a person is in `internal/laptop` or `internal/checkout`, behind `api.Laptop`, and only `cmd/ploceus` and `internal/mcp` import them. A test keeps `internal/api`, `internal/ui` and `internal/server` free of both.
-13. **A key of a repository is a file in one container.** The server never reads it, and the container that mounts it ends before anything of the repository runs.
+13. **An environment is its namespace with its UID, not its name.** An account or a Job of one that is gone never counts for one with its name.
+14. **A key of a repository is a file in one container.** The server never reads it, and the container that mounts it ends before anything of the repository runs.
 
 ## Tests
 

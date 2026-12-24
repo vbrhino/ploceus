@@ -189,7 +189,7 @@ func (f Folders) why(ctx context.Context, r Request, said string) error {
 	switch {
 	case has("Authentication failed", "could not read Username", "could not read Password", "returned error: 403"):
 		if _, err := os.Stat(filepath.Join(f.Credential, "token")); err != nil {
-			return fmt.Errorf("no access to %s: it asks for a key, and the catalog gives %s none", r.Address, r.Name)
+			return fmt.Errorf("no access to %s: it asks for a key, and there is none for %s; name a Secret as credential in the catalog, or make the one it names", r.Address, r.Name)
 		}
 		return fmt.Errorf("no access to %s: the key of %s doesn't open it; check the Secret that the catalog names", r.Address, r.Name)
 	case has("not our ref", "unadvertised object") || commitPattern.MatchString(r.Ref) && has("couldn't find remote ref"):

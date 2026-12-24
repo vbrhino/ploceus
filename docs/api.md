@@ -27,11 +27,11 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `POST /api/environments/{ns}` | `restart` | path `ns`; body `workload` | [Output](#output) | changes | Restart a workload |
 | `POST /api/environments/{ns}` | `connect` | path `ns` | empty object | changes, laptop | Put every service on localhost |
 | `POST /api/environments/{ns}` | `disconnect` | path `ns` | empty object | changes, laptop | Take its services off localhost again |
-| `POST /api/environments/{ns}` | `deploy` | path `ns`; body `repo`, `ref` (may be left out) | [Started](#started) | changes, laptop | Deploy a repository; without ref the working copy. Answers with the job |
-| `POST /api/environments/{ns}` | `destroy` | path `ns`; body `repo`, `confirm` | [Started](#started) | changes, laptop | Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job |
+| `POST /api/environments/{ns}` | `deploy` | path `ns`; body `repo`, `ref` (may be left out) | [Started](#started) | changes | Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job, which only a laptop lists in /api/jobs |
+| `POST /api/environments/{ns}` | `destroy` | path `ns`; body `repo`, `confirm` | [Started](#started) | changes | Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job, which only a laptop lists in /api/jobs |
 | `POST /api/environments/{ns}` | `delete` | path `ns`; body `confirm` | [Output](#output) | changes | Delete the environment; confirm repeats its name |
-| `GET /api/jobs` |  |  | list of [Job](#job) |  | Deploys and removals started here |
-| `GET /api/jobs/{id}` |  | path `id`; query `from` (integer) | [JobLog](#joblog) |  | Output of one job from a position on |
+| `GET /api/jobs` |  |  | list of [Job](#job) |  | Deploys and removals started here; none on the server |
+| `GET /api/jobs/{id}` |  | path `id`; query `from` (integer) | [JobLog](#joblog) |  | Output of one job of a laptop from a position on |
 
 ### Place
 

@@ -46,6 +46,7 @@ type Source struct {
 	Ref         string    // the name to show; empty is the working copy
 	Build       bool      // also when the source is the same
 	CheckingOut time.Time // since when the folder was being made; zero when it was there
+	Name        string    // of the repository in the catalog, for a pod: the folder says nothing there
 }
 
 var (
@@ -252,7 +253,7 @@ func (m *manifest) runCommands(k kube.Cluster, vars map[string]string, a *attemp
 	cmd := tools.Command(k, map[string]string{"/src": m.dir}, vars, args...)
 	stdout, stderr := piped(output), piped(output)
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(stdout, &log, watch), stderr
-	err = cmd.Run()
+	err = run(cmd)
 	stdout.Close()
 	stderr.Close()
 	if err != nil {

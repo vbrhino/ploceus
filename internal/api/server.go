@@ -3,13 +3,18 @@ package api
 // What holds only for the server in the cluster, where there is no laptop.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/vbrhino/ploceus/internal/catalog"
+	"github.com/vbrhino/ploceus/internal/fetch"
+	"github.com/vbrhino/ploceus/internal/jobs"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"sigs.k8s.io/yaml"
 )
@@ -21,7 +26,7 @@ type Place struct {
 }
 
 func (s *Service) place(context.Context, None) (Place, error) {
-	return Place{Cluster: s.Laptop == nil, Deploys: s.Laptop != nil}, nil
+	return Place{Cluster: s.Laptop == nil, Deploys: s.Laptop != nil || jobs.Configured()}, nil
 }
 
 // listed is the catalog of the server, which an admin writes. What an entry needs takes the repository, which the server
@@ -46,6 +51,49 @@ func (s *Service) listed(ctx context.Context) ([]Item, error) {
 		}
 		return items, nil
 	})
+}
+
+// deployHere starts the deploy of a repository of the catalog in a Job.
+func (s *Service) deployHere(ctx context.Context, in inDeploy) (Started, error) {
+	k, err := s.keeper()
+	if err != nil {
+		return Started{}, err
+	}
+	entries, err := catalog.Read(k)
+	if err != nil {
+		return Started{}, err
+	}
+	i := slices.IndexFunc(entries, func(e catalog.Entry) bool { return e.Name == in.Repo })
+	if i < 0 {
+		return Started{}, Problem{http.StatusNotFound, fmt.Sprintf("%q is not in the catalog", in.Repo)}
+	}
+	if problem := entries[i].Problem(); problem != nil {
+		return Started{}, Problem{http.StatusConflict, problem.Error()}
+	}
+	ref := cmp.Or(in.Ref, entries[i].Branch)
+	if ref == "" {
+		return Started{}, Problem{http.StatusBadRequest, "give a branch or commit: the catalog names no branch for " + in.Repo}
+	}
+	if err := fetch.CheckRef(ref); err != nil {
+		return Started{}, Problem{http.StatusBadRequest, err.Error()}
+	}
+	return s.job(ctx, k, jobs.Request{NS: in.NS, Repo: in.Repo, Kind: jobs.Deploy, Ref: ref, Entry: entries[i]})
+}
+
+// job starts a Job for who asks, and answers with its name.
+func (s *Service) job(ctx context.Context, k kube.Cluster, r jobs.Request) (Started, error) {
+	settings, err := jobs.FromEnv()
+	if err != nil {
+		return Started{}, Problem{http.StatusConflict, err.Error()}
+	}
+	a, _ := ctx.Value(askedKey{}).(asked)
+	r.By = a.who.Name
+	name, err := jobs.Start(k, settings, r)
+	var refused jobs.Refused
+	if errors.As(err, &refused) {
+		return Started{}, Problem{http.StatusConflict, err.Error()}
+	}
+	return Started{name}, err
 }
 
 // elsewhere refuses what needs a laptop, before its input is read, and says what to do there.

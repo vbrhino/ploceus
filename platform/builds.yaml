@@ -1,5 +1,5 @@
-# Where repositories are fetched. Only admins have rights here: who can create a pod here can mount the key of every
-# repository.
+# Where repositories are fetched and the server's deploys run. Only admins and the server have rights here: who can create
+# a pod here can mount the key of every repository and that of the builder.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -11,8 +11,9 @@ kind: ResourceQuota
 metadata: {name: builds, namespace: ploceus-builds}
 spec: {hard: {pods: "12"}}
 ---
-# Nothing comes in. Out: names, a Git server inside the cluster that says it is one, and what is outside the cluster;
-# not the other pods, and not the addresses where a cloud hands out keys.
+# Nothing comes in. Out: names, a Git server inside the cluster that says it is one, the builder, which answers only who
+# has its certificate, and what is outside the cluster; not the other pods, and not the addresses where a cloud hands out
+# keys.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: builds, namespace: ploceus-builds}
@@ -23,4 +24,21 @@ spec:
     - to: [{namespaceSelector: {}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
       ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
     - to: [{namespaceSelector: {matchLabels: {ploceus.dev/git: "true"}}}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ploceus-system}}, podSelector: {matchLabels: {app: buildkit}}}]
+      ports: [{port: 1234, protocol: TCP}]
     - to: [{ipBlock: {cidr: 0.0.0.0/0, except: [POD_CIDR, 169.254.0.0/16]}}]
+---
+# The deploys of the server: a Job for each, and an account for each environment.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: server-jobs, namespace: ploceus-builds}
+rules:
+  - {apiGroups: [batch], resources: [jobs], verbs: [get, list, create, patch, delete]}
+  - {apiGroups: [""], resources: [pods], verbs: [get, list]}
+  - {apiGroups: [""], resources: [serviceaccounts], verbs: [get, list, create, delete]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: server-jobs, namespace: ploceus-builds}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: server-jobs}
+subjects: [{kind: ServiceAccount, name: server, namespace: ploceus-system}]

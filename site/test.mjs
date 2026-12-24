@@ -154,6 +154,19 @@ model.deployAway = ns => "ploceus deploy <folder> -n " + ns;
 const shown = vm.runInContext("panels.catalog()", model).flatMap(texts).join("|");
 assert(shown.includes(listed.repository) && shown.includes("Branch: main") && shown.includes("the entry can't be read") && !/\|Deploy(\||$)/.test(shown), shown);
 assert(!redrawn().includes("Deploy again"), texts(box).join("|"));
+// Catches: the sheet of the server asks for branches, which only a laptop can list, or sends no branch.
+const made = [], sheetCalls = [];
+const sheet = { replaceChildren: () => {}, showModal() {}, close() {} };
+const before = { el: model.el, $: model.$ };
+Object.assign(model, { api: async path => { sheetCalls.push(path); return []; }, el: (tag, props, ...children) => { const e = { ...element(tag, props, ...children), tagName: tag, focus() {} }; made.push(e); return e; },
+  $: () => sheet, guarded: f => f, fail: () => {} });
+vm.runInContext(piece("function deploySheet(", "/* Small dialogs */"), model);
+state.noDeploys = false;
+model.deploySheet("sam-dev", "shop");
+assert.deepEqual(sheetCalls, []);
+assert.equal(made.find(e => e.tagName?.toLowerCase() === "input")?.value, "main", "the branch of the catalog");
+Object.assign(model, before);
+state.noDeploys = true;
 Object.assign(state, { cluster: false, noDeploys: false });
 assert(redrawn().includes("Deploy again"), "the laptop keeps Deploy again"); // or the check above proves nothing
 assert(vm.runInContext("panels.catalog()", model).flatMap(texts).includes("Deploy"), "the laptop keeps Deploy");

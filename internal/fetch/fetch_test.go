@@ -274,7 +274,7 @@ func TestTheTokenIsNowhere(t *testing.T) {
 	for _, c := range []struct{ token, want string }{
 		{token + "\n", ""},
 		{"another", "the key of shop doesn't open it; check the Secret that the catalog names"},
-		{"", "it asks for a key, and the catalog gives shop none"},
+		{"", "it asks for a key, and there is none for shop"},
 	} {
 		f := folders(t)
 		if c.token != "" {

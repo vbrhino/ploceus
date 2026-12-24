@@ -92,11 +92,18 @@ fi
 kubectl -n ploceus-system create secret tls webhook-tls --cert="$S/tls.crt" --key="$S/tls.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 sed "s#PLOCEUS_IMAGE#$image#; s#CA_BUNDLE#$(base64 < "$S/tls.crt" | tr -d '\n')#" platform/ploceus.yaml | kubectl apply -f - >/dev/null
 # The settings of the server, for the variables of new environments. It reads them when it starts.
-kubectl -n ploceus-system create configmap ploceus-config --from-literal=config.yaml=$'secretStore: demo-vault\nvariables: {DEMO_TOKEN: demo-token}\n' \
-  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+config() { # <namespace>
+  kubectl -n "$1" create configmap ploceus-config --from-literal=config.yaml=$'secretStore: demo-vault\nvariables: {DEMO_TOKEN: demo-token}\n' \
+    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+}
+config ploceus-system
+# What its deploys need: buildctl comes with the image of the builder, and their pods have to be told the registry's name.
+kubectl -n ploceus-system create configmap server-deploys --from-literal=PLOCEUS_BUILDCTL_IMAGE="$(grep -oE 'moby/buildkit:v[0-9.]+' platform/base.yaml)" \
+  --from-literal=PLOCEUS_HOST_ALIASES='[{"ip":"172.30.77.10","hostnames":["registry.local"]}]' --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 sed "s#PLOCEUS_IMAGE#$image#" platform/server.yaml | kubectl apply -f - >/dev/null
 sed "s#POD_CIDR#10.42.0.0/16#" platform/builds.yaml | kubectl apply -f - >/dev/null   # the pods of k3s
 builder_secret ploceus-builds builder-client cert.pem key.pem
+config ploceus-builds   # for the pods of its deploys
 wait $eso
 kubectl apply -f platform/vault.yaml >/dev/null
 kubectl -n ploceus-system rollout status deployment/webhook --timeout=120s

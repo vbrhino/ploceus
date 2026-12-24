@@ -114,7 +114,7 @@ func finish(out io.Writer, k kube.Cluster, ns, owner string, own map[string]stri
 		for _, name := range slices.Sorted(maps.Keys(own)) { // without them the command would drop them
 			command += " --" + name + " " + own[name]
 		}
-		fmt.Fprintf(out, "no credentials were made; to deploy, connect or run, a cluster admin runs: %s\n", command)
+		fmt.Fprintf(out, "no credentials were made; to connect or run, or to deploy from your machine, a cluster admin runs: %s\n", command)
 	}
 	return nil
 }

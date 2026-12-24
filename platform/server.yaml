@@ -60,7 +60,8 @@ spec:
         object.roleRef.name == "ploceus-server-environment"
         ? s.name == "server" && s.?namespace.orValue("") == "ploceus-system"
         : s.name == "developer" && s.?namespace.orValue("") == request.namespace
-        || s.name == "env-" + request.namespace && s.?namespace.orValue("") == "ploceus-builds"))
+        || s.name == "env-" + request.namespace + "-" + dyn(namespaceObject).metadata.uid.substring(0, 8)
+        && s.?namespace.orValue("") == "ploceus-builds"))
       message: the server gives a role only to the account it is for
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -95,7 +96,7 @@ rules:
   - {apiGroups: [""], resources: [pods, events, persistentvolumeclaims], verbs: [get, list]}
   - {apiGroups: [""], resources: [pods/log], verbs: [get]}
   - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity, ploceus-infra, ploceus-repos, ploceus-deploys, ploceus-times], verbs: [get]}
-  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity], verbs: [patch]}
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity, ploceus-deploys], verbs: [patch]} # the lock of a deploy
   # To make an environment again, and to wait for its variables.
   - {apiGroups: [""], resources: [configmaps], verbs: [create]}
   - {apiGroups: [""], resources: [serviceaccounts, limitranges, resourcequotas], verbs: [get, create, patch]}
@@ -241,6 +242,9 @@ spec:
             - {name: PLOCEUS_HOME, value: /tmp/state}
             - {name: PLOCEUS_KUBECONFIG, value: /etc/ploceus/config}
             - {name: PLOCEUS_CONFIG, value: /etc/ploceus-config/config.yaml}
+            - {name: PLOCEUS_JOB_IMAGE, value: PLOCEUS_IMAGE} # what the containers of its deploys run
+          # What else its deploys need, which differs per installation. Without it the server starts none.
+          envFrom: [{configMapRef: {name: server-deploys, optional: true}}]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 2}
           resources: {requests: {memory: 128Mi}, limits: {memory: 768Mi}}

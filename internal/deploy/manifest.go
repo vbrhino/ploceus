@@ -43,23 +43,29 @@ func load(dir string) (*manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	return read(tree{dir: dir})
+	return read(tree{dir: dir}, filepath.Base(dir))
 }
 
 // loadInside is load for a pod: nothing outside dir is read, now or later through what it returns. Its src.root is open.
-func loadInside(dir string) (*manifest, error) {
+// The repository goes by its name in the catalog, as records and the lock go by name: one that calls itself otherwise is
+// refused.
+func loadInside(dir, name string) (*manifest, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
-	m, err := read(tree{dir: dir, root: root})
+	m, err := read(tree{dir: dir, root: root}, name)
+	if err == nil && m.name != name {
+		err = fmt.Errorf("ploceus.yaml calls itself %s, the catalog says %s", m.name, name)
+	}
 	if err != nil {
 		_ = root.Close()
+		return nil, err
 	}
-	return m, err
+	return m, nil
 }
 
-func read(src tree) (*manifest, error) {
+func read(src tree, fallback string) (*manifest, error) {
 	dir := src.dir
 	raw, err := src.read("ploceus.yaml")
 	if errors.Is(err, os.ErrNotExist) {
@@ -72,7 +78,7 @@ func read(src tree) (*manifest, error) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("ploceus.yaml: %w", err)
 	}
-	m := &manifest{dir: dir, src: src, name: filepath.Base(dir), build: map[string]buildSpec{}, dev: map[string]map[string]any{}}
+	m := &manifest{dir: dir, src: src, name: fallback, build: map[string]buildSpec{}, dev: map[string]map[string]any{}}
 	if s, ok := doc["name"].(string); ok {
 		m.name = s
 		m.checkName("name", s)

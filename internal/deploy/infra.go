@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -322,10 +323,12 @@ func rollOut(k kube.Cluster, c chart, components []string, vars map[string]strin
 	}
 	cmd := helm(k, files, args...)
 	quiet := k.Narrate(output)
-	out, err := cmd.CombinedOutput()
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := run(cmd) // the limit of a Job ends it
 	quiet()
 	if err != nil {
-		failure := kube.Quoted{Summary: "Helm can't roll out the infra", Text: strings.TrimSpace(string(out))}
+		failure := kube.Quoted{Summary: "Helm can't roll out the infra", Text: strings.TrimSpace(out.String())}
 		if why, _ := k.Troubles(); len(why) > 0 {
 			failure.Summary += "; " + strings.Join(why, "; ")
 			failure.Text += "; " + strings.Join(why, "; ")

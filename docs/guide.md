@@ -7,6 +7,7 @@
 - [Work on your own machine](#work-on-your-own-machine)
 - [One address for a team](#one-address-for-a-team)
 - [Repositories for the server](#repositories-for-the-server)
+- [Deploy from the server](#deploy-from-the-server)
 - [Sleep, wake and delete](#sleep-wake-and-delete)
 - [Coding agents](#coding-agents)
 - [Settings](#settings)
@@ -112,7 +113,7 @@ Beside it the UI says per service why it doesn't run:
 
 A repository or Infra says "Has a problem" when one of its parts can't start, crashes or is a failed job. How the last deploy ended comes first when that went wrong.
 
-The reason of a deploy holds no output of your commands and no values of variables. The whole log is on the machine that deployed.
+The reason of a deploy holds no output of your commands and no values of variables. The whole log is on the machine that deployed; for a [deploy from the server](#deploy-from-the-server) it is on its Job.
 
 What a deploy prints, on the screen and in its log, has `***` for every value of a variable, and for every line of one that has more. Shorter than 4 characters stays. A value that a command changed, such as with `base64`, is not found.
 
@@ -194,7 +195,7 @@ Leave out the command and name a file:
 
 ## One address for a team
 
-The same UI also runs in the cluster, as the server. It shows every environment, its services, logs and YAML, and can put to sleep, wake, restart and call off a deletion. It makes, keeps and deletes environments too.
+The same UI also runs in the cluster, as the server. It shows every environment, its services, logs and YAML, and can put to sleep, wake, restart and call off a deletion. It makes, keeps and deletes environments too, and [deploys and removes repositories](#deploy-from-the-server) of its catalog.
 
 > **Everybody who is invited can do all of that in every environment.** There is no login yet, and the name the server is given isn't checked. Invite only people you trust with it.
 
@@ -213,12 +214,12 @@ These work only on your own machine, or for a cluster admin:
 
 | Goal | Command |
 |---|---|
-| Deploy | `ploceus deploy <folder> -n demo` |
+| Deploy what isn't pushed, or what the catalog doesn't list | `ploceus deploy <folder> -n demo` |
 | Services on localhost, run a service | `ploceus connect -n demo`, `ploceus run` |
 | Get the credentials of an environment made on the server, for `deploy`, `connect` and `run` | `ploceus env create demo --owner <who>`, by a cluster admin. If it has times of its own, add `--sleep-after` and `--delete-after`, or it follows the policy again |
 
 - An environment that the server makes follows the policy and gets the variables of the server's settings, the ConfigMap `ploceus-config` in `ploceus-system`. The server reads it when it starts. It makes no credentials.
-- The server can touch environments only. The API server itself refuses it any other namespace, a namespace without Pod Security `baseline`, and a role for anybody but the accounts it is for. That needs Kubernetes 1.30 or newer.
+- The server can touch environments only. The API server itself refuses it any other namespace, a namespace without Pod Security `baseline`, and a role for anybody but the accounts it is for: that of the developers of an environment, and that of its deploys, whose name ends in the UID of the environment. That needs Kubernetes 1.30 or newer.
 
 The server shows the YAML of a workload without the values of its variables.
 
@@ -234,6 +235,7 @@ ploceus audit -n demo --since 7d     # one environment, the last week
 | when, the name, the action, the environment | secrets, variables, output, why something failed |
 | the owner, repository or workload that the action is about | what can't happen on the server: wrong input, an environment that isn't there, what needs a laptop |
 | `asked`, `done`, `refused` or `failed` | what is done with a key of your own: `deploy`, `kubectl`, the other commands. The audit log of Kubernetes covers that |
+| | what the commands of a repository do in a deploy from the server |
 | | what the janitor and the waker do by themselves |
 
 - Names are not checked until people can log in: every entry says `(not checked)`.
@@ -268,7 +270,7 @@ data:
 | `branch` | starts with a letter or digit; letters, digits and `. _ / + # @ -`, at most 200; no `..` or `//`, not ending in `.lock` |
 | `credential` | `git-`, then lowercase letters, digits and hyphens, not ending in a hyphen |
 
-The Catalog panel of the server shows every entry, and why one is wrong. It starts no deploys: those are still made from your own machine. Don't keep this ConfigMap in a file that you `apply`: installing again then removes the entries.
+The Catalog panel of the server shows every entry, and why one is wrong. Don't keep this ConfigMap in a file that you `apply`: installing again then removes the entries.
 
 A private repository needs a key: a token that can only **read** this one repository, in a Secret of its own.
 
@@ -286,7 +288,41 @@ A server that wants a certain user name with it gets a second file, `--from-lite
 | Not fetched | history, submodules (the log names them), Git LFS |
 | Files | as `git checkout` writes them: `export-ignore` in `.gitattributes` leaves nothing out, unlike a deploy of a branch from your machine |
 | A moved repository | is refused with the new address, so that the key doesn't go there |
-| Network of `ploceus-builds` | nothing comes in. Out: DNS, what is outside the cluster (not `169.254.0.0/16`, not IPv6), and a Git server inside the cluster whose namespace has the label `ploceus.dev/git: "true"`. The cluster has to enforce network policies |
+| Network of `ploceus-builds` | nothing comes in. Out: DNS, the builder, what is outside the cluster (not `169.254.0.0/16`, not IPv6), and a Git server inside the cluster whose namespace has the label `ploceus.dev/git: "true"`. The cluster has to enforce network policies |
+
+## Deploy from the server
+
+"Deploy repo" on the page of the server takes a repository of the catalog and a branch or commit; without one it is the branch of the catalog. "Remove" takes one away, also one that left the catalog. The page shows that a deploy goes on and how it ended, not its log yet. A removal that waits, runs or fails shows nothing on the page: only its log says why.
+
+A cluster admin finds the Job and reads its log. A Job and its log are kept at most a week, and the last three of a repository in an environment:
+
+```bash
+kubectl -n ploceus-builds get jobs -l ploceus.dev/environment=demo \
+  -o custom-columns='JOB:.metadata.name,REPO:.metadata.annotations.ploceus\.dev/repo,KIND:.metadata.annotations.ploceus\.dev/kind'
+kubectl -n ploceus-builds logs job/<name> -c deploy     # -c build: what came before the commands
+```
+
+A deploy is one Job in `ploceus-builds`. What differs from a deploy from your machine:
+
+| | |
+|---|---|
+| Name | `name` in `ploceus.yaml` is the name in the catalog, or left out |
+| Commands | run as user 65534, not as root: `apk add` and writing outside `/work`, `/tmp` and `$HOME` fail |
+| Files | nothing outside the repository is read or built, also not through a link |
+| One at a time | a second deploy or removal of a repository in an environment is refused. A removal that waits doesn't hold up a deploy from a laptop; it then removes nothing |
+| Queue | at most four Jobs run in the cluster; the others wait, the oldest first |
+| Time | it stops by itself after 45 minutes; after an hour Kubernetes removes it |
+| Deleting the environment | ends its deploys. One that is made again with the same name has nothing to do with them |
+| Output | stops after 5 MiB; the lines with `==>` go on. It is in the log of the Job |
+
+Build arguments can be read in the image, on a laptop too: give a secret to the deploy commands instead.
+
+For a cluster admin who installs without `local/up.sh`, the server needs:
+
+| Where | What |
+|---|---|
+| ConfigMap `server-deploys` in `ploceus-system` | `PLOCEUS_BUILDCTL_IMAGE`: the image of the builder. `PLOCEUS_HOST_ALIASES`, optional: names its pods have to be told, as JSON of `hostAliases`. Without this ConfigMap the page starts no deploys. The server reads it when it starts: `kubectl -n ploceus-system rollout restart statefulset/server` |
+| ConfigMap `ploceus-config` in `ploceus-builds` | the settings, as in `ploceus-system` |
 
 ## Sleep, wake and delete
 

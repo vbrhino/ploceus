@@ -231,7 +231,7 @@ echo "$*" >> "$PLOCEUS_HOME/calls"
 case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1;;
   ` + strings.Join(cases, "\n") + `
-  *"get -o json namespace alpha"*) echo '{"metadata":{"name":"alpha","labels":{"` + kube.EnvLabel + `":"true"}}}';;
+  *"get -o json namespace alpha"*) echo '{"metadata":{"name":"alpha","uid":"1234abcd-0000","labels":{"` + kube.EnvLabel + `":"true"}}}';;
   *) echo '{"items":[]}';;
 esac`
 	for name, text := range map[string]string{"kubectl": script, "alpha.yaml": "", "admin.yaml": ""} {

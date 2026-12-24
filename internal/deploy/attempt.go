@@ -60,17 +60,63 @@ func begin(k kube.Cluster, repo, commit, ref string) (*attempt, error) {
 	return a, nil
 }
 
+// Claim writes the entry of a deploy that a Job is going to do, unless another one of the repository runs. Nobody
+// renews it from here: who watches the Job does, until the Job takes it up.
+func Claim(k kube.Cluster, repo, ref, job string) error {
+	a := &attempt{k: k, repo: repo, record: kube.Attempt{ID: rand.Text()[:10], Ref: kube.OneLine(ref, refSize), Job: job}}
+	return a.start()
+}
+
+// Renew keeps the entry of a Job alive while no container of it does.
+func Renew(k kube.Cluster, repo, job string) error {
+	return rewrite(k, repo, job, func(record *kube.Attempt, now string) { record.Seen = now })
+}
+
+// Close writes the end of a Job that ended without writing it itself. An empty reason says that it succeeded.
+func Close(k kube.Cluster, repo, job, reason string) error {
+	return rewrite(k, repo, job, func(record *kube.Attempt, now string) {
+		record.Seen, record.Ended, record.Reason = now, now, kube.OneLine(reason, reasonSize)
+	})
+}
+
+// rewrite changes the entry only while it is that of the Job and has no end. One that changed meanwhile is left alone:
+// whoever changed it knows more.
+func rewrite(k kube.Cluster, repo, job string, change func(record *kube.Attempt, now string)) error {
+	entry, err := k.AttemptEntry(repo)
+	if err != nil {
+		return err
+	}
+	record := kube.ParseAttempt(entry)
+	if record.Job != job || record.Ended != "" {
+		return nil
+	}
+	now, err := k.Time()
+	if err != nil {
+		return err
+	}
+	change(&record, now.UTC().Format(stampForm))
+	next, err := encode(record)
+	if err != nil {
+		return err
+	}
+	return k.RecordAttempt(repo, entry, next)
+}
+
 // resume goes on with the entry that was claimed for a Job: the server made it, and each container of the Job takes it
-// up. One of another deploy, or one that ended, stops this one.
-func resume(k kube.Cluster, repo, job string) (*attempt, error) {
+// up. One of another deploy, one that ended, or one that another pod of the Job took up stops this one.
+func resume(k kube.Cluster, repo, job, pod, commit string) (*attempt, error) {
 	k.Steady = true
 	entry, err := k.AttemptEntry(repo)
 	if err != nil {
 		return nil, err
 	}
 	record := kube.ParseAttempt(entry)
-	if job == "" || record.Job != job || record.Ended != "" {
+	if job == "" || record.Job != job || record.Ended != "" || record.Pod != "" && record.Pod != pod {
 		return nil, errOvertaken
+	}
+	record.Pod = pod
+	if commit != "" {
+		record.Commit = commit
 	}
 	now, err := k.Time()
 	if err != nil {
@@ -202,6 +248,9 @@ func (a *attempt) end(err error) {
 // reasonOf says in one line why a deploy failed. Everybody in the environment can read it, so it has no output of
 // commands and no values of variables.
 func reasonOf(err error, secrets []string) string {
+	if tookTooLong() {
+		return errTooLong().Error()
+	}
 	if stopAsked() {
 		return "stopped before the end"
 	}
@@ -270,7 +319,11 @@ func RepoStatus(k kube.Cluster, out io.Writer) error {
 		case a.Applied && !runs && states[name] != "running": // applied without a record: destroy took that
 			fmt.Fprintf(out, "%s: not fully removed; destroy may still be going on elsewhere, else run it again to finish\n", name)
 		case states[name] == "failed":
-			fmt.Fprintf(out, "%s: last deploy failed %s (%s): %s; the log is on the machine that deployed\n", name, a.Ended, what, a.Reason)
+			where := "the log is on the machine that deployed"
+			if a.Job != "" {
+				where = "the server deployed it, and its Job has the log for a week: " + a.Job
+			}
+			fmt.Fprintf(out, "%s: last deploy failed %s (%s): %s; %s\n", name, a.Ended, what, a.Reason, where)
 		case states[name] == "running":
 			fmt.Fprintf(out, "%s: deploying since %s (%s)\n", name, a.Started, what)
 		case states[name] == "unfinished":

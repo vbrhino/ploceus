@@ -96,7 +96,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		}
 	}
 	slices.SortFunc(bound, func(a, b binding) int { return strings.Compare(a.role, b.role) })
-	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"RoleBinding", "ploceus-system", "catalog"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
+	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"RoleBinding", "ploceus-system", "catalog"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-builds", "server-jobs"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
 		t.Errorf("bindings %v", bound)
 	}
 	var rules []string
@@ -121,7 +121,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"ploceus-server-environment: batch|jobs||get,list",
 		"ploceus-server-environment: networking.k8s.io|ingresses||get,list",
 		"ploceus-server-environment: |configmaps|ploceus-activity,ploceus-infra,ploceus-repos,ploceus-deploys,ploceus-times|get",
-		"ploceus-server-environment: |configmaps|ploceus-activity|patch",
+		"ploceus-server-environment: |configmaps|ploceus-activity,ploceus-deploys|patch",
 		"ploceus-server-environment: |pods,events,persistentvolumeclaims||get,list",
 		"ploceus-server-environment: |pods/log||get",
 		"ploceus-server: |configmaps|ploceus-activity|get,list",
@@ -134,6 +134,9 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"ploceus-server-environment: external-secrets.io|externalsecrets||get,list,watch,create,patch",
 		"ploceus-server-environment: networking.k8s.io|networkpolicies||get,create,patch",
 		"policy: |configmaps|ploceus-policy|get",
+		"server-jobs: batch|jobs||get,list,create,patch,delete",
+		"server-jobs: |pods||get,list",
+		"server-jobs: |serviceaccounts||get,list,create,delete",
 		// The shared infra is open to every account in the cluster.
 		"shared-state: |configmaps|ploceus-shared,ploceus-relay|get",
 		"shared-state: |pods/portforward||get,create",
@@ -381,7 +384,8 @@ func TestThePodsThatBuildAreFencedIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"egress":[{"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],"to":[{"namespaceSelector":{},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},` +
-		`{"to":[{"namespaceSelector":{"matchLabels":{"ploceus.dev/git":"true"}}}]},{"to":[{"ipBlock":{"cidr":"0.0.0.0/0","except":["POD_CIDR","169.254.0.0/16"]}}]}],` +
+		`{"to":[{"namespaceSelector":{"matchLabels":{"ploceus.dev/git":"true"}}}]},` +
+		`{"ports":[{"port":1234,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-system"}},"podSelector":{"matchLabels":{"app":"buildkit"}}}]},{"to":[{"ipBlock":{"cidr":"0.0.0.0/0","except":["POD_CIDR","169.254.0.0/16"]}}]}],` +
 		`"podSelector":{},"policyTypes":["Ingress","Egress"]}`
 	if string(raw) != want || all["NetworkPolicy builds"].Metadata.Namespace != "ploceus-builds" {
 		t.Errorf("%s", raw)
@@ -427,5 +431,69 @@ func TestFetchLeavesNothingToTheNextContainer(t *testing.T) {
 		if !slices.Equal(mounts[volume], want) {
 			t.Errorf("%s: %v", volume, mounts[volume])
 		}
+	}
+}
+
+// Catches: a right to create Jobs outside the namespace of the builds, such as in a ClusterRole: a Job in kube-system
+// can run as an account that is admin of the cluster.
+func TestTheServerCreatesJobsInOneNamespace(t *testing.T) {
+	bound := map[string]bool{}
+	for _, o := range everything(t) {
+		if strings.HasSuffix(o.Kind, "RoleBinding") && slices.ContainsFunc(o.Subjects, func(s subject) bool { return s.Name == "server" }) {
+			bound[o.RoleRef.Name] = true
+		}
+	}
+	bound["ploceus-server-environment"] = true // by each environment
+	for _, o := range everything(t) {
+		if !bound[o.Metadata.Name] || !strings.HasSuffix(o.Kind, "Role") {
+			continue
+		}
+		for _, r := range o.Rules {
+			if slices.Contains(r.Resources, "jobs") && slices.Contains(r.Verbs, "create") && (o.Kind != "Role" || o.Metadata.Namespace != "ploceus-builds") {
+				t.Errorf("%s %s creates Jobs in %q", o.Kind, o.Metadata.Name, o.Metadata.Namespace)
+			}
+		}
+	}
+}
+
+// Catches: a fence that lets the server bind an account of an earlier environment of the same name, or any account that
+// starts with "env-": the name must be that of the account the server makes, to the character.
+func TestTheAccountOfJobsIsBoundByTheWholeName(t *testing.T) {
+	raw, err := json.Marshal(platform(t, "server.yaml")["ValidatingAdmissionPolicy ploceus-server-rolebindings"].Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `s.name == \"env-\" + request.namespace + \"-\" + dyn(namespaceObject).metadata.uid.substring(0, 8)`
+	if !strings.Contains(string(raw), want) || strings.Count(string(raw), `env-`) != 1 || strings.Contains(string(raw), "startsWith") {
+		t.Errorf("%s", raw)
+	}
+}
+
+// Catches: a server whose deploys have no settings, so that it starts none; another version of buildctl than the builder
+// that it asks; or pods that miss the settings of the installation.
+func TestTheDeploysOfTheServerHaveTheirSettings(t *testing.T) {
+	read := func(file string) string {
+		raw, err := os.ReadFile("../../" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	raw, err := json.Marshal(pod(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`{"name":"PLOCEUS_JOB_IMAGE","value":"PLOCEUS_IMAGE"}`, `"envFrom":[{"configMapRef":{"name":"server-deploys","optional":true}}]`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("no %s in %s", want, raw)
+		}
+	}
+	up := read("local/up.sh")
+	written := strings.Index(up, "create configmap server-deploys --from-literal=PLOCEUS_BUILDCTL_IMAGE=\"$(grep -oE 'moby/buildkit:v[0-9.]+' platform/base.yaml)\"")
+	if written < 0 || written > strings.Index(up, "platform/server.yaml") {
+		t.Error("local/up.sh doesn't give the server the image of the builder before it starts")
+	}
+	if made := strings.Index(up, "config ploceus-builds "); made < strings.Index(up, "platform/builds.yaml |") {
+		t.Error("local/up.sh doesn't write the settings of the pods after their namespace")
 	}
 }

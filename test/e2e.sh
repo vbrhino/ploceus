@@ -743,8 +743,11 @@ Y
   is "it binds roles in environments only" "$(gives "$made" admin "$made:developer")$(gives kube-system admin kube-system:developer)" "yes no "
   is "it can't make itself admin of an environment" \
     "$(gives "$made" ploceus-server-environment ploceus-system:server)$(gives "$made" admin ploceus-system:server)" "yes no "
+  # The account of the deploys carries the UID of its environment: not the name alone, and no other environment's.
+  local uid others
+  uid=$(kubectl get ns "$made" -o jsonpath='{.metadata.uid}' | cut -c1-8); others=$(kubectl get ns "$ns" -o jsonpath='{.metadata.uid}' | cut -c1-8)
   is "a role goes only to the account it is for" \
-    "$(gives "$made" admin "ploceus-builds:env-$made")$(gives "$made" admin "ploceus-builds:env-$ns")$(gives "$made" admin "$made:default")$(gives "$made" ploceus-server-environment "$made:developer")$(gives "$made" ploceus-server "$made:developer")" "yes no no no no "
+    "$(gives "$made" admin "ploceus-builds:env-$made-$uid")$(gives "$made" admin "ploceus-builds:env-$made")$(gives "$made" admin "ploceus-builds:env-$made-$others")$(gives "$made" admin "ploceus-builds:env-$ns-$others")$(gives "$made" admin "$made:default")$(gives "$made" ploceus-server-environment "$made:developer")$(gives "$made" ploceus-server "$made:developer")" "yes no no no no no no "
   is "a binding that exists falls under the same rule" \
     "$(tried -n "$made" annotate rolebinding developer probe=x)$(tried -n "$made" patch rolebinding developer --type=json -p "$more")" "yes no "
 
@@ -760,18 +763,12 @@ Y
   is "the log outlives the environment" "$(kubectl get ns "$ns" --ignore-not-found -o name)$(audited | grep -c 'sleep.*done')" 1
 }
 
-# A Git server in the cluster, with a repository that asks for a key and one that doesn't. Pods fetch from it in the
-# namespace of the builds.
-fetch() {
-  G=fetch; local ns=fetch-$R gns=git-$R d=$T/fetch-$R image old new ip port pid base name
-  mkdir -p "$d/shop" "$d/home"
-  commit() { echo "$1" > "$d/shop/version"; git -C "$d/shop" add -A; git -C "$d/shop" -c user.name=t -c user.email=t@localhost commit -qm "$1"; git -C "$d/shop" rev-parse HEAD; }
-  git -C "$d/shop" init -q -b main; old=$(commit one); new=$(commit two)
-  git -C "$d/shop" bundle create -q "$d/shop.bundle" --all
-  image=$(kubectl -n ploceus-system get statefulset server -o jsonpath='{.spec.template.spec.containers[0].image}')
-  kubectl create ns "$gns" >/dev/null; kubectl label ns "$gns" ploceus.dev/git=true >/dev/null
-  kubectl -n "$gns" create configmap repos --from-file=gitserver.py=test/gitserver.py --from-file=shop.bundle="$d/shop.bundle" >/dev/null
-  kubectl -n "$gns" apply -f - >/dev/null <<Y
+# gitserver <namespace> <image> <folder>: every <name>.bundle in the folder is the repository <name>.git there, over
+# http on port 8080. "shop" asks for the key "the-key-of-shop".
+gitserver() {
+  kubectl create ns "$1" >/dev/null; kubectl label ns "$1" ploceus.dev/git=true >/dev/null
+  kubectl -n "$1" create configmap repos --from-file=gitserver.py=test/gitserver.py --from-file="$3" >/dev/null
+  kubectl -n "$1" apply -f - >/dev/null <<Y
 apiVersion: v1
 kind: Pod
 metadata: {name: git, labels: {app: git}}
@@ -779,8 +776,8 @@ spec:
   terminationGracePeriodSeconds: 0
   containers:
     - name: git
-      image: $image
-      command: [sh, -c, "cd /tmp && git clone -q --bare /repos/shop.bundle shop.git && git clone -q --bare /repos/shop.bundle open.git && echo the-key-of-shop > shop.token && exec python3 /repos/gitserver.py /tmp 8080"]
+      image: $2
+      command: [sh, -c, "cd /tmp && for b in /repos/*.bundle; do n=\${b##*/}; git clone -q --bare \$b \${n%.bundle}.git || exit 1; done && echo the-key-of-shop > shop.token && exec python3 /repos/gitserver.py /tmp 8080"]
       readinessProbe: {tcpSocket: {port: 8080}}
       volumeMounts: [{name: repos, mountPath: /repos}]
   volumes: [{name: repos, configMap: {name: repos}}]
@@ -790,7 +787,20 @@ kind: Service
 metadata: {name: git}
 spec: {selector: {app: git}, ports: [{port: 8080}]}
 Y
-  kubectl -n "$gns" wait --for=condition=Ready pod/git --timeout=120s >/dev/null || bad "the Git server doesn't start"
+  kubectl -n "$1" wait --for=condition=Ready pod/git --timeout=120s >/dev/null || bad "the Git server doesn't start"
+}
+
+# A Git server in the cluster, with a repository that asks for a key and one that doesn't. Pods fetch from it in the
+# namespace of the builds.
+fetch() {
+  G=fetch; local ns=fetch-$R gns=git-$R d=$T/fetch-$R image old new ip port pid base name
+  mkdir -p "$d/shop" "$d/home"
+  commit() { echo "$1" > "$d/shop/version"; git -C "$d/shop" add -A; git -C "$d/shop" -c user.name=t -c user.email=t@localhost commit -qm "$1"; git -C "$d/shop" rev-parse HEAD; }
+  git -C "$d/shop" init -q -b main; old=$(commit one); new=$(commit two)
+  git -C "$d/shop" bundle create -q "$d/shop.bundle" --all
+  image=$(kubectl -n ploceus-system get statefulset server -o jsonpath='{.spec.template.spec.containers[0].image}')
+  mkdir -p "$d/bundles"; cp "$d/shop.bundle" "$d/bundles/shop.bundle"; cp "$d/shop.bundle" "$d/bundles/open.bundle"
+  gitserver "$gns" "$image" "$d/bundles"
   for name in shop other; do
     kubectl -n ploceus-builds create secret generic "git-$name-$R" --from-literal=token="the-key-of-$name" >/dev/null
     kubectl -n ploceus-builds label secret "git-$name-$R" "ploceus.dev/e2e=$R" >/dev/null
@@ -846,16 +856,125 @@ Y
   kubectl delete ns "$gns" >/dev/null; $P env delete "$ns" --yes >/dev/null; rm -rf "${d:?}/home"
 }
 
+# Deploys that the server starts, each in a Job. It restarts the server, so it runs after the other groups.
+jobs_() {
+  G="jobs"; local ns=jobs-$R other=next-$R gns=gitjobs-$R d=$T/jobs-$R image port pid base commit name uid new code
+  local shop=shop-$R probe=probe-$R slow=slow-$R paused=paused-$R out=out-$R link=link-$R gone=gone-$R
+  mkdir -p "$d/bundles" "$d/home"
+  # repo <name>: commits what is in $d/<name> and bundles it for the Git server.
+  repo() {
+    git -C "$d/$1" init -q -b main; git -C "$d/$1" add -A
+    git -C "$d/$1" -c user.name=t -c user.email=t@localhost commit -qm one
+    git -C "$d/$1" bundle create -q "$d/bundles/$2.bundle" --all
+  }
+  fixture "$d/$shop"; { printf 'infra: {needs: [redis]}\n'; sed "s/^name: hello/name: $shop/" test/fixture/ploceus.yaml; } > "$d/$shop/ploceus.yaml"
+  repo "$shop" shop
+  commit=$(git -C "$d/$shop" rev-parse HEAD)
+  mkdir -p "$d/$probe" "$d/$slow" "$d/$paused" "$d/$out" "$d/$link"
+  # What the commands of a repository find. They write it where only their own environment is.
+  cat > "$d/$probe/ploceus.yaml" <<Y
+deploy:
+  - name: Look around
+    command: |
+      can() { kubectl auth can-i "\$@" 2>/dev/null; }
+      to() { nc -z -w 3 "\$1" "\$2" 2>/dev/null && echo open || echo closed; }
+      write() { touch "\$1" 2>/dev/null && echo wrote || echo not; }
+      echo "token=\$DEMO_TOKEN"
+      kubectl create configmap probe \\
+        --from-literal=rights="\$(can get secrets) \$(can get secrets -n $other) \$(can get secrets -n ploceus-builds) \$(can get secrets -n ploceus-system) \$(can create pods/server-0 --subresource=portforward -n ploceus-system) \$(can create pods -n ploceus-builds) \$(can get nodes)" \\
+        --from-literal=keys="\$(echo \$(ls -d /source /credential /builder /git 2>/dev/null)) \$(id -u) \$(write /work/x) \$(write /source/tree/x)" \\
+        --from-literal=net="\$(to registry.local 5000) \$(to web.$other 8080) \$(to server.ploceus-system 8080)" \\
+        --dry-run=client -o yaml | kubectl apply -f -
+Y
+  printf 'deploy: [sleep 300]\n' > "$d/$slow/ploceus.yaml"
+  printf 'deploy:\n  - sleep 30\n' > "$d/$paused/ploceus.yaml"
+  printf 'build: {out: {context: ../../builder}}\ndeploy: [echo]\n' > "$d/$out/ploceus.yaml"
+  printf 'build: {link: {context: away}}\ndeploy: [echo]\n' > "$d/$link/ploceus.yaml"; ln -s ../../builder "$d/$link/away"
+  repo "$probe" probe; repo "$slow" slow; repo "$paused" paused; repo "$out" out; repo "$link" link
+  image=$(kubectl -n ploceus-system get statefulset server -o jsonpath='{.spec.template.spec.containers[0].image}')
+  gitserver "$gns" "$image" "$d/bundles"
+  kubectl -n ploceus-builds create secret generic "git-shop-$R" --from-literal=token=the-key-of-shop >/dev/null
+  entryof() { echo "\"$1\":\"{repository: 'http://git.$gns:8080/$2.git', branch: main, insecure: true${3:+, credential: $3}}\""; }
+  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{$(entryof "$shop" shop "git-shop-$R"),$(entryof "$probe" probe),$(entryof "$slow" slow),$(entryof "$paused" paused),$(entryof "$out" out),$(entryof "$link" link),$(entryof "$gone" gone)}}" >/dev/null
+
+  $P env create "$ns" --owner alice >/dev/null || bad "env create"; $P env create "$other" --owner bob >/dev/null || bad "env create"
+  kubectl -n "$other" run web --image=busybox:1.37 --labels=app=web -- httpd -f -p 8080 >/dev/null
+  kubectl -n "$other" expose pod web --port 8080 >/dev/null; kubectl -n "$other" wait --for=condition=Ready pod/web --timeout=60s >/dev/null
+  cp .state/admin.yaml "$d/home/admin.yaml"
+  serve_page() {
+    port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'); base=http://127.0.0.1:$port
+    PLOCEUS_HOME=$d/home $P ui --cluster --addr "127.0.0.1:$port" > "$d/ui.log" 2>&1 & pid=$!
+    for _ in $(seq 60); do curl -s -o /dev/null "$base/api/place" && break; sleep 1; done
+  }
+  post() { curl -s -o "$d/reply" -w '%{http_code}' -H 'X-Ploceus: 1' -H "X-Ploceus-Name: alice" -d "$1" "$base/api/environments/$ns"; }
+  start_of() { post "{\"action\":\"deploy\",\"repo\":\"$1\"}"; }
+  # The entry of a repository: whether it ended, and why it failed.
+  ended() { kubectl -n "$ns" get cm ploceus-deploys -o json | jq -r --arg r "$1" '.data[$r] // "{}" | fromjson | "\(.ended != null) \(.reason)"'; }
+  uid_of() { kubectl get ns "$ns" -o jsonpath='{.metadata.uid}'; }
+  of() { kubectl -n ploceus-builds get jobs,serviceaccounts -l "ploceus.dev/environment-uid=$1" -o name | wc -l | tr -d ' '; }
+  job_of() { kubectl -n ploceus-builds get jobs -l "ploceus.dev/environment=$ns" -o json | jq -r --arg r "$1" '[.items[]|select(.metadata.annotations["ploceus.dev/repo"]==$r).metadata.name]|last'; }
+  # How many containers of the last deploy of a repository run the commands.
+  deploying() { kubectl -n ploceus-builds get pods -l "job-name=$(job_of "$1")" -o json | jq '[.items[].status.containerStatuses[]?|select(.name=="deploy" and .state.running)]|length'; }
+  may() { kubectl auth can-i create deployments -n "$ns" --as="system:serviceaccount:ploceus-builds:env-$ns-$(echo "$1" | cut -c1-8)" 2>/dev/null; }
+  serve_page
+
+  is "the server deploys from its catalog, without a checkout" "$(start_of "$shop")" 200
+  until_is "and it is recorded with its commit" "kubectl -n $ns get cm ploceus-repos -o json | jq -r '.data[\"$shop\"] | fromjson | .commit'; ended $shop" "$commit
+true null" 300
+  until_is "the service answers at its address" "curl -s -m 2 http://hello-$ns.ploceus.localhost:18088/" "v1 dummy-token-from-mock-vault" 90
+  is "one deploy of a repository at a time, and others go on beside it" "$(start_of "$slow") $(start_of "$slow") $(start_of "$probe")" "200 409 200"
+  until_is "the commands may do all in their environment and nothing elsewhere" "kubectl -n $ns get cm probe -o jsonpath='{.data.rights}'" "yes no no no no no no" 180
+  is "they have no key of Git or the builder, aren't root and can't change the source" "$(kubectl -n "$ns" get cm probe -o jsonpath='{.data.keys}')" "/source 65534 wrote not"
+  is "they reach the registry, and no service of another environment or the server" "$(kubectl -n "$ns" get cm probe -o jsonpath='{.data.net}')" "open closed closed"
+  name=$(job_of "$probe")
+  is "a variable is stars in the log of a Job, also when a command prints it" "$(kubectl -n ploceus-builds logs "job/$name" -c deploy | grep -c '^token=\*\*\*$') $(kubectl -n ploceus-builds logs "job/$name" -c deploy | grep -c dummy-token)" "1 0"
+  start_of "$out" >/dev/null; start_of "$link" >/dev/null
+  until_is "a build folder that leads out of the repository is refused, by .. and by a link" "for r in $out $link; do ended \$r | grep -c '^true .*inside the repository'; done" "1
+1" 180
+  start_of "$gone" >/dev/null
+  until_is "a repository that doesn't exist says so in the record" "ended $gone | grep -c '^true .*no repository at'" 1 120
+  start_of "$paused" >/dev/null
+  until_is "a deploy goes on" "deploying $paused" 1 180
+  kill $pid; wait $pid 2>/dev/null
+  kubectl -n ploceus-system delete pod server-0 >/dev/null; kubectl -n ploceus-system rollout status statefulset/server --timeout=90s >/dev/null
+  until_is "and ends and is recorded although the server restarts" "ended $paused" "true null" 180
+  serve_page
+  is "the infra that it needs is there beside it" "$(kubectl -n "$ns" get deploy hello redis --ignore-not-found -o name | wc -l | tr -d ' ')" 2
+  post "{\"action\":\"destroy\",\"repo\":\"$shop\",\"confirm\":\"$shop\"}" >/dev/null
+  until_is "destroy through the server removes it and the infra only it needed" "kubectl -n $ns get deploy hello redis --ignore-not-found -o name | wc -l | tr -d ' '; kubectl -n $ns get cm ploceus-repos -o json | jq -r '.data[\"$shop\"]'" "0
+null" 180
+
+  # A deploy that sleeps goes on. Its environment is deleted and made again with the same name.
+  # The first one may end meanwhile: start another when none runs the commands. It is refused while one still goes on.
+  uid=$(uid_of)
+  until_is "a deploy goes on when its environment is deleted" "[ \$(deploying $slow) = 1 ] || start_of $slow >/dev/null; deploying $slow" 1 180
+  code=$(post "{\"action\":\"delete\",\"confirm\":\"$ns\"}") # apart: bash 3.2 splits it at the comma inside other quotes
+  for _ in $(seq 30); do [ "$(of "$uid")" = 0 ] && break; sleep 1; done
+  is "deleting an environment through the server ends its Jobs and removes their account" "$code $(of "$uid")" "200 0"
+  for _ in $(seq 120); do [ -z "$(kubectl get ns "$ns" --ignore-not-found -o name)" ] && break; sleep 1; done
+  post '{"action":"create","owner":"alice"}' >/dev/null; new=$(uid_of)
+  start_of "$slow" >/dev/null
+  until_is "the account of before may do nothing in the new one, that of a new deploy may" "echo \"\$(may $uid) \$(may $new)\"" "no yes"
+  $P env delete "$ns" --yes >/dev/null
+  until_is "what a laptop deletes, the server cleans up" "of $new" 0 60
+
+  kill $pid; wait $pid 2>/dev/null
+  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{\"$shop\":null,\"$probe\":null,\"$slow\":null,\"$paused\":null,\"$out\":null,\"$link\":null,\"$gone\":null}}" >/dev/null
+  kubectl -n ploceus-builds delete secret "git-shop-$R" >/dev/null
+  kubectl delete ns "$gns" >/dev/null; $P env delete "$other" --yes >/dev/null; rm -rf "${d:?}/home"
+}
+
 left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }
 start=$SECONDS
 rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp server fetch; do $g > "$T/$g.out" 2>&1 & done; wait
+jobs_ > "$T/jobs.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=22 lifecycle=18 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=34 mcp=31 server=38 fetch=6 cleanup=2; do
+for e in service=22 lifecycle=18 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=21 ui=34 mcp=31 server=38 fetch=6 jobs=18 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
-cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,cleanup}.out | grep -E '^(PASS|FAIL)'
-grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,cleanup}.out | head -20
+cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,jobs,cleanup}.out | grep -E '^(PASS|FAIL)'
+grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,jobs,cleanup}.out | head -20
 echo "$(grep -h ^PASS "$T"/*.out | wc -l | tr -d ' ') passed, $(grep -h ^FAIL "$T"/*.out | wc -l | tr -d ' ') failed, $((SECONDS-start))s (run $R)"
 ! grep -q ^FAIL "$T"/*.out

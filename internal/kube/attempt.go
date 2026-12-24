@@ -25,6 +25,7 @@ type Attempt struct {
 	Reason  string `json:"reason,omitempty"`  // why it failed, in one line
 	Infra   bool   `json:"infra,omitempty"`   // it failed while it prepared the infra, so nothing of this repository says so
 	Job     string `json:"job,omitempty"`     // the Job that runs it; empty for a laptop
+	Pod     string `json:"pod,omitempty"`     // the pod of the Job that took it up; another one does not
 }
 
 // State is done, failed, running, or unfinished: no end was written and nobody renews it.

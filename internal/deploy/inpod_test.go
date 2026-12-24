@@ -11,14 +11,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 var jobCluster = kube.Cluster{NS: "alpha", Config: "/tmp/the-kubeconfig"}
+
+var jobPod = Pod{Job: "d1-1", Name: "d1-1-abcde"}
 
 // claim writes the entry that the server makes for a Job.
 func claim(f fake) {
@@ -57,7 +62,7 @@ echo "==> 2030-01-01T00:00:00Z Apply"; echo "deployment.apps/shop unchanged"`)
 func prepared(t *testing.T, f fake, dir string) Prepared {
 	t.Helper()
 	claim(f)
-	p, err := PrepareJob(io.Discard, Source{Dir: dir, Commit: "abc", Ref: "main"}, jobCluster, "d1-1")
+	p, err := PrepareJob(io.Discard, Source{Dir: dir, Commit: "abc", Ref: "main", Name: "shop"}, jobCluster, jobPod)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +98,7 @@ func TestBothKindsOfToolsGiveTheCommandsTheSameVariables(t *testing.T) {
 	if got := kube.ParseAttempt(f.entry("shop")); got.Ended != "" || got.Job != "d1-1" || got.ID != "one" {
 		t.Errorf("after prepare: %+v", got)
 	}
-	if err := ApplyJob(io.Discard, dir, jobCluster, "d1-1", p); err != nil {
+	if err := ApplyJob(io.Discard, Source{Dir: dir, Name: "shop"}, jobCluster, jobPod, p); err != nil {
 		t.Fatal(err)
 	}
 	pod := environment(f.read("pod-env"))
@@ -140,7 +145,7 @@ func TestAPodBuildsAndLooksUpImagesItself(t *testing.T) {
 	if before != wantBefore || after != wantAfter {
 		t.Errorf("asked: %s", asked)
 	}
-	if err := ApplyJob(io.Discard, dir, jobCluster, "d1-1", p); err != nil {
+	if err := ApplyJob(io.Discard, Source{Dir: dir, Name: "shop"}, jobCluster, jobPod, p); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -194,10 +199,8 @@ func TestAPodReadsNothingOutsideTheSource(t *testing.T) {
 				c.change(t, f)
 			}
 			var said bytes.Buffer
-			_, err := PrepareJob(&said, Source{Dir: dir}, jobCluster, "d1-1")
-			// Without a ploceus.yaml nobody knows whose entry it is.
-			got, closed := kube.ParseAttempt(f.entry("shop")), name != "a ploceus.yaml that is a link"
-			if closed != (got.Ended != "" && got.Reason != "") {
+			_, err := PrepareJob(&said, Source{Dir: dir, Name: "shop"}, jobCluster, jobPod)
+			if got := kube.ParseAttempt(f.entry("shop")); got.Ended == "" || got.Reason == "" {
 				t.Errorf("the entry: %+v", got)
 			}
 			if err == nil || f.flagged("buildctl-ran") || strings.Contains(err.Error()+said.String()+f.entry("shop"), key) {
@@ -240,20 +243,66 @@ func TestALaptopBuildsFromAFolderAboveTheRepository(t *testing.T) {
 	}
 }
 
+// Catches: a repository that takes the record and the lock of another by its name, or one without a name that goes by
+// that of the folder in the pod.
+func TestAJobGoesByTheNameInTheCatalog(t *testing.T) {
+	for name, c := range map[string]struct{ text, refused string }{
+		"another name": {"name: other\ndeploy: [echo]\n", "ploceus.yaml calls itself other, the catalog says shop"},
+		"no name":      {"deploy: [echo]\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fakeCluster(t)
+			dir := inAPod(t, f)
+			f.write(t, "shop/ploceus.yaml", c.text)
+			tree := f.path("tree")
+			if err := os.Rename(dir, tree); err != nil {
+				t.Fatal(err)
+			}
+			_, err := PrepareJob(io.Discard, Source{Dir: tree, Name: "shop"}, jobCluster, jobPod)
+			got := kube.ParseAttempt(f.entry("shop"))
+			if c.refused == "" && (err != nil || got.Ended != "") || c.refused != "" && (err == nil || got.Reason != c.refused) {
+				t.Errorf("%v: %+v", err, got)
+			}
+		})
+	}
+}
+
+// Catches: a command that outlives the limit of a Job, whose pod Kubernetes then removes with its log.
+func TestTheLimitOfAJobEndsTheCommand(t *testing.T) {
+	f := fakeCluster(t)
+	stops(t)
+	dir := inAPod(t, f)
+	p := prepared(t, f, dir)
+	f.script(t, "bash", `sleep 60 & echo $! > "`+f.path("child")+`"; wait`)
+	p.Begun = time.Now().Add(time.Second - jobLimit)
+	begun := time.Now()
+	err := ApplyJob(io.Discard, Source{Dir: dir, Name: "shop"}, jobCluster, jobPod, p)
+	record := kube.ParseAttempt(f.entry("shop"))
+	if err == nil || time.Since(begun) > 30*time.Second || record.Ended == "" || record.Reason != "it took longer than 45 minutes" {
+		t.Errorf("after %v: %v %s", time.Since(begun), err, f.entry("shop"))
+	}
+	child, err := strconv.Atoi(strings.TrimSpace(f.read("child")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return syscall.Kill(child, 0) != nil }) // what the command started ends too
+}
+
 // Catches: a Job that goes on with the deploy of a laptop, of another Job, or with one that has ended.
 func TestOnlyItsOwnJobGoesOnWithAnEntry(t *testing.T) {
 	const rest = `"started":"2030-01-01T00:00:00Z","seen":"2030-01-01T00:00:00Z"}`
 	for name, c := range map[string]struct{ entry, job string }{
-		"another Job":  {`{"id":"two","job":"d1-2",` + rest, "d1-1"},
-		"a laptop":     {`{"id":"two",` + rest, ""},
-		"it has ended": {`{"id":"one","job":"d1-1","ended":"2030-01-01T00:00:00Z",` + rest, "d1-1"},
-		"no entry":     {"", "d1-1"},
+		"another Job":            {`{"id":"two","job":"d1-2",` + rest, "d1-1"},
+		"another pod of the Job": {`{"id":"one","job":"d1-1","pod":"d1-1-other",` + rest, "d1-1"},
+		"a laptop":               {`{"id":"two",` + rest, ""},
+		"it has ended":           {`{"id":"one","job":"d1-1","ended":"2030-01-01T00:00:00Z",` + rest, "d1-1"},
+		"no entry":               {"", "d1-1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := fakeCluster(t)
 			dir := inAPod(t, f)
 			f.set("shop", c.entry)
-			_, err := PrepareJob(io.Discard, Source{Dir: dir}, jobCluster, c.job)
+			_, err := PrepareJob(io.Discard, Source{Dir: dir, Name: "shop"}, jobCluster, Pod{Job: c.job, Name: jobPod.Name})
 			if !errors.Is(err, errOvertaken) || f.entry("shop") != c.entry || f.flagged("buildctl-ran") {
 				t.Errorf("%v: %s", err, f.entry("shop"))
 			}
@@ -268,7 +317,7 @@ func TestWhatAPodPrintsIsCut(t *testing.T) {
 	p := prepared(t, f, dir)
 	f.script(t, "bash", `yes 0123456789 | head -n 600000; echo "==> 2030-01-01T00:00:00Z Later"; echo "after that"; echo "deployment.apps/shop unchanged"`)
 	var said bytes.Buffer
-	if err := ApplyJob(&said, dir, jobCluster, "d1-1", p); err != nil {
+	if err := ApplyJob(&said, Source{Dir: dir, Name: "shop"}, jobCluster, jobPod, p); err != nil {
 		t.Fatal(err)
 	}
 	text := said.String()
@@ -342,13 +391,13 @@ while [ "$1" != --metadata-file ]; do shift; done; echo '{"containerimage.digest
 
 	f.flag("broken-infra")
 	var said bytes.Buffer
-	_, err := PrepareJob(&said, Source{Dir: dir}, jobCluster, "d1-1")
+	_, err := PrepareJob(&said, Source{Dir: dir, Name: "shop"}, jobCluster, jobPod)
 	masked(err, said.String())
 
 	f.unflag("broken-infra")
 	claim(f)
 	said.Reset()
-	p, err := PrepareJob(&said, Source{Dir: dir}, jobCluster, "d1-1")
+	p, err := PrepareJob(&said, Source{Dir: dir, Name: "shop"}, jobCluster, jobPod)
 	if err != nil {
 		t.Fatal(err, said.String())
 	}
@@ -356,7 +405,7 @@ while [ "$1" != --metadata-file ]; do shift; done; echo '{"containerimage.digest
 		t.Error(text)
 	}
 	said.Reset()
-	err = ApplyJob(&said, dir, jobCluster, "d1-1", p)
+	err = ApplyJob(&said, Source{Dir: dir, Name: "shop"}, jobCluster, jobPod, p)
 	masked(err, said.String())
 }
 
@@ -374,6 +423,120 @@ func TestALongLineIsPrintedInPiecesThatHideAValue(t *testing.T) {
 		p.flush()
 		if rest := strings.NewReplacer("x", "", "***", "").Replace(said.String()); rest != "" || early < longLine/2 {
 			t.Fatalf("value at %d: %q is left, %d bytes before the end", at, rest, early)
+		}
+	}
+}
+
+// Catches: a removal that waited for its turn and then takes away what was deployed meanwhile, or that runs beside a
+// deploy that woke up again.
+func TestARemovalInAJobLeavesALaterDeployAlone(t *testing.T) {
+	const at = `"started":"2030-01-01T00:00:00Z","seen":"2030-01-01T00:00:00Z"`
+	const over = `{"id":"one",` + at + `,"ended":"2030-01-01T00:00:00Z"}`
+	for name, c := range map[string]struct {
+		entry, seen string
+		removed     bool
+	}{
+		"another deploy since":   {over, "zero", false},
+		"none when it was asked": {over, "", false},
+		"the same one, running":  {`{"id":"one",` + at + `}`, "one", false},
+		"the one it was asked":   {over, "one", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fakeCluster(t)
+			inAPod(t, f)
+			f.put(kube.ReposState, "shop", "{}")
+			f.set("shop", c.entry)
+			err := DestroyJob(io.Discard, "shop", "alpha", c.seen)
+			repos, _ := f.k.Repos()
+			_, there := repos["shop"]
+			if (err == nil) != c.removed || there == c.removed || !c.removed && f.entry("shop") != c.entry {
+				t.Errorf("%v, on record %t: %s", err, there, f.entry("shop"))
+			}
+		})
+	}
+}
+
+const ended = `{"id":"one","started":"2030-01-01T00:00:00Z","seen":"2030-01-01T00:00:00Z","ended":"2030-01-01T00:00:00Z"}`
+
+// Catches: a value of a variable that stays in the log of a removal, which is kept, or in its error.
+func TestARemovalInAJobHidesVariables(t *testing.T) {
+	f := fakeCluster(t)
+	inAPod(t, f)
+	config.Current.Variables = map[string]string{"TOKEN": "token"}
+	f.write(t, "secret", `{"data":{"TOKEN":"`+base64.StdEncoding.EncodeToString([]byte("one-value"))+`"}}`)
+	f.set("shop", ended)
+	f.script(t, "helm", `case "$*" in *"show chart"*) printf 'version: 1.0.0\ndependencies: [{name: x, alias: redis, condition: redis.enabled}]\n';; *upgrade*) echo "Error: bad value one-value"; exit 1;; esac`)
+	var said bytes.Buffer
+	err := DestroyJob(&said, "shop", "alpha", "one")
+	if err == nil || strings.Contains(err.Error()+said.String(), "one-value") || !strings.Contains(err.Error(), "bad value ***") {
+		t.Errorf("%v\n%s", err, said.String())
+	}
+}
+
+// Catches: a half of a Job without a limit, or helm that it can't end, so that Kubernetes removes the pod with its log.
+func TestTheLimitOfAJobHoldsBeforeTheCommandsAndForARemoval(t *testing.T) {
+	destroy := func(string) error { return DestroyJob(io.Discard, "shop", "alpha", "one") }
+	for name, c := range map[string]struct {
+		program string
+		do      func(dir string) error
+		says    string
+	}{
+		"prepare": {"buildctl", func(dir string) error {
+			_, err := PrepareJob(io.Discard, Source{Dir: dir, Name: "shop"}, jobCluster, jobPod)
+			return err
+		}, ""},
+		"destroy":       {"helm", destroy, ""},
+		"delete, hangs": {"", destroy, "it took longer than"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fakeCluster(t)
+			stops(t)
+			dir := inAPod(t, f)
+			if name != "prepare" {
+				f.set("shop", ended)
+			}
+			if c.program == "" { // a finalizer holds the delete
+				f.put(kube.ReposState, "shop", `{"resources":["deployment.apps/shop"]}`)
+				f.flag("slow-delete")
+			} else {
+				f.script(t, c.program, `case "$*" in *"show chart"*) printf 'version: 1.0.0\ndependencies: [{name: x, alias: redis, condition: redis.enabled}]\n';; *) sleep 60;; esac`)
+			}
+			was := jobLimit
+			jobLimit = 2 * time.Second
+			t.Cleanup(func() { jobLimit = was })
+			begun := time.Now()
+			if err := c.do(dir); err == nil || !strings.Contains(err.Error(), c.says) || time.Since(begun) > 30*time.Second {
+				t.Errorf("after %v: %v", time.Since(begun), err)
+			}
+		})
+	}
+}
+
+// Catches: a pod that leaves its name out of the entry, so that another pod of the Job goes on with it, or the commit
+// that it fetched, so that nobody sees what was deployed.
+func TestAPodPutsItsNameAndCommitInTheEntry(t *testing.T) {
+	f := fakeCluster(t)
+	dir := inAPod(t, f)
+	if _, err := PrepareJob(io.Discard, Source{Dir: dir, Commit: "fetched", Name: "shop"}, jobCluster, jobPod); err != nil {
+		t.Fatal(err)
+	}
+	if got := kube.ParseAttempt(f.entry("shop")); got.Pod != jobPod.Name || got.Commit != "fetched" {
+		t.Errorf("%+v", got)
+	}
+}
+
+// Catches: the server, which read the entry a while ago, renewing or closing that of a later deploy, or writing over the
+// end that the Job wrote itself.
+func TestOnlyAnOpenEntryOfTheJobIsRewritten(t *testing.T) {
+	const rest = `"started":"2030-01-01T00:00:00Z","seen":"2030-01-01T00:00:00Z"}`
+	for name, entry := range map[string]string{
+		"of another Job": `{"id":"two","job":"d1-2",` + rest,
+		"ended":          `{"id":"one","job":"d1-1","ended":"2030-01-01T00:00:00Z",` + rest,
+	} {
+		f := fakeCluster(t)
+		f.set("shop", entry)
+		if err := errors.Join(Renew(f.k, "shop", "d1-1"), Close(f.k, "shop", "d1-1", "its job failed")); err != nil || f.entry("shop") != entry {
+			t.Errorf("%s: %v %s", name, err, f.entry("shop"))
 		}
 	}
 }

@@ -14,6 +14,26 @@ A deploy renews its entry every 30 seconds, by the clock of the cluster. After t
 
 A deploy begins only when no other one of the repository runs, and that write carries the `resourceVersion` that was read. One that finds its entry taken over, because its machine slept, or removed by `destroy`, stops after its step; it also looks right before its deploy commands. `destroy` removes the entry, unless another deploy started since `destroy` began.
 
+## A deploy in the cluster
+
+The server starts a Job in `ploceus-builds`. Its containers run after another, and each has only its own keys:
+
+| Container | Does | Has |
+|---|---|---|
+| `fetch` | gets one commit | the key of the repository |
+| `tools` | copies `buildctl` from the image of the builder | nothing |
+| `build` | infra and images | the certificate of the builder, the token of the environment |
+| `deploy` | the commands of the repository | the token of the environment |
+
+`destroy` has only the last one.
+
+| | |
+|---|---|
+| Rights | a ServiceAccount `env-<environment>-<start of its UID>` that is admin in that namespace and nowhere else |
+| One at a time | the entry in `ploceus-deploys`, which the server claims before it makes the Job of a deploy. A removal claims none: it compares the deploy on record with the one it was asked for right before it deletes. Underneath, the name of the Job: the same for a repository in an environment, with a number |
+| Queue | every Job is made suspended. The server releases the oldest while fewer than four run |
+| Who looks after it | the server, every five seconds, from what is on the Jobs: it renews the entry until `build` takes it up, writes the end that a Job couldn't, keeps three ended Jobs of a repository (Kubernetes removes each after a week), and removes the Jobs and accounts of environments that are gone. A restart forgets nothing |
+
 ## Builds
 
 For every entry under `build`, `ploceus-repos` keeps what the last image was made from, its digest and when. A deploy of the same source within 24 hours takes that image. Right before the deploy commands, the container that runs them asks the registry for the digest; any answer other than "found" builds. Only the digest comes from the record: registry and name come from the command line.
@@ -67,7 +87,8 @@ The NetworkPolicy `ploceus-environment` lets the pods of an environment in from 
 | Developer | manage their own namespaces, use the shared infra |
 | Waker, janitor | scale workloads and keep notes on them, read the load of nodes, delete expired environments. They can't read pods or secrets |
 | Webhook | fill in Ingress hosts and the storage class of volumes |
-| Server | list, make, keep and delete environments; in an environment, read workloads, pods, logs, events, Ingresses, volumes and the notes of Ploceus, change workloads, and apply what an environment is made of. No secrets. A policy of the API server keeps it to environments. In `ploceus-system`: read and write the sixteen ConfigMaps of the audit log |
+| Server | list, make, keep and delete environments; in an environment, read workloads, pods, logs, events, Ingresses, volumes and the notes of Ploceus, change workloads, apply what an environment is made of, keep the record of its deploys, and make its deploy account admin there. No secrets. A policy of the API server keeps it to environments. In `ploceus-builds`: make and remove Jobs and the accounts they run as, and read their pods. In `ploceus-system`: read and write the sixteen ConfigMaps of the audit log |
+| Job of a deploy | admin in its one environment, and like every account connect to the shared infra |
 | Invited person | open a port-forward to the server, and like every account connect to the shared infra |
 
 The exact rules are in [platform/](../platform) and [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). [SECURITY.md](../SECURITY.md) lists what to know before you use it.

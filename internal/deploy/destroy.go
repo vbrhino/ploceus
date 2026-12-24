@@ -26,7 +26,11 @@ func appliedResources(log string) []string {
 }
 
 // Destroy removes what the repo's last deploy applied, then the infra nobody else needs. Volumes stay.
-func Destroy(out io.Writer, name, ns string) error {
+func Destroy(out io.Writer, name, ns string) error { return destroy(out, name, ns, nil) }
+
+// destroy is Destroy. seen, when set, is the ID of the deploy that was on record when the removal was asked for: one that
+// waited removes nothing of a later deploy.
+func destroy(out io.Writer, name, ns string, seen *string) error {
 	k, err := kube.Developer(ns)
 	if err != nil {
 		return err
@@ -42,6 +46,11 @@ func Destroy(out io.Writer, name, ns string) error {
 	record, runs := repos[name]
 	if !runs && entry == "" {
 		return fmt.Errorf("%q is not deployed in %s", name, ns)
+	}
+	if seen != nil {
+		if err := unchanged(k, name, entry, *seen); err != nil {
+			return err
+		}
 	}
 	if !runs && !kube.ParseAttempt(entry).Applied { // an applied one without a record is a removal that stopped halfway
 		fmt.Fprintf(out, "no deployed version of %s is on record here; what its commands made before they failed stays\n", name)
@@ -61,8 +70,13 @@ func Destroy(out io.Writer, name, ns string) error {
 		}
 	}
 	if len(mine) > 0 {
-		text, err := k.Run(nil, append([]string{"delete", "--ignore-not-found"}, mine...)...)
+		bounded, done := untilLimit(k) // a finalizer can hold a delete for ever
+		defer done()
+		text, err := bounded.Run(nil, append([]string{"delete", "--ignore-not-found"}, mine...)...)
 		fmt.Fprint(out, text)
+		if err != nil && bounded.Context != nil && bounded.Context.Err() != nil {
+			return errTooLong()
+		}
 		if err != nil {
 			return err
 		}
@@ -74,6 +88,9 @@ func Destroy(out io.Writer, name, ns string) error {
 	if err != nil {
 		return err
 	}
+	if p, ok := output.(*printer); ok { // in a pod, where the log is kept
+		p.hide(slices.Collect(maps.Values(vars)))
+	}
 	vars["PLOCEUS_NAMESPACE"] = ns
 	if err := errors.Join(k.Touch(), applyInfra(k, name, nil, vars)); err != nil {
 		return err
@@ -82,6 +99,21 @@ func Destroy(out io.Writer, name, ns string) error {
 		return err
 	}
 	return forget(k, name, entry) // last, so that a destroy that stopped halfway can be repeated
+}
+
+// unchanged looks at the entry right before something is removed.
+func unchanged(k kube.Cluster, name, entry, seen string) error {
+	now, err := k.Time()
+	if err != nil {
+		return err
+	}
+	switch a := kube.ParseAttempt(entry); {
+	case entry != "" && a.State(now) == "running":
+		return fmt.Errorf("%s is being deployed in %s since %s; nothing was removed", name, k.NS, a.Started)
+	case a.ID != seen:
+		return fmt.Errorf("%s was deployed or removed in %s after this removal was asked for; nothing was removed", name, k.NS)
+	}
+	return nil
 }
 
 // forget removes the entry that destroy found, also when its deploy renewed it since. One of a later deploy stays.
