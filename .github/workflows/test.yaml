@@ -31,6 +31,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod}
       - run: go test ${{ matrix.flags }} ./...
+        # The race detector waits a second whenever a process ends, and in these tests every fake kubectl is one.
+        env: {GORACE: atexit_sleep_ms=0}
       - if: matrix.flags != '-race -short'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: cover-unit, path: unit.cover, include-hidden-files: true, retention-days: 1}
