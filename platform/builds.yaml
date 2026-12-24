@@ -1,0 +1,26 @@
+# Where repositories are fetched. Only admins have rights here: who can create a pod here can mount the key of every
+# repository.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ploceus-builds
+  labels: {pod-security.kubernetes.io/enforce: restricted}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: builds, namespace: ploceus-builds}
+spec: {hard: {pods: "12"}}
+---
+# Nothing comes in. Out: names, a Git server inside the cluster that says it is one, and what is outside the cluster;
+# not the other pods, and not the addresses where a cloud hands out keys.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: builds, namespace: ploceus-builds}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: [{namespaceSelector: {}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to: [{namespaceSelector: {matchLabels: {ploceus.dev/git: "true"}}}]
+    - to: [{ipBlock: {cidr: 0.0.0.0/0, except: [POD_CIDR, 169.254.0.0/16]}}]

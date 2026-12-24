@@ -13,11 +13,12 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | web UI, MCP server | `internal/ui` (its page in `static/`), `internal/mcp` |
 | | API | `internal/api`: every path of [the API](api.md) and what it does; MCP describes its tools with it. The API and MCP read an environment with `internal/view` |
 | | connection to the cluster | `internal/laptop` (connect, run, replace), with its helper processes guard and reaper |
-| In the cluster | server | `internal/server`: the web UI and its API, opened with `internal/laptop` by `ui --cluster` |
+| In the cluster | server | `internal/server`: the web UI and its API, opened with `internal/laptop` by `ui --cluster`. Its catalog of repositories: `internal/catalog` |
 | | waker | `internal/wake` (queue, measured memory), `internal/lease` (who runs a replaced service) |
 | | audit log of the server | `internal/audit` |
 | | janitor | `internal/lifetime` (environments, policy, sleeping, deleting) |
 | | webhook | `internal/webhook` |
+| | fetch, the first container of a pod that builds: one commit of one repository | `internal/fetch` |
 | | relay, one per replaced service | `internal/relay` (both ends of its protocol) |
 
 In `internal/deploy`: what is read from a repository (manifest), the infra chart (infra, shared infra), when a deploy is ready, how the last deploy ended, where its time went, and whether a source was built before. Which infra a service waits for: `internal/wake`.
@@ -38,6 +39,7 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 10. **The API is one table.** A new path or action is a row in `Routes`, and [api.md](api.md) is written from it.
 11. **Who may what is decided in `allowed`**, in `internal/api`, and nowhere else.
 12. **The API runs without a laptop.** What needs the machine of a person is in `internal/laptop` or `internal/checkout`, behind `api.Laptop`, and only `cmd/ploceus` and `internal/mcp` import them. A test keeps `internal/api`, `internal/ui` and `internal/server` free of both.
+13. **A key of a repository is a file in one container.** The server never reads it, and the container that mounts it ends before anything of the repository runs.
 
 ## Tests
 

@@ -6,6 +6,7 @@
 - [The infra chart](#the-infra-chart)
 - [Work on your own machine](#work-on-your-own-machine)
 - [One address for a team](#one-address-for-a-team)
+- [Repositories for the server](#repositories-for-the-server)
 - [Sleep, wake and delete](#sleep-wake-and-delete)
 - [Coding agents](#coding-agents)
 - [Settings](#settings)
@@ -209,6 +210,46 @@ An environment that was made without the server's rights in it says so on its pa
 ```bash
 kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-environment --serviceaccount=ploceus-system:server
 ```
+
+## Repositories for the server
+
+The server has no checkouts. Its catalog is the ConfigMap `ploceus-catalog` in `ploceus-system`, a key per repository, which a cluster admin edits with `kubectl -n ploceus-system edit configmap ploceus-catalog`:
+
+```yaml
+data:
+  shop: |
+    repository: https://git.example/team/shop
+    branch: main              # optional
+    credential: git-shop      # a Secret in ploceus-builds; without it the repository is public
+    description: Web shop     # optional
+```
+
+| Field | Rule |
+|---|---|
+| the key | the name: lowercase letters, digits and hyphens, at most 40 |
+| `repository` | `https://`, without user, password, `?` or `#`. `http://` only with `insecure: true`, for a server that has no certificate |
+| `branch` | starts with a letter or digit; letters, digits and `. _ / + # @ -`, at most 200; no `..` or `//`, not ending in `.lock` |
+| `credential` | `git-`, then lowercase letters, digits and hyphens, not ending in a hyphen |
+
+The Catalog panel of the server shows every entry, and why one is wrong. It starts no deploys: those are still made from your own machine. Don't keep this ConfigMap in a file that you `apply`: installing again then removes the entries.
+
+A private repository needs a key: a token that can only **read** this one repository, in a Secret of its own.
+
+```bash
+kubectl -n ploceus-builds create secret generic git-shop --from-file=token=./token
+```
+
+A server that wants a certain user name with it gets a second file, `--from-literal=username=<name>`; without it the name is `x-access-token`.
+
+`ploceus fetch <name> <address> <branch or commit>` gets one commit. It runs as the first container of a pod in `ploceus-builds`, the only one that mounts the key, and leaves the files in `/source/tree` and the number of the commit in `/source/commit`.
+
+| | |
+|---|---|
+| A commit | by its whole number. The server of the repository has to give single commits |
+| Not fetched | history, submodules (the log names them), Git LFS |
+| Files | as `git checkout` writes them: `export-ignore` in `.gitattributes` leaves nothing out, unlike a deploy of a branch from your machine |
+| A moved repository | is refused with the new address, so that the key doesn't go there |
+| Network of `ploceus-builds` | nothing comes in. Out: DNS, what is outside the cluster (not `169.254.0.0/16`, not IPv6), and a Git server inside the cluster whose namespace has the label `ploceus.dev/git: "true"`. The cluster has to enforce network policies |
 
 ## Sleep, wake and delete
 

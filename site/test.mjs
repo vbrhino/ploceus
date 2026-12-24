@@ -74,6 +74,7 @@ state.view = healthy;
 const element = (tag, props = {}, ...children) => {
   const e = { ...props, children: children.flat().filter(Boolean) };
   e.replaceChildren = (...all) => { e.children = all; };
+  e.append = (...all) => { e.children.push(...all); };
   return e;
 }, box = element("article");
 Object.assign(box, { replaceChildren: (...all) => { box.children = all; }, querySelector: () => null });
@@ -144,6 +145,20 @@ assert(!redrawn().includes("Remove"), texts(box).join("|"));
 Object.assign(state, { cluster: false, noDeploys: false, view: healthy });
 assert(redrawn().includes("Remove"), "the laptop keeps Remove"); // or the check above proves nothing
 
+// Catches: the catalog of the server not shown, an entry without its reason, or a button that deploys what the server
+// can't, there or on the page of a repository that the catalog names.
+const listed = { name: "shop", description: "", needs: [], repository: "https://git.example/team/shop", branch: "main", blocker: "" };
+Object.assign(state, { cluster: true, noDeploys: true, items: [listed, { ...listed, name: "typo", repository: "", branch: "", blocker: "the entry can't be read" }] });
+vm.runInContext(piece("const repoRow", "function deploySheet("), model);
+model.deployAway = ns => "ploceus deploy <folder> -n " + ns;
+const shown = vm.runInContext("panels.catalog()", model).flatMap(texts).join("|");
+assert(shown.includes(listed.repository) && shown.includes("Branch: main") && shown.includes("the entry can't be read") && !/\|Deploy(\||$)/.test(shown), shown);
+assert(!redrawn().includes("Deploy again"), texts(box).join("|"));
+Object.assign(state, { cluster: false, noDeploys: false });
+assert(redrawn().includes("Deploy again"), "the laptop keeps Deploy again"); // or the check above proves nothing
+assert(vm.runInContext("panels.catalog()", model).flatMap(texts).includes("Deploy"), "the laptop keeps Deploy");
+state.items = [];
+
 // Catches: a page that doesn't heed where it comes from, so the server's offers to deploy and never asks for a name, or
 // holds back what the server can do: make, keep and delete.
 let menu, asked = 0;
@@ -154,6 +169,13 @@ vm.runInContext(piece("const spell", "function ago(") + piece("const deployAway"
 Object.assign(state, { envs: [{ name: "sam-dev" }] });
 await model.start();
 assert.equal(asked, 1, "the server asks for a name");
+// Catches: a catalog that can't be read leaving the page without its environments.
+const answers = model.api;
+let told;
+Object.assign(model, { fail: e => { told = e.message; }, api: async path => { if (path === "catalog") throw new Error("no catalog"); return answers(path); } });
+await model.start();
+assert.deepEqual([asked, told], [2, "no catalog"]);
+model.api = answers;
 assert.equal(vm.runInContext('deployButton("sam-dev").disabled', model), true);
 const offered = () => { menu = null; model.toggleMenu("sam-dev"); return texts(menu).join("|"); };
 assert(/Keep forever\|New environment\|Delete environment/.test(offered()) && /Sleep|Wake/.test(offered()), offered());

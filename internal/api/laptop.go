@@ -21,6 +21,7 @@ type Item struct {
 	Repository  string   `json:"repository"`
 	Needs       []string `json:"needs"`
 	Version     string   `json:"version"`
+	Branch      string   `json:"branch,omitempty" doc:"the one that the catalog of the server proposes"`
 	Blocker     string   `json:"blocker"`
 }
 

@@ -387,3 +387,30 @@ func TestAdminIsNeverAnEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// Catches: a catalog of the server that stays empty, an entry that is wrong without its reason, a password of an address
+// on the page, or one misspelled entry that hides the others.
+func TestTheServerListsItsCatalog(t *testing.T) {
+	calls := cluster(t, `*"get -o json configmap ploceus-catalog"*) printf '%s' '{"data":{`+
+		`"shop":"repository: https://git.example/team/shop\nbranch: main\ncredential: git-shop\ndescription: Web shop\n",`+
+		`"leak":"repository: https://bea:pw@git.example/team/leak\nbranch: main\n",`+
+		`"typo":"repositry: https://git.example/team/typo\n"}}';;`)
+	res := ask(&Service{}, "GET", "/api/catalog", "")
+	want := `[{"name":"leak","description":"","owner":"","repository":"","needs":[],"version":"","blocker":"the address of the repository holds no user or password: a key goes in a Secret"},` +
+		`{"name":"shop","description":"Web shop","owner":"","repository":"https://git.example/team/shop","needs":[],"version":"","branch":"main","blocker":""},` +
+		`{"name":"typo","description":"","owner":"","repository":"","needs":[],"version":"","blocker":"the entry can't be read: it takes repository, branch, credential, description and insecure"}]`
+	if got := strings.TrimSpace(res.Body.String()); res.Code != 200 || got != want {
+		t.Errorf("%d %s", res.Code, got)
+	}
+	if made := calls(); !strings.Contains(made, "-n ploceus-system get -o json configmap ploceus-catalog") {
+		t.Errorf("calls %s", made)
+	}
+}
+
+// Catches: a server that is newer than what is installed, without the ConfigMap, showing an error for an empty catalog.
+func TestTheServerHasAnEmptyCatalogWithoutOne(t *testing.T) {
+	cluster(t, `*"get -o json configmap ploceus-catalog"*) echo 'Error from server (NotFound): configmaps "ploceus-catalog" not found' >&2; exit 1;;`)
+	if res := ask(&Service{}, "GET", "/api/catalog", ""); res.Code != 200 || strings.TrimSpace(res.Body.String()) != "[]" {
+		t.Errorf("%d %s", res.Code, res.Body)
+	}
+}

@@ -57,6 +57,8 @@ const usage = `ploceus <command> [args] [flags]
   destroy <repo>  -n <ns>               remove a repo and the infra only it needed; volumes stay
   mcp [--read-only]                     MCP server on stdio; with --read-only an agent can look and change nothing
   server | janitor | waker | webhook | relay    run inside the cluster
+  fetch <name> <address> <ref> [--insecure]
+                                        run inside the cluster: the files of one commit in /source
   version                               which build this is`
 
 // printVersion prints what Go stamped on the build: the tag, or a pseudo-version of a checkout.
@@ -119,6 +121,7 @@ func dispatch(args []string, out io.Writer) error {
 	cluster := fs.Bool("cluster", false, "")
 	envFile := fs.String("env-file", "", "")
 	replace := fs.Bool("replace", false, "")
+	insecure := fs.Bool("insecure", false, "")
 	ports := map[int]int{}
 	fs.Func("port", "", func(s string) error { return laptop.AddPort(ports, s) })
 	var command []string
@@ -137,6 +140,12 @@ func dispatch(args []string, out io.Writer) error {
 	}
 	if len(pos) > 0 && pos[0] == "relay" {
 		return relay.Main(pos[1:])
+	}
+	if len(pos) > 0 && pos[0] == "credential" { // git asks for the key, in the pod that fetches
+		return credential(out, pos[1:])
+	}
+	if len(pos) > 0 && pos[0] == "fetch" {
+		return fetchRepo(out, pos[1:], *insecure)
 	}
 	if len(pos) > 0 && pos[0] == "version" { // a broken config doesn't stop it
 		return printVersion(out)

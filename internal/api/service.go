@@ -182,10 +182,9 @@ type Started struct {
 // Empty is the answer that has nothing to tell.
 type Empty struct{}
 
-// catalog is empty without a laptop: the page asks it before it knows where it is.
-func (s *Service) catalog(context.Context, None) ([]Item, error) {
+func (s *Service) catalog(ctx context.Context, _ None) ([]Item, error) {
 	if s.Laptop == nil {
-		return []Item{}, nil
+		return s.listed(ctx)
 	}
 	return s.Laptop.Catalog()
 }

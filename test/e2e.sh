@@ -678,16 +678,93 @@ Y
   is "the log outlives the environment" "$(kubectl get ns "$ns" --ignore-not-found -o name)$(audited | grep -c 'sleep.*done')" 1
 }
 
+# A Git server in the cluster, with a repository that asks for a key and one that doesn't. Pods fetch from it in the
+# namespace of the builds.
+fetch() {
+  G=fetch; local ns=fetch-$R gns=git-$R d=$T/fetch-$R image old new ip port pid base name
+  mkdir -p "$d/shop" "$d/home"
+  commit() { echo "$1" > "$d/shop/version"; git -C "$d/shop" add -A; git -C "$d/shop" -c user.name=t -c user.email=t@localhost commit -qm "$1"; git -C "$d/shop" rev-parse HEAD; }
+  git -C "$d/shop" init -q -b main; old=$(commit one); new=$(commit two)
+  git -C "$d/shop" bundle create -q "$d/shop.bundle" --all
+  image=$(kubectl -n ploceus-system get statefulset server -o jsonpath='{.spec.template.spec.containers[0].image}')
+  kubectl create ns "$gns" >/dev/null; kubectl label ns "$gns" ploceus.dev/git=true >/dev/null
+  kubectl -n "$gns" create configmap repos --from-file=gitserver.py=test/gitserver.py --from-file=shop.bundle="$d/shop.bundle" >/dev/null
+  kubectl -n "$gns" apply -f - >/dev/null <<Y
+apiVersion: v1
+kind: Pod
+metadata: {name: git, labels: {app: git}}
+spec:
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: git
+      image: $image
+      command: [sh, -c, "cd /tmp && git clone -q --bare /repos/shop.bundle shop.git && git clone -q --bare /repos/shop.bundle open.git && echo the-key-of-shop > shop.token && exec python3 /repos/gitserver.py /tmp 8080"]
+      readinessProbe: {tcpSocket: {port: 8080}}
+      volumeMounts: [{name: repos, mountPath: /repos}]
+  volumes: [{name: repos, configMap: {name: repos}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: git}
+spec: {selector: {app: git}, ports: [{port: 8080}]}
+Y
+  kubectl -n "$gns" wait --for=condition=Ready pod/git --timeout=120s >/dev/null || bad "the Git server doesn't start"
+  for name in shop other; do
+    kubectl -n ploceus-builds create secret generic "git-$name-$R" --from-literal=token="the-key-of-$name" >/dev/null
+    kubectl -n ploceus-builds label secret "git-$name-$R" "ploceus.dev/e2e=$R" >/dev/null
+  done
+  # pod <name> <Secret, or nothing> <repository> <ref> [what must be closed] [what must be open]
+  pod() {
+    local volume='emptyDir: {}'; [ -z "$2" ] || volume="secret: {secretName: $2, defaultMode: 0440}"
+    sed "s#NAME#$1-$R#; s#RUN#$R#; s#PLOCEUS_IMAGE#$image#; s#REPO#$3#; s#ADDRESS#http://git.$gns:8080/$3.git#; s#REF#$4#; s#CREDENTIAL#$volume#; s#SHUT_TARGETS#${5:-}#; s#OPEN_TARGETS#${6:-}#" test/fetch-pod.yaml | kubectl apply -f - >/dev/null
+  }
+  ended() { local p; for _ in $(seq 90); do p=$(kubectl -n ploceus-builds get pod "$1-$R" -o jsonpath='{.status.phase}'); case $p in Succeeded|Failed) break;; esac; sleep 1; done; echo "$p"; }
+  said() { kubectl -n ploceus-builds logs "$1-$R" -c next | grep -E "^($2) " | tr '\n' ' '; }
+  why() { kubectl -n ploceus-builds get pod "$1-$R" -o jsonpath='{.status.initContainerStatuses[0].state.terminated.message}'; }
+
+  pod branch "git-shop-$R" shop main; pod commit "git-shop-$R" shop "$old"
+  pod nokey "" shop main; pod wrongkey "git-other-$R" shop main; pod public "" open main
+  is "a branch is fetched with the key of its repository" "$(ended branch) $(said branch 'commit|version')" "Succeeded commit $new version two "
+  is "an older commit by its number" "$(ended commit) $(said commit 'commit|version')" "Succeeded commit $old version one "
+  is "without its key there is no access, and a public one needs none" \
+    "$(ended nokey) $(why nokey | grep -c 'no access') $(ended wrongkey) $(why wrongkey | grep -c 'no access') $(ended public)" "Failed 1 Failed 1 Succeeded"
+  is "the next container finds no key" "$(said branch 'mounted|token files|token in source')" "mounted 0 token files 0 token in source 0 "
+
+  $P env create "$ns" --owner alice >/dev/null || bad "env create"
+  kubectl -n "$ns" run app --image=busybox:1.37 --labels=app=app -- httpd -f -p 8080 >/dev/null
+  kubectl -n "$ns" expose pod app --port 8080 >/dev/null
+  kubectl -n "$ns" wait --for=condition=Ready pod/app --timeout=60s >/dev/null
+  ip=$(kubectl -n "$ns" get pod app -o jsonpath='{.status.podIP}')
+  # The neighbour first: a service that answers nobody would read as closed.
+  kubectl -n "$ns" run reach --image=busybox:1.37 --restart=Never -- sh -c "for _ in 1 2 3 4 5 6; do nc -z -w 3 app 8080 && echo reached && break; sleep 1; done" >/dev/null
+  for _ in $(seq 60); do [ "$(kubectl -n "$ns" logs reach 2>/dev/null)" = reached ] && break; sleep 1; done
+  pod net "git-shop-$R" shop main "app.$ns:8080 $ip:8080" "git.$gns:8080"
+  is "builds reach the Git server and no service of an environment" "$(kubectl -n "$ns" logs reach) $(ended net) $(said net net)" "reached Succeeded net closed net closed net open "
+
+  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{\"shop-$R\":\"repository: http://git.$gns:8080/shop.git\\nbranch: main\\ncredential: git-shop-$R\\ninsecure: true\",\"wrong-$R\":\"repository: https://git.example/team/shop\\ncredential: builder-client\"}}" >/dev/null
+  cp .state/admin.yaml "$d/home/admin.yaml"
+  port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'); base=http://127.0.0.1:$port
+  PLOCEUS_HOME=$d/home $P ui --cluster --addr "127.0.0.1:$port" > "$d/ui.log" 2>&1 & pid=$!
+  until_is "the catalog of the server shows an entry, and a wrong one with its reason" \
+    "curl -s $base/api/catalog | jq -r '[.[]|select(.name|endswith(\"-$R\"))|\"\(.name) \(.branch) \(.blocker)\"]|join(\";\")'" \
+    "shop-$R main ;wrong-$R null credential is the name of a Secret: git- and then lowercase letters, digits and hyphens" 60
+  kill $pid; wait $pid 2>/dev/null
+  # Only the keys of this run: one that was cut off leaves only its own.
+  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{\"shop-$R\":null,\"wrong-$R\":null}}" >/dev/null
+  kubectl -n ploceus-builds delete pod,secret -l "ploceus.dev/e2e=$R" >/dev/null
+  kubectl delete ns "$gns" >/dev/null; $P env delete "$ns" --yes >/dev/null; rm -rf "${d:?}/home"
+}
+
 left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }
 start=$SECONDS
 rm -f "$T"/*.out
-for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp server; do $g > "$T/$g.out" 2>&1 & done; wait
+for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp server fetch; do $g > "$T/$g.out" 2>&1 & done; wait
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=21 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=14 ui=34 mcp=31 server=38 cleanup=2; do
+for e in service=21 lifecycle=10 expiry=20 infra=14 pins=8 shared=13 wake=12 laptop=7 replace=14 ui=34 mcp=31 server=38 fetch=6 cleanup=2; do
   G=${e%=*}; n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
-cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,cleanup}.out | grep -E '^(PASS|FAIL)'
-grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,cleanup}.out | head -20
+cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,cleanup}.out | grep -E '^(PASS|FAIL)'
+grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,server,fetch,cleanup}.out | head -20
 echo "$(grep -h ^PASS "$T"/*.out | wc -l | tr -d ' ') passed, $(grep -h ^FAIL "$T"/*.out | wc -l | tr -d ' ') failed, $((SECONDS-start))s (run $R)"
 ! grep -q ^FAIL "$T"/*.out

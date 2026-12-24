@@ -1,0 +1,49 @@
+# A pod that fetches, as the e2e check runs it; a test reads it too. The next container stands for what runs after
+# the fetch: it says what it finds.
+apiVersion: v1
+kind: Pod
+metadata: {name: NAME, namespace: ploceus-builds, labels: {ploceus.dev/e2e: "RUN"}}
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 600
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, fsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
+  initContainers:
+    - name: fetch
+      image: PLOCEUS_IMAGE
+      args: [fetch, --insecure, REPO, "ADDRESS", "REF"]
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      volumeMounts:
+        - {name: credential, mountPath: /credential, readOnly: true}
+        - {name: source, mountPath: /source}
+        - {name: git, mountPath: /git}
+        - {name: tmp, mountPath: /tmp}
+  containers:
+    - name: next
+      image: busybox:1.37
+      env: [{name: SHUT, value: "SHUT_TARGETS"}, {name: OPEN, value: "OPEN_TARGETS"}]
+      command:
+        - sh
+        - -c
+        - |
+          echo "commit $(cat /source/commit)"
+          echo "version $(cat /source/tree/version)"
+          echo "mounted $(ls -d /credential /git /var/run/secrets/kubernetes.io 2>/dev/null | wc -l)"
+          echo "token files $(find / -name token ! -path '/proc/*' ! -path '/sys/*' 2>/dev/null | wc -l)"
+          echo "token in source $(grep -r the-key-of-shop /source | wc -l)"
+          # A network policy can come after the pod: what it closes is tried until it is closed. What it leaves open is
+          # tried after that, so that open means allowed by the policy.
+          for to in $SHUT; do
+            left=30
+            while nc -z -w 3 ${to%:*} ${to#*:} && [ $left -gt 0 ]; do left=$((left-1)); sleep 1; done
+            nc -z -w 3 ${to%:*} ${to#*:} && echo "net open" || echo "net closed"
+          done
+          for to in $OPEN; do nc -z -w 3 ${to%:*} ${to#*:} && echo "net open" || echo "net closed"; done
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      volumeMounts:
+        - {name: source, mountPath: /source}
+  volumes:
+    - {name: credential, CREDENTIAL}
+    - {name: source, emptyDir: {sizeLimit: 2Gi}}
+    - {name: git, emptyDir: {sizeLimit: 4Gi}}
+    - {name: tmp, emptyDir: {}}

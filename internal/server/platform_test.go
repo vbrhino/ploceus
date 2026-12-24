@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/vbrhino/ploceus/internal/audit"
+	"github.com/vbrhino/ploceus/internal/catalog"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"sigs.k8s.io/yaml"
 )
@@ -19,7 +20,10 @@ type subject struct{ Kind, Name, Namespace string }
 
 type object struct {
 	Kind     string
-	Metadata struct{ Name, Namespace string }
+	Metadata struct {
+		Name, Namespace string
+		Labels          map[string]string
+	}
 	Rules    []struct{ APIGroups, Resources, ResourceNames, Verbs []string }
 	RoleRef  struct{ Name string }
 	Subjects []subject
@@ -92,7 +96,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		}
 	}
 	slices.SortFunc(bound, func(a, b binding) int { return strings.Compare(a.role, b.role) })
-	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
+	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"RoleBinding", "ploceus-system", "catalog"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
 		t.Errorf("bindings %v", bound)
 	}
 	var rules []string
@@ -110,6 +114,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 	}
 	want := []string{
 		"audit: |configmaps|" + strings.Join(ring, ",") + "|get,patch",
+		"catalog: |configmaps|ploceus-catalog|get",
 		"open-server: |pods/portforward|server-0|get,create",
 		"open-server: |pods|server-0|get",
 		"ploceus-server-environment: apps|deployments,statefulsets||get,list,patch",
@@ -351,5 +356,75 @@ func TestThePodOfTheServerHasItsSettings(t *testing.T) {
 	written := strings.Index(string(up), "create configmap ploceus-config --from-literal=config.yaml=")
 	if written < 0 || written > strings.Index(string(up), "platform/server.yaml") {
 		t.Error("local/up.sh doesn't write ploceus-config before the server")
+	}
+}
+
+// Catches: a ConfigMap of the catalog that isn't installed, or one that is installed with data, so that installing again
+// removes the repositories of an admin.
+func TestTheCatalogIsInstalledEmpty(t *testing.T) {
+	o, there := platform(t, "server.yaml")["ConfigMap "+catalog.Name]
+	if !there || o.Metadata.Namespace != "ploceus-system" || o.Data != nil {
+		t.Errorf("%+v", o)
+	}
+}
+
+// Catches: the pods that fetch reaching the services of environments or the keys of a cloud, something reaching them, a
+// pod with rights on its node, or a cluster that is installed without any of it.
+func TestThePodsThatBuildAreFencedIn(t *testing.T) {
+	all := platform(t, "builds.yaml")
+	if labels := all["Namespace ploceus-builds"].Metadata.Labels; labels["pod-security.kubernetes.io/enforce"] != "restricted" {
+		t.Errorf("Pod Security %v", labels)
+	}
+	raw, err := json.Marshal(all["NetworkPolicy builds"].Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"egress":[{"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],"to":[{"namespaceSelector":{},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},` +
+		`{"to":[{"namespaceSelector":{"matchLabels":{"ploceus.dev/git":"true"}}}]},{"to":[{"ipBlock":{"cidr":"0.0.0.0/0","except":["POD_CIDR","169.254.0.0/16"]}}]}],` +
+		`"podSelector":{},"policyTypes":["Ingress","Egress"]}`
+	if string(raw) != want || all["NetworkPolicy builds"].Metadata.Namespace != "ploceus-builds" {
+		t.Errorf("%s", raw)
+	}
+	up, err := os.ReadFile("../../local/up.sh")
+	if err != nil || !strings.Contains(string(up), `sed "s#POD_CIDR#10.42.0.0/16#" platform/builds.yaml | kubectl apply`) {
+		t.Errorf("local/up.sh doesn't install it: %v", err)
+	}
+}
+
+// Catches: a key or the repository of git mounted in a container that runs after the fetch, or a pod that takes the
+// rights of its account or shares its processes. The pod is the one that the e2e check runs.
+func TestFetchLeavesNothingToTheNextContainer(t *testing.T) {
+	raw, err := os.ReadFile("../../test/fetch-pod.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type container struct {
+		Name         string
+		VolumeMounts []struct{ Name string }
+	}
+	var pod struct {
+		Spec struct {
+			AutomountServiceAccountToken *bool
+			ShareProcessNamespace        *bool
+			InitContainers, Containers   []container
+		}
+	}
+	if err := yaml.Unmarshal(raw, &pod); err != nil {
+		t.Fatal(err)
+	}
+	spec := pod.Spec
+	if spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken || spec.ShareProcessNamespace != nil {
+		t.Errorf("the token of the account is mounted, or the processes are shared: %s", raw)
+	}
+	mounts := map[string][]string{}
+	for _, c := range append(spec.InitContainers, spec.Containers...) {
+		for _, m := range c.VolumeMounts {
+			mounts[m.Name] = append(mounts[m.Name], c.Name)
+		}
+	}
+	for volume, want := range map[string][]string{"credential": {"fetch"}, "git": {"fetch"}, "source": {"fetch", "next"}} {
+		if !slices.Equal(mounts[volume], want) {
+			t.Errorf("%s: %v", volume, mounts[volume])
+		}
 	}
 }

@@ -46,6 +46,7 @@ sed "s#PLOCEUS_IMAGE#$image#; s#CA_BUNDLE#$(base64 < "$S/tls.crt" | tr -d '\n')#
 kubectl -n ploceus-system create configmap ploceus-config --from-literal=config.yaml=$'secretStore: demo-vault\nvariables: {DEMO_TOKEN: demo-token}\n' \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 sed "s#PLOCEUS_IMAGE#$image#" platform/server.yaml | kubectl apply -f - >/dev/null
+sed "s#POD_CIDR#10.42.0.0/16#" platform/builds.yaml | kubectl apply -f - >/dev/null   # the pods of k3s
 wait $eso
 kubectl apply -f platform/vault.yaml >/dev/null
 kubectl -n ploceus-system rollout status deployment/webhook --timeout=120s

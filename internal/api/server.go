@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/vbrhino/ploceus/internal/catalog"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"sigs.k8s.io/yaml"
 )
@@ -21,6 +22,30 @@ type Place struct {
 
 func (s *Service) place(context.Context, None) (Place, error) {
 	return Place{Cluster: s.Laptop == nil, Deploys: s.Laptop != nil}, nil
+}
+
+// listed is the catalog of the server, which an admin writes. What an entry needs takes the repository, which the server
+// can't read.
+func (s *Service) listed(ctx context.Context) ([]Item, error) {
+	return shared(ctx, s, "catalog", func(ctx context.Context) ([]Item, error) {
+		k, err := s.admin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		entries, err := catalog.Read(k)
+		if err != nil {
+			return nil, err
+		}
+		items := []Item{}
+		for _, e := range entries {
+			item := Item{Name: e.Name, Description: e.Description, Repository: e.Link(), Branch: e.Branch, Needs: []string{}}
+			if problem := e.Problem(); problem != nil {
+				item.Blocker, item.Branch = problem.Error(), ""
+			}
+			items = append(items, item)
+		}
+		return items, nil
+	})
 }
 
 // elsewhere refuses what needs a laptop, before its input is read, and says what to do there.

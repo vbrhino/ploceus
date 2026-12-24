@@ -50,6 +50,7 @@ On the server, every change of a row marked `changes` is in the [audit log](guid
 | `repository` | string |  |
 | `needs` | list of string |  |
 | `version` | string |  |
+| `branch` | string | may be left out; the one that the catalog of the server proposes |
 | `blocker` | string |  |
 
 ### Summary

@@ -251,7 +251,7 @@ function detail(ns) {
   }
   detail.key = ns + "/" + node.key + "/" + state.tab + "/" + (node.job?.id || "") + "/" + (node.record?.at || "") + "/" + (node.deploy?.ended || "");
   const w = node.w, env = node.key.startsWith("env/"), busy = node.job?.running || node.deploy?.state === "running", item = env && state.items.find(i => i.name === node.name);
-  const actions = env ? [item && !item.blocker && button("Deploy again", "", () => deploySheet(ns, node.name, (node.record || node.deploy)?.ref), { disabled: !!busy }),
+  const actions = env ? [item && !item.blocker && !state.noDeploys && button("Deploy again", "", () => deploySheet(ns, node.name, (node.record || node.deploy)?.ref), { disabled: !!busy }),
       !state.noDeploys && (node.record || node.deploy) && button("Remove", "", () => destroyDialog(ns, node.name), { disabled: !!busy })]
     : w && ["Deployment", "StatefulSet"].includes(w.kind) ? [!w.asleep && !w.laptop && button("Restart", "", guarded(async () => { await act(ns, { action: "restart", workload: w.name }); await refresh(); }))] : [];
   const urls = (env ? node.children.map(c => c.w.url) : [w?.url]).filter(Boolean);
@@ -487,19 +487,19 @@ function showPanel(name) {
 const panelHead = title => el("div", { className: "top" }, el("h1", { textContent: title }), button("", "close", closePanel, { className: "round", "aria-label": "Close" }));
 const panels = {
   catalog() {
-    if (state.cluster) return [panelHead("Catalog"), el("p", { className: "soft", textContent: "The catalog lists the checkouts on your own machine: open it there with ploceus ui." })];
     const list = el("div", { className: "list" }), count = el("p", { className: "soft" });
     const draw = q => {
       const hits = state.items.filter(i => (i.name + " " + i.description + " " + i.needs.join(" ")).toLowerCase().includes(q));
-      count.textContent = `${hits.length} of ${state.items.length} repositories, ${hits.filter(i => !i.blocker).length} ready to deploy`;
+      count.textContent = `${hits.length} of ${state.items.length} repositories` + (state.cluster ? "" : `, ${hits.filter(i => !i.blocker).length} ready to deploy`);
       list.replaceChildren(...hits.map(i => {
-        const row = repoRow(i, {}, i.blocker ? "" : button("Deploy", "", () => deploySheet(route().ns || last(), i.name), { "aria-label": "Deploy " + i.name }));
-        row.children[0].append(...[i.needs.length && "Infra: " + i.needs.join(", ")].filter(Boolean).map(t => el("span", { textContent: t })));
+        const row = repoRow(i, {}, i.blocker || state.noDeploys ? "" : button("Deploy", "", () => deploySheet(route().ns || last(), i.name), { "aria-label": "Deploy " + i.name }));
+        row.children[0].append(...[i.needs.length && "Infra: " + i.needs.join(", "), state.cluster && i.repository, i.branch && "Branch: " + i.branch].filter(Boolean).map(t => el("span", { textContent: t })));
         return row;
       }));
     };
     draw("");
-    return [panelHead("Catalog"), searchBox("Search repos", draw), count, list];
+    const away = state.cluster && el("p", { className: "soft", textContent: `An admin lists these in the ConfigMap ploceus-catalog. ${deployAway(route().ns || "<namespace>")}` });
+    return [panelHead("Catalog"), away, searchBox("Search repos", draw), count, list].filter(Boolean);
   },
   local() {
     const ns = route().ns, view = state.view, title = panelHead("Work on your own machine");
@@ -574,7 +574,7 @@ window.onhashchange = () => { if (route().page === "ns" && state.view && $("ns")
 async function start() {
   const place = await api("place");
   Object.assign(state, { cluster: place.cluster, noDeploys: !place.deploys });
-  state.items = await api("catalog");
+  state.items = await api("catalog").catch(e => { fail(e); return []; }); // the environments show without it
   await refresh();
   if (state.cluster && !localStorage.getItem("owner")) nameDialog();
 }

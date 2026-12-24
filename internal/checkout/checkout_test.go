@@ -50,7 +50,7 @@ func instead(t *testing.T, with func(deploy.Source, string) error) {
 }
 
 // Catches: the working copy goes out in place of a ref, HEAD loses the name of its branch, the time of checking out is
-// not counted, or the copy stays behind after a deploy that failed.
+// not counted, the copy stays behind after a deploy that failed, or a relative folder has no name for the copy.
 func TestARefIsUnpackedBesideTheCheckout(t *testing.T) {
 	dir, head := repository(t)
 	state := t.TempDir()
@@ -72,8 +72,35 @@ func TestARefIsUnpackedBesideTheCheckout(t *testing.T) {
 	if left, err := os.ReadDir(state); err != nil || len(left) != 0 {
 		t.Errorf("left behind: %v %v", left, err)
 	}
+	t.Chdir(dir)
+	if err := Deploy(".", "alpha", "main", false); !errors.Is(err, failed) || filepath.Base(sent.Dir) != "shop" {
+		t.Errorf("%v %+v", err, sent)
+	}
+	// ".." through a symlink: git goes to the folder above the target, not to the one that holds the link.
+	sub, link := filepath.Join(dir, "sub"), filepath.Join(t.TempDir(), "link")
+	if err := errors.Join(os.Mkdir(sub, 0o700), os.Symlink(sub, link)); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(link)
+	if err := Deploy("..", "alpha", "main", false); !errors.Is(err, failed) || filepath.Base(sent.Dir) != "shop" {
+		t.Errorf("%v %+v", err, sent)
+	}
 	if err := Deploy(dir, "alpha", "", true); !errors.Is(err, failed) || string(text) != "working copy" || sent != (deploy.Source{Dir: dir, Commit: head, Build: true}) {
 		t.Errorf("%v %q %+v", err, text, sent)
+	}
+}
+
+// Catches: a forgotten folder with a ref deploys the folder that the command runs in.
+func TestARefWithoutAFolderIsRefused(t *testing.T) {
+	dir, _ := repository(t)
+	t.Setenv("PLOCEUS_HOME", t.TempDir())
+	t.Chdir(dir)
+	instead(t, func(s deploy.Source, _ string) error {
+		t.Errorf("deployed %+v", s)
+		return nil
+	})
+	if err := Deploy("", "alpha", "main", false); err == nil || err.Error() != "missing project directory" {
+		t.Error(err)
 	}
 }
 

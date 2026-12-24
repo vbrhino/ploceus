@@ -38,3 +38,27 @@ func TestVersionNeedsNoConfig(t *testing.T) {
 		t.Errorf("err %v, out %q", err, out.String())
 	}
 }
+
+// Catches: git asking the pod that fetches for the key and getting none: the command not wired, or one that wants
+// settings first, or the user name of a server that wants one ignored.
+func TestCredentialAnswersGit(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{"token": "s3cret\n", "config.yaml": "repos: ["} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PLOCEUS_CONFIG", filepath.Join(dir, "config.yaml"))
+	ask := func(action, want string) {
+		var out strings.Builder
+		if err := dispatch([]string{"credential", dir, action}, &out); err != nil || out.String() != want {
+			t.Errorf("%s: err %v, out %q", action, err, out.String())
+		}
+	}
+	ask("get", "username=x-access-token\npassword=s3cret\n")
+	ask("store", "")
+	if err := os.WriteFile(filepath.Join(dir, "username"), []byte("bea\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ask("get", "username=bea\npassword=s3cret\n")
+}

@@ -66,6 +66,9 @@ func checkout(dir, ref string) (path, commit string, err error) {
 	if strings.HasPrefix(ref, "-") {
 		return "", "", errors.New("invalid ref")
 	}
+	if dir == "" { // git and Abs would both take the current folder
+		return "", "", errors.New("missing project directory")
+	}
 	raw, err := exec.Command("git", "-C", dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}").Output()
 	if err != nil {
 		return "", "", errors.New("unknown ref " + ref)
@@ -80,7 +83,11 @@ func checkout(dir, ref string) (path, commit string, err error) {
 			_ = os.RemoveAll(parent)
 		}
 	}()
-	path = filepath.Join(parent, filepath.Base(dir)) // the directory name is the fallback project name
+	full, err := folder(dir)
+	if err != nil {
+		return "", "", err
+	}
+	path = filepath.Join(parent, filepath.Base(full)) // the directory name is the fallback project name
 	if err := os.Mkdir(path, 0o700); err != nil {
 		return "", "", err
 	}
@@ -92,4 +99,18 @@ func checkout(dir, ref string) (path, commit string, err error) {
 		return "", "", errors.New(string(out))
 	}
 	return path, commit, nil
+}
+
+// folder is the full path of dir, for its name: "." and ".." are none. Git follows ".." through a symlink, so there the
+// answer comes from git. Any other path keeps its own name, also when it is a symlink.
+func folder(dir string) (string, error) {
+	if filepath.Base(dir) != ".." {
+		return filepath.Abs(dir)
+	}
+	top, err := git(dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	prefix, err := git(dir, "rev-parse", "--show-prefix")
+	return filepath.Join(top, prefix), err
 }
