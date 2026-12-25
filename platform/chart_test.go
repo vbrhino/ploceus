@@ -171,7 +171,8 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"a key as authority of the registry":   {[]string{"--set", "registry.insecure=false", "--set-file", "registry.ca=" + key}, `registry[./]ca`},
 		"a key beside that of the registry":    {[]string{"--set", "registry.insecure=false", "--set-file", "registry.ca=" + withCA}, `registry[./]ca`},
 		"no certificate of the registry":       {[]string{"--set", "registry.insecure=false", "--set", "registry.ca=ca.pem"}, `registry[./]ca`},
-		"an authority beside plain http":       {[]string{"--set-file", "registry.ca=" + write(t, filepath.Join(t.TempDir(), "r.pem"), ca)}, `registry\.insecure.*registry\.ca`},
+		"a login over plain http":              {[]string{"--set", "registry.insecure=true"}, `registry\.insecure.*registry\.login`},
+		"an authority beside plain http":       {[]string{"--set", "registry.insecure=true", "--set", "registry.login=", "--set-file", "registry.ca=" + write(t, filepath.Join(t.TempDir(), "r.pem"), ca)}, `registry\.insecure.*registry\.ca`},
 		"a node port out of range":             {[]string{"--set", "builder.nodePort=80"}, `builder[./]nodePort`},
 		"a negative maximum of nodes":          {[]string{"--set", "wake.maxNodes=-1"}, `wake[./]maxNodes`},
 		"a maximum of nodes that is no number": {[]string{"--set", "wake.maxNodes=many"}, `wake[./]maxNodes`},
@@ -339,9 +340,8 @@ func TestTheServerHasTheSettingsOfTheInstallation(t *testing.T) {
 	for key, want := range map[string]string{
 		"NetworkPolicy ploceus-builds/builds": `"except":["10.42.0.0/16","169.254.0.0/16"]`,
 		"Service ploceus-system/buildkit":     `"nodePort":31234`,
-		// The registry of k3s speaks plain http.
-		"ConfigMap ploceus-system/buildkit": `http = true`,
-		"StatefulSet ploceus-system/server": `{"name":"PLOCEUS_PLAIN_HTTP","value":"true"}`,
+		// The registry of local/up.sh speaks TLS, with the authority that chart.sh adds.
+		"StatefulSet ploceus-system/server": `{"name":"PLOCEUS_PLAIN_HTTP","value":"false"}`,
 		// The Secret that local/up.sh makes.
 		"ConfigMap ploceus-system/server-deploys": `"PLOCEUS_REGISTRY_LOGIN_SECRET":"registry-login"`,
 	} {
@@ -464,7 +464,7 @@ func TestAnotherAuthorityOrSettingRestartsTheBuilder(t *testing.T) {
 	for name, c := range map[string][2][]string{
 		"an authority":          {{"--set", "registry.insecure=false"}, with(one)},
 		"another authority":     {with(one), with(two)},
-		"without plain http":    {nil, {"--set", "registry.insecure=false"}},
+		"without plain http":    {{"--set", "registry.insecure=true", "--set", "registry.login="}, {"--set", "registry.login="}},
 		"another registry name": {nil, {"--set", "registry.address=images.example:443"}},
 	} {
 		if template(c[0]...) == template(c[1]...) {
@@ -574,7 +574,7 @@ func TestChartScript(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, ".state/builder"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range []string{"tls.crt", "builder/daemon.pem", "admin.toolbox.yaml"} {
+	for _, file := range []string{"tls.crt", "builder/daemon.pem", "registry-ca.pem", "admin.toolbox.yaml"} {
 		write(t, filepath.Join(dir, ".state", file), "x")
 	}
 	says("nothing is built yet", "upgrade")
@@ -583,6 +583,7 @@ func TestChartScript(t *testing.T) {
 	}
 
 	const settings = " -f /values.yaml --set-file certificates.webhook.ca=/webhook.pem --set-string certificates.builder.fingerprint=AA:BB --set-string image=registry.local:5000/ploceus/ploceus@"
+	const authority = " --set-file registry.ca=/registry-ca.pem"
 	ask := func(want string, args ...string) {
 		t.Helper()
 		if out, err := run(dir, "local/chart.sh", args...); err != nil || !strings.Contains(calls(), want) {
@@ -590,61 +591,11 @@ func TestChartScript(t *testing.T) {
 		}
 	}
 	// Before the first image the builder is rendered all the same.
-	ask("helm -n ploceus-system template ploceus /chart --no-hooks"+settings+"sha256:"+strings.Repeat("0", 64)+" --show-only x\n", "template", "--show-only", "x")
+	ask("helm -n ploceus-system template ploceus /chart --no-hooks"+settings+"sha256:"+strings.Repeat("0", 64)+authority+" --show-only x\n", "template", "--show-only", "x")
 	write(t, filepath.Join(dir, ".state/image.json"), `{"containerimage.digest":"`+digest+`"}`)
-	ask("helm -n ploceus-system upgrade --install ploceus /chart --take-ownership --history-max 3"+settings+digest+"\n", "upgrade")
+	ask("helm -n ploceus-system upgrade --install ploceus /chart --take-ownership --history-max 3"+settings+digest+authority+"\n", "upgrade")
 	ask("kubectl -n ploceus-system rollout status statefulset/server --timeout=120s\ndocker ", "test")
 	ask("helm -n ploceus-system test ploceus --logs\n", "test")
-}
-
-const (
-	hostsFolder = "node/var/lib/rancher/k3s/agent/etc/containerd/certs.d/registry.local:5000"
-	hostsOfK3s  = "[host]\n[host.\"http://registry.local:5000/v2\"]\n  capabilities = [\"pull\", \"resolve\"]\n"
-)
-
-func folders(t *testing.T, dir, sub string) string {
-	t.Helper()
-	all := filepath.Join(dir, sub)
-	if err := os.MkdirAll(all, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return all
-}
-
-// cluster fakes what local/up.sh asks of docker and kubectl. In dir: "locked" says that the registry asks for a login, "pw" is
-// the password that it then takes, "secret" the Secret that the cluster has.
-func cluster(t *testing.T) (dir string, calls func() string) {
-	t.Helper()
-	dir, calls = checkout(t, map[string]string{"openssl": openssl, "go": "", "helm": "", "sleep": "", "docker": "", "kubectl": ""})
-	fake := func(name, body string) {
-		write(t, filepath.Join(dir, "bin", name), "#!/bin/sh\nd='"+dir+"'\necho \""+name+" $*\" >> $d/calls\n"+body+"\n")
-	}
-	fake("docker", `case "$*" in
-*'cat /etc/rancher/k3s/k3s.yaml'*) echo 'server: https://127.0.0.1:6443';;
-*--metadata-file*) echo "$DOCKER_AUTH_CONFIG" > $d/build-login
-  for a in "$@"; do [ "$last" = --metadata-file ] && echo '{"containerimage.digest":"`+digest+`"}' > "$a"; last=$a; done;;
-*' template ploceus '*) echo builder-part;;
-*'curl -s -m 5'*) sent=$(cat)
-  if [ ! -e $d/locked ]; then printf 200
-  elif [ "$sent" = "header = \"Authorization: Basic $(printf 'ploceus:%s' "$(cat $d/pw)" | base64)\"" ]; then printf 200
-  else printf 401; fi;;
-*' python3 '*) read -r password; echo "hash-of-$password";;
-'cp '*/htpasswd' ploceus-registry:'*) sed 's/^hash-of-//' "$2" > $d/pw;;
-'cp '*/registry.login.yml' ploceus-registry:'*) touch $d/locked; cp "$2" $d/config.yml;;
-'cp '*/registry.open.yml' ploceus-registry:'*) rm -f $d/locked; cp "$2" $d/config.yml;;
-'exec ploceus-registry cat '*) cat $d/config.yml;;
-*' -i ploceus-k3s sh -c '*) sh -c "$(echo "$6" | sed "s#/etc/rancher#$d/node/etc/rancher#g; s#/var/lib/rancher#$d/node/var/lib/rancher#g")";;
-esac`)
-	// What k3s wrote there; the folder of its own settings is there too.
-	write(t, filepath.Join(folders(t, dir, hostsFolder), "hosts.toml"), hostsOfK3s)
-	folders(t, dir, "node/etc/rancher/k3s")
-	fake("kubectl", `case "$*" in
-*'get secret registry-login'*) [ ! -f $d/secret ] || cat $d/secret;;
-*'get secret'*' -o json') echo '{}';;
-*'apply -f -') cat >/dev/null;;
-esac`)
-	write(t, filepath.Join(dir, "config.yml"), "version: 0.1\nhttp:\n  addr: :5000\n")
-	return dir, calls
 }
 
 // secrets are the password of the login that a checkout holds, and the login as it is sent.
@@ -663,76 +614,6 @@ func secrets(t *testing.T, dir string) (password, auth string) {
 		t.Fatalf("%q %v", raw, err)
 	}
 	return password, auth
-}
-
-// Catches: a registry that asks before the node, the builds or the Jobs have the login; a login in an argument of a
-// command; a registry that is made again, which loses its images; a k3s that is restarted; and a second run that
-// restarts the registry.
-func TestUpLocksTheRegistryLast(t *testing.T) {
-	dir, calls := cluster(t)
-	if out, err := run(dir, "local/up.sh"); err != nil {
-		t.Fatalf("%v: %s\n%s", err, out, calls())
-	}
-	password, auth := secrets(t, dir)
-	all := calls()
-	rest := all
-	for _, want := range []string{
-		"cat > /etc/rancher/k3s/login.yaml",
-		"--metadata-file",
-		"create secret generic registry-login --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=",
-		"rollout status statefulset/server",
-		"registry.login.yml ploceus-registry:/etc/docker/registry/config.yml\n",
-		"docker restart ploceus-registry\n",
-		"crictl pull registry.local:5000/ploceus/ploceus:dev\n",
-	} {
-		i := strings.Index(rest, want)
-		if i < 0 {
-			t.Fatalf("no %q, or out of order, in\n%s", want, all)
-		}
-		rest = rest[i+len(want):]
-	}
-	if strings.Contains(all, password) || strings.Contains(all, auth) {
-		t.Errorf("the login is an argument:\n%s", all)
-	}
-	if regexp.MustCompile(`docker (rm|stop|restart|run)\b.*ploceus-(k3s|registry)\b`).MatchString(strings.ReplaceAll(all, "docker restart ploceus-registry\n", "")) {
-		t.Errorf("makes or restarts:\n%s", all)
-	}
-	header := "[host.\"http://registry.local:5000/v2\".header]\n  Authorization = \"Basic " + auth + "\"\n"
-	hosts := filepath.Join(hostsFolder, "hosts.toml")
-	if got := read(t, filepath.Join(dir, hosts)); got != hostsOfK3s+header {
-		t.Errorf("hosts.toml: %q", got)
-	}
-	for file, want := range map[string]string{
-		"node/etc/rancher/k3s/login.yaml":  `"password": "` + password + `"`,
-		"node/etc/rancher/k3s/config.yaml": "private-registry: /etc/rancher/k3s/login.yaml\n",
-		"build-login":                      auth,
-		"config.yml":                       "  addr: :5000\nauth:\n  htpasswd: {realm: ploceus, path: /etc/docker/registry/htpasswd}\n",
-	} {
-		if got := read(t, filepath.Join(dir, file)); !strings.Contains(got, want) {
-			t.Errorf("%s: no %q in %q", file, want, got)
-		}
-	}
-	if info, err := os.Stat(filepath.Join(dir, "node/etc/rancher/k3s/login.yaml")); err != nil || info.Mode().Perm() != 0o600 {
-		t.Errorf("on the node: %v %v", info, err)
-	}
-	// k3s reads this one instead of its registries.yaml when it starts: without the mirror it asks over https.
-	if got := read(t, filepath.Join(dir, "node/etc/rancher/k3s/login.yaml")); !strings.Contains(got, `"http://registry.local:5000"`) {
-		t.Errorf("no mirror: %s", got)
-	}
-	if info, err := os.Stat(filepath.Join(dir, ".state/registry.json")); err != nil || info.Mode().Perm() != 0o600 {
-		t.Errorf("%v %v", info, err)
-	}
-
-	was := len(all)
-	if out, err := run(dir, "local/up.sh"); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	if got := read(t, filepath.Join(dir, hosts)); got != hostsOfK3s+header {
-		t.Errorf("hosts.toml after a second run: %q", got)
-	}
-	if again, _ := secrets(t, dir); again != password || strings.Contains(calls()[was:], "restart ploceus-registry") || strings.Contains(calls()[was:], "python3") {
-		t.Errorf("a second run changes the login or the registry:\n%s", calls()[was:])
-	}
 }
 
 // Catches: a second run that stops halfway because somebody blocked the admin of the stand-in, and one that goes on
@@ -754,14 +635,12 @@ func TestUpGoesOnWhenItsAdminIsBlocked(t *testing.T) {
 }
 
 // Catches: a cluster that goes on without images because the node doesn't hand over the login, or because the run
-// stopped between the two; a registry that is left open for every other trouble of the node; and a message that says
-// something else than how it is left.
+// stopped between the two; a registry that is left open for every other trouble of the node, or without TLS; and a
+// message that says something else than how it is left.
 func TestUpOpensTheRegistryAgain(t *testing.T) {
 	const (
-		refused = "*'crictl pull'*) echo 'unexpected status: 401 Unauthorized' >&2; exit 1;;"
-		busy    = "*'crictl pull'*) echo 'context deadline exceeded' >&2; exit 1;;"
-		open    = "version: 0.1\nhttp:\n  addr: :5000\n"
-		asks    = "auth:\n  htpasswd: {realm: ploceus, path: /etc/docker/registry/htpasswd}\n"
+		refused = "*'crictl pull'*) [ ! -e $d/pushed ] || { echo 'unexpected status: 401 Unauthorized' >&2; exit 1; };;"
+		busy    = "*'crictl pull'*) [ ! -e $d/pushed ] || { echo 'context deadline exceeded' >&2; exit 1; };;"
 		isOpen  = ": the registry is open, without a login; run local/up.sh again"
 	)
 	for name, c := range map[string]struct {
@@ -772,59 +651,40 @@ func TestUpOpensTheRegistryAgain(t *testing.T) {
 		"a registry that asked":          {refused, "the running node doesn't take the login of the registry" + isOpen, true, false},
 		"another trouble, locked now":    {busy, "the node can't pull from the registry" + isOpen, false, false},
 		"another trouble, locked before": {busy, "the node can't pull from the registry: the registry asks for a login; run local/up.sh again", true, true},
-		"a registry that doesn't ask":    {"'cp '*/registry.login.yml' '*) ;;", "the registry doesn't ask for the login and take it" + isOpen, false, false},
-		"a registry that is silent":      {"*'curl -s -m 5'*) cat >/dev/null; printf 000; exit;;", "the registry doesn't ask for the login and take it: the registry doesn't answer, see docker logs ploceus-registry; run local/up.sh again", false, false},
-		"a restart that fails":           {"'restart ploceus-registry') [ ! -e $d/locked ] || exit 1;;", "stopped before the node was seen to take the login" + isOpen, false, false},
+		"a registry that doesn't ask":    {"'cp '*/registry.login.yml' '*) exit;;", "the registry doesn't ask for the login and take it" + isOpen, false, false},
+		"a registry that is silent":      {"*'curl -s -m 5'*) if [ -e $d/pushed ]; then cat >/dev/null; printf 000; exit; fi;;", "the registry doesn't ask for the login and take it: the registry doesn't answer, see docker logs ploceus-registry; run local/up.sh again", false, false},
+		"a restart that fails":           {"'restart ploceus-registry') if [ -e $d/pushed ] && grep -q '^auth:' $r/config.yml; then exit 1; fi;;", "stopped before the node was seen to take the login" + isOpen, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, calls := cluster(t)
-			fake := read(t, filepath.Join(dir, "bin/docker"))
-			write(t, filepath.Join(dir, "bin/docker"), strings.Replace(fake, "case \"$*\" in\n", "case \"$*\" in\n"+c.docker+"\n", 1))
+			before(t, dir, c.docker)
 			if c.locked {
-				locked(t, dir)
+				runs(t, dir)
 			}
 			out, err := run(dir, "local/up.sh")
 			if err == nil || !strings.Contains(out, c.said) {
 				t.Errorf("%v: %s", err, out)
 			}
-			if _, err := os.Stat(filepath.Join(dir, "locked")); (err == nil) != c.staysSo {
-				t.Errorf("the registry asks: %v\n%s", err == nil, calls())
-			}
-			want := open
-			if c.staysSo {
-				want += asks
-			}
-			if got := read(t, filepath.Join(dir, "config.yml")); got != want {
-				t.Errorf("another config: %q", got)
+			if got := read(t, filepath.Join(dir, "registry/running.yml")); strings.Contains(got, "\nauth:\n") != c.staysSo || !strings.Contains(got, "\n  tls:\n") {
+				t.Errorf("the registry:\n%s\n%s", got, calls())
 			}
 		})
 	}
 }
 
-// locked makes the registry of the fake one that asked before the run.
-func locked(t *testing.T, dir string) {
-	t.Helper()
-	write(t, filepath.Join(dir, ".state/registry.json"), `{"auths":{"registry.local:5000":{"auth":"`+base64.StdEncoding.EncodeToString([]byte("ploceus:held"))+`"}}}`)
-	write(t, filepath.Join(dir, "pw"), "held\n")
-	write(t, filepath.Join(dir, "locked"), "")
-	write(t, filepath.Join(dir, "config.yml"), "version: 0.1\nhttp:\n  addr: :5000\nauth:\n  htpasswd: {realm: ploceus, path: /etc/docker/registry/htpasswd}\n")
-}
-
 // Catches: a registry that is opened, or a run that ends, because one question got no answer.
 func TestUpAsksAgainWithoutAnAnswer(t *testing.T) {
-	for name, before := range map[string]bool{"an open registry": false, "one that asked": true} {
+	for name, running := range map[string]bool{"a new registry": false, "one that asked": true} {
 		dir, calls := cluster(t)
-		if before {
-			locked(t, dir)
+		if running {
+			runs(t, dir)
 		}
 		// Every question to the registry gets no answer the first time.
-		fake := read(t, filepath.Join(dir, "bin/docker"))
-		write(t, filepath.Join(dir, "bin/docker"), strings.Replace(fake, "case \"$*\" in\n",
-			"case \"$*\" in *'curl -s -m 5'*) if [ -e $d/missed ]; then rm $d/missed; else touch $d/missed; cat >/dev/null; printf 000; exit; fi;; esac\ncase \"$*\" in\n", 1))
+		before(t, dir, "*'curl -s -m 5'*) if [ -e $d/missed ]; then rm $d/missed; else touch $d/missed; cat >/dev/null; printf 000; exit; fi;;")
 		if out, err := run(dir, "local/up.sh"); err != nil {
 			t.Errorf("%s: %v %s\n%s", name, err, out, calls())
 		}
-		if _, err := os.Stat(filepath.Join(dir, "locked")); err != nil {
+		if !strings.Contains(read(t, filepath.Join(dir, "registry/running.yml")), "\nauth:\n") {
 			t.Errorf("%s: the registry is open:\n%s", name, calls())
 		}
 	}
@@ -837,8 +697,8 @@ func TestUpTakesTheLoginOfTheCluster(t *testing.T) {
 	auth := base64.StdEncoding.EncodeToString([]byte("ploceus:of-the-cluster"))
 	login := `{"auths":{"registry.local:5000":{"auth":"` + auth + `"}}}`
 	write(t, filepath.Join(dir, "secret"), `{"data":{".dockerconfigjson":"`+base64.StdEncoding.EncodeToString([]byte(login))+`"}}`)
+	runs(t, dir)
 	write(t, filepath.Join(dir, ".state/registry.json"), `{"auths":{"registry.local:5000":{"auth":"b2xkOm9uZQ=="}}}`)
-	write(t, filepath.Join(dir, "locked"), "")
 	write(t, filepath.Join(dir, "pw"), "another")
 	if out, err := run(dir, "local/up.sh"); err != nil {
 		t.Fatalf("%v: %s\n%s", err, out, calls())
@@ -863,7 +723,14 @@ func TestTheInfraChartIsPushedWithTheLogin(t *testing.T) {
 		}
 		return calls()[was:]
 	}
-	if got := push(); strings.Contains(got, "registry.json") || strings.Contains(got, "HELM_REGISTRY_CONFIG") {
+	// Catches: a push that checks no certificate, or one with a folder that docker makes of an authority that isn't there.
+	if out, err := run(dir, "local/publish-infra.sh", "demo", "1.0.0"); err == nil || !strings.Contains(out, "run local/up.sh") || calls() != "" {
+		t.Errorf("without an authority: %v %q %s", err, out, calls())
+	}
+	write(t, filepath.Join(dir, ".state/registry-ca.pem"), ca)
+	if got := push(); !strings.Contains(got, "/.state/registry-ca.pem:/registry-ca.pem:ro") || !strings.Contains(got, "--ca-file /registry-ca.pem") || strings.Contains(got, "plain-http") {
+		t.Errorf("the authority: %s", got)
+	} else if strings.Contains(got, "registry.json") || strings.Contains(got, "HELM_REGISTRY_CONFIG") {
 		t.Errorf("without a login: %s", got)
 	}
 	write(t, filepath.Join(dir, ".state/registry.json"), "{}")

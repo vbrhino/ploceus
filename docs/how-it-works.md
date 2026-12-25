@@ -42,7 +42,7 @@ A cancel is noted on the Job. One that waits is deleted. One that runs is sent `
 
 ## Builds
 
-For every entry under `build`, `ploceus-repos` keeps what the last image was made from, its digest and when. A deploy of the same source within 24 hours takes that image. Right before the deploy commands, the container that runs them asks the registry for the digest; any answer other than "found" builds, except a refused login or a certificate that isn't trusted, which fail the deploy. Only the digest comes from the record: registry and name come from the command line.
+For every entry under `build`, `ploceus-repos` keeps what the last image was made from, its digest and when. A deploy of the same source within 24 hours takes that image. Right before the deploy commands, the container that runs them asks the registry for the digest; any answer other than "found" builds, except a refused login or a certificate that isn't trusted, which fail the deploy. Only the digest comes from the record: registry and name come from the command line. The registry is asked over TLS and its certificate checked before the login is sent; plain http is only for a registry without a login.
 
 Only the environment that built an image reuses it. Who can write its record can deploy anything there already. A record that environments share would let one developer put an image into the environment of another. Another environment builds again, mostly from the builder's cache.
 

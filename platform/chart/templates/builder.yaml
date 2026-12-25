@@ -4,6 +4,9 @@
 {{- if and .Values.registry.insecure .Values.registry.ca -}}
 {{- fail "registry.insecure is plain http, which checks no certificate: leave out registry.insecure or registry.ca" -}}
 {{- end -}}
+{{- if and .Values.registry.insecure .Values.registry.login -}}
+{{- fail "registry.insecure is plain http, over which anybody on the network reads the login: leave out registry.insecure or registry.login" -}}
+{{- end -}}
 [registry."{{ .Values.registry.address }}"]
 {{- if .Values.registry.insecure }}
   http = true

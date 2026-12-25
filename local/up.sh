@@ -32,6 +32,12 @@ usable() { # <folder>
   for f in daemon.pem cert.pem; do openssl verify -CAfile "$1/ca.pem" "$1/$f" >/dev/null 2>&1 || return 1; done
   openssl x509 -checkend 2592000 -noout -in "$1/ca.pem" >/dev/null
 }
+# signed <days> <certificate> <key> <name> <extensions>: by the authority ca.pem and ca.key of this folder.
+signed() {
+  openssl req -new -newkey rsa:2048 -nodes -keyout "$3" -out request.csr -subj "/CN=$4" 2>/dev/null
+  printf '%s\n' basicConstraints=CA:FALSE "$5" > extensions
+  openssl x509 -req -in request.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days "$1" -extfile extensions -out "$2" 2>/dev/null
+}
 kept() { # <namespace> <Secret> <key in it> <file>; empty when there is none
   kubectl -n "$1" get secret "$2" --ignore-not-found -o json | jq -j --arg key "$3" '.data[$key] // "" | @base64d' > "$4"
 }
@@ -49,13 +55,8 @@ if ! usable "$B.new" && ! usable "$B"; then
   (
     umask 077; mkdir "$B.new"; cd "$B.new"
     openssl req -x509 -newkey rsa:2048 -nodes -days 365 -keyout ca.key -out ca.pem -subj "/CN=ploceus builder authority" 2>/dev/null
-    signed() { # <certificate> <key> <name> <extensions>
-      openssl req -new -newkey rsa:2048 -nodes -keyout "$2" -out request.csr -subj "/CN=$3" 2>/dev/null
-      printf '%s\n' basicConstraints=CA:FALSE "$4" > extensions
-      openssl x509 -req -in request.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 365 -extfile extensions -out "$1" 2>/dev/null
-    }
-    signed daemon.pem daemon-key.pem buildkit $'subjectAltName=DNS:buildkit.ploceus-system,IP:127.0.0.1\nextendedKeyUsage=serverAuth'
-    signed cert.pem key.pem client extendedKeyUsage=clientAuth
+    signed 365 daemon.pem daemon-key.pem buildkit $'subjectAltName=DNS:buildkit.ploceus-system,IP:127.0.0.1\nextendedKeyUsage=serverAuth'
+    signed 365 cert.pem key.pem client extendedKeyUsage=clientAuth
     rm -f ca.key ca.srl request.csr extensions # without the key of the authority nobody can make more
   )
 fi
@@ -77,24 +78,39 @@ if [ ! -s "$L" ]; then
   mv "$L.new" "$L"
 fi
 login() { jq -er ".auths[\"registry.local:5000\"].auth | $1" "$L"; }
-# The node first, or every pull fails as soon as the registry asks. A running k3s sends the header of hosts.toml with
-# each pull and reads its own file only when it starts. Never restart it here: that restarts every environment.
+# Built before the registry changes: deploys of what runs can fail from then until the chart is upgraded.
+go build ${PLOCEUS_COVER:+-cover} -o ploceus ./cmd/ploceus   # with coverage in CI
+CGO_ENABLED=0 GOOS=linux go build -o platform/ploceus-linux ./cmd/ploceus
+# The stand-in for a provider of sign-in, which local/login.yaml runs. It checks nobody.
+mkdir -p "$S/login"
+CGO_ENABLED=0 GOOS=linux go build -o "$S/login/login" ./local/login/fakegithub
+
+# The registry speaks TLS, with an authority of its own that the nodes, the builder and deploys check. Its key and
+# certificate are in its container, in a folder that its config.yml names; the key of the authority is kept nowhere.
+registry=registry.local:5000
+config=/etc/docker/registry/config.yml
+k3s=/etc/rancher/k3s
+hosts=/var/lib/rancher/k3s/agent/etc/containerd/certs.d/$registry/hosts.toml
 node() { docker exec -i ploceus-k3s sh -c "umask 077; $1"; }
-replace() { node "cat > $1.new && mv $1.new $1"; }
-login '@base64d | split(":") as [$user, $password] | {mirrors: {"registry.local:5000": {endpoint: ["http://registry.local:5000"]}},
-  configs: {"registry.local:5000": {auth: {username: $user, password: $password}}}}' | replace /etc/rancher/k3s/login.yaml
-echo 'private-registry: /etc/rancher/k3s/login.yaml' | replace /etc/rancher/k3s/config.yaml
-hosts=/var/lib/rancher/k3s/agent/etc/containerd/certs.d/registry.local:5000/hosts.toml
-for _ in $(seq 60); do docker exec ploceus-k3s test -f "$hosts" && break; sleep 1; done # a new k3s writes it late
-login '"[host.\"http://registry.local:5000/v2\".header]\n  Authorization = \"Basic \(.)\""' |
-  node 'f=/var/lib/rancher/k3s/agent/etc/containerd/certs.d/registry.local:5000/hosts.toml
-    { sed "/^\[host\.\"http:\/\/registry\.local:5000\/v2\"\.header\]/,\$d" "$f" && cat; } > "$f.new" && mv "$f.new" "$f"'
-# What the registry answers to who asks with these settings of curl, from stdin: 000 when it doesn't answer.
-status() { docker run --rm -i --network ploceus "$toolbox" curl -s -m 5 -o /dev/null -w '%{http_code}' -K - http://registry.local:5000/v2/ || true; }
-without_login() { status </dev/null; }
-with_login() { login '"header = \"Authorization: Basic \(.)\""' | status; }
+replace() { node "mkdir -p ${1%/*} && cat > $1.new && mv $1.new $1"; }
+header() { login '"Authorization = \"Basic \(.)\""'; }
+# What the registry answers to who asks with these settings of curl, from stdin: 000 when it doesn't answer. The login
+# goes over https only.
+status() { # <http|https> [<file of the authority>]
+  docker run --rm -i --network ploceus ${2:+-v "$2:/registry-ca.pem:ro"} "$toolbox" curl -s -m 5 ${2:+--cacert /registry-ca.pem} \
+    -o /dev/null -w '%{http_code}' -K - "$1://$registry/v2/" || true
+}
+over_http() { status http </dev/null; }
+without_login() { status https "$ca" </dev/null; }
+# 404 when an open registry has no image yet. Without these types it says that of an OCI image that it has, too.
+image_over_http() {
+  docker run --rm --network ploceus "$toolbox" curl -s -m 5 -I -o /dev/null -w '%{http_code}' \
+    -H "Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json" \
+    "http://$registry/v2/ploceus/ploceus/manifests/dev" </dev/null || true
+}
+with_login() { login '"header = \"Authorization: Basic \(.)\""' | status https "$ca"; }
 # No answer is asked again: a busy machine isn't a registry that says no.
-asked() { # <without_login|with_login>
+asked() { # <over_http|image_over_http|without_login|with_login>
   local code
   for _ in 1 2 3 4 5; do code=$("$1"); [ "$code" = 000 ] || break; sleep 1; done
   echo "$code"
@@ -104,6 +120,146 @@ write_htpasswd() {
     'import crypt,sys; print("ploceus:"+crypt.crypt(sys.stdin.readline().strip(), crypt.mksalt(crypt.METHOD_BLOWFISH)))' > "$S/htpasswd"
   docker cp "$S/htpasswd" ploceus-registry:/etc/docker/registry/htpasswd
 }
+restart_with() { # <settings of the registry>
+  docker cp "$1" ploceus-registry:$config
+  docker restart ploceus-registry >/dev/null
+  for _ in $(seq 30); do [ "$(over_http)" != 000 ] && return; sleep 1; done # over TLS it answers 400 to this
+}
+# "both" goes on to plain http, for as long as the registry may still speak that. The running containerd reads hosts.toml
+# at each pull.
+hosts_toml() { # <tls|both> <header over plain http, or empty>
+  local auth; auth=$(header)
+  printf 'server = "https://%s"\nca = "%s"\n' $registry $k3s/registry-ca.pem
+  printf '[host."https://%s/v2"]\n  capabilities = ["pull", "resolve"]\n  ca = "%s"\n' $registry $k3s/registry-ca.pem
+  printf '[host."https://%s/v2".header]\n  %s\n' $registry "$auth"
+  [ "$1" = both ] || return 0
+  printf '[host."http://%s/v2"]\n  capabilities = ["pull", "resolve"]\n' $registry
+  [ -z "$2" ] || printf '[host."http://%s/v2".header]\n  %s\n' $registry "$2"
+}
+# k3s reads this one when it starts, instead of its registries.yaml. It gives an authority to every address with the
+# host of its entry, so the way over plain http goes by the address of the registry.
+registry_yaml() { # <tls|both>
+  login '@base64d | split(":") as [$user, $password] | {username: $user, password: $password} as $auth |
+    {mirrors: {"registry.local:5000": {endpoint: ["https://registry.local:5000"]}},
+      configs: {"registry.local:5000": {auth: $auth, tls: {ca_file: "/etc/rancher/k3s/registry-ca.pem"}}}} |
+    if "'"$1"'" == "both" then .mirrors["registry.local:5000"].endpoint += ["http://172.30.77.10:5000"] |
+      .configs["172.30.77.10:5000"] = {auth: $auth} else . end'
+}
+# Never restart k3s here: that restarts every environment.
+tell_node() { # <tls|both> <file of the authorities> <header over plain http, or empty>
+  replace $k3s/registry-ca.pem < "$2"
+  hosts_toml "$1" "$3" | replace $hosts
+  registry_yaml "$1" | replace $k3s/registry.yaml
+  echo "private-registry: $k3s/registry.yaml" | replace $k3s/config.yaml
+}
+# "not found" says that the registry answered: a new one has no image yet.
+pulls() {
+  said=$(docker exec ploceus-k3s crictl pull $registry/ploceus/ploceus:dev 2>&1 >/dev/null) && return
+  grep -qE 'code = NotFound|: not found' <<<"$said"
+}
+without_tls() { awk '/^  tls:$/ {skip=1; next} skip && /^    / {next} {skip=0; print}' "$1"; }
+lasts() { [ -s "$1" ] && openssl x509 -checkend 2592000 -noout -in "$1" >/dev/null 2>&1; }
+
+new=$S/registry-tls.new # the only place on this machine that ever has the key
+old_ca=$S/registry-ca.held.pem old_cert=$S/registry-ca.held-cert.pem new_ca=$S/registry-ca.new.pem both_ca=$S/registry-ca.both.pem
+node_ca=$S/registry-ca.node.pem # what the node trusts now
+rm -rf "$new" "$old_ca" "$old_cert"
+said='' why='' absent='' stage='' # stage says what a run that fails has to put back
+fail() { why=$1; exit 1; }
+cleanup() {
+  set +e
+  rm -rf "$new"
+  case $stage in
+  node) # the running node reads the one, k3s at its next start the other
+    node "for f in $hosts $k3s/config.yaml; do if [ -f \$f.before ]; then mv \$f.before \$f; else rm -f \$f; fi; done" </dev/null ;;
+  switched) # first the node, which then pulls from the registry before and after
+    tell_node "$ways" "$both_ca" "$plain_header"
+    restart_with "$S/registry.before.yml" ;;
+  esac
+  if [ -n "$stage" ]; then
+    [ -z "$said" ] || echo "$said" >&2
+    echo "${why:-stopped on the way to TLS}: the registry is as before; run local/up.sh again" >&2
+    exit 1
+  fi
+}
+trap cleanup EXIT
+
+# What is there is read, not remembered. Over plain http, without a login, a registry that speaks TLS answers 400.
+docker exec ploceus-registry cat $config > "$S/registry.yml"
+folder=$(awk '$1 == "certificate:" {sub("/[^/]*$", "", $2); print $2}' "$S/registry.yml")
+if [ -n "$folder" ]; then
+  docker exec ploceus-registry cat "$folder/ca.pem" > "$old_ca" || true
+  docker exec ploceus-registry cat "$folder/cert.pem" > "$old_cert" || true
+fi
+plain=$(asked over_http)
+serves=plain
+if [ "$plain" = 400 ] || { [ "$plain" = 000 ] && [ -n "$folder" ]; }; then serves=tls; fi
+ca=$old_ca switched=
+if [ $serves = tls ] && lasts "$old_ca" && lasts "$old_cert" && [ "$(asked without_login)" != 000 ]; then switched=1; fi
+# A starting k3s writes its own hosts.toml, or none, before its containerd answers. Written earlier, ours would be lost.
+for _ in $(seq 60); do docker exec ploceus-k3s crictl info >/dev/null 2>&1 && break; sleep 1; done
+
+if [ -n "$switched" ]; then
+  tell_node tls "$old_ca" ""
+else
+  # The way over, so that every step pulls work: the node learns the authority, the registry changes, the node drops the
+  # old way. A certificate that the registry doesn't use yet is kept.
+  if [ $serves = tls ] || ! lasts "$old_ca" || ! lasts "$old_cert"; then
+    ( umask 077; mkdir "$new"; cd "$new"
+      openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -keyout ca.key -out ca.pem \
+        -subj "/CN=ploceus registry authority $(openssl rand -hex 4)" 2>/dev/null
+      signed 3650 cert.pem key.pem registry.local $'subjectAltName=DNS:registry.local\nextendedKeyUsage=serverAuth'
+      rm -f ca.key ca.srl request.csr extensions
+    )
+    folder=/etc/docker/registry/tls-$(openssl x509 -noout -fingerprint -sha256 -in "$new/cert.pem" | cut -d= -f2 | tr -d : | cut -c1-16)
+    docker cp "$new" "ploceus-registry:$folder"
+    cp "$new/ca.pem" "$new_ca"
+    rm -rf "$new"
+  else
+    cp "$old_ca" "$new_ca"
+  fi
+  ways=both plain_header=
+  if [ $serves = tls ]; then # a renewal: the node trusts both authorities until the registry has the new certificate
+    ways=tls
+    # Of the node, not of config.yml: a run that was stopped can have left there one that isn't served yet.
+    node "cat $k3s/registry-ca.pem 2>/dev/null" </dev/null > "$node_ca" || cp "$old_ca" "$node_ca"
+    cat "$new_ca" "$node_ca" > "$both_ca"
+    cp "$S/registry.yml" "$S/registry.before.yml"
+  else
+    cp "$new_ca" "$both_ca"
+    without_tls "$S/registry.yml" > "$S/registry.before.yml"
+    if [ "$plain" = 401 ]; then plain_header=$(header); fi
+    # While the node knows both ways, containerd tells what went wrong on the other one instead of "not found". So a
+    # registry without the image is asked itself, and the node pulls only when it knows one way.
+    if [ "$(asked image_over_http)" = 404 ]; then absent=1; fi
+  fi
+  without_tls "$S/registry.yml" | awk -v d="$folder" '{print} /^http:$/ {printf "  tls:\n    certificate: %s/cert.pem\n    key: %s/key.pem\n", d, d}' > "$S/registry.tls.yml"
+
+  node "for f in $hosts $k3s/config.yaml; do rm -f \$f.before; [ ! -f \$f ] || cp -p \$f \$f.before; done" </dev/null
+  stage=node
+  tell_node $ways "$both_ca" "$plain_header"
+  [ -z "$plain_header" ] || write_htpasswd # it asks already: it takes this login without being asked over plain http
+  # A registry that answers no way now, as with a certificate that has ended, leaves nothing to keep.
+  if [ $serves = plain ] || [ "$(ca=$node_ca asked without_login)" != 000 ]; then
+    [ -n "$absent" ] || pulls || fail "the node can't pull from the registry"
+  fi
+  stage=switched
+  restart_with "$S/registry.tls.yml"
+  ca=$new_ca
+  [ "$(asked without_login)" != 000 ] || fail "the registry doesn't answer over TLS, see docker logs ploceus-registry"
+  [ -z "$plain_header" ] || [ "$(asked with_login)" = 200 ] || fail "the registry doesn't take the login over TLS"
+  [ -n "$absent" ] || pulls || fail "the node can't pull over TLS"
+  tell_node tls "$new_ca" ""
+  pulls || fail "the node can't pull over TLS only"
+  stage=
+fi
+# An up.sh that knows plain http only writes login.yaml.new first: a folder there stops it before it changes anything.
+node "rm -f $k3s/login.yaml $hosts.before $k3s/config.yaml.before
+  [ -d $k3s/login.yaml.new ] || { rm -f $k3s/login.yaml.new && mkdir $k3s/login.yaml.new; }" </dev/null
+cp "$ca" "$S/registry-ca.pem" # for deploys from this checkout, the chart and Helm
+ca=$S/registry-ca.pem
+# A registry that asks already has to take this login, or the build can't push. A new htpasswd counts at once.
+if [ "$(asked without_login)" = 401 ] && [ "$(asked with_login)" != 200 ]; then write_htpasswd; fi
 # The builder needs its Secret before it starts, and the chart is rendered with the certificate of the webhook.
 builder_secret ploceus-system buildkit-tls daemon.pem daemon-key.pem
 if [ ! -f "$S/tls.crt" ]; then
@@ -117,21 +273,14 @@ eso=$!
 ./local/chart.sh template --show-only templates/storage.yaml --show-only templates/builder.yaml | kubectl apply -f - >/dev/null
 kubectl -n ploceus-system rollout status statefulset/buildkit --timeout=180s
 
-go build ${PLOCEUS_COVER:+-cover} -o ploceus ./cmd/ploceus   # with coverage in CI
-CGO_ENABLED=0 GOOS=linux go build -o platform/ploceus-linux ./cmd/ploceus
 export BUILDX_CONFIG=$S/buildx
 # Made again each time: it holds where the certificates are, and a checkout can move.
 docker buildx rm ploceus-tls >/dev/null 2>&1 || true
 docker buildx create --name ploceus-tls --driver remote --driver-opt "cacert=$B/ca.pem" --driver-opt "cert=$B/cert.pem" \
   --driver-opt "key=$B/key.pem" tcp://127.0.0.1:18034 >/dev/null
-# A registry that asks already has to take this login, or the build can't push. A new htpasswd counts at once.
-if [ "$(asked without_login)" = 401 ] && [ "$(asked with_login)" != 200 ]; then write_htpasswd; fi
 DOCKER_AUTH_CONFIG=$(cat "$L") docker buildx --builder ploceus-tls build platform --provenance=false --metadata-file "$S/image.json" \
   --output type=image,push=true,name=registry.local:5000/ploceus/ploceus:dev --progress=quiet
 
-# The stand-in for a provider of sign-in, which local/login.yaml runs. It checks nobody.
-mkdir -p "$S/login"
-CGO_ENABLED=0 GOOS=linux go build -o "$S/login/login" ./local/login/fakegithub
 DOCKER_AUTH_CONFIG=$(cat "$L") docker buildx --builder ploceus-tls build "$S/login" -f local/login/Dockerfile --provenance=false \
   --output type=image,push=true,name=registry.local:5000/ploceus/login:dev --progress=quiet
 
@@ -173,15 +322,9 @@ kubectl -n ploceus-system rollout status deployment/waker --timeout=60s >/dev/nu
 kubectl -n ploceus-system rollout status statefulset/server --timeout=120s >/dev/null
 
 # Last: from here on the registry asks. Its images are in a volume of its container, which is never made again.
-config=/etc/docker/registry/config.yml
 docker exec ploceus-registry cat $config > "$S/registry.yml"
 sed '/^auth:/,$d' "$S/registry.yml" > "$S/registry.open.yml"
 { cat "$S/registry.open.yml"; printf 'auth:\n  htpasswd: {realm: ploceus, path: /etc/docker/registry/htpasswd}\n'; } > "$S/registry.login.yml"
-restart_with() { # <settings of the registry>
-  docker cp "$1" ploceus-registry:$config
-  docker restart ploceus-registry >/dev/null
-  for _ in $(seq 30); do [ "$(without_login)" != 000 ] && return; sleep 1; done
-}
 mine= # set once this run locked the registry, or the node refused its login: only then is it opened again
 give_up() { # <why>
   trap - EXIT

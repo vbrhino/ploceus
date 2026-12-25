@@ -20,7 +20,7 @@ apps   laptop      8 beside
 apps   replace    21 beside
 apps   ui         35 beside
 apps   mcp        31 beside
-apps   registry    5 beside
+apps   registry    9 beside
 apps   fetch       6 first
 people people     38 turn
 people teams      24 turn
@@ -2152,12 +2152,20 @@ null" 180
   kubectl -n ploceus-people delete configmap "team-e2e-jobs-$R" >/dev/null
 }
 
-# The registry asks for a login: who has none gets nothing, and builds and pulls go on.
+# A registry that nobody should trust, on the network of the nodes: see test/foreign.py. "seen" counts what it noted
+# since the last "mark".
+mark() { from=$(docker logs "$foreign" 2>/dev/null | wc -l); }
+seen() { sleep 1; docker logs "$foreign" 2>/dev/null | tail -n "+$((from + 1))" | grep -c "^$1"; }
+reached() { if [ "$(seen "connected $1")" != 0 ]; then echo reached; else echo missed; fi; }
+
+# The registry speaks TLS and asks for a login: who has none gets nothing, and builds and pulls go on. The login, here a
+# made-up one, reaches nobody with another certificate.
 registry() {
   G=registry; local ns=reg-$R d=$T/reg-$R image
   mkdir -p "$d"; echo "$R" > "$d/mark"
   image=$(kubectl -n ploceus-system get sts server -o jsonpath='{.spec.template.spec.containers[0].image}')
   $P env create "$ns" --owner alice >/dev/null || bad "env create"
+  kubectl -n "$ns" create configmap registry-ca --from-file=ca.pem=.state/registry-ca.pem >/dev/null
   # 401 says that it reached the registry: a pod that reaches nothing would print 000.
   sed "s#PLOCEUS_IMAGE#$image#" <<'Y' | kubectl -n "$ns" apply -f - >/dev/null
 apiVersion: v1
@@ -2173,11 +2181,16 @@ spec:
       args:
         - |
           ask() { curl -s -m 5 -o /dev/null -w '%{http_code} ' "$@"; }
-          ask http://registry.local:5000/v2/; ask http://registry.local:5000/v2/_catalog; ask -X POST http://registry.local:5000/v2/x/blobs/uploads/
+          r=https://registry.local:5000/v2; t='--cacert /ca/ca.pem'
+          ask $t $r/; ask $t $r/_catalog; ask $t -X POST $r/x/blobs/uploads/
+      volumeMounts: [{name: ca, mountPath: /ca}]
+  volumes: [{name: ca, configMap: {name: registry-ca}}]
 Y
   until_is "a pod can't read or write without the login" "kubectl -n $ns logs ask" "401 401 401 " 90
   # A base image from the registry, a step that asks it, and an image that no node has yet.
-  printf 'FROM %s\nCOPY mark /\nRUN echo "registry=$(curl -s -m 5 -o /dev/null -w "%%{http_code}" http://172.30.77.10:5000/v2/_catalog)"\n' "$image" > "$d/Dockerfile"
+  # The certificate names no address, so the step names the registry itself. Its user has to be able to read the file.
+  cp .state/registry-ca.pem "$d/registry-ca.pem"
+  printf 'FROM %s\nCOPY mark /\nCOPY --chmod=644 registry-ca.pem /ca.pem\nRUN echo "registry=$(curl -s -m 5 -o /dev/null -w "%%{http_code}" --cacert /ca.pem --resolve registry.local:5000:172.30.77.10 https://registry.local:5000/v2/_catalog)"\n' "$image" > "$d/Dockerfile"
   cat > "$d/ploceus.yaml" <<'Y'
 name: login
 build: {app: .}
@@ -2196,6 +2209,80 @@ Y
   # The login by stdin of grep, never as an argument. PLOCEUS_NAMESPACE says that the command did look.
   is "a deploy command finds no login" "$(jq -r '.auths["registry.local:5000"].auth | ., (@base64d | split(":")[1])' .state/registry.json |
     grep -c -F -f - "$T/login1-$R.log" "$T/login2-$R.log" | cut -d: -f2 | tr '\n' ' ')$(grep -c "^PLOCEUS_NAMESPACE=$ns" "$T/login2-$R.log" | sed 's/^[1-9][0-9]*$/yes/')" "0 0 yes"
+
+  local dummy=ZTJlOmR1bW15 certs=/var/lib/rancher/k3s/agent/etc/containerd/certs.d at ip port got plain tls control
+  foreign=e2e-foreign-$R folder='' from=0 # not local: the trap reads them after the function
+  trap 'docker rm -f "$foreign" >/dev/null 2>&1; [ -z "$folder" ] || docker exec ploceus-k3s rm -rf "$folder"' EXIT
+  docker run -d --name "$foreign" --network ploceus -v "$PWD/test/foreign.py:/foreign.py:ro" alpine/k8s:1.34.1 \
+    sh -c 'until [ -s /tmp/cert.pem ]; do sleep 0.2; done; exec python3 /foreign.py' >/dev/null
+  ip=$(docker inspect -f '{{.NetworkSettings.Networks.ploceus.IPAddress}}' "$foreign")
+  # Its certificate, by another authority, for its address: made here, and the certificate goes last.
+  ( umask 077; mkdir "$d/foreign" && cd "$d/foreign" || exit
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout ca.key -out ca.pem -subj "/CN=another authority"
+    openssl req -new -newkey rsa:2048 -nodes -keyout key.pem -out request.csr -subj /CN=another
+    printf '%s\n' basicConstraints=CA:FALSE "subjectAltName=IP:$ip" extendedKeyUsage=serverAuth > extensions
+    openssl x509 -req -in request.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile extensions -out cert.pem
+  ) 2> "$T/foreign-$R.log"
+  docker cp "$d/foreign/key.pem" "$foreign:/tmp/key.pem" && docker cp "$d/foreign/cert.pem" "$foreign:/tmp/cert.pem" || bad "no certificate for the other registry"
+  for _ in $(seq 60); do docker exec "$foreign" python3 -c 'import socket; socket.create_connection(("127.0.0.1", 5443), 1)' 2>/dev/null && break; sleep 1; done
+
+  # The node: its own settings for our registry, made to count for the other address. The login in them is replaced
+  # before they are written; a file in which another one is left is removed unused.
+  at=$ip:5443 folder=$certs/$ip:5443
+  docker exec ploceus-k3s sh -c "umask 077; mkdir -p $folder && sed -e 's/registry\.local:5000/$at/g' \
+    -e 's/Basic [A-Za-z0-9+\/=]*/Basic $dummy/g' $certs/registry.local:5000/hosts.toml > $folder/hosts.toml &&
+    ! grep Basic $folder/hosts.toml | grep -qv 'Basic $dummy\"' || { rm -rf $folder; exit 1; }" || bad "no settings for the node"
+  mark; docker exec ploceus-k3s crictl pull "$at/e2e/x:1" >/dev/null 2>&1
+  got="$(reached 5443) $(seen login)"
+  # The control: with its authority the login arrives, so this check can see one.
+  docker exec -i ploceus-k3s sh -c "cat > $folder/ca.pem && sed -i 's#^\( *ca = \).*#\1\"$folder/ca.pem\"#' $folder/hosts.toml" < "$d/foreign/ca.pem"
+  mark; docker exec ploceus-k3s crictl pull "$at/e2e/x:1" >/dev/null 2>&1
+  control=$([ "$(seen login)" != 0 ] && echo login || echo none)
+  is "the node gives no login to another certificate, and gives it with its authority" "$got $control" "reached 0 login"
+
+  # The builder, with the login for both ports of the other registry.
+  got=''
+  mkdir -p "$d/from"
+  for port in 5443 5080; do
+    printf 'FROM %s:%s/e2e/x:1\n' "$ip" "$port" > "$d/from/Dockerfile"
+    mark
+    DOCKER_AUTH_CONFIG="{\"auths\":{\"$ip:$port\":{\"auth\":\"$dummy\"}}}" BUILDX_CONFIG=$PWD/.state/buildx \
+      docker buildx --builder ploceus-tls build "$d/from" --progress=plain > "$T/from$port-$R.log" 2>&1
+    got="$got$(reached "$port") $(seen login) "
+  done
+  is "the builder gives no login to another certificate or over plain http" "$got" "reached 0 reached 0 "
+
+  # A deploy whose registry and infra chart are there: Helm asks first. Credentials and login of its own.
+  mkdir -p "$d/home" "$d/infra"
+  cp ".state/$ns.yaml" ".state/$ns.toolbox.yaml" "$d/home/"; cp .state/registry-ca.pem "$d/home/"
+  printf 'name: there\ninfra: {needs: [redis]}\ndeploy: [echo]\n' > "$d/infra/ploceus.yaml"
+  there() { # <port>
+    printf '{"auths":{"%s:%s":{"auth":"%s"}}}\n' "$ip" "$1" "$dummy" > "$d/home/registry.json"
+    mark
+    PLOCEUS_HOME=$d/home PLOCEUS_REGISTRY=$ip:$1 PLOCEUS_INFRA_CHART=oci://$ip:$1/demo/demo-infra \
+      $P deploy "$d/infra" -n "$ns" > "$T/there$1-$R.log" 2>&1
+  }
+  got='' plain=0 tls=0
+  for port in 5443 5080; do
+    there "$port"
+    got="$got$(reached "$port") "
+    plain=$((plain + $(seen "login $port http"))); tls=$((tls + $(seen "login $port tls")))
+  done
+  # The control, as for the node.
+  cp "$d/foreign/ca.pem" "$d/home/registry-ca.pem"
+  there 5443
+  control=$([ "$(seen login)" != 0 ] && echo login || echo none)
+  if [ "$plain" != 0 ]; then
+    bad "Helm falls back to plain http and sends the login with it: stop and report"
+  elif [ "$tls" != 0 ]; then
+    bad "Helm gives the login to a certificate of another authority"
+  else
+    is "Helm gives no login to another certificate or over plain http, and gives it with its authority" "$got$control" "reached reached login"
+  fi
+
+  got=$(docker run --rm --network ploceus alpine/k8s:1.34.1 curl -s -m 5 -D - -o /dev/null http://registry.local:5000/v2/ | tr -d '\r')
+  is "plain http gets no answer of the registry, and no node asks that way" \
+    "$(awk 'NR==1 {print $2}' <<<"$got") $(grep -ci '^docker-distribution' <<<"$got") $(docker exec ploceus-k3s grep -c 'http://' $certs/registry.local:5000/hosts.toml)" "400 0 0"
   $P env delete "$ns" --yes >/dev/null
 }
 

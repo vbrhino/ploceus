@@ -51,6 +51,9 @@ func destroy(out io.Writer, name, ns string, seen *string) error {
 		return err
 	}
 	defer key.close()
+	if _, err := registryCA(); err != nil { // the infra goes last, with Helm, which would refuse when the rest is gone
+		return fmt.Errorf("nothing was removed: %w", err)
+	}
 	// Before anything: the API server lets a delete through, and would refuse only the record of it.
 	switch closed, err := k.Closed(); {
 	case err != nil:

@@ -85,7 +85,9 @@ For a registry that asks for a login, builds need it in a Secret in `ploceus-bui
 kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=registry.json
 ```
 
-A registry with a certificate of an authority of its own: name `registry: {insecure: false}` in the values and give the authority to the chart, `--set-file registry.ca=registry-ca.pem`. The builder, deploys, removals and the server's deploys then check the registry against it. A registry that shows a certificate that this authority didn't sign gets no login, and the deploy says so. Plain http and an authority together are refused. The chart gives the nodes nothing: they need the authority in their own settings. Another authority, or another setting of the builder, restarts the builder, which ends the builds that run.
+The registry is asked over TLS. For one with a certificate of an authority of its own, give the authority to the chart, `--set-file registry.ca=registry-ca.pem`. The builder, deploys, removals and the server's deploys then check the registry against it. A registry that shows a certificate that this authority didn't sign gets no login, and the deploy says so. The chart gives the nodes nothing: they need the authority in their own settings. A deploy from a laptop gets nothing from the chart either: it needs the authority in `.state/registry-ca.pem`, or in the file that `PLOCEUS_REGISTRY_CA` names, and the login in `.state/registry.json` or `PLOCEUS_REGISTRY_LOGIN`. Another authority, or another setting of the builder, restarts the builder, which ends the builds that run.
+
+`registry: {insecure: true}` asks over plain http, only for a registry without a login: together with `registry.login` or `registry.ca` it is refused.
 
 - `webhook-ca.pem` is the certificate of the authority that signed `webhook.pem`; for a self-signed one it is `webhook.pem` itself. `'not' failed` on `certificates.webhook.ca` or `registry.ca` means that the file doesn't start with `-----BEGIN CERTIFICATE-----`, or holds a private key.
 - Run `helm test` after the server is ready: one that isn't there looks as closed as one behind a policy.
@@ -148,7 +150,14 @@ The same source isn't built again within a day in the same environment: the depl
 - A Dockerfile with `ADD` always builds, and so does a folder of more than 20,000 files or 200 MB.
 - Name `.git` and build output in `.dockerignore`, without patterns: otherwise every change there builds. A `.dockerignore` with a `!` line leaves nothing out: then everything counts.
 
-The registry asks for a login. `local/up.sh` makes it, gives it to the node without restarting k3s, and keeps it in `.state/registry.json`; builds, the infra chart and pushes use it, deploy commands don't get it. When the running node doesn't take it, `local/up.sh` leaves the registry without a login and ends with an error. All checkouts on a cluster share the login: run `local/up.sh` in a checkout that has none or another one. `PLOCEUS_REGISTRY_LOGIN` names another file. For a registry with an authority of its own, a deploy reads the certificate of that authority from `.state/registry-ca.pem`, or from the file that `PLOCEUS_REGISTRY_CA` names; both need `PLOCEUS_PLAIN_HTTP=false`.
+The registry asks for a login. `local/up.sh` makes it, gives it to the node without restarting k3s, and keeps it in `.state/registry.json`; builds, the infra chart and pushes use it, deploy commands don't get it. When the running node doesn't take it, `local/up.sh` leaves the registry without a login and ends with an error. All checkouts on a cluster share the login: run `local/up.sh` in a checkout that has none or another one. `PLOCEUS_REGISTRY_LOGIN` names another file.
+
+The local registry speaks TLS, with an authority of its own that the nodes, the builder and deploys check. `local/up.sh` makes it, and writes its certificate to `.state/registry-ca.pem`, which deploys from the checkout use.
+
+- A cluster whose registry speaks plain http goes over to TLS by `local/up.sh`: images stay, k3s isn't restarted, and pulls go on. Deploys can fail until it is done, so run it when nobody deploys, then in every other checkout. A run that stops halfway is finished by the next.
+- The certificates last ten years; `local/up.sh` makes them again when it runs in the last month. Run it in the other checkouts then too.
+- `local/up.sh` of a version for plain http stops with `login.yaml.new: Is a directory`, before it changes anything. Use the `up.sh` of this version.
+- `PLOCEUS_PLAIN_HTTP=true` is about your own registry only, that of `PLOCEUS_REGISTRY`: an infra chart from another one isn't asked over plain http. With a login or an authority it is refused.
 
 All environments build on one builder in the cluster. It answers only who has its certificate, so no pod and no build step can use it. `local/up.sh` makes the certificates with `openssl`, keeps the one for builds in `.state/builder/` and restarts the builder when they change. They last a year; `local/up.sh` makes them again when it runs in the last month.
 
@@ -289,7 +298,7 @@ Without `--ref`, `deploy` sends the files as they are. With it, what isn't commi
 - Without a file, name the environment with `-n`: it is only guessed from the files of `ploceus env create`.
 - A command that is refused says that you may not change the environment: ask its owner to share it with you, or an admin of its team.
 - A session lasts 12 hours. What `connect` and `run` have open goes on after it; a new call says to run `ploceus login` again, and `run --replace` gives the service back.
-- Builds still need the certificate of the builder, and the login of the registry when it has one. `local/up.sh` makes both; `login` doesn't give them.
+- Builds still need the certificate of the builder, and the login of the registry and the certificate of its authority when it has them. `local/up.sh` makes these; `login` doesn't give them.
 
 `deploy` and `push` run the commands of the repository in a container, which gets a key:
 

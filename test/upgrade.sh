@@ -69,6 +69,13 @@ main() { # bash reads a function as a whole, so the checkout can replace this fi
   is "it leaves the release halfway" "$(kubectl -n ploceus-system get secret -l owner=helm,name=ploceus,status=pending-upgrade -o name | wc -l | tr -d ' ')" 1
   local rc=0; ./local/up.sh > "$tmp/again" 2>&1 || { rc=$?; tail -20 "$tmp/again"; }
   is "and the next run finishes it" "$rc $(kubectl -n ploceus-system get secret -l owner=helm,name=ploceus,status=deployed -o name | wc -l | tr -d ' ')" "0 1"
+
+  echo "== k3s starts again"
+  # Only here, in a cluster of its own. It then reads what local/up.sh left it, and writes its hosts.toml from that.
+  local pulled=no
+  docker restart ploceus-k3s >/dev/null
+  for _ in $(seq 120); do docker exec ploceus-k3s crictl pull registry.local:5000/ploceus/ploceus:dev >/dev/null 2>&1 && { pulled=yes; break; }; sleep 1; done
+  is "after that the node pulls, and only over TLS" "$pulled $(docker exec ploceus-k3s grep -c 'http://' /var/lib/rancher/k3s/agent/etc/containerd/certs.d/registry.local:5000/hosts.toml)" "yes 0"
   exit $fail
 }
 main "$@"

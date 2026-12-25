@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -274,7 +275,7 @@ func TestAnAuthorityThatCannotCountIsRefused(t *testing.T) {
 	}{
 		"missing":                 {named: "no-such-file", plain: "false", said: "can't be read"},
 		"plain http":              {named: "ca", plain: "true", said: "plain http checks no certificate"},
-		"unset is plain":          {named: "ca", said: "plain http checks no certificate"},
+		"a login over plain http": {plain: "true", said: "over plain http anybody"},
 		"plain, the one in state": {inState: true, plain: "true", said: "registry-ca.pem names the authority"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -317,5 +318,55 @@ func TestOneUntrustedAnswerIsEnough(t *testing.T) {
 	var exit *exec.ExitError
 	if err := cmd.Run(); !errors.As(err, &exit) || exit.ExitCode() != untrustedCode {
 		t.Error(err)
+	}
+}
+
+// Catches: a certificate that the curl of the images refuses, or a file it can't use, that reads as "the image is gone".
+// The curl of this machine may end with other codes than theirs, so a stand-in ends with theirs.
+func TestHowCurlEndsTellsACertificateFromAGoneImage(t *testing.T) {
+	for name, c := range map[string]struct {
+		exit, script int
+		want         error
+	}{
+		"unknown certificate": {60, untrustedCode, errCertificate},
+		"unusable file":       {77, untrustedCode, errCertificate},
+		"no connection":       {7, imageGoneCode, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "curl"), []byte("#!/bin/sh\ncat >/dev/null\nexit "+strconv.Itoa(c.exit)+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			t.Setenv("PLOCEUS_HOME", t.TempDir())
+			trusting(t, caFile(t, []byte("made up")))
+			image := "https://registry.local:5000/v2/a/manifests/x"
+
+			has, _, err := inPod{}.Has(image)
+			if has || !errors.Is(err, c.want) || c.want == nil && err != nil {
+				t.Errorf("has %t: %v", has, err)
+			}
+			cmd := exec.Command("bash", "-c", deployScript, "deploy", image, t.TempDir())
+			cmd.Stdin = strings.NewReader("")
+			var exit *exec.ExitError
+			if err := cmd.Run(); !errors.As(err, &exit) || exit.ExitCode() != c.script {
+				t.Errorf("the script: %v, want %d", err, c.script)
+			}
+		})
+	}
+}
+
+// Catches: a removal that deletes the workloads and then fails at Helm, for want of the authority of the registry.
+func TestNothingIsRemovedWithoutTheAuthority(t *testing.T) {
+	f := fakeCluster(t)
+	running(t, f)
+	f.put(kube.ReposState, "shop", `{"resources":["deployment.apps/shop"]}`)
+	t.Setenv("PLOCEUS_REGISTRY_CA", filepath.Join(t.TempDir(), "no-such-file"))
+	err := Destroy(io.Discard, "shop", "alpha")
+	if err == nil || !strings.HasPrefix(err.Error(), "nothing was removed: the authority of the registry can't be read") {
+		t.Error(err)
+	}
+	if calls := f.calls(); strings.Contains(calls, "delete ") {
+		t.Errorf("removed all the same:\n%s", calls)
 	}
 }

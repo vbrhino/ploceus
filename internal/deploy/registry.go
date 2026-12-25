@@ -13,10 +13,11 @@ import (
 )
 
 // plainHTTP says whether the registry is asked without TLS.
-func plainHTTP() bool { return config.Env("PLOCEUS_PLAIN_HTTP", "true") == "true" }
+func plainHTTP() bool { return config.Env("PLOCEUS_PLAIN_HTTP", "false") == "true" }
 
 // registryCA is the file with the certificate of the authority of the registry: PLOCEUS_REGISTRY_CA, else
-// .state/registry-ca.pem. It is empty when there is none: then the authorities of the system count.
+// .state/registry-ca.pem. It is empty when there is none: then the authorities of the system count. It refuses whatever
+// would send the login over plain http, so it is asked before anything is built, asked or removed.
 func registryCA() (string, error) {
 	named := config.Env("PLOCEUS_REGISTRY_CA", "")
 	file, err := filepath.Abs(cmp.Or(named, filepath.Join(config.Home(), "registry-ca.pem"))) // docker mounts no other
@@ -25,6 +26,9 @@ func registryCA() (string, error) {
 	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && named == "":
+		if plainHTTP() && loginFile() != "" {
+			return "", errors.New("the registry has a login, and over plain http anybody on the network reads it: take PLOCEUS_PLAIN_HTTP away, or the login")
+		}
 		return "", nil
 	case err != nil: // whoever names one doesn't mean the authorities of the system
 		return "", fmt.Errorf("the authority of the registry can't be read: %w", err)
@@ -42,6 +46,9 @@ func untrusted() error {
 	used := "no authority is named here"
 	if ca, err := registryCA(); err == nil && ca != "" {
 		used = "the authority is read from " + ca
+	}
+	if config.Env("PLOCEUS_REGISTRY_CA", "") == "" && !inJob() { // then local/up.sh is what writes the file
+		used += "; for the local cluster, run local/up.sh"
 	}
 	return fmt.Errorf("%w; %s: PLOCEUS_REGISTRY_CA or .state/registry-ca.pem names it on a machine, registry.ca of the chart for the server", errCertificate, used)
 }
