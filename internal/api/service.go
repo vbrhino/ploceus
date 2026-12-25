@@ -20,6 +20,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/login"
 	"github.com/vbrhino/ploceus/internal/people"
+	"github.com/vbrhino/ploceus/internal/rights"
 	"github.com/vbrhino/ploceus/internal/view"
 	"github.com/vbrhino/ploceus/internal/wake"
 )
@@ -38,6 +39,8 @@ type Service struct {
 	making  recent    // only its slots: a new environment may wait minutes for its variables
 	closing sync.Once
 	closer  *clean.Closer
+	writing sync.Once
+	writer  *rights.Writer
 }
 
 // Routes is every path of the API.

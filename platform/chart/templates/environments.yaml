@@ -73,7 +73,8 @@ spec:
         && request.resource.group + "/" + request.resource.resource + "/" + request.?name.orValue("") in [
         "/configmaps/ploceus-activity", "/configmaps/ploceus-infra", "/configmaps/ploceus-repos", "/serviceaccounts/developer",
         "/limitranges/defaults", "/resourcequotas/ceiling", "rbac.authorization.k8s.io/rolebindings/ploceus-server",
-        "rbac.authorization.k8s.io/rolebindings/developer", "networking.k8s.io/networkpolicies/ploceus-environment",
+        "rbac.authorization.k8s.io/rolebindings/developer",
+        "rbac.authorization.k8s.io/rolebindings/ploceus-people", "networking.k8s.io/networkpolicies/ploceus-environment",
         "external-secrets.io/externalsecrets/ploceus-variables"])
       message: the environment is closed; its owner or an admin of the team has to open it
     - expression: >-

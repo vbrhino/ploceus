@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/people"
+	"github.com/vbrhino/ploceus/internal/rights"
 )
 
 // Team is a team with who has a role in it.
@@ -135,14 +136,20 @@ func (s *Service) changeTeam(action string) func(context.Context, inTeam) (Reach
 			return s.People.ChangeTeam(people.TeamChange{Action: action, Team: in.Team, Key: in.Person, Login: in.Login, By: by, Issuer: issuer}, time.Now())
 		})
 		var r Reach
-		if err != nil || !takes {
+		if err != nil {
 			return r, err
+		}
+		if !takes {
+			_, _ = s.bind(rights.Touched{Key: in.Person}) // nobody lost anything
+			return r, nil
 		}
 		// Who was a member already, or is no member now, loses nothing by being made one.
 		if action == people.Drop || was.err != nil || was.d.Teams[in.Team].Roles[in.Person] == people.TeamAdmin {
 			r.Left = slices.Clone(unreached)
 			s.reach(ctx, &r, was, in.Person, action, in.Team)
 		}
+		// After what closes their own, so that those lose their binding in the same answer.
+		r.Left = append(r.Left, s.taken(ctx, in.Person, s.lostBy(was, in.Person, action, in.Team))...)
 		return r, nil
 	}
 }

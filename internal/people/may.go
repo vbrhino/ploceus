@@ -99,6 +99,25 @@ func (d Directory) Actor(key, issuer string) Actor {
 	return a
 }
 
+// Changers gives for a place the keys of everybody who may change it, sorted: who is in the binding of an environment
+// there. Who everybody is, is read once, however many places are asked about.
+func (d Directory) Changers(issuer string) func(at Spot) []string {
+	keys := slices.Sorted(maps.Keys(d.People))
+	actors := make([]Actor, len(keys))
+	for i, key := range keys {
+		actors[i] = d.Actor(key, issuer)
+	}
+	return func(at Spot) []string {
+		var may []string
+		for i, a := range actors {
+			if May(a, RightChange, at) {
+				may = append(may, keys[i])
+			}
+		}
+		return may
+	}
+}
+
 // Standing is what is known of whether the owner of an environment is still theirs to be.
 type Standing int
 

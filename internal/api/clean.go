@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/vbrhino/ploceus/internal/clean"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/people"
+	"github.com/vbrhino/ploceus/internal/rights"
 )
 
 // cleanUp writes the label that closes the environment and says how far it is; the loop of the server does the rest.
@@ -35,7 +37,15 @@ func (s *Service) cleanUp(ctx context.Context, in inDelete) (Output, error) {
 		}
 		return nil
 	})
-	return Output{said}, err
+	if err != nil {
+		return Output{}, err
+	}
+	// Its binding goes at once: it has admin, and the clean-up takes a while to get to it.
+	left, err := s.bind(rights.Touched{Namespaces: []string{in.NS}})
+	if err != nil || slices.ContainsFunc(left, func(l rights.Left) bool { return len(l.Stale) > 0 }) {
+		said += "Kubernetes still lets people change it" + byItself + "\n"
+	}
+	return Output{said}, nil
 }
 
 var onlyOnTheServer = Problem{http.StatusConflict, "this works on the page of the server"}
@@ -84,6 +94,9 @@ func (s *Service) open(ctx context.Context, in inEnvironment) (Output, error) {
 		}
 		return clean.Open(k, n, takes)
 	})
+	if err == nil {
+		_, _ = s.bind(rights.Touched{Namespaces: []string{in.NS}}) // nobody lost anything
+	}
 	return made, err
 }
 

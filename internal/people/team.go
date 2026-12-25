@@ -30,6 +30,9 @@ const (
 	Remove     = "remove"
 )
 
+// All is no name of a new team: in the teams of an entry of the catalog it means every team.
+const All = "all"
+
 const teamPrefix = "team-"
 
 // keyPattern is what a key of a person looks like. Other entries of a team, such as limits, are no entries of people.
@@ -207,8 +210,8 @@ func planTeam(d Directory, c TeamChange, now time.Time) ([]Write, error) {
 	case !TeamName(c.Team):
 		return nil, Denial(fmt.Sprintf("%q: %s", c.Team, TeamNameRule))
 	// Only here: a team of that name that is there is read, changed and removed like any other.
-	case c.Action == Make && c.Team == "all":
-		return nil, Denial(`no new team is called "all": in the catalog that means every team`)
+	case c.Action == Make && c.Team == All:
+		return nil, Denial(`no new team is called "` + All + `": in the catalog that means every team`)
 	case c.Action == Make && exists:
 		return nil, Denial("there is a team " + c.Team + " already")
 	case c.Action != Make && !exists:

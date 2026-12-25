@@ -90,6 +90,7 @@ kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes
 - The server answers only after the API server refused what each of its seven admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
 - Upgrade with the same command and the same file; environments go on meanwhile. Never uninstall to upgrade, and don't let Helm roll back or clean up after a failed run: both delete what people made.
 - After an upgrade from a version that didn't clean up by itself, the open environments of who is blocked or out of their team are cleaned up in the first round of the server. Unblock or put back before the upgrade whoever should keep theirs; afterwards an admin of the team [opens](#clean-up-an-environment) it.
+- An upgrade makes whoever may change an environment `admin` of its namespace [in Kubernetes](#in-kubernetes). A version without this keeps no binding right, while keys still work: after going back to one, delete the bindings with `kubectl get rolebindings -A --field-selector metadata.name=ploceus-people -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | xargs -I{} kubectl -n {} delete rolebinding ploceus-people`.
 - An upgrade that was killed leaves a note that stops the next one. Delete it, which removes no object, and upgrade again: `kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)'`.
 - `storage.class` can't change after the installation.
 - Without `environments.infraChart` the chart is `oci://registry.local:5000/demo/demo-infra`, that of the local registry.
@@ -300,7 +301,7 @@ These work only on your own machine, or for a cluster admin:
 | `deploy`, `connect` and `run` with credentials of an environment | `ploceus env create demo --owner <who>`, by a cluster admin. An environment that the server made has a person and [gets none](#what-cant-be-made-in-an-environment-with-a-person) |
 
 - An environment that the server makes follows the policy and gets the variables of the server's settings: `environments` in the values of the [chart](#install-with-the-chart). An upgrade with other ones restarts the server. It makes no credentials, and `ploceus env create` makes none for it either.
-- The server can touch environments only. The API server itself refuses it any other namespace, a namespace without Pod Security `baseline`, and a role for anybody but the accounts it is for: that of the developers of an environment, and that of its deploys, whose name ends in the UID of the environment. That needs Kubernetes 1.30 or newer.
+- The server can touch environments only. The API server itself refuses it any other namespace, a namespace without Pod Security `baseline`, and a role for anybody but the accounts it is for: that of the developers of an environment, that of its deploys, whose name ends in the UID of the environment, and in [`ploceus-people`](#in-kubernetes) those of people. That needs Kubernetes 1.30 or newer.
 
 The server shows the YAML of a workload without the values of its variables.
 
@@ -422,7 +423,7 @@ An approval opens no environment by itself: what somebody sees and changes goes 
 
 - A block or a refusal ends the sessions, so the next request is refused. What already began goes on.
 - A block [cleans up](#cleaned-up-by-itself) the environments of that person by itself. The question before it names those that the page knows of.
-- A block ends the [keys for Kubernetes](#signing-in-on-the-command-line) of that person within about ten seconds, and none is given while it is made. When their account can't be removed, the block still counts and the answer gives the command that removes it.
+- A block ends the [keys for Kubernetes](#signing-in-on-the-command-line) of that person within about ten seconds, and none is given while it is made. When their account can't be removed, the block still counts and the answer gives the command that removes it. It takes them out of every environment [in Kubernetes](#in-kubernetes) too.
 - **A block doesn't reach everything.** Keys that an admin gave out as files keep working where nothing is cleaned up: `ploceus server invite`, `ploceus env create`. What the person started in environments of others goes on, so do the keys of the pods there, and so does a connection that is open. The answer [names those environments](#who-may-have-left-something).
 - Nobody blocks themselves: ask another admin. So the only global admin can't be blocked: a cluster admin names another one first, with `ploceus people add <name> --admin`. Blocking a global admin takes that right away.
 - A block of somebody approved leaves their roles in teams as they are, and they count for nothing while it lasts. The panel "Teams" shows them as blocked, with "Remove". When that leaves a team without an admin, the answer names it: name another one there.
@@ -462,14 +463,14 @@ An admin of a team approves and refuses who waits for it on the page, [under "Wa
 
 On the server, in an environment of a person and a team:
 
-| | Member | Shared with them | Owner | Team admin |
-|---|---|---|---|---|
-| Make an environment in the team | yes | yes | yes | yes |
-| See it: services, logs, YAML, deploy logs, what is going on | yes | yes | yes | yes |
-| Sleep, wake, restart, deploy, remove, cancel, call off a deletion | no | yes | yes | yes |
-| Delete it, or [share](#environments-of-a-person-and-a-team) it | no | no | yes | yes |
-| [Clean it up](#clean-up-an-environment) and open it | no | no | yes | yes |
-| Never sleep or delete it, and undo that | no | no | no | yes |
+| | Member | Shared with them | Owner | Team admin | [Kubernetes](#in-kubernetes) |
+|---|---|---|---|---|---|
+| Make an environment in the team | yes | yes | yes | yes | nobody |
+| See it: services, logs, YAML, deploy logs, what is going on | yes | yes | yes | yes | only who may change it |
+| Sleep, wake, restart, deploy, remove, cancel, call off a deletion | no | yes | yes | yes | the same people, as `admin` of the namespace |
+| Delete it, or [share](#environments-of-a-person-and-a-team) it | no | no | yes | yes | nobody |
+| [Clean it up](#clean-up-an-environment) and open it | no | no | yes | yes | nobody |
+| Never sleep or delete it, and undo that | no | no | no | yes | nobody |
 
 - The owner is the person on its label, and only while they have a role in its team.
 - Somebody without a role in the team sees nothing of it: the page and the API answer as for one that isn't there.
@@ -481,6 +482,26 @@ On the server, in an environment of a person and a team:
 - Which repositories can be deployed into an environment goes by its team, as [the catalog](#repositories-for-the-server) names them.
 - On your own machine there are no rights: the page does what your credentials can.
 
+#### In Kubernetes
+
+With the [key of `ploceus login`](#signing-in-on-the-command-line), whoever may change an environment is `admin` of its namespace, and nobody else is anything there. Each open environment has one RoleBinding, `ploceus-people`, that names exactly those people; an environment without a person or a team names the global admins.
+
+- `admin` shows more than the page does, such as the values of Secrets and `exec` in a pod. Who may only see an environment gets neither.
+- No person makes, labels or deletes a namespace, or gets anything outside the environments.
+
+How fast a right ends:
+
+| What happens | In Kubernetes |
+|---|---|
+| A change on the page or through the API | written before the answer, and the API server follows within seconds. An environment that couldn't be written is named in the answer, and is tried again by itself |
+| A change of the people with `kubectl`, or a binding changed by hand | put right by itself, within about ten seconds |
+| A block | the account and its keys end, and the person is taken out of every binding |
+| Somebody is removed from the list with `kubectl` | out of the bindings within about ten seconds; their account is removed within about a minute, which ends their keys |
+| An environment that is [cleaned up](#clean-up-an-environment) | the binding goes at once, and comes back when it is opened |
+| An environment [closed](#close-an-environment) by a cluster admin | the binding stays right, and nobody can change anything there |
+
+When the people, the settings or the environments can't be read, or there is no global admin of the provider, nothing is changed. A connection that is open goes on.
+
 ### Signing in
 
 The server asks every question for a session, apart from where it runs and the two steps of signing in. The provider, GitHub or an [OpenID Connect one](#another-provider-than-github), says who somebody is; [the list](#who-is-let-in) says what they may. Who waits or is approved gets a session. Without the settings, without a global admin of that provider, or when the list can't be read, the server answers nothing else.
@@ -489,7 +510,7 @@ The server asks every question for a session, apart from where it runs and the t
 
 - A session lasts 12 hours. It goes on when the server restarts and ends with "Sign out", that of a terminal with `ploceus logout`. A person has at most ten, those of [terminals](#signing-in-on-the-command-line) among them.
 - The page keeps the session in the browser and sends it in the `Authorization` header. There are no cookies.
-- A decision on the page counts at the next request. A change with `kubectl`, a removal from the list too, counts within two seconds.
+- A decision on the page counts at the next request. A change with `kubectl`, a removal from the list too, counts within two seconds for the page and [later in Kubernetes](#in-kubernetes).
 
 The settings are `login` in the values of the [chart](#install-with-the-chart):
 
@@ -531,7 +552,7 @@ The page shows a short code, such as `K7QX-2MPA`, and asks whether your terminal
 
 - The browser has to be on the machine of the terminal, so this doesn't work over ssh.
 - The page is that of the server, at `http://127.0.0.1:18091` (`--addr`). When something else listens there, it has to be `ploceus ui --cluster`; the command then talks to the server through a port of its own.
-- The key may open a port-forward to the server and, like every account in the cluster, connect to the shared infra. In an environment it may do nothing yet. `deploy`, `connect` and `run` don't use it.
+- The key may open a port-forward to the server and, like every account in the cluster, connect to the shared infra. In the environments that you may change it is [`admin`](#in-kubernetes). `deploy`, `connect` and `run` don't use it.
 - `kubectl` gets a new key from `ploceus` by itself while the session lasts. After that it says to run `ploceus login` again.
 - Until the server has an address, the way to it is still the file of `ploceus server invite`, and it has to be good at each renewal: it lasts 30 days.
 - You have one account, `person-<key>`, for all your machines. A logout on one ends the keys of all of them within about ten seconds; run `ploceus login` on the others, which needs no browser while their session lasts.

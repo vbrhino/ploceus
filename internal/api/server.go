@@ -20,6 +20,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/people"
+	"github.com/vbrhino/ploceus/internal/rights"
 	"sigs.k8s.io/yaml"
 )
 
@@ -48,8 +49,8 @@ func (s *Service) listed(ctx context.Context) ([]Item, error) {
 		items := []Item{}
 		for _, e := range entries {
 			item := Item{Name: e.Name, Description: e.Description, Repository: e.Link(), Branch: e.Branch, Needs: []string{}, Teams: e.Teams}
-			if slices.Contains(e.Teams, catalog.All) {
-				item.Teams = []string{catalog.All}
+			if slices.Contains(e.Teams, people.All) {
+				item.Teams = []string{people.All}
 			}
 			if problem := e.Problem(); problem != nil {
 				item.Blocker, item.Branch = problem.Error(), ""
@@ -65,7 +66,7 @@ func teamsOfTheirs(ctx context.Context, teams []string) []string {
 	a, _ := ctx.Value(askedKey{}).(asked)
 	var theirs []string
 	for _, team := range teams {
-		if team == catalog.All && len(a.who.Actor.Roles) > 0 || team != catalog.All && can(ctx, people.RightCreate, where{Spot: people.Spot{Team: team}}) == nil {
+		if team == people.All && len(a.who.Actor.Roles) > 0 || team != people.All && can(ctx, people.RightCreate, where{Spot: people.Spot{Team: team}}) == nil {
 			theirs = append(theirs, team)
 		}
 	}
@@ -193,7 +194,10 @@ func (s *Service) createHere(ctx context.Context, in inCreate) (Output, error) {
 	if err != nil {
 		return Output{}, err
 	}
-	return output(func(out io.Writer) error { return lifetime.CreateIn(out, k, n, policy) })
+	made, err := output(func(out io.Writer) error { return lifetime.CreateIn(out, k, n, policy) })
+	// The Namespace says whose it is from here, also when the rest didn't come.
+	_, _ = s.bind(rights.Touched{Namespaces: []string{in.NS}})
+	return made, err
 }
 
 // held runs do under the lock of the people, on who was just read.

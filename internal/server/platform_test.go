@@ -15,6 +15,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/catalog"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/login"
+	"github.com/vbrhino/ploceus/internal/rights"
 	"sigs.k8s.io/yaml"
 )
 
@@ -66,8 +67,8 @@ func platform(t *testing.T, file string) map[string]object {
 // binding is one way the account of the server gets rights.
 type binding struct{ kind, namespace, role string }
 
-// rights are words of what gives rights or lets something reach the server.
-var rights = regexp.MustCompile(`rbac\.authorization\.k8s\.io|NetworkPolicy|admissionregistration|kind: *(ServiceAccount|Ingress)\b|app: *server\b`)
+// grants are words of what gives rights or lets something reach the server.
+var grants = regexp.MustCompile(`rbac\.authorization\.k8s\.io|NetworkPolicy|admissionregistration|kind: *(ServiceAccount|Ingress)\b|app: *server\b`)
 
 // standInFile installs the stand-in for GitHub in the local cluster. It has an Ingress, so it is read here too.
 const standInFile = "../../local/login.yaml"
@@ -213,7 +214,7 @@ func everything(t *testing.T) (all []object) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if found := rights.Find(raw); found != nil {
+		if found := grants.Find(raw); found != nil {
 			t.Errorf("%s holds %q: it belongs in one of %v, which these tests read", file, found, withRights)
 		}
 	}
@@ -242,7 +243,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"open-server: |pods|server-0|get",
 		"people: |configmaps||get,list,create,patch,delete",
 		// Kept to the accounts of people, and keys of an hour, by a policy of the API server.
-		"people: |serviceaccounts||create,delete",
+		"people: |serviceaccounts||list,create,delete",
 		"people: |serviceaccounts/token||create",
 		"ploceus-server-environment: apps|deployments,statefulsets||get,list,patch",
 		"ploceus-server-environment: batch|jobs||get,list",
@@ -255,6 +256,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"ploceus-server: |namespaces||get,list,create,patch,delete",
 		// Both kept to environments by a policy of the API server.
 		"ploceus-server: rbac.authorization.k8s.io|rolebindings||get,create,patch",
+		"ploceus-server: rbac.authorization.k8s.io|rolebindings|ploceus-people|list",
 		"ploceus-server: rbac.authorization.k8s.io|clusterroles|admin,ploceus-server-environment|bind",
 		"ploceus-server-environment: |configmaps||create",
 		"ploceus-server-environment: |serviceaccounts,limitranges,resourcequotas||get,create,patch",
@@ -620,6 +622,38 @@ func TestThePolicyFencesTheServer(t *testing.T) {
 	}
 }
 
+// Catches: a fence that lets another subject, kind, namespace or role in under the name of the binding of who may
+// change an environment, an account that only contains that of a person, or a person under another name.
+func TestTheRulesOfTheBindingsOfTheServer(t *testing.T) {
+	var spec struct {
+		Validations []struct{ Expression, Message string }
+	}
+	raw, _ := json.Marshal(platform(t, "server.yaml")["ValidatingAdmissionPolicy ploceus-server-rolebindings"].Spec)
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, v := range spec.Validations {
+		got = append(got, v.Expression+" | "+v.Message)
+	}
+	const account = `s.kind == "ServiceAccount" && `
+	want := []string{
+		`namespaceObject.metadata.?labels[?"ploceus.dev/env"].orValue("") == "true" | the server only binds roles in environments`,
+		`object.roleRef.kind == "ClusterRole" && object.roleRef.name in ["admin", "ploceus-server-environment"] | the server binds no other role`,
+		`object.metadata.?name.orValue("") == "` + rights.Binding + `" ` +
+			`? object.roleRef.name == "admin" && object.?subjects.orValue([]).all(s, ` + account +
+			`s.?namespace.orValue("") == "ploceus-people" && s.name.matches("^person-[0-9a-f]{20}$")) ` +
+			`: object.?subjects.orValue([]).all(s, ` + account + `( object.roleRef.name == "ploceus-server-environment" ` +
+			`? s.name == "server" && s.?namespace.orValue("") == "ploceus-system" ` +
+			`: s.name == "developer" && s.?namespace.orValue("") == request.namespace ` +
+			`|| s.name == "env-" + request.namespace + "-" + dyn(namespaceObject).metadata.uid.substring(0, 8) ` +
+			`&& s.?namespace.orValue("") == "ploceus-builds")) | the server gives a role only to the account it is for`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%s", strings.Join(got, "\n"))
+	}
+}
+
 // Catches: a server that gives an open environment to somebody else, or takes its person away so that no policy
 // of an environment with a person holds there any more.
 func TestTheServerKeepsThePerson(t *testing.T) {
@@ -740,7 +774,7 @@ func TestTheRulesOfAClosedEnvironment(t *testing.T) {
 	want := []string{
 		`may = ` + asked + `request.operation == "CREATE" ? "create" : "update").allowed()`,
 		`patches = request.operation == "UPDATE" && ` + asked + `"patch").allowed()`,
-		`request.userInfo.username != ` + server + ` || (request.?subResource.orValue("") == "" && request.resource.group + "/" + request.resource.resource + "/" + request.?name.orValue("") in [ "/configmaps/ploceus-activity", "/configmaps/ploceus-infra", "/configmaps/ploceus-repos", "/serviceaccounts/developer", "/limitranges/defaults", "/resourcequotas/ceiling", "rbac.authorization.k8s.io/rolebindings/ploceus-server", "rbac.authorization.k8s.io/rolebindings/developer", "networking.k8s.io/networkpolicies/ploceus-environment", "external-secrets.io/externalsecrets/ploceus-variables"])`,
+		`request.userInfo.username != ` + server + ` || (request.?subResource.orValue("") == "" && request.resource.group + "/" + request.resource.resource + "/" + request.?name.orValue("") in [ "/configmaps/ploceus-activity", "/configmaps/ploceus-infra", "/configmaps/ploceus-repos", "/serviceaccounts/developer", "/limitranges/defaults", "/resourcequotas/ceiling", "rbac.authorization.k8s.io/rolebindings/ploceus-server", "rbac.authorization.k8s.io/rolebindings/developer", "rbac.authorization.k8s.io/rolebindings/ploceus-people", "networking.k8s.io/networkpolicies/ploceus-environment", "external-secrets.io/externalsecrets/ploceus-variables"])`,
 		`request.userInfo.username == ` + server + ` || "system:nodes" in request.userInfo.groups || variables.may || variables.patches`,
 	}
 	if !slices.Equal(got, want) {

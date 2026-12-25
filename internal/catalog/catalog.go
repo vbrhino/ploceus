@@ -21,9 +21,6 @@ const Name = "ploceus-catalog"
 // Only a Secret made as a key of a repository: an entry can't name one that something else put beside them.
 var credentialPattern = regexp.MustCompile(`^git-[a-z0-9]([a-z0-9-]{0,50}[a-z0-9])?$`)
 
-// All in the teams of an entry is every team.
-const All = "all"
-
 // Entry is one repository.
 type Entry struct {
 	Name        string `json:"-"`
@@ -39,7 +36,7 @@ type Entry struct {
 
 // Allows says whether an environment of this team may get the repository. One without a team never may.
 func (e Entry) Allows(team string) bool {
-	return team != "" && (slices.Contains(e.Teams, All) || slices.Contains(e.Teams, team))
+	return team != "" && (slices.Contains(e.Teams, people.All) || slices.Contains(e.Teams, team))
 }
 
 // Read gives the repositories by name; none when the ConfigMap isn't there.

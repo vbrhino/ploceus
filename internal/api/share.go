@@ -13,6 +13,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/people"
+	"github.com/vbrhino/ploceus/internal/rights"
 )
 
 type inShare struct {
@@ -39,7 +40,7 @@ type Unshared struct {
 }
 
 func (s *Service) share(ctx context.Context, in inShare) (Empty, error) {
-	return Empty{}, s.sharing(ctx, in.NS, func(d people.Directory, issuer string, at where) ([]string, error) {
+	err := s.sharing(ctx, in.NS, func(d people.Directory, issuer string, at where) ([]string, error) {
 		if at.Person == "" || at.Team == "" {
 			return nil, Problem{http.StatusConflict, "environment " + in.NS + " belongs to nobody, so it can't be shared"}
 		}
@@ -58,6 +59,10 @@ func (s *Service) share(ctx context.Context, in inShare) (Empty, error) {
 		}
 		return append(slices.Clone(at.Shared), in.Person), nil
 	})
+	if err == nil {
+		_, _ = s.bind(rights.Touched{Namespaces: []string{in.NS}}) // nobody lost anything
+	}
+	return Empty{}, err
 }
 
 // namedAsKnown writes down what the people call who the request is about, not what was sent: nothing checks that.
@@ -88,7 +93,13 @@ func (s *Service) unshare(ctx context.Context, in inUnshare) (Unshared, error) {
 	if err != nil {
 		return Unshared{}, err
 	}
-	return Unshared{[]string{"What they started in this environment goes on, and so do the keys of its pods, which they may have copied: cleaning it up ends both"}, could}, nil
+	left := []string{"What they started in this environment goes on, and so do the keys of its pods, which they may have copied: cleaning it up ends both"}
+	unbound, err := s.bind(rights.Touched{Namespaces: []string{in.NS}})
+	stale := slices.ContainsFunc(unbound, func(l rights.Left) bool { return slices.Contains(l.Stale, in.Person) })
+	if stale || err != nil && could != nil {
+		left = append(left, "Kubernetes still lets them change "+in.NS+byItself)
+	}
+	return Unshared{left, could}, nil
 }
 
 // sharing changes whom an environment is shared with, under the lock of the people: who asks may still do so by what was

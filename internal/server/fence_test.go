@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -13,11 +14,13 @@ import (
 	"github.com/vbrhino/ploceus/internal/audit"
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	repair "github.com/vbrhino/ploceus/internal/rights"
 )
 
 // Catches: a server at work without its limits: it listens while a policy lets through, while the refusal is one for
 // lack of rights or can't be read, or while only one of seven policies is missing; one that never answers in a cluster
-// without External Secrets, or answers there although the settings name a store; and a token that reaches the log.
+// without External Secrets, or answers there although the settings name a store; a token that reaches the log; and a
+// server that never repairs the rights in Kubernetes, or does before its fence stands.
 func TestTheServerWaitsForItsFence(t *testing.T) {
 	refuses := func(policy string) string {
 		return `echo "Error from server (Forbidden): is forbidden: ValidatingAdmissionPolicy '` + policy + `' with binding 'b' denied request: no" >&2; exit 1`
@@ -109,7 +112,15 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			ended := make(chan error, 1)
 			web := &http.Server{Addr: addr, Handler: http.NotFoundHandler(), ReadHeaderTimeout: time.Second}
-			go func() { ended <- serve(ctx, web, audit.New(os.Stderr), nil, 10*time.Millisecond) }()
+			repairs := make(chan struct{}, 1) // a round of the repair asks for the provider first
+			writer := &repair.Writer{Issuer: func() (string, error) {
+				select {
+				case repairs <- struct{}{}:
+				default:
+				}
+				return "", errors.New("no provider here")
+			}}
+			go func() { ended <- serve(ctx, web, audit.New(os.Stderr), nil, writer, 10*time.Millisecond) }()
 			answers := false
 			// One that waits has said so and asked several times again, however slow the machine is.
 			asked := func() int {
@@ -140,6 +151,15 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 				if after >= 0 && asked() >= after {
 					break
 				}
+			}
+			if serves {
+				select {
+				case <-repairs:
+				case <-time.After(30 * time.Second):
+					t.Error("the repair isn't started")
+				}
+			} else if len(repairs) != 0 {
+				t.Error("the repair works without the fence")
 			}
 			cancel()
 			if !stopped {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/people"
+	"github.com/vbrhino/ploceus/internal/rights"
 )
 
 // Applicant is somebody who asked to be let in, or was named.
@@ -164,6 +165,9 @@ func (s *Service) applicants(ctx context.Context, of func(people.Directory, stri
 
 func (s *Service) approve(ctx context.Context, in inApproval) (Empty, error) {
 	_, err := s.decide(ctx, in.inPerson, people.Approve, in.Team, "approval")
+	if err == nil {
+		_, _ = s.bind(rights.Touched{Key: in.Key}) // nobody lost anything
+	}
 	return Empty{}, err
 }
 
@@ -180,11 +184,16 @@ func (s *Service) block(ctx context.Context, in inBlock) (Reach, error) {
 	}
 	r := Reach{Left: append(slices.Clone(unreached), left...), Teams: s.withoutAdmin(in.Key)}
 	s.reach(ctx, &r, was, in.Key, people.Block, "")
+	// After what closes their own, so that those lose their binding in the same answer.
+	r.Left = append(r.Left, s.taken(ctx, in.Key, s.lostBy(was, in.Key, people.Block, ""))...)
 	return r, nil
 }
 
 func (s *Service) unblock(ctx context.Context, in inPerson) (Empty, error) {
 	_, err := s.decide(ctx, in, people.Unblock, "", "unblock")
+	if err == nil {
+		_, _ = s.bind(rights.Touched{Key: in.Key}) // nobody lost anything
+	}
 	return Empty{}, err
 }
 

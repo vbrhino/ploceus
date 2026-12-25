@@ -21,6 +21,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | audit log of the server | `internal/audit` |
 | | janitor | `internal/lifetime` (environments, policy, sleeping, deleting) |
 | | clean-up of an environment, in the server | `internal/clean` |
+| | the same rights in Kubernetes: the binding of the people of every environment, written by the server and repaired | `internal/rights` |
 | | webhook | `internal/webhook` |
 | | fetch, the first container of a pod that builds: one commit of one repository | `internal/fetch` |
 | | job, the containers that build and deploy, and what the server does with their Jobs | `internal/jobs` |
@@ -49,7 +50,7 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 
 1. **State lives in the cluster**, as annotations on the workload or in a ConfigMap of the environment. No database, and nothing on a laptop that somebody else needs.
 2. **Everything can be repeated.** A command that was interrupted is run again and finishes the work.
-3. **Read, decide, write.** A decision is a function without side effects: `planWake`, `planLeases`, `lifetime.next`, `clean.plan`, `mutate`. It gets the time as an argument, so a test can cover every case.
+3. **Read, decide, write.** A decision is a function without side effects: `planWake`, `planLeases`, `lifetime.next`, `clean.plan`, `rights.decide`, `mutate`. It gets the time as an argument, so a test can cover every case.
 4. **Never overwrite somebody else's change.** A write carries the `resourceVersion` that the decision was based on. On a conflict, read and decide again.
 5. **When in doubt, do nothing.** What can't be read never leads to sleeping or deleting. One exception: a request for access whose time can't be read counts as gone, or a broken one would fill the list for ever.
 6. **An order that someone can see halfway is part of the design.** The waker may look between any two writes.
@@ -57,7 +58,7 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 8. **The least permissions.** They are in [platform/chart/templates/](../platform/chart/templates) and, for an environment, in [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). A test guards them. A file there that gives rights is plain YAML, with expressions inside quotes or a text block only and no `if` or loop, so that the tests read it without Helm.
 9. **Few dependencies.** The standard library first. A new module needs a reason in the pull request.
 10. **The API is one table.** A new path or action is a row in `Routes`, and [api.md](api.md) is written from it.
-11. **Who may what is one table, `people.May`.** `allowed`, in `internal/api`, asks it for every row, with the right that the row names; a row without a right is refused. A list is filtered for who asks after it is kept, so what is kept is the same for everybody. No other place decides. A decision about a person or a team asks once more where it is written, `people.Decide` and `people.ChangeTeam`: whoever takes it can have lost that right meanwhile. Sharing asks `May` again under that lock, on the environment as just read. Which team somebody makes an environment in is `people.Directory.MayMake`, asked again under the lock that makes it. Who gets that far is the `Who` of a row in `Routes`, checked by the one way in: a row without one is for approved people only.
+11. **Who may what is one table, `people.May`.** `allowed`, in `internal/api`, asks it for every row, with the right that the row names; a row without a right is refused. A list is filtered for who asks after it is kept, so what is kept is the same for everybody. No other place decides: what Kubernetes gives is `people.Directory.Changers`, which asks `May` for every account. Which team gets a repository of the catalog is `catalog.Entry.Allows`. A decision about a person or a team asks once more where it is written, `people.Decide` and `people.ChangeTeam`: whoever takes it can have lost that right meanwhile. Sharing asks `May` again under that lock, on the environment as just read. Which team somebody makes an environment in is `people.Directory.MayMake`, asked again under the lock that makes it. Who gets that far is the `Who` of a row in `Routes`, checked by the one way in: a row without one is for approved people only.
 12. **The API runs without a laptop.** A deploy is followed and cancelled through `api.Runner`, which is the Jobs on the server and the machine of a person elsewhere. What needs that machine is in `internal/laptop` or `internal/checkout`, behind `api.Laptop`, and only `cmd/ploceus` and `internal/mcp` import them. A test keeps `internal/api`, `internal/ui` and `internal/server` free of both.
 13. **An environment is its namespace with its UID, not its name.** An account or a Job of one that is gone never counts for one with its name.
 14. **A key of a repository is a file in one container.** The server never reads it, and the container that mounts it ends before anything of the repository runs.

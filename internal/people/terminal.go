@@ -160,7 +160,22 @@ func (e KeyStays) Error() string {
 }
 
 // accountGone is the write that ends every key of a person: their account goes, and its tokens with it.
-func accountGone(key string) Write { return Write{Name: "person-" + key, account: true} }
+func accountGone(key string) Write { return Write{Name: AccountOf(key), account: true} }
+
+// AccountOf is the name of the account of the person with this key, whose tokens are their keys for Kubernetes.
+func AccountOf(key string) string { return "person-" + key }
+
+// KeyOf is the key of whom the account is; ok is false for an account that isn't one of a person, such as of an
+// invitation.
+func KeyOf(account string) (key string, ok bool) {
+	key, ok = strings.CutPrefix(account, "person-")
+	return key, ok && IsKey(key)
+}
+
+// RemoveAccount ends every key of a person. k talks to the cluster; the namespace is that of the people.
+func RemoveAccount(k kube.Cluster, account string) error {
+	return removeAccount(k.In(Namespace), account)
+}
 
 // removeAccount tries twice. One that isn't there is done.
 func removeAccount(k kube.Cluster, name string) (err error) {

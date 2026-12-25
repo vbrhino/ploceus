@@ -728,6 +728,124 @@ Y
   $P env delete "$ns" --yes >/dev/null
 }
 
+# The same rights in Kubernetes: every cell of the table with a real key, both ways. Part of the group of the server,
+# whose functions and variables it uses.
+rights_in_kubernetes() {
+  local mine=mine-$R away=away-$R role roles='plain member shared owner lead other global' n=80 pids='' here
+  local -a sessions=() keys=()
+  [ "$(teamed "$token" "$blue" make "$token" alice)$(teamed "$token" "$green" make "$token" alice)" = 200200 ] || bad "the teams of the rights are made"
+  # Sign-ins one after another: the server lets only a few ask the provider at once.
+  for role in $roles; do
+    n=$((n+1))
+    if [ "$role" = global ]; then sessions+=("$token"); continue; fi
+    sessions+=("$(session "$role-$R" "$n$R")")
+    decision approve "${sessions[${#sessions[@]}-1]}" "$role-$R" >/dev/null
+  done
+  local plains=${sessions[0]} members=${sessions[1]} shareds=${sessions[2]} owners=${sessions[3]} leads=${sessions[4]} others=${sessions[5]} waits
+  waits=$(session "waits-$R" "88$R")
+  # joined <team> <role> <session> <name>
+  joined() { [ "$(teamed "$token" "$1" "$2" "$3" "$4-$R")" = 200 ] || bad "$4 gets a role in $1"; }
+  joined "$blue" member "$members" member; joined "$blue" member "$shareds" shared; joined "$blue" member "$owners" owner
+  joined "$blue" admin "$leads" lead; joined "$green" admin "$others" other
+  making "$owners" "$mine" >/dev/null
+  curl -s -o /dev/null -H "Authorization: Bearer $others" -H 'X-Ploceus: 1' -d "{\"action\":\"create\",\"team\":\"$green\"}" "$base/api/environments/$away"
+  # sharing <action> <session of the person> <name>: the status of what the owner does with their environment.
+  sharing() { as_of "$owners" "environments/$mine" -d "{\"action\":\"$1\",\"person\":\"${2%%.*}\",\"login\":\"$3-$R\"}"; }
+  [ "$(sharing share "$shareds" shared)" = 200 ] || bad "$mine is shared"
+  challenge_of() { python3 -c 'import base64,hashlib,sys;print(base64.b32encode(hashlib.sha256(sys.argv[1].encode()).digest()).decode().rstrip("="))' "$1"; }
+  # key_of <page session>: a key for Kubernetes by a command line of theirs.
+  key_of() {
+    local secret="secret-$RANDOM$RANDOM-of-the-rights" terminal
+    terminal=$(trade "$(curl -s -H "Authorization: Bearer $1" -H 'X-Ploceus: 1' -d "{\"challenge\":\"$(challenge_of "$secret")\"}" "$base/api/terminal" | jq -r .code)" "$secret")
+    curl -s -H "Authorization: Bearer $terminal" -H 'X-Ploceus: 1' -d '{}' "$base/api/key" | jq -r '.key // empty'
+  }
+  local i=0
+  for role in $roles; do key_of "${sessions[$i]}" > "$T/key-$R-$role" & pids="$pids $!"; i=$((i+1)); done
+  # shellcheck disable=SC2086
+  wait $pids
+  for role in $roles; do keys+=("$(cat "$T/key-$R-$role")"); rm "$T/key-$R-$role"; [ -n "${keys[${#keys[@]}-1]}" ] || bad "no key for $role"; done
+  with_key() { local key=$1; shift; kubectl --kubeconfig "$home/server_key.yaml" --token "$key" "$@"; }
+  # said <command>: y, n when the API server refused it for want of a right, else what it said: that is no "no". Not by
+  # "(Forbidden)": "create" leaves that out.
+  said() { local out; out=$("$@" 2>&1) && { echo -n y; return; }; if grep -q 'is forbidden: User .* cannot ' <<<"$out"; then echo -n n; else echo -n " $out "; fi; }
+  # cell <session> <key> <environment>: a read and a write in Kubernetes, and "extend" on the server.
+  cell() {
+    local status; status=$(as_of "$1" "environments/$3" -d '{"action":"extend"}')
+    case $status in 200) status=y ;; 403|404) status=n ;; *) status=" $status " ;; esac
+    echo -n "$(said with_key "$2" -n "$3" get deployments,secrets)$(said with_key "$2" -n "$3" create configmap probe --dry-run=server)$status "
+  }
+  # cells <environment>: one for each role, side by side.
+  cells() {
+    local i=0 pids=''
+    for role in $roles; do cell "${sessions[$i]}" "${keys[$i]}" "$1" > "$T/cell-$R-$role" & pids="$pids $!"; i=$((i+1)); done
+    # shellcheck disable=SC2086
+    wait $pids
+    for role in $roles; do cat "$T/cell-$R-$role"; rm "$T/cell-$R-$role"; done
+  }
+  local theirs=${keys[2]} owned=${keys[3]} led=${keys[4]} member=${keys[1]}
+  # The order of the roles: plain member shared owner lead other global.
+  is "in the environment of their team Kubernetes and the server say yes to the same people, who waits gets no key, and who is admin there can't change who is" \
+    "$(cells "$mine")$(as_of "$waits" terminal -d "{\"challenge\":\"$(challenge_of waits)\"}") $(fenced "" ploceus-person-rolebindings --kubeconfig "$home/server_key.yaml" --token "$owned" -n "$mine" patch rolebinding ploceus-people --type=merge -p '{"metadata":{"labels":{"probe":"x"}}}' --dry-run=server)" \
+    "nnn nnn yyy yyy yyy nnn yyy 403 no "
+  is "and in that of another team" "$(cells "$away")" "nnn nnn nnn nnn nnn yyy yyy "
+  # nobody <kubectl arguments>: what no key of a person may, each y or n.
+  nobody() {
+    local what got
+    for what in "create namespaces" "patch namespaces/$mine" "delete namespaces/$mine" "create clusterrolebindings.rbac.authorization.k8s.io" \
+      "get configmaps -n ploceus-people" "patch configmaps -n ploceus-people" "patch validatingadmissionpolicies.admissionregistration.k8s.io" \
+      "patch configmaps/ploceus-login -n ploceus-system" "create configmaps -n ploceus-shared" "get secrets -n ploceus-system"; do
+      # shellcheck disable=SC2086
+      got=$(kubectl "$@" auth can-i -n "$mine" $what 2>/dev/null)
+      case $got in yes*) echo -n y ;; no*) echo -n n ;; *) echo -n '?' ;; esac
+    done
+  }
+  i=0; pids=''
+  for role in $roles; do nobody --kubeconfig "$home/server_key.yaml" --token "${keys[$i]}" > "$T/cell-$R-$role" & pids="$pids $!"; i=$((i+1)); done
+  # shellcheck disable=SC2086
+  wait $pids
+  here=$(nobody; for role in $roles; do echo -n " $(cat "$T/cell-$R-$role")"; rm "$T/cell-$R-$role"; done)
+  is "without a person only a global admin, and no person makes or reads what is the cluster's or Ploceus'" \
+    "$(cells "$ns")$here" "nnn nnn nnn nnn nnn nnn yyy yyyyyyyyyy nnnnnnnnnn nnnnnnnnnn nnnnnnnnnn nnnnnnnnnn nnnnnnnnnn nnnnnnnnnn nnnnnnnnnn"
+  # Blocked with kubectl, so that only the repair knows. The accounts are looked at once a minute: the check is below.
+  local account=person-${plains%%.*} had
+  had=$(kubectl -n ploceus-people get serviceaccount "$account" -o name)
+  kubectl -n ploceus-people patch cm "$account" --type=merge -p '{"data":{"state":"blocked","sessions":null}}' >/dev/null
+  # bound <session of the person>: how often the binding names them.
+  bound() { kubectl -n "$mine" get rolebinding ploceus-people -o json | jq --arg n "person-${1%%.*}" '[.subjects[]?|select(.name==$n)]|length'; }
+  # becomes <y|n> <key>: what that key reads, once it is that or after a few seconds. A binding arrives by a watch.
+  becomes() { local got; for _ in $(seq 10); do got=$(said with_key "$2" -n "$mine" get deployments); [ "$got" = "$1" ] && break; sleep 0.5; done; echo -n "$got"; }
+  local back shrunk lost
+  back="$(bound "$shareds")$(becomes y "$theirs")"; sharing unshare "$shareds" shared >/dev/null; back="$back$(bound "$shareds")$(becomes n "$theirs")"
+  sharing share "$members" member >/dev/null
+  lost="$(bound "$members")$(becomes y "$member")"; teamed "$leads" "$blue" drop "$members" "member-$R" >/dev/null; lost="$lost$(bound "$members")$(becomes n "$member")"
+  shrunk="$(bound "$leads")$(becomes y "$led")"; teamed "$token" "$blue" member "$leads" "lead-$R" >/dev/null; shrunk="$shrunk$(bound "$leads")$(becomes n "$led")"
+  is "a share that is taken back, a drop and an admin made a member are in the binding with the answer" "$back $lost $shrunk" "1y0n 1y0n 1y0n"
+  local good="{\"kind\":\"ServiceAccount\",\"name\":\"person-${owners%%.*}\",\"namespace\":\"ploceus-people\"}" allowed subject
+  # subjects <list>: asked as the server.
+  subjects() { tried -n "$mine" patch rolebinding ploceus-people --type=merge -p "{\"subjects\":[$1]}"; }
+  allowed="$(subjects "$good")$(subjects "")"
+  for subject in '{"kind":"ServiceAccount","name":"server","namespace":"ploceus-system"}' "{\"kind\":\"ServiceAccount\",\"name\":\"$person\",\"namespace\":\"ploceus-people\"}" \
+    "{\"kind\":\"ServiceAccount\",\"name\":\"person-${owners%%.*}\",\"namespace\":\"$mine\"}" "{\"kind\":\"User\",\"apiGroup\":\"rbac.authorization.k8s.io\",\"name\":\"person-${owners%%.*}\"}"; do
+    allowed="$allowed$(subjects "$good,$subject")"
+  done
+  allowed="$allowed$(gives "$mine" admin "ploceus-people:person-${owners%%.*}")$(tried -n "$mine" create rolebinding ploceus-people --clusterrole=ploceus-server-environment --serviceaccount="ploceus-people:person-${owners%%.*}")"
+  is "under the name of that binding the server gives people admin and nothing else, and no person anything under another" "$allowed" "yes yes no no no no no no "
+  close "$mine"
+  local closed
+  sharing share "$shareds" shared >/dev/null
+  closed="$(bound "$shareds")$(becomes y "$theirs")$(fenced "" ploceus-closed --kubeconfig "$home/server_key.yaml" --token "$theirs" -n "$mine" create configmap probe --dry-run=server)"
+  sharing unshare "$shareds" shared >/dev/null
+  is "in an environment that a cluster admin closed the binding stays right" "$closed$(bound "$shareds")$(becomes n "$theirs")" "1yno 0n"
+  open_again "$mine"
+  # By hand: who has no right there is put in.
+  kubectl -n "$mine" patch rolebinding ploceus-people --type=json -p "[{\"op\":\"add\",\"path\":\"/subjects/-\",\"value\":{\"kind\":\"ServiceAccount\",\"name\":\"$account\",\"namespace\":\"ploceus-people\"}}]" >/dev/null || bad "the binding of $mine is changed by hand"
+  until_is "the repair takes out who was put in by hand, and removes the account of who was blocked with kubectl" \
+    "echo \"$had \$(bound $plains) \$(kubectl -n ploceus-people get serviceaccount $account --ignore-not-found -o name)|\"" "serviceaccount/$account 0 |" 90
+  $P env delete "$mine" --yes >/dev/null; $P env delete "$away" --yes >/dev/null
+  kubectl wait --for=delete "namespace/$mine" "namespace/$away" --timeout=90s >/dev/null 2>&1 # their teams go below
+  forget "^(plain|member|shared|owner|lead|other|waits)-$R\$"; unteam "$R"
+}
+
 # The server in the cluster, opened as an invited person does it: every check through it also proves their key.
 server() {
   G=server; local ns=srv-$R person=alice-$R home=$T/home-$R port pid base token start back
@@ -766,7 +884,7 @@ Y
     kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|jobs)-$1\$" |
       while read -r name; do kubectl -n ploceus-people delete "$name" >/dev/null; done
   }
-  forget '^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
+  forget '^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia|plain|member|shared|owner|lead|other|waits)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
   # New accounts with numbers of this run: they are removed again, so that the list of who waits never fills up.
   local eve=66$R bob=67$R eves bobs
   # as_of <session> <path> [curl arguments]: the status of what that session asks.
@@ -885,8 +1003,10 @@ Y
   kubectl -n ploceus-people delete serviceaccount "$probe" --ignore-not-found >/dev/null
   may="$(made_for "$probe" | tried -n ploceus-people create -f -)$(made_for "not-a-person-$R" | tried -n ploceus-people create -f -)$(tried -n ploceus-people delete serviceaccount "$person")"
   kubectl -n ploceus-people create serviceaccount "$probe" >/dev/null
-  may="$may$(token_of "$probe" 1h)$(token_of "$probe" 24h)$(token_of "$person" 1h)"
-  kubectl -n ploceus-people delete serviceaccount "$probe" >/dev/null
+  # Of alice, who is approved: the repair takes the account of who isn't, also between two lines here.
+  kubectl -n ploceus-people create serviceaccount "person-${token%%.*}" >/dev/null 2>&1
+  may="$may$(token_of "person-${token%%.*}" 1h)$(token_of "person-${token%%.*}" 24h)$(token_of "$person" 1h)"
+  kubectl -n ploceus-people delete serviceaccount "$probe" --ignore-not-found >/dev/null
   is "the server only makes accounts of people and keys of an hour for them" "$may" "yes no no yes no no "
   local dan=69$R dans key
   # asked_long_ago <key>
@@ -1226,6 +1346,7 @@ Y
   open_again "$made"
   is "the server deletes an environment" "$(post "$remove" "$made")" 200
   until_is "and it is gone" "kubectl get ns $made --ignore-not-found -o name" "" 90
+  rights_in_kubernetes
   # A clean-up, of an environment of its own, with everything in it that could go on.
   local cl=clean-$R made_by="{\"action\":\"create\",\"team\":\"$blue\"}" sweep="{\"action\":\"clean\",\"confirm\":\"clean-$R\"}" open_it='{"action":"open"}'
   # The teams of the checks on people are gone by now.
@@ -1831,7 +1952,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=112 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=119 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

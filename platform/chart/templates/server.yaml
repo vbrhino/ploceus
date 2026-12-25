@@ -25,7 +25,7 @@ kind: Role
 metadata: {name: people, namespace: ploceus-people}
 rules:
   - {apiGroups: [""], resources: [configmaps], verbs: [get, list, create, patch, delete]}
-  - {apiGroups: [""], resources: [serviceaccounts], verbs: [create, delete]}
+  - {apiGroups: [""], resources: [serviceaccounts], verbs: [list, create, delete]}
   - {apiGroups: [""], resources: [serviceaccounts/token], verbs: [create]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -77,9 +77,13 @@ spec:
       message: the server only binds roles in environments
     - expression: 'object.roleRef.kind == "ClusterRole" && object.roleRef.name in ["admin", "ploceus-server-environment"]'
       message: the server binds no other role
-    # Who gets which role: the server can't take admin itself, and can't let anybody else in.
+    # Who gets which role: the server can't take admin itself, and can't let anybody else in. Under the name
+    # ploceus-people only people get admin, and under another name no person gets anything.
     - expression: >-
-        object.?subjects.orValue([]).all(s, s.kind == "ServiceAccount" && (
+        object.metadata.?name.orValue("") == "ploceus-people"
+        ? object.roleRef.name == "admin" && object.?subjects.orValue([]).all(s, s.kind == "ServiceAccount"
+        && s.?namespace.orValue("") == "ploceus-people" && s.name.matches("^person-[0-9a-f]{20}$"))
+        : object.?subjects.orValue([]).all(s, s.kind == "ServiceAccount" && (
         object.roleRef.name == "ploceus-server-environment"
         ? s.name == "server" && s.?namespace.orValue("") == "ploceus-system"
         : s.name == "developer" && s.?namespace.orValue("") == request.namespace
@@ -122,6 +126,8 @@ metadata: {name: ploceus-server}
 rules:
   - {apiGroups: [""], resources: [namespaces], verbs: [get, list, create, patch, delete]}
   - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], verbs: [get, create, patch]}
+  # who may change each environment, listed by name over all of them
+  - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], resourceNames: [ploceus-people], verbs: [list]}
   - {apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles], resourceNames: [admin, ploceus-server-environment], verbs: [bind]}
   # announced deletions, asked by name
   - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity], verbs: [get, list]}

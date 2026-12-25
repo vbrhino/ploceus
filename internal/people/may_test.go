@@ -2,6 +2,7 @@ package people
 
 import (
 	"slices"
+	"strconv"
 	"testing"
 )
 
@@ -79,5 +80,59 @@ func TestStandingNeedsEvidence(t *testing.T) {
 		if got := c.d.Standing(owner, issuer, Spot{Person: owner, Team: "blue"}); got != c.want {
 			t.Errorf("%s: %d", name, got)
 		}
+	}
+}
+
+// Catches: a second table that drifts: a role, team, state or share with which the binding and May disagree.
+func TestChangersAreThoseThatMayChange(t *testing.T) {
+	const issuer = "http://login.test"
+	d := Directory{People: map[string]Person{}, Admins: map[string]bool{}, Teams: map[string]Team{
+		"blue": {Roles: map[string]string{}}, "green": {Roles: map[string]string{}},
+	}}
+	var keys []string
+	add := func(state, from, role, team string, global bool) {
+		key := Key(issuer, strconv.Itoa(len(keys)))
+		keys = append(keys, key)
+		d.People[key] = Person{Key: key, Issuer: from, State: state}
+		if role != "" {
+			d.Teams[team].Roles[key] = role
+		}
+		if global {
+			d.Admins[key] = true
+		}
+	}
+	for _, state := range []string{Approved, Waiting, Refused, Blocked, ""} {
+		for _, from := range []string{issuer, "http://other.test"} {
+			for _, global := range []bool{false, true} {
+				add(state, from, "", "", global)
+				for _, team := range []string{"blue", "green"} {
+					add(state, from, Member, team, global)
+					add(state, from, TeamAdmin, team, global)
+				}
+			}
+		}
+	}
+	changers := d.Changers(issuer)
+	some := 0
+	for _, person := range append([]string{""}, keys...) {
+		for _, team := range []string{"", "blue", "green", "red"} {
+			for _, shared := range [][]string{nil, {keys[1]}, {keys[2], keys[3]}} {
+				at := Spot{Person: person, Team: team, Shared: shared}
+				var want []string
+				for _, key := range keys {
+					if May(d.Actor(key, issuer), RightChange, at) {
+						want = append(want, key)
+					}
+				}
+				slices.Sort(want)
+				some += len(want)
+				if got := changers(at); !slices.Equal(got, want) {
+					t.Fatalf("%+v: %v, want %v", at, got, want)
+				}
+			}
+		}
+	}
+	if some == 0 {
+		t.Fatal("nobody may change anything")
 	}
 }
