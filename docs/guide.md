@@ -89,6 +89,7 @@ kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes
 - Run `helm test` after the server is ready: one that isn't there looks as closed as one behind a policy.
 - The server answers only after the API server refused what each of its seven admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
 - Upgrade with the same command and the same file; environments go on meanwhile. Never uninstall to upgrade, and don't let Helm roll back or clean up after a failed run: both delete what people made.
+- After an upgrade from a version that didn't clean up by itself, the open environments of who is blocked or out of their team are cleaned up in the first round of the server. Unblock or put back before the upgrade whoever should keep theirs; afterwards an admin of the team [opens](#clean-up-an-environment) it.
 - An upgrade that was killed leaves a note that stops the next one. Delete it, which removes no object, and upgrade again: `kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)'`.
 - `storage.class` can't change after the installation.
 - Without `environments.infraChart` the chart is `oci://registry.local:5000/demo/demo-infra`, that of the local registry.
@@ -353,7 +354,7 @@ kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-e
 
 - Who it is shared with can do with it what [the table](#who-may-do-what) says: not delete it, share it or keep it.
 - A share counts while that person has a role in the team. Sharing is refused for who isn't approved, isn't in the team or owns it.
-- Taking it back counts from their next request. What they started in the environment goes on, and so do the keys that they made in it. It also works for somebody who left the team.
+- "Take back" asks first. It counts from their next request. What they started in the environment goes on, and so do the keys of its pods, which they may have copied: [cleaning it up](#clean-up-an-environment) ends both, and the dialog then offers it. It also works for somebody who left the team.
 - It is the annotation `ploceus.dev/shared-with` on the namespace, which only the server writes.
 
 ### What can't be made in an environment with a person
@@ -420,8 +421,9 @@ An approval opens no environment by itself: what somebody sees and changes goes 
 | Unblock | who is blocked | they are approved, and sign in again. It doesn't make them a global admin again; the roles that they had in [teams](#teams) when approved count again |
 
 - A block or a refusal ends the sessions, so the next request is refused. What already began goes on.
+- A block [cleans up](#cleaned-up-by-itself) the environments of that person by itself. The question before it names those that the page knows of.
 - A block ends the [keys for Kubernetes](#signing-in-on-the-command-line) of that person within about ten seconds, and none is given while it is made. When their account can't be removed, the block still counts and the answer gives the command that removes it.
-- **A block doesn't reach everything.** Keys that an admin gave out as files keep working: `ploceus server invite`, `ploceus env create`. What the person started in environments goes on, and so does a connection that is open.
+- **A block doesn't reach everything.** Keys that an admin gave out as files keep working where nothing is cleaned up: `ploceus server invite`, `ploceus env create`. What the person started in environments of others goes on, so do the keys of the pods there, and so does a connection that is open. The answer [names those environments](#who-may-have-left-something).
 - Nobody blocks themselves: ask another admin. So the only global admin can't be blocked: a cluster admin names another one first, with `ploceus people add <name> --admin`. Blocking a global admin takes that right away.
 - A block of somebody approved leaves their roles in teams as they are, and they count for nothing while it lasts. The panel "Teams" shows them as blocked, with "Remove". When that leaves a team without an admin, the answer names it: name another one there.
 - A block of who isn't approved takes what teams hold of them away.
@@ -444,10 +446,10 @@ An admin of a team approves and refuses who waits for it on the page, [under "Wa
 
 | To | On the page |
 |---|---|
-| Make a team | a name, its first admin, "Make team" |
+| Make a team | a name, its first admin, "Make team". Refused when it would clean up open environments of others, as after the team was lost: [clean them up](#clean-up-an-environment) first, or ask a cluster admin to restore the team |
 | Put somebody in it | choose them, "Add as member" or "Add as admin" |
 | Change a role | "Make admin", "Make member" |
-| Take somebody out | "Remove" |
+| Take somebody out | "Remove", which asks first. Their environments in that team are [cleaned up](#cleaned-up-by-itself) |
 | Remove the team | "Remove team". Refused while it has environments, also one that is being deleted |
 
 - A name has lowercase letters, digits and hyphens, at most 40. No new team can be called `all`: in [the catalog](#repositories-for-the-server) that means every team.
@@ -475,7 +477,7 @@ On the server, in an environment of a person and a team:
 - A member who owns an environment can't keep it for ever: ask an admin of the team.
 - [`GET /api/teams`](api.md) answers with the teams that you are in, and tells who is blocked there to admins of that team and to global admins. The page shows "Teams" to global admins only.
 - The page shows only the buttons that you may use. Lists leave out what you may not see.
-- A right that ends counts from the next request, also for a change that waits its turn. Nothing that began ends when a right goes: a deploy that runs, or a Job that waits, goes on.
+- A right that ends counts from the next request, also for a change that waits its turn. In an environment of somebody else, nothing that began ends when a right goes: a deploy that runs, or a Job that waits, goes on. See [who may have left something](#who-may-have-left-something).
 - Which repositories can be deployed into an environment goes by its team, as [the catalog](#repositories-for-the-server) names them.
 - On your own machine there are no rights: the page does what your credentials can.
 
@@ -729,9 +731,24 @@ For an environment that somebody else could change, such as after a key got out 
 | Clean | "Open" makes it whole again, with nothing running. Then deploy again: the dialog names the repositories. Everything is built anew, and infra takes its volumes back |
 
 - Its owner stays its owner, also a global admin without a role in the team. When the owner is blocked or out of the team, an admin of the team opens it and becomes its owner; it is then shared with nobody. When what is kept of the owner or the team can't be read, nobody opens it until a global admin has put that right.
+- The page says who cleaned it up, or that it was done [by itself](#cleaned-up-by-itself).
 - One that a cluster admin closed can be cleaned up too. A value that Ploceus doesn't write, such as `true`, isn't opened by it: clean it up first, or ask a cluster admin.
 - An announced deletion is off, and the idle time starts again. Without a decision it expires as every other; one that is kept for ever waits.
 - An environment of which the binding `ploceus-server` is gone, or gives another role or more than the server, is never clean. The page says which commands a cluster admin runs to replace it.
+
+### Cleaned up by itself
+
+The server cleans up an environment, as "Clean up" does, when its owner is blocked, or is approved and no longer in its team. The page says "Cleaned up by itself, as its owner left", and the audit log has a `clean` by `ploceus` with the reason. It happens right after the block or the removal, and every five seconds the server looks for what was missed, such as when it stopped in between, or when somebody changed the people with `kubectl`.
+
+In doubt nothing is closed: when the owner or the team can't be read, an entry of the team or the list of global admins can't be read, the owner waits, was refused or is of another provider, the environment has no person and team, or it is closed already. After a block or a removal, the answer names the environments of that person that run on for such a doubt, with "Clean up". A global admin keeps their environments also without a role in the team; blocked, they are cleaned up like anybody's.
+
+- Unblocking or putting them back doesn't stop a clean-up that began. They, or an admin of the team, open it.
+- An admin of the team who opens one whose owner is out becomes its owner.
+- A kept environment is cleaned up too, and stays kept.
+
+### Who may have left something
+
+Blocking somebody, taking them out of a team, making an admin of a team a member and taking a share back end rights in environments of others. Nothing there is closed: it is their owners' work. The answer names the environments that the person could change and no longer may, with a button "Clean up" beside each for who may use it; it first says what it stops. A global admin who is blocked could change all of them: 50 are named, and how many more.
 
 ### Other times
 

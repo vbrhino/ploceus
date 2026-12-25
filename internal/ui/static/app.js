@@ -200,6 +200,7 @@ const teamOf = ns => state.envs.find(e => e.name === ns)?.team;
 const takes = (ns, item) => !state.cluster || !!teamOf(ns) && !!item.teams?.some(t => t === "all" || t === teamOf(ns));
 // How far a clean-up is. A cluster admin closes without one.
 const cleanups = { cleaning: "Cleaning up", settling: "Almost done", clean: "Clean" };
+const cleanedBy = by => by === "-" ? "by itself, as its owner left" : "by " + by;
 const opens = ns => { const e = state.envs.find(e => e.name === ns); return state.cluster && e?.cleanup === "clean" && may(ns, "own") && !e.notOpen; };
 // Of names that a person may have forged, only those of the catalog are shown.
 const known = names => (names || []).filter(n => state.items.some(i => i.name === n));
@@ -354,6 +355,7 @@ function drawHead(ns) {
   $("nshead").dataset.stamp = stamp;
   $("nshead").replaceChildren(envSelect(ns),
     info?.closed ? el("span", { className: "pill", textContent: cleanups[info.cleanup] || "Closed", title: "Nothing is made or changed in it until it is open again" }) : "",
+    info?.cleanedBy ? el("p", { className: "soft", textContent: "Cleaned up " + cleanedBy(info.cleanedBy) }) : "",
     info?.left ? el("p", { className: "why", textContent: "Not clean yet: " + info.left }) : "",
     info?.notOpen ? el("p", { className: "why", textContent: "You can't open it: " + info.notOpen }) : "",
     asleep ? badge(["", "Sleeping"]) : "", !info?.persistent ? "" : el("span", { className: "pill", textContent: "Kept", title: "Never sleeps and is never deleted automatically" }));
@@ -596,7 +598,12 @@ function deploySheet(ns, preset, ref) {
 
 /* Small dialogs */
 function dialog(title, submit, onsubmit, ...content) {
-  $("dialog").replaceChildren(el("form", { onsubmit: guarded(async e => { await onsubmit?.(e); $("dialog").close(); await refresh(); }) },
+  $("dialog").replaceChildren(el("form", { onsubmit: guarded(async e => {
+    const then = await onsubmit?.(e);
+    $("dialog").close();
+    if (typeof then === "function") await then(); // another dialog, which the close above would have taken along
+    await refresh();
+  }) },
     el("h2", { textContent: title }), ...content,
     el("div", { className: "foot" }, button(submit ? submit[2] || "Cancel" : "Close", "", () => $("dialog").close()), submit && el("button", { type: "submit", className: submit[1], textContent: submit[0] }))));
   $("dialog").showModal();
@@ -616,12 +623,14 @@ function deleteDialog(ns) {
     el("p", { textContent: "Removes every repo and volume in it. This can't be undone." }), el("label", {}, `Type ${ns} to confirm`, typed));
 }
 const again = names => names.length ? el("p", { textContent: `Deploy again afterwards: ${names.join(", ")}.` }) : "";
-function cleanDialog(ns) {
+// From an answer about other environments than the one on the page: its repositories are read first.
+const cleanUpOf = guarded(async ns => cleanDialog(ns, await api(nsPath(ns))));
+function cleanDialog(ns, view = state.view) {
   const typed = el("input", { autocomplete: "off", required: true });
   dialog(`Clean up ${ns}?`, ["Clean up", "danger"], () => act(ns, { action: "clean", confirm: typed.value }),
     el("p", { textContent: `Everything in ${ns} stops, and all keys of before end. Volumes stay.` }),
     el("p", { textContent: "Its Services, network policies, ConfigMaps and Secrets stay too. Who doesn't trust those makes a new environment." }),
-    again(known(Object.keys(state.view.repos))), el("label", {}, `Type ${ns} to confirm`, typed));
+    again(known(Object.keys(view.repos))), el("label", {}, `Type ${ns} to confirm`, typed));
 }
 function openDialog(ns) {
   const info = state.envs.find(e => e.name === ns), progress = el("p", { className: "soft", role: "status" });
@@ -632,11 +641,32 @@ function openDialog(ns) {
     info.takesOver ? el("p", { textContent: `Its owner is out of the team: it becomes ${info.takesOver}'s, and is shared with nobody.` }) : "",
     again(known(info.cleaned)), progress);
 }
+// What a change that took rights away did and didn't reach, after its first line: texts, and environments as { ns }.
+function told(first, answer) {
+  const names = (list, more) => (list || []).join(", ") + (more ? `${list?.length ? " and " : ""}${more} more` : "");
+  const lines = [first, ...answer.left || [], ...answer.teams || []];
+  if (answer.closed || answer.moreClosed) lines.push("Being cleaned up by themselves: " + names(answer.closed, answer.moreClosed) + ".");
+  if (answer.notClosed || answer.moreNotClosed) lines.push("Not cleaned up: these of their own run on, as the server can't tell their owner or team for sure:", ...(answer.notClosed || []).map(ns => ({ ns })));
+  if (answer.moreNotClosed) lines.push(`And ${answer.moreNotClosed} more that run on.`);
+  if (answer.could || answer.moreCould) lines.push("They could change these, and may have left something that goes on:", ...(answer.could || []).map(ns => ({ ns })));
+  if (answer.moreCould) lines.push(`And ${answer.moreCould} more.`);
+  return lines;
+}
+function toldBox(lines) {
+  const row = ns => el("div", { className: "item" }, el("b", { textContent: ns }),
+    may(ns, "own") && el("div", { className: "buttons" }, button("Clean up", "", () => cleanUpOf(ns), { "aria-label": "Clean up " + ns })));
+  return el("div", { className: "why", role: "status" }, lines.map(line => line.ns ? row(line.ns) : el("p", { textContent: line })));
+}
+// What is cleaned up by itself once they are blocked, or out of a team, as far as the list of this page knows.
+function closing(key, team) {
+  const names = state.envs.filter(e => e.person === key && !e.closed && (!team || e.team === team)).map(e => e.name);
+  return el("p", { textContent: names.length ? `Cleaned up at once, with everything that runs there: ${names.join(", ")}. Volumes stay. What the server can't tell for sure it leaves running, and the answer names it.` : "This page knows of no environment of theirs that would be cleaned up." });
+}
 // Who may change it besides its owner and the team admins. What taking that back doesn't reach stays in the dialog.
 async function shareDialog(ns, left) {
   // Before anything is read again: a read that fails must not take it along.
-  const told = left && el("div", { className: "why", role: "status" }, left.map(line => el("p", { textContent: line })));
-  if (told) $("dialog").firstChild.append(told);
+  const said = left && toldBox(left);
+  if (said) $("dialog").firstChild.append(said);
   let envs, teams;
   try { envs = await api("environments"); teams = await api("teams"); } catch (e) { return fail(e); }
   const info = envs.find(e => e.name === ns);
@@ -645,15 +675,16 @@ async function shareDialog(ns, left) {
   const shared = info.shared || [];
   const others = (teams.find(t => t.name === info.team)?.members || []).filter(m => !m.blocked && m.key !== info.person && !shared.some(s => s.key === m.key));
   const choice = el("select", { "aria-label": "Share with" }, others.map(m => el("option", { value: m.key, textContent: m.name })));
-  const back = s => button("Take back", "", guarded(async () => {
+  const back = s => button("Take back", "", () => dialog(`Take back ${s.name || s.key}?`, ["Take back", "danger"], async () => {
     const answer = await act(ns, { action: "unshare", person: s.key, login: s.name });
-    await shareDialog(ns, answer.left);
-  }), { "aria-label": "Take back " + (s.name || s.key) });
+    return () => shareDialog(ns, told(`${s.name || s.key} can't change ${ns} by this share any more.`, answer));
+  }, el("p", { textContent: `They can't change ${ns} by this share any more. No environment is cleaned up: what they started there goes on.` })),
+  { "aria-label": "Take back " + (s.name || s.key) });
   dialog(`Share ${ns}`, others.length > 0 && ["Share", "primary"], async () => {
     const m = others.find(o => o.key === choice.value);
     await act(ns, { action: "share", person: m.key, login: m.name });
   }, el("p", { className: "soft", textContent: "Who it is shared with can change it as you can, but not delete, share or keep it." }),
-    told,
+    said,
     shared.length ? el("div", { className: "list" }, shared.map(s => el("div", { className: "item" }, el("b", { dir: "auto", textContent: s.name || s.key }), el("div", { className: "buttons" }, back(s))))) : el("p", { textContent: "It is shared with nobody." }),
     others.length ? el("label", {}, "Share with", choice) : el("p", { textContent: "There is nobody else in the team to share it with." }));
 }
@@ -720,7 +751,7 @@ const panels = {
     const who = all ? "Whoever is approved sees the environments of their teams, and changes their own and those shared with them; a team admin changes all of their team."
       : `You decide who asks for ${mine.length > 1 ? "teams" : "team"} ${mine.join(", ")}; a global admin decides about the rest.`;
     return [panelHead("Waiting"), el("p", { className: "soft", textContent: who + " A name can look like that of somebody else: check the number." }),
-      all && state.said && el("div", { className: "why", role: "status" }, state.said.map(line => el("p", { textContent: line }))),
+      all && state.said && toldBox(state.said),
       rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is waiting." }),
       others.length && el("h2", { textContent: "Everybody else" }), others.length && el("div", { className: "list" }, others)].filter(Boolean);
   },
@@ -736,7 +767,7 @@ const panels = {
       const rows = t.members.map(m => el("div", { className: "item" }, el("div", {}, el("b", { dir: "auto", textContent: m.name }), el("span", { textContent: m.blocked ? "blocked, " + m.role : m.role })), el("div", { className: "buttons" },
         m.blocked ? "" : m.role === "admin" ? button("Make member", "", guarded(async () => { await changeTeam(t.name, { action: "member", person: m.key, login: m.name }); }), { "aria-label": `Make ${m.name} a member of ${t.name}` })
           : button("Make admin", "", guarded(async () => { await changeTeam(t.name, { action: "admin", person: m.key, login: m.name }); }), { "aria-label": `Make ${m.name} an admin of ${t.name}` }),
-        button("Remove", "", guarded(async () => { await changeTeam(t.name, { action: "drop", person: m.key, login: m.name }); }), { "aria-label": `Remove ${m.name} from ${t.name}` }))));
+        button("Remove", "", () => dropDialog(t.name, m), { "aria-label": `Remove ${m.name} from ${t.name}` }))));
       const outside = approved.filter(p => !t.members.some(m => m.key === p.key));
       const added = choice("Somebody to add to " + t.name, outside);
       return [el("h2", { textContent: t.name }),
@@ -748,6 +779,7 @@ const panels = {
         el("div", { className: "buttons" }, button("Remove team", "", () => removalDialog(t.name), { className: "danger", "aria-label": "Remove team " + t.name }))];
     });
     return [panelHead("Teams"), el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one: only that team sees it, and its owner, the team admins and who it is shared with change it." }),
+      state.said && toldBox(state.said),
       el("form", { className: "buttons", onsubmit: make }, name, first, el("button", { type: "submit", className: "primary", textContent: "Make team" })),
       ...teams].filter(Boolean);
   },
@@ -836,7 +868,7 @@ async function requests() {
   if (stamp === state.requestsStamp) return;
   Object.assign(state, { requests: list, others, teams, requestsStamp: stamp });
   // The teams only for what they show: somebody new who waits mustn't empty a name that is being typed.
-  const shown = JSON.stringify([others, teams]), open = $("drawer").dataset.panel;
+  const shown = JSON.stringify([others, teams, state.said]), open = $("drawer").dataset.panel;
   if (open === "waiting" || open === "teams" && shown !== state.teamsStamp) $("drawer").replaceChildren(...panels[open]());
   state.teamsStamp = shown;
 }
@@ -856,12 +888,22 @@ async function decide(p, body) {
     throw e;
   }
   // What a block doesn't reach stays in the panel until the next decision.
-  if (answer.left) state.said = [`${p.name} is blocked.`, ...answer.left, ...answer.teams || []];
+  if (answer.left) state.said = told(`${p.name} is blocked.`, answer);
   await requests();
 }
 async function changeTeam(team, body) {
-  await api("teams/" + encodeURIComponent(team), body);
+  state.said = null;
+  const answer = await api("teams/" + encodeURIComponent(team), body);
+  // Only who lost a right has an answer to read.
+  if (answer.left) state.said = told(body.action === "drop" ? `${body.login} is out of team ${team}.` : `${body.login} is a member of team ${team} now.`, answer);
   await requests();
+}
+function dropDialog(team, m) {
+  // A global admin keeps their rights without a role, so nothing of theirs is cleaned up.
+  const global = state.others?.find(p => p.key === m.key)?.admin;
+  dialog(`Remove ${m.name} from ${team}?`, ["Remove", "danger"], () => changeTeam(team, { action: "drop", person: m.key, login: m.name }),
+    el("p", { textContent: "They lose their place in the team, and with it what they may do there." }),
+    global ? el("p", { textContent: "They are a global admin, so nothing of theirs is cleaned up." }) : closing(m.key, team));
 }
 function removalDialog(team) {
   dialog(`Remove team ${team}?`, ["Remove", "danger"], () => changeTeam(team, { action: "remove" }),
@@ -872,13 +914,13 @@ function question(label, p) {
   if (label === "Refuse") return "They get no session. They can ask again after 14 days.";
   if (label === "Unblock") return "They are approved again, after they sign in anew. It doesn't make them a global admin again. Their roles in teams count again, and with them what they may do.";
   return "Their sessions end and signing in gives them none." + (p.admin ? " They stop being a global admin, and unblocking doesn't give that back." : "") +
-    " Keys that an admin gave out as files keep working, and what they started in environments goes on.";
+    " Keys that an admin gave out as files keep working, and what they started in environments of others goes on.";
 }
 function decisionDialog(label, p) {
   const action = label.toLowerCase();
   const typed = el("input", { autocomplete: "off", required: true });
   dialog(`${label} ${p.name}?`, [label, "danger"], () => decide(p, action === "block" ? { action: "block", login: p.name, confirm: typed.value } : action === "refuse" ? { action: "refuse", login: p.name } : { action: "unblock", login: p.name }),
-    el("p", { textContent: question(label, p) }), ...(action === "block" ? [el("label", {}, `Type ${p.name} to confirm`, typed)] : []));
+    el("p", { textContent: question(label, p) }), ...(action === "block" ? [closing(p.key), el("label", {}, `Type ${p.name} to confirm`, typed)] : []));
 }
 const decisionButton = (label, p) => button(label, "", () => decisionDialog(label, p), { "aria-label": `${label} ${p.name}` });
 function emptyPage() {

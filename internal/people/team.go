@@ -82,6 +82,7 @@ func (d *Directory) countRoles() {
 			var entry struct{ Role string }
 			if err := json.Unmarshal([]byte(t.entries[key]), &entry); err != nil {
 				d.Problems = append(d.Problems, fmt.Sprintf("configmap %s%s in %s: entry %q can't be read, and gives nothing", teamPrefix, name, Namespace, key))
+				d.unread[name] = true
 				continue
 			}
 			if entry.Role != Member && entry.Role != TeamAdmin {
@@ -175,7 +176,7 @@ func (d Directory) leave(key, but string) []Write {
 // By the key of the admin, and Issuer the provider that signs in now. A removal is about no person.
 type TeamChange struct {
 	Action, Team, Key, Login, By, Issuer string
-	environments                         []string // of the team, read inside the lock of a removal
+	environments                         []string // of the team, read inside the lock: see usedBy
 	going                                bool     // every one of them is being deleted
 }
 
@@ -214,6 +215,11 @@ func planTeam(d Directory, c TeamChange, now time.Time) ([]Write, error) {
 		return nil, Denial("there is no team " + c.Team)
 	case c.Action == Remove:
 		return removeTeam(c, t)
+	case c.Action == Make && len(c.environments) > 0:
+		// Only a team that was lost leaves these: with one admin in it again, their owners would be out of it.
+		return nil, Denial(fmt.Sprintf("team %s was lost, but open environments still belong to it: %s; "+
+			"making it anew would clean them up. Clean them up first, or ask a cluster admin to restore configmap team-%s in %s",
+			c.Team, strings.Join(c.environments, ", "), c.Team, Namespace))
 	}
 	p, known := d.People[c.Key]
 	switch {
@@ -265,19 +271,33 @@ func removeTeam(c TeamChange, t Team) ([]Write, error) {
 func ChangeTeam(k kube.Cluster, c TeamChange, now time.Time) error {
 	return Change(k, func(d Directory) ([]Write, error) {
 		// Inside the lock, and again on a conflict: no environment is made in the team meanwhile.
-		if c.Action == Remove && TeamName(c.Team) {
+		if (c.Action == Remove || c.Action == Make) && TeamName(c.Team) {
 			var list struct{ Items []kube.Namespace }
 			if err := k.In("").Get(&list, "namespaces", "-l", kube.TeamLabel+"="+c.Team); err != nil {
 				return nil, fmt.Errorf("the environments of the team can't be listed: %w", err)
 			}
 			c.environments, c.going = nil, true
+			made := d.with(c.Team, c.Key)
 			for _, n := range list.Items {
+				if c.Action == Make && made.Closes(c.Issuer, n) == "" {
+					continue
+				}
 				c.environments = append(c.environments, n.Metadata.Name)
 				c.going = c.going && n.Metadata.DeletionTimestamp != nil
 			}
 		}
 		return planTeam(d, c, now)
 	})
+}
+
+// with is the directory as it would be after the team is made with this admin and nobody else.
+func (d Directory) with(team, admin string) Directory {
+	d.Teams = maps.Clone(d.Teams)
+	if d.Teams == nil {
+		d.Teams = map[string]Team{}
+	}
+	d.Teams[team] = Team{Roles: map[string]string{admin: TeamAdmin}}
+	return d
 }
 
 // PickTeam sets the team that who waits asks for. wrote is false when nothing had to be written.

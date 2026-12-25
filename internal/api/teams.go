@@ -123,11 +123,27 @@ func (s *Service) teams(ctx context.Context, _ None) ([]Team, error) {
 	return list, nil
 }
 
-func (s *Service) changeTeam(action string) func(context.Context, inTeam) (Empty, error) {
-	return func(ctx context.Context, in inTeam) (Empty, error) {
-		return Empty{}, s.asAdmin(ctx, "change of the team", func(by, issuer string) error {
+func (s *Service) changeTeam(action string) func(context.Context, inTeam) (Reach, error) {
+	return func(ctx context.Context, in inTeam) (Reach, error) {
+		// Only these two take rights away.
+		takes := action == people.Drop || action == people.MakeMember
+		var was lookedAt
+		if takes {
+			was = s.lookBefore()
+		}
+		err := s.asAdmin(ctx, "change of the team", func(by, issuer string) error {
 			return s.People.ChangeTeam(people.TeamChange{Action: action, Team: in.Team, Key: in.Person, Login: in.Login, By: by, Issuer: issuer}, time.Now())
 		})
+		var r Reach
+		if err != nil || !takes {
+			return r, err
+		}
+		// Who was a member already, or is no member now, loses nothing by being made one.
+		if action == people.Drop || was.err != nil || was.d.Teams[in.Team].Roles[in.Person] == people.TeamAdmin {
+			r.Left = slices.Clone(unreached)
+			s.reach(ctx, &r, was, in.Person, action, in.Team)
+		}
+		return r, nil
 	}
 }
 

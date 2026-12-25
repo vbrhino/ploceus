@@ -18,19 +18,34 @@ import (
 
 // cleanUp writes the label that closes the environment and says how far it is; the loop of the server does the rest.
 func (s *Service) cleanUp(ctx context.Context, in inDelete) (Output, error) {
+	if s.Laptop != nil {
+		return Output{}, onlyOnTheServer
+	}
 	a, _ := ctx.Value(askedKey{}).(asked)
+	said := in.NS + " is being cleaned up: everything in it stops\n"
 	err := s.onEnvironment(ctx, in.NS, func(k kube.Cluster, n kube.Namespace, _ people.Directory) error {
-		if clean.Started(n) {
-			return nil
+		if !clean.Started(n) {
+			return clean.Start(k, n, a.who.Login)
 		}
-		return clean.Start(k, n, a.who.Login)
+		switch n.Metadata.Labels[kube.ClosedLabel] {
+		case kube.Settling:
+			said = in.NS + " is cleaned up all but: it can be opened in a moment\n"
+		case kube.Clean:
+			said = in.NS + " is clean already: open it\n"
+		}
+		return nil
 	})
-	return Output{in.NS + " is being cleaned up: everything in it stops\n"}, err
+	return Output{said}, err
 }
+
+var onlyOnTheServer = Problem{http.StatusConflict, "this works on the page of the server"}
 
 // open makes a clean environment whole again and takes the label off last. It is closed until then, so asking again
 // finishes what stopped halfway.
 func (s *Service) open(ctx context.Context, in inEnvironment) (Output, error) {
+	if s.Laptop != nil {
+		return Output{}, onlyOnTheServer
+	}
 	var n kube.Namespace
 	var k kube.Cluster
 	err := s.onEnvironment(ctx, in.NS, func(cluster kube.Cluster, read kube.Namespace, d people.Directory) error {

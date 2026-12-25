@@ -55,6 +55,8 @@ type Directory struct {
 
 	grants        map[string]string // the entries of admins, also of who isn't approved
 	adminsVersion string
+	admins        bool            // the object of the global admins was read
+	unread        map[string]bool // teams with an entry that can't be read
 	skipped       map[string]bool // names of the objects in Problems
 }
 
@@ -91,14 +93,14 @@ func Read(k kube.Cluster) (Directory, error) {
 	if err := k.In(Namespace).Get(&list, "configmaps", "-l", label); err != nil {
 		return Directory{}, err
 	}
-	d := Directory{People: map[string]Person{}, Admins: map[string]bool{}, Teams: map[string]Team{}, grants: map[string]string{}, skipped: map[string]bool{}}
+	d := Directory{People: map[string]Person{}, Admins: map[string]bool{}, Teams: map[string]Team{}, grants: map[string]string{}, unread: map[string]bool{}, skipped: map[string]bool{}}
 	for _, o := range list.Items {
 		name, kind := o.Metadata.Name, o.Metadata.Labels[label]
 		switch {
 		case kind == kindTeam:
 			d.addTeam(o)
 		case kind == kindAdmins && name == kindAdmins:
-			d.grants, d.adminsVersion = o.Data, o.Metadata.ResourceVersion
+			d.grants, d.adminsVersion, d.admins = o.Data, o.Metadata.ResourceVersion, true
 		case kind == kindPerson:
 			d.add(o)
 		default:

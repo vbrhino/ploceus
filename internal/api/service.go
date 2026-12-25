@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/vbrhino/ploceus/internal/clean"
 	"github.com/vbrhino/ploceus/internal/jobs"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/lifetime"
@@ -35,6 +36,8 @@ type Service struct {
 	recent  recent
 	kept    jobs.Logs // the logs of ended containers of the Jobs
 	making  recent    // only its slots: a new environment may wait minutes for its variables
+	closing sync.Once
+	closer  *clean.Closer
 }
 
 // Routes is every path of the API.

@@ -758,6 +758,9 @@ assert(!shownFor({ closed: true, cleanup: "clean", may: ["change"] }).split("|")
 assert(!shownFor({ closed: true, cleanup: "clean" }, false).split("|").includes("Open"));
 const notHere = shownFor({ closed: true, cleanup: "clean", notOpen: "an admin of team x opens it" });
 assert(!notHere.split("|").includes("Open") && notHere.includes("an admin of team x opens it"), notHere);
+// Catches: a page that doesn't say that nobody cleaned it up, or who did.
+assert.match(shownFor({ closed: true, cleanup: "clean", cleanedBy: "-" }), /Cleaned up by itself, as its owner left/);
+assert.match(shownFor({ closed: true, cleanup: "cleaning", cleanedBy: "alice" }), /Cleaned up by alice/);
 const dialogs = [];
 Object.assign(rights, { dialog: (title, submit, onsubmit, ...content) => dialogs.push([title, ...content.flatMap(c => c ? texts(c) : [])].join("|")) });
 vm.runInContext(piece("const again =", "// Who may change it besides its owner"), rights);
@@ -770,6 +773,22 @@ for (const said of dialogs) {
 }
 assert.match(dialogs[0], /it becomes ada's/);
 assert.match(dialogs[1], /all keys of before end\. Volumes stay.*Services, network policies, ConfigMaps and Secrets stay/);
+// Catches: the button of an answer opening a dialog with the repositories of the environment on the page, not of its own.
+let asked_view = "";
+Object.assign(rights, { nsPath: ns => ns, api: async path => { asked_view = path; return { repos: { shop: {} } }; } });
+Object.assign(rights.state, { view: { repos: {} }, items: [{ name: "shop" }] });
+dialogs.length = 0;
+await vm.runInContext('cleanUpOf("other")', rights);
+assert.equal(asked_view, "other");
+assert.match(dialogs[0], /Clean up other\?.*Deploy again afterwards: shop\./);
+// Catches: the dialog that a question opens, such as the answer to a taken back share, closed by the one who opened it.
+const order = [], forms = [];
+const boxed = vm.createContext({ el: (tag, props) => (tag === "form" && forms.push(props), props), button: () => ({}), guarded: f => f,
+  refresh: async () => order.push("refresh"), $: () => ({ replaceChildren() {}, showModal() {}, close: () => order.push("close") }) });
+vm.runInContext(piece("function dialog(", "function destroyDialog("), boxed);
+boxed.dialog("t", ["Go", ""], async () => () => order.push("next"));
+await forms[0].onsubmit({});
+assert.deepEqual(order, ["close", "next", "refresh"]);
 // Catches: who may only look told to pick a repository, in an environment with nothing in it.
 const emptyNest = may => {
   Object.assign(rights.state, { cluster: true, envs: [{ name: "a", may }], jobs: [], view: { workloads: [], repos: {}, deploys: {}, times: {}, infra: { version: "", components: [] } } });
@@ -823,7 +842,9 @@ const sharing = vm.createContext({
   act: async (ns, body) => { asked_of.push(`${ns} ${JSON.stringify(body)}`); return { left: ["goes on"] }; },
   dialog: (title, submit, onsubmit, ...content) => Object.assign(opened, { submit, onsubmit, content: content.filter(Boolean) }),
 });
-vm.runInContext(piece("// Who may change it besides", "const rule"), sharing);
+const saying = piece("// What a change that took rights away", "// Who may change it besides");
+Object.assign(sharing, { may: ns => ns === "a", state: { envs: [] }, cleanUpOf: ns => asked_of.push("clean " + ns) });
+vm.runInContext(saying + piece("// Who may change it besides", "const rule"), sharing);
 const tree_ = e => [e, ...e.children?.filter(Boolean).flatMap(tree_) || []];
 const inDialog = () => opened.content.flatMap(tree_);
 await sharing.shareDialog("a");
@@ -834,8 +855,13 @@ assert.equal(asked_of.at(-1), 'a {"action":"share","person":"t","login":"tom"}')
 sharedWith = [];
 const gone = inDialog().find(e => e["aria-label"] === "Take back sal");
 sharedWith = [{ key: "s", name: "" }];
+// Catches: a share that is taken back without the question.
+const asks_ = asked_of.length;
 await gone.onclick();
+assert.deepEqual([asked_of.length, inDialog().flatMap(texts).join("").includes("No environment is cleaned up")], [asks_, true]);
+const drawn_ = await opened.onsubmit();
 assert.equal(asked_of.at(-1), 'a {"action":"unshare","person":"s","login":"sal"}');
+await drawn_(); // what dialog() does once it closed the question
 assert(opened.content.flatMap(texts).includes("goes on"), "what it doesn't reach");
 // Catches: who left, without a name, shown as an empty row.
 assert(opened.content.flatMap(texts).includes("s"), "the key of who has no name");
@@ -863,14 +889,16 @@ const known = [{ ...waiter, name: "amy", state: "approved", admin: true }, { ...
 let listed_ = async path => path === "people" ? [waiter] : known, asked_to, drawer = [];
 const blue = { name: "blue", members: [{ key: "1".repeat(20), name: "amy", role: "admin" }, { key: "2".repeat(20), name: "gil", role: "member" }] };
 let teams_ = [];
+const envsOf = [{ name: "amys", person: "1".repeat(20), team: "blue" }, { name: "amy-red", person: waiter.key, team: "red" },
+  { name: "gils", person: "2".repeat(20), team: "blue" }, { name: "gil-shut", person: "2".repeat(20), team: "blue", closed: true }, { name: "gil-red", person: "2".repeat(20), team: "red" }];
 const adminPage = vm.createContext({
-  state: { cluster: true, me: { admin: true } }, rule: {}, el: element, closePanel: () => closed.push("closed"), button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
+  state: { cluster: true, me: { admin: true }, envs: envsOf }, may: ns => ns !== "not-mine", cleanUpOf: ns => posted.push(["clean", ns]), rule: {}, el: element, closePanel: () => closed.push("closed"), button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
   panelHead: title => element("h1", { textContent: title }), guarded: f => f, fail: () => {},
   $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {}, replaceChildren: (...all) => { drawer = all; } }),
   dialog: (title, submit, onsubmit, ...content) => { asked_to = { title, submit: onsubmit, said: content.flatMap(texts).join("|"), typed: content.at(-1).children.at(-1) }; },
   api: async (path, body) => { posted.push([path, body && JSON.stringify(body)]); return body ? body.action === "block" ? { left: ["keys stay"], teams: ["team blue has no admin"] } : {} : path === "teams" ? teams_ : listed_(path); },
 });
-vm.runInContext(piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()"), adminPage);
+vm.runInContext(saying + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()"), adminPage);
 await adminPage.requests();
 let list_ = vm.runInContext("panels.waiting()", adminPage);
 assert.deepEqual([nodes.asking.hidden, nodes.asking.textContent, nodes.teaming.hidden], [false, "Waiting (1)", false]);
@@ -897,6 +925,7 @@ for (const [name, label, sent, warns] of [["amy", "Block", '{"action":"block","l
     // Catches: a confirmation that the page fills in by itself.
     if (label === "Block") {
       assert.match(asked_to.said, /Type amy to confirm/);
+      assert.match(asked_to.said, /Cleaned up at once[^|]*: amy-red\./); // that of the key of who is blocked, in every team
       asked_to.typed.value = "Amy"; // what was typed is sent: the server says whether it is the name
     }
     await asked_to.submit();
@@ -904,6 +933,29 @@ for (const [name, label, sent, warns] of [["amy", "Block", '{"action":"block","l
   assert.equal(posted[0][1], sent);
   if (label === "Block") assert(drawer.flatMap(texts).join("|").includes("amy is blocked.|keys stay|team blue has no admin"), "what a block doesn't reach");
 }
+// Catches: an answer that doesn't name what was closed or what may be left, a button to clean up for who may not, one for
+// the wrong environment, and a name from outside taken for anything but text.
+const reported = adminPage.told("x is blocked.", { left: ["l"], closed: ["<b>own</b>"], could: ["other", "not-mine"], moreCould: 3, moreClosed: 2 });
+const shownBox = adminPage.toldBox(reported), everything_ = e => [e, ...e.children?.filter(Boolean).flatMap(everything_) || []];
+assert(texts(shownBox).join("|").includes("Being cleaned up by themselves: <b>own</b> and 2 more."), texts(shownBox).join("|"));
+assert(texts(shownBox).includes("And 3 more.") && texts(shownBox).includes("not-mine"));
+const offers_ = everything_(shownBox).filter(e => e.textContent === "Clean up");
+assert.deepEqual(offers_.map(b => b["aria-label"]), ["Clean up other"]);
+offers_[0].onclick();
+assert.deepEqual(posted.at(-1), ["clean", "other"]);
+// Catches: an environment that runs on for a doubt not said on the page, or without its button.
+const stayed = texts(vm.runInContext('toldBox(told("x", { notClosed: ["kept"], moreNotClosed: 2 }))', adminPage)).join("|");
+assert.match(stayed, /Not cleaned up: [^|]*run on[^|]*\|kept\|Clean up\|And 2 more that run on\./);
+// Catches: the answer to a removal from a team that stands nowhere, as the panel of teams doesn't show or redraw it.
+const plainApi = adminPage.api;
+adminPage.api = async (path, body) => body ? { left: ["pods go on"], closed: ["gils"] } : plainApi(path);
+nodes.drawer.dataset.panel = "teams";
+drawer = [];
+await adminPage.changeTeam("blue", { action: "drop", person: "2".repeat(20), login: "gil" });
+assert(drawer.flatMap(texts).join("|").includes("gil is out of team blue.|pods go on|Being cleaned up by themselves: gils."), drawer.flatMap(texts).join("|"));
+adminPage.api = plainApi;
+adminPage.state.said = null;
+nodes.drawer.dataset.panel = "waiting";
 listed_ = async () => [waiter];
 await adminPage.requests();
 press("eve", "Refuse");
@@ -963,7 +1015,22 @@ const someone = '"person":"0123456789abcdef0123","login":"amy"';
 assert.equal(posted[0].join(" "), `teams/red {"action":"make",${someone}}`);
 assert.equal(await pressed("Make amy a member of blue"), `teams/blue {"action":"member","person":"${"1".repeat(20)}","login":"amy"}`);
 assert.equal(await pressed("Make gil an admin of blue"), `teams/blue {"action":"admin","person":"${"2".repeat(20)}","login":"gil"}`);
-assert.equal(await pressed("Remove gil from blue"), `teams/blue {"action":"drop","person":"${"2".repeat(20)}","login":"gil"}`);
+// Catches: who is taken out without the question, one that names what stays or leaves out what is cleaned up.
+posted.length = 0;
+await panel().flatMap(all).find(x => x["aria-label"] === "Remove gil from blue").onclick();
+assert.deepEqual([posted, asked_to.title], [[], "Remove gil from blue?"]);
+assert.match(asked_to.said, /Cleaned up at once, with everything that runs there: gils\./);
+assert.doesNotMatch(asked_to.said, /gil-shut|gil-red/);
+await asked_to.submit();
+assert.equal(posted[0].join(" "), `teams/blue {"action":"drop","person":"${"2".repeat(20)}","login":"gil"}`);
+// Catches: clean-up promised of what a global admin keeps.
+blue.members.push({ key: waiter.key, name: "amy2", role: "member" });
+const listedOthers = adminPage.state.others;
+adminPage.state.others = [{ key: waiter.key, admin: true }];
+await panel().flatMap(all).find(x => x["aria-label"] === "Remove amy2 from blue").onclick();
+assert.match(asked_to.said, /global admin, so nothing of theirs is cleaned up/);
+adminPage.state.others = listedOthers;
+blue.members.pop();
 for (const [label, action] of [["Add a member to empty", "member"], ["Add an admin to empty", "admin"]]) {
   const shown = panel(), at = shown.flatMap(all).find(x => x["aria-label"] === "Somebody to add to empty");
   at.value = waiter.key;

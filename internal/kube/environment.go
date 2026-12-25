@@ -34,6 +34,9 @@ const (
 	LeftNote       = "ploceus.dev/clean-left"    // what is still there after a while
 )
 
+// ByItself stands in CleanByNote of a clean-up that no person asked for: its owner left. No login starts with a hyphen.
+const ByItself = "-"
+
 // CleanNotes are all of them, to take them away.
 var CleanNotes = []string{CleanSinceNote, CleanByNote, LastNote, SettlingNote, DefaultNote, ReposNote, InfraNote, LeftNote}
 

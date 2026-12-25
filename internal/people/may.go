@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 // Right is what something asks of who does it.
@@ -117,10 +119,51 @@ func (d Directory) Standing(key, issuer string, at Spot) Standing {
 		return Unknown
 	case p.State == Blocked || p.Issuer != issuer:
 		return Left
-	case p.State == Approved && there && !team.Has(key) && !d.skipped[kindAdmins]:
+	case p.State == Approved && there && !team.Has(key) && d.admins:
 		return Left
 	}
 	return Unknown
+}
+
+// Closes says why an environment is cleaned up by itself, as its owner left; empty when it isn't. It is stricter than
+// Standing: whatever is in doubt closes nothing, as a mistake here ends what people run. Another provider is never a
+// reason, as after a change of provider everybody would be one.
+func (d Directory) Closes(issuer string, n kube.Namespace) string {
+	if !n.Managed() || n.Closed() || n.Metadata.DeletionTimestamp != nil {
+		return ""
+	}
+	key, name := n.Metadata.Labels[kube.PersonLabel], n.Metadata.Labels[kube.TeamLabel]
+	p, known := d.People[key]
+	team, there := d.Teams[name]
+	switch {
+	case !known || !there || !d.admins || d.unread[name] || issuer == "" || p.Issuer != issuer:
+		return ""
+	case p.State == Blocked:
+		return "its owner is blocked"
+	case p.State == Approved && !team.Has(key) && !d.Admins[key]:
+		return "its owner is out of team " + name
+	}
+	return ""
+}
+
+// After is the actor once they are blocked, dropped from a team or made a member of it.
+func (a Actor) After(action, team string) Actor {
+	if action == Block {
+		return Actor{}
+	}
+	a.Roles = maps.Clone(a.Roles)
+	switch {
+	case action == Drop:
+		delete(a.Roles, team)
+	case action == MakeMember && a.Roles[team] != "":
+		a.Roles[team] = Member
+	}
+	return a
+}
+
+// Loses says whether somebody could change an environment and no longer may, their own ones apart: those are closed.
+func Loses(before, after Actor, was, is Spot) bool {
+	return was.Person != before.Key && May(before, RightChange, was) && !May(after, RightChange, is)
 }
 
 // NotInTeam is what who has no role in a team is told about making an environment there.

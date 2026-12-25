@@ -38,10 +38,12 @@ type cluster struct {
 	Races         bool // somebody else makes an account just before it is made
 	DeletionsFail int  // so many removals of an account fail
 	TokenFails    string
-	TokenSays     string   // the answer of create token in place of a key   // create token answers this
-	Used          []string // environments of team blue
-	Going         []string // those of them that are being deleted
-	Appear        []string // made in team blue with the first write
+	TokenSays     string            // the answer of create token in place of a key   // create token answers this
+	Used          []string          // environments of team blue
+	Going         []string          // those of them that are being deleted
+	Appear        []string          // made in team blue with the first write
+	Persons       map[string]string // of those in Used: the key of the person
+	Shut          []string          // those of them that are closed
 }
 
 // The test binary is the fake: linked as kubectl, helm or docker.
@@ -96,6 +98,11 @@ func fake(t *testing.T, c cluster) (k kube.Cluster, state func() cluster, calls 
 	t.Setenv("FAKE_CLUSTER", dir)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	// The server opens the cluster as itself to see the environments; there are none.
+	t.Setenv("PLOCEUS_HOME", dir)
+	if err := os.WriteFile(filepath.Join(dir, "admin.yaml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	return kube.Cluster{}, func() cluster { return load(dir) },
 		func() string { b, _ := os.ReadFile(filepath.Join(dir, "calls")); return string(b) }
 }
@@ -214,6 +221,14 @@ func fakeKubectl(dir string, args []string) int {
 		fmt.Print("2001-02-03T04:05:06Z")
 		return 0
 	}
+	if strings.Contains(all, " config view ") {
+		fmt.Print("https://127.0.0.1:1")
+		return 0
+	}
+	if strings.HasSuffix(all, " get -o json namespaces -l "+kube.EnvLabel+"=true") {
+		fmt.Print(`{"items":[]}`)
+		return 0
+	}
 	if team, is := strings.CutPrefix(all, " get -o json namespaces -l "+kube.TeamLabel+"="); is {
 		c := load(dir)
 		if c.Broken == "namespaces" {
@@ -227,7 +242,11 @@ func fakeKubectl(dir string, args []string) int {
 			c.Used = append(c.Used, c.Appear...)
 		}
 		for _, name := range c.Used { // one that is being deleted is still there
-			meta := map[string]any{"name": name}
+			labels := map[string]string{"ploceus.dev/env": "true", "ploceus.dev/team": "blue", "ploceus.dev/person": c.Persons[name]}
+			if slices.Contains(c.Shut, name) {
+				labels["ploceus.dev/closed"] = "clean"
+			}
+			meta := map[string]any{"name": name, "labels": labels}
 			if slices.Contains(c.Going, name) {
 				meta["deletionTimestamp"] = "2001-02-03T04:05:06Z"
 			}

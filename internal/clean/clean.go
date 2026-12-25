@@ -19,6 +19,7 @@ const (
 	tokensDie = 15 * time.Second // the API server keeps a good answer about a token for 10
 	patience  = 5 * time.Minute  // then what is left is named
 	grace     = 30               // seconds for a pod to end; a pod may ask for years
+	most      = 200              // deletions of one environment in a pass, so that it doesn't hold up the others
 )
 
 // binding is the one that the server looks in with.
@@ -165,12 +166,22 @@ func plan(n kube.Namespace, all []Object, now time.Time) todo {
 		return todo{records: true, next: kube.Settling}
 	}
 	t := todo{delete: slices.DeleteFunc(slices.Clone(found), foreign)}
+	// What is ending already comes last, or what a finalizer holds would keep the rest from ever having a turn.
+	slices.SortStableFunc(t.delete, func(a, b Object) int { return cmp.Compare(ending(a), ending(b)) })
+	t.delete = t.delete[:min(len(t.delete), most)]
 	since, err := time.Parse(time.RFC3339, notes[kube.CleanSinceNote])
 	// A foreign binding stays until somebody else acts, so it is named at once.
 	if err == nil && now.Sub(since) > patience || slices.ContainsFunc(found, foreign) {
 		t.left = describe(n, found)
 	}
 	return t
+}
+
+func ending(o Object) int {
+	if o.Metadata.DeletionTimestamp != nil {
+		return 1
+	}
+	return 0
 }
 
 // options of a deletion: only the object that was read, not one made anew under its name; what it made stays for its own

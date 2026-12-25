@@ -25,14 +25,15 @@ const (
 	longRepo  = 40
 )
 
-// Tend goes on with every clean-up until ctx ends. What goes wrong is said once, and tried again the next round.
-func Tend(ctx context.Context, log io.Writer) {
+// Tend closes what closer names and goes on with every clean-up until ctx ends. What goes wrong is said once, and tried
+// again the next round.
+func Tend(ctx context.Context, log io.Writer, closer *Closer) {
 	said := ""
 	for {
 		k, err := kube.Admin()
 		if err == nil {
 			k.Steady, k.OwnClock = true, true
-			err = round(k)
+			err = round(k, closer)
 		}
 		now := ""
 		if err != nil {
@@ -50,13 +51,17 @@ func Tend(ctx context.Context, log io.Writer) {
 	}
 }
 
-// round takes every environment that is being cleaned a step further. One that fails doesn't stop the others.
-func round(k kube.Cluster) error {
+// round closes the environments whose owner left and takes every one that is being cleaned a step further. One that
+// fails doesn't stop the others.
+func round(k kube.Cluster, closer *Closer) error {
 	envs, err := k.Environments()
 	if err != nil {
 		return err
 	}
 	var failed []error
+	if closer != nil {
+		failed = append(failed, closer.sweep(k, envs))
+	}
 	for _, n := range envs {
 		value := n.Metadata.Labels[kube.ClosedLabel]
 		if n.Metadata.DeletionTimestamp != nil || value != kube.Cleaning && value != kube.Settling {

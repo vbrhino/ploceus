@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/vbrhino/ploceus/internal/audit"
+	"github.com/vbrhino/ploceus/internal/clean"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/people"
 )
@@ -171,6 +172,7 @@ type where struct {
 	owner  string // the name on the label, for a refusal
 	person bool   // it is somebody who asks to be let in, not a team or an environment
 	closed bool   // the environment is closed
+	cleans bool   // its clean-up began: what somebody left there ends
 	people.Spot
 }
 
@@ -178,7 +180,7 @@ type where struct {
 func whereIs(n kube.Namespace) where {
 	at := where{ns: n.Metadata.Name}
 	if n.Managed() {
-		at.closed = n.Closed()
+		at.closed, at.cleans = n.Closed(), clean.Started(n)
 		labels := n.Metadata.Labels
 		at.owner, at.Spot = labels[kube.OwnerLabel], people.SpotOf(labels[kube.PersonLabel], labels[kube.TeamLabel], n.Metadata.Annotations[kube.SharedAnnotation])
 	}

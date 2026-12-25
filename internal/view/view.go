@@ -31,6 +31,8 @@ type Summary struct {
 	Cleanup string   `json:"cleanup,omitempty" doc:"of a clean-up: cleaning, settling or clean"`
 	Left    string   `json:"left,omitempty" doc:"what a clean-up can't take away, once it took long"`
 	Cleaned []string `json:"cleaned,omitempty" doc:"the repositories that ran before the clean-up, to deploy again"`
+	// CleanedBy is kube.ByItself when no person asked for it.
+	CleanedBy string `json:"cleanedBy,omitempty" doc:"of a clean-up: who asked for it; a hyphen: nobody, its owner left"`
 	// The server filters by these; they are never sent.
 	PersonLabel string `json:"-"`
 	TeamLabel   string `json:"-"`
@@ -80,7 +82,7 @@ func (e *Summary) cleanUp(n kube.Namespace) {
 	notes := n.Metadata.Annotations
 	switch value := n.Metadata.Labels[kube.ClosedLabel]; value {
 	case kube.Cleaning, kube.Settling, kube.Clean:
-		e.Cleanup, e.Left = value, notes[kube.LeftNote]
+		e.Cleanup, e.Left, e.CleanedBy = value, notes[kube.LeftNote], notes[kube.CleanByNote]
 		e.Cleaned = strings.FieldsFunc(notes[kube.ReposNote], func(r rune) bool { return r == ',' })
 	}
 }

@@ -27,10 +27,10 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/people/{key}` | `block` | path `key`; body `login`, `confirm` | [Reach](#reach) | changes, global admin | End the sessions of a person and let them in no more; confirm repeats their name |
 | `POST /api/people/{key}` | `unblock` | path `key`; body `login` | empty object | changes, global admin | Let in who was blocked |
 | `GET /api/teams` |  |  | list of [Team](#team) | each | The teams that you are in, with who is in them; a global admin gets every team |
-| `POST /api/teams/{team}` | `make` | path `team`; body `person`, `login` | empty object | changes, global admin | Make a team, with its first admin |
-| `POST /api/teams/{team}` | `admin` | path `team`; body `person`, `login` | empty object | changes, team admin | Make somebody an admin of a team; a team admin only who is in it |
-| `POST /api/teams/{team}` | `member` | path `team`; body `person`, `login` | empty object | changes, team admin | Make somebody a member of a team; a team admin only who is in it |
-| `POST /api/teams/{team}` | `drop` | path `team`; body `person`, `login` | empty object | changes, team admin | Take somebody out of a team; a team admin only who is in it |
+| `POST /api/teams/{team}` | `make` | path `team`; body `person`, `login` | [Reach](#reach) | changes, global admin | Make a team, with its first admin |
+| `POST /api/teams/{team}` | `admin` | path `team`; body `person`, `login` | [Reach](#reach) | changes, team admin | Make somebody an admin of a team; a team admin only who is in it |
+| `POST /api/teams/{team}` | `member` | path `team`; body `person`, `login` | [Reach](#reach) | changes, team admin | Make somebody a member of a team; a team admin only who is in it |
+| `POST /api/teams/{team}` | `drop` | path `team`; body `person`, `login` | [Reach](#reach) | changes, team admin | Take somebody out of a team; a team admin only who is in it |
 | `POST /api/teams/{team}` | `remove` | path `team` | empty object | changes, global admin | Remove a team that has no environments |
 | `GET /api/catalog` |  |  | list of [Item](#item) | each | Repositories that can be deployed |
 | `GET /api/branches` |  | query `repo` | list of string | laptop, each | Branches of a repository |
@@ -136,8 +136,14 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 
 | Field | Type | |
 |---|---|---|
-| `left` | list of string | what the block doesn't reach |
+| `left` | list of string | may be left out; what it doesn't reach |
 | `teams` | list of string | may be left out; which teams have no admin now |
+| `closed` | list of string | may be left out; their own environments, which are being cleaned up |
+| `could` | list of string | may be left out; environments of others that they could change, where they may have left something that goes on |
+| `moreClosed` | integer | may be left out; closed ones that aren't named |
+| `moreCould` | integer | may be left out; others that aren't named |
+| `notClosed` | list of string | may be left out; their own environments, which run on as their owner or team can't be told for sure |
+| `moreNotClosed` | integer | may be left out; such ones that aren't named |
 
 ### Team
 
@@ -175,6 +181,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `cleanup` | string | may be left out; of a clean-up: cleaning, settling or clean |
 | `left` | string | may be left out; what a clean-up can't take away, once it took long |
 | `cleaned` | list of string | may be left out; the repositories that ran before the clean-up, to deploy again |
+| `cleanedBy` | string | may be left out; of a clean-up: who asked for it; a hyphen: nobody, its owner left |
 | `team` | string | may be left out; on the server |
 | `may` | list of string | may be left out; on the server: of change, own and times what who asks may; empty: they may only look |
 | `shared` | list of [Sharer](#sharer) | may be left out; with whom it is shared, for who may delete it |
@@ -212,6 +219,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | Field | Type | |
 |---|---|---|
 | `left` | list of string | what taking it back doesn't reach |
+| `could` | list of string | may be left out; the environment, when they could change it and no longer may |
 
 ### Job
 

@@ -574,3 +574,36 @@ func TestAnAdminOfATeamChangesWhoIsInIt(t *testing.T) {
 		}
 	}
 }
+
+// Catches: a team that was lost made anew with one admin, which cleans up what everybody else of it runs; or a refusal
+// although nothing would be cleaned up.
+func TestATeamIsNotMadeOverOpenEnvironments(t *testing.T) {
+	alice, bob := Key(GitHub, "1001"), Key(GitHub, "2")
+	for name, c := range map[string]struct {
+		change func(*cluster)
+		made   bool
+	}{
+		"of another":        {func(*cluster) {}, false},
+		"of a global admin": {func(c *cluster) { c.Persons["alpha"] = alice }, true},
+		"of its admin":      {func(c *cluster) { c.Persons["alpha"] = bob }, true},
+		"of nobody":         {func(c *cluster) { delete(c.Persons, "alpha") }, true},
+		"closed":            {func(c *cluster) { c.Shut = []string{"alpha"} }, true},
+		"being deleted":     {func(c *cluster) { c.Going = []string{"alpha"} }, true},
+		"no list":           {func(c *cluster) { c.Broken = "namespaces" }, false},
+	} {
+		in := teams(Approved, nil)
+		delete(in.Objects, "team-blue")
+		third, o := person(GitHub, "3", Approved)
+		in.Objects[third] = o
+		in.Used, in.Persons = []string{"alpha"}, map[string]string{"alpha": Key(GitHub, "3")}
+		c.change(&in)
+		k, state, _ := fake(t, in)
+		err := ChangeTeam(k, TeamChange{Action: Make, Team: "blue", Key: bob, Login: "n2", By: alice, Issuer: GitHub}, now)
+		if (err == nil) != c.made || (state().Writes == 1) != c.made {
+			t.Error(name, err, state().Writes)
+		}
+		if name == "of another" && !strings.Contains(err.Error(), "open environments still belong to it: alpha; making it anew would clean them up") {
+			t.Error(err)
+		}
+	}
+}

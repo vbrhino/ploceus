@@ -172,7 +172,8 @@ func TestTakingAShareBack(t *testing.T) {
 	} {
 		s, patches := sharing(t, everybody(), c.shared)
 		res := shareWith(s, "owner", "unshare", keys["left"], "")
-		want := `{"left":["What they started in this environment goes on, and so do the keys that they made in it"]}` + "\n"
+		want := `{"left":["What they started in this environment goes on, and so do the keys of its pods, which they may have copied: cleaning it up ends both"]`
+		want += "}\n"
 		if res.Code != 200 || res.Body.String() != want || patches() != c.patch {
 			t.Errorf("%s: %d %s, patches %q", name, res.Code, res.Body, patches())
 		}

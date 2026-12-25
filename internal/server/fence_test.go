@@ -109,7 +109,7 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			ended := make(chan error, 1)
 			web := &http.Server{Addr: addr, Handler: http.NotFoundHandler(), ReadHeaderTimeout: time.Second}
-			go func() { ended <- serve(ctx, web, audit.New(os.Stderr), 10*time.Millisecond) }()
+			go func() { ended <- serve(ctx, web, audit.New(os.Stderr), nil, 10*time.Millisecond) }()
 			answers := false
 			// One that waits has said so and asked several times again, however slow the machine is.
 			asked := func() int {

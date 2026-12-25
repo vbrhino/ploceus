@@ -49,6 +49,8 @@ type fake struct {
 	Broken    string   // a call with this in it fails
 	Unbound   bool     // the server has no RoleBinding there
 	FailAt    int      // the call with this number fails, once
+	Also      []thing  // other environments, listed before alpha
+	People    []thing  // the ConfigMaps of the people
 	Calls     []string
 }
 
@@ -116,7 +118,9 @@ func kubectl(file string, args []string) error {
 	}
 	switch {
 	case strings.HasPrefix(line, "get -o json namespaces "):
-		return say(map[string]any{"items": []thing{s.Namespace}})
+		return say(map[string]any{"items": append(slices.Clone(s.Also), s.Namespace)})
+	case strings.HasPrefix(line, "get -o json configmaps -l ploceus.dev/people"):
+		return say(map[string]any{"items": s.People})
 	case strings.HasPrefix(line, "get -o json namespace "):
 		return say(s.Namespace)
 	case line == "create configmap ploceus-fence --dry-run=server":
@@ -279,6 +283,8 @@ func lived() fake {
 		object("v1", "ConfigMap", "ploceus-repos", "shop", `{}`),
 		object("v1", "ConfigMap", "ploceus-infra", kube.InfraKey, `{"chart":"oci://charts/infra","version":"1.2.0","components":["postgres"]}`),
 		object("v1", "ConfigMap", "ploceus-leftovers", "shop", `[]`),
+		object("v1", "ConfigMap", "ploceus-deploys", "shop", `{}`), object("v1", "ConfigMap", "ploceus-times", "shop", `[]`),
+		object("v1", "ConfigMap", "ploceus-infra-lock"),
 		object("v1", "ConfigMap", "mine", "a", "b"),
 	}
 	s.Returns = []string{"ServiceAccount/default"} // Kubernetes does

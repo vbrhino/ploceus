@@ -277,7 +277,7 @@ func TestTheLoopLeavesTheOthers(t *testing.T) {
 		s := lived()
 		change(&s)
 		k, state, _ := cluster(t, s)
-		if err := round(k); err != nil || len(state().Calls) != 1 {
+		if err := round(k, nil); err != nil || len(state().Calls) != 1 {
 			t.Error(name, err, state().Calls)
 		}
 	}

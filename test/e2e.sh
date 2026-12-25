@@ -766,7 +766,7 @@ Y
     kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|jobs)-$1\$" |
       while read -r name; do kubectl -n ploceus-people delete "$name" >/dev/null; done
   }
-  forget '^(eve|bob|carol|dan|fay|gus|hal|ida)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
+  forget '^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
   # New accounts with numbers of this run: they are removed again, so that the list of who waits never fills up.
   local eve=66$R bob=67$R eves bobs
   # as_of <session> <path> [curl arguments]: the status of what that session asks.
@@ -1041,7 +1041,7 @@ Y
   is "a team with an environment stays, an empty one goes" \
     "$(removal "$blue") $(removal "$green") $(kubectl -n ploceus-people get configmaps "team-$blue" "team-$green" --ignore-not-found -o name)" "400 200 configmap/team-$blue"
   $P env delete "$same" --yes >/dev/null; $P env delete "$race" --yes >/dev/null
-  forget "^(eve|bob|carol|dan|fay|gus|hal|ida)-$R\$"; unteam "$R"
+  forget "^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia)-$R\$"; unteam "$R"
   is "the server keeps an environment and lets it go" "$(post '{"action":"persist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')$(post '{"action":"unpersist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')" 200true200
   local people='{"action":"delete","confirm":"ploceus-people"}'
   local more='[{"op":"add","path":"/subjects/-","value":{"kind":"ServiceAccount","name":"server","namespace":"ploceus-system"}}]'
@@ -1160,7 +1160,7 @@ spec:
   secretStoreRef: {kind: ClusterSecretStore, name: demo-vault}
   data: [{secretKey: a, remoteRef: {key: another}}]
 Y
-  for _ in $(seq 60); do [ -n "$(kubectl -n "$kept" get externalsecret stale -o jsonpath='{.metadata.finalizers}')" ] && break; sleep 1; done
+  for _ in $(seq 120); do [ -n "$(kubectl -n "$kept" get externalsecret stale -o jsonpath='{.metadata.finalizers}')" ] && break; sleep 1; done
   [ -n "$(kubectl -n "$kept" get externalsecret stale -o jsonpath='{.metadata.finalizers}')" ] || bad "External Secrets put no finalizer on it, so its deletion shows nothing"
   kubectl label namespace "$kept" ploceus.dev/person=none >/dev/null
   local third='{"spec":{"data":[{"secretKey":"a","remoteRef":{"key":"a-third"}}]}}'
@@ -1292,7 +1292,7 @@ Y
   until_is "" "curl -s -o /dev/null -w '%{http_code}' $base/api/place" 200 60 >/dev/null
   # The page names what is left after five minutes: the start is set back instead of waiting.
   kubectl annotate ns "$cl" ploceus.dev/clean-since=2020-01-01T00:00:00Z --overwrite >/dev/null
-  until_is "" "note_of ploceus.dev/clean-left" "pod held has finalizer e2e.invalid/hold, which a cluster admin takes off" 60 >/dev/null
+  until_is "" "note_of ploceus.dev/clean-left" "pod held has finalizer e2e.invalid/hold, which a cluster admin takes off" 120 >/dev/null
   is "a pod with a finalizer is named, and the environment isn't opened" \
     "$(note_of ploceus.dev/clean-left)|$(post "$open_it" "$cl")" "pod held has finalizer e2e.invalid/hold, which a cluster admin takes off|409"
   kubectl -n "$cl" patch pod held --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null
@@ -1309,7 +1309,55 @@ Y
     "$opened $(closed_as)|$(running) $(kubectl -n "$cl" get rolebinding developer ploceus-server -o name | wc -l | tr -d ' ') $(kubectl -n "$cl" get serviceaccount owned --ignore-not-found -o name)" "200 |0 2 "
   local drop="{\"action\":\"delete\",\"confirm\":\"$cl\"}"
   [ "$(post "$drop" "$cl")" = 200 ] || bad "$cl is deleted"
-  until_is "" "kubectl get ns $cl --ignore-not-found -o name" "" 90 >/dev/null; kubectl -n ploceus-people delete configmap "team-$blue" >/dev/null
+  until_is "" "kubectl get ns $cl --ignore-not-found -o name" "" 90 >/dev/null
+  # By itself. Alice made the team anew and is its admin; kim, lee, mo and nia are members, with environments of their own.
+  local kims lees mos nias kimenv=kim-$R leeenv=lee-$R niaenv=nia-$R
+  # joins <login> <number>: somebody new, approved and in the team; their session.
+  joins() {
+    local s; s=$(session "$1-$R" "$2$R"); decision approve "$s" "$1-$R" >/dev/null
+    teamed "$token" "$blue" member "$s" "$1-$R" >/dev/null; echo "$s"
+  }
+  kims=$(joins kim 76); lees=$(joins lee 77); mos=$(joins mo 78); nias=$(joins nia 79)
+  making "$kims" "$kimenv" >/dev/null; making "$lees" "$leeenv" >/dev/null; making "$nias" "$niaenv" >/dev/null
+  closed_of() { kubectl get ns "$1" -o jsonpath='{.metadata.labels.ploceus\.dev/closed}'; }
+  by_of() { kubectl get ns "$1" -o jsonpath='{.metadata.annotations.ploceus\.dev/clean-by}'; }
+  person_of() { kubectl get ns "$1" -o jsonpath='{.metadata.labels.ploceus\.dev/person}'; }
+  # What isn't open before proves nothing when it is closed.
+  kubectl get ns "$kimenv" "$leeenv" "$niaenv" >/dev/null || bad "the environments of kim, lee and nia are there"
+  [ -z "$(closed_of "$kimenv")$(closed_of "$leeenv")$(closed_of "$niaenv")" ] || bad "they are open"
+  local out; out=$(teamed "$token" "$blue" drop "$kims" "kim-$R")
+  until_is "" "closed_of $kimenv" clean 90 >/dev/null
+  is "who is taken out of the team: theirs is cleaned up by itself, that of a teammate isn't" \
+    "$out $(closed_of "$kimenv") $(by_of "$kimenv")|$(closed_of "$leeenv")" "200 clean -|"
+  # A block that the server didn't get to finish: it is stopped, and the block is written as it leaves it.
+  kubectl -n ploceus-system delete pod server-0 >/dev/null
+  kubectl -n ploceus-people patch cm "person-${lees%%.*}" --type=merge -p '{"data":{"state":"blocked","sessions":null}}' >/dev/null
+  kubectl -n ploceus-system rollout status statefulset/server --timeout=90s >/dev/null
+  kill $pid; wait $pid 2>/dev/null
+  PLOCEUS_HOME=$home $P ui --cluster --addr "127.0.0.1:$port" >> "$T/server-$R.log" 2>&1 & pid=$!
+  until_is "" "curl -s -o /dev/null -w '%{http_code}' $base/api/place" 200 60 >/dev/null
+  until_is "after a block the server finds what it didn't close before it stopped" "echo \"\$(closed_of $leeenv) \$(by_of $leeenv)\"" "clean -" 90
+  # The server takes over in one patch: another person and the label off.
+  local takes; takes=$(tried patch namespace "$leeenv" --type=merge -p '{"metadata":{"labels":{"ploceus.dev/person":"0123456789abcdef0123","ploceus.dev/closed":null}}}')
+  out=$(post "$open_it" "$kimenv")
+  sleep 15 # three rounds of the server
+  is "a team admin takes over one of who left and opens it, and it isn't closed again" \
+    "$takes$out $(person_of "$kimenv")|$(closed_of "$kimenv")" "yes 200 ${token%%.*}|"
+  kubectl -n "$kimenv" run stays --image=busybox:1.37 -- sleep 99999 >/dev/null
+  post "{\"action\":\"share\",\"person\":\"${mos%%.*}\",\"login\":\"mo-$R\"}" "$kimenv" >/dev/null
+  [ "$(shared_with "$kimenv")" = "${mos%%.*}" ] || bad "$kimenv is shared with mo"
+  out=$(got -H 'X-Ploceus: 1' -d "{\"action\":\"drop\",\"person\":\"${mos%%.*}\",\"login\":\"mo-$R\"}" "$base/api/teams/$blue")
+  sleep 10
+  is "dropping who it is shared with names the environment and leaves it running" \
+    "$(jq -r '.could|join(",")' <<<"$out")|$(closed_of "$kimenv")|$(kubectl -n "$kimenv" get pod stays -o name)" "$kimenv||pod/stays"
+  [ "$(post '{"action":"persist"}' "$niaenv")" = 200 ] || bad "$niaenv is kept"
+  teamed "$token" "$blue" drop "$nias" "nia-$R" >/dev/null
+  until_is "" "closed_of $niaenv" clean 90 >/dev/null
+  is "a kept one of who left is cleaned up and not deleted" \
+    "$(closed_of "$niaenv") $(kubectl get ns "$niaenv" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}') $(kubectl get ns "$niaenv" -o name)" "clean true namespace/$niaenv"
+  for out in "$kimenv" "$leeenv" "$niaenv"; do $P env delete "$out" --yes >/dev/null; done
+  for out in "$kimenv" "$leeenv" "$niaenv"; do kubectl wait --for=delete "namespace/$out" --timeout=90s >/dev/null 2>&1; done
+  forget "^(kim|lee|mo|nia)-$R\$"; kubectl -n ploceus-people delete configmap "team-$blue" >/dev/null
   unset stolen
   kubectl -n "$ns" delete rolebinding ploceus-server >/dev/null
   until_is "an environment without the binding says how to add it" "got $base/api/environments/$ns | grep -c 'create rolebinding ploceus-server'" 1 20
@@ -1783,7 +1831,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=107 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=112 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

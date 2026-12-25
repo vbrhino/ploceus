@@ -60,18 +60,6 @@ func (in inBlock) check() error {
 	return in.inPerson.check()
 }
 
-// Reach is what a block leaves as it is.
-type Reach struct {
-	Left  []string `json:"left" doc:"what the block doesn't reach"`
-	Teams []string `json:"teams,omitempty" doc:"which teams have no admin now"`
-}
-
-// What a block can't take back: nothing of it carries a person.
-var unreached = []string{
-	"Keys that an admin gave out as files keep working: ploceus server invite, ploceus env create",
-	"What they started in environments goes on",
-}
-
 // check keeps anything else out of the arguments of kubectl.
 func (in inPerson) check() error {
 	if !people.IsKey(in.Key) {
@@ -185,11 +173,14 @@ func (s *Service) refuse(ctx context.Context, in inPerson) (Empty, error) {
 }
 
 func (s *Service) block(ctx context.Context, in inBlock) (Reach, error) {
+	was := s.lookBefore()
 	left, err := s.decide(ctx, in.inPerson, people.Block, "", "block")
 	if err != nil {
 		return Reach{}, err
 	}
-	return Reach{append(slices.Clone(unreached), left...), s.withoutAdmin(in.Key)}, nil
+	r := Reach{Left: append(slices.Clone(unreached), left...), Teams: s.withoutAdmin(in.Key)}
+	s.reach(ctx, &r, was, in.Key, people.Block, "")
+	return r, nil
 }
 
 func (s *Service) unblock(ctx context.Context, in inPerson) (Empty, error) {

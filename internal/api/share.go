@@ -34,7 +34,8 @@ func (in inUnshare) check() error { return inPerson{Key: in.Person}.check() }
 
 // Unshared is what taking a share back leaves as it is.
 type Unshared struct {
-	Left []string `json:"left" doc:"what taking it back doesn't reach"`
+	Left  []string `json:"left" doc:"what taking it back doesn't reach"`
+	Could []string `json:"could,omitempty" doc:"the environment, when they could change it and no longer may"`
 }
 
 func (s *Service) share(ctx context.Context, in inShare) (Empty, error) {
@@ -74,13 +75,20 @@ func (s *Service) namedAsKnown(r Route) Route {
 }
 
 func (s *Service) unshare(ctx context.Context, in inUnshare) (Unshared, error) {
-	err := s.sharing(ctx, in.NS, func(_ people.Directory, _ string, at where) ([]string, error) {
-		return slices.DeleteFunc(slices.Clone(at.Shared), func(key string) bool { return key == in.Person }), nil
+	var could []string
+	err := s.sharing(ctx, in.NS, func(d people.Directory, issuer string, at where) ([]string, error) {
+		rest := at.Spot
+		rest.Shared = slices.DeleteFunc(slices.Clone(at.Shared), func(key string) bool { return key == in.Person })
+		could = nil
+		if a := d.Actor(in.Person, issuer); !at.cleans && people.Loses(a, a, at.Spot, rest) {
+			could = []string{in.NS}
+		}
+		return rest.Shared, nil
 	})
 	if err != nil {
 		return Unshared{}, err
 	}
-	return Unshared{[]string{"What they started in this environment goes on, and so do the keys that they made in it"}}, nil
+	return Unshared{[]string{"What they started in this environment goes on, and so do the keys of its pods, which they may have copied: cleaning it up ends both"}, could}, nil
 }
 
 // sharing changes whom an environment is shared with, under the lock of the people: who asks may still do so by what was

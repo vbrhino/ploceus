@@ -182,6 +182,8 @@ A clean-up is the label `ploceus.dev/closed` with a value that the server writes
 | 5 | 15 seconds later, as the API server keeps a token for 10, everything is read once more: `clean`, or `cleaning` again |
 | 6 | "Open" reads it all once more, makes the environment from its template while it is still closed, and takes the label off last |
 
+The same loop starts one by itself, with `-` as who asked: for an open environment with a person and a team whose owner is `blocked`, or `approved` and without an entry in the team and no global admin. Whatever is in doubt closes nothing. The loop asks what is kept of the people, and only for what that names it reads again under the lock of the changes of people, with the `resourceVersion` of the Namespace, and writes. A block and a removal from a team call the same function right after their write. A pass deletes at most 200 objects of one environment.
+
 A list that can't be read never counts as empty. The binding `ploceus-server` stays only when it gives the role of the template to the server and nobody else; another one is named, not deleted, and the environment doesn't get clean. The next deploy of infra removes the history of its Helm release before it asks Helm anything.
 
 The exact rules are in [platform/chart/templates/](../platform/chart/templates) and [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). [SECURITY.md](../SECURITY.md) lists what to know before you use it.

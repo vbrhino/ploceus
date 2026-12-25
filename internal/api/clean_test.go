@@ -29,11 +29,13 @@ func cleaning(t *testing.T, d people.Directory, alpha string) (s *Service, writt
 	calls := world(t, `*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`,
 		`*"get -o json deployments,statefulsets,daemonsets"*) cat "$PLOCEUS_HOME/found" 2>/dev/null || echo '{"items":[]}';;`,
 		`*"apply -f -"*) cat >/dev/null; if [ -e "$PLOCEUS_HOME/meanwhile" ]; then cp "$PLOCEUS_HOME/meanwhile" "$PLOCEUS_HOME/alpha"; fi; if [ -e "$PLOCEUS_HOME/refuses" ]; then echo 'error: the server is away' >&2; exit 1; fi;;`,
-		`*"patch namespace alpha"*) for last; do :; done; printf '%s\n' "$last" >> "$PLOCEUS_HOME/patches";;`)
+		`*"patch configmap "*) if [ -e "$PLOCEUS_HOME/after" ]; then cp "$PLOCEUS_HOME/after" "$PLOCEUS_HOME/people"; fi;;`,
+		`*"patch namespace alpha"*) if [ -e "$PLOCEUS_HOME/stuck" ]; then echo 'error: the server is away' >&2; exit 1; fi; for last; do :; done; printf '%s\n' "$last" >> "$PLOCEUS_HOME/patches";;`)
 	put(t, "people", storedAs(t, d))
 	put(t, "alpha", alpha)
 	s, _ = populated()
-	s.People.Load = func() (people.Directory, error) { return d, nil }
+	// As read from the cluster: only that says whether the object of the global admins was there.
+	s.People = &people.Cache{}
 	s.Audit = &notes{}
 	return s, func() string {
 		var wrote []string

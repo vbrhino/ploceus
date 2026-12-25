@@ -248,7 +248,7 @@ const actions = {
   share: () => {}, // the demo is a laptop: nothing is shared there
   clean: () => {}, // nor is anything cleaned up or opened
   open: () => {},
-  unshare: () => ({ left: ["What they started in this environment goes on, and so do the keys that they made in it"] }),
+  unshare: () => ({ left: ["What they started in this environment goes on, and so do the keys of its pods, which they may have copied: cleaning it up ends both"] }),
   delete: (env, { ns, confirm }) => { if (confirm !== ns) throw new Error("type the name of the environment to confirm"); delete envs[ns]; },
   deploy: (env, { repo, ref }) => deploy(env, repos.find(r => r.name === repo), ref),
 };
@@ -264,7 +264,8 @@ function answer(path, query, body) {
   if (root === "people") { // the demo is a laptop: nobody is on a list there
     if (!body) return [];
     if (!["approve", "refuse", "block", "unblock"].includes(body.action)) throw new Error("unknown action");
-    return body.action === "block" ? { left: ["Keys that an admin gave out as files keep working: ploceus server invite, ploceus env create", "What they started in environments goes on"] } : {};
+    return body.action === "block" ? { left: ["Keys that an admin gave out as files keep working where nothing is cleaned up: ploceus server invite, ploceus env create",
+      "What they started in environments of others goes on, and so do the keys of the pods there, which they may have copied: cleaning one up ends both"] } : {};
   }
   if (root === "teams") { // nor is there a team
     if (!body) return [];

@@ -65,7 +65,7 @@ func TestStandingNeedsEvidence(t *testing.T) {
 		want Standing
 	}{
 		"a member":  {Directory{People: person(Approved), Teams: map[string]Team{"blue": {Roles: map[string]string{owner: Member}}}}, Stays},
-		"taken out": {Directory{People: person(Approved), Teams: blue}, Left},
+		"taken out": {Directory{People: person(Approved), Teams: blue, admins: true}, Left},
 		"blocked":   {Directory{People: person(Blocked), Teams: blue}, Left},
 		"of another provider": {Directory{People: map[string]Person{owner: {Issuer: "https://other", State: Approved}},
 			Teams: map[string]Team{"blue": {Roles: map[string]string{owner: Member}}}}, Left},
@@ -73,7 +73,8 @@ func TestStandingNeedsEvidence(t *testing.T) {
 		"not found":                   {Directory{Teams: blue}, Unknown},
 		"an unknown state":            {Directory{People: person("aproved"), Teams: blue}, Unknown},
 		"no such team":                {Directory{People: person(Approved)}, Unknown},
-		"admins passed over":          {Directory{People: person(Approved), Teams: blue, skipped: map[string]bool{"admins": true}}, Unknown},
+		// Catches: everybody who is no member taken for gone when the object of the global admins is passed over or missing.
+		"no admins were read": {Directory{People: person(Approved), Teams: blue}, Unknown},
 	} {
 		if got := c.d.Standing(owner, issuer, Spot{Person: owner, Team: "blue"}); got != c.want {
 			t.Errorf("%s: %d", name, got)
