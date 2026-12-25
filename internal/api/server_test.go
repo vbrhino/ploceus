@@ -432,14 +432,15 @@ func TestTheServerDeploysWhatWasAskedFor(t *testing.T) {
 		code        int
 		ref         string
 	}{
-		"a ref":               {"{repository: https://git.example/team/shop, branch: main}", `,"ref":"feature"`, 200, "feature"},
-		"the catalog's":       {"{repository: https://git.example/team/shop, branch: main}", "", 200, "main"},
-		"no branch":           {"{repository: https://git.example/team/shop}", "", 400, ""},
-		"a ref git would run": {"{repository: https://git.example/team/shop, branch: main}", `,"ref":"--upload-pack=x"`, 400, ""},
-		"a wrong entry":       {"{repository: http://git.example/team/shop, branch: main}", "", 409, ""},
+		"a ref":               {"{repository: https://git.example/team/shop, branch: main, teams: [blue]}", `,"ref":"feature"`, 200, "feature"},
+		"the catalog's":       {"{repository: https://git.example/team/shop, branch: main, teams: [blue]}", "", 200, "main"},
+		"no branch":           {"{repository: https://git.example/team/shop, teams: [blue]}", "", 400, ""},
+		"a ref git would run": {"{repository: https://git.example/team/shop, branch: main, teams: [blue]}", `,"ref":"--upload-pack=x"`, 400, ""},
+		"a wrong entry":       {"{repository: http://git.example/team/shop, branch: main, teams: [blue]}", "", 409, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls := cluster(t, `*"create -f -"*) cat >> "$PLOCEUS_HOME/made";;`,
+				`*"get -o json namespace alpha"*) echo '{"metadata":{"name":"alpha","uid":"1234abcd-0000","labels":{"ploceus.dev/env":"true","ploceus.dev/team":"blue"}}}';;`,
 				`*"get -o json configmap ploceus-catalog"*) printf '%s' '{"data":{"shop":"`+c.entry+`"}}';;`,
 				`*"get -o json configmap ploceus-deploys"*) echo '{"metadata":{"resourceVersion":"1"}}';;`,
 				`*"--dry-run=server"*) printf 2030-01-01T00:00:00Z;;`)

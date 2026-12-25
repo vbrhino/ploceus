@@ -1,10 +1,13 @@
 package catalog
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Catches: an entry that reaches another key or a local file, a password that the page shows, or a good entry refused.
 func TestCatalogEntries(t *testing.T) {
-	good := Entry{Name: "shop", Repository: "https://git.example/team/shop", Branch: "main", Credential: "git-shop"}
+	good := Entry{Name: "shop", Repository: "https://git.example/team/shop", Branch: "main", Credential: "git-shop", Teams: []string{"blue"}}
 	if err := good.Problem(); err != nil || good.Link() != good.Repository {
 		t.Errorf("%v %q", err, good.Link())
 	}
@@ -32,5 +35,35 @@ func TestCatalogEntries(t *testing.T) {
 	open.Repository, open.Insecure = "http://git.example/shop", true
 	if err := open.Problem(); err != nil {
 		t.Error(err)
+	}
+}
+
+// Catches: a repository that an environment of the wrong team or of none gets, a "teams" that lets everybody in by
+// being left out, or a wrong one that passes without a word.
+func TestTeamsOfAnEntry(t *testing.T) {
+	const missing, impossible = "add teams:", "can't be the name of a team"
+	for name, c := range map[string]struct {
+		teams         string
+		blue, nothing bool // whether an environment of team blue gets it, and one without a team
+		problem       string
+	}{
+		"missing":               {"", false, false, missing},
+		"empty":                 {"teams: []", false, false, missing},
+		"one":                   {"teams: [blue]", true, false, ""},
+		"two":                   {"teams: [green, blue]", true, false, ""},
+		"another":               {"teams: [green]", false, false, ""},
+		"all":                   {"teams: [all]", true, false, ""},
+		"all beside another":    {"teams: [green, all]", true, false, ""},
+		"an impossible name":    {"teams: [green, Not_One]", false, false, impossible},
+		"a text, not of a list": {"teams: blue", false, false, "and teams, a list"},
+	} {
+		e := read("shop", "repository: https://git.example/team/shop\n"+c.teams)
+		said := ""
+		if err := e.Problem(); err != nil {
+			said = err.Error()
+		}
+		if e.Allows("blue") != c.blue || e.Allows("") != c.nothing || c.problem == "" && said != "" || !strings.Contains(said, c.problem) || strings.Contains(said, "Not_One") {
+			t.Errorf("%s: %t %t %q", name, e.Allows("blue"), e.Allows(""), said)
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/fetch"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/people"
 	"sigs.k8s.io/yaml"
 )
 
@@ -20,6 +21,9 @@ const Name = "ploceus-catalog"
 // Only a Secret made as a key of a repository: an entry can't name one that something else put beside them.
 var credentialPattern = regexp.MustCompile(`^git-[a-z0-9]([a-z0-9-]{0,50}[a-z0-9])?$`)
 
+// All in the teams of an entry is every team.
+const All = "all"
+
 // Entry is one repository.
 type Entry struct {
 	Name        string `json:"-"`
@@ -28,7 +32,14 @@ type Entry struct {
 	Credential  string `json:"credential,omitempty"` // a Secret in ploceus-builds; without one the repository is public
 	Description string `json:"description,omitempty"`
 	Insecure    bool   `json:"insecure,omitempty"` // the address may start with http://
-	unreadable  bool
+	// Who deploys a repository can read its source: so none, until it names them.
+	Teams      []string `json:"teams,omitempty"`
+	unreadable bool
+}
+
+// Allows says whether an environment of this team may get the repository. One without a team never may.
+func (e Entry) Allows(team string) bool {
+	return team != "" && (slices.Contains(e.Teams, All) || slices.Contains(e.Teams, team))
 }
 
 // Read gives the repositories by name; none when the ConfigMap isn't there.
@@ -39,14 +50,19 @@ func Read(k kube.Cluster) ([]Entry, error) {
 	}
 	entries := []Entry{}
 	for _, name := range slices.Sorted(maps.Keys(cm.Data)) {
-		var e Entry
-		if err := yaml.UnmarshalStrict([]byte(cm.Data[name]), &e); err != nil {
-			e = Entry{unreadable: true}
-		}
-		e.Name = name
-		entries = append(entries, e)
+		entries = append(entries, read(name, cm.Data[name]))
 	}
 	return entries, nil
+}
+
+// read is one key of the ConfigMap.
+func read(name, text string) Entry {
+	var e Entry
+	if err := yaml.UnmarshalStrict([]byte(text), &e); err != nil {
+		e = Entry{unreadable: true}
+	}
+	e.Name = name
+	return e
 }
 
 // Problem says why the repository of an entry can't be fetched; nil when nothing is wrong with the entry.
@@ -55,7 +71,7 @@ func (e Entry) Problem() error {
 	case !kube.NamePattern.MatchString(e.Name):
 		return errors.New("a name is lowercase letters, digits and hyphens, at most 40")
 	case e.unreadable:
-		return errors.New("the entry can't be read: it takes repository, branch, credential, description and insecure")
+		return errors.New("the entry can't be read: it takes repository, branch, credential, description, insecure and teams, a list")
 	case e.Credential != "" && !credentialPattern.MatchString(e.Credential):
 		return errors.New("credential is the name of a Secret: git- and then lowercase letters, digits and hyphens")
 	}
@@ -63,7 +79,20 @@ func (e Entry) Problem() error {
 		return err
 	}
 	if e.Branch != "" {
-		return fetch.CheckRef(e.Branch)
+		if err := fetch.CheckRef(e.Branch); err != nil {
+			return err
+		}
+	}
+	return e.teamsProblem()
+}
+
+// teamsProblem never quotes a name: whoever sees the entry for a team of theirs doesn't hear of the others.
+func (e Entry) teamsProblem() error {
+	switch {
+	case len(e.Teams) == 0:
+		return errors.New("nobody can deploy it: add teams: [<team>], or teams: [all] for every team")
+	case slices.ContainsFunc(e.Teams, func(team string) bool { return !people.TeamName(team) }):
+		return errors.New("teams holds a text that can't be the name of a team")
 	}
 	return nil
 }

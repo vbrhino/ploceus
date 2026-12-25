@@ -25,6 +25,7 @@ type Item struct {
 	Version     string   `json:"version"`
 	Branch      string   `json:"branch,omitempty" doc:"the one that the catalog of the server proposes"`
 	Blocker     string   `json:"blocker"`
+	Teams       []string `json:"teams,omitempty" doc:"on the server: the teams that may deploy it, or all; who is no global admin gets all and their own"`
 }
 
 // Local says which services are on localhost, and whether this UI or a command in a terminal keeps them there.

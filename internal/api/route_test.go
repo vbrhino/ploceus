@@ -400,13 +400,13 @@ func TestAdminIsNeverAnEnvironment(t *testing.T) {
 // on the page, or one misspelled entry that hides the others.
 func TestTheServerListsItsCatalog(t *testing.T) {
 	calls := cluster(t, `*"get -o json configmap ploceus-catalog"*) printf '%s' '{"data":{`+
-		`"shop":"repository: https://git.example/team/shop\nbranch: main\ncredential: git-shop\ndescription: Web shop\n",`+
+		`"shop":"repository: https://git.example/team/shop\nbranch: main\ncredential: git-shop\ndescription: Web shop\nteams: [blue]\n",`+
 		`"leak":"repository: https://bea:pw@git.example/team/leak\nbranch: main\n",`+
 		`"typo":"repositry: https://git.example/team/typo\n"}}';;`)
 	res := ask(signed(&Service{}), "GET", "/api/catalog", "")
 	want := `[{"name":"leak","description":"","owner":"","repository":"","needs":[],"version":"","blocker":"the address of the repository holds no user or password: a key goes in a Secret"},` +
-		`{"name":"shop","description":"Web shop","owner":"","repository":"https://git.example/team/shop","needs":[],"version":"","branch":"main","blocker":""},` +
-		`{"name":"typo","description":"","owner":"","repository":"","needs":[],"version":"","blocker":"the entry can't be read: it takes repository, branch, credential, description and insecure"}]`
+		`{"name":"shop","description":"Web shop","owner":"","repository":"https://git.example/team/shop","needs":[],"version":"","branch":"main","blocker":"","teams":["blue"]},` +
+		`{"name":"typo","description":"","owner":"","repository":"","needs":[],"version":"","blocker":"the entry can't be read: it takes repository, branch, credential, description, insecure and teams, a list"}]`
 	if got := strings.TrimSpace(res.Body.String()); res.Code != 200 || got != want {
 		t.Errorf("%d %s", res.Code, got)
 	}

@@ -273,7 +273,7 @@ Leave out the command and name a file:
 
 The same UI also runs in the cluster, as the server. It shows the environments that you [may see](#who-may-do-what), their services, logs and YAML, and can put to sleep, wake, restart and call off a deletion. It makes, keeps and deletes environments too (what it makes belongs to [a person and a team](#environments-of-a-person-and-a-team)), and [deploys and removes repositories](#deploy-from-the-server) of its catalog.
 
-> **Who may do what goes by [teams](#who-may-do-what).** Whoever may change an environment can run any repository of the catalog there and is admin of what it runs: approve only people you trust with that.
+> **Who may do what goes by [teams](#who-may-do-what).** Whoever may change an environment can run there what the catalog [gives its team](#repositories-for-the-server), is admin of what it runs and can read its source: approve only people you trust with that.
 
 An invitation opens the way to the server, and [signing in](#signing-in) says who somebody is there. Both are needed.
 
@@ -450,7 +450,7 @@ An admin of a team approves and refuses who waits for it on the page, [under "Wa
 | Take somebody out | "Remove" |
 | Remove the team | "Remove team". Refused while it has environments, also one that is being deleted |
 
-- A name has lowercase letters, digits and hyphens, at most 40, and is not `all`.
+- A name has lowercase letters, digits and hyphens, at most 40. No new team can be called `all`: in [the catalog](#repositories-for-the-server) that means every team.
 - Only who is approved gets a role. A role with another name, written with `kubectl`, gives nothing.
 - A team keeps at least one admin: the last one can't be taken out or made a member. A block can leave it without one, and says so.
 - A team is a ConfigMap `team-<name>` in `ploceus-people`, with an entry for each person.
@@ -476,6 +476,7 @@ On the server, in an environment of a person and a team:
 - [`GET /api/teams`](api.md) answers with the teams that you are in, and tells who is blocked there to admins of that team and to global admins. The page shows "Teams" to global admins only.
 - The page shows only the buttons that you may use. Lists leave out what you may not see.
 - A right that ends counts from the next request, also for a change that waits its turn. Nothing that began ends when a right goes: a deploy that runs, or a Job that waits, goes on.
+- Which repositories can be deployed into an environment goes by its team, as [the catalog](#repositories-for-the-server) names them.
 - On your own machine there are no rights: the page does what your credentials can.
 
 ### Signing in
@@ -578,6 +579,7 @@ data:
     branch: main              # optional
     credential: git-shop      # a Secret in ploceus-builds; without it the repository is public
     description: Web shop     # optional
+    teams: [blue, green]      # who may deploy it; [all] for every team
 ```
 
 | Field | Rule |
@@ -586,8 +588,23 @@ data:
 | `repository` | `https://`, without user, password, `?` or `#`. `http://` only with `insecure: true`, for a server that has no certificate |
 | `branch` | starts with a letter or digit; letters, digits and `. _ / + # @ -`, at most 200; no `..` or `//`, not ending in `.lock` |
 | `credential` | `git-`, then lowercase letters, digits and hyphens, not ending in a hyphen |
+| `teams` | a list of [teams](#teams), or `[all]`, also beside others, for every team. Without it, or with an empty one, nobody can deploy the repository from the server. A team may be named before it is made |
 
-The Catalog panel of the server shows every entry, and why one is wrong. Don't keep this ConfigMap in a file that you `apply`: installing again then removes the entries.
+Who deploys a repository can read its source, so `teams` says who gets it:
+
+- The team of the environment decides, for a global admin too: an environment of team `blue` gets what names `blue` or `all`. An environment without a team gets nothing from the server.
+- The Catalog panel shows a global admin every entry, its teams and why one is wrong. Others see the entries that name one of their teams, or `all` when they are in a team, and no names of other teams.
+- A change of `teams` doesn't touch what runs, waits or is being deployed, and "Remove" also takes away what the team may no longer deploy.
+- `ploceus deploy` and the catalogs of your own machine don't ask.
+
+A version of the server that doesn't know `teams` can't read an entry that has it. So before an upgrade to one that does, the server deploys no entry between the moment you add the field and the end of the upgrade, nor between the upgrade and the moment you add it. What runs goes on, and the command line works. This lists the entries that still lack it:
+
+```bash
+kubectl -n ploceus-system get configmap ploceus-catalog -o json \
+  | jq -r '.data // {} | to_entries[] | select(.value | test("(^|\n|[{,]) *teams:") | not) | .key'
+```
+
+Don't keep this ConfigMap in a file that you `apply`: installing again then removes the entries.
 
 A private repository needs a key: a token that can only **read** this one repository, in a Secret of its own.
 
@@ -610,7 +627,7 @@ A server that wants a certain user name with it gets a second file, `--from-lite
 
 ## Deploy from the server
 
-"Deploy repo" on the page of the server takes a repository of the catalog and a branch or commit; without one it is the branch of the catalog. "Remove" takes one away, also one that left the catalog. A deploy or removal goes on in the cluster, also when the browser closes or the server restarts.
+"Deploy repo" on the page of the server takes a repository of the catalog that [the team of the environment may get](#repositories-for-the-server), and a branch or commit; without one it is the branch of the catalog. "Remove" takes one away, also one that left the catalog. A deploy or removal goes on in the cluster, also when the browser closes or the server restarts.
 
 | On the page | |
 |---|---|

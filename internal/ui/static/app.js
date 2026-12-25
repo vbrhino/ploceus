@@ -195,6 +195,9 @@ const may = (ns, what) => !state.cluster || !!state.envs.find(e => e.name === ns
 // A closed environment takes no work until it is open again, whoever asks.
 const shut = ns => !!state.envs.find(e => e.name === ns)?.closed;
 const works = ns => may(ns, "change") && !shut(ns);
+const teamOf = ns => state.envs.find(e => e.name === ns)?.team;
+// Whether the catalog lets that environment get that repository. On a laptop there are no teams.
+const takes = (ns, item) => !state.cluster || !!teamOf(ns) && !!item.teams?.some(t => t === "all" || t === teamOf(ns));
 // How far a clean-up is. A cluster admin closes without one.
 const cleanups = { cleaning: "Cleaning up", settling: "Almost done", clean: "Clean" };
 const opens = ns => { const e = state.envs.find(e => e.name === ns); return state.cluster && e?.cleanup === "clean" && may(ns, "own") && !e.notOpen; };
@@ -407,7 +410,7 @@ function detail(ns) {
   detail.key = ns + "/" + node.key + "/" + state.tab + "/" + (node.job?.id || "") + "/" + (node.record?.at || "") + "/" + (node.deploy?.ended || "");
   const w = node.w, env = node.key.startsWith("env/"), busy = node.job?.running || node.deploy?.state === "running", item = env && state.items.find(i => i.name === node.name);
   const actions = !change ? [] : env ? [node.job?.running && !node.job.cancelled && button("Cancel", "", () => cancelDialog(ns, node.job)),
-      work && item && !item.blocker && !state.noDeploys && button("Deploy again", "", () => deploySheet(ns, node.name, (node.record || node.deploy)?.ref), { disabled: !!busy }),
+      work && item && !item.blocker && takes(ns, item) && !state.noDeploys && button("Deploy again", "", () => deploySheet(ns, node.name, (node.record || node.deploy)?.ref), { disabled: !!busy }),
       work && !state.noDeploys && (node.record || node.deploy) && button("Remove", "", () => destroyDialog(ns, node.name), { disabled: !!busy })]
     : work && w && ["Deployment", "StatefulSet"].includes(w.kind) ? [!w.asleep && !w.laptop && button("Restart", "", guarded(async () => { await act(ns, { action: "restart", workload: w.name }); await refresh(); }))] : [];
   const urls = (env ? node.children.map(c => c.w.url) : [w?.url]).filter(Boolean);
@@ -552,13 +555,19 @@ function deploySheet(ns, preset, ref) {
   // The server can't list branches: there it is typed, and the catalog fills in one.
   const branch = state.cluster ? el("input", { autocomplete: "off" }) : el("select", {});
   const target = el("select", {}, state.envs.filter(e => works(e.name)).map(e => el("option", { value: e.name, textContent: e.name, selected: e.name === ns })));
+  // Why the list is empty however one searches, or nothing.
+  const none = () => !teamOf(ns) ? `The server deploys only into environments of a team, which ${ns} isn't. On your own machine: ploceus deploy <folder> -n ${ns}`
+    : `No repository can be deployed here: the catalog has none ready for team ${teamOf(ns)}. A global admin names the teams of a repository there.`;
   const draw = () => {
-    const ready = state.items.filter(i => !i.blocker), hits = ready.filter(i => (i.name + " " + i.description).toLowerCase().includes(query));
+    const ready = state.items.filter(i => !i.blocker && takes(ns, i)), hits = ready.filter(i => (i.name + " " + i.description).toLowerCase().includes(query));
     list.replaceChildren(...hits.map(i => repoRow(i, { onclick: () => choose(i), "aria-pressed": String(i === chosen) })),
-      el("p", { className: "soft", textContent: `${state.items.length - ready.length} other repos can't be deployed yet. The catalog says why.` }));
+      el("p", { className: "soft", textContent: state.cluster && !ready.length ? none() : `${state.items.filter(i => i.blocker).length} other repos can't be deployed yet. The catalog says why.` }));
   };
   const choose = item => {
     chosen = item; submit.disabled = false;
+    // Only environments that may get it: the choice made before stays when it is one.
+    const to = takes(target.value, item) ? target.value : ns;
+    target.replaceChildren(...state.envs.filter(e => works(e.name) && takes(e.name, item)).map(e => el("option", { value: e.name, textContent: e.name, selected: e.name === to })));
     draw();
     if (state.cluster) branch.value = ref || item.branch || "";
     else {
@@ -581,7 +590,7 @@ function deploySheet(ns, preset, ref) {
     el("div", { className: "foot" }, button("Cancel", "", () => $("sheet").close()), submit)));
   draw();
   $("sheet").showModal();
-  const item = state.items.find(i => i.name === preset && !i.blocker);
+  const item = state.items.find(i => i.name === preset && !i.blocker && takes(ns, i));
   if (item) choose(item);
 }
 
@@ -748,10 +757,12 @@ const panels = {
       const hits = state.items.filter(i => (i.name + " " + i.description + " " + i.needs.join(" ")).toLowerCase().includes(q));
       count.textContent = `${hits.length} of ${state.items.length} repositories` + (state.cluster ? "" : `, ${hits.filter(i => !i.blocker).length} ready to deploy`);
       list.replaceChildren(...hits.map(i => {
-        // With environments and none that takes a deploy of who looks, there is nowhere to deploy to.
-        const nowhere = state.envs.length && !state.envs.some(e => works(e.name));
-        const row = repoRow(i, {}, i.blocker || state.noDeploys || nowhere ? "" : button("Deploy", "", () => deploySheet(route().ns || last(), i.name), { "aria-label": "Deploy " + i.name }));
-        row.children[0].append(...[i.needs.length && "Infra: " + i.needs.join(", "), state.cluster && i.repository, i.branch && "Branch: " + i.branch].filter(Boolean).map(t => el("span", { textContent: t })));
+        // On the server: the environment that is looked at when it takes it, else the first that does. On a laptop with
+        // environments and none that takes a deploy, there is nowhere to deploy to.
+        const to = state.cluster && [route().ns || last(), ...state.envs.map(e => e.name)].find(ns => works(ns) && takes(ns, i));
+        const nowhere = state.cluster ? !to : state.envs.length && !state.envs.some(e => works(e.name));
+        const row = repoRow(i, {}, i.blocker || state.noDeploys || nowhere ? "" : button("Deploy", "", () => deploySheet(to || route().ns || last(), i.name), { "aria-label": "Deploy " + i.name }));
+        row.children[0].append(...[state.me?.admin && i.teams && "Teams: " + i.teams.join(", "), i.needs.length && "Infra: " + i.needs.join(", "), state.cluster && i.repository, i.branch && "Branch: " + i.branch].filter(Boolean).map(t => el("span", { textContent: t })));
         return row;
       }));
     };

@@ -32,7 +32,7 @@ func TestARoleCounts(t *testing.T) {
 	blue.Data["limits"] = "no limit"
 	blue.Data[Key(GitHub, "6")] = "admin"
 	all["team-blue"] = blue
-	all["team-all"] = team(nil)
+	all["team-all"] = team(nil) // no new one is made, one that is there is a team like any other
 	all["colleagues"] = team(nil)
 	k, _, _ := fake(t, cluster{Objects: all})
 	d, err := Read(k)
@@ -43,7 +43,7 @@ func TestARoleCounts(t *testing.T) {
 		t.Error(got)
 	}
 	said := strings.Join(d.Problems, "\n")
-	if len(d.Teams) != 1 || len(d.Problems) != 3 || !strings.Contains(said, Key(GitHub, "6")) || !strings.Contains(said, "team-all") || !strings.Contains(said, "colleagues") {
+	if len(d.Teams) != 2 || len(d.Problems) != 2 || !strings.Contains(said, Key(GitHub, "6")) || !strings.Contains(said, "colleagues") {
 		t.Error(d.TeamNames(), said)
 	}
 }
@@ -60,7 +60,7 @@ func TestPlanTeam(t *testing.T) {
 	}{
 		"make":                 {Approved, "", Make, "green", "n2", alice, TeamAdmin, 1},
 		"make one that exists": {Approved, "", Make, "blue", "n2", alice, "there is a team blue already", 0},
-		"make all":             {Approved, "", Make, "all", "n2", alice, `"all": ` + TeamNameRule, 0},
+		"make all":             {Approved, "", Make, "all", "n2", alice, `no new team is called "all": in the catalog that means every team`, 0},
 		"add a member":         {Approved, "", MakeMember, "blue", "n2", alice, Member, 1},
 		"add an admin":         {Approved, "", MakeAdmin, "blue", "n2", alice, TeamAdmin, 1},
 		"raise":                {Approved, Member, MakeAdmin, "blue", "n2", alice, TeamAdmin, 1},
@@ -100,6 +100,23 @@ func TestPlanTeam(t *testing.T) {
 		if got != c.want || state().Writes != c.writes {
 			t.Errorf("%s: %q, %d writes", name, got, state().Writes)
 		}
+	}
+}
+
+// Catches: a team "all" that is there already and can no longer be changed or removed.
+func TestATeamCalledAllThatIsThere(t *testing.T) {
+	in := teams(Approved, nil)
+	in.Objects["team-all"] = team(map[string]string{"1001": TeamAdmin})
+	k, state, _ := fake(t, in)
+	change := TeamChange{Action: MakeMember, Team: "all", Key: Key(GitHub, "2"), Login: "n2", By: Key(GitHub, "1001"), Issuer: GitHub}
+	if err := ChangeTeam(k, change, now); err != nil || state().Objects["team-all"].Data[change.Key] == "" {
+		t.Fatal(err, state().Objects["team-all"])
+	}
+	if err := ChangeTeam(k, TeamChange{Action: Remove, Team: "all", By: change.By, Issuer: GitHub}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, there := state().Objects["team-all"]; there {
+		t.Error("it stays")
 	}
 }
 

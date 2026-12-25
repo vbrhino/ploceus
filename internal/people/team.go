@@ -39,10 +39,10 @@ var keyPattern = regexp.MustCompile(`^[0-9a-f]{20}$`)
 func IsKey(key string) bool { return keyPattern.MatchString(key) }
 
 // TeamNameRule says what TeamName takes.
-const TeamNameRule = `a team has a name of lowercase letters, digits and hyphens, at most 40, and not "all"`
+const TeamNameRule = `a team has a name of lowercase letters, digits and hyphens, at most 40`
 
-// TeamName says whether a team can have this name: it becomes a label, and "all" is to mean everybody.
-func TeamName(name string) bool { return kube.NamePattern.MatchString(name) && name != "all" }
+// TeamName says whether this can be the name of a team: it becomes a label.
+func TeamName(name string) bool { return kube.NamePattern.MatchString(name) }
 
 // Team is one team at the moment of the directory.
 type Team struct {
@@ -205,6 +205,9 @@ func planTeam(d Directory, c TeamChange, now time.Time) ([]Write, error) {
 	switch {
 	case !TeamName(c.Team):
 		return nil, Denial(fmt.Sprintf("%q: %s", c.Team, TeamNameRule))
+	// Only here: a team of that name that is there is read, changed and removed like any other.
+	case c.Action == Make && c.Team == "all":
+		return nil, Denial(`no new team is called "all": in the catalog that means every team`)
 	case c.Action == Make && exists:
 		return nil, Denial("there is a team " + c.Team + " already")
 	case c.Action != Make && !exists:

@@ -210,13 +210,65 @@ assert(!redrawn().includes("Deploy again"), texts(box).join("|"));
 const made = [], sheetCalls = [];
 const sheet = { replaceChildren: () => {}, showModal() {}, close() {} };
 const before = { el: model.el, $: model.$ };
-Object.assign(model, { api: async path => { sheetCalls.push(path); return []; }, el: (tag, props, ...children) => { const e = { ...element(tag, props, ...children), tagName: tag, focus() {} }; made.push(e); return e; },
+Object.assign(model, { api: async path => { sheetCalls.push(path); return []; }, el: (tag, props, ...children) => { const e = Object.assign(element(tag, props, ...children), { tagName: tag, focus() {} }); made.push(e); return e; },
   $: () => sheet, guarded: f => f, fail: () => {} });
 vm.runInContext(piece("function deploySheet(", "/* Small dialogs */"), model);
 state.noDeploys = false;
+const envsOfBefore = state.envs;
+state.envs = [{ name: "sam-dev", team: "blue", may: ["change"] }];
+listed.teams = ["blue"];
 model.deploySheet("sam-dev", "shop");
 assert.deepEqual(sheetCalls, []);
 assert.equal(made.find(e => e.tagName?.toLowerCase() === "input")?.value, "main", "the branch of the catalog");
+// Catches: the sheet offering what only another team may deploy, or an environment of another team for what is chosen.
+const environment = (name, team) => ({ name, team, may: ["change"] }), repository = (name, ...teams) => ({ ...listed, name, teams });
+state.envs = [environment("sam-dev", "blue"), environment("green-dev", "green"), environment("old-dev", undefined), environment("red-dev", "<b>red</b>")];
+state.items = [repository("ours", "blue"), repository("everybodys", "all"), repository("theirs", "green")];
+const openSheet = (at, preset) => {
+  made.length = 0;
+  model.deploySheet(at, preset);
+  const list = made.find(e => e.className === "list"), target = made.find(e => e.tagName === "select");
+  return {
+    offered: () => list.children.filter(c => c.onclick).map(c => texts(c.children[0])[0]), says: () => list.children.at(-1).textContent,
+    pick: name => list.children.find(c => c.onclick && texts(c.children[0])[0] === name).onclick(), targets: () => target.children.map(o => o.value),
+    chosen: () => made.filter(e => e.tagName === "h2").map(e => e.textContent).slice(1),
+  };
+};
+assert.deepEqual(openSheet("green-dev").offered(), ["everybodys", "theirs"]); // or the check below proves nothing
+let open = openSheet("sam-dev", "theirs");
+assert.deepEqual([open.offered(), open.chosen()], [["ours", "everybodys"], []]);
+open.pick("ours");
+assert.deepEqual(open.targets(), ["sam-dev"]);
+open.pick("everybodys");
+assert.deepEqual(open.targets(), ["sam-dev", "green-dev", "red-dev"]);
+// Catches: an empty sheet without a word on why and who changes that, or a name of a team read as markup.
+state.items = [repository("theirs", "green")];
+assert.match(openSheet("red-dev").says(), /none ready for team <b>red<\/b>\. A global admin names the teams/);
+assert.match(openSheet("old-dev").says(), /only into environments of a team.*ploceus deploy <folder> -n old-dev$/);
+assert.match(openSheet("green-dev").says(), /^0 other repos/);
+assert(made.every(e => !("innerHTML" in e)));
+Object.assign(model, before);
+// Catches: "Deploy" in the catalog or "Deploy again" for what no environment of who looks takes, a "Deploy" that opens
+// the sheet of an environment that doesn't take it, or the teams of a repository shown to who is no global admin.
+const sheets = [], sheetFor = model.deploySheet, buttonFor = model.button;
+model.button = (text, _, onclick) => { buttons.push({ text, onclick }); return text; };
+model.deploySheet = (...at) => sheets.push(at);
+model.last = () => "sam-dev";
+const catalogWith = (...items) => { state.items = items; buttons.length = 0; return vm.runInContext("panels.catalog()", model).flatMap(texts); };
+state.me = { admin: false };
+assert(!catalogWith(repository("theirs", "elsewhere")).includes("Deploy"));
+assert(catalogWith(repository("theirs", "green")).includes("Deploy"));
+buttons.find(b => b.text === "Deploy").onclick();
+assert.deepEqual(sheets, [["green-dev", "theirs"]]);
+assert(!catalogWith(repository("theirs", "green")).some(t => t.startsWith("Teams:")));
+state.me = { admin: true };
+assert(catalogWith(repository("theirs", "green", "<b>red</b>")).includes("Teams: green, <b>red</b>"));
+state.items = [repository("shop", "green")];
+assert(!redrawn().includes("Deploy again"), texts(box).join("|"));
+state.items = [repository("shop", "blue")];
+assert(redrawn().includes("Deploy again"), texts(box).join("|"));
+Object.assign(model, { deploySheet: sheetFor, button: buttonFor });
+Object.assign(state, { envs: envsOfBefore, me: undefined, items: [listed] });
 Object.assign(model, before);
 state.noDeploys = true;
 Object.assign(state, { cluster: false, noDeploys: false });
@@ -637,7 +689,7 @@ assert.deepEqual(drawn, ["web sleeps", "up"]);
 // that may not be changed.
 const spot = {}, shown_ = () => ({ dataset: {}, children: [], contains: () => false, querySelector: () => null, querySelectorAll: () => [], setAttribute() {}, focus() {},
   replaceChildren(...all) { assert(all.every(c => typeof c === "object" || typeof c === "string"), "drawn: " + all); this.children = all; }, after(menu) { this.menu = menu; } });
-const rights = vm.createContext({ state: {}, el: element, button: (textContent, _, onclick, props = {}) => ({ textContent, ...props, children: [] }),
+const rights = vm.createContext({ state: {}, last: () => "a", el: element, button: (textContent, _, onclick, props = {}) => ({ textContent, ...props, children: [] }),
   $: id => id === "menu" ? null : spot[id] ||= shown_(), document: { addEventListener() {} }, setTimeout: () => 0, guarded: f => f, dot: () => "", badge: () => "",
   deployLogs: async () => {}, workloadLogs: async () => {}, searchBox: () => element("div"), panelHead: () => element("div") });
 vm.runInContext(piece("const later =", "function route(") + piece("const deployAway", "const last =") + piece("/* Model", "/* Namespace page */") +
@@ -645,8 +697,8 @@ vm.runInContext(piece("const later =", "function route(") + piece("const deployA
   "const panels = {" + piece("  catalog() {", "  local() {") + "};", rights);
 const part_ = (name, repo, more) => ({ kind: "Deployment", name, repo, wanted: 1, ready: 1, trouble: { state: "", reason: "" }, ...more });
 const offers = (cluster, may, closed, asleep = true) => {
-  Object.assign(rights.state, { cluster, noDeploys: false, tab: "logs", items: [{ name: "shop", description: "", needs: [], blocker: "" }],
-    envs: [{ name: "a", deleteAt: "2099-01-01T00:00:00Z", volumes: 0, may, closed }], jobs: [{ id: "7", ns: "a", repo: "shop", kind: "deploy", running: true, started: since(1) }],
+  Object.assign(rights.state, { cluster, noDeploys: false, tab: "logs", items: [{ name: "shop", description: "", needs: [], blocker: "", teams: ["blue"] }],
+    envs: [{ name: "a", team: "blue", deleteAt: "2099-01-01T00:00:00Z", volumes: 0, may, closed }], jobs: [{ id: "7", ns: "a", repo: "shop", kind: "deploy", running: true, started: since(1) }],
     view: { workloads: [part_("web", "shop"), part_("db", "", asleep ? { asleep: true, wanted: 0 } : { queued: "waits for its turn" })], repos: { shop: { ref: "main" } }, deploys: {}, times: {}, infra: { version: "", components: [] } } });
   const all = [];
   for (const draw of ["drawActions", "drawHead", "drawEnding", "drawWake"]) rights[draw]("a");

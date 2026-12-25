@@ -47,7 +47,10 @@ func (s *Service) listed(ctx context.Context) ([]Item, error) {
 		}
 		items := []Item{}
 		for _, e := range entries {
-			item := Item{Name: e.Name, Description: e.Description, Repository: e.Link(), Branch: e.Branch, Needs: []string{}}
+			item := Item{Name: e.Name, Description: e.Description, Repository: e.Link(), Branch: e.Branch, Needs: []string{}, Teams: e.Teams}
+			if slices.Contains(e.Teams, catalog.All) {
+				item.Teams = []string{catalog.All}
+			}
 			if problem := e.Problem(); problem != nil {
 				item.Blocker, item.Branch = problem.Error(), ""
 			}
@@ -55,6 +58,59 @@ func (s *Service) listed(ctx context.Context) ([]Item, error) {
 		}
 		return items, nil
 	})
+}
+
+// teamsOfTheirs are those of the teams of an entry that who asks hears of: their own, and all when they have a team.
+func teamsOfTheirs(ctx context.Context, teams []string) []string {
+	a, _ := ctx.Value(askedKey{}).(asked)
+	var theirs []string
+	for _, team := range teams {
+		if team == catalog.All && len(a.who.Actor.Roles) > 0 || team != catalog.All && can(ctx, people.RightCreate, where{Spot: people.Spot{Team: team}}) == nil {
+			theirs = append(theirs, team)
+		}
+	}
+	return theirs
+}
+
+// found is the catalog as who asks gets it: a global admin all of it, others what a team of theirs may deploy. The list
+// that it is made from is kept for everybody, and stays as it is.
+func found(ctx context.Context, all []Item) []Item {
+	if can(ctx, people.RightGlobal, where{}) == nil {
+		return all
+	}
+	items := []Item{}
+	for _, item := range all {
+		if item.Teams = teamsOfTheirs(ctx, item.Teams); item.Teams != nil {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+// inCatalog says whether who asks finds the entry in their catalog.
+func inCatalog(ctx context.Context, e catalog.Entry) bool {
+	return can(ctx, people.RightGlobal, where{}) == nil || teamsOfTheirs(ctx, e.Teams) != nil
+}
+
+// notForTeam says why the server doesn't deploy a repository into an environment of this team.
+func notForTeam(e catalog.Entry, ns, team string) error {
+	switch {
+	case team == "":
+		return Problem{http.StatusConflict, "the server deploys only into environments of a team, which " + ns + " isn't; on your own machine: ploceus deploy <folder> -n " + ns}
+	case !e.Allows(team):
+		return Problem{http.StatusConflict, fmt.Sprintf("environment %s is of team %s, which may not deploy %s; a global admin adds %s to its teams in the catalog", ns, team, e.Name, team)}
+	}
+	return nil
+}
+
+// teamOf reads the team of an environment anew: a kept answer can be of before it changed.
+func (s *Service) teamOf(ctx context.Context, ns string) (string, error) {
+	n, err := s.namespace(ctx, ns)
+	if err != nil {
+		return "", err
+	}
+	at, err := environmentIn(n, ns)
+	return at.Team, err
 }
 
 // ofANewOne tells whether who asks can make an environment in the team that they name. Its environment need not exist.
@@ -177,11 +233,20 @@ func (s *Service) deployHere(ctx context.Context, in inDeploy) (Started, error) 
 		return Started{}, err
 	}
 	i := slices.IndexFunc(entries, func(e catalog.Entry) bool { return e.Name == in.Repo })
-	if i < 0 {
+	// Who doesn't find it in their catalog hears nothing else about it, so that names can't be guessed.
+	if i < 0 || !inCatalog(ctx, entries[i]) {
 		return Started{}, Problem{http.StatusNotFound, fmt.Sprintf("%q is not in the catalog", in.Repo)}
 	}
 	if problem := entries[i].Problem(); problem != nil {
 		return Started{}, Problem{http.StatusConflict, problem.Error()}
+	}
+	// Like the rest of the change, it goes on when the page is closed.
+	team, err := s.teamOf(context.WithoutCancel(ctx), in.NS)
+	if err != nil {
+		return Started{}, err
+	}
+	if err := notForTeam(entries[i], in.NS, team); err != nil {
+		return Started{}, err
 	}
 	ref := cmp.Or(in.Ref, entries[i].Branch)
 	if ref == "" {

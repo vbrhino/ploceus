@@ -101,7 +101,7 @@ func changes(t *testing.T) (map[string]change, func() string) {
 		`*"get -o json namespaces -l"*) echo '{"items":[{"metadata":{"name":"alpha","uid":"1234abcd-0000"}}]}';;`,
 		`*"get -o json deployments,statefulsets,daemonsets"*) echo '{"items":[]}';;`, // what a clean-up looks for
 		`*"get -o json deployments,statefulsets"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1}}]}';;`,
-		`*"get -o json configmap ploceus-catalog"*) printf '%s' '{"data":{"shop":"{repository: https://git.example/team/shop, branch: main}"}}';;`,
+		`*"get -o json configmap ploceus-catalog"*) printf '%s' '{"data":{"shop":"{repository: https://git.example/team/shop, branch: main, teams: [all]}"}}';;`,
 		`*"get -o json configmap ploceus-deploys"*) echo '{"metadata":{"resourceVersion":"1"}}';;`,
 		`*"get -o json configmap ploceus-repos"*) echo '{"data":{"shop":"{}"}}';;`)...)
 	t.Setenv("PLOCEUS_JOB_IMAGE", "registry.local:5000/ploceus/ploceus")
@@ -195,6 +195,9 @@ func eveIs(t *testing.T, action string) {
 		}
 		put(t, "alpha", env("alpha", "1234abcd-0000", carl, "blue", shared))
 	}
+	if action == "deploy" { // only into an environment of a team
+		put(t, "alpha", `{"metadata":{"name":"alpha","uid":"1234abcd-0000","labels":{"ploceus.dev/env":"true","ploceus.dev/team":"blue"}}}`)
+	}
 	if action == "open" { // of one that is clean; an open one is left as it is
 		put(t, "alpha", `{"metadata":{"name":"alpha","uid":"1234abcd-0000","labels":{"ploceus.dev/env":"true","ploceus.dev/closed":"clean"}}}`)
 	}
@@ -263,7 +266,7 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 			ns = "beta"
 		}
 		want := audit.Entry{Who: "bea", ID: bea, Checked: true, Action: action, Env: ns, Outcome: "done"}
-		if action == "create" {
+		if action == "create" || action == "deploy" {
 			want.Team = "blue"
 		}
 		if action == "share" || action == "unshare" {

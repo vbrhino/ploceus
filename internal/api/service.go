@@ -295,7 +295,11 @@ type Empty struct{}
 
 func (s *Service) catalog(ctx context.Context, _ None) ([]Item, error) {
 	if s.Laptop == nil {
-		return s.listed(ctx)
+		all, err := s.listed(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return found(ctx, all), nil
 	}
 	return s.Laptop.Catalog()
 }

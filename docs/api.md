@@ -158,6 +158,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `version` | string |  |
 | `branch` | string | may be left out; the one that the catalog of the server proposes |
 | `blocker` | string |  |
+| `teams` | list of string | may be left out; on the server: the teams that may deploy it, or all; who is no global admin gets all and their own |
 
 ### Listed
 

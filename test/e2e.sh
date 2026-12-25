@@ -1416,7 +1416,7 @@ fetch() {
   pod net "git-shop-$R" shop main "app.$ns:8080 $ip:8080" "git.$gns:8080"
   is "builds reach the Git server and no service of an environment" "$(kubectl -n "$ns" logs reach) $others $(ended net) $(said net net)" "reached open Succeeded net closed net closed net open "
 
-  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{\"shop-$R\":\"repository: http://git.$gns:8080/shop.git\\nbranch: main\\ncredential: git-shop-$R\\ninsecure: true\",\"wrong-$R\":\"repository: https://git.example/team/shop\\ncredential: builder-client\"}}" >/dev/null
+  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{\"shop-$R\":\"repository: http://git.$gns:8080/shop.git\\nbranch: main\\ncredential: git-shop-$R\\ninsecure: true\\nteams: [all]\",\"wrong-$R\":\"repository: https://git.example/team/shop\\ncredential: builder-client\\nteams: [all]\"}}" >/dev/null
   cp .state/admin.yaml "$d/home/admin.yaml"
   port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'); base=http://127.0.0.1:$port
   PLOCEUS_HOME=$d/home $P ui --cluster --addr "127.0.0.1:$port" > "$d/ui.log" 2>&1 & pid=$!
@@ -1438,7 +1438,7 @@ fetch() {
 jobs_() {
   G="jobs"; local ns=jobs-$R other=next-$R gns=gitjobs-$R d=$T/jobs-$R image port pid base commit name uid new code
   local id first log second bea token start made
-  local shop=shop-$R probe=probe-$R slow=slow-$R paused=paused-$R out=out-$R link=link-$R gone=gone-$R half=half-$R
+  local shop=shop-$R probe=probe-$R slow=slow-$R paused=paused-$R out=out-$R link=link-$R gone=gone-$R half=half-$R theirs=theirs-$R bare=bare-$R
   mkdir -p "$d/bundles" "$d/home"
   # repo <name>: commits what is in $d/<name> and bundles it for the Git server.
   repo() {
@@ -1474,10 +1474,12 @@ Y
   image=$(kubectl -n ploceus-system get statefulset server -o jsonpath='{.spec.template.spec.containers[0].image}')
   gitserver "$gns" "$image" "$d/bundles"
   kubectl -n ploceus-builds create secret generic "git-shop-$R" --from-literal=token=the-key-of-shop >/dev/null
-  entryof() { echo "\"$1\":\"{repository: 'http://git.$gns:8080/$2.git', branch: main, insecure: true${3:+, credential: $3}}\""; }
-  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{$(entryof "$shop" shop "git-shop-$R"),$(entryof "$probe" probe),$(entryof "$slow" slow),$(entryof "$paused" paused),$(entryof "$out" out),$(entryof "$link" link),$(entryof "$gone" gone),$(entryof "$half" half)$(for i in 1 2 3 4 5; do printf ',%s' "$(entryof "wait$i-$R" paused)"; done)}}" >/dev/null
+  entryof() { echo "\"$1\":\"{repository: 'http://git.$gns:8080/$2.git', branch: main, insecure: true, teams: [${4:-e2e-jobs-$R}]${3:+, credential: $3}}\""; }
+  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{$(entryof "$shop" shop "git-shop-$R"),$(entryof "$probe" probe),$(entryof "$slow" slow),$(entryof "$paused" paused),$(entryof "$out" out),$(entryof "$link" link),$(entryof "$gone" gone),$(entryof "$half" half),$(entryof "$theirs" probe "" "e2e-else-$R"),\"$bare\":\"{repository: 'http://git.$gns:8080/probe.git', branch: main, insecure: true}\"$(for i in 1 2 3 4 5; do printf ',%s' "$(entryof "wait$i-$R" paused)"; done)}}" >/dev/null
 
   $P env create "$other" --owner bob >/dev/null || bad "env create"
+  # The server deploys only into an environment of a team, and it deploys into this one below.
+  kubectl label namespace "$other" "ploceus.dev/team=e2e-jobs-$R" >/dev/null || bad "label $other"
   kubectl -n "$other" run web --image=busybox:1.37 --labels=app=web -- httpd -f -p 8080 >/dev/null
   kubectl -n "$other" expose pod web --port 8080 >/dev/null; kubectl -n "$other" wait --for=condition=Ready pod/web --timeout=60s >/dev/null
   cp .state/admin.yaml "$d/home/admin.yaml"
@@ -1507,6 +1509,10 @@ Y
   until_is "and it is recorded with its commit" "kubectl -n $ns get cm ploceus-repos -o json | jq -r '.data[\"$shop\"] | fromjson | .commit'; ended $shop" "$commit
 true null" 300
   until_is "the service answers at its address" "curl -s -m 2 http://hello-$ns.ploceus.localhost:18088/" "v1 dummy-token-from-mock-vault" 90
+  # Catches: a global admin, or the server with its own rights, deploying what the team of the environment may not get.
+  is "a repository of another team is refused also for a global admin, and makes no Job" "$([ "$(job_of "$shop")" != null ] && echo jobs) $(start_of "$theirs") $(job_of "$theirs")" "jobs 409 null"
+  # Catches: a repository that names no team deployed by anybody, or refused without saying what to add.
+  is "a repository without teams can't be deployed, and a global admin hears what is missing" "$(start_of "$bare") $(grep -c 'add teams:' "$d/reply") $(job_of "$bare")" "409 1 null"
   is "one deploy of a repository at a time, and others go on beside it" "$(start_of "$slow") $(start_of "$slow") $(start_of "$probe")" "200 409 200"
   until_is "the commands may do all in their environment and nothing elsewhere" "kubectl -n $ns get cm probe -o jsonpath='{.data.rights}'" "yes no no no no no no" 180
   is "they have no key of Git or the builder, aren't root and can't change the source" "$(kubectl -n "$ns" get cm probe -o jsonpath='{.data.keys}')" "/source 65534 wrote not"
@@ -1611,7 +1617,7 @@ null" 180
   got -o /dev/null -H 'X-Ploceus: 1' -d '{}' "$base/api/signout"
   is "a session ends when signing out" "$(got -o /dev/null -w '%{http_code}' "$base/api/me")" 401
   kill $pid; wait $pid 2>/dev/null
-  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{\"$shop\":null,\"$probe\":null,\"$slow\":null,\"$paused\":null,\"$out\":null,\"$link\":null,\"$gone\":null,\"$half\":null$(for i in 1 2 3 4 5; do printf ',\"wait%s-%s\":null' "$i" "$R"; done)}}" >/dev/null
+  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{\"$shop\":null,\"$probe\":null,\"$slow\":null,\"$paused\":null,\"$out\":null,\"$link\":null,\"$gone\":null,\"$half\":null,\"$theirs\":null,\"$bare\":null$(for i in 1 2 3 4 5; do printf ',\"wait%s-%s\":null' "$i" "$R"; done)}}" >/dev/null
   kubectl -n ploceus-builds delete secret "git-shop-$R" >/dev/null
   kubectl delete ns "$gns" >/dev/null; $P env delete "$other" --yes >/dev/null; rm -rf "${d:?}/home"
   kubectl -n ploceus-people delete configmap "team-e2e-jobs-$R" >/dev/null
@@ -1777,7 +1783,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=107 fetch=6 jobs=30 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=107 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
