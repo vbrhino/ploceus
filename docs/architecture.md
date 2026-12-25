@@ -27,6 +27,8 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 
 In `internal/deploy`: what is read from a repository (manifest), the infra chart (infra, shared infra), when a deploy is ready, how the last deploy ended, where its time went, and whether a source was built before. Which infra a service waits for: `internal/wake`.
 
+`ploceus compare` and its MCP tool read and compare two environments with `internal/compare`, which only reads and lets no value of a variable out.
+
 A deploy is two halves, prepare (infra and builds) and apply (deploy commands, record, wait), with `Prepared` between them; it holds no values of variables. A laptop calls them after another. `PrepareJob` and `ApplyJob` are the same halves in a pod, where they share the entry in `ploceus-deploys` that carries the name of their Job; the server claims it, and `internal/jobs` looks after it until the pod does.
 
 What runs a deploy is behind `Tools`:

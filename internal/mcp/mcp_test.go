@@ -79,7 +79,7 @@ func cluster(t *testing.T) (calls func() string) {
 	h := string(quoted)
 	workloads := `
  {"kind":"Deployment","metadata":{"name":"shop","annotations":{}},"spec":{"replicas":1},"status":{}},
- {"kind":"Deployment","metadata":{"name":"web","annotations":{"ploceus.dev/replicas":"1","ploceus.dev/wake-requested":"x","ploceus.dev/wake-message":` + h + `}},"spec":{"replicas":0},"status":{}},
+ {"kind":"Deployment","metadata":{"name":"web","annotations":{"ploceus.dev/replicas":"1","ploceus.dev/wake-requested":"x","ploceus.dev/wake-message":` + h + `}},"spec":{"replicas":0,"template":{"spec":{"containers":[{"name":"c"}]}}},"status":{}},
  {"kind":"Deployment","metadata":{"name":"api","annotations":{"ploceus.dev/replicas":"1"}},"spec":{"replicas":0},"status":{}}`
 	files := map[string]string{
 		"all": `{"items":[` + workloads + `,
@@ -94,11 +94,21 @@ func cluster(t *testing.T) (calls func() string) {
 		"cm":         `{"data":{}}`,
 	}
 	files["all"], files["records"] = kubetest.Split(t, files["all"])
+	// The second environment, for a comparison: another ref, and a variable of its own.
+	files["zeta.records"], files["zeta.all"] = `{"items":[`+
+		`{"kind":"ConfigMap","metadata":{"name":"ploceus-repos"},"data":{"shop":`+mustJSON(`{"commit":"c2","ref":`+h+`}`)+`}}]}`,
+		`{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"template":{"spec":{"containers":[{"name":"c","env":[`+
+			`{"name":`+h+`,"value":"s3cr3t"},{"name":"BROKEN","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]}]}}}}]}`
+	files["zeta.yaml"], files["zeta.secrets"] = "", `{"metadata":{"name":"s"},"data":{"k":"s3cr3t!"}}`
 	files["kubectl"] = `#!/bin/sh
 cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1;;
   *"-n gamma "*) echo "connection refused" >&2; exit 1;;
+  *"-n zeta "*" configmaps/"*) cat zeta.records;;
+  *"-n zeta "*" secret/"*) cat zeta.secrets;;
+  *"-n zeta get -o json deployments,statefulsets") cat zeta.all;;
+  *" configmaps/ploceus-"*) cat records;;
   *"get -o json deployments,statefulsets,jobs"*) cat all;;
   *"get -o json deployments,statefulsets"*) cat workloads;;
   *"get -o json jobs"*) cat jobs;;
@@ -259,8 +269,9 @@ func examples() map[string][]string {
 	home := os.Getenv("PLOCEUS_HOME")
 	return map[string][]string{
 		"catalog": {`{}`, `{"search":"zz"}`}, "check": {`{"dir":"` + home + `/shop"}`, `{"dir":"` + home + `/valid"}`}, "environments": {`{}`}, "status": {`{"namespace":"alpha"}`},
-		"explain": {`{"namespace":"alpha"}`, `{"namespace":"alpha","workload":"shop"}`},
-		"events":  {`{"namespace":"alpha"}`, `{"namespace":"alpha","workload":"none"}`}, "logs": {`{"namespace":"alpha","workload":"shop","lines":5}`},
+		"compare_environments": {`{"namespace":"alpha","other":"zeta"}`},
+		"explain":              {`{"namespace":"alpha"}`, `{"namespace":"alpha","workload":"shop"}`},
+		"events":               {`{"namespace":"alpha"}`, `{"namespace":"alpha","workload":"none"}`}, "logs": {`{"namespace":"alpha","workload":"shop","lines":5}`},
 		"restart": {`{"namespace":"alpha","workload":"shop"}`}, "wake": {`{"namespace":"alpha"}`}, "sleep": {`{"namespace":"alpha"}`},
 		"deploy": {`{"dir":"` + home + `/shop","namespace":"alpha"}`},
 	}
@@ -354,7 +365,7 @@ func TestEveryAnswerFitsItsSchemaAndMarksOutsideText(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range strings.Fields("catalog check status explain events logs follow") {
+	for _, name := range strings.Fields("catalog check status compare_environments explain events logs follow") {
 		if !hasOutside[name] {
 			t.Errorf("%s: its answer holds no outside text, so this test says nothing about it", name)
 		}
@@ -378,7 +389,7 @@ func TestReadOnlyChangesNothing(t *testing.T) {
 	for _, l := range c.read().Result.Tools {
 		listed = append(listed, l.Name)
 	}
-	reading := strings.Fields("catalog check environments status explain events logs")
+	reading := strings.Fields("catalog check environments status compare_environments explain events logs")
 	if !slices.Equal(listed, reading) {
 		t.Errorf("listed %v", listed)
 	}
@@ -431,7 +442,7 @@ func TestEveryToolSaysWhatItChanges(t *testing.T) {
 		return map[string]bool{"readOnlyHint": false, "destructiveHint": destructive, "idempotentHint": idempotent}
 	}
 	want := map[string]map[string]bool{
-		"catalog": read, "check": read, "environments": read, "status": read, "explain": read, "events": read, "logs": read,
+		"catalog": read, "check": read, "environments": read, "status": read, "compare_environments": read, "explain": read, "events": read, "logs": read,
 		"follow": read, "cancel": change(true, true),
 		"wake": change(false, true), "deploy": change(true, false), "restart": change(true, false), "sleep": change(true, true),
 	}
@@ -839,6 +850,23 @@ func TestTheStateOfAWorkload(t *testing.T) {
 	} {
 		if state, _ := stateOf(w); state != want {
 			t.Errorf("%+v: %s, want %s", w, state, want)
+		}
+	}
+}
+
+// Catches: a value in the data or an error of the comparison, the same environment twice, and a tool that answers
+// without the credentials for one of the two.
+func TestComparingEnvironments(t *testing.T) {
+	cluster(t)
+	c := connect(t, true)
+	r := c.call("compare_environments", `{"namespace":"alpha","other":"zeta"}`)
+	if got := r.Result.Content[0].Text; r.Result.IsError || strings.Contains(got, "s3cr3t") || !strings.Contains(got, "only in zeta") || !strings.Contains(got, "isn't valid base64") || !strings.Contains(got, `{"workload":"deployment/shop","container":"","in":"alpha"}`) {
+		t.Error(got)
+	}
+	for other, want := range map[string]string{"alpha": "the same environment", "delta": `no credentials for \"delta\"`, "admin": "invalid namespace", "gamma": "connection refused"} {
+		r := c.call("compare_environments", `{"namespace":"alpha","other":"`+other+`"}`)
+		if got := r.Result.Content[0].Text; !r.Result.IsError || !strings.Contains(got, want) {
+			t.Errorf("%s: %s", other, got)
 		}
 	}
 }

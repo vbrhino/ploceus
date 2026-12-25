@@ -148,6 +148,7 @@ func (s *server) allTools() []tool {
 		define("check", "Is the ploceus.yaml of a checkout valid?", reads, check),
 		define("environments", "All environments. Only a person can create or delete one", reads, environments),
 		define("status", "What runs in an environment, at which address, and from which commit", reads, status),
+		define("compare_environments", "What differs between two environments: commits, infra, workloads and which variables, never their values", reads, compareEnvironments),
 		define("explain", "Why something in an environment doesn't run: the causes in order, with what to do and the telling log lines. Ask this first when a deploy fails", reads, explain),
 		define("events", "What Kubernetes reports about an environment, newest first", reads, events),
 		define("logs", "Last log lines of a workload, of all its pods", reads, logs),

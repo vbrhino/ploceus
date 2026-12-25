@@ -64,6 +64,8 @@ const usage = `ploceus <command> [args] [flags]
       [--id id --issuer address]        let somebody in, as global admin with --admin; writes only with --yes.
                                         With --id GitHub isn't asked
   status | sleep  -n <ns>
+  compare <a> <b>                       what differs between two environments: commits, infra, workloads and which
+                                        variables, never their values
   wake [repo] -n <ns> [--no-wait]       queue what sleeps; infra first, and only while a node has room
   logs | restart <workload>  -n <ns>
   destroy <repo>  -n <ns>               remove a repo and the infra only it needed; volumes stay
@@ -235,6 +237,8 @@ func dispatch(args []string, out io.Writer) error {
 		return addPerson(out, arg(2), *id, *issuer, *admin, *yes)
 	case "status":
 		return status(out, *ns)
+	case "compare":
+		return compareEnvironments(out, pos[1:])
 	case "logs":
 		return logs(out, *ns, arg(1))
 	case "sleep", "wake":

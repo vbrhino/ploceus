@@ -152,6 +152,19 @@ containers:
 
 An Ingress with the annotation `ploceus.dev/generate-host: "true"` gets the address `http://<name>-<namespace>.<domain>`.
 
+## Compare two environments
+
+`ploceus compare demo test` says what differs between two environments, and how much is the same. It only reads, so it wakes nothing, and you need the developer credentials of both.
+
+| | What it says |
+|---|---|
+| Repositories | the commit and ref in each, or that it is only in one. The same commit under another ref is the same. A last deploy that failed, goes on or never ended is named, and so is a deploy of a working copy: then the commit doesn't say what runs |
+| Infra | the chart version, the components, and which run centrally |
+| Workloads | a Deployment or StatefulSet, or a container, that only one of the two has |
+| Variables | of every container, init containers too, of each Deployment and StatefulSet that is in both: `differs`, `only in demo` or `can't be read in demo` |
+
+A value is never shown. What a Secret or ConfigMap holds is compared, not its name. A value that is written the same in both is the same. The name of an environment in a host name or path doesn't count as a difference: `redis.demo.svc` equals `redis.test.svc`, and `hello-demo.<domain>` equals `hello-test.<domain>`. A reference to something that is missing sets no variable. A value that refers to another, `$(NAME)`, is compared as it is written.
+
 ## When a deploy fails
 
 The environment remembers how the last deploy of every repository ended, also one from the command line or from a colleague. The UI and `ploceus status` show it.
@@ -717,6 +730,7 @@ wake: {maxNodes: 5}   # all nodes count, those of the control plane and those th
 | Tools | |
 |---|---|
 | `catalog`, `check` | which repositories there are, where their checkout is, and whether its `ploceus.yaml` is valid |
+| `compare_environments` | what differs between two environments, as `ploceus compare` says it |
 | `explain` | why something doesn't run: the causes in order, what to do, and the telling log lines, in one answer of at most 12 KB |
 | `environments`, `status`, `events`, `logs` | what exists, what runs at which address, and what Kubernetes and the services say about it |
 | `deploy` | the files of a checkout as they are now, or a branch or commit with `ref`; `HEAD` is the last commit |

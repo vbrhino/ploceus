@@ -232,6 +232,22 @@ Y
   printf '# syntax=busybox:1.37\nFROM busybox:1.37\n' > "$own/Dockerfile"
   $P deploy "$own" -n "$ns" > "$own.log" 2>&1
   is "a build can't bring its own frontend" "$? $(grep -c 'is not an allowed gateway source' "$own.log" | sed 's/[1-9][0-9]*/yes/')" "1 yes"
+  # A sleeping deployment in both, with one variable that differs.
+  local at value said before
+  for at in "$ns:one" "$other:two"; do
+    value=value-of-${at#*:}-$R
+    kubectl -n "${at%:*}" apply -f - >/dev/null <<Y
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: levels, annotations: {ploceus.dev/replicas: "1"}}
+spec: {replicas: 0, selector: {matchLabels: {a: levels}}, template: {metadata: {labels: {a: levels}}, spec: {containers: [{name: c, image: "registry.k8s.io/pause:3.10", env: [{name: LEVEL, value: $value}]}]}}}
+Y
+  done
+  asleep() { for at in "$ns" "$other"; do kubectl -n "$at" get deploy/levels cm/ploceus-activity -o jsonpath='{.items[0].spec.replicas}{.items[1].data}'; done; }
+  before=$(asleep)
+  said=$($P compare "$ns" "$other")
+  is "compare names a changed variable and not its value" "$(grep -c 'deployment/levels, container c: LEVEL differs' <<<"$said") $(grep -c value-of <<<"$said")" "1 0"
+  is "comparing wakes neither" "$([ "$(asleep)" = "$before" ] && echo same) $(for at in "$ns" "$other"; do kubectl -n "$at" get deploy levels -o jsonpath='{.spec.replicas}'; done)" "same 00"
   $P env delete "$ns" --yes >/dev/null & $P env delete "$other" --yes >/dev/null & wait
 }
 
@@ -276,7 +292,7 @@ mcp() {
   export PLOCEUS_CONFIG=$d/config.yaml # only here: a group has a shell of its own
   serve "$d"
   ask tools/list '{}'
-  is "deleting is not offered" "$(get '.result.tools|map(.name)|join(" ")')" "catalog check environments status explain events logs deploy follow cancel restart wake sleep"
+  is "deleting is not offered" "$(get '.result.tools|map(.name)|join(" ")')" "catalog check environments status compare_environments explain events logs deploy follow cancel restart wake sleep"
   call catalog search hell; local dir; dir=$(get '.repositories[0].dir')
   is "an agent finds the checkout" "$dir" "$d/hello"
   call environments; is "and the environment" "$(get ".environments[]|select(.name==\"$ns\").owner")" alice
@@ -306,7 +322,7 @@ mcp() {
   call logs namespace "$ns" workload none; is "an error says what to do" "$(get .error | grep -c 'status lists')" 1
   exec 3>&- 4<&-; wait "$S"; is "the server ends with its client" $? 0
   serve "$d" --read-only; ask tools/list '{}'
-  is "read-only lists only tools that read" "$(get '.result.tools|map(select(.annotations.readOnlyHint|not))|length') $(get '.result.tools|length')" "0 7"
+  is "read-only lists only tools that read" "$(get '.result.tools|map(select(.annotations.readOnlyHint|not))|length') $(get '.result.tools|length')" "0 8"
   call sleep namespace "$ns"; is "and refuses the others" "$(get .error | grep -c 'only reads') $(replicas "$ns")" "1 hello=1 "
   exec 3>&- 4<&-; wait "$S"
   mkdir "$d/stuck"; printf 'name: stuck\ndeploy:\n  - kubectl apply -f k8s.yaml\n' > "$d/stuck/ploceus.yaml"
@@ -1654,7 +1670,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=100 fetch=6 jobs=28 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=100 fetch=6 jobs=28 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
