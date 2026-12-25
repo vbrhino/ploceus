@@ -747,6 +747,32 @@ const onLaptop = stillOffered.filter(b => !["Share", "Clean up"].includes(b));
 assert.deepEqual(offers(false, undefined, true), onLaptop, "closed, on a laptop");
 assert(["Sleep", "Cancel, back to sleep"].every(b => offers(false, undefined, false, false).includes(b)), "open, what sleeps and what waits");
 assert.deepEqual(offers(false, undefined, true, false), onLaptop, "closed while it waits");
+// Catches: an environment that can't expire looks like any other, or has no way out; "Extend" for who may not change it,
+// where it doesn't help, or twice next to the one of the band; and a period that it promises and never keeps.
+const stuckEnv = more => {
+  Object.assign(rights.state, { cluster: true, envs: [{ name: "a", may: ["change"], sleepAfter: "8h", deleteAfter: "7d", cantExpire: "it has no record", ...more }], view: { workloads: [] } });
+  delete spot.nshead.dataset.stamp;
+  delete spot.ending.dataset.stamp;
+  rights.drawHead("a");
+  rights.drawEnding("a");
+  return [...texts(spot.nshead), ...texts(spot.ending), rights.lifetime(rights.state.envs[0])].join("|");
+};
+const count = (text, what) => text.split("|").filter(t => t === what).length;
+let drawnStuck = stuckEnv({});
+assert.deepEqual([count(drawnStuck, "Can't expire"), count(drawnStuck, "Extend")], [1, 1], drawnStuck);
+assert(drawnStuck.includes("Because it has no record") && drawnStuck.endsWith("Can't expire: it has no record."), drawnStuck);
+assert.equal(count(stuckEnv({ may: [] }), "Extend"), 0);
+assert.equal(count(stuckEnv({ noExtend: true }), "Extend"), 0);
+drawnStuck = stuckEnv({ deleteAt: "2099-01-01T00:00:00Z", volumes: 0, later: true });
+assert.equal(count(drawnStuck, "Extend"), 1, drawnStuck);
+// Catches: a date that the policy doesn't give reads like any other.
+assert(drawnStuck.includes("later than the policy gives") && !stuckEnv({ deleteAt: "2099-01-01T00:00:00Z", volumes: 0 }).includes("later than"), drawnStuck);
+assert(!stuckEnv({ cantExpire: undefined }).includes("Can't expire"));
+// Catches: a demo that shows no environment that can't expire, or where "Extend" leaves it so.
+const spiked = async () => (await ask("environments")).filter(e => e.cantExpire).map(e => e.name);
+assert.deepEqual(await spiked(), ["sam-spike"]);
+await ask("environments/sam-spike", { action: "extend" });
+assert.deepEqual(await spiked(), []);
 // Catches: a clean-up of which the page says nothing, "Open" before it is clean, for who may not or where it is refused,
 // a second clean-up offered, and a name of a repository that isn't in the catalog shown.
 const shownFor = (env, cluster = true) => {
@@ -1158,7 +1184,7 @@ const waitingFor = (me, answers) => {
   const nodes = {}, sent = [], closed = [];
   let drawer = [];
   const page = vm.createContext({
-    state: { cluster: true, me }, rule: {}, el: element, clearTimeout() {}, setTimeout: () => 0,
+    state: { cluster: true, me, envs: [] }, rule: {}, el: element, clearTimeout() {}, setTimeout: () => 0,
     button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
     panelHead: title => element("h1", { textContent: title }), closePanel: () => { closed.push("closed"); delete nodes.drawer.dataset.panel; },
     $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {}, close() {}, replaceChildren: (...all) => { drawer = all; } }),
@@ -1255,7 +1281,10 @@ for (const name of odd) {
   await wp.page.requests();
   assert.equal(isolated(wp.panel(), name), 2, "who waits and everybody else");
   assert(wp.said().includes(`${name}|Account number 666, team blue`), wp.said());
+  wp.page.state.envs = [{ name: "old", team: "blue", cantExpire: "it has no record" }, { name: "fine", team: "blue" }, { name: "other", team: "red", cantExpire: "it has no record" }];
   const teams = vm.runInContext("panels.teams()", wp.page);
+  // Catches: a panel of the teams that says nothing of one that can't expire, or names it under another team.
+  assert.equal(teams.flatMap(texts).filter(t => / can't expire: /.test(t)).join("|"), "old can't expire: it has no record.");
   assert.equal(isolated(teams, name), 1, "a member of a team");
   assert(teams.flatMap(texts).includes(`\u2068${name.replace(/[\u2066\u2069]/g, "")}\u2069, number 666`), "in a choice");
   sharedWith = [{ key: "s", name }];

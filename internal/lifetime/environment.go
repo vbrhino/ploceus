@@ -352,13 +352,28 @@ func List(out io.Writer) error {
 	}
 	ends, err := Deletions(k, p, envs)
 	for _, n := range envs {
-		name, warning := n.Metadata.Name, ""
-		if at, ok := ends[name]; ok {
-			warning = fmt.Sprintf("\twill be deleted after %s; to keep it: ploceus env extend %s", at.Local().Format("2006-01-02 15:04"), name)
-		}
-		fmt.Fprintf(out, "%s\towner=%s%s\n", name, n.Metadata.Labels[kube.OwnerLabel], warning)
+		name := n.Metadata.Name
+		fmt.Fprintf(out, "%s\towner=%s%s\n", name, n.Metadata.Labels[kube.OwnerLabel], ends[name].warning(name))
 	}
 	return err
+}
+
+// warning is what "env list" adds about an environment: its announced deletion, and why it can't expire.
+func (o Outlook) warning(ns string) string {
+	text := ""
+	if !o.At.IsZero() {
+		text = fmt.Sprintf("\twill be deleted after %s; to keep it: ploceus env extend %s", o.At.Local().Format("2006-01-02 15:04"), ns)
+		if o.Later {
+			text += " (later than the policy gives)"
+		}
+	}
+	if o.Stays != "" {
+		text += "\tcan't expire: " + o.Stays
+		if !o.NoExtend {
+			text += "; to end that: ploceus env extend " + ns
+		}
+	}
+	return text
 }
 
 func leftOut(o map[string]any, key string) map[string]any {

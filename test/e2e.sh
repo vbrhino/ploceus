@@ -421,6 +421,18 @@ expiry() {
   sed 's#https://127.0.0.1:16443#https://cluster.example.com#' ".state/$broken.yaml" > ".state/remote-$R.yaml"
   grep -q 'refusing non-local' <<<"$($P status -n "remote-$R" 2>&1)" && ok "CLI refuses a non-local cluster" || bad "CLI refuses a non-local cluster"
   rm -f ".state/remote-$R.yaml"
+  local ahead=ahead-$R gone=gone-$R fixed=fixed-$R n listing
+  for n in "$ahead" "$gone" "$fixed"; do $P env create "$n" --owner alice >/dev/null; done; janitors_ended
+  idle_since "$ahead" "$(jq -nr 'now + 7200 | todate')"
+  kubectl -n "$gone" delete cm ploceus-activity >/dev/null
+  kubectl -n "$fixed" patch cm ploceus-activity --type=merge -p '{"immutable":true,"data":{"last":"2020-01-01T00:00:00Z"}}' >/dev/null
+  run_janitor "stuck-$R" nobody; listing=$($P env list)
+  # stays <namespace> <why>: it is there, nothing was announced, and "env list" says why it can't expire.
+  stays() { echo "$(kubectl get ns "$1" -o jsonpath='{.status.phase}')$(delete_at "$1" 2>/dev/null)$(grep "^$1" <<<"$listing" | grep -c "can't expire: $2")"; }
+  is "a last use two hours ahead never deletes, and env list says why" "$(stays "$ahead" "its last use is more than an hour ahead")" Active1
+  is "a record that is gone never deletes, and env list says why" "$(stays "$gone" "it has no record of its last use")" Active1
+  is "an old record that can't be changed never deletes, and env list says why" "$(stays "$fixed" "its record of use can't be changed")" Active1
+  for n in "$ahead" "$gone" "$fixed"; do $P env delete "$n" --yes >/dev/null & done; wait
   local reply; reply=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
     '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
     "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"wake\",\"arguments\":{\"namespace\":\"$broken\"}}}" | $P mcp)
@@ -1115,6 +1127,10 @@ Y
   until_is "wake through the server" "kubectl -n $ns get deploy web -o jsonpath={.spec.replicas}" 1 60
   announced "$ns" "$(jq -nr 'now | todate')" "$(jq -nr 'now + 86400 | todate')"
   is "extend through the server calls off a deletion" "$(post '{"action":"extend"}') $(delete_at "$ns")" "200 "
+  kubectl -n "$ns" patch cm ploceus-activity --type=merge -p '{"immutable":true}' >/dev/null
+  local stuck; for _ in $(seq 20); do stuck=$(got "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").cantExpire"); [ "$stuck" != null ] && break; sleep 1; done
+  is "the server says that a record that can't be changed keeps an environment, and extend ends that" \
+    "$stuck|$(post '{"action":"extend"}') $(kubectl -n "$ns" get cm ploceus-activity -o jsonpath='{.immutable}')$(got "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").cantExpire")" "its record of use can't be changed|200 null"
   is "what needs a laptop says so" "$(post '{"action":"connect"}')$(post '{"action":"disconnect"}')" 409409
 
   audited() { $P audit -n "$ns" --since 1h; }
@@ -2091,7 +2107,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=129 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=20 expiry=23 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=130 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

@@ -63,6 +63,7 @@ type environment struct {
 	Owner      string `json:"owner"`
 	Persistent bool   `json:"persistent" doc:"never sleeps and is never deleted"`
 	DeleteAt   string `json:"delete_at" doc:"empty unless announced"`
+	CantExpire string `json:"cant_expire,omitempty" doc:"why it is never deleted by itself, although nobody decided that"`
 }
 
 type statusAnswer struct {
@@ -220,7 +221,7 @@ func environments(nothing) (environmentsAnswer, error) {
 	k.Steady = true
 	all, err := view.Environments(k)
 	for _, e := range all {
-		a.Environments = append(a.Environments, environment{e.Name, e.Owner, e.Persistent, e.DeleteAt})
+		a.Environments = append(a.Environments, environment{e.Name, e.Owner, e.Persistent, e.DeleteAt, e.CantExpire})
 	}
 	return a, err
 }

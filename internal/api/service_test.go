@@ -20,22 +20,27 @@ func TestListAndUIShowAnAnnouncedDeletion(t *testing.T) {
 		n     kube.Namespace
 		data  map[string]string
 		shown bool
+		stays string // why the list says that it can't expire
 	}{
-		"announced":     {kubetest.Aged(nil, nil), map[string]string{"last": kubetest.Stamp(last), kube.DeleteAtKey: kubetest.Stamp(at)}, true},
-		"not announced": {kubetest.Aged(nil, nil), map[string]string{"last": kubetest.Stamp(last)}, false},
-		"out of date":   {kubetest.Aged(nil, nil), map[string]string{"last": kubetest.Stamp(time.Now()), kube.DeleteAtKey: kubetest.Stamp(at)}, false},
-		"kept":          {kubetest.Aged(map[string]string{kube.KeepLabel: "true"}, nil), map[string]string{"last": kubetest.Stamp(last), kube.DeleteAtKey: kubetest.Stamp(at)}, false},
-		"unreadable":    {kubetest.Aged(nil, nil), map[string]string{"last": kubetest.Stamp(last), kube.DeleteAtKey: "<b>"}, false},
+		"announced":     {kubetest.Aged(nil, nil), map[string]string{"last": kubetest.Stamp(last), kube.DeleteAtKey: kubetest.Stamp(at)}, true, ""},
+		"not announced": {kubetest.Aged(nil, nil), map[string]string{"last": kubetest.Stamp(last)}, false, ""},
+		"out of date":   {kubetest.Aged(nil, nil), map[string]string{"last": kubetest.Stamp(time.Now()), kube.DeleteAtKey: kubetest.Stamp(at)}, false, ""},
+		"kept":          {kubetest.Aged(map[string]string{kube.KeepLabel: "true"}, nil), map[string]string{"last": kubetest.Stamp(last), kube.DeleteAtKey: kubetest.Stamp(at)}, false, ""},
+		"unreadable":    {kubetest.Aged(nil, nil), map[string]string{"last": kubetest.Stamp(last), kube.DeleteAtKey: "<b>"}, false, "the time of its announced deletion can't be read"},
 	} {
 		kubetest.Expiring(t, c.n, "true", c.data)
 		var out strings.Builder
-		if err := lifetime.List(&out); err != nil || strings.Contains(out.String(), "ploceus env extend alpha") != c.shown || !strings.HasPrefix(out.String(), "alpha\t") {
+		if err := lifetime.List(&out); err != nil || strings.Contains(out.String(), "will be deleted after") != c.shown ||
+			strings.Contains(out.String(), "can't expire: "+c.stays) != (c.stays != "") || !strings.HasPrefix(out.String(), "alpha\t") {
 			t.Errorf("%s: err %v, list %q", name, err, out.String())
 		}
 		res := ask(signed(&Service{}), "GET", "/api/environments", "")
 		var got []view.Summary
 		if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || len(got) != 1 {
 			t.Fatalf("%s: %v %s", name, err, res.Body)
+		}
+		if got[0].CantExpire != c.stays {
+			t.Errorf("%s: can't expire %q", name, got[0].CantExpire)
 		}
 		if c.shown && (got[0].DeleteAt != kubetest.Stamp(at) || got[0].Volumes != 2) || !c.shown && got[0].DeleteAt != "" {
 			t.Errorf("%s: %+v", name, got[0])

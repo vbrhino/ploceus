@@ -768,6 +768,19 @@ A StatefulSet that was just put to sleep wakes once its old pod has stopped, or 
 
 An environment sleeps after 8 hours without use, and is deleted with its volumes after 7 days asleep. The date is announced 3 days ahead, in the UI and in `ploceus env list`. Any use of the environment calls it off.
 
+### Can't expire
+
+When nobody can tell how long an environment has been unused, it is never deleted by itself. The page, `ploceus env list` and MCP then say that it can't expire, and why, although nobody decided to keep it. An announced deletion is shown with its date as well, and says when that is later than the policy gives.
+
+| Why | Way out |
+|---|---|
+| it has no record of its last use (the ConfigMap `ploceus-activity`), or that record or the date of its deletion can't be read | "Extend", or `ploceus env extend demo` |
+| its last use is more than an hour ahead of the clock | the same; the next use ends it too, and so does time catching up |
+| its record of use can't be changed (`immutable`), and no deletion is announced | the same: the record is made anew |
+| its own times can't be read | a cluster admin corrects or removes the annotations `ploceus.dev/sleep-after` and `ploceus.dev/delete-after` of the Namespace |
+
+"Extend" is for who may change the environment. From a laptop it does what the credentials there allow, and says so when that isn't enough. Who sets the clock of a machine more than an hour ahead sees its environments as can't expire until the next use.
+
 ### Close an environment
 
 A closed environment stays as it is: nobody of it makes or changes anything until it is open again. A cluster admin closes and opens it; any value of the label closes. On the server, its owner or an admin of its team can close it too, by [cleaning it up](#clean-up-an-environment).

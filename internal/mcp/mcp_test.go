@@ -870,3 +870,12 @@ func TestComparingEnvironments(t *testing.T) {
 		}
 	}
 }
+
+// Catches: a list that shows an agent an environment that is never deleted as any other.
+func TestTheListSaysThatAnEnvironmentCantExpire(t *testing.T) {
+	kubetest.Expiring(t, kubetest.Aged(nil, nil), "true", map[string]string{"last": "nonsense"})
+	a, err := environments(nothing{})
+	if err != nil || len(a.Environments) != 1 || a.Environments[0].CantExpire == "" {
+		t.Errorf("%v %+v", err, a)
+	}
+}

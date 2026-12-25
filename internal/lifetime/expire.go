@@ -12,9 +12,14 @@ import (
 )
 
 type activityMap struct {
-	Metadata struct{ Namespace, ResourceVersion string }
-	Data     map[string]string
+	Metadata  struct{ Namespace, ResourceVersion string }
+	Data      map[string]string
+	Immutable bool
 }
+
+// A use stamped by a clock that is at most this far ahead still counts. Further ahead would keep an environment for ever
+// without anybody having decided that.
+const clockSlack = time.Hour
 
 // lifetime is what decides about sleeping and deleting. A zero deleteAt means that deletion was not announced.
 type lifetime struct {
@@ -41,13 +46,16 @@ func (l lifetime) announced() bool {
 	return !l.kept && !l.deleteAt.IsZero() && !l.deleteAt.Before(l.last.Add(l.announceAfter+l.warning))
 }
 
+// ahead tells whether the last use lies too far in the future to say how long ago it was.
+func (l lifetime) ahead(now time.Time) bool { return l.last.After(now.Add(clockSlack)) }
+
 type verdict struct {
 	sleep, delete, withdraw bool
 	announce                time.Time
 }
 
 func (l lifetime) next(now time.Time) verdict {
-	if l.kept {
+	if l.kept || l.ahead(now) {
 		return verdict{}
 	}
 	idle := now.Sub(l.last)
@@ -71,6 +79,10 @@ func tend(out io.Writer, k kube.Cluster, p Policy, n kube.Namespace) error {
 	l, err := readLifetime(p, n, cm.Data)
 	if err != nil {
 		return err
+	}
+	if l.ahead(time.Now()) {
+		fmt.Fprintf(out, "keep %s: %s\n", k.NS, aheadWhy)
+		return nil
 	}
 	s, idle := l.next(time.Now()), time.Since(l.last).Round(time.Second)
 	if s.delete {
@@ -133,23 +145,96 @@ func setDeleteAt(k kube.Cluster, cm activityMap, at any) error {
 	return err
 }
 
-// Deletions returns when each announced environment will be deleted.
-func Deletions(k kube.Cluster, p Policy, envs []kube.Namespace) (map[string]time.Time, error) {
+// The reasons are our own words: what a record says can be written by people in the environment.
+const (
+	aheadWhy     = "its last use is more than an hour ahead of the clock"
+	missingWhy   = "it has no record of its last use"
+	lastWhy      = "the time of its last use can't be read"
+	announcedWhy = "the time of its announced deletion can't be read"
+	fixedWhy     = "its record of use can't be changed"
+	timesWhy     = "its own times can't be read; a cluster admin sets them again"
+)
+
+// Outlook is what the janitor will do about deleting one environment.
+type Outlook struct {
+	At       time.Time // of the announced deletion; zero when none is
+	Later    bool      // At is later than the policy gives
+	Stays    string    // why it can't expire; empty when it can, or when somebody decided that it stays
+	NoExtend bool      // extending doesn't end that
+}
+
+// outlook judges one environment by the same reading as next. A nil record is one that isn't there.
+func outlook(p Policy, n kube.Namespace, record *activityMap, now time.Time) Outlook {
+	var data map[string]string
+	if record != nil {
+		data = record.Data
+	}
+	l, err := readLifetime(p, n, data)
+	var o Outlook
+	if err == nil && l.announced() {
+		o.At, o.Later = l.deleteAt, l.deleteAt.After(now.Add(l.warning+clockSlack))
+	}
+	times, wrong := p.Of(n)
+	_, lastErr := time.Parse(time.RFC3339, data["last"])
+	switch {
+	case l.kept:
+	case wrong != nil:
+		o.Stays, o.NoExtend = timesWhy, true
+	case times.SleepAfter == never || times.DeleteAfter == never:
+	case record == nil:
+		if n.Metadata.Labels[kube.ClosedLabel] != kube.Cleaning { // a clean-up is replacing it
+			o.Stays = missingWhy
+		}
+	case lastErr != nil:
+		o.Stays = lastWhy
+	case err != nil:
+		o.Stays = announcedWhy
+	case l.ahead(now):
+		o.Stays = aheadWhy
+	case record.Immutable && !l.announced():
+		o.Stays = fixedWhy
+	}
+	return o
+}
+
+// Deletions returns the outlook of each environment that isn't being deleted. With an error about the clock it holds
+// what could be told without it.
+func Deletions(k kube.Cluster, p Policy, envs []kube.Namespace) (map[string]Outlook, error) {
 	var all struct{ Items []activityMap }
 	if err := k.Get(&all, "configmaps", "--all-namespaces", "--field-selector", "metadata.name="+kube.Activity); err != nil {
 		return nil, err
 	}
-	data := map[string]map[string]string{}
+	records := map[string]*activityMap{}
 	for _, cm := range all.Items {
-		data[cm.Metadata.Namespace] = cm.Data
+		records[cm.Metadata.Namespace] = &cm
 	}
-	found := map[string]time.Time{}
+	now, asked := time.Now(), false
+	var clock error
+	found := map[string]Outlook{}
 	for _, n := range envs {
-		if l, err := readLifetime(p, n, data[n.Metadata.Name]); err == nil && l.announced() {
-			found[n.Metadata.Name] = l.deleteAt
+		if n.Metadata.DeletionTimestamp != nil {
+			continue
 		}
+		name := n.Metadata.Name
+		o := outlook(p, n, records[name], now)
+		// The clock of a laptop can be far behind: what looks ahead by it is judged again by that of the cluster.
+		if (o.Later || o.Stays == aheadWhy) && !asked {
+			asked = true
+			var theirs time.Time
+			if theirs, clock = k.Time(); clock == nil {
+				now = theirs
+			}
+			o = outlook(p, n, records[name], now)
+		}
+		if clock != nil {
+			o.Later = false
+			if o.Stays == aheadWhy {
+				o.Stays = ""
+			}
+		}
+		found[name] = o
 	}
-	return found, nil
+	return found, clock
 }
 
 func Extend(out io.Writer, ns string) error {
@@ -162,18 +247,51 @@ func Extend(out io.Writer, ns string) error {
 
 // ExtendIn extends with a cluster that the caller opened, and so with its time limit.
 func ExtendIn(out io.Writer, k kube.Cluster) error {
-	err := k.Touch()
+	err := renew(k)
 	if kube.RefusedAsClosed(err) { // calling off a deletion goes on there, for who is a cluster admin
 		admin, none := kube.Admin()
 		if none != nil {
 			return fmt.Errorf("environment %s is closed; ask a cluster admin to call off its deletion, or use Extend on the page of the server", k.NS)
 		}
 		k.Config = admin.Config
-		err = k.Touch()
+		err = renew(k)
 	}
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "%s extended: its idle time starts again now\n", k.NS)
 	return nil
+}
+
+// renew records activity, and makes the record anew when there is none or it can't be changed. Stopped halfway there is
+// none, which deletes nothing, and the next time makes it.
+func renew(k kube.Cluster) error {
+	err := k.Touch()
+	if err == nil || kube.RefusedAsClosed(err) {
+		return err
+	}
+	var cm activityMap
+	switch wrong := k.Get(&cm, "configmap", kube.Activity); {
+	case wrong != nil && strings.Contains(wrong.Error(), "NotFound"):
+	case wrong != nil || !cm.Immutable:
+		return err
+	default:
+		if err := k.Drop(kube.Activity); err != nil {
+			return notEnough(k.NS, err)
+		}
+	}
+	_, err = k.Run(nil, "create", "configmap", kube.Activity, "--from-literal=last="+kube.Now())
+	if err != nil && strings.Contains(err.Error(), "already exists") { // made meanwhile
+		return k.Touch()
+	}
+	return notEnough(k.NS, err)
+}
+
+// notEnough says what to do when the key that the caller has doesn't allow to make the record anew.
+func notEnough(ns string, err error) error {
+	// A create says that it is forbidden without the reason in brackets.
+	if err == nil || kube.RefusedAsClosed(err) || !kube.Forbidden(err) && !strings.Contains(err.Error(), "cannot create resource") {
+		return err
+	}
+	return fmt.Errorf("you may not make the record of use of %s anew; ask a cluster admin, or use Extend on the page of the server: %w", ns, err)
 }

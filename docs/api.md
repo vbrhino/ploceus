@@ -180,6 +180,9 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `persistent` | boolean |  |
 | `deleteAt` | string | only when announced |
 | `volumes` | integer | counted only when announced |
+| `later` | boolean | may be left out; the announced date is later than the policy gives |
+| `cantExpire` | string | may be left out; why it is never deleted by itself, although nobody decided that |
+| `noExtend` | boolean | may be left out; extending doesn't end that |
 | `closed` | boolean | nobody in it makes or changes anything until it is open again |
 | `cleanup` | string | may be left out; of a clean-up: cleaning, settling or clean |
 | `left` | string | may be left out; what a clean-up can't take away, once it took long |

@@ -91,6 +91,8 @@ Requests are often missing or wrong. The waker looks every minute at what each c
 
 The **janitor** runs every ten minutes. It puts idle environments to sleep, which sets replicas to zero and keeps the volumes. Deletion takes two steps: it writes down a date, and deletes only when that date passes without any use.
 
+The last use and the date are in the ConfigMap `ploceus-activity`, which people in the environment can write. A record that is missing or unreadable, and a last use more than an hour ahead of the clock, lead to nothing. The page and `ploceus env list` judge by the same function as the janitor and say that such an environment can't expire, as they do of an immutable record with no date in it. A clock that is off by up to an hour counts as use. The server judges by its own clock; a laptop asks that of the cluster when something looks ahead by its own.
+
 When this happens is a policy in the ConfigMap `ploceus-policy`, which only a cluster admin can write. When the janitor can't read it, it does nothing. It reads the policy and the activity again right before it deletes.
 
 ## The audit log

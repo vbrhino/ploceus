@@ -167,6 +167,7 @@ const later = (iso, h) => new Date(new Date(iso).getTime() + h * 36e5).toLocaleS
 const spell = p => p.replace(/^(\d+)([dhm])$/, (_, n, unit) => `${n} ${{ d: "day", h: "hour", m: "minute" }[unit]}${n === "1" ? "" : "s"}`);
 function lifetime(e) {
   if (e?.persistent) return "Never sleeps, never deleted.";
+  if (e?.cantExpire && !e.deleteAt) return `Can't expire: ${e.cantExpire}.`;
   if (!e?.sleepAfter) return "";
   if (e.sleepAfter === "never") return "Never sleeps by itself.";
   return `Sleeps after ${spell(e.sleepAfter)} without use. ` + (e.deleteAfter === "never" ? "Never deleted by itself." : `Deleted after ${spell(e.deleteAfter)} asleep, with a warning first.`);
@@ -307,7 +308,7 @@ const ending = e => new Date(e.deleteAt) < new Date() ? "any moment now" : "on "
 function drawEnding(ns) {
   const here = state.envs.find(e => e.name === ns && e.deleteAt), others = state.envs.filter(e => e.name !== ns && e.deleteAt);
   const title = here && `${ns} will be deleted ${ending(here)}`, change = may(ns, "change");
-  const text = here && `It has not been used for a long time. ${here.volumes ? `Its ${here.volumes === 1 ? "volume" : here.volumes + " volumes"} and all data in ${here.volumes === 1 ? "it" : "them"} will be lost. ` : ""}${change ? "Extend to start its idle time again." : ""}`;
+  const text = here && `It has not been used for a long time. ${here.later ? "That date is later than the policy gives. " : ""}${here.volumes ? `Its ${here.volumes === 1 ? "volume" : here.volumes + " volumes"} and all data in ${here.volumes === 1 ? "it" : "them"} will be lost. ` : ""}${change ? "Extend to start its idle time again." : ""}`;
   const band = $("ending"), stamp = JSON.stringify([title, text, change, others.map(e => [e.name, ending(e)])]);
   if (band.dataset.stamp === stamp) return;
   const focus = state.toEnding === ns ? ns : band.contains(document.activeElement) && document.activeElement.dataset.env;
@@ -363,7 +364,15 @@ function drawHead(ns) {
     info?.cleanedBy ? el("p", { className: "soft", textContent: "Cleaned up " + cleanedBy(info.cleanedBy) }) : "",
     info?.left ? el("p", { className: "why", textContent: "Not clean yet: " + info.left }) : "",
     info?.notOpen ? el("p", { className: "why", textContent: "You can't open it: " + info.notOpen }) : "",
-    asleep ? badge(["", "Sleeping"]) : "", !info?.persistent ? "" : el("span", { className: "pill", textContent: "Kept", title: "Never sleeps and is never deleted automatically" }));
+    asleep ? badge(["", "Sleeping"]) : "", !info?.persistent ? "" : el("span", { className: "pill", textContent: "Kept", title: "Never sleeps and is never deleted automatically" }),
+    ...(info?.cantExpire ? cantExpire(info) : []));
+}
+
+// Why an environment is never deleted although nobody decided that, and the way out, for who may change it. With a date
+// the band above has the button.
+function cantExpire({ name, cantExpire: why, noExtend, deleteAt }) {
+  return [el("span", { className: "pill", textContent: "Can't expire" }), el("p", { className: "why", textContent: "Because " + why }),
+    !noExtend && !deleteAt && may(name, "change") ? button("Extend", "", guarded(async () => { await act(name, { action: "extend" }); await refresh(); }), { "aria-label": "Extend " + name }) : ""];
 }
 
 function drawTree(ns) {
@@ -817,6 +826,7 @@ const panels = {
       return [el("h2", { textContent: t.name }),
         !t.members.some(m => m.role === "admin" && !m.blocked) && el("p", { className: "soft", textContent: "No admin: make somebody one." }),
         rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is in it." }),
+        ...state.envs.filter(e => e.team === t.name && e.cantExpire).map(e => el("p", { className: "why", textContent: `${e.name} can't expire: ${e.cantExpire}.` })),
         outside.length && el("div", { className: "buttons" }, added,
           button("Add as member", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "member", person: p.key, login: p.name }); }), { "aria-label": "Add a member to " + t.name }),
           button("Add as admin", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "admin", person: p.key, login: p.name }); }), { "aria-label": "Add an admin to " + t.name })),

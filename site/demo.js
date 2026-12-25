@@ -40,13 +40,13 @@ const waiting = w => w.ready < w.wanted;
 const names = list => list.map(w => w.name).join(", ");
 
 function newEnv(name, owner, at = Date.now()) {
-  return envs[name] = { name, owner, last: at, persistent: false, deleteAt: 0, repos: {}, deploys: {}, logs: {}, times: {}, workloads: [], components: [], shared: [], linked: false };
+  return envs[name] = { name, owner, last: at, persistent: false, deleteAt: 0, cantExpire: "", repos: {}, deploys: {}, logs: {}, times: {}, workloads: [], components: [], shared: [], linked: false };
 }
 const seconds = ms => (ms / 1000).toFixed(1) + " s";
 const rounded = (ms, to) => Math.round(ms / to) * to;
 // As kube.Remember: the latest first, and a fixed number of them.
 function remember(list, took) { list.unshift(took); list.length = Math.min(list.length, 5); }
-function touch(env) { env.last = Date.now(); env.deleteAt = 0; }
+function touch(env) { env.last = Date.now(); env.deleteAt = 0; env.cantExpire = ""; }
 
 function put(env, name, more, at, startsIn) {
   let w = env.workloads.find(x => x.name === name);
@@ -224,7 +224,7 @@ const yaml = (env, kind, w) => kind === "PersistentVolumeClaim"
   : `apiVersion: apps/v1\nkind: ${kind}\nmetadata:\n  name: ${w.name}\n  namespace: ${env.name}\nspec:\n  replicas: ${w.wanted}\n  selector:\n    matchLabels:\n      app: ${w.name}\n  template:\n    metadata:\n      labels:\n        app: ${w.name}\n    spec:\n      containers:\n      - name: ${w.name}\n        ports:\n        - containerPort: ${w.port}\n        resources:\n          requests:\n            memory: ${w.size}Mi\nstatus:\n  readyReplicas: ${w.ready}\n`;
 
 const summary = e => ({ name: e.name, owner: e.owner, sleepAfter: "8h", deleteAfter: "7d", persistent: e.persistent, closed: false,
-  deleteAt: e.deleteAt ? iso(e.deleteAt) : "", volumes: e.deleteAt ? e.workloads.filter(w => w.kind === "PersistentVolumeClaim").length : 0 });
+  ...(e.cantExpire && { cantExpire: e.cantExpire }), deleteAt: e.deleteAt ? iso(e.deleteAt) : "", volumes: e.deleteAt ? e.workloads.filter(w => w.kind === "PersistentVolumeClaim").length : 0 });
 const shown = w => ({ name: w.name, kind: w.kind, ready: w.ready || 0, wanted: w.wanted ?? 1, asleep: !!w.asleep, infra: !!w.infra, url: w.url || "", repo: w.repo || "", phase: w.phase,
   queued: w.queued || "", waking: !!w.waking, wakes: w.wakes || [], laptop: w.laptop || "", restarts: w.ready && w.restarts || "", noProbe: w.name === "orders-worker" ? w.name : "", trouble: w.trouble && !w.asleep ? { state: "Crashing", reason: `${w.name}-7d9f6c5b8-${w.pod} ${w.trouble}` } : { state: "", reason: "" }, created: iso(w.created), updated: iso(w.updated),
   memory: w.size ? `${w.name} requests ${w.size} MiB${w.infra ? "" : " (set by Ploceus)"}, used up to ${Math.round(w.size * 0.8)} MiB` : "" });
@@ -332,6 +332,9 @@ dev.logs.payments = dev.logs.payments.replace(/==> (\S+) Done\n+$/, `error: ${de
 const old = seed("sam-test", 40 * day, 16 * day, [["reports", "main", 16 * day]]);
 sleep(old);
 old.deleteAt = Date.now() + 2 * day;
+const spike = seed("sam-spike", 60 * day, 30 * day, [["search", "main", 30 * day]]);
+sleep(spike);
+spike.cantExpire = "it has no record of its last use";
 seed("showcase", 90 * day, 2 * day, [["shop", "main", 9 * day], ["search", "main", 12 * day]]).persistent = true;
 
 globalThis.document?.addEventListener("click", e => {

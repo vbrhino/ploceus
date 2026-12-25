@@ -148,33 +148,11 @@ func note(k kube.Cluster, n kube.Namespace, now time.Time) error {
 }
 
 func renewActivity(k kube.Cluster, stamp string) error {
-	if err := drop(k, kube.Activity); err != nil {
+	if err := k.Drop(kube.Activity); err != nil {
 		return err
 	}
 	_, err := k.Run(nil, "create", "configmap", kube.Activity, "--from-literal=last="+stamp)
 	return err
-}
-
-// held is a record that stays although it was deleted.
-type held struct{ name, finalizer string }
-
-func (h held) Error() string { return "configmap " + h.name + " " + kube.Held(h.finalizer) }
-
-// drop deletes a record and doesn't wait for it: whoever was admin there can have held it, and the server may not read
-// all of them. The answer to the deletion is the object while something holds it.
-func drop(k kube.Cluster, name string) error {
-	out, err := k.Run(nil, "delete", "--raw", "/api/v1/namespaces/"+k.NS+"/configmaps/"+name)
-	if err != nil {
-		if strings.Contains(err.Error(), "(NotFound)") {
-			return nil
-		}
-		return err
-	}
-	var o Object
-	if json.Unmarshal([]byte(out), &o) == nil && o.Kind == "ConfigMap" && len(o.Metadata.Finalizers) > 0 {
-		return held{name, o.Metadata.Finalizers[0]}
-	}
-	return nil
 }
 
 // names keeps of the record of a person, who may have forged it, only what can be the name of a repository.
@@ -214,7 +192,7 @@ func records(k kube.Cluster, n kube.Namespace) error {
 		return err
 	}
 	for _, name := range []string{kube.ReposState, kube.DeploysState, kube.InfraState, kube.LeftoversState, kube.TimesState, kube.InfraLock} {
-		if err := drop(k, name); err != nil {
+		if err := k.Drop(name); err != nil {
 			return err
 		}
 	}
@@ -236,7 +214,7 @@ func act(k kube.Cluster, n kube.Namespace, t todo) error {
 	notes, labels := map[string]any{}, map[string]any{}
 	if t.records {
 		err := finish(in, n, notes)
-		if h := (held{}); errors.As(err, &h) {
+		if h := (kube.HeldRecord{}); errors.As(err, &h) {
 			t.left = h.Error()
 		}
 		failed = append(failed, err)

@@ -1,6 +1,9 @@
 package kube
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
 
 const (
 	OwnerLabel       = "ploceus.dev/owner"  // a name to show
@@ -110,3 +113,28 @@ const (
 	SharedNS   = "ploceus-shared"
 	AliasLabel = "ploceus.dev/shared-alias"
 )
+
+// HeldRecord is a ConfigMap that stays although it was deleted.
+type HeldRecord struct{ Name, Finalizer string }
+
+func (h HeldRecord) Error() string { return "configmap " + h.Name + " " + Held(h.Finalizer) }
+
+// Drop deletes a record and doesn't wait for it: whoever was admin there can have held it, and the server may not read
+// all of them. The answer to the deletion is the object while something holds it.
+func (k Cluster) Drop(name string) error {
+	out, err := k.Run(nil, "delete", "--raw", "/api/v1/namespaces/"+k.NS+"/configmaps/"+name)
+	if err != nil {
+		if strings.Contains(err.Error(), "(NotFound)") {
+			return nil
+		}
+		return err
+	}
+	var o struct {
+		Kind     string
+		Metadata struct{ Finalizers []string }
+	}
+	if json.Unmarshal([]byte(out), &o) == nil && o.Kind == "ConfigMap" && len(o.Metadata.Finalizers) > 0 {
+		return HeldRecord{name, o.Metadata.Finalizers[0]}
+	}
+	return nil
+}

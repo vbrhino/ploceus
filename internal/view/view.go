@@ -26,6 +26,9 @@ type Summary struct {
 	Persistent  bool   `json:"persistent"`
 	DeleteAt    string `json:"deleteAt" doc:"only when announced"`
 	Volumes     int    `json:"volumes" doc:"counted only when announced"`
+	Later       bool   `json:"later,omitempty" doc:"the announced date is later than the policy gives"`
+	CantExpire  string `json:"cantExpire,omitempty" doc:"why it is never deleted by itself, although nobody decided that"`
+	NoExtend    bool   `json:"noExtend,omitempty" doc:"extending doesn't end that"`
 	Closed      bool   `json:"closed" doc:"nobody in it makes or changes anything until it is open again"`
 	// Of a clean-up: how far it is, empty of one that a cluster admin closed, what is left of it, and what ran there.
 	Cleanup string   `json:"cleanup,omitempty" doc:"of a clean-up: cleaning, settling or clean"`
@@ -63,8 +66,10 @@ func Environments(k kube.Cluster) ([]Summary, error) {
 		if times, wrong := p.Of(n); wrong == nil {
 			e.SleepAfter, e.DeleteAfter = lifetime.Period(times.SleepAfter), lifetime.Period(times.DeleteAfter)
 		}
-		if at, ok := ends[e.Name]; ok {
-			e.DeleteAt = at.UTC().Format(time.RFC3339)
+		end := ends[e.Name]
+		e.CantExpire, e.NoExtend, e.Later = end.Stays, end.NoExtend, end.Later
+		if !end.At.IsZero() {
+			e.DeleteAt = end.At.UTC().Format(time.RFC3339)
 			var claims struct{ Items []struct{} }
 			// The server may not look into an environment that lacks its RoleBinding; that one says so when it is opened.
 			if wrong := k.In(e.Name).Get(&claims, "persistentvolumeclaims"); !kube.Forbidden(wrong) {
