@@ -84,8 +84,9 @@ type Holder struct {
 
 // Claim makes the Namespace of an environment of the server, or finds the one that this holder may finish. The server
 // writes it once, with kubectl create: of two at once one gets it. The times never change
-// after; person and team only when a global admin gives it away.
-func Claim(k kube.Cluster, ns string, h Holder) (kube.Namespace, error) {
+// after; person and team only when a global admin gives it away. room says why the team of h gets no new one; finishing
+// one that exists doesn't ask it.
+func Claim(k kube.Cluster, ns string, h Holder, room func() error) (kube.Namespace, error) {
 	var n kube.Namespace
 	if !kube.EnvironmentName(ns) || h.Person == "" || h.Team == "" {
 		return n, errors.New("an environment needs a valid name, a person and a team")
@@ -99,6 +100,9 @@ func Claim(k kube.Cluster, ns string, h Holder) (kube.Namespace, error) {
 		case err == nil:
 			return n, mayFinish(n, ns, h)
 		case !strings.Contains(err.Error(), "NotFound"):
+			return n, err
+		}
+		if err := room(); err != nil {
 			return n, err
 		}
 		_, err := k.Run(doc, "create", "-f", "-")

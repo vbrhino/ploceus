@@ -208,6 +208,11 @@ type NoPerson string
 
 func (n NoPerson) Error() string { return string(n) }
 
+// Changed is why something isn't written: what who asks saw holds no more.
+type Changed string
+
+func (c Changed) Error() string { return string(c) }
+
 // NoRight is why something isn't done for want of a right.
 type NoRight string
 

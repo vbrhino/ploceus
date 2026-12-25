@@ -34,6 +34,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/teams/{team}` | `member` | path `team`; body `person`, `login` | [Reach](#reach) | changes, team admin | Make somebody a member of a team; a team admin only who is in it |
 | `POST /api/teams/{team}` | `drop` | path `team`; body `person`, `login` | [Reach](#reach) | changes, team admin | Take somebody out of a team; a team admin only who is in it |
 | `POST /api/teams/{team}` | `remove` | path `team` | empty object | changes, global admin | Remove a team that has no environments |
+| `POST /api/teams/{team}` | `limit` | path `team`; body `environments` (integer) (may be left out), `shown` (object) (may be left out) | empty object | changes, global admin | Set the limits of a team, all of them at once: what is left out has none. 409 when they aren't those that the list showed |
 | `GET /api/catalog` |  |  | list of [Item](#item) | each | Repositories that can be deployed |
 | `GET /api/branches` |  | query `repo` | list of string | laptop, each | Branches of a repository |
 | `GET /api/environments` |  |  | list of [Listed](#listed) | each | The environments that you may see |
@@ -153,6 +154,8 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | Field | Type | |
 |---|---|---|
 | `name` | string |  |
+| `environments` | integer | may be left out; how many it has, those being deleted too |
+| `limits` | [Limits](#limits) | may be left out; left out: no limit |
 | `members` | list of [Teammate](#teammate) | those who are approved, and for who decides about the team those who are blocked, by name |
 
 ### Item
@@ -253,6 +256,13 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `failed` | boolean |  |
 | `next` | integer | give this as from |
 | `text` | string |  |
+
+### Limits
+
+| Field | Type | |
+|---|---|---|
+| `environments` | integer | may be left out; the most environments that the team can have |
+| `unreadable` | boolean | may be left out; a limit was set and can't be read: nothing new, until a global admin sets it anew |
 
 ### Teammate
 

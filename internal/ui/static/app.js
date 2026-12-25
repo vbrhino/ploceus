@@ -816,7 +816,11 @@ const panels = {
     const name = el("input", { ...rule, placeholder: "name of a new team", "aria-label": "Name of the new team" });
     const first = choice("First admin of the new team", approved);
     const make = guarded(async () => { const p = chosen(first); await changeTeam(name.value, { action: "make", person: p.key, login: p.name }); });
+    state.counts = new Map(); // by team, to draw the numbers again without the panel
     const teams = (state.teams || []).flatMap(t => {
+      const count = el("p", {});
+      state.counts.set(t.name, count);
+      drawCount(count, t);
       const rows = t.members.map(m => el("div", { className: "item" }, el("div", {}, el("b", { dir: "auto", textContent: m.name }), el("span", { textContent: m.blocked ? "blocked, " + m.role : m.role })), el("div", { className: "buttons" },
         m.blocked ? "" : m.role === "admin" ? button("Make member", "", guarded(async () => { await changeTeam(t.name, { action: "member", person: m.key, login: m.name }); }), { "aria-label": `Make ${m.name} a member of ${t.name}` })
           : button("Make admin", "", guarded(async () => { await changeTeam(t.name, { action: "admin", person: m.key, login: m.name }); }), { "aria-label": `Make ${m.name} an admin of ${t.name}` }),
@@ -826,6 +830,7 @@ const panels = {
       return [el("h2", { textContent: t.name }),
         !t.members.some(m => m.role === "admin" && !m.blocked) && el("p", { className: "soft", textContent: "No admin: make somebody one." }),
         rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is in it." }),
+        count,
         ...state.envs.filter(e => e.team === t.name && e.cantExpire).map(e => el("p", { className: "why", textContent: `${e.name} can't expire: ${e.cantExpire}.` })),
         outside.length && el("div", { className: "buttons" }, added,
           button("Add as member", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "member", person: p.key, login: p.name }); }), { "aria-label": "Add a member to " + t.name }),
@@ -927,13 +932,26 @@ async function requests() {
   $("asking").textContent = list.length ? `Waiting (${list.length})` : "Waiting";
   $("teaming").hidden = !admin;
   if (!admin && $("drawer").dataset.panel === "teams") closePanel();
-  const stamp = JSON.stringify([list, others, teams, state.said, admin, state.me.adminOf]);
+  // The numbers are drawn in place and stay out of the stamps: a redraw would empty a name that is being typed.
+  const still = teams.map(({ environments, limits, ...team }) => team);
+  state.teams = teams;
+  for (const t of teams) if (state.counts?.has(t.name)) drawCount(state.counts.get(t.name), t);
+  const stamp = JSON.stringify([list, others, still, state.said, admin, state.me.adminOf]);
   if (stamp === state.requestsStamp) return;
-  Object.assign(state, { requests: list, others, teams, requestsStamp: stamp });
+  Object.assign(state, { requests: list, others, requestsStamp: stamp });
   // The teams only for what they show: somebody new who waits mustn't empty a name that is being typed.
-  const shown = JSON.stringify([others, teams, state.said]), open = $("drawer").dataset.panel;
+  const shown = JSON.stringify([others, still, state.said]), open = $("drawer").dataset.panel;
   if (open === "waiting" || open === "teams" && shown !== state.teamsStamp) $("drawer").replaceChildren(...panels[open]());
   state.teamsStamp = shown;
+}
+// How many environments a team has, and of how many it may. A lower limit than it has takes none away.
+function drawCount(at, { environments: has, limits = {} }) {
+  const max = limits.environments, above = has > max;
+  const have = has === undefined ? "Its environments can't be counted now" : max === undefined ? `${has} ${has === 1 ? "environment" : "environments"}` : `${has} of ${max} environments`;
+  const limit = limits.unreadable ? ". Its limits can't be read: it gets nothing new until a global admin sets them anew."
+    : max === undefined ? ", no limit." : has === undefined ? `, its limit is ${max}.` : above ? ": above its limit." : ".";
+  at.textContent = have + limit;
+  at.className = above || limits.unreadable ? "why" : "soft";
 }
 function noRequests() {
   $("asking").hidden = $("teaming").hidden = true;

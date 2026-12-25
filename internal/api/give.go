@@ -96,6 +96,12 @@ func (s *Service) give(ctx context.Context, in inGive) (Output, error) {
 		if err := receives(d, settings.Issuer, in); err != nil {
 			return err
 		}
+		// Within a team the number stays as it is.
+		if n.Metadata.Labels[kube.TeamLabel] != in.Team {
+			if err := room(k, d, in.Team); err != nil {
+				return err
+			}
+		}
 		switch there, err := clean.Reachable(k, in.NS); {
 		case err != nil:
 			return err

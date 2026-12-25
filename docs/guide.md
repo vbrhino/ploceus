@@ -367,7 +367,7 @@ ploceus audit -n demo --since 7d     # one environment, the last week
 | In the log | Not in the log |
 |---|---|
 | when, the name, the action, the environment, the [team](#teams) | secrets, variables, output, why something failed |
-| the repository, workload or Job that the action is about, or the person who asked or was decided about | what can't happen on the server: wrong input, an environment that isn't there, what needs a laptop |
+| the repository, workload or Job that the action is about, the person who asked or was decided about, or the new limit of a team | what can't happen on the server: wrong input, an environment that isn't there, what needs a laptop |
 | `asked`, `done`, `refused` or `failed` | what is done with a key of your own: `deploy`, `kubectl`, the other commands. The audit log of Kubernetes covers that |
 | | what the commands of a repository do in a deploy from the server |
 | | what the janitor and the waker do by themselves |
@@ -377,7 +377,7 @@ ploceus audit -n demo --since 7d     # one environment, the last week
 
 | Entry | Team |
 |---|---|
-| making an environment, approving, a change of a team | the one that the request names |
+| making an environment, approving, a change of a team or of its limits | the one that the request names |
 | refusing or blocking who waits or was refused | the one they asked for |
 | anything else about an environment | the one on its label |
 | giving an environment to somebody | the one that it had, never the one that it goes to; the entry names the person and that team |
@@ -400,6 +400,7 @@ kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-e
 "New environment" on the page of the server asks for a name and one of your [teams](#teams). The environment belongs to whoever signed in, and to that team: its namespace has the labels `ploceus.dev/person` (their key) and `ploceus.dev/team`. `ploceus.dev/owner` is their name, made to fit a label; it is only shown.
 
 - It takes a role in the team; a global admin can pick every team. Anybody else who is in no team makes none.
+- A team at [its limit](#the-number-of-environments) gets no new one.
 - Making one that exists finishes it for the same person and the same team, also after a new name at the provider. Anybody else is refused, also with the same name, and a global admin too. Person, team and times don't change by it.
 - One that was made by `ploceus env create`, or before environments had a person, belongs to nobody. On the server only global admins see and change it, and it doesn't make it again: a cluster admin does.
 - Of two who make the same name at once, one gets it.
@@ -514,6 +515,7 @@ An admin of a team approves and refuses who waits for it on the page, [under "Wa
 |---|---|
 | Approves and refuses who waits for the team | Approves who was refused or asks for no team |
 | Gives, changes and takes the roles of who is in the team | Adds somebody to a team |
+| | Sets [the limit on environments](#the-number-of-environments) |
 | Lists who waits for the team and who has a role in it | Blocks, unblocks, makes and removes teams |
 | | [Appoints and removes global admins](#global-admins) |
 
@@ -530,6 +532,23 @@ An admin of a team approves and refuses who waits for it on the page, [under "Wa
 - A team keeps at least one admin: the last one can't be taken out or made a member. A block can leave it without one, and says so.
 - A team is a ConfigMap `team-<name>` in `ploceus-people`, with an entry for each person.
 - Every change is in the [audit log](#one-address-for-a-team).
+
+### The number of environments
+
+A global admin sets how many [environments](#environments-of-a-person-and-a-team) a team can have, through the [API](api.md): the page has no form for it. From 0 to 1000; without a number there is no limit.
+
+```json
+{"action": "limit", "environments": 5, "shown": {"environments": 3}}
+```
+
+Post it to `/api/teams/<team>`. `shown` is `limits` as [`GET /api/teams`](api.md) gave it, and is left out when it gave none. When the limits changed since then, the answer is 409: look again. Without `environments` the team has no limit.
+
+- Every environment of the team counts: asleep, kept, closed, being cleaned up, one that can't expire, and one that is being deleted until it is gone. Environments without a team count nowhere.
+- At the limit nobody makes a new one in the team or [gives](#give-an-environment-to-somebody) it one, a global admin included. Making one that exists still finishes it.
+- [`GET /api/teams`](api.md) tells whoever is in a team how many environments it has, and its limit.
+- A lower limit deletes and stops nothing. "Teams" shows how many each team has, of how many, and which team is above its limit.
+- `ploceus env create` of a cluster admin is outside the limit.
+- The limits are the entry `limits` of the ConfigMap `team-<name>`. When it can't be read, the team gets no new environment and none is given to it, and an admin of the team keeps none; what exists stays as it is. `ploceus people` names it, and a global admin sets the limits anew.
 
 ### Who may do what
 
@@ -857,6 +876,7 @@ The question first names the Deployments, StatefulSets and Jobs that run there, 
 - **Volumes stay with what is in them, and the new owner can read that.** So do Services, network policies, ConfigMaps and Secrets.
 - An announced deletion is off and the idle time starts again, also when it was clean already.
 - Whether it is kept, whether it sleeps and times of its own stay as they are.
+- A team at [its limit](#the-number-of-environments) is given none from another team; to somebody else within its team it can be given. Refused, nothing is closed.
 - A global admin without a role in the team can't get it, nor can who waits or is blocked. To whom has it in that team already it can't be given: that is "Clean up".
 - One that is being cleaned up or is clean can be given. One that a cluster admin closed can't: a cluster admin opens it first.
 - When the server stops between 1 and 2, or the second write fails, it is closed and still of who had it, and the answer says so: give it again.

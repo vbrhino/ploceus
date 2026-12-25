@@ -629,7 +629,7 @@ const actions = new Set([...app.matchAll(new RegExp(`(?:\\baction: |(?<!\\.)\\b(
 assert(calls > 5 && actions.size > 5, "found too few calls in app.js");
 const last = ["destroy", "delete"];
 for (const action of [...actions].filter(a => !last.includes(a) && a !== "cancel").concat(last.filter(a => actions.has(a)))) {
-  const person = ["approve", "refuse", "block", "unblock", "appoint", "dismiss"].includes(action), team = ["make", "admin", "member", "drop", "remove"].includes(action);
+  const person = ["approve", "refuse", "block", "unblock", "appoint", "dismiss"].includes(action), team = ["make", "admin", "member", "drop", "remove", "limit"].includes(action);
   await ask(person ? "people/0123456789abcdef0123" : team ? "teams/blue" : "environments/showcase", { action, owner: "sam", repo: "search", ref: "", workload: "search", confirm: action === "delete" ? "showcase" : "search" });
   await pass(90, async () => (await ask("jobs")).every(j => !j.running));
 }
@@ -1108,6 +1108,22 @@ await asked_to.submit();
 assert.equal(posted[0].join(" "), 'teams/gone {"action":"remove"}');
 teams_ = [blue, { name: "empty", members: [] }];
 listed_ = async path => path === "people" ? [{ ...waiter, team: "blue" }] : known;
+await adminPage.requests();
+// Catches: a wrong word on the number or the limit of a team, or a team above its limit that doesn't stand out.
+const counted = team => { const at = {}; adminPage.drawCount(at, team); return `${at.className}: ${at.textContent}`; };
+assert.deepEqual([{ environments: 1 }, { environments: 5, limits: { environments: 5 } }, { environments: 7, limits: { environments: 5 } }, { limits: { environments: 5 } }, { environments: 2, limits: { unreadable: true } }].map(counted),
+  ["soft: 1 environment, no limit.", "soft: 5 of 5 environments.", "why: 7 of 5 environments: above its limit.", "soft: Its environments can't be counted now, its limit is 5.",
+    "why: 2 environments. Its limits can't be read: it gets nothing new until a global admin sets them anew."]);
+// Catches: a new number that redraws the panel, which empties a name that is being typed, or one that stays the old one.
+const numbered = n => { teams_ = [{ name: "blue", members: [], environments: n, limits: { environments: 5 } }]; return adminPage.requests(); };
+nodes.drawer.dataset.panel = "teams";
+await numbered(4);
+const before_ = drawer, line = adminPage.state.counts.get("blue");
+listed_ = async path => path === "people" ? [waiter] : known; // somebody new waits as well
+await numbered(6);
+assert.deepEqual([drawer === before_, line.textContent], [true, "6 of 5 environments: above its limit."]);
+nodes.drawer.dataset.panel = "waiting";
+teams_ = [blue, { name: "empty", members: [] }];
 await adminPage.requests();
 // Catches: a panel of teams without its members or a word on a team without an admin, and a button that changes another
 // team, another person or gives another role.

@@ -271,7 +271,7 @@ func TestTheListOfTeams(t *testing.T) {
 		members += `,{"key":"` + name + `","name":"` + name + `","role":"member"}`
 	}
 	members += `,{"key":"hal","name":"hal","role":"admin","blocked":true}`
-	want := `[{"name":"blue","members":[` + members + `]},{"name":"green","members":[]}]` + "\n"
+	want := `[{"name":"blue","environments":0,"members":[` + members + `]},{"name":"green","environments":0,"members":[]}]` + "\n"
 	if res.Code != 200 || res.Body.String() != want {
 		t.Errorf("%d %s", res.Code, res.Body)
 	}

@@ -98,6 +98,12 @@ func storedAs(t *testing.T, d people.Directory) string {
 				entries[key] = `{"role":"` + role + `"}`
 			}
 		}
+		switch limits := team.Limits; {
+		case limits.Unreadable:
+			entries["limits"] = "unreadable"
+		case limits.Environments != nil:
+			entries["limits"] = `{"environments":` + strconv.Itoa(*limits.Environments) + `}`
+		}
 		items = append(items, object("team-"+name, "team", entries))
 	}
 	raw, err := json.Marshal(map[string]any{"items": items})
@@ -183,7 +189,7 @@ func bodyOf(r Route) string {
 		fields = `,"person":"` + keys["member"] + `","login":"member"`
 	case strings.HasPrefix(r.Path, "/api/teams/") && r.Action == people.Make:
 		fields = `,"person":"` + keys["eve"] + `","login":"eve"`
-	case strings.HasPrefix(r.Path, "/api/teams/") && r.Action != people.Remove: // somebody who is in the team
+	case strings.HasPrefix(r.Path, "/api/teams/") && r.Action != people.Remove && r.Action != people.Limit: // somebody who is in the team
 		fields = `,"person":"` + keys["member"] + `","login":"member"`
 	}
 	return `{"action":"` + r.Action + `"` + fields + `}`
@@ -222,7 +228,7 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 		"POST /api/people/{key} unblock": global,
 		"POST /api/people/{key} appoint": global, "POST /api/people/{key} dismiss": global,
 		"POST /api/teams/{team} make": global, "POST /api/teams/{team} admin": teammate, "POST /api/teams/{team} member": teammate,
-		"POST /api/teams/{team} drop": teammate, "POST /api/teams/{team} remove": global,
+		"POST /api/teams/{team} drop": teammate, "POST /api/teams/{team} remove": global, "POST /api/teams/{team} limit": global,
 		// Of the session of a page and of a terminal in turn: the other kind gets 403, see below.
 		"POST /api/terminal": approved, "POST /api/key": approved,
 	}

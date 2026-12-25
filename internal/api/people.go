@@ -277,6 +277,7 @@ func written(noun string, err error) error {
 	var denied people.Denial
 	var barred people.NoRight
 	var absent people.NoPerson
+	var stale people.Changed
 	switch {
 	case errors.As(err, &barred): // who asks lost the right while the request came in
 		return Problem{http.StatusForbidden, err.Error()}
@@ -284,6 +285,8 @@ func written(noun string, err error) error {
 		return Problem{http.StatusNotFound, err.Error()}
 	case errors.As(err, &denied):
 		return Problem{http.StatusBadRequest, err.Error()}
+	case errors.As(err, &stale):
+		return Problem{http.StatusConflict, err.Error()}
 	case err != nil:
 		fmt.Fprintf(os.Stderr, "the %s can't be written: %v\n", noun, err)
 		return Problem{http.StatusServiceUnavailable, "the " + noun + " can't be written down; try again"}

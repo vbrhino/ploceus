@@ -123,7 +123,7 @@ func TestCreateRepeatsOnlyWhatIsForbidden(t *testing.T) {
 // answer that drops the times that an admin gave it, or one that names a command which the API server now refuses.
 func TestAnEnvironmentThatExistsKeepsItsNamespace(t *testing.T) {
 	calls, applied, _ := server(t, `echo '{"metadata":{"name":"alpha","labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice","ploceus.dev/person":"k1","ploceus.dev/team":"blue"},"annotations":{"ploceus.dev/delete-after":"30d","ploceus.dev/sleep-after":"2h"}}}'`, "0", "")
-	n, err := Claim(kube.Cluster{}, "alpha", Holder{Person: "k1", Team: "blue", Owner: "alice-renamed"})
+	n, err := Claim(kube.Cluster{}, "alpha", Holder{Person: "k1", Team: "blue", Owner: "alice-renamed"}, anyRoom)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ esac`
 					}
 				}
 				t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-				n, err := Claim(kube.Cluster{}, "alpha", mine)
+				n, err := Claim(kube.Cluster{}, "alpha", mine, anyRoom)
 				if c.want == "" && (err != nil || n.Metadata.Labels[kube.PersonLabel] != "k1" || n.Metadata.Labels[kube.TeamLabel] != "blue" || n.Metadata.Name != "alpha") {
 					t.Fatalf("%+v %v", n, err)
 				}
@@ -206,7 +206,7 @@ esac`
 func TestAClaimIsForAPersonInATeam(t *testing.T) {
 	calls, _, _ := server(t, absent, "0", "")
 	for _, h := range []Holder{{Team: "blue"}, {Person: "k1"}} {
-		if _, err := Claim(kube.Cluster{}, "alpha", h); err == nil {
+		if _, err := Claim(kube.Cluster{}, "alpha", h, anyRoom); err == nil {
 			t.Errorf("%+v", h)
 		}
 	}
@@ -264,3 +264,5 @@ func TestOnlyAnEnvironmentWithoutAPersonGetsTheAccountDeveloper(t *testing.T) {
 		}
 	}
 }
+
+func anyRoom() error { return nil }

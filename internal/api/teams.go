@@ -17,8 +17,11 @@ import (
 
 // Team is a team with who has a role in it.
 type Team struct {
-	Name    string     `json:"name"`
-	Members []Teammate `json:"members" doc:"those who are approved, and for who decides about the team those who are blocked, by name"`
+	Name string `json:"name"`
+	// Left out when they can't be counted.
+	Environments *int          `json:"environments,omitempty" doc:"how many it has, those being deleted too"`
+	Limits       people.Limits `json:"limits,omitzero" doc:"left out: no limit"`
+	Members      []Teammate    `json:"members" doc:"those who are approved, and for who decides about the team those who are blocked, by name"`
 }
 
 // Teammate is a person in a team.
@@ -75,7 +78,7 @@ func (s *Service) ofATeam(r Route) Route {
 			if r.Right == people.RightPeople && can(ctx, people.RightPeople, at) == nil && can(ctx, people.RightGlobal, at) != nil && !d.Teams[name].Has(person) {
 				return at, "", Problem{http.StatusNotFound, people.NotThere(name)}
 			}
-			if _, known := d.People[person]; !known && r.Action != people.Remove {
+			if _, known := d.People[person]; !known && r.Action != people.Remove && r.Action != people.Limit {
 				return at, "", noSuchPerson
 			}
 			if _, exists := d.Teams[name]; !exists && r.Action != people.Make {
@@ -100,13 +103,18 @@ func (s *Service) teams(ctx context.Context, _ None) ([]Team, error) {
 	if err != nil {
 		return nil, err
 	}
+	inUse := s.inUse(ctx)
 	list := []Team{}
 	for _, name := range d.TeamNames() {
 		at := where{Spot: people.Spot{Team: name}}
 		if can(ctx, people.RightCreate, at) != nil { // who has a role in it
 			continue
 		}
-		team := Team{Name: name, Members: []Teammate{}}
+		team := Team{Name: name, Limits: d.Teams[name].Limits, Members: []Teammate{}}
+		if inUse != nil {
+			n := inUse[name]
+			team.Environments = &n
+		}
 		add := func(roles map[string]string, blocked bool) {
 			for key, role := range roles {
 				if p := d.People[key]; p.Issuer == settings.Issuer {

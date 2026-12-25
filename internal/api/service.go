@@ -92,6 +92,7 @@ func (s *Service) Routes() []Route {
 		route(teamed(people.RightPeople, people.MakeMember, "Make somebody a member of a team; a team admin only who is in it"), s.changeTeam(people.MakeMember)),
 		route(teamed(people.RightPeople, people.Drop, "Take somebody out of a team; a team admin only who is in it"), s.changeTeam(people.Drop)),
 		route(teamed(people.RightGlobal, people.Remove, "Remove a team that has no environments"), s.removeTeam),
+		limitsInTheLog(route(teamed(people.RightGlobal, people.Limit, "Set the limits of a team, all of them at once: what is left out has none. 409 when they aren't those that the list showed"), s.limitTeam)),
 		route(get(people.RightEach, "/api/catalog", "Repositories that can be deployed"), s.catalog),
 		route(onLaptop(get(people.RightEach, "/api/branches", "Branches of a repository")), s.branches),
 		route(get(people.RightEach, "/api/environments", "The environments that you may see"), s.environments),
@@ -530,7 +531,12 @@ func (s *Service) create(ctx context.Context, in inCreate) (Output, error) {
 }
 
 func (s *Service) persist(on bool) func(context.Context, inEnvironment) (Output, error) {
-	return func(_ context.Context, in inEnvironment) (Output, error) {
+	return func(ctx context.Context, in inEnvironment) (Output, error) {
+		if on && s.Laptop == nil {
+			if err := s.mayKeep(ctx, in.NS); err != nil {
+				return Output{}, err
+			}
+		}
 		return output(func(out io.Writer) error {
 			if s.Laptop != nil {
 				return lifetime.Persist(out, in.NS, on)

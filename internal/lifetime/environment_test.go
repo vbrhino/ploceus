@@ -142,7 +142,7 @@ func TestCreateLeavesAClosedOneAlone(t *testing.T) {
 		t.Errorf("create: %v", err)
 	}
 	for person, want := range map[string]string{"k1": said, "k2": "pick another name"} {
-		if _, err := Claim(kube.Cluster{}, "alpha", Holder{Person: person, Team: "blue", Owner: "alice"}); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := Claim(kube.Cluster{}, "alpha", Holder{Person: person, Team: "blue", Owner: "alice"}, anyRoom); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("claim of %s: %v", person, err)
 		}
 	}

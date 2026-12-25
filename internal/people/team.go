@@ -20,7 +20,7 @@ const (
 	TeamAdmin = "admin"
 )
 
-// The actions on a team: to make and to remove one is up to global admins, the rest also to an admin of the team. Those
+// The actions on a team: to make, to remove and to limit one is up to global admins, the rest also to an admin of the team. Those
 // that give a role are named after it.
 const (
 	Make       = "make"
@@ -28,6 +28,7 @@ const (
 	MakeMember = Member
 	Drop       = "drop"
 	Remove     = "remove"
+	Limit      = "limit"
 )
 
 // All is no name of a new team: in the teams of an entry of the catalog it means every team.
@@ -51,6 +52,7 @@ func TeamName(name string) bool { return kube.NamePattern.MatchString(name) }
 type Team struct {
 	Roles   map[string]string // by key, Member or TeamAdmin; only of who is approved
 	Blocked map[string]string // the roles of who is blocked, which count again after an unblock
+	Limits  Limits
 	entries map[string]string // as the object holds them, also those that count for nothing
 	version string
 }
@@ -71,7 +73,17 @@ func (d *Directory) addTeam(o object) {
 		d.skip(o.Metadata.Name, "it is no name of a team")
 		return
 	}
-	d.Teams[name] = Team{Roles: map[string]string{}, Blocked: map[string]string{}, entries: o.Data, version: o.Metadata.ResourceVersion}
+	t := Team{Roles: map[string]string{}, Blocked: map[string]string{}, entries: o.Data, version: o.Metadata.ResourceVersion}
+	if raw, is := o.Data[limitsEntry]; is {
+		limits, err := parseLimits(raw)
+		if err != nil {
+			// Not in unread: that would stop the clean-up of who is blocked or out of the team.
+			d.Problems = append(d.Problems, fmt.Sprintf("configmap %s%s in %s: its limits can't be read, so it gets nothing new: %v", teamPrefix, name, Namespace, err))
+			limits = Limits{Unreadable: true}
+		}
+		t.Limits = limits
+	}
+	d.Teams[name] = t
 }
 
 // countRoles is done once everybody is read: a role counts only for who is approved.
@@ -176,9 +188,11 @@ func (d Directory) leave(key, but string) []Write {
 }
 
 // TeamChange is what an admin does with a team. Key and Login are of the person it is about, as the admin saw them,
-// By the key of the admin, and Issuer the provider that signs in now. A removal is about no person.
+// By the key of the admin, and Issuer the provider that signs in now. A removal is about no person, and nor are limits:
+// Limits are those to set, Shown those that the admin saw.
 type TeamChange struct {
 	Action, Team, Key, Login, By, Issuer string
+	Limits, Shown                        Limits
 	environments                         []string // of the team, read inside the lock: see usedBy
 	going                                bool     // every one of them is being deleted
 }
@@ -188,7 +202,7 @@ type TeamChange struct {
 func (d Directory) mayChange(c TeamChange, t Team) error {
 	a := d.Actor(c.By, c.Issuer)
 	switch {
-	case c.Action == Make || c.Action == Remove:
+	case c.Action == Make || c.Action == Remove || c.Action == Limit:
 		if !May(a, RightGlobal, Spot{}) {
 			return Denial(OnlyAdmins)
 		}
@@ -218,6 +232,8 @@ func planTeam(d Directory, c TeamChange, now time.Time) ([]Write, error) {
 		return nil, Denial("there is no team " + c.Team)
 	case c.Action == Remove:
 		return removeTeam(c, t)
+	case c.Action == Limit:
+		return limitTeam(c, t, now)
 	case c.Action == Make && len(c.environments) > 0:
 		// Only a team that was lost leaves these: with one admin in it again, their owners would be out of it.
 		return nil, Denial(fmt.Sprintf("team %s was lost, but open environments still belong to it: %s; "+

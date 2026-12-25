@@ -116,6 +116,8 @@ func changes(t *testing.T) (map[string]change, func() string) {
 		switch r.Action {
 		case "create":
 			body = `{"action":"create","team":"blue"}`
+		case "limit":
+			body = `{"action":"limit","environments":2}`
 		case "restart":
 			body = `{"action":"restart","workload":"web"}`
 		case "delete", "clean":
@@ -301,6 +303,9 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 			if action == people.Remove {
 				want.What, want.Detail = "", ""
 			}
+			if action == people.Limit {
+				want.What, want.Detail = "environments: 2", ""
+			}
 		}
 		if len(log.entries) != 1 || log.entries[0] != want {
 			t.Errorf("%s: %+v", action, log.entries)
@@ -387,7 +392,9 @@ func TestAnEntryHoldsOnlyWhatIsTagged(t *testing.T) {
 	for _, r := range rows {
 		body := `{"action":"` + r.Action + `"`
 		for name := range fields(r.in) {
-			body += `,"` + name + `":"mark-` + name + `"`
+			if name != "environments" && name != "shown" { // no text
+				body += `,"` + name + `":"mark-` + name + `"`
+			}
 		}
 		same := slices.DeleteFunc(slices.Clone(rows), func(other Route) bool { return other.Path != r.Path })
 		_, c, err := read(same, request("POST", "/api/environments/alpha", strings.NewReader(body+"}")))

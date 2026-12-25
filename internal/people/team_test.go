@@ -43,7 +43,7 @@ func TestARoleCounts(t *testing.T) {
 		t.Error(got)
 	}
 	said := strings.Join(d.Problems, "\n")
-	if len(d.Teams) != 2 || len(d.Problems) != 2 || !strings.Contains(said, Key(GitHub, "6")) || !strings.Contains(said, "colleagues") {
+	if len(d.Teams) != 2 || len(d.Problems) != 3 || !d.Teams["blue"].Limits.Unreadable || !strings.Contains(said, Key(GitHub, "6")) || !strings.Contains(said, "colleagues") {
 		t.Error(d.TeamNames(), said)
 	}
 }

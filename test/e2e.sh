@@ -907,6 +907,44 @@ rights_in_kubernetes() {
   forget "^(plain|member|shared|owner|lead|other|waits)-$R\$"; unteam "$R"
 }
 
+# team_limits <session> <login>: how many environments a team can have; who is named is its admin and no global one. Part
+# of the group of the server, whose functions and variables it uses.
+team_limits() {
+  local lead=$1 cap=e2e-limit-$R a=cap-a-$R b=cap-b-$R next=cap-c-$R
+  teamed "$token" "$cap" make "$lead" "$2" >/dev/null
+  # limit <session> <the rest of the body>: the status.
+  limit() { as_of "$1" "teams/$cap" -d "{\"action\":\"limit\"$2}"; }
+  # capped <session> <environment>: the answer and its status, on one line.
+  capped() { curl -s -w ' %{http_code}' -H "Authorization: Bearer $1" -H 'X-Ploceus: 1' -d "{\"action\":\"create\",\"team\":\"$cap\"}" "$base/api/environments/$2" | tr -d '\n'; }
+  shows() { got "$base/api/teams" | jq -c ".[]|select(.name==\"$cap\")|[.environments,.limits]"; }
+  is "only a global admin sets the limit of a team, and it is in the audit log with the number" \
+    "$(limit "$lead" ',"environments":0') $(limit "$token" ',"environments":1') $(shows) $($P audit --since 1h | grep -c "alice  *limit  .*$cap .*environments: 1 .*done\$")" \
+    '403 200 [0,{"environments":1}] 1'
+  capped "$lead" "$a" > "$T/cap1-$R" & local first=$!
+  capped "$token" "$b" > "$T/cap2-$R" & local second=$!
+  wait "$first" "$second"
+  first=$(tail -c 3 "$T/cap1-$R"); second=$(tail -c 3 "$T/cap2-$R")
+  local won=$a by=$lead; [ "$first" = 200 ] || { won=$b; by=$token; }
+  is "of two who take the last place at once, one gets it" \
+    "$(printf '%s\n' "$first" "$second" | sort | tr '\n' ' ')$(kubectl get ns -l "ploceus.dev/team=$cap" -o name | wc -l | tr -d ' ')" "200 409 1"
+  as_of "$token" "environments/$won" -d '{"action":"sleep"}' >/dev/null
+  is "at the limit an existing one is finished, and one that sleeps counts" \
+    "$(capped "$by" "$won" | tail -c 3) $(capped "$token" "$next" | grep -c 'it has 1, and its limit is 1.* 409$')" "200 1"
+  kubectl -n "$won" create configmap held >/dev/null
+  kubectl -n "$won" patch configmap held --type=merge -p '{"metadata":{"finalizers":["e2e.invalid/hold"]}}' >/dev/null
+  kubectl delete namespace "$won" --wait=false >/dev/null
+  local while_held; while_held=$(capped "$token" "$next" | grep -c "wait, $won is being deleted 409$")
+  kubectl -n "$won" patch configmap held --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null
+  kubectl wait --for=delete "namespace/$won" --timeout=90s >/dev/null
+  is "one that is being deleted counts until it is gone" "$while_held $(capped "$token" "$next" | tail -c 3)" "1 200"
+  kubectl -n ploceus-people patch configmap "team-$cap" --type=merge -p '{"data":{"limits":"no limit"}}' >/dev/null
+  until_is "" shows '[1,{"unreadable":true}]' 20 >/dev/null
+  is "a limit that can't be read gives nothing new, takes nothing away, and is set anew over it" \
+    "$(capped "$token" "cap-d-$R" | grep -c "can't be read.* 409$") $(as_of "$lead" "environments/$next" -d '{"action":"persist"}') $(as_of "$lead" "environments/$next" -d '{"action":"sleep"}') $(limit "$token" ',"environments":2') $(limit "$token" ',"shown":{"unreadable":true}') $(shows)" \
+    '1 409 200 409 200 [1,null]'
+  kubectl delete namespace "$next" --wait=false >/dev/null
+}
+
 # deploy, connect and run with nothing but "ploceus login": of an owner who is no global admin, without a file of the
 # environment. Part of the group of the server, whose functions and variables it uses.
 signed_in_work() {
@@ -982,7 +1020,7 @@ Y
   }
   # unteam <number>: the teams of this script with such a number.
   unteam() {
-    kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|red|jobs)-$1\$" |
+    kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|red|jobs|limit)-$1\$" |
       while read -r name; do kubectl -n ploceus-people delete "$name" >/dev/null; done
   }
   forget '^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia|plain|member|shared|owner|lead|other|waits|pat|sue|rex)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
@@ -1168,6 +1206,7 @@ Y
   is "extend through the server calls off a deletion" "$(post '{"action":"extend"}') $(delete_at "$ns")" "200 "
   kubectl -n "$ns" patch cm ploceus-activity --type=merge -p '{"immutable":true}' >/dev/null
   local stuck; for _ in $(seq 20); do stuck=$(got "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").cantExpire"); [ "$stuck" != null ] && break; sleep 1; done
+  sleep 1 # the time of use counts in seconds: the same one again changes nothing, and so isn't refused
   is "the server says that a record that can't be changed keeps an environment, and extend ends that" \
     "$stuck|$(post '{"action":"extend"}') $(kubectl -n "$ns" get cm ploceus-activity -o jsonpath='{.immutable}')$(got "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").cantExpire")" "its record of use can't be changed|200 null"
   is "what needs a laptop says so" "$(post '{"action":"connect"}')$(post '{"action":"disconnect"}')" 409409
@@ -1290,6 +1329,7 @@ Y
   is "a team with an environment stays, an empty one goes" \
     "$(removal "$blue") $(removal "$green") $(kubectl -n ploceus-people get configmaps "team-$blue" "team-$green" --ignore-not-found -o name)" "400 200 configmap/team-$blue"
   $P env delete "$same" --yes >/dev/null; $P env delete "$race" --yes >/dev/null
+  team_limits "$twins" "gus-$R"
   forget "^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia)-$R\$"; unteam "$R"
   is "the server keeps an environment and lets it go" "$(post '{"action":"persist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')$(post '{"action":"unpersist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')" 200true200
   local people='{"action":"delete","confirm":"ploceus-people"}'
@@ -2146,7 +2186,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=20 expiry=23 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=132 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=20 expiry=23 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=137 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

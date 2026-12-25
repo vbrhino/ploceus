@@ -133,6 +133,8 @@ A team is a ConfigMap `team-<name>` with an entry for each person, by their key,
 
 An environment that the server makes has the labels of its person and its team on the Namespace, which the server makes with `kubectl create`, so of two at once one gets it. Making it again never writes the Namespace. Making one that exists applies the rest, for the same key and team only. The Namespace is made, and a team is removed, under the lock of the changes of people, each on what was just read, so no environment lands in a team that has gone. Waiting for variables comes after the lock is let go. A team stays while any namespace has its label.
 
+The limits of a team are the entry `limits` of its ConfigMap, which one function checks where it is written and where it is read. The server counts the namespaces with the label of the team, asked anew, under that same lock: right before it makes the Namespace of a new environment, and before it gives one to another team. So of two who take the last place, the second counts the first. A limit that can't be read, or a list that fails, gives nothing new and takes nothing away.
+
 A person in the state `blocked` or `refused`, or in one that means nothing, gets no session. Who waits or is approved gets a session: random, and kept as its SHA-256 hash in the ConfigMap of the person in `ploceus-people`. The server reads that list at most every two seconds, and after a change of its own it reads again: an answer to a question from before the change is thrown away.
 
 A command line signs in through a page that is signed in. A session has a purpose: that of a page, a code, or a terminal. Only a page makes a code, only a terminal gets a key.
