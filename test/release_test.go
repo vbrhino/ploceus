@@ -13,15 +13,17 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+type step struct {
+	If, Uses, Run string
+	With          map[string]any
+}
+
 type job struct {
 	If          string
 	Needs       any
 	Environment any
 	Permissions any
-	Steps       []struct {
-		If, Uses, Run string
-		With          map[string]any
-	}
+	Steps       []step
 }
 
 type workflow struct {

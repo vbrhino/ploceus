@@ -7,13 +7,18 @@ Bugs and ideas are welcome as an [issue](https://github.com/vbrhino/ploceus/issu
 ```bash
 ./local/up.sh        # local cluster; run it again to roll out your change
 go test ./...
-./test/e2e.sh        # about five minutes, in namespaces of its own
+./test/e2e.sh        # over twenty minutes, in namespaces of its own
+./test/e2e.sh apps   # one part of it; --parts lists them
 ./test/speed.sh      # deploy and wake within their limits; on a quiet machine
 ./test/load.sh       # fifty environments wake at once; a few minutes, by hand
 go test ./internal/api -update   # writes docs/api.md, after a change of the API
 ```
 
-A pull request runs the same checks, except `test/load.sh`. The end-to-end ones run on the oldest and newest supported Kubernetes. `test/upgrade.sh` comes on top: an upgrade from the version before. That script is for CI; it refuses when there is a local cluster.
+A pull request runs the same checks, except `test/load.sh`. The end-to-end ones run on the oldest and newest supported Kubernetes, every part in a job with a cluster of its own, so they take about a quarter of an hour. `test/upgrade.sh` comes on top: an upgrade from the version before. That script is for CI; it refuses when there is a local cluster.
+
+A commit of `main` that passed all of it in its pull request into `main` isn't checked again in a cluster; the run names the one that proved it.
+
+A new group of checks is a row in the table of `test/e2e.sh`, with its part and its number of checks. A new part also goes into the matrix of `.github/workflows/test.yaml`.
 
 The versions and digests of k3s in `.github/workflows/test.yaml` are raised by hand. The oldest one goes up when Kubernetes, External Secrets or our code needs it.
 

@@ -1,7 +1,55 @@
 #!/usr/bin/env bash
 # End-to-end proof against the local cluster. Independent groups run in parallel, each in its own namespace.
+# Usage: test/e2e.sh [part], all parts without one. test/e2e.sh --parts lists them.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit
+
+# One row for each group: the part that runs it, the number of its checks, and when it runs: "beside" the others;
+# "first" beside them, and those that take turns wait for it; in "turn" with the others that do, while those beside
+# may still run; "alone" after all of them. "all" is in every part.
+table() {
+  cat <<'T'
+apps   service    26 beside
+apps   lifecycle  20 beside
+apps   expiry     23 beside
+apps   infra      15 beside
+apps   pins        8 beside
+apps   shared     13 beside
+apps   wake       12 beside
+apps   laptop      8 beside
+apps   replace    21 beside
+apps   ui         35 beside
+apps   mcp        31 beside
+apps   registry    5 beside
+apps   fetch       6 first
+people people     37 turn
+people teams      24 turn
+server operate    48 turn
+rights rights     13 turn
+rights leaving    12 turn
+server giving     3  turn
+jobs   jobs       32 turn
+jobs   openid      5 alone
+apps   room        5 alone
+server chart       4 alone
+all    cleanup     2 last
+T
+}
+parts() { table | awk '$1!="all" && !seen[$1]++ {print $1}'; }
+# Every group of this script, which is a function that names itself in G, is in the table once.
+wrong=$(
+  table | awk 'seen[$2]++ {print "group " $2 " is in the table twice"}'
+  for g in $(sed -n 's/^  G="\{0,1\}\([a-z_]*\).*/\1/p' test/e2e.sh); do
+    table | awk -v g="$g" '$2==g {found=1} END {if (!found) print "group " g " is in no part"}'
+  done
+)
+[ -z "$wrong" ] || { echo "$wrong" >&2; exit 2; }
+if [ "${1-}" = --parts ]; then parts; exit; fi
+if [ $# -gt 1 ] || { [ $# = 1 ] && ! grep -qxF -- "$1" <<<"$(parts)"; }; then
+  echo "unknown part \"$*\"; the parts are: $(parts | tr '\n' ' ')" >&2; exit 2
+fi
+rows=$(table | awk -v part="${1-}" 'part=="" || $1==part || $1=="all"')
+
 export KUBECONFIG=$PWD/.state/admin.yaml
 P=./ploceus; T=$PWD/.state/test; R=$RANDOM; mkdir -p "$T"
 export PLOCEUS_CONFIG=$T/config-$R.yaml
@@ -740,8 +788,7 @@ Y
   $P env delete "$ns" --yes >/dev/null
 }
 
-# The same rights in Kubernetes: every cell of the table with a real key, both ways. Part of the group of the server,
-# whose functions and variables it uses.
+# The same rights in Kubernetes: every cell of the table with a real key, both ways. Part of the group "rights".
 rights_in_kubernetes() {
   local mine=mine-$R away=away-$R role roles='plain member shared owner lead other global' n=80 pids='' here
   local -a sessions=() keys=()
@@ -802,7 +849,7 @@ rights_in_kubernetes() {
   is "and in that of another team" "$(cells "$away")" "nnn nnn nnn nnn nnn yyy yyy "
   # reaching <kubectl arguments>: a ClusterIP, a headless one and an ExternalName are made; externalIPs, a LoadBalancer
   # and a NodePort are not, neither new nor out of the first one.
-  service() { echo "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"probe\"},\"spec\":{$1,\"ports\":[{\"port\":80}]}}"; }
+  probe_service() { echo "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"probe\"},\"spec\":{$1,\"ports\":[{\"port\":80}]}}"; }
   outward='"externalIPs":["192.0.2.1"]'
   reaching() {
     local spec
@@ -810,7 +857,7 @@ rights_in_kubernetes() {
     fenced "" ploceus-services "$@" create service clusterip headless --clusterip=None --dry-run=server
     fenced "" ploceus-services "$@" create service externalname elsewhere --external-name=example.com --dry-run=server
     for spec in "$outward" '"type":"LoadBalancer"' '"type":"NodePort"'; do
-      service "$spec" | fenced "" ploceus-services "$@" create -f - --dry-run=server
+      probe_service "$spec" | fenced "" ploceus-services "$@" create -f - --dry-run=server
       fenced "" ploceus-services "$@" patch service plain --type=merge -p "{\"spec\":{$spec}}" --dry-run=server
     done
     kubectl "$@" delete service plain >/dev/null
@@ -822,7 +869,7 @@ rights_in_kubernetes() {
   # One from before the rule, here from before its namespace was an environment, with a finalizer as a controller puts.
   local old=older-$R
   kubectl create namespace "$old" >/dev/null
-  service "$outward" | kubectl -n "$old" create -f - >/dev/null
+  probe_service "$outward" | kubectl -n "$old" create -f - >/dev/null
   kubectl -n "$old" patch service probe --type=merge -p '{"metadata":{"finalizers":["e2e.invalid/hold"]}}' >/dev/null
   kubectl label namespace "$old" ploceus.dev/env=true >/dev/null
   wider() { fenced "" ploceus-services -n "$old" patch service probe --type=merge -p '{"spec":{"externalIPs":["192.0.2.1","192.0.2.2"]}}' --dry-run=server; }
@@ -908,7 +955,7 @@ rights_in_kubernetes() {
 }
 
 # team_limits <session> <login>: how many environments a team can have; who is named is its admin and no global one. Part
-# of the group of the server, whose functions and variables it uses.
+# of the group "teams".
 team_limits() {
   local lead=$1 cap=e2e-limit-$R a=cap-a-$R b=cap-b-$R next=cap-c-$R
   teamed "$token" "$cap" make "$lead" "$2" >/dev/null
@@ -946,7 +993,7 @@ team_limits() {
 }
 
 # deploy, connect and run with nothing but "ploceus login": of an owner who is no global admin, without a file of the
-# environment. Part of the group of the server, whose functions and variables it uses.
+# environment. Part of the group "rights".
 signed_in_work() {
   local from=$home hals=$1 ns=$2 src=$T/own-src-$R lout=$T/own-login-$R.log out=$T/own-deploy-$R.log
   local home=$T/own-$R lport lpid address challenge key ended cpid
@@ -985,22 +1032,16 @@ Y
   PLOCEUS_HOME=$home $P logout >/dev/null 2>&1
 }
 
-# The server in the cluster, opened as an invited person does it: every check through it also proves their key.
-server() {
-  G=server; local ns=srv-$R person=alice-$R home=$T/home-$R port pid base token start back
+# What the groups of the server set up. Nothing in it is a check: it would count once for every group.
+server_setup() {
+  ns=srv-$G-$R person=alice-$G-$R home=$T/home-$G-$R blue=e2e-blue-$R green=e2e-green-$R
+  create="{\"action\":\"create\",\"team\":\"$blue\"}"
   as() { local key=$1; shift; kubectl --kubeconfig "$key" auth can-i "$@" 2>/dev/null; }
   server_can() { kubectl auth can-i "$1" "$2" -n "$3" --as=system:serviceaccount:ploceus-system:server 2>/dev/null; }
   $P env create "$ns" --owner alice >/dev/null || bad "env create"
-  kubectl -n "$ns" apply -f - >/dev/null <<'Y'
-apiVersion: apps/v1
-kind: Deployment
-metadata: {name: web}
-spec: {selector: {matchLabels: {a: web}}, template: {metadata: {labels: {a: web}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sh, -c, "echo up; sleep 99999"], env: [{name: TOKEN, value: not-for-the-page}]}]}}}
-Y
-  mkdir -p "$home"; $P server invite "$person" > "$home/server_key.yaml"
-  is "an invitation is written" "$?$(jq -r .kind "$home/server_key.yaml")" 0Config
+  mkdir -p "$home"; $P server invite "$person" > "$home/server_key.yaml"; invited=$?
   port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'); base=http://127.0.0.1:$port
-  PLOCEUS_HOME=$home $P ui --cluster --addr "127.0.0.1:$port" > "$T/server-$R.log" 2>&1 & pid=$!
+  PLOCEUS_HOME=$home $P ui --cluster --addr "127.0.0.1:$port" > "$T/server-$G-$R.log" 2>&1 & pid=$!
   post() { got -o "$T/server-$R.reply" -w '%{http_code}' -H 'X-Ploceus: 1' -d "$1" "$base/api/environments/${2:-$ns}"; }
   # Really asked of the API server, as the server: "auth can-i" doesn't know admission. Only a refusal by the policy is "no".
   tried() {
@@ -1009,10 +1050,6 @@ Y
   }
   namespace() { echo "{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"new-$R\",\"labels\":{$1}}}" | tried create -f -; }
   gives() { tried -n "$1" create rolebinding probe --clusterrole="$2" --serviceaccount="$3"; }
-  until_is "the page is served and says where it runs" "echo \"\$(curl -s $base/ | grep -c '<title>Ploceus') \$(curl -s $base/api/place | jq -r .cluster)\"" "1 true"
-  is "a call with a time limit in the pod reaches the API server" "$(kubectl -n ploceus-system exec server-0 -- sh -c 'KUBECONFIG=$PLOCEUS_KUBECONFIG kubectl --request-timeout=8s get namespace ploceus-system -o name')" namespace/ploceus-system
-  is "an invited person can't read who is approved" "$(as "$home/server_key.yaml" get configmaps -n ploceus-people)" no
-  is "without a session the server says nothing" "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/environments")" 401
   # forget <pattern>: the people with such a login, as the stand-in was told it.
   forget() {
     kubectl -n ploceus-people get configmaps -o json | jq -r --arg p "$1" '.items[]|select((.data.login//"")|test($p)).metadata.name' |
@@ -1024,12 +1061,90 @@ Y
       while read -r name; do kubectl -n ploceus-people delete "$name" >/dev/null; done
   }
   forget '^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia|plain|member|shared|owner|lead|other|waits|pat|sue|rex)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
-  # New accounts with numbers of this run: they are removed again, so that the list of who waits never fills up.
-  local eve=66$R bob=67$R eves bobs
   # as_of <session> <path> [curl arguments]: the status of what that session asks.
   as_of() { local s=$1 path=$2; shift 2; curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $s" -H 'X-Ploceus: 1' "$@" "$base/api/$path"; }
   # listed <session>: the names of the environments in its list.
   listed() { curl -s -H "Authorization: Bearer $1" "$base/api/environments" | jq -r '.[].name' | sort | tr '\n' ' '; }
+  local i
+  for i in $(seq 60); do [ "$(curl -s "$base/api/place" | jq -r .cluster)" = true ] && break; sleep 1; done
+  start=$(begin "$base"); back=$(approved "$start" alice:1001); token=$(redeem "$base" "$start" "$back" | jq -r .session)
+  [ -n "$token" ] && [ "$token" != null ] || bad "alice can't sign in: $(tail -n 3 "$T/server-$G-$R.log")"
+  # enter <name> <number>: a new sign-in of that account; its session, or why there is none.
+  enter() { local began; began=$(begin "$base"); redeem "$base" "$began" "$(approved "$began" "$1:$2")"; }
+  session() { enter "$1" "$2" | jq -r .session; }
+  # decision <action> <session of the person> <login>: the body and the status of what the admin decides.
+  decision() {
+    local body="{\"action\":\"$1\",\"login\":\"$3\"}"
+    [ "$1" != block ] || body="{\"action\":\"$1\",\"login\":\"$3\",\"confirm\":\"$3\"}"
+    got -w ' %{http_code}' -H 'X-Ploceus: 1' -d "$body" "$base/api/people/${2%%.*}"
+  }
+  free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
+  # grant <challenge>: the code that the page takes to the listener.
+  grant() { curl -s -H "Authorization: Bearer $hals" -H 'X-Ploceus: 1' -d "{\"challenge\":\"$1\"}" "$base/api/terminal" | jq -r .code; }
+  # trade <code> <secret>: the session that they give, or nothing.
+  trade() { curl -s -H 'X-Ploceus: 1' -d "{\"code\":\"$1\",\"secret\":\"$2\"}" "$base/api/terminal/session" | jq -r '.session // empty' 2>/dev/null; }
+  given() { if [ -n "$1" ]; then echo -n "yes "; else echo -n "no "; fi; }
+  # signin: "ploceus login" to its end, with yes said on the page.
+  signin() {
+    lport=$(free_port)
+    PLOCEUS_HOME=$home $P login --no-browser --addr "127.0.0.1:$lport" > "$lout" 2>&1 & lpid=$!
+    until_is "" "grep -c '^http://' $lout" 1 60 >/dev/null
+    address=$(grep '^http://' "$lout"); challenge=$(cut -d/ -f6 <<<"$address")
+    curl -s -o /dev/null "http://127.0.0.1:$(cut -d/ -f7 <<<"$address")/?code=$(grant "$challenge")"
+    wait $lpid
+  }
+  # teamed <session> <team> <action> <session of the person> <login>: the status.
+  teamed() { as_of "$1" "teams/$2" -d "{\"action\":\"$3\",\"person\":\"${4%%.*}\",\"login\":\"$5\"}"; }
+  # labels <environment>: the name shown, the key of its person, and its team.
+  labels() { kubectl get ns "$1" -o json | jq -r '.metadata.labels|"\(."ploceus.dev/owner") \(."ploceus.dev/person") \(."ploceus.dev/team")"'; }
+  # making <session> <environment>: the answer and its status.
+  making() { curl -s -w ' %{http_code}' -H "Authorization: Bearer $1" -H 'X-Ploceus: 1' -d "$create" "$base/api/environments/$2"; }
+  # shared_with <environment>: its annotation.
+  shared_with() { kubectl get ns "$1" -o jsonpath='{.metadata.annotations.ploceus\.dev/shared-with}'; }
+  # account_of <session>: the account that the keys of that person are of.
+  account_of() { echo "system:serviceaccount:ploceus-people:person-${1%%.*}"; }
+  # fenced <account, empty for the cluster admin> <policy> <kubectl arguments>: "yes", "no" when that policy refuses, else
+  # what was said. What a yes gives, such as a token, is not printed.
+  fenced() {
+    local account=$1 policy=$2 said; shift 2
+    said=$(kubectl "$@" ${account:+"--as=$account"} 2>&1) && { echo -n "yes "; return; }
+    if grep -q "ValidatingAdmissionPolicy '$policy' .*denied request" <<<"$said"; then echo -n "no "; else echo -n "$said "; fi
+  }
+  # A closed environment. shutting <account> <kubectl arguments>: "yes", or "no" when the policy on closed ones refuses.
+  shutting() { fenced "$1" ploceus-closed "${@:2}"; }
+  # close <environment>: waits until the API server refuses a write there; only then the others are asked.
+  close() {
+    local who=system:serviceaccount:$1:developer person
+    person=$(kubectl get ns "$1" -o jsonpath='{.metadata.labels.ploceus\.dev/person}')
+    [ -z "$person" ] || who=$(account_of "$person")
+    kubectl label namespace "$1" ploceus.dev/closed=true >/dev/null
+    for _ in $(seq 30); do
+      [ "$(shutting "$who" -n "$1" create configmap waits --dry-run=server)" = "no " ] && return; sleep 1
+    done
+    bad "environment $1 doesn't close"
+  }
+  open_again() { kubectl label namespace "$1" ploceus.dev/closed- >/dev/null; }
+}
+
+# server_teardown [environment]...: what a group of the server leaves behind goes, so the next one is the first again.
+server_teardown() {
+  local at
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  for at in "$ns" "$@"; do $P env delete "$at" --yes >/dev/null; done
+  for at in "$ns" "$@"; do kubectl wait --for=delete "namespace/$at" --timeout=90s >/dev/null 2>&1; done
+  kubectl -n ploceus-people delete serviceaccount "$person" >/dev/null
+}
+
+# Signing in and people, on the server in the cluster: every check through it also proves the key of who is invited.
+people() {
+  G=people; server_setup
+  is "an invitation is written" "$invited$(jq -r .kind "$home/server_key.yaml")" 0Config
+  until_is "the page is served and says where it runs" "echo \"\$(curl -s $base/ | grep -c '<title>Ploceus') \$(curl -s $base/api/place | jq -r .cluster)\"" "1 true"
+  is "a call with a time limit in the pod reaches the API server" "$(kubectl -n ploceus-system exec server-0 -- sh -c 'KUBECONFIG=$PLOCEUS_KUBECONFIG kubectl --request-timeout=8s get namespace ploceus-system -o name')" namespace/ploceus-system
+  is "an invited person can't read who is approved" "$(as "$home/server_key.yaml" get configmaps -n ploceus-people)" no
+  is "without a session the server says nothing" "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/environments")" 401
+  # New accounts with numbers of this run: they are removed again, so that the list of who waits never fills up.
+  local eve=66$R bob=67$R eves bobs
   start=$(begin "$base"); eves=$(redeem "$base" "$start" "$(approved "$start" "eve-$R:$eve")" | jq -r .session)
   is "a stranger can call nothing" "$(as_of "$eves" environments) $(as_of "$eves" jobs) $(as_of "$eves" people)" "403 403 403"
   start=$(begin "$base"); back=$(approved "$start" alice:1001); token=$(redeem "$base" "$start" "$back" | jq -r .session)
@@ -1042,15 +1157,6 @@ Y
   is "and can't approve himself" "$(as_of "$bobs" "people/${bobs%%.*}" -d "$approval")" 403
   is "an admin approves him" "$(as_of "$token" "people/${bobs%%.*}" -d "$approval")" 200
   is "and his session sees the environments, without a new sign-in" "$(as_of "$bobs" environments) $(listed "$bobs")" "200 "
-  # enter <name> <number>: a new sign-in of that account; its session, or why there is none.
-  enter() { local began; began=$(begin "$base"); redeem "$base" "$began" "$(approved "$began" "$1:$2")"; }
-  session() { enter "$1" "$2" | jq -r .session; }
-  # decision <action> <session of the person> <login>: the body and the status of what the admin decides.
-  decision() {
-    local body="{\"action\":\"$1\",\"login\":\"$3\"}"
-    [ "$1" != block ] || body="{\"action\":\"$1\",\"login\":\"$3\",\"confirm\":\"$3\"}"
-    got -w ' %{http_code}' -H 'X-Ploceus: 1' -d "$body" "$base/api/people/${2%%.*}"
-  }
   is "a refusal ends the session, and a sign-in says since when" \
     "$(decision refuse "$eves" "eve-$R" | grep -c ' 200$') $(as_of "$eves" me) $(enter "eve-$R" "$eve" | grep -c '^Your request was refused on 20')" "1 401 1"
   local carol=68$R carols again said
@@ -1071,21 +1177,6 @@ Y
   # A command line signs in: curl plays the page, with the session of hal.
   local hal=73$R hals lport lpid lout=$T/login-$R.log address challenge secret="secret-$R-of-e2e" own tsession code other twice kkey account
   hals=$(session "hal-$R" "$hal"); decision approve "$hals" "hal-$R" >/dev/null; account=person-${hals%%.*}
-  free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
-  # grant <challenge>: the code that the page takes to the listener.
-  grant() { curl -s -H "Authorization: Bearer $hals" -H 'X-Ploceus: 1' -d "{\"challenge\":\"$1\"}" "$base/api/terminal" | jq -r .code; }
-  # trade <code> <secret>: the session that they give, or nothing.
-  trade() { curl -s -H 'X-Ploceus: 1' -d "{\"code\":\"$1\",\"secret\":\"$2\"}" "$base/api/terminal/session" | jq -r '.session // empty' 2>/dev/null; }
-  given() { if [ -n "$1" ]; then echo -n "yes "; else echo -n "no "; fi; }
-  # signin: "ploceus login" to its end, with yes said on the page.
-  signin() {
-    lport=$(free_port)
-    PLOCEUS_HOME=$home $P login --no-browser --addr "127.0.0.1:$lport" > "$lout" 2>&1 & lpid=$!
-    until_is "" "grep -c '^http://' $lout" 1 60 >/dev/null
-    address=$(grep '^http://' "$lout"); challenge=$(cut -d/ -f6 <<<"$address")
-    curl -s -o /dev/null "http://127.0.0.1:$(cut -d/ -f7 <<<"$address")/?code=$(grant "$challenge")"
-    wait $lpid
-  }
   signin; local ended=$?
   is "login shows the code of its address, and after yes of the page it names who signed in" \
     "$ended $(grep -c "shows the code ${challenge:0:4}-${challenge:4:4}:" "$lout") $(grep -c "^signed in as hal-$R until " "$lout")" "0 1 1"
@@ -1157,24 +1248,6 @@ Y
   asked_long_ago "$key"
   session "fay-$R" "70$R" >/dev/null
   is "the next one who asks removes what is over" "$(kubectl -n ploceus-people get cm "person-$key" --ignore-not-found -o name)" ""
-  local blue=e2e-blue-$R green=e2e-green-$R gus=71$R guss me dropped
-  # teamed <session> <team> <action> <session of the person> <login>: the status.
-  teamed() { as_of "$1" "teams/$2" -d "{\"action\":\"$3\",\"person\":\"${4%%.*}\",\"login\":\"$5\"}"; }
-  is "a team is made by a global admin and by nobody else" \
-    "$(teamed "$bobs" "$blue" make "$bobs" "bob-$R") $(teamed "$token" "$blue" make "$token" alice) $(teamed "$token" "$green" make "$bobs" "bob-$R")" "403 200 200"
-  guss=$(session "gus-$R" "$gus")
-  me=$(curl -s -H "Authorization: Bearer $guss" "$base/api/me")
-  is "who waits sees names of teams and nothing else of them, and picks one" \
-    "$(jq -r --arg t "$blue" '"\(keys|join(",")) \(.teams|index($t)!=null)"' <<<"$me") $(as_of "$guss" teams) $(as_of "$guss" me -d "{\"team\":\"$blue\"}") $(curl -s -H "Authorization: Bearer $guss" "$base/api/me" | jq -r .team)" \
-    "login,since,state,teams true 403 200 $blue"
-  # approve_into <team>: the status of an approval of gus that showed this team.
-  approve_into() { as_of "$token" "people/${guss%%.*}" -d "{\"action\":\"approve\",\"login\":\"gus-$R\",\"team\":\"$1\"}"; }
-  is "an approval for another team is refused, the right one makes a member" \
-    "$(approve_into "$green") $(approve_into "$blue") $(kubectl -n ploceus-people get cm "team-$blue" -o json | jq -r --arg k "${guss%%.*}" '.data[$k]|fromjson.role')" "400 200 member"
-  dropped=$(teamed "$token" "$green" drop "$bobs" "bob-$R")
-  said=$(decision block "$bobs" "bob-$R")
-  is "the last admin of a team can't be dropped, and blocking them says so" \
-    "$dropped $(jq -r --arg t "Team $green has no admin now" '[.teams[]?|select(startswith($t))]|length' <<<"${said% *}")" "400 1"
   is "with a key for nothing else" "$(as "$home/server_key.yaml" get pods -n ploceus-system)$(as "$home/server_key.yaml" get secrets -n "$ns")$(as "$home/server_key.yaml" create pods --subresource=portforward -n ploceus-system)" nonono
   is "a developer of an environment can't open the server" "$(as ".state/$ns.yaml" create pods/server-0 --subresource=portforward -n ploceus-system)" no
   # The neighbour first: a pod that reaches nothing would pass too.
@@ -1190,48 +1263,38 @@ Y
   key=$(printf '%s\n%s' "$idp" "$number" | shasum -a 256 | cut -c1-20)
   kubectl -n ploceus-people patch cm admins --type=merge -p "{\"data\":{\"$key\":null}}" >/dev/null
   kubectl -n ploceus-people delete cm "person-$key" >/dev/null
-  kubectl -n "$ns" rollout status deploy/web --timeout=60s >/dev/null
-  until_is "logs through the server" "got $base/api/environments/$ns/logs/web | jq -r .output | grep -c ' up\$'" 1
-  is "restart through the server" "$(post '{"action":"restart","workload":"web"}')" 200
-  is "YAML without the values of variables" "$(got "$base/api/environments/$ns/yaml/Deployment/web" | jq -r .output | grep -c 'name: TOKEN')$(got "$base/api/environments/$ns/yaml/Deployment/web" | grep -c not-for-the-page)" 10
-  post '{"action":"sleep"}' >/dev/null
-  until_is "sleep through the server" "kubectl -n $ns get deploy web -o jsonpath={.spec.replicas}" 0
-  until_is "logs of a service that sleeps say so through the server" "got $base/api/environments/$ns/logs/web" "web sleeps; \"ploceus wake -n $ns\" starts it"
-  # One call, timed: kubectl by itself waits 20 seconds for a pod and then leads to the same answer.
-  local asked=$SECONDS said; said=$($P logs web -n "$ns" 2>&1)
-  is "and on a laptop, at once" "$(grep -c 'web sleeps' <<<"$said") $((SECONDS-asked < 10))" "1 1"
-  post '{"action":"wake"}' >/dev/null
-  until_is "wake through the server" "kubectl -n $ns get deploy web -o jsonpath={.spec.replicas}" 1 60
-  announced "$ns" "$(jq -nr 'now | todate')" "$(jq -nr 'now + 86400 | todate')"
-  is "extend through the server calls off a deletion" "$(post '{"action":"extend"}') $(delete_at "$ns")" "200 "
-  kubectl -n "$ns" patch cm ploceus-activity --type=merge -p '{"immutable":true}' >/dev/null
-  local stuck; for _ in $(seq 20); do stuck=$(got "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").cantExpire"); [ "$stuck" != null ] && break; sleep 1; done
-  sleep 1 # the time of use counts in seconds: the same one again changes nothing, and so isn't refused
-  is "the server says that a record that can't be changed keeps an environment, and extend ends that" \
-    "$stuck|$(post '{"action":"extend"}') $(kubectl -n "$ns" get cm ploceus-activity -o jsonpath='{.immutable}')$(got "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").cantExpire")" "its record of use can't be changed|200 null"
-  is "what needs a laptop says so" "$(post '{"action":"connect"}')$(post '{"action":"disconnect"}')" 409409
+  server_teardown
+  forget "^(eve|bob|carol|dan|fay|hal)-$R\$"
+}
 
-  audited() { $P audit -n "$ns" --since 1h; }
-  post '{"action":"restart","workload":"not-there"}' >/dev/null
-  is "one that failed is there too, without the reason" "$(audited | grep -c 'restart.*not-there  *-  *failed$')" 1
-  is "a developer of an environment can't read the log" "$(as ".state/$ns.yaml" get configmap/ploceus-audit-0 -n ploceus-system)" no
-
-  local made=made-$R env='"ploceus.dev/env":"true"' psa='"pod-security.kubernetes.io/enforce":"baseline"'
-  # Outside $(...): bash 3.2 would brace-expand them.
-  local create="{\"action\":\"create\",\"team\":\"$blue\"}" remove="{\"action\":\"delete\",\"confirm\":\"$made\"}"
-  # labels <environment>: the name shown, the key of its person, and its team.
-  labels() { kubectl get ns "$1" -o json | jq -r '.metadata.labels|"\(."ploceus.dev/owner") \(."ploceus.dev/person") \(."ploceus.dev/team")"'; }
-  is "the server makes an environment, with its variables" "$(post "$create" "$made") $(labels "$made") $(kubectl -n "$made" get secret ploceus-variables -o jsonpath='{.data.DEMO_TOKEN}' | base64 -d)" "200 alice ${token%%.*} $blue dummy-token-from-mock-vault"
-  is "and hands out no key" "$(grep -c 'no credentials were made' "$T/server-$R.reply") $(kubectl -n ploceus-system exec server-0 -- sh -c "ls /tmp/state 2>/dev/null | grep -c $made")" "1 0"
-  $P env create "$made" --owner alice --delete-after 30d >/dev/null || bad "env create"
-  is "and makes it again, with the times an admin gave it" "$(post "$create" "$made") $(labels "$made") $(kubectl get ns "$made" -o jsonpath='{.metadata.annotations.ploceus\.dev/delete-after}')" "200 alice ${token%%.*} $blue 30d"
-  is "a change is in the audit log, with the name that signed in and the team" "$(audited | grep -c 'alice  *[^(]*sleep.*done') $($P audit -n "$made" --since 1h | grep -c "alice  *create  *$made  *$blue  .*done\$")" "1 2"
+# Teams and rights: who sees and changes what.
+teams() {
+  G=teams; server_setup
+  local made=made-$G-$R bobs again said first second
+  # Somebody who is approved and no admin, and another.
+  bobs=$(session "bob-$R" "57$R"); again=$(session "carol-$R" "58$R")
+  decision approve "$bobs" "bob-$R" >/dev/null; decision approve "$again" "carol-$R" >/dev/null
+  local gus=71$R guss me dropped
+  is "a team is made by a global admin and by nobody else" \
+    "$(teamed "$bobs" "$blue" make "$bobs" "bob-$R") $(teamed "$token" "$blue" make "$token" alice) $(teamed "$token" "$green" make "$bobs" "bob-$R")" "403 200 200"
+  guss=$(session "gus-$R" "$gus")
+  me=$(curl -s -H "Authorization: Bearer $guss" "$base/api/me")
+  is "who waits sees names of teams and nothing else of them, and picks one" \
+    "$(jq -r --arg t "$blue" '"\(keys|join(",")) \(.teams|index($t)!=null)"' <<<"$me") $(as_of "$guss" teams) $(as_of "$guss" me -d "{\"team\":\"$blue\"}") $(curl -s -H "Authorization: Bearer $guss" "$base/api/me" | jq -r .team)" \
+    "login,since,state,teams true 403 200 $blue"
+  # approve_into <team>: the status of an approval of gus that showed this team.
+  approve_into() { as_of "$token" "people/${guss%%.*}" -d "{\"action\":\"approve\",\"login\":\"gus-$R\",\"team\":\"$1\"}"; }
+  is "an approval for another team is refused, the right one makes a member" \
+    "$(approve_into "$green") $(approve_into "$blue") $(kubectl -n ploceus-people get cm "team-$blue" -o json | jq -r --arg k "${guss%%.*}" '.data[$k]|fromjson.role')" "400 200 member"
+  dropped=$(teamed "$token" "$green" drop "$bobs" "bob-$R")
+  said=$(decision block "$bobs" "bob-$R")
+  is "the last admin of a team can't be dropped, and blocking them says so" \
+    "$dropped $(jq -r --arg t "Team $green has no admin now" '[.teams[]?|select(startswith($t))]|length' <<<"${said% *}")" "400 1"
+  [ "$(post "$create" "$made")" = 200 ] || bad "the server makes $made: $(cat "$T/server-$R.reply")"
   # Two accounts with one name, both members of one team: gus, and another number.
   local twin=72$R twins same=same-$R race=race-$R first second
   twins=$(session "gus-$R" "$twin")
   decision approve "$twins" "gus-$R" >/dev/null; teamed "$token" "$blue" member "$twins" "gus-$R" >/dev/null
-  # making <session> <environment>: the answer and its status.
-  making() { curl -s -w ' %{http_code}' -H "Authorization: Bearer $1" -H 'X-Ploceus: 1' -d "$create" "$base/api/environments/$2"; }
   first=$(making "$guss" "$same"); second=$(making "$twins" "$same")
   is "another account with the same name can't take an environment" "${first##* } $second $(labels "$same")" \
     "200 environment \"$same\" belongs to another person, shown as gus-$R; pick another name
@@ -1242,8 +1305,6 @@ Y
   first=$(tail -c 3 "$T/race1-$R"); second=$(tail -c 3 "$T/race2-$R")
   local winner=${guss%%.*}; [ "$first" = 200 ] || winner=${twins%%.*}
   is "of two who make it at once, one gets it" "$(printf '%s\n' "$first" "$second" | sort | tr '\n' ' ')$(labels "$race")" "200 502 gus-$R $winner $blue"
-  is "one from before is nobody's to make again, and sleeps and wakes as before" \
-    "$(post "$create") $(grep -c 'has no person' "$T/server-$R.reply") $(post '{"action":"sleep"}') $(post '{"action":"wake"}')" "502 1 200 200"
   # Rights. Carol is put in the green team and makes an environment there; a Job of the blue one that never starts.
   local theirs=theirs-$R job=d0000000000-$R
   teamed "$token" "$green" member "$again" "carol-$R" >/dev/null
@@ -1272,13 +1333,9 @@ Y
   # Outside $(...), as above.
   local erase="{\"action\":\"delete\",\"confirm\":\"$same\"}" lend="{\"action\":\"share\",\"person\":\"${twins%%.*}\",\"login\":\"gus-$R\"}"
   local pass_on="{\"action\":\"share\",\"person\":\"${guss%%.*}\",\"login\":\"gus-$R\"}" recall="{\"action\":\"unshare\",\"person\":\"${twins%%.*}\",\"login\":\"gus-$R\"}"
-  # shared_with <environment>: its annotation.
-  shared_with() { kubectl get ns "$1" -o jsonpath='{.metadata.annotations.ploceus\.dev/shared-with}'; }
   is "shared with them a teammate can change it, and can't delete, share or keep it" \
     "$(as_of "$guss" "environments/$same" -d "$lend") $(sleeps "$twins" "$same") $(as_of "$twins" "environments/$same" -d "$erase") $(as_of "$twins" "environments/$same" -d "$pass_on") $(as_of "$twins" "environments/$same" -d '{"action":"persist"}') $(shared_with "$same")" \
     "200 200 403 403 403 ${twins%%.*}"
-  # account_of <session>: the account that the keys of that person are of.
-  account_of() { echo "system:serviceaccount:ploceus-people:person-${1%%.*}"; }
   # as_owner <kubectl arguments>: asked of the API server as the account of who owns that environment. Only its rights say "no".
   as_owner() {
     local said; said=$(kubectl "$@" "--as=$(account_of "$guss")" --dry-run=server 2>&1) && { echo -n "yes "; return; }
@@ -1331,6 +1388,56 @@ Y
   $P env delete "$same" --yes >/dev/null; $P env delete "$race" --yes >/dev/null
   team_limits "$twins" "gus-$R"
   forget "^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia)-$R\$"; unteam "$R"
+  kubectl wait --for=delete "namespace/cap-c-$R" --timeout=90s >/dev/null 2>&1 # "cleanup" counts it
+  server_teardown "$made"
+}
+
+# What is done with an environment through the server, and what the server and a person may do in one.
+operate() {
+  G=operate; server_setup
+  kubectl -n "$ns" apply -f - >/dev/null <<'Y'
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec: {selector: {matchLabels: {a: web}}, template: {metadata: {labels: {a: web}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sh, -c, "echo up; sleep 99999"], env: [{name: TOKEN, value: not-for-the-page}]}]}}}
+Y
+  [ "$(teamed "$token" "$blue" make "$token" alice)" = 200 ] || bad "team $blue is made"
+  kubectl -n "$ns" rollout status deploy/web --timeout=60s >/dev/null
+  until_is "logs through the server" "got $base/api/environments/$ns/logs/web | jq -r .output | grep -c ' up\$'" 1
+  is "restart through the server" "$(post '{"action":"restart","workload":"web"}')" 200
+  is "YAML without the values of variables" "$(got "$base/api/environments/$ns/yaml/Deployment/web" | jq -r .output | grep -c 'name: TOKEN')$(got "$base/api/environments/$ns/yaml/Deployment/web" | grep -c not-for-the-page)" 10
+  post '{"action":"sleep"}' >/dev/null
+  until_is "sleep through the server" "kubectl -n $ns get deploy web -o jsonpath={.spec.replicas}" 0
+  until_is "logs of a service that sleeps say so through the server" "got $base/api/environments/$ns/logs/web" "web sleeps; \"ploceus wake -n $ns\" starts it"
+  # One call, timed: kubectl by itself waits 20 seconds for a pod and then leads to the same answer.
+  local asked=$SECONDS said; said=$($P logs web -n "$ns" 2>&1)
+  is "and on a laptop, at once" "$(grep -c 'web sleeps' <<<"$said") $((SECONDS-asked < 10))" "1 1"
+  post '{"action":"wake"}' >/dev/null
+  until_is "wake through the server" "kubectl -n $ns get deploy web -o jsonpath={.spec.replicas}" 1 60
+  announced "$ns" "$(jq -nr 'now | todate')" "$(jq -nr 'now + 86400 | todate')"
+  is "extend through the server calls off a deletion" "$(post '{"action":"extend"}') $(delete_at "$ns")" "200 "
+  kubectl -n "$ns" patch cm ploceus-activity --type=merge -p '{"immutable":true}' >/dev/null
+  local stuck; for _ in $(seq 20); do stuck=$(got "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").cantExpire"); [ "$stuck" != null ] && break; sleep 1; done
+  sleep 1 # the time of use counts in seconds: the same one again changes nothing, and so isn't refused
+  is "the server says that a record that can't be changed keeps an environment, and extend ends that" \
+    "$stuck|$(post '{"action":"extend"}') $(kubectl -n "$ns" get cm ploceus-activity -o jsonpath='{.immutable}')$(got "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").cantExpire")" "its record of use can't be changed|200 null"
+  is "what needs a laptop says so" "$(post '{"action":"connect"}')$(post '{"action":"disconnect"}')" 409409
+
+  audited() { $P audit -n "$ns" --since 1h; }
+  post '{"action":"restart","workload":"not-there"}' >/dev/null
+  is "one that failed is there too, without the reason" "$(audited | grep -c 'restart.*not-there  *-  *failed$')" 1
+  is "a developer of an environment can't read the log" "$(as ".state/$ns.yaml" get configmap/ploceus-audit-0 -n ploceus-system)" no
+
+  local made=made-$G-$R env='"ploceus.dev/env":"true"' psa='"pod-security.kubernetes.io/enforce":"baseline"'
+  # Outside $(...): bash 3.2 would brace-expand them.
+  local remove="{\"action\":\"delete\",\"confirm\":\"$made\"}"
+  is "the server makes an environment, with its variables" "$(post "$create" "$made") $(labels "$made") $(kubectl -n "$made" get secret ploceus-variables -o jsonpath='{.data.DEMO_TOKEN}' | base64 -d)" "200 alice ${token%%.*} $blue dummy-token-from-mock-vault"
+  is "and hands out no key" "$(grep -c 'no credentials were made' "$T/server-$R.reply") $(kubectl -n ploceus-system exec server-0 -- sh -c "ls /tmp/state 2>/dev/null | grep -c $made")" "1 0"
+  $P env create "$made" --owner alice --delete-after 30d >/dev/null || bad "env create"
+  is "and makes it again, with the times an admin gave it" "$(post "$create" "$made") $(labels "$made") $(kubectl get ns "$made" -o jsonpath='{.metadata.annotations.ploceus\.dev/delete-after}')" "200 alice ${token%%.*} $blue 30d"
+  is "a change is in the audit log, with the name that signed in and the team" "$(audited | grep -c 'alice  *[^(]*sleep.*done') $($P audit -n "$made" --since 1h | grep -c "alice  *create  *$made  *$blue  .*done\$")" "1 2"
+  is "one from before is nobody's to make again, and sleeps and wakes as before" \
+    "$(post "$create") $(grep -c 'has no person' "$T/server-$R.reply") $(post '{"action":"sleep"}') $(post '{"action":"wake"}')" "502 1 200 200"
   is "the server keeps an environment and lets it go" "$(post '{"action":"persist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')$(post '{"action":"unpersist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')" 200true200
   local people='{"action":"delete","confirm":"ploceus-people"}'
   local more='[{"op":"add","path":"/subjects/-","value":{"kind":"ServiceAccount","name":"server","namespace":"ploceus-system"}}]'
@@ -1357,13 +1464,6 @@ Y
   # cluster admin and as External Secrets.
   local owning operator=system:serviceaccount:external-secrets:external-secrets
   owning=$(account_of "$token")
-  # fenced <account, empty for the cluster admin> <policy> <kubectl arguments>: "yes", "no" when that policy refuses, else
-  # what was said. What a yes gives, such as a token, is not printed.
-  fenced() {
-    local account=$1 policy=$2 said; shift 2
-    said=$(kubectl "$@" ${account:+"--as=$account"} 2>&1) && { echo -n "yes "; return; }
-    if grep -q "ValidatingAdmissionPolicy '$policy' .*denied request" <<<"$said"; then echo -n "no "; else echo -n "$said "; fi
-  }
   keys() { fenced "$1" ploceus-person-keys "${@:2}"; }
   binds() { fenced "$owning" ploceus-person-rolebindings -n "$made" "$@"; }
   sources() { fenced "" ploceus-person-sources -n "$1" create -f - --dry-run=server; }
@@ -1460,20 +1560,6 @@ Y
   until_is "a key that is no longer named takes a note and no other key, and its environment is deleted" \
     "echo \"$before\$(kubectl get ns $kept --ignore-not-found -o name)\"" "yes no " 90
 
-  # A closed environment. shutting <account> <kubectl arguments>: "yes", or "no" when the policy on closed ones refuses.
-  shutting() { fenced "$1" ploceus-closed "${@:2}"; }
-  # close <environment>: waits until the API server refuses a write there; only then the others are asked.
-  close() {
-    local who=system:serviceaccount:$1:developer person
-    person=$(kubectl get ns "$1" -o jsonpath='{.metadata.labels.ploceus\.dev/person}')
-    [ -z "$person" ] || who=$(account_of "$person")
-    kubectl label namespace "$1" ploceus.dev/closed=true >/dev/null
-    for _ in $(seq 30); do
-      [ "$(shutting "$who" -n "$1" create configmap waits --dry-run=server)" = "no " ] && return; sleep 1
-    done
-    bad "environment $1 doesn't close"
-  }
-  open_again() { kubectl label namespace "$1" ploceus.dev/closed- >/dev/null; }
   # by_developer: what the account of $ns can make and change there.
   by_developer() {
     local who=system:serviceaccount:$ns:developer
@@ -1520,10 +1606,44 @@ Y
   open_again "$made"
   is "the server deletes an environment" "$(post "$remove" "$made")" 200
   until_is "and it is gone" "kubectl get ns $made --ignore-not-found -o name" "" 90
+  kubectl -n "$ns" delete rolebinding ploceus-server >/dev/null
+  until_is "an environment without the binding says how to add it" "got $base/api/environments/$ns | grep -c 'create rolebinding ploceus-server'" 1 20
+  kubectl -n ploceus-people delete serviceaccount "$person" >/dev/null
+  until_is "a removed account is refused" "kubectl --kubeconfig $home/server_key.yaml -n ploceus-system get pod server-0 2>&1 | grep -cE 'You must be logged in|provide credentials'" 1 60
+  kill $pid; wait $pid 2>/dev/null
+  # With what has finalizers, or a volume: all of it goes while nobody may change anything there.
+  kubectl -n "$ns" apply -f - >/dev/null <<'Y'
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  serviceName: db
+  selector: {matchLabels: {a: db}}
+  template: {metadata: {labels: {a: db}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sleep, "99999"], volumeMounts: [{name: data, mountPath: /data}]}]}}
+  volumeClaimTemplates: [{metadata: {name: data}, spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Mi}}}}]
+Y
+  kubectl -n "$ns" rollout status statefulset/db --timeout=90s >/dev/null || bad "db of $ns runs"
+  [ -n "$(kubectl -n "$ns" get externalsecret ploceus-variables -o jsonpath='{.metadata.finalizers}')" ] || bad "External Secrets put no finalizer on it, so its deletion shows nothing"
+  close "$ns"
+  kubectl delete namespace "$ns" --wait=false >/dev/null
+  until_is "a closed environment is deleted, with its volume and its ExternalSecret" "kubectl get ns $ns --ignore-not-found -o name" "" 90
+  open_again "$ns" 2>/dev/null # one that is still there is not left closed
+  # Nothing left of the environment first: else it proves nothing.
+  is "the log outlives the environment" "$(kubectl get ns "$ns" --ignore-not-found -o name)$(audited | grep -c 'sleep.*done')" 2
+  unteam "$R"
+}
+
+rights() {
+  G=rights; server_setup
   rights_in_kubernetes
+  server_teardown
+}
+
+# Cleaning up, and leaving: what a clean-up takes away, and what goes by itself when somebody does.
+leaving() {
+  G=leaving; server_setup
   # A clean-up, of an environment of its own, with everything in it that could go on.
   local cl=clean-$R made_by="{\"action\":\"create\",\"team\":\"$blue\"}" sweep="{\"action\":\"clean\",\"confirm\":\"clean-$R\"}" open_it='{"action":"open"}'
-  # The teams of the checks on people are gone by now.
   [ "$(teamed "$token" "$blue" make "$token" alice)" = 200 ] || bad "team $blue is made again"
   [ "$(post "$made_by" "$cl")" = 200 ] || bad "the server makes $cl: $(cat "$T/server-$R.reply")"
   kubectl -n "$cl" create serviceaccount owned >/dev/null
@@ -1583,7 +1703,7 @@ Y
   [ "$(post "$sweep" "$cl")" = 200 ] || bad "the clean-up of $cl: $(cat "$T/server-$R.reply")"
   kubectl -n ploceus-system delete pod server-0 >/dev/null; kubectl -n ploceus-system rollout status statefulset/server --timeout=90s >/dev/null
   kill $pid; wait $pid 2>/dev/null
-  PLOCEUS_HOME=$home $P ui --cluster --addr "127.0.0.1:$port" >> "$T/server-$R.log" 2>&1 & pid=$!
+  PLOCEUS_HOME=$home $P ui --cluster --addr "127.0.0.1:$port" >> "$T/server-$G-$R.log" 2>&1 & pid=$!
   until_is "" "curl -s -o /dev/null -w '%{http_code}' $base/api/place" 200 60 >/dev/null
   # The page names what is left after five minutes: the start is set back instead of waiting.
   kubectl annotate ns "$cl" ploceus.dev/clean-since=2020-01-01T00:00:00Z --overwrite >/dev/null
@@ -1605,6 +1725,63 @@ Y
   local drop="{\"action\":\"delete\",\"confirm\":\"$cl\"}"
   [ "$(post "$drop" "$cl")" = 200 ] || bad "$cl is deleted"
   until_is "" "kubectl get ns $cl --ignore-not-found -o name" "" 90 >/dev/null
+  # By itself. Alice is the admin of the team; kim, lee, mo and nia are members, with environments of their own.
+  local kims lees mos nias kimenv=kim-$R leeenv=lee-$R niaenv=nia-$R
+  # joins <login> <number>: somebody new, approved and in the team; their session.
+  joins() {
+    local s; s=$(session "$1-$R" "$2$R"); decision approve "$s" "$1-$R" >/dev/null
+    teamed "$token" "$blue" member "$s" "$1-$R" >/dev/null; echo "$s"
+  }
+  kims=$(joins kim 76); lees=$(joins lee 77); mos=$(joins mo 78); nias=$(joins nia 79)
+  making "$kims" "$kimenv" >/dev/null; making "$lees" "$leeenv" >/dev/null; making "$nias" "$niaenv" >/dev/null
+  closed_of() { kubectl get ns "$1" -o jsonpath='{.metadata.labels.ploceus\.dev/closed}'; }
+  by_of() { kubectl get ns "$1" -o jsonpath='{.metadata.annotations.ploceus\.dev/clean-by}'; }
+  person_of() { kubectl get ns "$1" -o jsonpath='{.metadata.labels.ploceus\.dev/person}'; }
+  # What isn't open before proves nothing when it is closed.
+  kubectl get ns "$kimenv" "$leeenv" "$niaenv" >/dev/null || bad "the environments of kim, lee and nia are there"
+  [ -z "$(closed_of "$kimenv")$(closed_of "$leeenv")$(closed_of "$niaenv")" ] || bad "they are open"
+  local out; out=$(teamed "$token" "$blue" drop "$kims" "kim-$R")
+  until_is "" "closed_of $kimenv" clean 90 >/dev/null
+  is "who is taken out of the team: theirs is cleaned up by itself, that of a teammate isn't" \
+    "$out $(closed_of "$kimenv") $(by_of "$kimenv")|$(closed_of "$leeenv")" "200 clean -|"
+  # A block that the server didn't get to finish: it is stopped, and the block is written as it leaves it.
+  kubectl -n ploceus-system delete pod server-0 >/dev/null
+  kubectl -n ploceus-people patch cm "person-${lees%%.*}" --type=merge -p '{"data":{"state":"blocked","sessions":null}}' >/dev/null
+  kubectl -n ploceus-system rollout status statefulset/server --timeout=90s >/dev/null
+  kill $pid; wait $pid 2>/dev/null
+  PLOCEUS_HOME=$home $P ui --cluster --addr "127.0.0.1:$port" >> "$T/server-$G-$R.log" 2>&1 & pid=$!
+  until_is "" "curl -s -o /dev/null -w '%{http_code}' $base/api/place" 200 60 >/dev/null
+  until_is "after a block the server finds what it didn't close before it stopped" "echo \"\$(closed_of $leeenv) \$(by_of $leeenv)\"" "clean -" 90
+  # The server takes over in one patch: another person and the label off.
+  local takes; takes=$(tried patch namespace "$leeenv" --type=merge -p '{"metadata":{"labels":{"ploceus.dev/person":"0123456789abcdef0123","ploceus.dev/closed":null}}}')
+  out=$(post "$open_it" "$kimenv")
+  sleep 15 # three rounds of the server
+  is "a team admin takes over one of who left and opens it, and it isn't closed again" \
+    "$takes$out $(person_of "$kimenv")|$(closed_of "$kimenv")" "yes 200 ${token%%.*}|"
+  kubectl -n "$kimenv" run stays --image=busybox:1.37 -- sleep 99999 >/dev/null
+  post "{\"action\":\"share\",\"person\":\"${mos%%.*}\",\"login\":\"mo-$R\"}" "$kimenv" >/dev/null
+  [ "$(shared_with "$kimenv")" = "${mos%%.*}" ] || bad "$kimenv is shared with mo"
+  out=$(got -H 'X-Ploceus: 1' -d "{\"action\":\"drop\",\"person\":\"${mos%%.*}\",\"login\":\"mo-$R\"}" "$base/api/teams/$blue")
+  sleep 10
+  is "dropping who it is shared with names the environment and leaves it running" \
+    "$(jq -r '.could|join(",")' <<<"$out")|$(closed_of "$kimenv")|$(kubectl -n "$kimenv" get pod stays -o name)" "$kimenv||pod/stays"
+  [ "$(post '{"action":"persist"}' "$niaenv")" = 200 ] || bad "$niaenv is kept"
+  teamed "$token" "$blue" drop "$nias" "nia-$R" >/dev/null
+  until_is "" "closed_of $niaenv" clean 90 >/dev/null
+  is "a kept one of who left is cleaned up and not deleted" \
+    "$(closed_of "$niaenv") $(kubectl get ns "$niaenv" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}') $(kubectl get ns "$niaenv" -o name)" "clean true namespace/$niaenv"
+  for out in "$kimenv" "$leeenv" "$niaenv"; do $P env delete "$out" --yes >/dev/null; done
+  for out in "$kimenv" "$leeenv" "$niaenv"; do kubectl wait --for=delete "namespace/$out" --timeout=90s >/dev/null 2>&1; done
+  forget "^(kim|lee|mo|nia)-$R\$"; kubectl -n ploceus-people delete configmap "team-$blue" >/dev/null
+  unset stolen
+  server_teardown
+  unteam "$R"
+}
+
+# Giving an environment to another person.
+giving() {
+  G=giving; server_setup
+  [ "$(teamed "$token" "$blue" make "$token" alice)" = 200 ] || bad "team $blue is made"
   # Giving: an environment from before, made on a command line, goes to a person and then to one of another team.
   local gift=gift-$R beside=beside-$R red=e2e-red-$R pats sues rexs name
   pats=$(session "pat-$R" "91$R"); sues=$(session "sue-$R" "92$R"); rexs=$(session "rex-$R" "93$R")
@@ -1665,80 +1842,10 @@ Y
   for name in "$gift" "$beside"; do kubectl wait --for=delete "namespace/$name" --timeout=90s >/dev/null 2>&1; done
   teamed "$token" "$blue" drop "$pats" "pat-$R" >/dev/null; teamed "$token" "$blue" drop "$sues" "sue-$R" >/dev/null
   forget "^(pat|sue|rex)-$R\$"; kubectl -n ploceus-people delete configmap "team-$red" >/dev/null
-  # By itself. Alice made the team anew and is its admin; kim, lee, mo and nia are members, with environments of their own.
-  local kims lees mos nias kimenv=kim-$R leeenv=lee-$R niaenv=nia-$R
-  # joins <login> <number>: somebody new, approved and in the team; their session.
-  joins() {
-    local s; s=$(session "$1-$R" "$2$R"); decision approve "$s" "$1-$R" >/dev/null
-    teamed "$token" "$blue" member "$s" "$1-$R" >/dev/null; echo "$s"
-  }
-  kims=$(joins kim 76); lees=$(joins lee 77); mos=$(joins mo 78); nias=$(joins nia 79)
-  making "$kims" "$kimenv" >/dev/null; making "$lees" "$leeenv" >/dev/null; making "$nias" "$niaenv" >/dev/null
-  closed_of() { kubectl get ns "$1" -o jsonpath='{.metadata.labels.ploceus\.dev/closed}'; }
-  by_of() { kubectl get ns "$1" -o jsonpath='{.metadata.annotations.ploceus\.dev/clean-by}'; }
-  person_of() { kubectl get ns "$1" -o jsonpath='{.metadata.labels.ploceus\.dev/person}'; }
-  # What isn't open before proves nothing when it is closed.
-  kubectl get ns "$kimenv" "$leeenv" "$niaenv" >/dev/null || bad "the environments of kim, lee and nia are there"
-  [ -z "$(closed_of "$kimenv")$(closed_of "$leeenv")$(closed_of "$niaenv")" ] || bad "they are open"
-  local out; out=$(teamed "$token" "$blue" drop "$kims" "kim-$R")
-  until_is "" "closed_of $kimenv" clean 90 >/dev/null
-  is "who is taken out of the team: theirs is cleaned up by itself, that of a teammate isn't" \
-    "$out $(closed_of "$kimenv") $(by_of "$kimenv")|$(closed_of "$leeenv")" "200 clean -|"
-  # A block that the server didn't get to finish: it is stopped, and the block is written as it leaves it.
-  kubectl -n ploceus-system delete pod server-0 >/dev/null
-  kubectl -n ploceus-people patch cm "person-${lees%%.*}" --type=merge -p '{"data":{"state":"blocked","sessions":null}}' >/dev/null
-  kubectl -n ploceus-system rollout status statefulset/server --timeout=90s >/dev/null
-  kill $pid; wait $pid 2>/dev/null
-  PLOCEUS_HOME=$home $P ui --cluster --addr "127.0.0.1:$port" >> "$T/server-$R.log" 2>&1 & pid=$!
-  until_is "" "curl -s -o /dev/null -w '%{http_code}' $base/api/place" 200 60 >/dev/null
-  until_is "after a block the server finds what it didn't close before it stopped" "echo \"\$(closed_of $leeenv) \$(by_of $leeenv)\"" "clean -" 90
-  # The server takes over in one patch: another person and the label off.
-  local takes; takes=$(tried patch namespace "$leeenv" --type=merge -p '{"metadata":{"labels":{"ploceus.dev/person":"0123456789abcdef0123","ploceus.dev/closed":null}}}')
-  out=$(post "$open_it" "$kimenv")
-  sleep 15 # three rounds of the server
-  is "a team admin takes over one of who left and opens it, and it isn't closed again" \
-    "$takes$out $(person_of "$kimenv")|$(closed_of "$kimenv")" "yes 200 ${token%%.*}|"
-  kubectl -n "$kimenv" run stays --image=busybox:1.37 -- sleep 99999 >/dev/null
-  post "{\"action\":\"share\",\"person\":\"${mos%%.*}\",\"login\":\"mo-$R\"}" "$kimenv" >/dev/null
-  [ "$(shared_with "$kimenv")" = "${mos%%.*}" ] || bad "$kimenv is shared with mo"
-  out=$(got -H 'X-Ploceus: 1' -d "{\"action\":\"drop\",\"person\":\"${mos%%.*}\",\"login\":\"mo-$R\"}" "$base/api/teams/$blue")
-  sleep 10
-  is "dropping who it is shared with names the environment and leaves it running" \
-    "$(jq -r '.could|join(",")' <<<"$out")|$(closed_of "$kimenv")|$(kubectl -n "$kimenv" get pod stays -o name)" "$kimenv||pod/stays"
-  [ "$(post '{"action":"persist"}' "$niaenv")" = 200 ] || bad "$niaenv is kept"
-  teamed "$token" "$blue" drop "$nias" "nia-$R" >/dev/null
-  until_is "" "closed_of $niaenv" clean 90 >/dev/null
-  is "a kept one of who left is cleaned up and not deleted" \
-    "$(closed_of "$niaenv") $(kubectl get ns "$niaenv" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}') $(kubectl get ns "$niaenv" -o name)" "clean true namespace/$niaenv"
-  for out in "$kimenv" "$leeenv" "$niaenv"; do $P env delete "$out" --yes >/dev/null; done
-  for out in "$kimenv" "$leeenv" "$niaenv"; do kubectl wait --for=delete "namespace/$out" --timeout=90s >/dev/null 2>&1; done
-  forget "^(kim|lee|mo|nia)-$R\$"; kubectl -n ploceus-people delete configmap "team-$blue" >/dev/null
-  unset stolen
-  kubectl -n "$ns" delete rolebinding ploceus-server >/dev/null
-  until_is "an environment without the binding says how to add it" "got $base/api/environments/$ns | grep -c 'create rolebinding ploceus-server'" 1 20
-  kubectl -n ploceus-people delete serviceaccount "$person" >/dev/null
-  until_is "a removed account is refused" "kubectl --kubeconfig $home/server_key.yaml -n ploceus-system get pod server-0 2>&1 | grep -cE 'You must be logged in|provide credentials'" 1 60
-  kill $pid; wait $pid 2>/dev/null
-  # With what has finalizers, or a volume: all of it goes while nobody may change anything there.
-  kubectl -n "$ns" apply -f - >/dev/null <<'Y'
-apiVersion: apps/v1
-kind: StatefulSet
-metadata: {name: db}
-spec:
-  serviceName: db
-  selector: {matchLabels: {a: db}}
-  template: {metadata: {labels: {a: db}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sleep, "99999"], volumeMounts: [{name: data, mountPath: /data}]}]}}
-  volumeClaimTemplates: [{metadata: {name: data}, spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Mi}}}}]
-Y
-  kubectl -n "$ns" rollout status statefulset/db --timeout=90s >/dev/null || bad "db of $ns runs"
-  [ -n "$(kubectl -n "$ns" get externalsecret ploceus-variables -o jsonpath='{.metadata.finalizers}')" ] || bad "External Secrets put no finalizer on it, so its deletion shows nothing"
-  close "$ns"
-  kubectl delete namespace "$ns" --wait=false >/dev/null
-  until_is "a closed environment is deleted, with its volume and its ExternalSecret" "kubectl get ns $ns --ignore-not-found -o name" "" 90
-  open_again "$ns" 2>/dev/null # one that is still there is not left closed
-  # Nothing left of the environment first: else it proves nothing.
-  is "the log outlives the environment" "$(kubectl get ns "$ns" --ignore-not-found -o name)$(audited | grep -c 'sleep.*done')" 2
+  server_teardown
+  unteam "$R"
 }
+
 
 # gitserver <namespace> <image> <folder>: every <name>.bundle in the folder is the repository <name>.git there, over
 # http on port 8080. "shop" asks for the key "the-key-of-shop".
@@ -1836,8 +1943,8 @@ fetch() {
   kubectl delete ns "$gns" >/dev/null; $P env delete "$ns" --yes >/dev/null; rm -rf "${d:?}/home"
 }
 
-# Deploys that the server starts, each in a Job. It restarts the server, as server does, so both run after the other
-# groups that use it.
+# Deploys that the server starts, each in a Job. It restarts the server, as the groups of the server do, so it takes turns
+# with them.
 jobs_() {
   G="jobs"; local ns=jobs-$R other=next-$R gns=gitjobs-$R d=$T/jobs-$R image port pid base commit name uid new code
   local id first log second bea token start made
@@ -2173,24 +2280,31 @@ openid() (
 )
 
 left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }
+having() { awk -v how="$1" '$4==how {print $2}' <<<"$rows"; }
+# A shell of its own for every group: what one defines or exports reaches no other.
+run() {
+  local group=$1; [ "$group" != jobs ] || group=jobs_ # "jobs" is a command of the shell
+  ( "$group" ) > "$T/$1.out" 2>&1
+}
 start=$SECONDS
 rm -f "$T"/*.out
-for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp registry; do $g > "$T/$g.out" 2>&1 & done
-# server restarts the server: fetch, which uses it too, ends first.
-fetch > "$T/fetch.out" 2>&1 & with_server=$!
-wait $with_server
-server > "$T/server.out" 2>&1
-jobs_ > "$T/jobs.out" 2>&1; wait
-openid > "$T/openid.out" 2>&1
-room > "$T/room.out" 2>&1
-chart > "$T/chart.out" 2>&1
+for g in $(having beside); do run "$g" & done
+first=''
+for g in $(having first); do run "$g" & first="$first $!"; done
+# shellcheck disable=SC2086
+[ -z "$first" ] || wait $first
+for g in $(having turn); do run "$g"; done
+wait
+for g in $(having alone); do run "$g"; done
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=20 expiry=23 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=137 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
-  G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
-  n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
-done
-cat "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,registry,server,fetch,jobs,openid,room,chart,cleanup}.out | grep -E '^(PASS|FAIL)'
-grep -vhE '^(PASS|FAIL)' "$T"/{service,lifecycle,expiry,infra,pins,shared,wake,laptop,replace,ui,mcp,registry,server,fetch,jobs,openid,room,chart,cleanup}.out | head -20
-echo "$(grep -h ^PASS "$T"/*.out | wc -l | tr -d ' ') passed, $(grep -h ^FAIL "$T"/*.out | wc -l | tr -d ' ') failed, $((SECONDS-start))s (run $R)"
-! grep -q ^FAIL "$T"/*.out
+outs=()
+while read -r _ G expected _; do
+  outs+=("$T/$G.out")
+  if grep -q '^room not tried' "$T/$G.out"; then expected=0; fi
+  n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "$expected" ] || bad "ran $n checks, expected $expected" >> "$T/$G.out"
+done <<<"$rows"
+cat "${outs[@]}" | grep -E '^(PASS|FAIL)'
+grep -vhE '^(PASS|FAIL)' "${outs[@]}" | head -20
+echo "$(grep -h ^PASS "${outs[@]}" | wc -l | tr -d ' ') passed, $(grep -h ^FAIL "${outs[@]}" | wc -l | tr -d ' ') failed, $((SECONDS-start))s (run $R)"
+! grep -q ^FAIL "${outs[@]}"

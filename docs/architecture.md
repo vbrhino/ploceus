@@ -68,10 +68,11 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 | | Proves |
 |---|---|
 | Unit tests | the decisions, with time and cluster as input |
-| `test/e2e.sh` | the behaviour in a real cluster, one group per subject |
+| `test/e2e.sh` | the behaviour in a real cluster, one group per subject, in parts that each run on a cluster of their own |
 | `test/upgrade.sh` | an upgrade from the version before is noticed by no environment |
 | `test/speed.sh` | an unchanged deploy and a wake stay within a limit |
 | `test/load.sh` | fifty environments that wake at once all get awake, within the slots of the waker; run by hand |
 | `site/test.mjs` | the demo knows everything the UI asks |
 | `platform/chart_test.go` | the settings of the chart arrive, wrong ones are refused, an upgrade keeps what people made, and the local scripts install with it |
+| `test/e2e_test.go` | every group of the end-to-end checks is in a part that GitHub runs, and `main` passes over only what was proven |
 | `test/release_test.go` | a release has every platform and its attestations, and only an approved tag on `main` publishes, when switched on |

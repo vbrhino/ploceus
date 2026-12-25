@@ -6,6 +6,26 @@ on:
 permissions: {contents: read}
 concurrency: {group: "test-${{ github.ref }}", cancel-in-progress: true}
 jobs:
+  # A commit of main that passed everything in its pull request isn't checked again in a cluster: the jobs with one wait
+  # for this answer and are passed over when it names a run. Anything else runs them.
+  proven:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {contents: read, actions: read}
+    outputs: {run: "${{ steps.ask.outputs.run }}"}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - id: ask
+        if: github.event_name == 'push' # the weekly run, on main too, runs everything
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: ./test/proven.sh "$RUNNER_TEMP/badge" | tee -a "$GITHUB_OUTPUT"
+      - if: steps.ask.outputs.run != ''
+        env: {RUN: "${{ steps.ask.outputs.run }}"}
+        run: echo "Not checked again in a cluster, as this run passed all of it for the commit $GITHUB_SHA - $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN" | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: steps.ask.outputs.run != '' # the badge of main is that of the run that proved it
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: coverage, path: "${{ runner.temp }}/badge/coverage.json", retention-days: 90}
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -43,12 +63,16 @@ jobs:
       - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
         with: {go-version-file: go.mod}
   e2e:
-    name: e2e (${{ matrix.kubernetes }})
+    name: e2e (${{ matrix.kubernetes }}, ${{ matrix.part }})
+    needs: proven
+    if: ${{ !cancelled() && needs.proven.outputs.run == '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
+        kubernetes: ["1.30", "1.37"]
+        part: [apps, people, server, rights, jobs] # those of test/e2e.sh
         include: # oldest and newest supported version, as in platform/chart/Chart.yaml and docs/guide.md
           - {kubernetes: "1.30", k3s: "rancher/k3s:v1.30.14-k3s2@sha256:5f02ba89b28861574b1677d91943b57f55f5fe0b451d539f83e650c8925fd9a2"}
           - {kubernetes: "1.37", k3s: "rancher/k3s:v1.37.4-k3s1@sha256:df13d70f3ae9f8b4fc60516ef6c78d6f7da7367e41016611ed9a7f2e9b804f9a", coverage: true}
@@ -63,17 +87,23 @@ jobs:
           docker exec ploceus-k3s kubectl version -o json | jq -e --arg v "$WANT" '"\(.serverVersion.major).\(.serverVersion.minor)" == $v'
         env: {WANT: "${{ matrix.kubernetes }}"}
       - run: ./ploceus check local/demo/demo-api # writes the shared part of the coverage before anything runs in parallel
-      - run: ./test/e2e.sh
-      - if: matrix.coverage # coverage.sh takes one
+      - run: | # what still runs after 18 minutes, for a check that hangs
+          { sleep 1080; ps -eo pid,ppid,etime,args --forest; docker ps -a
+            for c in $(docker ps -q); do echo "== $c"; docker logs --tail 40 "$c"; done; } > .state/stuck.txt 2>&1 &
+      - run: ./test/e2e.sh "${{ matrix.part }}"
+        timeout-minutes: 20 # less than the job has: a job that runs out of time keeps no output
+      - if: matrix.coverage # coverage.sh takes every part of one version
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: cover-e2e, path: .state/cover, include-hidden-files: true, retention-days: 1}
+        with: {name: "cover-e2e-${{ matrix.part }}", path: .state/cover, include-hidden-files: true, retention-days: 1}
       - if: failure()
         timeout-minutes: 2 # it can hang on a cluster that is stuck, and then no log is kept
         run: docker exec ploceus-k3s sh -c "kubectl get pods,externalsecrets,events -A | tail -150; kubectl -n external-secrets logs deploy/external-secrets --tail=60"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: "e2e-output-${{ matrix.kubernetes }}", path: .state/test/*.out, include-hidden-files: true, retention-days: 7}
+        with: {name: "e2e-output-${{ matrix.kubernetes }}-${{ matrix.part }}", path: ".state/test/*.out\n.state/stuck.txt", include-hidden-files: true, retention-days: 7}
   upgrade:
+    needs: proven
+    if: ${{ !cancelled() && needs.proven.outputs.run == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env: {PLOCEUS_K3S_MEMORY: 10g}
@@ -87,6 +117,8 @@ jobs:
         timeout-minutes: 2 # it can hang on a cluster that is stuck, and then no log is kept
         run: docker exec ploceus-k3s sh -c "kubectl get pods,events -A | tail -150"
   speed:
+    needs: proven
+    if: ${{ !cancelled() && needs.proven.outputs.run == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env: {PLOCEUS_K3S_MEMORY: 10g}
@@ -108,7 +140,15 @@ jobs:
         with: {go-version-file: go.mod}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {path: .state/cover, pattern: cover-*}
-      - run: ./test/coverage.sh .state/cover/cover-unit/unit.cover .state/cover/cover-e2e coverage.json
+      - run: |
+          parts=$(./test/e2e.sh --parts)
+          # shellcheck disable=SC2046
+          ./test/coverage.sh .state/cover/cover-unit/unit.cover coverage.json $(sed 's#^#.state/cover/cover-e2e-#' <<<"$parts")
       - if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: coverage, path: coverage.json, retention-days: 90}
+      # For the run of main, which takes it as proof: a run into another branch tested the merge with that one. Under
+      # another name, as pages.yaml takes any "coverage".
+      - if: github.base_ref == 'main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: coverage-pr, path: coverage.json, retention-days: 90}
