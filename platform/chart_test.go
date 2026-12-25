@@ -365,7 +365,7 @@ func TestAnUpgradeKeepsWhatPeopleMade(t *testing.T) {
 			}
 		}
 	}
-	if len(kept) != 4+1+1+16 { // namespaces, class, catalog, audit
+	if len(kept) != 5+1+1+16 { // namespaces, class, catalog, audit
 		t.Errorf("%v", slices.Sorted(slices.Values(kept)))
 	}
 }

@@ -52,6 +52,12 @@ spec:
         && object.metadata.?labels[?"pod-security.kubernetes.io/enforce"].orValue("") == "baseline"
         && !object.metadata.?labels[?"pod-security.kubernetes.io/enforce-version"].hasValue())
       message: an environment has its label and Pod Security baseline
+    # Who it belongs to is what the other policies go by. In a closed one its person can make nothing, so it may change.
+    - expression: >-
+        request.operation != "UPDATE" || oldObject.metadata.?labels[?"ploceus.dev/closed"].hasValue()
+        || object.metadata.?labels[?"ploceus.dev/person"].hasValue() == oldObject.metadata.?labels[?"ploceus.dev/person"].hasValue()
+        && object.metadata.?labels[?"ploceus.dev/person"].orValue("") == oldObject.metadata.?labels[?"ploceus.dev/person"].orValue("")
+      message: the server gives an open environment to nobody else
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

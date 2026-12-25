@@ -191,6 +191,8 @@ func environment(k kube.Cluster, ns string) (n kube.Namespace, err error) {
 		return n, refused("%s is no environment", ns)
 	case n.Metadata.DeletionTimestamp != nil:
 		return n, refused("environment %s is being deleted; wait until it is gone, then make it again", ns)
+	case n.Closed(): // it can have been closed after who asked was let through
+		return n, refused("%s", kube.ClosedWhy(ns))
 	}
 	return n, nil
 }

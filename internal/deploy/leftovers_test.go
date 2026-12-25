@@ -452,6 +452,27 @@ func TestARemovalKeepsWhatOthersUse(t *testing.T) {
 	same(t, "the neighbour's list", f.listed("other"), "service/listed")
 }
 
+// Catches: a removal in a closed environment that deletes what was applied, as the API server lets a delete through,
+// and fails only at the record.
+func TestARemovalOfAClosedEnvironmentRemovesNothing(t *testing.T) {
+	f := removable(t)
+	f.put(kube.LeftoversState, "shop", `["deploy/mine"]`)
+	f.flag("closed")
+	if _, err := destroyed(t); err == nil || err.Error() != kube.ClosedWhy("alpha") || strings.Contains(f.calls(), "delete") {
+		t.Errorf("%v\n%s", err, f.calls())
+	}
+}
+
+// Catches: a removal that takes an environment for open although it couldn't read that, and deletes in a closed one.
+func TestARemovalThatCantReadWhetherItIsClosedRemovesNothing(t *testing.T) {
+	f := removable(t)
+	f.put(kube.LeftoversState, "shop", `["deploy/mine"]`)
+	f.flag("no-namespace")
+	if _, err := destroyed(t); err == nil || !strings.Contains(err.Error(), "nothing was removed") || strings.Contains(f.calls(), "delete") {
+		t.Errorf("%v\n%s", err, f.calls())
+	}
+}
+
 // Catches: a list that a developer wrote and that reaches kubectl, which would print a file of the container.
 func TestARemovalReadsNamesOfResourcesOnly(t *testing.T) {
 	f := removable(t)

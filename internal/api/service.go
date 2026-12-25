@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -46,6 +47,7 @@ func (s *Service) Routes() []Route {
 		return Route{Method: http.MethodPost, Path: environment, Action: action, About: about, Changes: true, Right: right}
 	}
 	onLaptop := func(r Route) Route { r.Laptop = true; return r }
+	needsOpen := func(r Route) Route { r.NeedsOpen = true; return r }
 	open := func(who Access, r Route) Route { r.Who = who; return r }
 	decision := func(right people.Right, action, about string) Route {
 		return Route{Method: http.MethodPost, Path: "/api/people/{key}", Action: action, About: about, Changes: true, Right: right}
@@ -93,13 +95,13 @@ func (s *Service) Routes() []Route {
 		route(post(people.RightTimes, "persist", "Never sleep or delete it"), s.persist(true)),
 		route(post(people.RightTimes, "unpersist", "Let it sleep and be deleted again"), s.persist(false)),
 		route(post(people.RightChange, "extend", "Call off an announced deletion"), s.extend),
-		route(post(people.RightChange, "sleep", "Stop everything; volumes stay"), s.sleep),
-		route(post(people.RightChange, "wake", "Queue what sleeps to start"), s.wake),
-		route(post(people.RightChange, "restart", "Restart a workload"), s.restart),
+		route(needsOpen(post(people.RightChange, "sleep", "Stop everything; volumes stay")), s.sleep),
+		route(needsOpen(post(people.RightChange, "wake", "Queue what sleeps to start")), s.wake),
+		route(needsOpen(post(people.RightChange, "restart", "Restart a workload")), s.restart),
 		route(onLaptop(post(people.RightChange, "connect", "Put every service on localhost")), s.link(true)),
 		route(onLaptop(post(people.RightChange, "disconnect", "Take its services off localhost again")), s.link(false)),
-		route(post(people.RightChange, "deploy", "Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job"), s.deploy),
-		route(post(people.RightChange, "destroy", "Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job"), s.destroy),
+		route(needsOpen(post(people.RightChange, "deploy", "Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job")), s.deploy),
+		route(needsOpen(post(people.RightChange, "destroy", "Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job")), s.destroy),
 		route(post(people.RightChange, "cancel", "Stop a deploy or a removal that runs, after the step it is in, or one that waits"), s.cancel),
 		route(post(people.RightOwn, "delete", "Delete the environment; confirm repeats its name"), s.remove),
 		route(post(people.RightOwn, "share", "Let somebody of its team change the environment"), s.share),
@@ -109,6 +111,13 @@ func (s *Service) Routes() []Route {
 	}
 	for i := range rows {
 		rows[i].door = s.door
+	}
+	if s.Laptop != nil {
+		for i := range rows {
+			if rows[i].NeedsOpen {
+				rows[i] = onItsCluster(rows[i])
+			}
+		}
 	}
 	if s.Laptop == nil {
 		var log Log = noLog{}
@@ -138,6 +147,28 @@ func (s *Service) Routes() []Route {
 
 // None is the input of a route that asks for nothing.
 type None struct{}
+
+// onItsCluster lets a row of a laptop see that the environment it works on is closed, once the right is there.
+func onItsCluster(r Route) Route {
+	read := r.read
+	r.read = func(req *http.Request, body json.RawMessage) (call, error) {
+		c, err := read(req, body)
+		if err != nil {
+			return c, err
+		}
+		ns := req.PathValue("ns")
+		c.fresh = func(context.Context) (where, error) {
+			k, err := kube.Developer(ns)
+			closed := false
+			if err == nil { // without credentials the action says so itself
+				closed, _ = k.Closed() // unread: the action goes on, and the API server decides
+			}
+			return where{ns: ns, closed: closed}, nil
+		}
+		return c, nil
+	}
+	return r
+}
 
 type inRepo struct {
 	Repo string `query:"repo" json:"-"`

@@ -143,10 +143,12 @@ type laptopCluster struct {
 	forwards []int // process ids
 	service  string
 	linger   time.Duration // how long a pod takes to stop
-	byHand   bool          // somebody started the original, so two versions are expected for a moment
-	calls    []string
-	hang     chan bool // while set, a call about services waits until this is closed
-	hung     chan bool // gets a value for each call that waits
+	// noActivity, when set, is what the record of activity is refused with.
+	noActivity string
+	byHand     bool // somebody started the original, so two versions are expected for a moment
+	calls      []string
+	hang       chan bool // while set, a call about services waits until this is closed
+	hung       chan bool // gets a value for each call that waits
 }
 
 func newFakeCluster(t *testing.T, kind string) *laptopCluster {
@@ -319,6 +321,10 @@ func (f *laptopCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 	}
 	defer f.mu.Unlock()
+	if f.noActivity != "" && slices.Contains(in.Args, "patch") && slices.Contains(in.Args, kube.Activity) {
+		http.Error(w, f.noActivity, 500)
+		return
+	}
 	out, err := f.answer(in.Args, in.In, in.PID)
 	if err != nil {
 		http.Error(w, "Error from server "+err.Error(), 500)
@@ -1125,6 +1131,25 @@ func TestAnIDESessionIsCutOffBeforeTheLeaseEnds(t *testing.T) {
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s: still connected", name)
+		}
+	}
+}
+
+// Catches: a closed environment that can't be connected to, as it takes no record of activity; and a connection that
+// goes on after another failure of that record.
+func TestOpenInAClosedEnvironment(t *testing.T) {
+	const closed = "The configmaps \"ploceus-activity\" is invalid: : ValidatingAdmissionPolicy 'ploceus-closed' with binding 'ploceus-closed' denied request: the environment is closed"
+	for refusal, goesOn := range map[string]bool{closed: true, "Error from server (Forbidden)": false} {
+		f := newFakeCluster(t, "Deployment")
+		f.mu.Lock()
+		f.noActivity = refusal
+		f.mu.Unlock()
+		_, closeAll, err := Open(kube.Cluster{Config: "x", NS: "alpha"}, context.Background(), io.Discard, nil)
+		if (err == nil) != goesOn {
+			t.Errorf("%s: %v", refusal, err)
+		}
+		if err == nil {
+			closeAll()
 		}
 	}
 }

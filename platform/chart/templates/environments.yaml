@@ -24,6 +24,63 @@ metadata: {name: ploceus-server, namespace: ploceus-probe}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: probe}
 subjects: [{kind: ServiceAccount, name: server, namespace: ploceus-system}]
 ---
+# A second probe, closed, for the policy on closed environments.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ploceus-probe-closed
+  annotations: {helm.sh/resource-policy: keep}
+  labels: {ploceus.dev/closed: "true", pod-security.kubernetes.io/enforce: restricted}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: probe-closed, namespace: ploceus-probe-closed}
+rules:
+  - {apiGroups: [""], resources: [configmaps], verbs: [create]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: ploceus-server, namespace: ploceus-probe-closed}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: probe-closed}
+subjects: [{kind: ServiceAccount, name: server, namespace: ploceus-system}]
+---
+# A closed environment stays as it is: nothing is made or changed there, by whoever has rights from inside it. Deleting
+# it, and what the cluster's controllers do, goes on. Not DELETE, which can hang a deletion, nor CONNECT.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: ploceus-closed}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    # Without the scope, writes on nodes and on the Namespace itself would match: a selector on namespaces doesn't filter them.
+    resourceRules: [{apiGroups: ["*"], apiVersions: ["*"], resources: ["*/*"], operations: [CREATE, UPDATE], scope: Namespaced}]
+    namespaceSelector:
+      matchExpressions: [{key: ploceus.dev/closed, operator: Exists}]
+  # Who has this right in the whole cluster: controllers, the scheduler, External Secrets, the janitor, cluster admins.
+  # One check per variable, for its cost. request.subResource and request.name are left out when empty.
+  variables:
+    - name: may
+      expression: >-
+        authorizer.group(request.resource.group).resource(request.resource.resource).subresource(request.?subResource.orValue("")).name(request.?name.orValue("")).check(request.operation == "CREATE" ? "create" : "update").allowed()
+    - name: patches
+      expression: >-
+        request.operation == "UPDATE" && authorizer.group(request.resource.group).resource(request.resource.resource).subresource(request.?subResource.orValue("")).name(request.?name.orValue("")).check("patch").allowed()
+  validations:
+    # First, and the only one for the server: it has rights on bindings in the whole cluster.
+    - expression: >-
+        request.userInfo.username != "system:serviceaccount:ploceus-system:server" || (request.resource.group == "" && request.resource.resource == "configmaps"
+        && request.?subResource.orValue("") == "" && request.?name.orValue("") == "ploceus-activity")
+      message: the environment is closed; its owner or an admin of the team has to open it
+    - expression: >-
+        request.userInfo.username == "system:serviceaccount:ploceus-system:server" || "system:nodes" in request.userInfo.groups
+        || variables.may || variables.patches
+      message: the environment is closed; its owner or an admin of the team has to open it
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-closed}
+spec: {policyName: ploceus-closed, validationActions: [Deny]}
+---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata: {name: ploceus-person-keys}
@@ -72,7 +129,7 @@ spec:
   validations:
     - expression: >-
         variables.name != "developer" && !variables.name.startsWith("ploceus-")
-      message: the bindings of Ploceus stay as they are
+      message: the bindings of Ploceus stay as they are; take another name
     # An account without a namespace is one of the namespace of the binding, for Kubernetes too.
     - expression: >-
         request.operation == "DELETE" || object.?subjects.orValue([]).all(s, s.kind == "ServiceAccount" && s.?namespace.orValue(request.namespace) == request.namespace)
@@ -90,8 +147,7 @@ spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
-      - {apiGroups: [external-secrets.io], apiVersions: [v1], resources: [externalsecrets, secretstores], operations: [CREATE, UPDATE]}
-      - {apiGroups: [external-secrets.io], apiVersions: ["*"], resources: [pushsecrets], operations: [CREATE, UPDATE]}
+      - {apiGroups: [external-secrets.io], apiVersions: ["*"], resources: [externalsecrets, secretstores, pushsecrets], operations: [CREATE, UPDATE]}
     namespaceSelector:
       matchExpressions: [{key: ploceus.dev/person, operator: Exists}]
   variables:
@@ -109,16 +165,16 @@ spec:
   validations:
     - expression: >-
         variables.same || variables.external
-      message: an environment with a person has no secret store of its own and pushes no secrets
+      message: "an environment with a person has no secret store of its own and pushes no secrets; an admin puts the key in environments.variables"
     - expression: >-
         variables.same || !variables.external || (object.spec.?secretStoreRef.?kind.orValue("") == "ClusterSecretStore" && object.spec.?secretStoreRef.?name.orValue("") == {{ (.Values.environments | default dict).secretStore | default "" | toJson }})
-      message: only the secret store of the settings
+      message: "only the secret store of the settings; an admin puts the key in environments.variables"
     - expression: >-
         variables.same || !variables.external || object.spec.?data.orValue([]).all(d, !has(d.sourceRef) && d.remoteRef.key in variables.keys)
-      message: only keys that the settings of Ploceus name
+      message: "only keys that the settings of Ploceus name; an admin puts the key in environments.variables"
     - expression: >-
         variables.same || !variables.external || object.spec.?dataFrom.orValue([]).all(d, !has(d.sourceRef) && !has(d.find) && has(d.extract) && d.extract.key in variables.keys)
-      message: only keys that the settings of Ploceus name
+      message: "only keys that the settings of Ploceus name; an admin puts the key in environments.variables"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

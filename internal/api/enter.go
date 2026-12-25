@@ -105,6 +105,9 @@ func ruling(who Person, refusal error, row Route, at where, wrong error, entry a
 			return wrong
 		}
 		refusal = allowed(who, row, at)
+		if refusal == nil {
+			refusal = shut(row, at) // only now: who may not change it hears that first
+		}
 	}
 	if refusal == nil {
 		return wrong
@@ -114,6 +117,14 @@ func ruling(who Person, refusal error, row Route, at where, wrong error, entry a
 		row.log.Refused(entry)
 	}
 	return refusal
+}
+
+// shut refuses what needs an open environment in a closed one.
+func shut(row Route, at where) error {
+	if row.NeedsOpen && at.closed {
+		return Problem{http.StatusConflict, kube.ClosedWhy(at.ns)}
+	}
+	return nil
 }
 
 // possible is what can be told before anything happens: the input, and where what the path names is. A team that the
@@ -159,6 +170,7 @@ type where struct {
 	ns     string
 	owner  string // the name on the label, for a refusal
 	person bool   // it is somebody who asks to be let in, not a team or an environment
+	closed bool   // the environment is closed
 	people.Spot
 }
 
@@ -166,6 +178,7 @@ type where struct {
 func whereIs(n kube.Namespace) where {
 	at := where{ns: n.Metadata.Name}
 	if n.Managed() {
+		at.closed = n.Closed()
 		labels := n.Metadata.Labels
 		at.owner, at.Spot = labels[kube.OwnerLabel], people.SpotOf(labels[kube.PersonLabel], labels[kube.TeamLabel], n.Metadata.Annotations[kube.SharedAnnotation])
 	}

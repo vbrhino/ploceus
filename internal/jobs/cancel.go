@@ -114,7 +114,8 @@ func signal(k kube.Cluster, t target) error {
 // drop writes the end of the entry and then deletes the Job: afterwards nobody will write it. A later Job can have got
 // the name meanwhile; neither its entry nor the Job is touched.
 func drop(k kube.Cluster, c claim) error {
-	if err := deploy.Cancelled(k.In(c.ns), c.repo, c.job, c.entry, c.reason); err != nil {
+	// Of a closed environment nobody writes the entry; the Job goes all the same.
+	if err := deploy.Cancelled(k.In(c.ns), c.repo, c.job, c.entry, c.reason); err != nil && !kube.RefusedAsClosed(err) {
 		return err
 	}
 	// Only "--raw" can say which Job is meant, and without a policy it would leave the pod running.

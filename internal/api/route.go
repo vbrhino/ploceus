@@ -23,6 +23,7 @@ type Route struct {
 	Laptop       bool         // needs the machine of the person who asks
 	Who          Access       // of the server: who may ask. Left out, an approved person
 	Right        people.Right // what it takes; a row without one is refused
+	NeedsOpen    bool         // refused while the environment is closed, which is no matter of rights
 	door         func(*http.Request, Access) (Person, error)
 	in, out      reflect.Type
 	read         func(r *http.Request, body json.RawMessage) (call, error)

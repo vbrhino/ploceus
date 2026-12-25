@@ -223,14 +223,14 @@ const yaml = (env, kind, w) => kind === "PersistentVolumeClaim"
   ? `apiVersion: v1\nkind: ${kind}\nmetadata:\n  name: ${w.name}\n  namespace: ${env.name}\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 1Gi\nstatus:\n  phase: Bound\n`
   : `apiVersion: apps/v1\nkind: ${kind}\nmetadata:\n  name: ${w.name}\n  namespace: ${env.name}\nspec:\n  replicas: ${w.wanted}\n  selector:\n    matchLabels:\n      app: ${w.name}\n  template:\n    metadata:\n      labels:\n        app: ${w.name}\n    spec:\n      containers:\n      - name: ${w.name}\n        ports:\n        - containerPort: ${w.port}\n        resources:\n          requests:\n            memory: ${w.size}Mi\nstatus:\n  readyReplicas: ${w.ready}\n`;
 
-const summary = e => ({ name: e.name, owner: e.owner, sleepAfter: "8h", deleteAfter: "7d", persistent: e.persistent,
+const summary = e => ({ name: e.name, owner: e.owner, sleepAfter: "8h", deleteAfter: "7d", persistent: e.persistent, closed: false,
   deleteAt: e.deleteAt ? iso(e.deleteAt) : "", volumes: e.deleteAt ? e.workloads.filter(w => w.kind === "PersistentVolumeClaim").length : 0 });
 const shown = w => ({ name: w.name, kind: w.kind, ready: w.ready || 0, wanted: w.wanted ?? 1, asleep: !!w.asleep, infra: !!w.infra, url: w.url || "", repo: w.repo || "", phase: w.phase,
   queued: w.queued || "", waking: !!w.waking, wakes: w.wakes || [], laptop: w.laptop || "", restarts: w.ready && w.restarts || "", noProbe: w.name === "orders-worker" ? w.name : "", trouble: w.trouble && !w.asleep ? { state: "Crashing", reason: `${w.name}-7d9f6c5b8-${w.pod} ${w.trouble}` } : { state: "", reason: "" }, created: iso(w.created), updated: iso(w.updated),
   memory: w.size ? `${w.name} requests ${w.size} MiB${w.infra ? "" : " (set by Ploceus)"}, used up to ${Math.round(w.size * 0.8)} MiB` : "" });
 // As internal/view works it out: a failed deploy that was applied, and everything of it runs by now.
 const outcome = (env, name, d) => d.state === "failed" && d.applied && own(env, name).length && own(env, name).every(w => w.ready && !waiting(w)) ? { ...d, state: "recovered" } : d;
-const view = e => ({ last: iso(e.last), infra: { chart: "", version: e.components.length ? version : "", components: e.components, shared: e.shared },
+const view = e => ({ closed: false, last: iso(e.last), infra: { chart: "", version: e.components.length ? version : "", components: e.components, shared: e.shared },
   workloads: e.workloads.map(shown), repos: e.repos, deploys: Object.fromEntries(Object.entries(e.deploys).map(([name, d]) => [name, outcome(e, name, d)])), times: e.times, local: { on: e.linked, here: e.linked, ports: e.linked ? ports(e) : {} } });
 
 const actions = {

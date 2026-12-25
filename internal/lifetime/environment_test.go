@@ -9,6 +9,7 @@ import (
 	"testing"
 	"text/template"
 
+	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
 	"sigs.k8s.io/yaml"
 )
@@ -128,5 +129,67 @@ func TestANewEnvironmentIsClosedForOthers(t *testing.T) {
 		`"podSelector":{"matchLabels":{"app.kubernetes.io/name":"traefik"}}}]}],"podSelector":{},"policyTypes":["Ingress"]}`
 	if len(policies) != 1 || policies[0] != want || binding < 0 || policy < binding {
 		t.Errorf("binding %d, policy %d: %v", binding, policy, policies)
+	}
+}
+
+// Catches: a closed environment that is made again or finished, by a cluster admin whom the API server lets through, or
+// by the server; and "closed" told to another person, who has to pick another name.
+func TestCreateLeavesAClosedOneAlone(t *testing.T) {
+	closed := `echo '{"metadata":{"name":"alpha","labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice","ploceus.dev/person":"k1","ploceus.dev/team":"blue","ploceus.dev/closed":""}}}'`
+	const said = "environment alpha is closed; its owner or an admin of the team has to open it"
+	calls := kubetest.Kubectl(t, closed)
+	if err := Create(io.Discard, "alpha", "alice", nil); err == nil || err.Error() != said {
+		t.Errorf("create: %v", err)
+	}
+	for person, want := range map[string]string{"k1": said, "k2": "pick another name"} {
+		if _, err := Claim(kube.Cluster{}, "alpha", Holder{Person: person, Team: "blue", Owner: "alice"}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("claim of %s: %v", person, err)
+		}
+	}
+	if made := calls(); strings.Contains(made, "apply") || strings.Contains(made, "create") || strings.Contains(made, "patch") {
+		t.Errorf("calls %s", made)
+	}
+}
+
+// Catches: a deletion of a closed environment that can't be called off from a laptop, as the developer may not write
+// the activity there; and another refusal that is tried again as a cluster admin.
+func TestExtendInAClosedEnvironment(t *testing.T) {
+	const closed = "The configmaps \"ploceus-activity\" is invalid: : ValidatingAdmissionPolicy 'ploceus-closed' with binding 'ploceus-closed' denied request: the environment is closed"
+	for name, c := range map[string]struct {
+		refusal, says string
+		admin         bool
+		calls         int
+	}{
+		"a cluster admin": {closed, "", true, 2},
+		"a developer":     {closed, "ask a cluster admin", false, 1},
+		"another refusal": {"Forbidden", "Forbidden", true, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := kubetest.Kubectl(t, kubetest.Environment("alice"))
+			dir := os.Getenv("PLOCEUS_HOME")
+			script := `#!/bin/sh
+case "$*" in
+  *jsonpath=*server*) printf https://127.0.0.1:1;;
+  *"patch configmap ploceus-activity"*) echo "$KUBECONFIG $*" >> "` + dir + `/calls"
+    case "$KUBECONFIG" in *alpha.yaml) cat "` + dir + `/refusal" >&2; exit 1;; esac;;
+esac`
+			for file, text := range map[string]string{"kubectl": script, "refusal": c.refusal} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !c.admin {
+				if err := os.Remove(filepath.Join(dir, "admin.yaml")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := Extend(io.Discard, "alpha")
+			if c.says == "" && err != nil || c.says != "" && (err == nil || !strings.Contains(err.Error(), c.says)) {
+				t.Errorf("err %v", err)
+			}
+			if made := calls(); strings.Count(made, "patch configmap") != c.calls || c.calls == 2 && !strings.Contains(made, "admin.yaml") {
+				t.Errorf("calls %s", made)
+			}
+		})
 	}
 }

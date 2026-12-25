@@ -43,6 +43,13 @@ func destroy(out io.Writer, name, ns string, seen *string) error {
 	if err != nil {
 		return err
 	}
+	// Before anything: the API server lets a delete through, and would refuse only the record of it.
+	switch closed, err := k.Closed(); {
+	case err != nil:
+		return fmt.Errorf("nothing was removed: %w", err)
+	case closed:
+		return errors.New(kube.ClosedWhy(ns))
+	}
 	lists, err := k.Leftovers() // before the record: a name on its way from the one to the other must not be missed
 	if err != nil {
 		return fmt.Errorf("nothing was removed: %w", repairable(err, name))

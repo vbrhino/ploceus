@@ -228,7 +228,7 @@ func everything(t *testing.T) (all []object) {
 func TestTheServerHasNoOtherRights(t *testing.T) {
 	// The last two are bound in each environment, and to the people.
 	bound, rules := rightsOf(t, "server", "ploceus-server-environment", "open-server")
-	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"RoleBinding", "ploceus-system", "catalog"}, {"RoleBinding", "ploceus-people", "people"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-probe", "probe"}, {"RoleBinding", "ploceus-builds", "server-jobs"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
+	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"RoleBinding", "ploceus-system", "catalog"}, {"RoleBinding", "ploceus-people", "people"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-probe", "probe"}, {"RoleBinding", "ploceus-probe-closed", "probe-closed"}, {"RoleBinding", "ploceus-builds", "server-jobs"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
 		t.Errorf("bindings %v", bound)
 	}
 	var ring []string
@@ -265,6 +265,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"probe: external-secrets.io|externalsecrets||create",
 		"probe: rbac.authorization.k8s.io|rolebindings|ploceus-server|delete",
 		"probe: |serviceaccounts/token|default|create",
+		"probe-closed: |configmaps||create",
 		"server-jobs: batch|jobs||get,list,create,patch,delete",
 		"server-jobs: |pods||get,list",
 		"server-jobs: |pods/exec||get,create",
@@ -554,8 +555,9 @@ func TestThePolicyFencesTheServer(t *testing.T) {
 			`!authorizer.group("rbac.authorization.k8s.io").resource("rolebindings").check("delete").allowed()`,
 			`request.userInfo.username != "` + account + `" || request.operation == "DELETE"`,
 		}},
-		"ploceus-person-sources": {"environments.yaml", `[{"apiGroups":["external-secrets.io"],"apiVersions":["v1"],"operations":["CREATE","UPDATE"],"resources":["externalsecrets","secretstores"]},` +
-			`{"apiGroups":["external-secrets.io"],"apiVersions":["*"],"operations":["CREATE","UPDATE"],"resources":["pushsecrets"]}]`, person, nil},
+		"ploceus-person-sources": {"environments.yaml", `[{"apiGroups":["external-secrets.io"],"apiVersions":["*"],"operations":["CREATE","UPDATE"],"resources":["externalsecrets","secretstores","pushsecrets"]}]`, person, nil},
+		"ploceus-closed": {"environments.yaml", `[{"apiGroups":["*"],"apiVersions":["*"],"operations":["CREATE","UPDATE"],"resources":["*/*"],"scope":"Namespaced"}]`,
+			`{"matchExpressions":[{"key":"ploceus.dev/closed","operator":"Exists"}]}`, nil},
 	}
 	var awaited, installed []string
 	for _, f := range fences {
@@ -604,6 +606,24 @@ func TestThePolicyFencesTheServer(t *testing.T) {
 		if raw, _ := json.Marshal(binding.Spec); string(raw) != `{"policyName":"`+name+`","validationActions":["Deny"]}` {
 			t.Errorf("binding %s: %s", name, raw)
 		}
+	}
+}
+
+// Catches: a server that gives an open environment to somebody else, or takes its person away so that no policy
+// of an environment with a person holds there any more.
+func TestTheServerKeepsThePerson(t *testing.T) {
+	var spec struct {
+		Validations []struct{ Expression string }
+	}
+	raw, _ := json.Marshal(platform(t, "server.yaml")["ValidatingAdmissionPolicy ploceus-server-namespaces"].Spec)
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	const before, after = `oldObject.metadata.?labels[?"ploceus.dev/person"]`, `object.metadata.?labels[?"ploceus.dev/person"]`
+	want := `request.operation != "UPDATE" || oldObject.metadata.?labels[?"ploceus.dev/closed"].hasValue() || ` +
+		after + `.hasValue() == ` + before + `.hasValue() && ` + after + `.orValue("") == ` + before + `.orValue("")`
+	if len(spec.Validations) != 3 || spec.Validations[2].Expression != want {
+		t.Errorf("%s", raw)
 	}
 }
 
@@ -679,6 +699,44 @@ func TestTheRulesOfAnEnvironmentWithAPerson(t *testing.T) {
 	// The probe has the label of a person, so that the policies match it, and isn't an environment.
 	probe := platform(t, "environments.yaml")["Namespace ploceus-probe"]
 	if want := map[string]string{"ploceus.dev/person": "none", "pod-security.kubernetes.io/enforce": "restricted"}; !maps.Equal(probe.Metadata.Labels, want) {
+		t.Errorf("labels of the probe %v", probe.Metadata.Labels)
+	}
+}
+
+// Catches: a closed environment in which the server can do more than record activity, so that its rights on bindings
+// let it through, or in which who has rights only from inside it goes on.
+func TestTheRulesOfAClosedEnvironment(t *testing.T) {
+	var spec struct {
+		Variables   []struct{ Name, Expression string }
+		Validations []struct{ Expression, Message, Reason string }
+	}
+	raw, _ := json.Marshal(platform(t, "environments.yaml")["ValidatingAdmissionPolicy ploceus-closed"].Spec)
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, v := range spec.Variables {
+		got = append(got, v.Name+" = "+v.Expression)
+	}
+	for _, v := range spec.Validations {
+		got = append(got, v.Expression)
+		if v.Message != "the environment is closed; its owner or an admin of the team has to open it" || v.Reason != "" {
+			t.Errorf("%+v", v)
+		}
+	}
+	const server = `"system:serviceaccount:ploceus-system:server"`
+	const asked = `authorizer.group(request.resource.group).resource(request.resource.resource).subresource(request.?subResource.orValue("")).name(request.?name.orValue("")).check(`
+	want := []string{
+		`may = ` + asked + `request.operation == "CREATE" ? "create" : "update").allowed()`,
+		`patches = request.operation == "UPDATE" && ` + asked + `"patch").allowed()`,
+		`request.userInfo.username != ` + server + ` || (request.resource.group == "" && request.resource.resource == "configmaps" && request.?subResource.orValue("") == "" && request.?name.orValue("") == "ploceus-activity")`,
+		`request.userInfo.username == ` + server + ` || "system:nodes" in request.userInfo.groups || variables.may || variables.patches`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%s", strings.Join(got, "\n"))
+	}
+	probe := platform(t, "environments.yaml")["Namespace ploceus-probe-closed"]
+	if want := map[string]string{"ploceus.dev/closed": "true", "pod-security.kubernetes.io/enforce": "restricted"}; !maps.Equal(probe.Metadata.Labels, want) {
 		t.Errorf("labels of the probe %v", probe.Metadata.Labels)
 	}
 }

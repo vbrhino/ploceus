@@ -13,7 +13,7 @@ import (
 
 // fences are the admission policies that the server relies on, each with a request that it has to refuse: two keep the
 // server to environments, one keeps it to the accounts of people, three keep what is made in an environment with a
-// person.
+// person, one keeps a closed environment as it is.
 var fences = []struct {
 	policy string
 	args   []string
@@ -34,6 +34,8 @@ spec:
   secretStoreRef: {kind: SecretStore, name: ploceus-fence}
   data: [{secretKey: fence, remoteRef: {key: fence}}]
 `},
+	// A namespace of its own: in the other one two policies would refuse, and the API server names one.
+	{"ploceus-closed", []string{"-n", "ploceus-probe-closed", "create", "configmap", "ploceus-fence", "--dry-run=server"}, ""},
 }
 
 // sources is the policy on External Secrets, which a cluster need not have.

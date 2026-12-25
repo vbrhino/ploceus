@@ -185,13 +185,16 @@ function route() {
 const go = (ns, key = "") => { location.hash = "#/ns/" + encodeURIComponent(ns) + (key && "/" + key.split("/").map(encodeURIComponent).join("/")); };
 // The server in the cluster can't do what needs a laptop: the page says which command does, there.
 const deployAway = ns => `Deploy from your machine: ploceus deploy <folder> -n ${ns}`;
-const deployButton = ns => may(ns, "change") ? button("Deploy repo", "", () => deploySheet(ns), { className: "primary", ...(state.noDeploys && { disabled: true, title: deployAway(ns) }) }) : "";
+const deployButton = ns => works(ns) ? button("Deploy repo", "", () => deploySheet(ns), { className: "primary", ...(state.noDeploys && { disabled: true, title: deployAway(ns) }) }) : "";
 const last = () => { const n = localStorage.getItem("ns"); return state.envs.some(e => e.name === n) ? n : state.envs[0]?.name; };
 
 /* Model: the tree on the left */
 const kinds = { PersistentVolumeClaim: "Volume" };
 // Whether who looks may do this there: "change", "own" or "times". On a laptop everything; on the server only what "may" names.
 const may = (ns, what) => !state.cluster || !!state.envs.find(e => e.name === ns)?.may?.includes(what);
+// A closed environment takes no work until it is open again, whoever asks.
+const shut = ns => !!state.envs.find(e => e.name === ns)?.closed;
+const works = ns => may(ns, "change") && !shut(ns);
 function workloadStatus(w) {
   const trouble = w.trouble.state && [["Crashing", "Can't start"].includes(w.trouble.state) ? "bad" : "wait", w.trouble.state];
   if (w.kind === "Job") return w.phase === "Running" && trouble || [{ Completed: "ok", Failed: "bad" }[w.phase] || "wait", w.phase];
@@ -279,9 +282,9 @@ function namespacePage(ns) {
   detail(ns);
 }
 
-// Drawn anew when the right to change comes or goes.
+// Drawn anew when the right to change comes or goes, and when it is closed or opened.
 function drawActions(ns) {
-  const stamp = JSON.stringify([ns, may(ns, "change")]);
+  const stamp = JSON.stringify([ns, works(ns)]);
   if ($("actions").dataset.stamp === stamp) return;
   $("actions").dataset.stamp = stamp;
   $("actions").replaceChildren(...[deployButton(ns),
@@ -315,8 +318,8 @@ function drawWake(ns) {
   const run = action => guarded(async () => { await act(ns, { action }); await refresh(); });
   const [title, text, button_] = queued.length + starting.length
     ? [starting.length ? `Waking: ${starting.map(w => w.name).join(", ")} starting` : "Waiting for room in the cluster", queued.length ? `${queued.length} still queued: ${why}. You can close this page.` : "Almost there.", button("Cancel, back to sleep", "", run("sleep"))]
-    : asleep.length ? [asleep.length === all.length ? "Sleeping" : `${asleep.length} of ${all.length} sleeping`, state.envs.find(e => e.name === ns)?.deleteAt ? "Waking it also calls off the deletion." : "Volumes are kept.", button("Wake", "", run("wake"), { className: "primary" })] : [];
-  const change = may(ns, "change"), stamp = JSON.stringify([title, text, change]);
+    : asleep.length ? [asleep.length === all.length ? "Sleeping" : `${asleep.length} of ${all.length} sleeping`, !state.envs.find(e => e.name === ns)?.deleteAt ? "Volumes are kept." : shut(ns) ? "" : "Waking it also calls off the deletion.", button("Wake", "", run("wake"), { className: "primary" })] : [];
+  const change = works(ns), stamp = JSON.stringify([title, text, change]);
   if ($("wake").dataset.stamp === stamp) return;
   $("wake").dataset.stamp = stamp;
   $("wake").hidden = !title;
@@ -342,6 +345,7 @@ function drawHead(ns) {
   if ($("nshead").dataset.stamp === stamp) return;
   $("nshead").dataset.stamp = stamp;
   $("nshead").replaceChildren(envSelect(ns),
+    info?.closed ? el("span", { className: "pill", textContent: "Closed", title: "Nothing is made or changed in it until it is open again" }) : "",
     asleep ? badge(["", "Sleeping"]) : "", !info?.persistent ? "" : el("span", { className: "pill", textContent: "Kept", title: "Never sleeps and is never deleted automatically" }));
 }
 
@@ -370,7 +374,7 @@ function toggleMenu(ns) {
   $("more").setAttribute("aria-expanded", "true");
   const admin = () => [state.cluster && may(ns, "own") && button("Share", "", () => { close(); shareDialog(ns); }), may(ns, "times") && (info.persistent ? button("Stop keeping", "", run("unpersist")) : button("Keep forever", "", run("persist"))),
     button("New environment", "", () => { close(); newDialog(); }), may(ns, "own") && button("Delete environment", "", () => { close(); deleteDialog(ns); }, { className: "danger" })];
-  $("more").after(el("div", { id: "menu" }, may(ns, "change") && (asleep ? button("Wake", "", run("wake")) : button("Sleep", "", run("sleep"))),
+  $("more").after(el("div", { id: "menu" }, works(ns) && (asleep ? button("Wake", "", run("wake")) : button("Sleep", "", run("sleep"))),
     admin(),
     el("p", { className: "soft", textContent: lifetime(info) })));
   setTimeout(() => document.addEventListener("click", e => { if (!e.target.closest(".menuwrap")) close(); }, { once: true }));
@@ -380,8 +384,8 @@ function toggleMenu(ns) {
 let token = 0;
 function detail(ns) {
   const nodes = tree(ns), node = find(nodes, route().key) || nodes[0], box = $("detail");
-  const change = may(ns, "change");
-  const stamp = JSON.stringify([ns, node ? { ...node, children: node.children?.map(c => [c.key, c.w.url, c.w.trouble.reason, c.status]) } : [state.view.last, state.envs.find(e => e.name === ns)], state.tab, change]);
+  const change = may(ns, "change"), work = works(ns);
+  const stamp = JSON.stringify([ns, node ? { ...node, children: node.children?.map(c => [c.key, c.w.url, c.w.trouble.reason, c.status]) } : [state.view.last, state.envs.find(e => e.name === ns)], state.tab, change, work]);
   if (stamp === detail.shown) return;
   const same = detail.key === ns + "/" + node?.key + "/" + state.tab + "/" + (node?.job?.id || "") + "/" + (node?.record?.at || "") + "/" + (node?.deploy?.ended || "");
   detail.shown = stamp;
@@ -389,15 +393,15 @@ function detail(ns) {
     detail.key = "";
     const info = state.envs.find(e => e.name === ns);
     box.replaceChildren(el("div", { className: "empty" }, el("h2", { textContent: "This nest is still empty" }),
-      el("p", { textContent: `${state.noDeploys ? deployAway(ns) + "." : change ? "Pick a repository from the catalog to start." : "Nothing is deployed here."}${info?.persistent || info?.deleteAt ? "" : " " + lifetime(info)}` }), deployButton(ns)));
+      el("p", { textContent: `${state.noDeploys ? deployAway(ns) + "." : work ? "Pick a repository from the catalog to start." : "Nothing is deployed here."}${info?.persistent || info?.deleteAt ? "" : " " + lifetime(info)}` }), deployButton(ns)));
     return;
   }
   detail.key = ns + "/" + node.key + "/" + state.tab + "/" + (node.job?.id || "") + "/" + (node.record?.at || "") + "/" + (node.deploy?.ended || "");
   const w = node.w, env = node.key.startsWith("env/"), busy = node.job?.running || node.deploy?.state === "running", item = env && state.items.find(i => i.name === node.name);
   const actions = !change ? [] : env ? [node.job?.running && !node.job.cancelled && button("Cancel", "", () => cancelDialog(ns, node.job)),
-      item && !item.blocker && !state.noDeploys && button("Deploy again", "", () => deploySheet(ns, node.name, (node.record || node.deploy)?.ref), { disabled: !!busy }),
-      !state.noDeploys && (node.record || node.deploy) && button("Remove", "", () => destroyDialog(ns, node.name), { disabled: !!busy })]
-    : w && ["Deployment", "StatefulSet"].includes(w.kind) ? [!w.asleep && !w.laptop && button("Restart", "", guarded(async () => { await act(ns, { action: "restart", workload: w.name }); await refresh(); }))] : [];
+      work && item && !item.blocker && !state.noDeploys && button("Deploy again", "", () => deploySheet(ns, node.name, (node.record || node.deploy)?.ref), { disabled: !!busy }),
+      work && !state.noDeploys && (node.record || node.deploy) && button("Remove", "", () => destroyDialog(ns, node.name), { disabled: !!busy })]
+    : work && w && ["Deployment", "StatefulSet"].includes(w.kind) ? [!w.asleep && !w.laptop && button("Restart", "", guarded(async () => { await act(ns, { action: "restart", workload: w.name }); await refresh(); }))] : [];
   const urls = (env ? node.children.map(c => c.w.url) : [w?.url]).filter(Boolean);
   const facts = [urls.length && ["Open", urls.map(u => el("a", { href: u, target: "_blank", rel: "noopener", textContent: u }))],
     item?.repository && ["Source", [el("a", { href: item.repository, target: "_blank", rel: "noopener", textContent: item.repository })]],
@@ -539,7 +543,7 @@ function deploySheet(ns, preset, ref) {
   const list = el("div", { className: "list" }), options = el("div", { className: "options" }, el("p", { className: "soft", textContent: "Choose a repo on the left." }));
   // The server can't list branches: there it is typed, and the catalog fills in one.
   const branch = state.cluster ? el("input", { autocomplete: "off" }) : el("select", {});
-  const target = el("select", {}, state.envs.filter(e => may(e.name, "change")).map(e => el("option", { value: e.name, textContent: e.name, selected: e.name === ns })));
+  const target = el("select", {}, state.envs.filter(e => works(e.name)).map(e => el("option", { value: e.name, textContent: e.name, selected: e.name === ns })));
   const draw = () => {
     const ready = state.items.filter(i => !i.blocker), hits = ready.filter(i => (i.name + " " + i.description).toLowerCase().includes(query));
     list.replaceChildren(...hits.map(i => repoRow(i, { onclick: () => choose(i), "aria-pressed": String(i === chosen) })),
@@ -715,8 +719,8 @@ const panels = {
       const hits = state.items.filter(i => (i.name + " " + i.description + " " + i.needs.join(" ")).toLowerCase().includes(q));
       count.textContent = `${hits.length} of ${state.items.length} repositories` + (state.cluster ? "" : `, ${hits.filter(i => !i.blocker).length} ready to deploy`);
       list.replaceChildren(...hits.map(i => {
-        // With environments and none that may be changed, there is nowhere to deploy to.
-        const nowhere = state.envs.length && !state.envs.some(e => may(e.name, "change"));
+        // With environments and none that takes a deploy of who looks, there is nowhere to deploy to.
+        const nowhere = state.envs.length && !state.envs.some(e => works(e.name));
         const row = repoRow(i, {}, i.blocker || state.noDeploys || nowhere ? "" : button("Deploy", "", () => deploySheet(route().ns || last(), i.name), { "aria-label": "Deploy " + i.name }));
         row.children[0].append(...[i.needs.length && "Infra: " + i.needs.join(", "), state.cluster && i.repository, i.branch && "Branch: " + i.branch].filter(Boolean).map(t => el("span", { textContent: t })));
         return row;
@@ -745,7 +749,7 @@ const panels = {
     return [title,
       el("div", { className: "switch" }, el("div", {}, el("b", { textContent: on ? `${ns} is on localhost` : `Put ${ns} on localhost` }),
         el("span", { className: "soft", textContent: on ? here ? "Until you disconnect or stop the UI. Services that restart come back by themselves." : "Connected from a terminal." : "Every service gets its own port on this machine. Sleeping services wake first." })),
-        on ? here && button("Disconnect", "", toggle("disconnect")) : button("Connect", "", toggle("connect"), { className: "primary" })),
+        on ? here && button("Disconnect", "", toggle("disconnect")) : shut(ns) && view.workloads.some(w => w.asleep && !w.queued) ? "" : button("Connect", "", toggle("connect"), { className: "primary" })), // connecting wakes first
       on && el("dl", { className: "ports" }, Object.entries(ports).sort().map(([key, port]) => el("div", {}, el("dt", { textContent: key }),
         el("dd", {}, el("code", { textContent: `localhost:${port}` }), button("Copy", "", async e => { const b = e.currentTarget; await navigator.clipboard.writeText(`localhost:${port}`); b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy"; }, 1500); }, { "aria-label": `Copy the address of ${key}` }))))),
       ...block("Run a service here", "It gets the variables it has in the environment, with localhost addresses. For an IDE, use --env-file <file> instead of a command.", `ploceus run ${service} -n ${ns} -- <command>`),

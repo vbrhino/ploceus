@@ -239,6 +239,15 @@ func (f fake) kubectl(args []string) {
 		f.list()
 	case strings.HasPrefix(line, "get -o json services "):
 		fmt.Print(`{"items":[]}`)
+	case line == "get -o json namespace alpha":
+		if f.flagged("no-namespace") {
+			fail("Unable to connect to the server")
+		}
+		labels := ""
+		if f.flagged("closed") {
+			labels = fmt.Sprintf(`%q:""`, kube.ClosedLabel)
+		}
+		fmt.Printf(`{"metadata":{"name":"alpha","labels":{%s}}}`, labels)
 	case line == "get -o json pods":
 		fmt.Printf(`{"items":[%s]}`, f.read("pods"))
 	case strings.HasPrefix(line, "create configmap "):

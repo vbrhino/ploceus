@@ -26,6 +26,7 @@ type Summary struct {
 	Persistent  bool   `json:"persistent"`
 	DeleteAt    string `json:"deleteAt" doc:"only when announced"`
 	Volumes     int    `json:"volumes" doc:"counted only when announced"`
+	Closed      bool   `json:"closed" doc:"nobody in it makes or changes anything until it is open again"`
 	// The server filters by these; they are never sent.
 	PersonLabel string `json:"-"`
 	TeamLabel   string `json:"-"`
@@ -50,7 +51,7 @@ func Environments(k kube.Cluster) ([]Summary, error) {
 		if n.Metadata.DeletionTimestamp != nil {
 			continue
 		}
-		e := Summary{Unread: none, Name: n.Metadata.Name, Owner: n.Metadata.Labels[kube.OwnerLabel], Persistent: n.Metadata.Labels[kube.KeepLabel] == "true",
+		e := Summary{Unread: none, Closed: n.Closed(), Name: n.Metadata.Name, Owner: n.Metadata.Labels[kube.OwnerLabel], Persistent: n.Metadata.Labels[kube.KeepLabel] == "true",
 			PersonLabel: n.Metadata.Labels[kube.PersonLabel], TeamLabel: n.Metadata.Labels[kube.TeamLabel], SharedWith: n.Metadata.Annotations[kube.SharedAnnotation]}
 		if times, wrong := p.Of(n); wrong == nil {
 			e.SleepAfter, e.DeleteAfter = lifetime.Period(times.SleepAfter), lifetime.Period(times.DeleteAfter)
@@ -93,6 +94,7 @@ type Workload struct {
 }
 
 type Environment struct {
+	Closed    bool                   `json:"closed" doc:"nobody in it makes or changes anything until it is open again"`
 	Last      string                 `json:"last"`
 	Infra     kube.Applied           `json:"infra"`
 	Workloads []Workload             `json:"workloads"`
@@ -153,11 +155,15 @@ type clusterObject struct {
 
 // Read gives one environment as a person or an agent wants to see it.
 func Read(k kube.Cluster) (Environment, error) {
+	var closed bool
+	var asked sync.WaitGroup
+	asked.Go(func() { closed, _ = k.Closed() }) // unread: shown as open
 	objects, records, err := list(k)
+	asked.Wait()
 	if err != nil {
 		return Environment{}, err
 	}
-	e := Environment{Workloads: []Workload{}, Repos: map[string]kube.Repo{}, Times: map[string][]kube.Took{}, full: map[string]kube.Workload{}}
+	e := Environment{Closed: closed, Workloads: []Workload{}, Repos: map[string]kube.Repo{}, Times: map[string][]kube.Took{}, full: map[string]kube.Workload{}}
 	for _, raw := range records {
 		e.record(raw)
 	}

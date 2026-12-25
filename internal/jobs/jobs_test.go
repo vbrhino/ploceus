@@ -593,3 +593,49 @@ func TestThePodOfAnEarlierJobOfTheNameIsNotTaken(t *testing.T) {
 		t.Errorf("calls:\n%s", calls)
 	}
 }
+
+// shut closes the environment demo of the fake, after what was made there.
+func (c cluster) shut() {
+	n := c.get("Namespace", "", "demo")
+	meta(n)["labels"] = stored{"ploceus.dev/env": "true", kube.ClosedLabel: ""}
+	c.put("Namespace", "", "demo", n)
+}
+
+// Catches: a Job that starts in an environment that was closed after who asked was let through.
+func TestAClosedEnvironmentStartsNoJob(t *testing.T) {
+	f := fake(t)
+	f.environment(oldUID)
+	f.shut()
+	_, err := start(t, asked)
+	var no Refused
+	if !errors.As(err, &no) || !strings.Contains(err.Error(), "environment demo is closed") {
+		t.Errorf("%v", err)
+	}
+	if made := f.names("ServiceAccount", Namespace); len(made) != 0 || len(f.names("Job", Namespace)) != 0 {
+		t.Errorf("made %v", made)
+	}
+}
+
+// Catches: a cancel in a closed environment that fails, as the entry of its deploy can't be written there; and a Job
+// that goes although the entry of an open one couldn't be written for another reason.
+func TestACancelInAClosedEnvironment(t *testing.T) {
+	f := fake(t)
+	f.environment(oldUID)
+	id, err := start(t, asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := Get(admin(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JOBS_BROKEN", "patch configmap ploceus-deploys")
+	if err := Cancel(admin(), j, "alice", true); err == nil || len(f.names("Job", Namespace)) != 1 {
+		t.Errorf("open: %v, jobs %v", err, f.names("Job", Namespace))
+	}
+	t.Setenv("JOBS_BROKEN", "")
+	f.shut()
+	if err := Cancel(admin(), j, "alice", true); err != nil || len(f.names("Job", Namespace)) != 0 {
+		t.Errorf("%v, jobs %v", err, f.names("Job", Namespace))
+	}
+}

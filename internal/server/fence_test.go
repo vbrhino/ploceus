@@ -16,7 +16,7 @@ import (
 )
 
 // Catches: a server at work without its limits: it listens while a policy lets through, while the refusal is one for
-// lack of rights or can't be read, or while only one of six policies is missing; one that never answers in a cluster
+// lack of rights or can't be read, or while only one of seven policies is missing; one that never answers in a cluster
 // without External Secrets, or answers there although the settings name a store; and a token that reaches the log.
 func TestTheServerWaitsForItsFence(t *testing.T) {
 	refuses := func(policy string) string {
@@ -30,10 +30,11 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 		own        = "ploceus-person-rolebindings"
 		from       = "ploceus-person-sources"
 		accounts   = "ploceus-server-accounts"
+		closed     = "ploceus-closed"
 		lets       = "echo MARK-TOKEN; exit 0"
 		noOperator = `cat >/dev/null; echo 'error: resource mapping not found: no matches for kind "ExternalSecret"' >&2; exit 1`
 	)
-	all := []string{namespaces, bindings, accounts, keys, own, from}
+	all := []string{namespaces, bindings, accounts, keys, own, from, closed}
 	type row struct {
 		replies map[string]string // of the policies that don't refuse, what is said instead
 		store   string
@@ -41,7 +42,7 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 	}
 	cases := map[string]row{
 		"all refuse":                 {nil, "vault", ""},
-		"all allowed":                {map[string]string{namespaces: lets, bindings: lets, accounts: lets, keys: lets, own: lets, from: lets}, "", namespaces},
+		"all allowed":                {map[string]string{namespaces: lets, bindings: lets, accounts: lets, keys: lets, own: lets, from: lets, closed: lets}, "", namespaces},
 		"refused for want of rights": {map[string]string{namespaces: rights, bindings: rights}, "", namespaces},
 		"unreadable":                 {map[string]string{namespaces: "echo boom >&2; exit 1"}, "", namespaces},
 		"the policy of the other":    {map[string]string{namespaces: refuses(bindings), bindings: refuses(namespaces)}, "", namespaces},
@@ -76,6 +77,7 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 				"*'-n ploceus-people create serviceaccount ploceus-fence --dry-run=server') " + reply(accounts) + ";;\n" +
 				"*'" + token + "') " + reply(keys) + ";;\n" +
 				"*'-n ploceus-probe delete rolebinding ploceus-server --dry-run=server') " + reply(own) + ";;\n" +
+				"*'-n ploceus-probe-closed create configmap ploceus-fence --dry-run=server') " + reply(closed) + ";;\n" +
 				// Only with a whole ExternalSecret on its input, one that names no store of the whole cluster.
 				"*'-n ploceus-probe create -f - --dry-run=server') doc=$(cat); case $doc in *'kind: ExternalSecret'*'kind: SecretStore'*) " + reply(from) + ";; esac;;\nesac\n"
 			if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {

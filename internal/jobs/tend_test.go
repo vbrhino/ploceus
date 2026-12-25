@@ -177,3 +177,15 @@ func closedJob(name string) Job {
 	j.Metadata.Annotations[closedNote] = "true"
 	return j
 }
+
+// Catches: a Job of a closed environment that is released, or one whose entry is written although the server may not.
+func TestPlanEndsJobsOfAClosedEnvironment(t *testing.T) {
+	envs := environments(newUID)
+	envs[0].Metadata.Labels = map[string]string{kube.ClosedLabel: ""}
+	ended := job("d1-3", "failed")
+	s := seen{envs: envs, entries: entry("d1-1", time.Hour),
+		jobs: []Job{job("d1-1", "waiting"), job("d1-2", "going"), ended, cancelled(job("d1-4", "waiting"), time.Second)}}
+	if got, want := plan(s, clock), (todo{delete: []string{"d1-1", "d1-2", "d1-3", "d1-4"}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v", got)
+	}
+}

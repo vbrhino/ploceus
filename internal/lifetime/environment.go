@@ -45,6 +45,8 @@ func Create(out io.Writer, ns, owner string, own map[string]string) error {
 		return fmt.Errorf("environment %q belongs to %s", ns, existing.Metadata.Labels[kube.OwnerLabel])
 	case err == nil && existing.Metadata.DeletionTimestamp != nil:
 		return beingDeleted(ns)
+	case err == nil && existing.Closed(): // a cluster admin is let through by the API server
+		return errors.New(kube.ClosedWhy(ns))
 	}
 	p, err := ReadPolicy(k)
 	if err != nil {
@@ -122,6 +124,8 @@ func mayFinish(n kube.Namespace, ns string, h Holder) error {
 		return fmt.Errorf("environment %q belongs to another person, shown as %s; pick another name", ns, labels[kube.OwnerLabel])
 	case labels[kube.TeamLabel] != h.Team:
 		return fmt.Errorf("environment %q belongs to team %s, not to team %s; pick team %s", ns, labels[kube.TeamLabel], h.Team, labels[kube.TeamLabel])
+	case n.Closed():
+		return errors.New(kube.ClosedWhy(ns))
 	}
 	return nil
 }

@@ -168,6 +168,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `persistent` | boolean |  |
 | `deleteAt` | string | only when announced |
 | `volumes` | integer | counted only when announced |
+| `closed` | boolean | nobody in it makes or changes anything until it is open again |
 | `team` | string | may be left out; on the server |
 | `may` | list of string | may be left out; on the server: of change, own and times what who asks may; empty: they may only look |
 | `shared` | list of [Sharer](#sharer) | may be left out; with whom it is shared, for who may delete it |
@@ -177,6 +178,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 
 | Field | Type | |
 |---|---|---|
+| `closed` | boolean | nobody in it makes or changes anything until it is open again |
 | `last` | string |  |
 | `infra` | [Applied](#applied) |  |
 | `workloads` | list of [Workload](#workload) |  |

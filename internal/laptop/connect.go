@@ -373,7 +373,8 @@ func Open(k kube.Cluster, ctx context.Context, out io.Writer, here map[string]in
 	if c := ReadConnection(k.NS); c.Alive() {
 		return c, func() {}, nil // somebody on this machine already keeps it open
 	}
-	if err := k.Touch(); err != nil {
+	// A closed environment takes no record of activity, and can still be reached.
+	if err := k.Touch(); err != nil && !kube.RefusedAsClosed(err) {
 		return Connection{}, nil, err
 	}
 	all, err := endpoints(k)

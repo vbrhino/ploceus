@@ -87,7 +87,7 @@ kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes
 
 - `webhook-ca.pem` is the certificate of the authority that signed `webhook.pem`; for a self-signed one it is `webhook.pem` itself. `'not' failed` on `certificates.webhook.ca` means that the file doesn't start with `-----BEGIN CERTIFICATE-----`, or holds a private key.
 - Run `helm test` after the server is ready: one that isn't there looks as closed as one behind a policy.
-- The server answers only after the API server refused what each of its six admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
+- The server answers only after the API server refused what each of its seven admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
 - Upgrade with the same command and the same file; environments go on meanwhile. Never uninstall to upgrade, and don't let Helm roll back or clean up after a failed run: both delete what people made.
 - An upgrade that was killed leaves a note that stops the next one. Delete it, which removes no object, and upgrade again: `kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)'`.
 - `storage.class` can't change after the installation.
@@ -605,7 +605,7 @@ A server that wants a certain user name with it gets a second file, `--from-lite
 | A cancelled one that waits | never starts, and leaves no log. A removal of this kind is in the audit log only |
 | The record | the last deploy says who cancelled it, unless it had already succeeded |
 
-The log is that of the Job, and is kept as long: at most a week, and the last three of a repository in an environment. It has `***` for the values of variables, but shows whatever else your commands print, secrets of their own included.
+The log is that of the Job, and is kept as long: at most a week, the last three of a repository in an environment, and no longer than until the environment is [closed](#close-an-environment). It has `***` for the values of variables, but shows whatever else your commands print, secrets of their own included.
 
 The page on your own machine has a Cancel too, for a deploy or removal that was started there. There a step that doesn't end is not ended for you, and a removal that already deletes goes on; end the command yourself. When `ploceus ui` itself ends, its deploys stop after their step.
 
@@ -653,6 +653,29 @@ Logs of a service without a pod say so at once: that it sleeps, or has no pod ye
 A StatefulSet that was just put to sleep wakes once its old pod has stopped, or after ten minutes in the queue.
 
 An environment sleeps after 8 hours without use, and is deleted with its volumes after 7 days asleep. The date is announced 3 days ahead, in the UI and in `ploceus env list`. Any use of the environment calls it off.
+
+### Close an environment
+
+A closed environment stays as it is: nobody of it makes or changes anything until it is open again. A cluster admin closes and opens it; any value of the label closes.
+
+```bash
+kubectl label namespace demo ploceus.dev/closed=true    # close
+kubectl label namespace demo ploceus.dev/closed-        # open
+```
+
+| Refused | Goes on |
+|---|---|
+| making and changing anything, by the developer account, by what runs there and by a deploy Job | looking: services, their logs, YAML, how a deploy ended, a port-forward |
+| deploy, remove, sleep, wake and restart, on the page and through the API, which say that it is closed | deleting the environment, keeping it, calling off a deletion, sharing, stopping a deploy |
+| `ploceus deploy`, `sleep`, `wake`, `restart` and `run --replace`, with the refusal of the API server; `connect` and `run`, and "Connect" on the page, when something sleeps that isn't queued to wake | deleting single objects in it, with `kubectl` |
+| `ploceus env create` and `destroy`, which say that it is closed | the controllers of the cluster, External Secrets, the janitor, which sleeps and deletes as elsewhere, and the waker, which wakes what was queued before the closing, and cluster admins |
+
+- What runs keeps running, and a controller may still make a pod.
+- Every deploy Job of a closed environment is removed, one that waits is never started. The record of its deploy stays as it was.
+- **The logs of its deploys from the server go with those Jobs**, also of deploys that ended, and opening it doesn't bring them back. Copy what you need first. The log of a deploy from your machine stays there.
+- The page marks it "Closed" and leaves out the buttons for what is refused.
+- `connect` and `run` work there, but don't count as use: it can still sleep or be deleted while you are connected. `env extend` calls a deletion off, and so does keeping the environment.
+- From a laptop, `ploceus env extend` and "Extend" take the credentials of a cluster admin there. On the page of the server, "Extend" works for who may use it elsewhere.
 
 ### Other times
 

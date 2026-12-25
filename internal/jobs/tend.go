@@ -153,7 +153,8 @@ func plan(s seen, now time.Time) (t todo) {
 	var waiting []Job
 	ended, going := map[string][]Job{}, 0
 	for _, j := range s.jobs {
-		if _, there := EnvironmentOf(s.envs, j); !there {
+		// In a closed environment the server may write no entry, so its Jobs go as those of one that is gone.
+		if n, there := EnvironmentOf(s.envs, j); !there || n.Closed() {
 			t.delete = append(t.delete, j.Metadata.Name)
 			continue
 		}

@@ -187,6 +187,15 @@ const redrawn = () => { model.detail.shown = ""; model.detail("sam-dev"); return
 assert(!redrawn().includes("Remove"), texts(box).join("|"));
 Object.assign(state, { cluster: false, noDeploys: false, view: healthy });
 assert(redrawn().includes("Remove"), "the laptop keeps Remove"); // or the check above proves nothing
+// Catches: a button that connects to a closed environment in which something sleeps, which is refused; or none although
+// nothing there sleeps.
+const connectButton = (closed, asleep, queued) => {
+  Object.assign(state, { envs: [{ name: "sam-dev", closed }], view: { ...healthy, local: { on: false, ports: {} }, workloads: healthy.workloads.map(w => ({ ...w, asleep, queued })) } });
+  return vm.runInContext("panels.local()", model).flatMap(texts).includes("Connect");
+};
+const envsBefore = state.envs;
+assert.deepEqual([connectButton(false, true), connectButton(true, false), connectButton(true, true), connectButton(true, true, "waits for its turn")], [true, true, false, true]);
+Object.assign(state, { envs: envsBefore, view: healthy });
 
 // Catches: the catalog of the server not shown, an entry without its reason, or a button that deploys what the server
 // can't, there or on the page of a repository that the catalog names.
@@ -632,15 +641,15 @@ const rights = vm.createContext({ state: {}, el: element, button: (textContent, 
   $: id => id === "menu" ? null : spot[id] ||= shown_(), document: { addEventListener() {} }, setTimeout: () => 0, guarded: f => f, dot: () => "", badge: () => "",
   deployLogs: async () => {}, workloadLogs: async () => {}, searchBox: () => element("div"), panelHead: () => element("div") });
 vm.runInContext(piece("const later =", "function route(") + piece("const deployAway", "const last =") + piece("/* Model", "/* Namespace page */") +
-  piece("function drawActions", "const envSelect") + piece("function toggleMenu(", "async function showText") + piece("const repoRow", "function deploySheet(") +
+  piece("function drawActions", "// An environment that the server may not") + piece("function drawHead(", "function drawTree(") + piece("function toggleMenu(", "async function showText") + piece("const repoRow", "function deploySheet(") +
   "const panels = {" + piece("  catalog() {", "  local() {") + "};", rights);
 const part_ = (name, repo, more) => ({ kind: "Deployment", name, repo, wanted: 1, ready: 1, trouble: { state: "", reason: "" }, ...more });
-const offers = (cluster, may) => {
+const offers = (cluster, may, closed, asleep = true) => {
   Object.assign(rights.state, { cluster, noDeploys: false, tab: "logs", items: [{ name: "shop", description: "", needs: [], blocker: "" }],
-    envs: [{ name: "a", deleteAt: "2099-01-01T00:00:00Z", volumes: 0, may }], jobs: [{ id: "7", ns: "a", repo: "shop", kind: "deploy", running: true, started: since(1) }],
-    view: { workloads: [part_("web", "shop"), part_("db", "", { asleep: true, wanted: 0 })], repos: { shop: { ref: "main" } }, deploys: {}, times: {}, infra: { version: "", components: [] } } });
+    envs: [{ name: "a", deleteAt: "2099-01-01T00:00:00Z", volumes: 0, may, closed }], jobs: [{ id: "7", ns: "a", repo: "shop", kind: "deploy", running: true, started: since(1) }],
+    view: { workloads: [part_("web", "shop"), part_("db", "", asleep ? { asleep: true, wanted: 0 } : { queued: "waits for its turn" })], repos: { shop: { ref: "main" } }, deploys: {}, times: {}, infra: { version: "", components: [] } } });
   const all = [];
-  for (const draw of ["drawActions", "drawEnding", "drawWake"]) rights[draw]("a");
+  for (const draw of ["drawActions", "drawHead", "drawEnding", "drawWake"]) rights[draw]("a");
   for (const key of ["env/shop", "Deployment/web"]) {
     rights.route = () => ({ key });
     rights.detail("a");
@@ -648,8 +657,8 @@ const offers = (cluster, may) => {
   }
   spot.more = shown_();
   rights.toggleMenu("a");
-  all.push(...["actions", "ending", "wake"].flatMap(id => texts(spot[id])), ...texts(spot.more.menu), ...vm.runInContext("panels.catalog()", rights).flatMap(texts));
-  const offered = ["Deploy repo", "Extend", "Wake", "Share", "Keep forever", "New environment", "Delete environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
+  all.push(...["actions", "nshead", "ending", "wake"].flatMap(id => texts(spot[id])), ...texts(spot.more.menu), ...vm.runInContext("panels.catalog()", rights).flatMap(texts));
+  const offered = ["Closed", "Sleep", "Cancel, back to sleep", "Deploy repo", "Extend", "Wake", "Share", "Keep forever", "New environment", "Delete environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
   return offered.filter(b => all.includes(b));
 };
 const changes = ["Deploy repo", "Extend", "Wake", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
@@ -663,6 +672,15 @@ assert.deepEqual(offers(true, undefined), ["New environment"], "no may on the se
 assert.deepEqual(offers(true, ["change"]), ["Deploy repo", "Extend", "Wake", "New environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"]);
 assert.deepEqual(offers(true, ["own"]), ["Share", "New environment", "Delete environment"]);
 assert.deepEqual(offers(true, ["times"]), ["Keep forever", "New environment"]);
+// Catches: a closed environment without its badge, or a button for what is refused there, also on a page that was open
+// when it was closed; and one that stays without its buttons after it was opened.
+const stillOffered = ["Closed", "Extend", "Share", "Keep forever", "New environment", "Delete environment", "Cancel"];
+assert.deepEqual(offers(true, ["change", "own", "times"], true), stillOffered, "closed");
+assert(!texts(spot.wake).some(t => /Volumes are kept|calls off/.test(t)), "a closed one that will be deleted keeps no volume: " + texts(spot.wake));
+assert.deepEqual(offers(true, ["change", "own", "times"], false), served, "open again");
+assert.deepEqual(offers(false, undefined, true), stillOffered.filter(b => b !== "Share"), "closed, on a laptop");
+assert(["Sleep", "Cancel, back to sleep"].every(b => offers(false, undefined, false, false).includes(b)), "open, what sleeps and what waits");
+assert.deepEqual(offers(false, undefined, true, false), stillOffered.filter(b => b !== "Share"), "closed while it waits");
 // Catches: who may only look told to pick a repository, in an environment with nothing in it.
 const emptyNest = may => {
   Object.assign(rights.state, { cluster: true, envs: [{ name: "a", may }], jobs: [], view: { workloads: [], repos: {}, deploys: {}, times: {}, infra: { version: "", components: [] } } });
@@ -672,6 +690,19 @@ const emptyNest = may => {
 };
 assert.match(emptyNest([]), /Nothing is deployed here\./);
 assert.match(emptyNest(["change"]), /Pick a repository from the catalog/);
+// Catches: the page of a repository that keeps its buttons when its environment is closed while it is open, and an
+// empty environment that is closed and still asks for a repository.
+Object.assign(rights.state, { cluster: false, envs: [{ name: "a" }], jobs: [], view: { workloads: [part_("web", "shop")], repos: { shop: { ref: "main" } }, deploys: {}, times: {}, infra: { version: "", components: [] } } });
+rights.route = () => ({ key: "env/shop" });
+const onPage = () => { rights.detail("a"); return texts(spot.detail); };
+assert(onPage().includes("Remove"), texts(spot.detail).join("|"));
+rights.state.envs = [{ name: "a", closed: true }];
+rights.state.view.workloads = [part_("web", "shop")];
+assert(!onPage().includes("Remove"), texts(spot.detail).join("|"));
+rights.state.envs = [{ name: "a", may: ["change"], closed: true }];
+rights.state.view = { workloads: [], repos: {}, deploys: {}, times: {}, infra: { version: "", components: [] } };
+rights.route = () => ({ key: "" });
+assert.match(onPage().join("|"), /Nothing is deployed here\./);
 const options = [];
 Object.assign(rights, { el: (tag, props, ...children) => { const e = { ...element(tag, props, ...children), tagName: tag }; if (tag === "option") options.push(props.value); return e; },
   api: async () => [] });
@@ -679,6 +710,11 @@ spot.sheet = { replaceChildren() {}, showModal() {}, close() {} };
 vm.runInContext(piece("function deploySheet(", "/* Small dialogs */"), rights);
 Object.assign(rights.state, { cluster: true, envs: [{ name: "theirs", may: [] }, { name: "mine", may: ["change"] }] });
 rights.deploySheet("theirs");
+assert.deepEqual(options, ["mine"]);
+// Catches: a deploy offered to a closed environment.
+options.length = 0;
+Object.assign(rights.state, { envs: [{ name: "shut", may: ["change"], closed: true }, { name: "mine", may: ["change"], closed: false }] });
+rights.deploySheet("shut");
 assert.deepEqual(options, ["mine"]);
 
 // Catches: a choice with the owner, who has it already or who is blocked, a share or a take back of somebody else, and

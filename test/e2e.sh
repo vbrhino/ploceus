@@ -1153,6 +1153,61 @@ Y
   until_is "a key that is no longer named takes a note and no other key, and its environment is deleted" \
     "echo \"$before\$(kubectl get ns $kept --ignore-not-found -o name)\"" "yes no " 90
 
+  # A closed environment. shutting <account> <kubectl arguments>: "yes", or "no" when the policy on closed ones refuses.
+  shutting() { fenced "$1" ploceus-closed "${@:2}"; }
+  # close <environment>: waits until the API server refuses a write there; only then the others are asked.
+  close() {
+    kubectl label namespace "$1" ploceus.dev/closed=true >/dev/null
+    for _ in $(seq 30); do
+      [ "$(shutting "system:serviceaccount:$1:developer" -n "$1" create configmap waits --dry-run=server)" = "no " ] && return; sleep 1
+    done
+    bad "environment $1 doesn't close"
+  }
+  open_again() { kubectl label namespace "$1" ploceus.dev/closed- >/dev/null; }
+  # by_developer: what the account of $ns can make and change there.
+  by_developer() {
+    local who=system:serviceaccount:$ns:developer
+    shutting "$who" -n "$ns" create configmap probe --dry-run=server
+    shutting "$who" -n "$ns" run probe --image=busybox:1.37 --dry-run=server
+    shutting "$who" -n "$ns" scale deployment web --replicas=2 --dry-run=server
+    shutting "$who" -n "$ns" patch deployment web -p '{"metadata":{"annotations":{"probe":"x"}}}' --dry-run=server
+    shutting "$who" -n "$ns" create token developer
+  }
+  # Not by the rollout: that of a sleeping one is done at no replicas.
+  kubectl -n "$ns" wait --for=jsonpath='{.status.readyReplicas}'=1 deployment/web --timeout=90s >/dev/null || bad "web of $ns runs"
+  local open_then shut_then old
+  kubectl -n "$ns" create configmap ploceus-deploys >/dev/null 2>&1 # where it is not there yet: a missing one is no refusal
+  open_then=$(by_developer); close "$ns"; shut_then=$(by_developer)
+  is "in a closed environment its developer makes and changes nothing" "$open_then|$shut_then" "yes yes yes yes yes |no no no no no "
+  old=$(kubectl -n "$ns" get pods -l a=web -o jsonpath='{.items[0].metadata.uid}')
+  kubectl -n "$ns" delete pod -l a=web --wait=false >/dev/null
+  kubectl -n "$ns" delete serviceaccount default >/dev/null
+  kubectl -n "$ns" delete secret ploceus-variables >/dev/null
+  until_is "while the controllers of the cluster go on there" \
+    "echo \"\$(kubectl -n $ns get pods -l a=web -o json | jq --arg old $old '[.items[]|select(.metadata.uid!=\$old and ([.status.containerStatuses[]?.ready]|any))]|length') \$(kubectl -n $ns get serviceaccount default -o name) \$(kubectl -n $ns get secret ploceus-variables -o name)\"" \
+    "1 serviceaccount/default secret/ploceus-variables" 90
+  announced "$ns" "$(jq -nr 'now | todate')" "$(jq -nr 'now + 86400 | todate')"
+  $P env extend "$ns" >/dev/null
+  is "a cluster admin calls off its deletion from a laptop" "$?$(delete_at "$ns")" 0
+  is "and it can be reached from there" "$($P run web -n "$ns" -- echo reached 2>/dev/null | tail -n 1)" reached
+  local server_account=system:serviceaccount:ploceus-system:server
+  is "the server writes the activity there, and no other ConfigMap, workload or binding" \
+    "$(shutting $server_account -n "$ns" patch configmap ploceus-activity -p '{"data":{"probe":"x"}}' --dry-run=server)$(
+      shutting $server_account -n "$ns" patch configmap ploceus-deploys -p '{"data":{"probe":"x"}}' --dry-run=server)$(
+      shutting $server_account -n "$ns" create configmap probe --dry-run=server)$(
+      shutting $server_account -n "$ns" patch deployment web -p '{"metadata":{"annotations":{"probe":"x"}}}' --dry-run=server)$(
+      shutting $server_account -n "$ns" create rolebinding ploceus-job --clusterrole=admin --serviceaccount="ploceus-builds:env-$ns-$others" --dry-run=server)" \
+    "yes no no no no "
+  open_again "$ns"
+  local other_person=ploceus.dev/person=0123456789abcdef0123 while_open
+  while_open="$(tried label namespace "$made" $other_person --overwrite)$(tried label namespace "$made" ploceus.dev/person-)"
+  close "$made"
+  is "the server gives it to somebody else only while it is closed" "$while_open|$(tried label namespace "$made" $other_person --overwrite)" "no no |yes "
+  local again_deployed='{"action":"deploy","repo":"gone"}' # outside $(...), as above
+  is "the API says that it is closed, and what needs it open answers 409" \
+    "$(post '{"action":"wake"}' "$made") $(post "$again_deployed" "$made") $(grep -c 'is closed' "$T/server-$R.reply") $(post '{"action":"extend"}' "$made") $(got "$base/api/environments" | jq -r ".[]|select(.name==\"$made\").closed")" \
+    "409 409 1 200 true"
+  open_again "$made"
   is "the server deletes an environment" "$(post "$remove" "$made")" 200
   until_is "and it is gone" "kubectl get ns $made --ignore-not-found -o name" "" 90
   kubectl -n "$ns" delete rolebinding ploceus-server >/dev/null
@@ -1160,7 +1215,23 @@ Y
   kubectl -n ploceus-people delete serviceaccount "$person" >/dev/null
   until_is "a removed account is refused" "kubectl --kubeconfig $home/server_key.yaml -n ploceus-system get pod server-0 2>&1 | grep -cE 'You must be logged in|provide credentials'" 1 60
   kill $pid; wait $pid 2>/dev/null
-  $P env delete "$ns" --yes >/dev/null
+  # With what has finalizers, or a volume: all of it goes while nobody may change anything there.
+  kubectl -n "$ns" apply -f - >/dev/null <<'Y'
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  serviceName: db
+  selector: {matchLabels: {a: db}}
+  template: {metadata: {labels: {a: db}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sleep, "99999"], volumeMounts: [{name: data, mountPath: /data}]}]}}
+  volumeClaimTemplates: [{metadata: {name: data}, spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Mi}}}}]
+Y
+  kubectl -n "$ns" rollout status statefulset/db --timeout=90s >/dev/null || bad "db of $ns runs"
+  [ -n "$(kubectl -n "$ns" get externalsecret ploceus-variables -o jsonpath='{.metadata.finalizers}')" ] || bad "External Secrets put no finalizer on it, so its deletion shows nothing"
+  close "$ns"
+  kubectl delete namespace "$ns" --wait=false >/dev/null
+  until_is "a closed environment is deleted, with its volume and its ExternalSecret" "kubectl get ns $ns --ignore-not-found -o name" "" 90
+  open_again "$ns" 2>/dev/null # one that is still there is not left closed
   # Nothing left of the environment first: else it proves nothing.
   is "the log outlives the environment" "$(kubectl get ns "$ns" --ignore-not-found -o name)$(audited | grep -c 'sleep.*done')" 2
 }
@@ -1583,7 +1654,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=92 fetch=6 jobs=28 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=100 fetch=6 jobs=28 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

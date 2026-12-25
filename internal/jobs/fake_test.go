@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 // The test binary is the kubectl of these tests: it keeps objects in files and answers by name and by label.
@@ -145,6 +147,11 @@ func kubectl(dir string, args []string) error {
 		fmt.Println("of", args[1])
 		return nil
 	case "patch":
+		// As the API server refuses the server in a closed environment.
+		n, err := load(file(dir, "Namespace", "", ns))
+		if args[1] == "configmap" && args[2] != kube.Activity && err == nil && selected(n, kube.ClosedLabel) {
+			return fmt.Errorf("The configmaps %q is invalid: : ValidatingAdmissionPolicy 'ploceus-closed' with binding 'ploceus-closed' denied request: the environment is closed", args[2])
+		}
 		return patch(file(dir, kindOf(args[1]), ns, args[2]), flag("-p"))
 	case "delete":
 		if args[1] == "--raw" {

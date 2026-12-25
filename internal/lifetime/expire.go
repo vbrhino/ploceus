@@ -162,7 +162,16 @@ func Extend(out io.Writer, ns string) error {
 
 // ExtendIn extends with a cluster that the caller opened, and so with its time limit.
 func ExtendIn(out io.Writer, k kube.Cluster) error {
-	if err := k.Touch(); err != nil {
+	err := k.Touch()
+	if kube.RefusedAsClosed(err) { // calling off a deletion goes on there, for who is a cluster admin
+		admin, none := kube.Admin()
+		if none != nil {
+			return fmt.Errorf("environment %s is closed; ask a cluster admin to call off its deletion, or use Extend on the page of the server", k.NS)
+		}
+		k.Config = admin.Config
+		err = k.Touch()
+	}
+	if err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "%s extended: its idle time starts again now\n", k.NS)

@@ -579,6 +579,9 @@ func TestTheRightIsAskedAgainAfterTheWait(t *testing.T) {
 		"the Namespace changes hands": {func(t *testing.T, _ *Service, _ *bool) {
 			put(t, "alpha", env("alpha", "1234abcd-0000", keys["elsewhere"], "green", ""))
 		}, 404, "green"},
+		"the environment is closed": {func(t *testing.T, _ *Service, _ *bool) {
+			put(t, "alpha", shutAlpha())
+		}, 409, "blue"},
 		"the person is blocked": {func(_ *testing.T, s *Service, gone *bool) {
 			*gone = true
 			_ = s.People.Decide(people.Decision{}, time.Now()) // whatever it says, the next question reads the people anew
