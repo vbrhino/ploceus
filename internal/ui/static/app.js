@@ -612,7 +612,7 @@ async function shareDialog(ns, left) {
     await act(ns, { action: "share", person: m.key, login: m.name });
   }, el("p", { className: "soft", textContent: "Who it is shared with can change it as you can, but not delete or share it." }),
     left && el("div", { className: "why", role: "status" }, left.map(line => el("p", { textContent: line }))),
-    shared.length ? el("div", { className: "list" }, shared.map(s => el("div", { className: "item" }, el("b", { textContent: s.name || s.key }), el("div", { className: "buttons" }, back(s))))) : el("p", { textContent: "It is shared with nobody." }),
+    shared.length ? el("div", { className: "list" }, shared.map(s => el("div", { className: "item" }, el("b", { dir: "auto", textContent: s.name || s.key }), el("div", { className: "buttons" }, back(s))))) : el("p", { textContent: "It is shared with nobody." }),
     others.length ? el("label", {}, "Share with", choice) : el("p", { textContent: "There is nobody else in the team to share it with." }));
 }
 const rule = { required: true, pattern: "[a-z0-9]([a-z0-9\\-]{0,38}[a-z0-9])?", title: "Lowercase letters, digits and hyphens", autocomplete: "off" };
@@ -668,26 +668,30 @@ function showPanel(name) {
 const panelHead = title => el("div", { className: "top" }, el("h1", { textContent: title }), button("", "close", closePanel, { className: "round", "aria-label": "Close" }));
 const panels = {
   waiting() {
+    const all = isAdmin(), mine = state.me?.adminOf || [];
     const rows = (state.requests || []).map(p => personRow(p, [`Account number ${p.number}`, p.team && `team ${p.team}`, `asked ${moment(p.since)}`].filter(Boolean).join(", "),
       button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name, team: p.team }); }), { className: "primary", "aria-label": "Approve " + p.name }),
-      decisionButton("Refuse", p), decisionButton("Block", p)));
+      decisionButton("Refuse", p), all && decisionButton("Block", p)));
     const others = (state.others || []).map(p => personRow(p, [p.admin ? "global admin" : p.state, `number ${p.number}`, p.team && `team ${p.team}`, p.state !== "approved" && Date.parse(p.since) && `since ${moment(p.since)}`].filter(Boolean).join(", "),
       p.state === "refused" && button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name, team: p.team }); }), { "aria-label": "Approve " + p.name }),
       p.state === "blocked" ? decisionButton("Unblock", p) : !p.you && decisionButton("Block", p)));
-    return [panelHead("Waiting"), el("p", { className: "soft", textContent: "Whoever is approved sees the environments of their teams, and changes their own and those shared with them; a team admin changes all of their team. A name can look like that of somebody else: check the number." }),
-      state.said && el("div", { className: "why", role: "status" }, state.said.map(line => el("p", { textContent: line }))),
+    const who = all ? "Whoever is approved sees the environments of their teams, and changes their own and those shared with them; a team admin changes all of their team."
+      : `You decide who asks for ${mine.length > 1 ? "teams" : "team"} ${mine.join(", ")}; a global admin decides about the rest.`;
+    return [panelHead("Waiting"), el("p", { className: "soft", textContent: who + " A name can look like that of somebody else: check the number." }),
+      all && state.said && el("div", { className: "why", role: "status" }, state.said.map(line => el("p", { textContent: line }))),
       rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is waiting." }),
       others.length && el("h2", { textContent: "Everybody else" }), others.length && el("div", { className: "list" }, others)].filter(Boolean);
   },
   teams() {
     const approved = (state.others || []).filter(p => p.state === "approved");
-    const choice = (label, people) => el("select", { "aria-label": label }, people.map(p => el("option", { value: p.key, textContent: `${p.name}, number ${p.number}` })));
+    // A choice holds no elements: the name is isolated by characters, so it mustn't bring its own.
+    const choice = (label, people) => el("select", { "aria-label": label }, people.map(p => el("option", { value: p.key, textContent: `\u2068${p.name.replace(/[\u2066-\u2069]/g, "")}\u2069, number ${p.number}` })));
     const chosen = select => approved.find(p => p.key === select.value);
     const name = el("input", { ...rule, placeholder: "name of a new team", "aria-label": "Name of the new team" });
     const first = choice("First admin of the new team", approved);
     const make = guarded(async () => { const p = chosen(first); await changeTeam(name.value, { action: "make", person: p.key, login: p.name }); });
     const teams = (state.teams || []).flatMap(t => {
-      const rows = t.members.map(m => el("div", { className: "item" }, el("div", {}, el("b", { textContent: m.name }), el("span", { textContent: m.blocked ? "blocked, " + m.role : m.role })), el("div", { className: "buttons" },
+      const rows = t.members.map(m => el("div", { className: "item" }, el("div", {}, el("b", { dir: "auto", textContent: m.name }), el("span", { textContent: m.blocked ? "blocked, " + m.role : m.role })), el("div", { className: "buttons" },
         m.blocked ? "" : m.role === "admin" ? button("Make member", "", guarded(async () => { await changeTeam(t.name, { action: "member", person: m.key, login: m.name }); }), { "aria-label": `Make ${m.name} a member of ${t.name}` })
           : button("Make admin", "", guarded(async () => { await changeTeam(t.name, { action: "admin", person: m.key, login: m.name }); }), { "aria-label": `Make ${m.name} an admin of ${t.name}` }),
         button("Remove", "", guarded(async () => { await changeTeam(t.name, { action: "drop", person: m.key, login: m.name }); }), { "aria-label": `Remove ${m.name} from ${t.name}` }))));
@@ -756,21 +760,35 @@ const panels = {
       ...block("Use it from an AI agent (MCP over stdio)", "ploceus mcp")];
   },
 };
-// Who waits, for a global admin of the server, and who else is known. Who is told that they aren't one any more isn't
-// asked about it again.
+// Who waits, for a global admin of the server or an admin of a team, and for the first also who else is known. Who is told
+// that they are neither any more isn't asked about it again.
+const isAdmin = () => !!state.me?.admin && !state.notAdmin;
+const leadsATeam = () => !state.notLead && state.me?.adminOf?.length > 0;
 async function requests() {
   if (!state.cluster) return;
-  if (!state.me?.admin) return noRequests();
-  let list, others, teams;
-  try { list = await api("people"); others = await api("people/decided"); teams = await api("teams"); } catch (e) {
+  const admin = isAdmin();
+  if (!admin && !leadsATeam()) return noRequests();
+  let list, others = [], teams = [];
+  try {
+    list = await api("people");
+    if (admin) { others = await api("people/decided"); teams = await api("teams"); }
+  } catch (e) {
     if (e.status !== 403) throw e;
-    state.me.admin = false; // they were one when they signed in
-    return noRequests();
+    if (!admin) state.notLead = true;
+    state.notAdmin = true; // they were one when they signed in
+    return requests();
+  }
+  // Who is a global admin no more but still an admin of a team is refused nothing: only their own row tells.
+  if (others.some(p => p.you && !p.admin)) {
+    state.me = await api("me");
+    state.notAdmin = true;
+    return requests();
   }
   $("asking").hidden = false;
   $("asking").textContent = list.length ? `Waiting (${list.length})` : "Waiting";
-  $("teaming").hidden = false;
-  const stamp = JSON.stringify([list, others, teams, state.said]);
+  $("teaming").hidden = !admin;
+  if (!admin && $("drawer").dataset.panel === "teams") closePanel();
+  const stamp = JSON.stringify([list, others, teams, state.said, admin, state.me.adminOf]);
   if (stamp === state.requestsStamp) return;
   Object.assign(state, { requests: list, others, teams, requestsStamp: stamp });
   // The teams only for what they show: somebody new who waits mustn't empty a name that is being typed.
@@ -784,11 +802,15 @@ function noRequests() {
 }
 const moment = stamp => new Date(stamp).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const personRow = (p, about, ...buttons) => el("div", { className: "item" }, el("div", {},
-  el("b", {}, p.profile ? el("a", { href: p.profile, target: "_blank", rel: "noopener", textContent: p.name }) : p.name),
+  el("b", { dir: "auto" }, p.profile ? el("a", { href: p.profile, target: "_blank", rel: "noopener", textContent: p.name }) : p.name),
   el("span", { textContent: about })), el("div", { className: "buttons" }, buttons));
 async function decide(p, body) {
   state.said = null;
-  const answer = await api("people/" + encodeURIComponent(p.key), body);
+  let answer;
+  try { answer = await api("people/" + encodeURIComponent(p.key), body); } catch (e) {
+    await requests().catch(() => {}); // the list is out of date; why it was refused is what gets said
+    throw e;
+  }
   // What a block doesn't reach stays in the panel until the next decision.
   if (answer.left) state.said = [`${p.name} is blocked.`, ...answer.left, ...answer.teams || []];
   await requests();

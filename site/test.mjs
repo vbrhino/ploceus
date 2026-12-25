@@ -854,6 +854,104 @@ for (const me of [{}, undefined]) {
   await adminPage.requests();
   assert.deepEqual([nodes.asking.hidden, nodes.teaming.hidden, posted], [true, true, []]);
 }
+// The page of who waits, for whoever is here, by app.js itself. The API answers from "answers"; a function there may throw.
+const waitingFor = (me, answers) => {
+  const nodes = {}, sent = [], closed = [];
+  let drawer = [];
+  const page = vm.createContext({
+    state: { cluster: true, me }, rule: {}, el: element, clearTimeout() {}, setTimeout: () => 0,
+    button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
+    panelHead: title => element("h1", { textContent: title }), closePanel: () => { closed.push("closed"); delete nodes.drawer.dataset.panel; },
+    $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {}, close() {}, replaceChildren: (...all) => { drawer = all; } }),
+    api: async (path, body) => {
+      if (sent.push(body ? `${path} ${JSON.stringify(body)}` : path) > 20) throw new Error("goes on asking");
+      const answer = answers[body ? "post" : path];
+      return typeof answer === "function" ? answer() : answer ?? [];
+    },
+  });
+  vm.runInContext(piece("let errorTimer", "/* Signing in") + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()"), page);
+  const panel = () => vm.runInContext("panels.waiting()", page);
+  return { page, nodes, sent, closed, panel, said: () => panel().flatMap(texts).join("|"), drawn: () => drawer.flatMap(texts).join("|") };
+};
+const forbidden = () => { throw Object.assign(new Error("no"), { status: 403 }); };
+const asker = { ...waiter, team: "blue" };
+
+// Catches: a team admin without the count or the rows, offered to block or to see the teams, asking for what only the
+// panels of a global admin show, or not told for which teams they decide.
+let wp = waitingFor({ adminOf: ["blue"] }, { people: [asker] });
+await wp.page.requests();
+assert.deepEqual([wp.sent, wp.nodes.asking.hidden, wp.nodes.asking.textContent, wp.nodes.teaming.hidden], [["people"], false, "Waiting (1)", true]);
+assert.match(wp.said(), /You decide who asks for team blue; a global admin decides about the rest\..*\|eve\|Account number 666, team blue, asked 2 Jan[^|]*\|Approve\|Refuse$/);
+wp = waitingFor({ adminOf: ["blue", "red"] }, {});
+await wp.page.requests();
+assert.equal(wp.nodes.asking.textContent, "Waiting");
+assert(wp.said().includes("teams blue, red;"), wp.said());
+// Catches: a member, or somebody who is only in teams, whose page asks about people.
+for (const me of [{ teams: ["blue"] }, { adminOf: [] }]) {
+  wp = waitingFor(me, { people: [asker] });
+  await wp.page.requests();
+  assert.deepEqual([wp.sent, wp.nodes.asking.hidden], [[], true]);
+}
+// Catches: a button and a panel that stay after a 403, or a page that goes on asking.
+wp = waitingFor({ adminOf: ["blue"] }, { people: forbidden });
+wp.nodes.drawer = { dataset: { panel: "waiting" } };
+await wp.page.requests();
+await wp.page.requests();
+assert.deepEqual([wp.sent, wp.nodes.asking.hidden, wp.closed], [["people"], true, ["closed"]]);
+// Catches: a global admin who is one no more losing the button, though they are an admin of a team.
+let refusals = 1;
+wp = waitingFor({ admin: true, adminOf: ["blue"] }, { people: () => refusals-- ? forbidden() : [asker] });
+await wp.page.requests();
+assert.deepEqual([wp.sent, wp.nodes.asking.hidden, wp.nodes.asking.textContent, wp.nodes.teaming.hidden], [["people", "people"], false, "Waiting (1)", true]);
+// Catches: the same, as the server answers it: nothing is refused, so the page goes on offering "Block" and "Teams" to
+// who became an admin of a team.
+const own = admin => ({ ...asker, key: "1".repeat(20), name: "me", state: "approved", you: true, ...(admin && { admin }) });
+const answered = { people: [asker], "people/decided": [own(true)], me: { adminOf: ["blue"] } };
+wp = waitingFor({ admin: true }, answered);
+await wp.page.requests();
+assert(wp.said().includes("Block"), "a global admin blocks"); // or the check below proves nothing
+wp.nodes.drawer.dataset.panel = "waiting";
+answered["people/decided"] = [own(false)];
+await wp.page.requests();
+assert.deepEqual([wp.nodes.asking.hidden, wp.nodes.teaming.hidden], [false, true]);
+assert(wp.drawn().includes("team blue;") && !/Block|Everybody else/.test(wp.drawn()), wp.drawn());
+wp.sent.length = 0;
+await wp.page.requests();
+assert.deepEqual(wp.sent, ["people"]);
+
+// Catches: a refused approval that says nothing or something else, or leaves the row of before on the page.
+for (const fails of [false, true]) {
+  const again = () => { if (fails) throw new Error("Failed to fetch"); return []; };
+  const answers = { people: [asker], post: () => { throw Object.assign(new Error("eve asks for another team now; look at the list again"), { status: 409 }); } };
+  wp = waitingFor({ adminOf: ["blue"] }, answers);
+  await wp.page.requests();
+  wp.nodes.drawer.dataset.panel = "waiting";
+  answers.people = again;
+  wp.sent.length = 0;
+  await wp.panel().find(e => e.className === "list").children[0].children[1].children[0].onclick();
+  assert.deepEqual(wp.sent, ['people/0123456789abcdef0123 {"action":"approve","login":"eve","team":"blue"}', "people"]);
+  assert.deepEqual([wp.nodes.error.textContent, wp.nodes.error.hidden], ["eve asks for another team now; look at the list again", false]);
+  if (!fails) assert(wp.drawn().includes("Nobody is waiting."), wp.drawn()); // read, but not drawn anew
+}
+
+// Catches: a name that is read as HTML, or that turns around the number or the buttons beside it, in any list of people.
+const odd = ["<b>x</b>", "\u202Eeve", "\u202E\u2066eve", "eve\u2069\u202E"], nodesOf = e => [e, ...e.children?.filter(Boolean).flatMap(nodesOf) || []];
+const isolated = (shown, name) => shown.flatMap(nodesOf).filter(e => e.dir === "auto" && texts(e).join("|") === name).length;
+assert.match(read("../internal/ui/static/style.css"), /\.item b\{unicode-bidi:isolate\}/);
+for (const name of odd) {
+  const person = { ...asker, name };
+  wp = waitingFor({ admin: true }, { people: [person], "people/decided": [{ ...person, state: "approved", profile: "" }], teams: [{ name: "blue", members: [{ key: "2", name, role: "admin" }] }] });
+  await wp.page.requests();
+  assert.equal(isolated(wp.panel(), name), 2, "who waits and everybody else");
+  assert(wp.said().includes(`${name}|Account number 666, team blue`), wp.said());
+  const teams = vm.runInContext("panels.teams()", wp.page);
+  assert.equal(isolated(teams, name), 1, "a member of a team");
+  assert(teams.flatMap(texts).includes(`\u2068${name.replace(/[\u2066\u2069]/g, "")}\u2069, number 666`), "in a choice");
+  sharedWith = [{ key: "s", name }];
+  await sharing.shareDialog("a");
+  assert.equal(isolated(opened.content, name), 1, "who it is shared with");
+}
+
 // Catches: a button of the bar without its panel, or the one for who waits gone.
 const html = read("../internal/ui/static/index.html");
 const named = [...html.matchAll(/data-panel="(\w+)"/g)].map(m => m[1]);

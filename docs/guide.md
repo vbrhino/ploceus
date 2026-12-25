@@ -385,7 +385,9 @@ ploceus people                             # who is on the list, and the days th
 
 Whoever signs in for the first time waits. Their page shows their name, since when they wait and "Sign out", and, when there are [teams](#teams), a choice of the one they ask for, which the output of the server notes. It shows the names of the teams and nothing else of them, and the server answers them nothing else. It opens by itself once they are approved, without a new sign-in while their session lasts, which is 12 hours.
 
-An admin of the team that somebody asks for can approve and refuse them, through the [API](api.md). A global admin sees "Waiting" at the top of the page: everybody who waits, with the number of their account at the provider, and the buttons "Approve", "Refuse" and "Block". Below them stands everybody else. A name can be chosen to look like that of somebody else, so check the number. At GitHub the name links to the profile.
+A global admin sees "Waiting" at the top of the page: everybody who waits, with the number of their account at the provider, and the buttons "Approve", "Refuse" and "Block". Below them stands everybody else. A name can be chosen to look like that of somebody else, so check the number. At GitHub the name links to the profile.
+
+An admin of a team sees "Waiting" too, about who asks for one of their teams, with "Approve" and "Refuse". For both, the button counts who waits.
 
 "Approve" lets them in, as a member of the team that stands beside their number, or of none when there is none. When they picked another one meanwhile, or the team is gone, the approval is refused: look at the list again. An approval takes away what other teams still held of them.
 
@@ -419,7 +421,7 @@ A team is a list of people with a role each: `member` or `admin`. A person can b
 
 A global admin sees "Teams" at the top of the page.
 
-An admin of a team decides about that team through the [API](api.md); the page has no panel for them.
+An admin of a team approves and refuses who waits for it on the page, [under "Waiting"](#asking-to-be-let-in). The roles in the team they change through the [API](api.md): the page has no panel of teams for them.
 
 | An admin of a team | Only a global admin |
 |---|---|

@@ -361,7 +361,7 @@ func TestATeamFromAskingToMember(t *testing.T) {
 	if status, body := post(alice, "/api/teams/green", `{"action":"make","person":"`+key("666")+`","login":"eve"}`); status != 200 {
 		t.Fatal(status, body)
 	}
-	if status, body := in.me(eve); status != 200 || body != `{"login":"eve","teams":["blue","green"]}` {
+	if status, body := in.me(eve); status != 200 || body != `{"login":"eve","teams":["blue","green"],"adminOf":["green"]}` {
 		t.Error(status, body)
 	}
 }

@@ -342,3 +342,30 @@ func TestABlockNamesTeamsWithoutAnAdmin(t *testing.T) {
 		}
 	}
 }
+
+// Catches: a page told of no teams to decide about, or of one by a role that doesn't count: a member's, one of who is
+// blocked there, or all teams because somebody is a global admin.
+func TestMeSaysWhichTeamsSomebodyIsAnAdminOf(t *testing.T) {
+	cluster(t)
+	team := func(role string) people.Team { return people.Team{Roles: map[string]string{bea: role}} }
+	for name, c := range map[string]struct {
+		global bool
+		teams  map[string]people.Team
+		want   string
+	}{
+		"a member":                     {false, map[string]people.Team{"blue": team(people.Member)}, ""},
+		"an admin of two teams":        {false, map[string]people.Team{"red": team(people.TeamAdmin), "blue": team(people.TeamAdmin), "green": team(people.Member)}, `"adminOf":["blue","red"]`},
+		"blocked in the team":          {false, map[string]people.Team{"blue": {Blocked: map[string]string{bea: people.TeamAdmin}}}, ""},
+		"a global admin without one":   {true, map[string]people.Team{"blue": {}}, ""},
+		"a global admin with one role": {true, map[string]people.Team{"blue": {}, "red": team(people.TeamAdmin)}, `"adminOf":["red"]`},
+	} {
+		s := teamed(&notes{}, func(d *people.Directory) {
+			d.Teams = c.teams
+			d.Admins = map[string]bool{bea: c.global, "carl": true}
+		})
+		body := bare(s, "GET", "/api/me", "", "Bearer "+token).Body.String()
+		if c.want == "" && strings.Contains(body, "adminOf") || !strings.Contains(body, c.want) || !strings.Contains(body, `"login":"bea"`) {
+			t.Errorf("%s: %s", name, body)
+		}
+	}
+}

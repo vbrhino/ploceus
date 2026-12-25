@@ -114,6 +114,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `team` | string | may be left out; of who is waiting, the team that they ask for |
 | `teams` | list of string | may be left out; of who is waiting and of a global admin every team, of who is approved those they are in; nothing for anybody else |
 | `admin` | boolean | may be left out; a global admin |
+| `adminOf` | list of string | may be left out; of who is approved, the teams that they are an admin of |
 
 ### Applicant
 

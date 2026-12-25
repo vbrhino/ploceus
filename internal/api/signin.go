@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -136,6 +138,8 @@ type Me struct {
 	Team  string   `json:"team,omitempty" doc:"of who is waiting, the team that they ask for"`
 	Teams []string `json:"teams,omitempty" doc:"of who is waiting and of a global admin every team, of who is approved those they are in; nothing for anybody else"`
 	Admin bool     `json:"admin,omitempty" doc:"a global admin"`
+	// What the role gives, so also for a global admin only the teams where they have it.
+	AdminOf []string `json:"adminOf,omitempty" doc:"of who is approved, the teams that they are an admin of"`
 }
 
 // onlyHere refuses what a laptop has no use for.
@@ -293,6 +297,7 @@ func (s *Service) me(ctx context.Context, _ None) (Me, error) {
 		return Me{}, err
 	}
 	answer.Admin = can(ctx, people.RightGlobal, where{}) == nil
+	answer.AdminOf = adminOf(a.who.Actor)
 	// Who is refused or blocked and kept a session is told no name.
 	p := d.People[a.who.Key]
 	switch {
@@ -308,6 +313,17 @@ func (s *Service) me(ctx context.Context, _ None) (Me, error) {
 		}
 	}
 	return answer, nil
+}
+
+// adminOf are the teams that somebody is an admin of, by name. The actor has no role that doesn't count.
+func adminOf(a people.Actor) []string {
+	var teams []string
+	for _, team := range slices.Sorted(maps.Keys(a.Roles)) {
+		if a.Roles[team] == people.TeamAdmin {
+			teams = append(teams, team)
+		}
+	}
+	return teams
 }
 
 type inPick struct {
