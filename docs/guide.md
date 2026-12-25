@@ -603,6 +603,7 @@ A server that wants a certain user name with it gets a second file, `--from-lite
 | A commit | by its whole number. The server of the repository has to give single commits |
 | Not fetched | history, submodules (the log names them), Git LFS |
 | Files | as `git checkout` writes them: `export-ignore` in `.gitattributes` leaves nothing out, unlike a deploy of a branch from your machine |
+| No connection | tried up to 5 times, with about 15 seconds of waiting in between, each said in the log. A try that took 5 seconds or more is a time-out and is the last. An unknown host name, a refused key or a missing branch is not tried again |
 | A moved repository | is refused with the new address, so that the key doesn't go there |
 | Network of `ploceus-builds` | nothing comes in. Out: DNS, the builder, what is outside the cluster (not `169.254.0.0/16`, not IPv6), and a Git server inside the cluster whose namespace has the label `ploceus.dev/git: "true"`. The cluster has to enforce network policies |
 

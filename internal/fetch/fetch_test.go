@@ -3,6 +3,7 @@ package fetch
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const token = "s3cret-token-of-shop"
@@ -31,7 +33,7 @@ func TestMain(m *testing.M) {
 // folders are those of a pod that is new, with a log of Kubernetes that is there.
 func folders(t *testing.T) Folders {
 	dir := t.TempDir()
-	f := Folders{Git: dir + "/git", Source: dir + "/source", Credential: dir + "/credential", Log: dir + "/termination-log"}
+	f := Folders{Git: dir + "/git", Source: dir + "/source", Credential: dir + "/credential", Log: dir + "/termination-log", slow: Pod.slow}
 	for _, d := range []string{f.Git, f.Source, f.Credential} {
 		if err := os.Mkdir(d, 0o700); err != nil {
 			t.Fatal(err)
@@ -98,12 +100,19 @@ func files(t *testing.T) {
 // web serves the repository over HTTP to git with the token. Any other visitor is sent to a page to log in.
 func web(t *testing.T, repo string) *httptest.Server {
 	t.Helper()
+	server := httptest.NewServer(backend(t, repo))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func backend(t *testing.T, repo string) http.Handler {
+	t.Helper()
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend := &cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + filepath.Dir(repo), "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	served := &cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + filepath.Dir(repo), "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.UserAgent(), "git/") {
 			http.Redirect(w, r, "/login", http.StatusFound)
 			return
@@ -113,10 +122,8 @@ func web(t *testing.T, repo string) *httptest.Server {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		backend.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
-	return server
+		served.ServeHTTP(w, r)
+	})
 }
 
 // program puts a script "ploceus" on the PATH that answers as this program does.
@@ -373,5 +380,156 @@ func TestARefIsNoOption(t *testing.T) {
 	// Catches: a check that refuses everything.
 	if err := folders(t).Run(context.Background(), io.Discard, good); err == nil || !slices.Contains(strings.Fields(read(dir+"/calls")), "init") {
 		t.Errorf("a good request: %v", err)
+	}
+}
+
+// calls puts a git on the PATH that notes its arguments and then does what script says, or else is git.
+func calls(t *testing.T, script string) (fetches func() int) {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write(t, dir+"/git", "#!/bin/sh\necho \"$*\" >> '"+dir+"/calls'\n"+script+"\nexec '"+git+"' \"$@\"\n", 0o700)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	return func() int { return strings.Count(read(dir+"/calls"), "fetch --quiet") }
+}
+
+// onRetry is the log of a fetch, and does then at the first line that says it tries again.
+type onRetry struct {
+	strings.Builder
+	then func()
+}
+
+func (o *onRetry) Write(p []byte) (int, error) {
+	if o.then != nil && strings.Contains(string(p), "trying again") {
+		o.then()
+		o.then = nil
+	}
+	return o.Builder.Write(p)
+}
+
+// nobody is an address on which nothing listens.
+func nobody(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return l.Addr().String()
+}
+
+// Catches: a deploy that fails because the Service of the Git server came a moment after the pod.
+func TestFetchWaitsForAServer(t *testing.T) {
+	repo, commits := repository(t, "one")
+	server := httptest.NewUnstartedServer(backend(t, repo))
+	t.Cleanup(server.Close)
+	address := nobody(t)
+	program(t)
+	f := folders(t)
+	f.waits = []time.Duration{time.Millisecond}
+	write(t, f.Credential+"/token", token, 0o400)
+	out := &onRetry{then: func() {
+		l, err := net.Listen("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = server.Listener.Close()
+		server.Listener = l
+		server.Start()
+	}}
+	err := f.Run(context.Background(), out, Request{Name: "shop", Address: "http://" + address + "/shop.git", Ref: "main", Insecure: true})
+	if got := read(f.Source + "/commit"); err != nil || got != commits[0]+"\n" {
+		t.Errorf("err %v, commit %q\n%s", err, got, out.String())
+	}
+}
+
+// Catches: a fetch that tries for ever or too short, says nothing while it does, or ends with "see the log".
+func TestFetchGivesUpOnAServerThatIsNotThere(t *testing.T) {
+	if want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}; !slices.Equal(Pod.waits, want) {
+		t.Errorf("a pod waits %v", Pod.waits)
+	}
+	if Pod.slow != 5*time.Second {
+		t.Errorf("a try in a pod is slow after %v", Pod.slow)
+	}
+	fetches := calls(t, "")
+	f := folders(t)
+	f.waits = []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond, 80 * time.Millisecond}
+	address := "http://" + nobody(t) + "/shop.git"
+	var out strings.Builder
+	err := f.Run(context.Background(), &out, Request{Name: "shop", Address: address, Ref: "main", Insecure: true})
+	want := "can't reach " + address + ": the Git server doesn't answer; check the address in the catalog, and whether pods in ploceus-builds may reach it"
+	if errorText(err) != want || read(f.Log) != want || fetches() != 5 {
+		t.Errorf("%d tries, err %v, log %q", fetches(), err, read(f.Log))
+	}
+	var lines []string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "no connection yet") {
+			lines = append(lines, strings.TrimPrefix(line, "no connection yet; trying again in "))
+		}
+	}
+	if !slices.Equal(lines, []string{"0.01 s", "0.02 s", "0.04 s", "0.08 s"}) {
+		t.Errorf("waits in the log: %q\n%s", lines, out.String())
+	}
+}
+
+// Catches: a wrong key sent again, or an answer that comes late because a mistake in the catalog is tried again.
+func TestFetchAsksOnceForAnAnswer(t *testing.T) {
+	repo, _ := repository(t, "one")
+	server := web(t, repo)
+	program(t)
+	for name, c := range map[string]struct{ token, ref, says string }{
+		"a refused key":       {"another", "main", ""},
+		"a missing branch":    {token, "gone", ""},
+		"an unknown host":     {token, "main", "fatal: unable to access 'x': Could not resolve host: git.example"},
+		"a time-out":          {token, "main", "fatal: unable to access 'x': Failed to connect to git.example port 443 after 75000 ms: Timeout was reached"},
+		"words of the server": {token, "main", "remote: Connection refused\nfatal: unable to access 'x': The requested URL returned error: 403"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			script := ""
+			if c.says != "" {
+				script = "case \"$*\" in *'fetch --quiet'*) printf '%b\\n' \"" + c.says + "\" >&2; exit 128;; esac"
+			}
+			fetches := calls(t, script)
+			f := folders(t)
+			f.waits = []time.Duration{time.Millisecond}
+			write(t, f.Credential+"/token", c.token, 0o400)
+			var out strings.Builder
+			err := f.Run(context.Background(), &out, Request{Name: "shop", Address: server.URL + "/shop.git", Ref: c.ref, Insecure: true})
+			if err == nil || fetches() != 1 {
+				t.Errorf("%d tries, err %v\n%s", fetches(), err, out.String())
+			}
+		})
+	}
+}
+
+// Catches: a pod that is deleted and stays until the wait is over.
+func TestAFetchStopsWhileItWaits(t *testing.T) {
+	f := folders(t)
+	f.waits = []time.Duration{time.Minute}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	began := time.Now()
+	err := f.Run(ctx, &onRetry{then: stop}, Request{Name: "shop", Address: "http://" + nobody(t) + "/shop.git", Ref: "main", Insecure: true})
+	if errorText(err) != "stopped before the end" || read(f.Log) != "stopped before the end" || time.Since(began) > 30*time.Second {
+		t.Errorf("after %v: err %v, log %q", time.Since(began), err, read(f.Log))
+	}
+}
+
+// Catches: an address whose packets are dropped, tried again and again for minutes because git words it as a refusal.
+func TestFetchDoesNotRepeatASlowTry(t *testing.T) {
+	said := "fatal: unable to access 'x': Failed to connect to git.example port 443 after 7156 ms: Could not connect to server"
+	fetches := calls(t, "case \"$*\" in *'fetch --quiet'*) sleep 1; echo \""+said+"\" >&2; exit 128;; esac")
+	f := folders(t)
+	f.waits = []time.Duration{time.Millisecond}
+	f.slow = 500 * time.Millisecond
+	err := f.Run(context.Background(), io.Discard, Request{Name: "shop", Address: "https://git.example/team/shop", Ref: "main"})
+	want := "can't reach https://git.example/team/shop: the Git server doesn't answer; check the address in the catalog, and whether pods in ploceus-builds may reach it"
+	if errorText(err) != want || fetches() != 1 {
+		t.Errorf("%d tries, err %v", fetches(), err)
 	}
 }

@@ -26,10 +26,17 @@ type Folders struct {
 	Source     string // the files in tree/, the number of the commit in commit
 	Credential string // the files token and, when the server wants a name, username
 	Log        string // where Kubernetes reads why a container ended
+
+	// waits are the pauses between the tries to connect: one try more than there are.
+	waits []time.Duration
+	// slow is how long a try takes that timed out: git words that as a refusal, and it is not tried again.
+	slow time.Duration
 }
 
 // Pod is the folders of a pod.
-var Pod = Folders{Git: "/git", Source: "/source", Credential: "/credential", Log: "/dev/termination-log"}
+var Pod = Folders{Git: "/git", Source: "/source", Credential: "/credential", Log: "/dev/termination-log",
+	waits: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second},
+	slow:  5 * time.Second}
 
 // Request is what to fetch.
 type Request struct {
@@ -41,6 +48,10 @@ type Request struct {
 
 // redirected is what git says of an answer that sends it elsewhere.
 var redirected = regexp.MustCompile(`returned error: 3\d\d`)
+
+// unreachable is what git says when no connection was made, so that the server was asked nothing. The start of the line
+// matters: a server can put any words in what it sends.
+var unreachable = regexp.MustCompile(`(?m)^fatal: unable to access '.*': .*(Could not connect to server|Couldn't connect to server|Connection refused)$`)
 
 // protocols are those that git may use, besides what Request allows. A test adds file.
 var protocols = []string{"https"}
@@ -122,7 +133,7 @@ func (f Folders) get(ctx context.Context, out io.Writer, r Request, repo, tree s
 	}
 	args = append(args, "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60",
 		"fetch", "--quiet", "--depth", "1", "--no-tags", "--no-recurse-submodules", "--", r.Address, want)
-	if said, err := f.git(ctx, out, args...); err != nil {
+	if said, err := f.connect(ctx, out, args); err != nil {
 		return "", f.why(ctx, r, said)
 	}
 	found, err := f.git(ctx, io.Discard, "--git-dir="+repo, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
@@ -134,6 +145,24 @@ func (f Folders) get(ctx context.Context, out io.Writer, r Request, repo, tree s
 		return "", fmt.Errorf("the files of commit %s can't be written: see the log", commit)
 	}
 	return commit, f.submodules(ctx, out, repo, commit)
+}
+
+// connect runs a git command that asks a server, again while there is no connection: the network of a new pod, or the
+// Service of the server, can come a moment late.
+func (f Folders) connect(ctx context.Context, out io.Writer, args []string) (string, error) {
+	for try := 0; ; try++ {
+		began := time.Now()
+		said, err := f.git(ctx, out, args...)
+		if err == nil || try == len(f.waits) || time.Since(began) >= f.slow || !unreachable.MatchString(said) {
+			return said, err
+		}
+		fmt.Fprintf(out, "no connection yet; trying again in %g s\n", f.waits[try].Seconds())
+		select {
+		case <-ctx.Done():
+			return said, ctx.Err()
+		case <-time.After(f.waits[try]):
+		}
+	}
 }
 
 // submodules names what was not fetched: an address that the repository chooses never sees the key.
@@ -187,6 +216,8 @@ func (f Folders) why(ctx context.Context, r Request, said string) error {
 		}
 	}
 	switch {
+	case unreachable.MatchString(said):
+		return fmt.Errorf("can't reach %s: the Git server doesn't answer; check the address in the catalog, and whether pods in ploceus-builds may reach it", r.Address)
 	case has("Authentication failed", "could not read Username", "could not read Password", "returned error: 403"):
 		if _, err := os.Stat(filepath.Join(f.Credential, "token")); err != nil {
 			return fmt.Errorf("no access to %s: it asks for a key, and there is none for %s; name a Secret as credential in the catalog, or make the one it names", r.Address, r.Name)

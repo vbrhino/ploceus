@@ -71,7 +71,12 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 			// Anything that isn't asked as a dry run succeeds, so that a fence that changes the cluster never opens. A token
 			// has none: the one of the probe is the only call that may go without.
 			const token = "-n ploceus-probe create token default"
-			script := "#!/bin/sh\ncase \"$*\" in\n*--dry-run=server*|*'" + token + "') echo >> '" + dir + "/asked';;\n*) echo \"$*\" >> '" + dir + "/worked'; exit 0;;\nesac\ncase \"$*\" in\n" +
+			// Only for one that waits: what a server at work starts can outlast the test, and would write in a folder that goes.
+			note := "echo \"$*\" >> '" + dir + "/worked'; "
+			if serves {
+				note = ""
+			}
+			script := "#!/bin/sh\ncase \"$*\" in\n*--dry-run=server*|*'" + token + "') echo >> '" + dir + "/asked';;\n*) " + note + "exit 0;;\nesac\ncase \"$*\" in\n" +
 				"*'create namespace'*) " + reply(namespaces) + ";;\n" +
 				"*'-n kube-system create rolebinding'*'--clusterrole=admin --serviceaccount=ploceus-system:server'*) " + reply(bindings) + ";;\n" +
 				"*'-n ploceus-people create serviceaccount ploceus-fence --dry-run=server') " + reply(accounts) + ";;\n" +
