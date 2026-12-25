@@ -167,7 +167,7 @@ An Ingress with the annotation `ploceus.dev/generate-host: "true"` gets the addr
 
 ## Compare two environments
 
-`ploceus compare demo test` says what differs between two environments, and how much is the same. It only reads, so it wakes nothing, and you need the developer credentials of both.
+`ploceus compare demo test` says what differs between two environments, and how much is the same. It only reads, so it wakes nothing, and you need [a key](#with-which-key) for both.
 
 | | What it says |
 |---|---|
@@ -259,6 +259,31 @@ ploceus env create demo --owner <its owner>
 
 Without `--ref`, `deploy` sends the files as they are. With it, what isn't committed stays behind, so `--ref HEAD` is the last commit. Nothing is fetched first: for a branch that you only fetched, name `origin/<branch>`.
 
+### With which key
+
+[`ploceus login`](#signing-in-on-the-command-line) is all that an environment of a person needs: every command above takes its key, and so do `status`, `logs`, `sleep`, `wake`, `restart`, `destroy`, `compare` and `mcp`. It may what you may: change the environments that you [may change](#who-may-do-what).
+
+| The folder of the credentials has | What is used |
+|---|---|
+| `<namespace>.yaml`, a file of `ploceus env create` | that file. When the API server refuses it, remove it to use your sign-in, or have `ploceus env create` write a new one for an environment without a person. Ploceus never takes another key by itself |
+| no such file, and you signed in | the key of your sign-in |
+| neither | nothing; the command says to run `ploceus login` |
+
+- Without a file, name the environment with `-n`: it is only guessed from the files of `ploceus env create`.
+- A command that is refused says that you may not change the environment: ask its owner to share it with you, or an admin of its team.
+- A session lasts 12 hours. What `connect` and `run` have open goes on after it; a new call says to run `ploceus login` again, and `run --replace` gives the service back.
+- Builds still need the certificate of the builder, and the login of the registry when it has one. `local/up.sh` makes both; `login` doesn't give them.
+
+`deploy` and `push` run the commands of the repository in a container, which gets a key:
+
+- With the key of your sign-in, those commands get your key, for at most an hour at a time. It opens every environment that you may change, and `deploy` says so before the first command: deploy only what you trust with that. With a file, they get the key in the file, which opens one environment.
+- The key of a **global admin** opens every environment, so it is never handed to the commands of a repository: `deploy` refuses before it builds anything. Use "Deploy repo" on the page of the server, whose key is for one environment. When the server can't say whether you are one, `deploy` refuses too.
+- The container gets a new key between commands when a deploy takes long. A command that runs past the end of the key it began with, which has at least five minutes left, can be cut off by the API server; the error says so.
+- The key is in a file of its own, readable by you alone, in a folder `deploy-key-…` among the credentials, which goes when the deploy ends, also after a failure or Ctrl-C. Only `kill -9` or a power cut can leave it; the key in it is dead within the hour. Your session is never in the container.
+- A repository that holds the folder of the credentials is refused: set `PLOCEUS_HOME` to a folder outside it.
+
+`destroy` gives the same file to Helm and runs no command of a repository, so a global admin can use it.
+
 ### `--replace`
 
 - Traffic for the service comes to your machine and the service stops in the cluster, so messages aren't handled twice.
@@ -309,7 +334,8 @@ These work only on your own machine, or for a cluster admin:
 |---|---|
 | Deploy what isn't pushed, or what the catalog doesn't list | `ploceus deploy <folder> -n demo` |
 | Services on localhost, run a service | `ploceus connect -n demo`, `ploceus run` |
-| `deploy`, `connect` and `run` with credentials of an environment | `ploceus env create demo --owner <who>`, by a cluster admin. An environment that the server made has a person and [gets none](#what-cant-be-made-in-an-environment-with-a-person) |
+| `deploy`, `connect` and `run` in an environment of a person | [`ploceus login`](#with-which-key). A global admin deploys from the page |
+| The same in an environment without a person | `ploceus env create demo --owner <who>`, by a cluster admin, writes its credentials |
 
 - An environment that the server makes follows the policy and gets the variables of the server's settings: `environments` in the values of the [chart](#install-with-the-chart). An upgrade with other ones restarts the server. It makes no credentials, and `ploceus env create` makes none for it either. It has no account `developer`.
 - The server can touch environments only. The API server itself refuses it any other namespace, a namespace without Pod Security `baseline`, and a role for anybody but the accounts it is for: the account `developer` of an environment without a person, that of its deploys, whose name ends in the UID of the environment, and in [`ploceus-people`](#in-kubernetes) those of people. That needs Kubernetes 1.30 or newer.
@@ -383,7 +409,7 @@ Every key in such an environment belongs to a pod there, and nobody from outside
 | a SecretStore, and a PushSecret | everybody, cluster admins too | the store of the settings |
 
 - Pods, Helm, variables, deploys from the server, and an app with its own account, role and binding go on as elsewhere. The environment can be deleted as usual.
-- `ploceus env create` on it applies everything, sets its times and says that no credentials were made. So nobody deploys, connects or runs there from their own machine: use the page, or an environment that `ploceus env create` made. It applies the settings of the machine it runs on: with another store or key than the installation has, the ExternalSecret is refused, so keep them the same.
+- `ploceus env create` on it applies everything, sets its times and says that no credentials were made. From their own machine, whoever may change it uses [`ploceus login`](#with-which-key). It applies the settings of the machine it runs on: with another store or key than the installation has, the ExternalSecret is refused, so keep them the same.
 - A ClusterSecretStore that logs in with an account has to name the namespace of that account; without it, it asks for tokens in the environment.
 - A ClusterExternalSecret for all namespaces is refused in these for a key that the settings don't name.
 - Only keys of people open it: it has no account `developer` and no binding of that name, and nobody but a cluster admin can make that binding. Where an environment got a person later, both are removed by themselves within seconds, and a file of `ploceus env create` is refused. An account `developer` that somebody makes there has no rights and stays.
@@ -564,13 +590,13 @@ The page shows a short code, such as `K7QX-2MPA`, and asks whether your terminal
 
 - The browser has to be on the machine of the terminal, so this doesn't work over ssh.
 - The page is that of the server, at `http://127.0.0.1:18091` (`--addr`). When something else listens there, it has to be `ploceus ui --cluster`; the command then talks to the server through a port of its own.
-- The key may open a port-forward to the server and, like every account in the cluster, connect to the shared infra. In the environments that you may change it is [`admin`](#in-kubernetes). `deploy`, `connect` and `run` don't use it.
+- The key may open a port-forward to the server and, like every account in the cluster, connect to the shared infra. In the environments that you may change it is [`admin`](#in-kubernetes), and [`deploy`, `connect` and `run`](#with-which-key) use it there.
 - `kubectl` gets a new key from `ploceus` by itself while the session lasts. After that it says to run `ploceus login` again.
 - Until the server has an address, the way to it is still the file of `ploceus server invite`, and it has to be good at each renewal: it lasts 30 days.
 - You have one account, `person-<key>`, for all your machines. A logout on one ends the keys of all of them within about ten seconds; run `ploceus login` on the others, which needs no browser while their session lasts.
 - Without a network, `ploceus logout` removes the session from your machine, and the server ends it by itself at the time that it prints.
 - A connection that is open, such as `kubectl logs -f` or a port-forward, goes on until it ends, also after a logout or a block.
-- What is kept is in the folder of the credentials: `login.json`, with the session and the key, and `login_key.yaml`, which holds no secret.
+- What is kept is in the folder of the credentials: `login.json`, with the session and the key, and `login_key.yaml`, which holds no secret. While a deploy runs there is also its folder `deploy-key-…`, with [the key for its commands](#with-which-key).
 
 #### Another provider than GitHub
 

@@ -850,9 +850,50 @@ rights_in_kubernetes() {
   kubectl label namespace "$old" "ploceus.dev/person=${owners%%.*}" "ploceus.dev/team=$blue" >/dev/null
   until_is "the account developer of an older version and its binding go by themselves where there is a person, its key is refused and that of the owner works" \
     "echo \"\$(kubectl -n $old get serviceaccount/developer rolebinding/developer --ignore-not-found -o name)|\$(old_key | grep -cE '(You must be logged in|provide credentials|Unauthorized)') \$(said with_key \$owned -n $old get deployments)\"" "|1 y" 90
+  signed_in_work "$owners" "$mine"
   $P env delete "$mine" --yes >/dev/null; $P env delete "$away" --yes >/dev/null; $P env delete "$old" --yes >/dev/null
   kubectl wait --for=delete "namespace/$mine" "namespace/$away" "namespace/$old" --timeout=90s >/dev/null 2>&1 # their teams go below
   forget "^(plain|member|shared|owner|lead|other|waits)-$R\$"; unteam "$R"
+}
+
+# deploy, connect and run with nothing but "ploceus login": of an owner who is no global admin, without a file of the
+# environment. Part of the group of the server, whose functions and variables it uses.
+signed_in_work() {
+  local from=$home hals=$1 ns=$2 src=$T/own-src-$R lout=$T/own-login-$R.log out=$T/own-deploy-$R.log
+  local home=$T/own-$R lport lpid address challenge key ended cpid
+  mkdir -p "$home" "$src"
+  cp "$from/server_key.yaml" "$home/"
+  cat > "$src/ploceus.yaml" <<'Y'
+name: signed
+deploy:
+  - kubectl apply -f app.yaml
+  - cat "$KUBECONFIG"
+Y
+  cat > "$src/app.yaml" <<Y
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec: {selector: {matchLabels: {a: web}}, template: {metadata: {labels: {a: web}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sh, -c, "echo from-the-cluster > /tmp/index.html; exec httpd -f -p 8000 -h /tmp"], env: [{name: GREETING, value: hello-$R}], readinessProbe: {tcpSocket: {port: 8000}}}]}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web}
+spec: {selector: {a: web}, ports: [{port: 8000}]}
+Y
+  signin || bad "the owner signs in"
+  key=$(PLOCEUS_HOME=$home $P credentials 2>/dev/null | jq -r '.status.token // empty')
+  PLOCEUS_HOME=$home $P deploy "$src" -n "$ns" > "$out" 2>&1; ended=$?
+  # The second command prints the file it got: the key in it is masked.
+  is "deploy with only the key of a login applies what the repository says, leaves no file with a key and prints none" \
+    "$ended $(grep -c 'get the key of owner-' "$out") $(kubectl -n "$ns" get deploy web -o 'jsonpath={.status.readyReplicas}') $(find "$home" -name 'deploy-key-*' | wc -l | tr -d ' ') $(grep -cF -- "${key:-no key}" "$out") $(grep -c '"token":"\*\*\*"' "$out")" \
+    "0 1 1 0 0 1"
+  PLOCEUS_HOME=$home $P connect -n "$ns" > "$T/own-connect-$R.log" 2>&1 & cpid=$!
+  until_is "connect with only the key of a login puts a service on localhost" \
+    "curl -s -m 2 http://127.0.0.1:\$(jq -r '.ports[\"web:8000\"]' $home/connect/$ns.json)/" from-the-cluster
+  kill "$cpid"; wait "$cpid"
+  is "run with only the key of a login gets the variables of the workload" \
+    "$(PLOCEUS_HOME=$home $P run web -n "$ns" -- sh -c 'echo "got:$GREETING"' 2>&1 | grep '^got:')" "got:hello-$R"
+  PLOCEUS_HOME=$home $P logout >/dev/null 2>&1
 }
 
 # The server in the cluster, opened as an invited person does it: every check through it also proves their key.
@@ -1968,7 +2009,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=120 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=123 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

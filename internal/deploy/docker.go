@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -23,8 +24,17 @@ type docker struct{}
 
 // Command runs in a container of the toolbox image, with the developer's credentials.
 func (docker) Command(k kube.Cluster, files, vars map[string]string, command ...string) *exec.Cmd {
-	args := []string{"run", "--rm", "-i", "--network", config.Env("PLOCEUS_NETWORK", "ploceus"),
-		"-v", strings.TrimSuffix(k.Config, ".yaml") + ".toolbox.yaml:/kubeconfig:ro", "-e", "KUBECONFIG=/kubeconfig"}
+	mount, at := strings.TrimSuffix(k.Config, ".yaml")+".toolbox.yaml:/kubeconfig:ro", "/kubeconfig"
+	var noKey error
+	switch {
+	case k.Toolbox != nil:
+		var folder string
+		folder, noKey = k.Toolbox.Folder()
+		mount, at = folder+":/kube:ro", "/kube/config"
+	case k.ByLogin(): // there is no such file, and docker would make a folder of that name
+		noKey = errors.New("there is no key for the toolbox")
+	}
+	args := []string{"run", "--rm", "-i", "--network", config.Env("PLOCEUS_NETWORK", "ploceus"), "-v", mount, "-e", "KUBECONFIG=" + at}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		args = append(args, "-v", files[name]+":"+name+":ro")
 	}
@@ -34,7 +44,7 @@ func (docker) Command(k kube.Cluster, files, vars map[string]string, command ...
 		environ = append(environ, name+"="+value)
 	}
 	cmd := exec.Command("docker", append(append(args, toolboxImage), command...)...)
-	cmd.Env = environ
+	cmd.Env, cmd.Err = environ, cmp.Or(noKey, cmd.Err)
 	return cmd
 }
 

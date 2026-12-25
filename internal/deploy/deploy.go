@@ -86,6 +86,11 @@ func Run(s Source, ns string) error {
 	if err != nil {
 		return err
 	}
+	k, key, err := withToolboxKey(k, m.dir) // before anything is written
+	if err != nil {
+		return err
+	}
+	defer key.close()
 	file := LogFile(ns, m.name)
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return err
@@ -102,6 +107,8 @@ func Run(s Source, ns string) error {
 	_ = log.Truncate(0) // not before: the deploy that runs writes to the same file
 	printed := newPrinter(io.MultiWriter(os.Stdout, log), 0)
 	output = printed
+	key.shows(printed.keep)
+	key.announce(output)
 	took, before, err := timed(a, func() error { return m.deployTo(k, s, a) })
 	printed.flush()
 	if a.overtaken() {
@@ -274,7 +281,9 @@ func (m *manifest) runCommands(k kube.Cluster, vars map[string]string, a *attemp
 	stdout, stderr := piped(output), piped(output)
 	names := collect(a, slices.Concat(state.Repos[m.name].Resources, state.Leftovers[m.name]))
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(stdout, &log, watch, names), stderr
+	watch.step = k.Step
 	err = run(cmd)
+	watch.step = nil
 	stdout.Close()
 	stderr.Close()
 	names.end(err != nil)
@@ -284,7 +293,7 @@ func (m *manifest) runCommands(k kube.Cluster, vars map[string]string, a *attemp
 				return state, "", why
 			}
 		}
-		return state, "", fmt.Errorf("deploy command%s: %w", m.failedStep(log.String()), err)
+		return state, "", k.CutOff(fmt.Errorf("deploy command%s: %w", m.failedStep(log.String()), err))
 	}
 	return state, log.String(), nil
 }

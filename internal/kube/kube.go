@@ -33,6 +33,34 @@ type Cluster struct {
 	// Context ends the calls with it; nil where they run to their end.
 	Context  context.Context
 	OwnClock bool // Time asks this machine: asking the cluster takes the right to create
+	Toolbox  Toolbox
+	// developer is the environment whose developer this is; empty for any other identity.
+	developer string
+}
+
+// CutOff is err of a command in the container of the toolbox, with what the end of its key can have done.
+func (k Cluster) CutOff(err error) error {
+	if k.Toolbox == nil {
+		return err
+	}
+	return k.Toolbox.CutOff(err)
+}
+
+// Step says that a command in the container of the toolbox begins.
+func (k Cluster) Step() {
+	if k.Toolbox != nil {
+		k.Toolbox.Step()
+	}
+}
+
+// Toolbox is the key in the container of the toolbox, of a deploy that has no file of its environment.
+type Toolbox interface {
+	// Folder gives the folder that holds the kubeconfig for the container, with a key that is good.
+	Folder() (string, error)
+	// Step says that a command of the repository begins in the container.
+	Step()
+	// CutOff adds to the error of a command in that container what the end of its key can have done.
+	CutOff(err error) error
 }
 
 func Admin() (Cluster, error) { return open("admin", "") }
@@ -44,7 +72,42 @@ func Developer(ns string) (Cluster, error) {
 	if !EnvironmentName(ns) {
 		return Cluster{}, fmt.Errorf("invalid or missing namespace %q (use -n)", ns)
 	}
-	return open(ns, ns)
+	k, err := open(ns, ns)
+	if InCluster() {
+		return k, err
+	}
+	// Only without a file: one that the API server refuses is never passed over for another key.
+	if errors.Is(err, os.ErrNotExist) {
+		if k, err = open(LoginFile, ns); errors.Is(err, os.ErrNotExist) {
+			err = fmt.Errorf("no credentials for %q: run ploceus login: %w", ns, err)
+		}
+	}
+	k.developer = ns
+	return k, err
+}
+
+// LoginFile is the kubeconfig that "ploceus login" writes, without its ".yaml". No environment can have this name.
+const LoginFile = "login_key"
+
+// ByLogin tells whether this is a developer with the key of "ploceus login".
+func (k Cluster) ByLogin() bool {
+	return k.developer != "" && filepath.Base(k.Config) == LoginFile+".yaml"
+}
+
+// advice is what to do about an error of kubectl with the credentials of a developer.
+func (k Cluster) advice(said string) string {
+	switch {
+	case k.developer == "":
+	case !k.ByLogin():
+		if strings.Contains(said, "You must be logged in to the server") || strings.Contains(said, "provide credentials") {
+			return "\nthe API server refuses " + k.Config + ": remove that file, so that the key of your sign-in is used, and run ploceus login. " +
+				"An environment without a person gets a new file from a cluster admin: ploceus env create " + k.developer + " --owner <who>"
+		}
+	// Not every "forbidden": a quota and a policy refuse with that word too.
+	case k.NS == k.developer && strings.Contains(said, `is forbidden: User "system:serviceaccount:ploceus-people:`) && strings.Contains(said, " cannot "):
+		return "\nyou may not change environment " + k.NS + ": check its name, or ask its owner to share it with you, or an admin of its team"
+	}
+	return ""
 }
 
 // Invited is the cluster as the holder of an invitation sees it, and the admin's when there is none.
@@ -127,7 +190,8 @@ func (k Cluster) Run(stdin []byte, args ...string) (string, error) {
 	var out, errs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	if err := cmd.Run(); err != nil {
-		return out.String(), Quoted{"kubectl " + args[0] + " failed", fmt.Sprintf("kubectl %s: %s", args[0], strings.TrimSpace(errs.String()))}
+		said := strings.TrimSpace(errs.String())
+		return out.String(), Quoted{"kubectl " + args[0] + " failed", fmt.Sprintf("kubectl %s: %s%s", args[0], said, k.advice(said))}
 	}
 	return out.String(), nil
 }

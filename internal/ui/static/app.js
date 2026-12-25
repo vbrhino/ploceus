@@ -806,13 +806,22 @@ const panels = {
     const ns = route().ns, view = state.view, title = panelHead("Work on your own machine");
     const block = (t, note, c) => [el("h2", { textContent: t }), el("p", { className: "soft", textContent: note }), el("pre", { textContent: c })];
     if (state.cluster) {
-      const at = ns || "<namespace>";
-      return [title, el("p", { className: "soft", textContent: "This page comes from the server in the cluster. What follows runs on your own machine, with its own credentials for the cluster." }),
-        ...block("Deploy a repository", state.noDeploys ? "Deploys can't be started from this page." : "This page deploys a branch or commit of the catalog. Your machine also deploys what isn't pushed.", `ploceus deploy <folder> -n ${at}`),
+      const at = ns || "<namespace>", env = state.envs.find(e => e.name === ns);
+      // One that is made here has a person and a team; one of the command line has neither, and credentials of its own.
+      const person = !env || !!env.team; // not env.person: only who owns it gets that
+      // The commands of a repository never get the key of a global admin, so there is no deploy from their machine.
+      const refused = person && isAdmin();
+      const deploys = (t, note, c) => refused
+        ? [el("h2", { textContent: t }), el("p", { className: "soft", textContent: `As a global admin you can't do this from your machine, where the commands of the repository would get your key. Use "Deploy repo" on this page.` })]
+        : block(t, note, c);
+      return [title, el("p", { className: "soft", textContent: "This page comes from the server in the cluster. What follows runs on your own machine." }),
+        ...(person
+          ? block("Sign in first", "The commands below use the key of your sign-in, which may change what you may change on this page. Once in 12 hours.", "ploceus login")
+          : block("Credentials for this environment", "It was made from the command line, and deploy, connect and run use its credentials. This command writes them, for cluster admins: if it has times of its own, add them with --sleep-after and --delete-after, or it follows the policy again. <who> is the name on the label of the environment, not a login.", `ploceus env create ${at} --owner <who>`)),
+        ...deploys("Deploy a repository", (state.noDeploys ? "Deploys can't be started from this page." : "This page deploys a branch or commit of the catalog. Your machine also deploys what isn't pushed.") + (person ? " The commands of the repository get your key, for an hour." : ""), `ploceus deploy <folder> -n ${at}`),
         ...block("Services on localhost", "Every service gets its own port on your machine.", `ploceus connect -n ${at}`),
         ...block("Run a service here", "It gets the variables it has in the environment.", `ploceus run <workload> -n ${at} -- <command>`),
-        ...block("Send your last commit", "Add --watch to send every new commit. Run it in the folder of the repo.", `ploceus push -n ${at}`),
-        ...block("Credentials for an environment", "An environment made on this page can't have any. This command is for one made from the command line: deploy, connect and run need its credentials. For cluster admins: if it has times of its own, add them with --sleep-after and --delete-after, or it follows the policy again. <who> is the name on the label of the environment, not a login.", `ploceus env create ${at} --owner <who>`)].flat();
+        ...deploys("Send your last commit", "Add --watch to send every new commit. Run it in the folder of the repo.", `ploceus push -n ${at}`)].flat();
     }
     if (!ns || !view) return [title, el("p", { className: "soft", textContent: "Create an environment first." })];
     const { on, here, ports } = view.local;

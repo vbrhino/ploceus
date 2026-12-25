@@ -50,11 +50,16 @@ func DefaultEnvironment(root string) (string, error) {
 	}
 	last := remembered()[root]
 	for _, name := range names {
-		if name == last || len(names) == 1 {
+		// One that was remembered and has no file is not swapped for the only one that has.
+		if name == last || last == "" && len(names) == 1 {
 			return name, nil
 		}
 	}
-	return "", fmt.Errorf("which environment? add -n <ns>; it is remembered for this folder. Available: %s", strings.Join(names, ", "))
+	available := ""
+	if len(names) > 0 {
+		available = ". Available: " + strings.Join(names, ", ")
+	}
+	return "", fmt.Errorf("which environment? add -n <ns>; it is remembered for this folder%s", available)
 }
 
 func RepoRoot(dir string) (string, error) {

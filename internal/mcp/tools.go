@@ -167,7 +167,7 @@ func open(ns string) (kube.Cluster, error) {
 	}
 	k, err := kube.Developer(ns)
 	if errors.Is(err, os.ErrNotExist) {
-		return k, refusal(fmt.Sprintf("no credentials for %q on this machine; environments lists what exists, and a person creates one with: ploceus env create %s --owner <who>", ns, ns))
+		return k, refusal(fmt.Sprintf("no credentials for %q on this machine; environments lists what exists. A person signs in with: ploceus login; for an environment without a person, a person creates one with: ploceus env create %s --owner <who>", ns, ns))
 	}
 	k.Steady = true // a cluster that doesn't answer must not hold a call for ever
 	return k, err

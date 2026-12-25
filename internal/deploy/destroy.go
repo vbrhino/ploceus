@@ -43,6 +43,14 @@ func destroy(out io.Writer, name, ns string, seen *string) error {
 	if err != nil {
 		return err
 	}
+	if k.ByLogin() {
+		defer stop.Gently()() // Ctrl-C has to leave no file with a key behind
+	}
+	k, key, err := withToolboxKey(k, "")
+	if err != nil {
+		return err
+	}
+	defer key.close()
 	// Before anything: the API server lets a delete through, and would refuse only the record of it.
 	switch closed, err := k.Closed(); {
 	case err != nil:

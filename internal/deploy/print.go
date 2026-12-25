@@ -20,6 +20,7 @@ type printer struct {
 	mu             sync.Mutex
 	to             io.Writer
 	values         []string
+	kept           []string // masked beside the values, whatever hide is told later
 	longest        int
 	limit, written int // limit 0 is none
 	cut            bool
@@ -92,10 +93,18 @@ func newPrinter(to io.Writer, limit int) *printer {
 func (p *printer) hide(values []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.values, p.longest = hidden(values), 0
+	p.values, p.longest = append(hidden(values), p.kept...), 0
 	for _, v := range p.values {
 		p.longest = max(p.longest, len(v))
 	}
+}
+
+// keep has a value masked from here on, also after the next hide.
+func (p *printer) keep(value string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.kept = append(p.kept, value)
+	p.values, p.longest = append(p.values, value), max(p.longest, len(value))
 }
 
 type maskedError struct {

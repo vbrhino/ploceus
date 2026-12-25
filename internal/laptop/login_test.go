@@ -92,6 +92,7 @@ type stubServer struct {
 	holdCode  chan struct{} // the trade of a code waits for this
 	holdEnd   chan struct{} // the end of a session waits for this
 	held      chan struct{}
+	me        string // what it says of who asks
 }
 
 func (s *stubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +101,11 @@ func (s *stubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.asked = append(s.asked, strings.TrimSpace(path+" "+r.Header.Get("Authorization")))
 	status, hold := s.status[path], s.hold
 	s.mu.Unlock()
-	if r.Method != http.MethodPost || r.Header.Get("X-Ploceus") != "1" {
+	want := http.MethodPost
+	if path == "me" {
+		want = http.MethodGet // a POST there picks a team
+	}
+	if r.Method != want || r.Header.Get("X-Ploceus") != "1" {
 		http.Error(w, "missing header", http.StatusForbidden)
 		return
 	}
@@ -117,6 +122,8 @@ func (s *stubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch path {
+	case "me":
+		fmt.Fprint(w, s.me)
 	case "terminal/session":
 		if hold := s.holdCode; hold != nil {
 			s.mu.Unlock()

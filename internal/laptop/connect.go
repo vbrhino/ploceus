@@ -37,8 +37,9 @@ const (
 	// The pages of "ploceus ui" and "ui --cluster": a service of an environment there could read the session from the
 	// browser.
 	uiPort, clusterUIPort = 18090, 18091
-	pollEvery             = 2 * time.Second
 )
+
+var pollEvery = 2 * time.Second
 
 //go:embed names/names.jar
 var namesJar []byte
@@ -413,15 +414,20 @@ func Open(k kube.Cluster, ctx context.Context, out io.Writer, here map[string]in
 	busy.Add(1)
 	go func() {
 		defer busy.Done()
-		touched := time.Now()
+		touched, said := time.Now(), ""
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(pollEvery):
 			}
-			if err := f.refresh(ctx, &all, &c); err != nil && ctx.Err() == nil {
-				fmt.Fprintln(out, "connection:", err)
+			err := f.refresh(ctx, &all, &c)
+			switch {
+			case err == nil:
+				said = ""
+			case ctx.Err() == nil && err.Error() != said: // once, not at every try: a session that ended stays so
+				said = err.Error()
+				fmt.Fprintln(out, "connection:", said)
 			}
 			if time.Since(touched) > 10*time.Minute { // working against an environment is using it
 				_ = following.Touch()

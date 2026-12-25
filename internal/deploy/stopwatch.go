@@ -24,6 +24,7 @@ type stopwatch struct {
 	names []string
 	at    []time.Duration
 	line  []byte
+	step  func() // told of each step that a command announces
 }
 
 // watch follows the deploy that runs, as output does.
@@ -49,6 +50,9 @@ func (s *stopwatch) Write(p []byte) (int, error) {
 		if m := stepLine.FindSubmatch(line); m != nil {
 			if _, err := time.Parse(time.RFC3339, string(m[1])); err == nil { // Helm and others print arrows too
 				s.begin(string(m[2]), time.Since(s.begun))
+				if s.step != nil {
+					s.step()
+				}
 			}
 		}
 		s.line = rest

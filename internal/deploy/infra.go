@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -352,12 +353,12 @@ func rollOut(k kube.Cluster, c chart, components []string, vars map[string]strin
 	err := runToEnd(cmd)
 	quiet()
 	if err != nil {
-		failure := kube.Quoted{Summary: "Helm can't roll out the infra", Text: strings.TrimSpace(out.String())}
+		failure := kube.Quoted{Summary: "Helm can't roll out the infra", Text: cmp.Or(strings.TrimSpace(out.String()), err.Error())} // nothing printed: it never started
 		if why, _ := k.Troubles(); len(why) > 0 {
 			failure.Summary += "; " + strings.Join(why, "; ")
 			failure.Text += "; " + strings.Join(why, "; ")
 		}
-		return failure
+		return k.CutOff(failure) // here, as what fails around Helm has nothing to do with the key
 	}
 	return nil
 }

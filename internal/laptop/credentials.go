@@ -23,9 +23,8 @@ import (
 )
 
 const (
-	loginFile = "login.json"
-	// No environment can have this name, so it is no credentials of one.
-	loginKubeconfig = "login_key.yaml"
+	loginFile       = "login.json"
+	loginKubeconfig = kube.LoginFile + ".yaml"
 	keyMargin       = 5 * time.Minute // a key is renewed this long before it ends
 	keyWait         = 20 * time.Second
 )
@@ -207,7 +206,11 @@ func post(ctx context.Context, address, path, session string, body, into any) er
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+"/api/"+path, bytes.NewReader(raw))
+	return ask(ctx, http.MethodPost, address, path, session, raw, into)
+}
+
+func ask(ctx context.Context, method, address, path, session string, raw []byte, into any) error {
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+address+"/api/"+path, bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
@@ -272,6 +275,57 @@ func currentKey(ctx context.Context, dir string, renew bool, now func() time.Tim
 		return writeLogin(dir, s)
 	})
 	return s, err
+}
+
+// Key is the key of the sign-in, good for five minutes more at least, and when it ends.
+func Key(ctx context.Context, now func() time.Time) (string, time.Time, error) {
+	dir, err := filepath.Abs(config.Home())
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	s, err := currentKey(ctx, dir, false, now)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	return s.Key, s.Renew.Add(keyMargin), nil
+}
+
+// Account asks the server who is signed in, and whether as a global admin.
+func Account(ctx context.Context, now func() time.Time) (name string, globalAdmin bool, err error) {
+	dir, err := filepath.Abs(config.Home())
+	if err != nil {
+		return "", false, err
+	}
+	s, err := readLogin(dir)
+	if err != nil {
+		return "", false, err
+	}
+	if !now().Before(s.Until) {
+		return "", false, errSessionOver
+	}
+	ctx, cancel := context.WithTimeout(ctx, keyWait)
+	defer cancel()
+	forward, err := openTunnel(ctx, "")
+	if err != nil {
+		return "", false, err
+	}
+	defer forward.close()
+	var answer struct {
+		Login, State string
+		Admin        bool
+	}
+	err = ask(ctx, http.MethodGet, forward.address, "me", s.Session, nil, &answer)
+	var no refused
+	switch {
+	case errors.As(err, &no) && no.status == http.StatusUnauthorized:
+		return "", false, errSessionOver
+	case err != nil:
+		return "", false, err
+	// "admin" is left out of who is none, so an answer that says nothing would read as no.
+	case answer.Login == "" || answer.State != "":
+		return "", false, errors.New("the server doesn't say that you are let in")
+	}
+	return answer.Login, answer.Admin, nil
 }
 
 // Credentials is what kubectl runs for a key: an ExecCredential on out, and nothing else there.

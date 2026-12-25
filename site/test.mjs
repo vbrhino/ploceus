@@ -179,10 +179,23 @@ model.route = () => ({ key: "env/shop", ns: "sam-dev" });
 Object.assign(state, { cluster: true, noDeploys: true, view: { ...healthy, local: undefined } });
 const local = vm.runInContext("panels.local()", model).flatMap(texts).join("|");
 assert(local.includes("ploceus connect -n sam-dev") && !local.includes("|Connect|"), local);
+// Catches: a command block without the way to the credentials it needs (a sign-in for an environment of a person, a file
+// for one without), or a deploy offered to a global admin that the command refuses.
+const beforeCommands = { envs: state.envs, me: state.me };
+const commands = (team, admin) => { // no "person", as for who it is shared with
+  Object.assign(state, { envs: [{ name: "sam-dev", team }], me: { admin } });
+  const shown = vm.runInContext("panels.local()", model).flatMap(texts);
+  return [shown.filter(t => t.startsWith("ploceus ")).map(t => t.split(" ").slice(1, t.includes("env create") ? 3 : 2).join(" ")).join(), shown.join("|")];
+};
+assert.equal(commands("blue", false)[0], "login,deploy,connect,run,push");
+assert.equal(commands(undefined, false)[0], "env create,deploy,connect,run,push");
+assert.equal(commands(undefined, true)[0], "env create,deploy,connect,run,push");
+const [leftForAdmin, saidToAdmin] = commands("blue", true);
+assert.equal(leftForAdmin, "login,connect,run");
+assert(saidToAdmin.includes('"Deploy repo"'), saidToAdmin);
 // Catches: the command for credentials, run as shown, drops the times of an environment without a word about it.
-assert(local.includes("--delete-after"), local);
-// Catches: the command offered as the way to the credentials of an environment made on the page, which has none.
-assert(local.includes("An environment made on this page can't have any."), local);
+assert(commands(undefined, false)[1].includes("--delete-after"));
+Object.assign(state, beforeCommands);
 const redrawn = () => { model.detail.shown = ""; model.detail("sam-dev"); return texts(box); };
 assert(!redrawn().includes("Remove"), texts(box).join("|"));
 Object.assign(state, { cluster: false, noDeploys: false, view: healthy });

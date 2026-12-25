@@ -220,6 +220,11 @@ func (f fake) kubectl(args []string) {
 		f.flag("deleting")
 		time.Sleep(time.Minute)
 	}
+	if args[0] == "delete" && f.flagged("interrupt") {
+		f.flag("interrupted")
+		_ = syscall.Kill(os.Getppid(), syscall.SIGINT)
+		time.Sleep(300 * time.Millisecond)
+	}
 	defer f.lock()()
 	down := f.flagged("down")
 	log, _ := os.OpenFile(f.path("calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -250,6 +255,10 @@ func (f fake) kubectl(args []string) {
 		fmt.Printf(`{"metadata":{"name":"alpha","labels":{%s}}}`, labels)
 	case line == "get -o json pods":
 		fmt.Printf(`{"items":[%s]}`, f.read("pods"))
+	case strings.HasPrefix(line, "config view --minify"):
+		fmt.Print("https://127.0.0.1:1")
+	case strings.HasPrefix(line, "config view --raw"):
+		fmt.Print(`{"clusters":[{"cluster":{"server":"https://127.0.0.1:1","certificate-authority-data":"Q0E="}}]}`)
 	case strings.HasPrefix(line, "create configmap "):
 		if _, ok := f.load(args[2]); ok {
 			fail(`Error from server (AlreadyExists): configmaps "` + args[2] + `" already exists`)
