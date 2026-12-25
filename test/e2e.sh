@@ -1207,6 +1207,28 @@ Y
   teamed "$token" "$blue" drop "$guss" "gus-$R" >/dev/null
   is "an owner who is taken out of the team sees nothing, and one without a team is only for the global admin" \
     "$(as_of "$guss" "environments/$same") $(listed "$guss")$(as_of "$twins" "environments/$ns") $(as_of "$token" "environments/$ns")" "404 404 200"
+  # Global admins: ida is a member of blue, and $ns is of nobody, so only the right opens it. Alice is the only one again after.
+  # admin_of <session of who asks> <appoint|dismiss> <session of the person> <login>: the body and the status.
+  admin_of() { curl -s -w ' %{http_code}' -H "Authorization: Bearer $1" -H 'X-Ploceus: 1' -d "{\"action\":\"$2\",\"login\":\"$4\",\"confirm\":\"$4\"}" "$base/api/people/${3%%.*}"; }
+  extends() { as_of "$idas" "environments/$ns" -d '{"action":"extend"}'; }
+  local word="secret-$R-of-the-admins" asks terminal akey
+  asks=$(python3 -c 'import base64,hashlib,sys;print(base64.b32encode(hashlib.sha256(sys.argv[1].encode()).digest()).decode().rstrip("="))' "$word")
+  terminal=$(trade "$(curl -s -H "Authorization: Bearer $idas" -H 'X-Ploceus: 1' -d "{\"challenge\":\"$asks\"}" "$base/api/terminal" | jq -r .code)" "$word")
+  akey=$(curl -s -H "Authorization: Bearer $terminal" -H 'X-Ploceus: 1' -d '{}' "$base/api/key" | jq -r '.key // empty')
+  [ -n "$akey" ] || bad "no key for ida"
+  changes_there() { kubectl --kubeconfig "$home/server_key.yaml" --token "$akey" auth can-i create deployments -n "$ns" 2>/dev/null; }
+  # Catches: an appointment by a team admin, or one that waits for a new sign-in.
+  is "a team admin appoints and removes no global admin, and an appointment holds at the next request of the same session" \
+    "$(admin_of "$twins" appoint "$idas" "ida-$R" | grep -c ' 403$') $(admin_of "$twins" dismiss "$token" alice | grep -c ' 403$') $(extends) $(admin_of "$token" appoint "$idas" "ida-$R" | grep -c ' 200$') $(extends)" \
+    "1 1 404 1 200"
+  # Catches: an appointment that leaves Kubernetes as it was.
+  until_is "with their key kubectl may change an environment of somebody else" "changes_there" yes 10
+  local gone=$T/dismissed-$R
+  admin_of "$token" dismiss "$idas" "ida-$R" | sed 's/ [0-9]*$//' > "$gone"
+  # Catches: a removal that keeps a right on the server or in Kubernetes, doesn't name what they could change, or leaves no trace.
+  until_is "a removal ends both, names that environment, and stands in the audit log beside the appointment" \
+    "echo \"\$(jq -r --arg n $ns '.could|index(\$n)!=null' $gone) \$(extends) \$(changes_there) \$($P audit --since 1h | grep -cE 'alice +(appoint|dismiss) .*ida-$R .*done\$')\"" \
+    "true 404 no 2" 10
   $P env delete "$theirs" --yes >/dev/null; kubectl wait --for=delete "namespace/$theirs" --timeout=90s >/dev/null # its team goes below
   # removal <team>: the status.
   removal() { as_of "$token" "teams/$1" -d '{"action":"remove"}'; }
@@ -2009,7 +2031,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=123 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=126 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

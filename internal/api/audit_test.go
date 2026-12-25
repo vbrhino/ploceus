@@ -131,8 +131,8 @@ func changes(t *testing.T) (map[string]change, func() string) {
 			body = `{"action":"` + r.Action + `","login":"eve"}`
 		case "make", "admin", "member", "drop":
 			body = `{"action":"` + r.Action + `","person":"` + eve + `","login":"eve"}`
-		case "block":
-			body = `{"action":"block","login":"eve","confirm":"eve"}`
+		case "block", "appoint", "dismiss":
+			body = `{"action":"` + r.Action + `","login":"eve","confirm":"eve"}`
 		case "share", "unshare":
 			body = `{"action":"` + r.Action + `","person":"` + eve + `","login":"eve"}`
 		}
@@ -177,7 +177,7 @@ func stateOf(action string) string {
 	switch action {
 	case people.Unblock:
 		return people.Blocked
-	case people.Make, people.MakeAdmin, people.MakeMember, people.Drop, "share", "unshare":
+	case people.Make, people.MakeAdmin, people.MakeMember, people.Drop, people.Appoint, people.Dismiss, "share", "unshare":
 		return people.Approved
 	}
 	return people.Waiting
@@ -212,9 +212,13 @@ func eveIs(t *testing.T, action string) {
 	if role := roleOf(action); role != "" {
 		blue += `,"` + eve + `":"{\"role\":\"` + role + `\"}"`
 	}
+	admins := `"` + bea + `":"{}"`
+	if action == people.Dismiss {
+		admins += `,"` + eve + `":"{}"`
+	}
 	list := `{"items":[` + person(eve, "666", "eve", stateOf(action)) + `,` + person(bea, "1", "bea", people.Approved) + `,` +
 		person(carl, "3", "carl", people.Approved) + `,` +
-		object("admins", "admins", `"`+bea+`":"{}"`) + `,` + object("team-blue", "team", blue) + `]}`
+		object("admins", "admins", admins) + `,` + object("team-blue", "team", blue) + `]}`
 	if err := os.WriteFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "people"), []byte(list), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -231,6 +235,9 @@ func eveSees(s *Service, action string) *Service {
 		roles[eve] = role
 	}
 	d.Teams = map[string]people.Team{"blue": {Roles: roles}}
+	if action == people.Dismiss {
+		d.Admins[eve] = true
+	}
 	s.People = &people.Cache{Load: func() (people.Directory, error) { return d, nil }}
 	return s
 }
@@ -275,7 +282,8 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 		want.What = map[string]string{"restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1", "share": "eve", "unshare": "eve"}[action]
 		if strings.HasPrefix(c.path, "/api/people/") {
 			want.Env, want.What, want.Detail = "", "eve", eve
-			if action != people.Unblock {
+			// Of who is approved no team was asked for any more.
+			if action != people.Unblock && action != people.Appoint && action != people.Dismiss {
 				want.Team = "blue"
 			}
 		}

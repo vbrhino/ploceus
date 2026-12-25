@@ -92,7 +92,7 @@ func TestTheTeamOfTheEnvironmentDecidesADeploy(t *testing.T) {
 	teamless := func() string { return env("alpha", "1234abcd-0000", "", "", "") }
 	const (
 		unknown = `"shop" is not in the catalog`
-		other   = "environment alpha is of team blue, which may not deploy shop; a global admin adds blue to its teams in the catalog"
+		other   = "environment alpha is of team blue, which may not deploy shop; a cluster admin adds blue to its teams in the catalog"
 		noTeam  = "the server deploys only into environments of a team, which alpha isn't; on your own machine: ploceus deploy <folder> -n alpha"
 	)
 	for name, c := range map[string]struct {

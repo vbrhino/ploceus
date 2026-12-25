@@ -84,6 +84,8 @@ func (s *Service) Routes() []Route {
 		route(decision(people.RightPeople, "refuse", "Refuse who waits; they can ask again after 14 days; a team admin only who waits for their team"), s.refuse),
 		route(decision(people.RightGlobal, "block", "End the sessions of a person and let them in no more; confirm repeats their name"), s.block),
 		route(decision(people.RightGlobal, "unblock", "Let in who was blocked"), s.unblock),
+		route(decision(people.RightGlobal, "appoint", "Make somebody who is approved a global admin; confirm repeats their name"), s.appoint),
+		route(decision(people.RightGlobal, "dismiss", "Take the right of a global admin away, one always remains; confirm repeats their name"), s.dismiss),
 		route(get(people.RightEach, "/api/teams", "The teams that you are in, with who is in them; a global admin gets every team"), s.teams),
 		route(teamed(people.RightGlobal, people.Make, "Make a team, with its first admin"), s.changeTeam(people.Make)),
 		route(teamed(people.RightPeople, people.MakeAdmin, "Make somebody an admin of a team; a team admin only who is in it"), s.changeTeam(people.MakeAdmin)),

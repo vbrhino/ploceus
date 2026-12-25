@@ -183,11 +183,11 @@ func planAdd(d Directory, a Account, admin bool, now string) ([]Write, error) {
 			a.Login, kindAdmins, Namespace, key)
 	}
 	if admin && !is {
-		grant, err := json.Marshal(map[string]string{"by": installation, "at": now})
+		grant, err := d.grant(key, installation, now)
 		if err != nil {
 			return nil, err
 		}
-		writes = append(writes, Write{Name: kindAdmins, Kind: kindAdmins, version: d.adminsVersion, Fields: map[string]string{key: string(grant)}})
+		writes = append(writes, grant)
 	}
 	return writes, nil
 }

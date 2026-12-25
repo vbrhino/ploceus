@@ -1,7 +1,8 @@
 package api
 
-// What a block, a drop from a team or a loss of the role of its admin reaches: their own environments are cleaned up by
-// themselves, and those of others that they could change are named.
+// What a block, a removal as global admin, a drop from a team or a loss of the role of its admin reaches: their own
+// environments that they keep no place in are cleaned up by themselves, and those of others that they could change are
+// named.
 
 import (
 	"context"
@@ -89,14 +90,14 @@ func (s *Service) reach(ctx context.Context, r *Reach, was lookedAt, key, action
 		if n.Metadata.DeletionTimestamp != nil {
 			continue
 		}
-		if at.Person == key && !at.closed && (action == people.Block || action == people.Drop && at.Team == team) {
+		if at.Person == key && !at.closed && closesOwn(before, action, team, at.Team) {
 			switch done, err := s.closeNow(at.ns); {
 			case done:
 				closed = append(closed, at)
 			case err != nil:
 				fmt.Fprintf(os.Stderr, "%s isn't cleaned up yet: %v\n", at.ns, err)
 				later = true
-			case action == people.Block || !before.Admin: // a global admin who is taken out keeps theirs
+			case action != people.Drop || !before.Admin: // a global admin who is taken out keeps theirs
 				stayed = append(stayed, at)
 			}
 		}
@@ -113,12 +114,28 @@ func (s *Service) reach(ctx context.Context, r *Reach, was lookedAt, key, action
 	s.recent.drop() // or a kept list shows them open
 }
 
+// closesOwn says whether the change can end their place in an environment of their own, of team of. Whether it did,
+// people.Directory.Closes tells.
+func closesOwn(before people.Actor, action, team, of string) bool {
+	switch action {
+	case people.Block:
+		return true
+	case people.Drop:
+		return of == team
+	case people.Dismiss: // their own lived on by the right alone, where they have no role
+		return before.Roles[of] == ""
+	}
+	return false
+}
+
 // ownClose says that their own environments are cleaned up, only where that is so: a demotion closes none, and a global
 // admin who is taken out of a team keeps theirs. Without any global admin in d, it isn't known who is one.
 func ownClose(d people.Directory, key, action, team string) string {
 	switch {
 	case action == people.Block:
 		return ". Their own are cleaned up by themselves"
+	case action == people.Dismiss:
+		return ". Their own in teams that they aren't in are cleaned up by themselves"
 	case action == people.Drop && len(d.Admins) > 0 && !d.Admins[key]:
 		return ". Their own in team " + team + " are cleaned up by themselves"
 	}

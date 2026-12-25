@@ -559,7 +559,7 @@ function deploySheet(ns, preset, ref) {
   const target = el("select", {}, state.envs.filter(e => works(e.name)).map(e => el("option", { value: e.name, textContent: e.name, selected: e.name === ns })));
   // Why the list is empty however one searches, or nothing.
   const none = () => !teamOf(ns) ? `The server deploys only into environments of a team, which ${ns} isn't. On your own machine: ploceus deploy <folder> -n ${ns}`
-    : `No repository can be deployed here: the catalog has none ready for team ${teamOf(ns)}. A global admin names the teams of a repository there.`;
+    : `No repository can be deployed here: the catalog has none ready for team ${teamOf(ns)}. A cluster admin names the teams of a repository there.`;
   const draw = () => {
     const ready = state.items.filter(i => !i.blocker && takes(ns, i)), hits = ready.filter(i => (i.name + " " + i.description).toLowerCase().includes(query));
     list.replaceChildren(...hits.map(i => repoRow(i, { onclick: () => choose(i), "aria-pressed": String(i === chosen) })),
@@ -657,9 +657,10 @@ function toldBox(lines) {
     may(ns, "own") && el("div", { className: "buttons" }, button("Clean up", "", () => cleanUpOf(ns), { "aria-label": "Clean up " + ns })));
   return el("div", { className: "why", role: "status" }, lines.map(line => line.ns ? row(line.ns) : el("p", { textContent: line })));
 }
-// What is cleaned up by itself once they are blocked, or out of a team, as far as the list of this page knows.
-function closing(key, team) {
-  const names = state.envs.filter(e => e.person === key && !e.closed && (!team || e.team === team)).map(e => e.name);
+// What is cleaned up by itself once they are blocked, out of a team or no global admin, as far as the lists of this page
+// know. reached says whether the change ends their place there.
+function closing(key, reached = () => true) {
+  const names = state.envs.filter(e => e.person === key && !e.closed && reached(e)).map(e => e.name);
   return el("p", { textContent: names.length ? `Cleaned up at once, with everything that runs there: ${names.join(", ")}. Volumes stay. What the server can't tell for sure it leaves running, and the answer names it.` : "This page knows of no environment of theirs that would be cleaned up." });
 }
 // Who may change it besides its owner and the team admins. What taking that back doesn't reach stays in the dialog.
@@ -747,6 +748,7 @@ const panels = {
       decisionButton("Refuse", p), all && decisionButton("Block", p)));
     const others = (state.others || []).map(p => personRow(p, [p.admin ? "global admin" : p.state, `number ${p.number}`, p.team && `team ${p.team}`, p.state !== "approved" && Date.parse(p.since) && `since ${moment(p.since)}`].filter(Boolean).join(", "),
       p.state === "refused" && button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name, team: p.team }); }), { "aria-label": "Approve " + p.name }),
+      p.state === "approved" && decisionButton(p.admin ? "Take away global admin" : "Make global admin", p),
       p.state === "blocked" ? decisionButton("Unblock", p) : !p.you && decisionButton("Block", p)));
     const who = all ? "Whoever is approved sees the environments of their teams, and changes their own and those shared with them; a team admin changes all of their team."
       : `You decide who asks for ${mine.length > 1 ? "teams" : "team"} ${mine.join(", ")}; a global admin decides about the rest.`;
@@ -896,9 +898,14 @@ async function decide(p, body) {
     await requests().catch(() => {}); // the list is out of date; why it was refused is what gets said
     throw e;
   }
-  // What a block doesn't reach stays in the panel until the next decision.
-  if (answer.left) state.said = told(`${p.name} is blocked.`, answer);
+  // What a block or a removal doesn't reach stays in the panel until the next decision.
+  if (answer.left) state.said = told(body.action === "dismiss" ? `${p.name} is no global admin any more.` : `${p.name} is blocked.`, answer);
+  if (body.action !== "dismiss" || !p.you) return requests();
+  // The panel that would say it is gone with the right.
+  const said = state.said;
+  [state.me, state.envs] = await Promise.all([api("me"), api("environments")]);
   await requests();
+  return () => dialog("You are no global admin any more", false, null, toldBox(said));
 }
 async function changeTeam(team, body) {
   state.said = null;
@@ -912,7 +919,7 @@ function dropDialog(team, m) {
   const global = state.others?.find(p => p.key === m.key)?.admin;
   dialog(`Remove ${m.name} from ${team}?`, ["Remove", "danger"], () => changeTeam(team, { action: "drop", person: m.key, login: m.name }),
     el("p", { textContent: "They lose their place in the team, and with it what they may do there." }),
-    global ? el("p", { textContent: "They are a global admin, so nothing of theirs is cleaned up." }) : closing(m.key, team));
+    global ? el("p", { textContent: "They are a global admin, so nothing of theirs is cleaned up." }) : closing(m.key, e => e.team === team));
 }
 function removalDialog(team) {
   dialog(`Remove team ${team}?`, ["Remove", "danger"], () => changeTeam(team, { action: "remove" }),
@@ -920,16 +927,29 @@ function removalDialog(team) {
 }
 // What each decision does, said before it is made.
 function question(label, p) {
+  if (label === "Make global admin") return "They may then do everything: every environment, every team and all people, also appoint and remove global admins. It counts at their next request.";
+  if (label === "Take away global admin") return "They lose what only the right gives: the environments, teams and people that no role of theirs in a team covers. Their roles in teams stay, with what those allow, and so do their sessions. Keys that an admin gave out as files keep working, and what they started in environments of others goes on.";
   if (label === "Refuse") return "They get no session. They can ask again after 14 days.";
   if (label === "Unblock") return "They are approved again, after they sign in anew. It doesn't make them a global admin again. Their roles in teams count again, and with them what they may do.";
   return "Their sessions end and signing in gives them none." + (p.admin ? " They stop being a global admin, and unblocking doesn't give that back." : "") +
     " Keys that an admin gave out as files keep working, and what they started in environments of others goes on.";
 }
 function decisionDialog(label, p) {
-  const action = label.toLowerCase();
   const typed = el("input", { autocomplete: "off", required: true });
-  dialog(`${label} ${p.name}?`, [label, "danger"], () => decide(p, action === "block" ? { action: "block", login: p.name, confirm: typed.value } : action === "refuse" ? { action: "refuse", login: p.name } : { action: "unblock", login: p.name }),
-    el("p", { textContent: question(label, p) }), ...(action === "block" ? [closing(p.key), el("label", {}, `Type ${p.name} to confirm`, typed)] : []));
+  const send = {
+    Refuse: () => ({ action: "refuse", login: p.name }),
+    Unblock: () => ({ action: "unblock", login: p.name }),
+    Block: () => ({ action: "block", login: p.name, confirm: typed.value }),
+    "Make global admin": () => ({ action: "appoint", login: p.name, confirm: typed.value }),
+    "Take away global admin": () => ({ action: "dismiss", login: p.name, confirm: typed.value }),
+  }[label];
+  // Their own in a team that they are in stay.
+  const outside = e => state.teams.some(t => t.name === e.team && !t.members.some(m => m.key === p.key));
+  const closes = { Block: () => closing(p.key), "Take away global admin": () => closing(p.key, outside) }[label];
+  const confirms = !["Refuse", "Unblock"].includes(label);
+  const title = { "Make global admin": `Make ${p.name} a global admin?`, "Take away global admin": `Take global admin away from ${p.name}?` }[label] || `${label} ${p.name}?`;
+  dialog(title, [label, "danger"], () => decide(p, send()),
+    el("p", { textContent: question(label, p) }), ...(confirms ? [closes?.(), el("label", {}, `Type ${p.name} to confirm`, typed)].filter(Boolean) : []));
 }
 const decisionButton = (label, p) => button(label, "", () => decisionDialog(label, p), { "aria-label": `${label} ${p.name}` });
 function emptyPage() {

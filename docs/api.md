@@ -26,6 +26,8 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/people/{key}` | `refuse` | path `key`; body `login` | empty object | changes, team admin | Refuse who waits; they can ask again after 14 days; a team admin only who waits for their team |
 | `POST /api/people/{key}` | `block` | path `key`; body `login`, `confirm` | [Reach](#reach) | changes, global admin | End the sessions of a person and let them in no more; confirm repeats their name |
 | `POST /api/people/{key}` | `unblock` | path `key`; body `login` | empty object | changes, global admin | Let in who was blocked |
+| `POST /api/people/{key}` | `appoint` | path `key`; body `login`, `confirm` | empty object | changes, global admin | Make somebody who is approved a global admin; confirm repeats their name |
+| `POST /api/people/{key}` | `dismiss` | path `key`; body `login`, `confirm` | [Reach](#reach) | changes, global admin | Take the right of a global admin away, one always remains; confirm repeats their name |
 | `GET /api/teams` |  |  | list of [Team](#team) | each | The teams that you are in, with who is in them; a global admin gets every team |
 | `POST /api/teams/{team}` | `make` | path `team`; body `person`, `login` | [Reach](#reach) | changes, global admin | Make a team, with its first admin |
 | `POST /api/teams/{team}` | `admin` | path `team`; body `person`, `login` | [Reach](#reach) | changes, team admin | Make somebody an admin of a team; a team admin only who is in it |

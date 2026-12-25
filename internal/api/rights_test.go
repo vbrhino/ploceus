@@ -175,6 +175,7 @@ func bodyOf(r Route) string {
 		"create": `,"team":"blue"`, "restart": `,"workload":"web"`, "deploy": `,"repo":"shop"`, "destroy": `,"repo":"shop","confirm":"shop"`,
 		"cancel": `,"job":"` + jobID + `"`, "delete": `,"confirm":"alpha"`, "clean": `,"confirm":"alpha"`,
 		"approve": `,"login":"eve","team":"blue"`, "refuse": `,"login":"eve"`, "block": `,"login":"eve","confirm":"eve"`, "unblock": `,"login":"eve"`,
+		"appoint": `,"login":"eve","confirm":"eve"`, "dismiss": `,"login":"eve","confirm":"eve"`,
 	}[r.Action]
 	switch {
 	case r.Action == "share" || r.Action == "unshare":
@@ -217,7 +218,8 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 		"GET /api/people": listing, "GET /api/people/decided": listing,
 		"POST /api/people/{key} approve": applicant, "POST /api/people/{key} refuse": applicant, "POST /api/people/{key} block": global,
 		"POST /api/people/{key} unblock": global,
-		"POST /api/teams/{team} make":    global, "POST /api/teams/{team} admin": teammate, "POST /api/teams/{team} member": teammate,
+		"POST /api/people/{key} appoint": global, "POST /api/people/{key} dismiss": global,
+		"POST /api/teams/{team} make": global, "POST /api/teams/{team} admin": teammate, "POST /api/teams/{team} member": teammate,
 		"POST /api/teams/{team} drop": teammate, "POST /api/teams/{team} remove": global,
 		// Of the session of a page and of a terminal in turn: the other kind gets 403, see below.
 		"POST /api/terminal": approved, "POST /api/key": approved,

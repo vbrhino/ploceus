@@ -469,6 +469,23 @@ An approval opens no environment by itself: what somebody sees and changes goes 
 - The page offers no "Block" on your own row.
 - Every decision is in the [audit log](#one-address-for-a-team), with who took it.
 
+### Global admins
+
+A global admin may do everything: every environment, every team and all people. Global admins appoint and remove each other on the page, under "Waiting", and one always remains. A team admin does neither.
+
+| Button | Of whom | Then |
+|---|---|---|
+| Make global admin | who is approved | they are one at their next request, without a new sign-in; a page that is open shows the buttons once it is loaded again |
+| Take away global admin | a global admin, also your own row | they are none from their next request on. Refused for the only one: a cluster admin names another first, with `ploceus people add <name> --admin` |
+
+- Both ask first, and you type the name of the person.
+- Sessions stay, and so do keys for Kubernetes: what a key opens follows the rights [in Kubernetes](#in-kubernetes), which are written again at once.
+- Roles in teams stay, with what they allow.
+- Their own environments in a team that they aren't in are [cleaned up](#cleaned-up-by-itself) by itself, as they were theirs by the right alone. The question names those that the page knows of, the answer those that are being cleaned up. Their own in a team that they are in stay open.
+- The answer [names the environments](#who-may-have-left-something) of others that they could change and no longer may.
+- Only who is in the list counts: approved, and of the provider that signs in now.
+- Both are in the [audit log](#one-address-for-a-team).
+
 ### Teams
 
 A team is a list of people with a role each: `member` or `admin`. A person can be in several. A role in a team is what it takes to make an [environment](#environments-of-a-person-and-a-team) in it, and to see the environments of that team.
@@ -482,6 +499,7 @@ An admin of a team approves and refuses who waits for it on the page, [under "Wa
 | Approves and refuses who waits for the team | Approves who was refused or asks for no team |
 | Gives, changes and takes the roles of who is in the team | Adds somebody to a team |
 | Lists who waits for the team and who has a role in it | Blocks, unblocks, makes and removes teams |
+| | [Appoints and removes global admins](#global-admins) |
 
 | To | On the page |
 |---|---|
@@ -797,7 +815,7 @@ For an environment that somebody else could change, such as after a key got out 
 
 ### Cleaned up by itself
 
-The server cleans up an environment, as "Clean up" does, when its owner is blocked, or is approved and no longer in its team. The page says "Cleaned up by itself, as its owner left", and the audit log has a `clean` by `ploceus` with the reason. It happens right after the block or the removal, and every five seconds the server looks for what was missed, such as when it stopped in between, or when somebody changed the people with `kubectl`.
+The server cleans up an environment, as "Clean up" does, when its owner is blocked, or is approved, no longer in its team and no global admin. The page says "Cleaned up by itself, as its owner left", and the audit log has a `clean` by `ploceus` with the reason. It happens right after the block or the removal from the team or [as global admin](#global-admins), and every five seconds the server looks for what was missed, such as when it stopped in between, or when somebody changed the people with `kubectl`.
 
 In doubt nothing is closed: when the owner or the team can't be read, an entry of the team or the list of global admins can't be read, the owner waits, was refused or is of another provider, the environment has no person and team, or it is closed already. After a block or a removal, the answer names the environments of that person that run on for such a doubt, with "Clean up". A global admin keeps their environments also without a role in the team; blocked, they are cleaned up like anybody's.
 
@@ -807,7 +825,7 @@ In doubt nothing is closed: when the owner or the team can't be read, an entry o
 
 ### Who may have left something
 
-Blocking somebody, taking them out of a team, making an admin of a team a member and taking a share back end rights in environments of others. Nothing there is closed: it is their owners' work. The answer names the environments that the person could change and no longer may, with a button "Clean up" beside each for who may use it; it first says what it stops. A global admin who is blocked could change all of them: 50 are named, and how many more.
+Blocking somebody, taking them out of a team or [as global admin](#global-admins), making an admin of a team a member and taking a share back end rights in environments of others. Nothing there is closed: it is their owners' work. The answer names the environments that the person could change and no longer may, with a button "Clean up" beside each for who may use it; it first says what it stops. A global admin who is blocked could change all of them: 50 are named, and how many more.
 
 ### Other times
 

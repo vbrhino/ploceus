@@ -99,7 +99,7 @@ func notForTeam(e catalog.Entry, ns, team string) error {
 	case team == "":
 		return Problem{http.StatusConflict, "the server deploys only into environments of a team, which " + ns + " isn't; on your own machine: ploceus deploy <folder> -n " + ns}
 	case !e.Allows(team):
-		return Problem{http.StatusConflict, fmt.Sprintf("environment %s is of team %s, which may not deploy %s; a global admin adds %s to its teams in the catalog", ns, team, e.Name, team)}
+		return Problem{http.StatusConflict, fmt.Sprintf("environment %s is of team %s, which may not deploy %s; a cluster admin adds %s to its teams in the catalog", ns, team, e.Name, team)}
 	}
 	return nil
 }

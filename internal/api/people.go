@@ -49,12 +49,13 @@ func (in inApproval) check() error {
 
 var badTeam = Problem{http.StatusBadRequest, "invalid team"}
 
-type inBlock struct {
+// inConfirmed is a decision that asks for the name twice.
+type inConfirmed struct {
 	inPerson
 	Confirm string `json:"confirm" doc:"the name once more"`
 }
 
-func (in inBlock) check() error {
+func (in inConfirmed) check() error {
 	if in.Confirm != in.Login {
 		return Problem{http.StatusBadRequest, "type the name of the person to confirm"}
 	}
@@ -176,7 +177,7 @@ func (s *Service) refuse(ctx context.Context, in inPerson) (Empty, error) {
 	return Empty{}, err
 }
 
-func (s *Service) block(ctx context.Context, in inBlock) (Reach, error) {
+func (s *Service) block(ctx context.Context, in inConfirmed) (Reach, error) {
 	was := s.lookBefore()
 	left, err := s.decide(ctx, in.inPerson, people.Block, "", "block")
 	if err != nil {
@@ -199,6 +200,26 @@ func (s *Service) unblock(ctx context.Context, in inPerson) (Empty, error) {
 		_, _ = s.bind(rights.Touched{Key: in.Key}) // nobody lost anything
 	}
 	return Empty{}, err
+}
+
+func (s *Service) appoint(ctx context.Context, in inConfirmed) (Empty, error) {
+	_, err := s.decide(ctx, in.inPerson, people.Appoint, "", "appointment")
+	if err == nil {
+		_, _ = s.bind(rights.Touched{Key: in.Key}) // nobody lost anything
+	}
+	return Empty{}, err
+}
+
+func (s *Service) dismiss(ctx context.Context, in inConfirmed) (Reach, error) {
+	was := s.lookBefore()
+	if _, err := s.decide(ctx, in.inPerson, people.Dismiss, "", "removal"); err != nil {
+		return Reach{}, err
+	}
+	r := Reach{Left: slices.Clone(unreached)}
+	s.reach(ctx, &r, was, in.Key, people.Dismiss, "")
+	// After what closes their own, so that those lose their binding in the same answer.
+	r.Left = append(r.Left, s.taken(ctx, in.Key, stillLets, s.lostBy(was, in.Key, people.Dismiss, ""))...)
+	return r, nil
 }
 
 // withoutAdmin names the teams that a block left without one. The block stands also when they can't be read.

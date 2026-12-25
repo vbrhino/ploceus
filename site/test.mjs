@@ -256,7 +256,7 @@ open.pick("everybodys");
 assert.deepEqual(open.targets(), ["sam-dev", "green-dev", "red-dev"]);
 // Catches: an empty sheet without a word on why and who changes that, or a name of a team read as markup.
 state.items = [repository("theirs", "green")];
-assert.match(openSheet("red-dev").says(), /none ready for team <b>red<\/b>\. A global admin names the teams/);
+assert.match(openSheet("red-dev").says(), /none ready for team <b>red<\/b>\. A cluster admin names the teams/);
 assert.match(openSheet("old-dev").says(), /only into environments of a team.*ploceus deploy <folder> -n old-dev$/);
 assert.match(openSheet("green-dev").says(), /^0 other repos/);
 assert(made.every(e => !("innerHTML" in e)));
@@ -629,7 +629,7 @@ const actions = new Set([...app.matchAll(new RegExp(`(?:\\baction: |(?<!\\.)\\b(
 assert(calls > 5 && actions.size > 5, "found too few calls in app.js");
 const last = ["destroy", "delete"];
 for (const action of [...actions].filter(a => !last.includes(a) && a !== "cancel").concat(last.filter(a => actions.has(a)))) {
-  const person = ["approve", "refuse", "block", "unblock"].includes(action), team = ["make", "admin", "member", "drop", "remove"].includes(action);
+  const person = ["approve", "refuse", "block", "unblock", "appoint", "dismiss"].includes(action), team = ["make", "admin", "member", "drop", "remove"].includes(action);
   await ask(person ? "people/0123456789abcdef0123" : team ? "teams/blue" : "environments/showcase", { action, owner: "sam", repo: "search", ref: "", workload: "search", confirm: action === "delete" ? "showcase" : "search" });
   await pass(90, async () => (await ask("jobs")).every(j => !j.running));
 }
@@ -946,6 +946,30 @@ for (const [name, label, sent, warns] of [["amy", "Block", '{"action":"block","l
   assert.equal(posted[0][1], sent);
   if (label === "Block") assert(drawer.flatMap(texts).join("|").includes("amy is blocked.|keys stay|team blue has no admin"), "what a block doesn't reach");
 }
+// Catches: a question that doesn't say what the right gives or takes, a confirmation that is left out or filled in by the
+// page, another action, clean-up promised of what they keep through a team, and an answer that isn't shown.
+const sam = { ...waiter, key: "2".repeat(20), name: "sam", state: "approved" }, keptList = listed_;
+listed_ = async path => path === "people" ? [] : [sam, { ...sam, key: waiter.key, name: "amy", admin: true }];
+teams_ = [{ name: "blue", members: [{ key: waiter.key, name: "amy", role: "member" }] }, { name: "red", members: [] }];
+adminPage.state.envs = [...envsOf, { name: "amy-blue", person: waiter.key, team: "blue" }];
+await adminPage.requests();
+for (const [name, label, sent, says] of [
+  ["sam", "Make global admin", '{"action":"appoint","login":"sam","confirm":"Sam"}', /every environment, every team and all people/],
+  ["amy", "Take away global admin", '{"action":"dismiss","login":"amy","confirm":"Sam"}', /They lose.*roles in teams stay.*goes on.*Cleaned up at once[^|]*: amy-red\./]]) {
+  posted.length = 0;
+  asked_to = null;
+  await press(name, label);
+  assert.equal(posted.length, 0);
+  assert.match(asked_to.said, says);
+  assert.match(asked_to.said, new RegExp(`Type ${name} to confirm`));
+  asked_to.typed.value = "Sam";
+  await asked_to.submit();
+  assert.equal(posted[0][1], sent);
+}
+assert.doesNotMatch(asked_to.said, /amy-blue/);
+listed_ = keptList;
+adminPage.state.envs = envsOf;
+await adminPage.requests();
 // Catches: an answer that doesn't name what was closed or what may be left, a button to clean up for who may not, one for
 // the wrong environment, and a name from outside taken for anything but text.
 const reported = adminPage.told("x is blocked.", { left: ["l"], closed: ["<b>own</b>"], could: ["other", "not-mine"], moreCould: 3, moreClosed: 2 });
@@ -990,8 +1014,9 @@ await adminPage.requests();
 posted.length = 0;
 await press("bo", "Approve");
 assert.equal(posted[0][1], '{"action":"approve","login":"bo","team":"blue"}');
-// Catches: "Block" offered to who looks, which the server refuses, or gone for everybody.
-assert.deepEqual([buttonsOf("me").filter(Boolean).map(b => b.textContent), buttonsOf("bo").filter(Boolean).map(b => b.textContent)], [[], ["Approve", "Block"]]);
+// Catches: "Block" offered to who looks, which the server refuses, or gone for everybody; the right of who looks that
+// they can't give up, and a global admin offered of who isn't approved.
+assert.deepEqual([buttonsOf("me").filter(Boolean).map(b => b.textContent), buttonsOf("bo").filter(Boolean).map(b => b.textContent)], [["Take away global admin"], ["Approve", "Block"]]);
 // Catches: a team whose only admin is blocked shown as looked after or as empty, their entry without a way to remove it,
 // and a team removed without the question or another one.
 teams_ = [{ name: "gone", members: [{ key: "3".repeat(20), name: "cy", role: "admin", blocked: true }] }];
@@ -1143,6 +1168,18 @@ assert(wp.drawn().includes("team blue;") && !/Block|Everybody else/.test(wp.draw
 wp.sent.length = 0;
 await wp.page.requests();
 assert.deepEqual(wp.sent, ["people"]);
+
+// Catches: who gives up their own right and never reads what it closed, as the panel that would say it is gone.
+let mine = true;
+wp = waitingFor({ admin: true }, { people: () => mine ? [] : forbidden(), "people/decided": [own(true)], me: {}, environments: [], post: () => { mine = false; return { left: ["pods go on"], closed: ["mine"] }; } });
+await wp.page.requests();
+let gone_;
+vm.runInContext(saying, wp.page);
+Object.assign(wp.page, { may: () => false, dialog: (title, submit, onsubmit, ...content) => { gone_ = [title, ...content.flatMap(texts)].join("|"); } });
+const then = await wp.page.decide({ ...own(true), name: "me" }, { action: "dismiss", login: "me", confirm: "me" });
+await then();
+assert.match(gone_, /no global admin any more\|me is no global admin any more\.\|pods go on\|Being cleaned up by themselves: mine\./);
+assert.deepEqual([wp.nodes.asking.hidden, wp.page.state.me.admin], [true, undefined]);
 
 // Catches: a refused approval that says nothing or something else, or leaves the row of before on the page.
 for (const fails of [false, true]) {

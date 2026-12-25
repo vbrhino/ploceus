@@ -4,6 +4,7 @@ package people
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -17,17 +18,23 @@ import (
 const openRequests = 50
 
 // The actions that change the state of a person. All but ask are those of an admin: approve and refuse also of an admin
-// of the team that who waits asked for, block and unblock of global admins only.
+// of the team that who waits asked for, the others of global admins only. Appoint and Dismiss give and take the right
+// of a global admin, and leave the person as they are.
 const (
 	ask     = "ask"
 	Approve = "approve"
 	Refuse  = "refuse"
 	Block   = "block"
 	Unblock = "unblock"
+	Appoint = "appoint"
+	Dismiss = "dismiss"
 )
 
 // OnlyAdmins is what who isn't a global admin is told.
 const OnlyAdmins = "only a global admin may do that"
+
+// onlyAdmin is why the last global admin keeps the right.
+const onlyAdmin = "you are the only global admin; a cluster admin names another one with: ploceus people add <name> --admin"
 
 // ErrFull is who asks while openRequests wait already.
 var ErrFull = errors.New("too many people are waiting")
@@ -170,7 +177,11 @@ func Decide(k kube.Cluster, c Decision, now time.Time) error {
 		case c.Action == Block && c.By == c.Key && d.otherAdmin(c.Key, c.Issuer):
 			return nil, Denial("you can't block yourself; ask another admin")
 		case c.Action == Block && c.By == c.Key:
-			return nil, Denial("you are the only global admin; a cluster admin names another one with: ploceus people add <name> --admin")
+			return nil, Denial(onlyAdmin)
+		case c.Action == Appoint:
+			return d.appoint(p, c, now)
+		case c.Action == Dismiss:
+			return d.dismiss(p, c)
 		}
 		fields, err := transition(d, p, c.Action, c.By, now)
 		if err != nil {
@@ -189,6 +200,40 @@ func Decide(k kube.Cluster, c Decision, now time.Time) error {
 		}
 		return []Write{person}, nil
 	})
+}
+
+// appoint makes a global admin of who is approved.
+func (d Directory) appoint(p Person, c Decision, now time.Time) ([]Write, error) {
+	switch {
+	case p.State != Approved || p.Issuer != c.Issuer:
+		return nil, Denial(p.Login + " isn't approved, so can't be a global admin")
+	case d.Admins[p.Key]:
+		return nil, Denial(p.Login + " is a global admin already")
+	}
+	w, err := d.grant(p.Key, c.By, now.UTC().Format(time.RFC3339))
+	return []Write{w}, err
+}
+
+// dismiss takes the right of a global admin away, in the one write that sees who else is one.
+func (d Directory) dismiss(p Person, c Decision) ([]Write, error) {
+	_, named := d.grants[p.Key]
+	switch {
+	case !named:
+		return nil, Denial(p.Login + " isn't a global admin")
+	case !d.otherAdmin(p.Key, c.Issuer):
+		return nil, Denial(onlyAdmin)
+	}
+	return []Write{d.ungrant(p.Key)}, nil
+}
+
+// grant is the one place that names a global admin.
+func (d Directory) grant(key, by, at string) (Write, error) {
+	entry, err := json.Marshal(map[string]string{"by": by, "at": at})
+	return Write{Name: kindAdmins, Kind: kindAdmins, version: d.adminsVersion, Fields: map[string]string{key: string(entry)}}, err
+}
+
+func (d Directory) ungrant(key string) Write {
+	return Write{Name: kindAdmins, Kind: kindAdmins, version: d.adminsVersion, Null: []string{key}}
 }
 
 // approve gives the team that the admin saw: the object decides, never what was sent. The team is written first, so that
@@ -222,7 +267,7 @@ func (d Directory) approve(person Write, p Person, c Decision, now time.Time) ([
 func (d Directory) block(person Write, p Person) []Write {
 	var writes []Write
 	if _, named := d.grants[p.Key]; named {
-		writes = append(writes, Write{Name: kindAdmins, Kind: kindAdmins, version: d.adminsVersion, Null: []string{p.Key}})
+		writes = append(writes, d.ungrant(p.Key))
 	}
 	if p.State != Approved {
 		writes = append(writes, d.leave(p.Key, "")...)

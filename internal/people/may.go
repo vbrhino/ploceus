@@ -165,13 +165,15 @@ func (d Directory) Closes(issuer string, n kube.Namespace) string {
 	return ""
 }
 
-// After is the actor once they are blocked, dropped from a team or made a member of it.
+// After is the actor once they are blocked, no global admin any more, dropped from a team or made a member of it.
 func (a Actor) After(action, team string) Actor {
 	if action == Block {
 		return Actor{}
 	}
 	a.Roles = maps.Clone(a.Roles)
 	switch {
+	case action == Dismiss:
+		a.Admin = false
 	case action == Drop:
 		delete(a.Roles, team)
 	case action == MakeMember && a.Roles[team] != "":
