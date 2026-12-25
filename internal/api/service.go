@@ -104,8 +104,10 @@ func (s *Service) Routes() []Route {
 		route(needsOpen(post(people.RightChange, "destroy", "Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job")), s.destroy),
 		route(post(people.RightChange, "cancel", "Stop a deploy or a removal that runs, after the step it is in, or one that waits"), s.cancel),
 		route(post(people.RightOwn, "delete", "Delete the environment; confirm repeats its name"), s.remove),
+		route(post(people.RightOwn, "clean", "Stop everything in it and end all its keys, so that it can be opened anew; volumes stay. confirm repeats its name"), s.cleanUp),
+		route(post(people.RightOwn, "open", "Open an environment that is clean; a team admin takes over one whose owner left"), s.open),
 		route(post(people.RightOwn, "share", "Let somebody of its team change the environment"), s.share),
-		route(post(people.RightOwn, "unshare", "Take that back; the answer says what goes on"), s.unshare),
+		s.namedAsKnown(route(post(people.RightOwn, "unshare", "Take that back; the answer says what goes on"), s.unshare)),
 		route(get(people.RightEach, "/api/jobs", "Deploys and removals that go on, and the last ones that ended: those started here, on the server those of the environments that you may see"), s.listJobs),
 		route(get(people.RightEach, "/api/jobs/{id}", "Output of one job from a position on"), s.jobLog),
 	}
@@ -133,6 +135,8 @@ func (s *Service) Routes() []Route {
 				rows[i].read = elsewhere(rows[i].Action)
 			case rows[i].Action == "create": // its environment need not exist yet
 				rows[i] = s.inItsOwnTime(s.ofANewOne(rows[i]))
+			case rows[i].Action == "open": // it makes the environment again, which takes as long
+				rows[i] = s.inItsOwnTime(s.inEnvironmentOnly(rows[i]))
 			case strings.Contains(rows[i].Path, "{ns}"):
 				rows[i] = s.inEnvironmentOnly(rows[i])
 			case strings.Contains(rows[i].Path, "{key}"):
@@ -320,6 +324,9 @@ type Listed struct {
 	May    []string `json:"may,omitzero" doc:"on the server: of change, own and times what who asks may; empty: they may only look"`
 	Shared []Sharer `json:"shared,omitempty" doc:"with whom it is shared, for who may delete it"`
 	Person string   `json:"person,omitempty" doc:"the key of its owner, for who may delete it"`
+	// Of a clean one, for who may delete it: what opening it does to its owner, or why who asks can't.
+	TakesOver string `json:"takesOver,omitempty" doc:"of a clean one: whose it becomes when it is opened, as its owner left"`
+	NotOpen   string `json:"notOpen,omitempty" doc:"of a clean one: why who asks can't open it"`
 }
 
 // Sharer is somebody whom an environment is shared with.
@@ -328,7 +335,11 @@ type Sharer struct {
 	Name string `json:"name"`
 }
 
-var errSomeUnread = errors.New("some environments couldn't be read; the output of the server says which")
+var (
+	errSomeUnread = errors.New("some environments couldn't be read; the output of the server says which")
+	// Who isn't a global admin can't read that output.
+	errAskAdmin = errors.New("some environments couldn't be read; ask an admin")
+)
 
 func (s *Service) environments(ctx context.Context, _ None) ([]Listed, error) {
 	all, err := shared(ctx, s, "environments", func(ctx context.Context) ([]view.Summary, error) {
@@ -358,11 +369,19 @@ func (s *Service) environments(ctx context.Context, _ None) ([]Listed, error) {
 		}
 		list, unread = append(list, listed), unread || e.Unread
 	}
-	// Who sees none of what couldn't be read isn't told, but global admins: they look after all of it.
-	if errors.Is(err, errSomeUnread) && !unread && can(ctx, people.RightGlobal, where{}) != nil {
-		err = nil
+	return list, told(ctx, err, unread)
+}
+
+// told is the error of a list that could not read every environment, as who asks hears it. Who sees none of those isn't
+// told, but global admins: they look after all of it.
+func told(ctx context.Context, err error, unread bool) error {
+	if !errors.Is(err, errSomeUnread) || can(ctx, people.RightGlobal, where{}) == nil {
+		return err
 	}
-	return list, err
+	if !unread {
+		return nil
+	}
+	return errAskAdmin
 }
 
 // mayWith says on the server what who asks may do with an environment that they see.
@@ -380,15 +399,35 @@ func (s *Service) mayWith(ctx context.Context, e *Listed, at where) error {
 	if owns {
 		e.Person = at.Person
 	}
-	var err error
-	if owns && len(at.Shared) > 0 {
-		var d people.Directory
-		d, err = s.directory()
-		for _, key := range at.Shared {
-			e.Shared = append(e.Shared, Sharer{key, d.People[key].Login})
-		}
+	if !owns || len(at.Shared) == 0 && e.Cleanup != kube.Clean {
+		return nil
 	}
-	return err
+	d, err := s.directory()
+	if err != nil {
+		return err
+	}
+	for _, key := range at.Shared {
+		e.Shared = append(e.Shared, Sharer{key, d.People[key].Login})
+	}
+	if e.Cleanup == kube.Clean {
+		return s.opens(ctx, d, e, at)
+	}
+	return nil
+}
+
+// opens says of a clean environment what opening it would do, by the same rule as opening it.
+func (s *Service) opens(ctx context.Context, d people.Directory, e *Listed, at where) error {
+	takes, err := s.takesOver(ctx, d, at)
+	var refused Problem
+	switch {
+	case errors.As(err, &refused):
+		e.NotOpen = refused.Error()
+	case err != nil:
+		return err
+	case takes != nil:
+		e.TakesOver = takes.Owner
+	}
+	return nil
 }
 
 func (s *Service) environment(ctx context.Context, in inEnvironment) (Environment, error) {

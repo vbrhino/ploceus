@@ -75,6 +75,31 @@ func TestCreateForTheServerMakesNoKeyAndWaitsForTheVariables(t *testing.T) {
 	}
 }
 
+// Catches: the records applied over what was made otherwise, which the server has no right to change, so that nothing
+// can be made again or opened; and one that is missing left out.
+func TestTheRecordsAreMadeOnlyWhenTheyAreMissing(t *testing.T) {
+	calls, applied, _ := server(t, absent, "0", "")
+	if err := CreateIn(io.Discard, kube.Cluster{}, made(), DefaultPolicy); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{kube.InfraState, kube.ReposState} {
+		if strings.Contains(applied(), "{name: "+name+",") || !strings.Contains(calls(), "-n alpha create configmap "+name+"\n") {
+			t.Errorf("%s: applied %s, calls %s", name, applied(), calls())
+		}
+	}
+	if !strings.Contains(applied(), "name: ploceus-activity") {
+		t.Errorf("the rest of the template: %s", applied())
+	}
+}
+
+// Catches: a refusal by a policy repeated as if the right were still on its way.
+func TestWhatAPolicyRefusesIsNotRepeated(t *testing.T) {
+	calls, _, _ := server(t, absent, "2", "Error from server (Forbidden): ValidatingAdmissionPolicy denied")
+	if err := CreateIn(io.Discard, kube.Cluster{}, made(), DefaultPolicy); err == nil || strings.Count(calls(), "apply -f -") != 1 {
+		t.Error(err, calls())
+	}
+}
+
 // Catches: a new environment refused to the server, whose rights in it arrive a moment after it was made.
 func TestCreateAppliesAgainUntilTheRightsAreThere(t *testing.T) {
 	calls, _, _ := server(t, absent, "2", forbidden)

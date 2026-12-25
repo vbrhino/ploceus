@@ -43,7 +43,7 @@ func TestEveryRowPassesAllowed(t *testing.T) {
 					value = bea
 				case name == "challenge":
 					value = strings.Repeat("A", 52)
-				case name == "confirm" && r.Action == "delete":
+				case name == "confirm" && (r.Action == "delete" || r.Action == "clean"):
 					value = "alpha"
 				}
 				body += `,"` + name + `":"` + value + `"`

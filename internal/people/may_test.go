@@ -54,3 +54,29 @@ func TestOnlyKeysAreSharedWith(t *testing.T) {
 		t.Errorf("%+v", at)
 	}
 }
+
+// Catches: an owner taken for gone for want of anything that says so, or one kept who was blocked or taken out.
+func TestStandingNeedsEvidence(t *testing.T) {
+	const owner, issuer = "0123456789abcdef0123", "https://provider"
+	person := func(state string) map[string]Person { return map[string]Person{owner: {Issuer: issuer, State: state}} }
+	blue := map[string]Team{"blue": {}}
+	for name, c := range map[string]struct {
+		d    Directory
+		want Standing
+	}{
+		"a member":  {Directory{People: person(Approved), Teams: map[string]Team{"blue": {Roles: map[string]string{owner: Member}}}}, Stays},
+		"taken out": {Directory{People: person(Approved), Teams: blue}, Left},
+		"blocked":   {Directory{People: person(Blocked), Teams: blue}, Left},
+		"of another provider": {Directory{People: map[string]Person{owner: {Issuer: "https://other", State: Approved}},
+			Teams: map[string]Team{"blue": {Roles: map[string]string{owner: Member}}}}, Left},
+		"an entry that gives no role": {Directory{People: person(Approved), Teams: map[string]Team{"blue": {entries: map[string]string{owner: "{"}}}}, Unknown},
+		"not found":                   {Directory{Teams: blue}, Unknown},
+		"an unknown state":            {Directory{People: person("aproved"), Teams: blue}, Unknown},
+		"no such team":                {Directory{People: person(Approved)}, Unknown},
+		"admins passed over":          {Directory{People: person(Approved), Teams: blue, skipped: map[string]bool{"admins": true}}, Unknown},
+	} {
+		if got := c.d.Standing(owner, issuer, Spot{Person: owner, Team: "blue"}); got != c.want {
+			t.Errorf("%s: %d", name, got)
+		}
+	}
+}

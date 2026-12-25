@@ -140,6 +140,28 @@ func TestTwoSharesAtOnceAreBothKept(t *testing.T) {
 	}
 }
 
+// Catches: a log that names whomever the request says, and a share that is given up without saying what to do.
+func TestASharingIsWrittenDownAsKnownAndGivenUpByName(t *testing.T) {
+	s, _ := sharing(t, everybody(), keys["member"])
+	log := &notes{}
+	s.Audit = log
+	if res := shareWith(s, "owner", "unshare", keys["member"], "somebody else"); res.Code != 200 {
+		t.Fatal(res.Code, res.Body)
+	}
+	if len(log.entries) != 1 || log.entries[0].What != "member" || log.entries[0].Detail != keys["member"] {
+		t.Errorf("%+v", log.entries)
+	}
+	s, _ = sharing(t, everybody(), "")
+	world(t, `*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`,
+		`*"patch namespace alpha"*) echo 'Error from server (Conflict): the object has been modified' >&2; exit 1;;`)
+	put(t, "people", storedAs(t, everybody()))
+	put(t, "alpha", alphaNow(keys["owner"], "blue", ""))
+	res := shareWith(s, "owner", "share", keys["member"], "member")
+	if res.Code != 409 || res.Body.String() != "environment alpha kept changing while it was shared; try again\n" {
+		t.Errorf("%d %s", res.Code, res.Body)
+	}
+}
+
 // Catches: a share of who left the team that can't be taken back, an empty annotation left behind, a write where nothing
 // changes, and an answer that doesn't say what goes on.
 func TestTakingAShareBack(t *testing.T) {

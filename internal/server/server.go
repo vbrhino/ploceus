@@ -12,6 +12,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/api"
 	"github.com/vbrhino/ploceus/internal/audit"
+	"github.com/vbrhino/ploceus/internal/clean"
 	"github.com/vbrhino/ploceus/internal/jobs"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/login"
@@ -58,6 +59,7 @@ func serve(ctx context.Context, web *http.Server, log *audit.Log, every time.Dur
 	}
 	go log.Keep(ctx)
 	go jobs.Tend(ctx, os.Stderr)
+	go clean.Tend(ctx, os.Stderr)
 	failed := make(chan error, 1)
 	go func() { failed <- web.ListenAndServe() }()
 	select {

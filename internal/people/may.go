@@ -97,6 +97,32 @@ func (d Directory) Actor(key, issuer string) Actor {
 	return a
 }
 
+// Standing is what is known of whether the owner of an environment is still theirs to be.
+type Standing int
+
+const (
+	Stays   Standing = iota // they may still delete it
+	Left                    // something says that they may not
+	Unknown                 // nothing says either: what is kept of them or of the team can't be read
+)
+
+// Standing never takes somebody for gone only because nothing is found of them.
+func (d Directory) Standing(key, issuer string, at Spot) Standing {
+	p, known := d.People[key]
+	team, there := d.Teams[at.Team]
+	switch {
+	case May(d.Actor(key, issuer), RightOwn, at):
+		return Stays
+	case !known:
+		return Unknown
+	case p.State == Blocked || p.Issuer != issuer:
+		return Left
+	case p.State == Approved && there && !team.Has(key) && !d.skipped[kindAdmins]:
+		return Left
+	}
+	return Unknown
+}
+
 // NotInTeam is what who has no role in a team is told about making an environment there.
 func NotInTeam(team string) string {
 	return "you aren't in team " + team + "; a global admin puts you in one"

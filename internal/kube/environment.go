@@ -15,6 +15,28 @@ const (
 	Activity         = "ploceus-activity"
 )
 
+// What ClosedLabel says of an environment that its owner or a team admin cleans up. Any other value is a cluster admin's.
+const (
+	Cleaning = "cleaning" // what runs in it is being taken away
+	Settling = "settling" // nothing is left; the tokens of before are still good for a moment
+	Clean    = "clean"    // it can be opened
+)
+
+// The notes of a clean-up, on the Namespace.
+const (
+	CleanSinceNote = "ploceus.dev/clean-since"
+	CleanByNote    = "ploceus.dev/clean-by"
+	LastNote       = "ploceus.dev/clean-last" // the activity record is the new one
+	SettlingNote   = "ploceus.dev/settling-since"
+	DefaultNote    = "ploceus.dev/clean-default" // the UID of the account default of before, "-" for none
+	ReposNote      = "ploceus.dev/clean-repos"   // the repositories that ran, with commas
+	InfraNote      = "ploceus.dev/clean-infra"   // the chart and version of the infra, as ploceus-infra has them
+	LeftNote       = "ploceus.dev/clean-left"    // what is still there after a while
+)
+
+// CleanNotes are all of them, to take them away.
+var CleanNotes = []string{CleanSinceNote, CleanByNote, LastNote, SettlingNote, DefaultNote, ReposNote, InfraNote, LeftNote}
+
 type Namespace struct {
 	Metadata struct {
 		Name              string
@@ -41,6 +63,25 @@ func (k Cluster) Closed() (bool, error) {
 	var n Namespace
 	err := k.Get(&n, "namespace", k.NS)
 	return err == nil && n.Closed(), err
+}
+
+// MayNotLook tells what to do about an environment in which the server has no RoleBinding.
+func MayNotLook(ns string) string {
+	return "the server may not look into this environment yet; an admin runs: " + bindServer(ns)
+}
+
+// Rebind tells a cluster admin how to replace a binding of the server that is missing or isn't the one of Ploceus.
+func Rebind(ns string) string {
+	return "a cluster admin runs: kubectl -n " + ns + " delete rolebinding ploceus-server --ignore-not-found && " + bindServer(ns)
+}
+
+func bindServer(ns string) string {
+	return "kubectl -n " + ns + " create rolebinding ploceus-server --clusterrole=ploceus-server-environment --serviceaccount=ploceus-system:server"
+}
+
+// Held says what a finalizer means for something in a closed environment: nobody of it can change it.
+func Held(finalizer string) string {
+	return "has finalizer " + finalizer + ", which a cluster admin takes off"
 }
 
 // RefusedAsClosed says whether the policy on closed environments refused a call.

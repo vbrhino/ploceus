@@ -66,10 +66,15 @@ spec:
       expression: >-
         request.operation == "UPDATE" && authorizer.group(request.resource.group).resource(request.resource.resource).subresource(request.?subResource.orValue("")).name(request.?name.orValue("")).check("patch").allowed()
   validations:
-    # First, and the only one for the server: it has rights on bindings in the whole cluster.
+    # First, and the only one for the server: it has rights on bindings in the whole cluster. It writes what it takes to
+    # clean an environment up and to make it again, by kind and name: never a workload, ploceus-job or a token.
     - expression: >-
-        request.userInfo.username != "system:serviceaccount:ploceus-system:server" || (request.resource.group == "" && request.resource.resource == "configmaps"
-        && request.?subResource.orValue("") == "" && request.?name.orValue("") == "ploceus-activity")
+        request.userInfo.username != "system:serviceaccount:ploceus-system:server" || (request.?subResource.orValue("") == ""
+        && request.resource.group + "/" + request.resource.resource + "/" + request.?name.orValue("") in [
+        "/configmaps/ploceus-activity", "/configmaps/ploceus-infra", "/configmaps/ploceus-repos", "/serviceaccounts/developer",
+        "/limitranges/defaults", "/resourcequotas/ceiling", "rbac.authorization.k8s.io/rolebindings/ploceus-server",
+        "rbac.authorization.k8s.io/rolebindings/developer", "networking.k8s.io/networkpolicies/ploceus-environment",
+        "external-secrets.io/externalsecrets/ploceus-variables"])
       message: the environment is closed; its owner or an admin of the team has to open it
     - expression: >-
         request.userInfo.username == "system:serviceaccount:ploceus-system:server" || "system:nodes" in request.userInfo.groups
@@ -127,8 +132,10 @@ spec:
       expression: >-
         request.operation == "DELETE" ? oldObject.metadata.name : object.metadata.?name.orValue("")
   validations:
+    # The server takes them all away when it cleans an environment up, but not its own.
     - expression: >-
-        variables.name != "developer" && !variables.name.startsWith("ploceus-")
+        variables.name != "developer" && !variables.name.startsWith("ploceus-") || request.operation == "DELETE" &&
+        request.userInfo.username == "system:serviceaccount:ploceus-system:server" && variables.name != "ploceus-server"
       message: the bindings of Ploceus stay as they are; take another name
     # An account without a namespace is one of the namespace of the binding, for Kubernetes too.
     - expression: >-

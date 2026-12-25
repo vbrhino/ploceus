@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -143,7 +144,20 @@ func CreateIn(out io.Writer, k kube.Cluster, n kube.Namespace, p Policy) error {
 	if err != nil {
 		return err
 	}
-	return settle(out, k, rest, ns, owner, p, nil)
+	// The records are made apart, and only when they aren't there: an apply over one that was made otherwise changes it,
+	// which the server has no right to.
+	return settle(out, k, without(rest), ns, owner, p, nil, records...)
+}
+
+// records are the ConfigMaps of the template that deploys write.
+var records = []string{kube.InfraState, kube.ReposState}
+
+// without leaves the records out of a rendered template.
+func without(doc []byte) []byte {
+	all := slices.DeleteFunc(strings.Split(string(doc), "\n---\n"), func(object string) bool {
+		return slices.ContainsFunc(records, func(name string) bool { return strings.Contains(object, "{name: "+name+",") })
+	})
+	return []byte(strings.Join(all, "\n---\n"))
 }
 
 type values struct {
@@ -162,10 +176,16 @@ func render(v values) (namespace, rest []byte, err error) {
 	return []byte(first + "\n---\n"), []byte(others), err
 }
 
-// settle applies doc and waits for the variables; keys nil hands out no credentials.
-func settle(out io.Writer, k kube.Cluster, doc []byte, ns, owner string, p Policy, keys func(kube.Cluster, string) error) error {
+// settle applies doc, makes the named ConfigMaps that are missing and waits for the variables; keys nil hands out no
+// credentials.
+func settle(out io.Writer, k kube.Cluster, doc []byte, ns, owner string, p Policy, keys func(kube.Cluster, string) error, missing ...string) error {
 	if err := apply(k, doc); err != nil {
 		return err
+	}
+	for _, name := range missing {
+		if _, err := k.In(ns).Run(nil, "create", "configmap", name); err != nil && !strings.Contains(err.Error(), "already exists") {
+			return err
+		}
 	}
 	if len(config.Current.Variables) > 0 {
 		// The last limit on a request wins: the one of the server would cut the wait off.
@@ -180,7 +200,8 @@ func settle(out io.Writer, k kube.Cluster, doc []byte, ns, owner string, p Polic
 // itself, and they arrive a moment later.
 func apply(k kube.Cluster, doc []byte) error {
 	_, err := k.Run(doc, "apply", "-f", "-")
-	for try := 1; try < 10 && kube.Forbidden(err); try++ {
+	// A policy that refuses doesn't change its mind, whatever its refusal is called.
+	for try := 1; try < 10 && kube.Forbidden(err) && !strings.Contains(err.Error(), "ValidatingAdmissionPolicy"); try++ {
 		time.Sleep(time.Second)
 		_, err = k.Run(doc, "apply", "-f", "-")
 	}
@@ -216,7 +237,7 @@ func writeCredentials(k kube.Cluster, ns string) error {
 	for file, server := range map[string]string{ns + ".yaml": "", ns + ".toolbox.yaml": config.Env("PLOCEUS_TOOLBOX_SERVER", "https://ploceus-k3s:6443")} {
 		cluster := own
 		if server != "" {
-			cluster = without(cluster, "server")
+			cluster = leftOut(cluster, "server")
 			cluster["server"] = server
 		}
 		b, err := kubeconfig("ploceus-"+ns, ns, cluster, token)
@@ -336,7 +357,7 @@ func List(out io.Writer) error {
 	return err
 }
 
-func without(o map[string]any, key string) map[string]any {
+func leftOut(o map[string]any, key string) map[string]any {
 	c := map[string]any{}
 	for k, v := range o {
 		if k != key {

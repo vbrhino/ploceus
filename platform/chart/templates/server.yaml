@@ -149,6 +149,17 @@ rules:
   - {apiGroups: [""], resources: [serviceaccounts, limitranges, resourcequotas], verbs: [get, create, patch]}
   - {apiGroups: [external-secrets.io], resources: [externalsecrets], verbs: [get, list, watch, create, patch]}
   - {apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [get, create, patch]}
+  # To clean one up: what runs and what gives rights goes. Volumes, Services, policies, ConfigMaps of others and Secrets stay.
+  - {apiGroups: [apps], resources: [deployments, statefulsets], verbs: [delete]}
+  - {apiGroups: [batch], resources: [jobs], verbs: [delete]}
+  - {apiGroups: [""], resources: [pods], verbs: [delete]}
+  - {apiGroups: [external-secrets.io], resources: [externalsecrets], verbs: [delete]}
+  - {apiGroups: [apps], resources: [daemonsets, replicasets], verbs: [list, delete]}
+  - {apiGroups: [batch], resources: [cronjobs], verbs: [list, delete]}
+  - {apiGroups: [""], resources: [replicationcontrollers, serviceaccounts], verbs: [list, delete]}
+  - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], verbs: [list, delete]}
+  - {apiGroups: [external-secrets.io], resources: [pushsecrets], verbs: [list, delete]}
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity, ploceus-repos, ploceus-deploys, ploceus-infra, ploceus-leftovers, ploceus-times, ploceus-infra-lock], verbs: [delete]}
 ---
 # The audit log, a ring that the server writes. No data here: installing again then leaves the entries alone.
 apiVersion: v1

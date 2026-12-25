@@ -173,7 +173,7 @@ func bodyOf(r Route) string {
 	}
 	fields := map[string]string{
 		"create": `,"team":"blue"`, "restart": `,"workload":"web"`, "deploy": `,"repo":"shop"`, "destroy": `,"repo":"shop","confirm":"shop"`,
-		"cancel": `,"job":"` + jobID + `"`, "delete": `,"confirm":"alpha"`,
+		"cancel": `,"job":"` + jobID + `"`, "delete": `,"confirm":"alpha"`, "clean": `,"confirm":"alpha"`,
 		"approve": `,"login":"eve","team":"blue"`, "refuse": `,"login":"eve"`, "block": `,"login":"eve","confirm":"eve"`, "unblock": `,"login":"eve"`,
 	}[r.Action]
 	switch {
@@ -213,7 +213,7 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 		ns + "persist":                     times, ns + "unpersist": times,
 		ns + "extend": change, ns + "sleep": change, ns + "wake": change, ns + "restart": change, ns + "deploy": change,
 		ns + "destroy": change, ns + "cancel": change,
-		ns + "delete": own, ns + "share": own, ns + "unshare": own,
+		ns + "delete": own, ns + "share": own, ns + "unshare": own, ns + "clean": own, ns + "open": own,
 		"GET /api/people": listing, "GET /api/people/decided": listing,
 		"POST /api/people/{key} approve": applicant, "POST /api/people/{key} refuse": applicant, "POST /api/people/{key} block": global,
 		"POST /api/people/{key} unblock": global,
@@ -738,17 +738,18 @@ func TestAListFailsWithoutThePeople(t *testing.T) {
 func TestOnlyWhoSeesWhatCantBeReadIsTold(t *testing.T) {
 	stamp := func(d time.Duration) string { return time.Now().Add(d).UTC().Format(time.RFC3339) }
 	activity := `{"items":[{"metadata":{"namespace":"alpha"},"data":{"last":"` + stamp(-90*24*time.Hour) + `","delete-at":"` + stamp(48*time.Hour) + `"}}]}`
-	const some = "some environments couldn't be read; the output of the server says which\n"
+	const some, ask = "some environments couldn't be read; the output of the server says which\n", "some environments couldn't be read; ask an admin\n"
 	for name, broken := range map[string]string{
 		"its volumes":   `*"-n alpha get -o json persistentvolumeclaims"*) echo 'MARK' >&2; exit 1;;`,
 		"the deletions": `*"get -o json configmaps --all-namespaces"*) echo 'MARK' >&2; exit 1;;`,
 	} {
 		world(t, broken, `*"get -o json configmaps --all-namespaces"*) echo '`+activity+`';;`)
-		for role, want := range map[string]int{"owner": 502, "elsewhere": map[string]int{"its volumes": 200, "the deletions": 502}[name]} {
+		for role, want := range map[string]int{"owner": 502, "global": 502, "elsewhere": map[string]int{"its volumes": 200, "the deletions": 502}[name]} {
 			s, _ := populated()
 			var res *httptest.ResponseRecorder
 			stderr(t, func() { res = as(s, role, "GET", "/api/environments", "") })
-			if res.Code != want || want == 502 && res.Body.String() != some {
+			// Who isn't a global admin can't read the output of the server.
+			if res.Code != want || want == 502 && res.Body.String() != map[bool]string{true: some, false: ask}[role == "global"] {
 				t.Errorf("%s, %s: %d %s", name, role, res.Code, res.Body)
 			}
 		}
@@ -812,7 +813,7 @@ exec "$KUBECTL" "$@"`
 	for role, want := range map[string]struct {
 		status int
 		body   string
-	}{"global": {502, some}, "member": {502, some}, "elsewhere": {200, "[]\n"}} {
+	}{"global": {502, some}, "member": {502, "some environments couldn't be read; ask an admin\n"}, "elsewhere": {200, "[]\n"}} {
 		s, _ := populated()
 		var res *httptest.ResponseRecorder
 		printed := stderr(t, func() { res = as(s, role, "GET", "/api/environments", "") })

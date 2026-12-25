@@ -260,6 +260,17 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"ploceus-server-environment: |serviceaccounts,limitranges,resourcequotas||get,create,patch",
 		"ploceus-server-environment: external-secrets.io|externalsecrets||get,list,watch,create,patch",
 		"ploceus-server-environment: networking.k8s.io|networkpolicies||get,create,patch",
+		// To clean an environment up.
+		"ploceus-server-environment: apps|deployments,statefulsets||delete",
+		"ploceus-server-environment: batch|jobs||delete",
+		"ploceus-server-environment: |pods||delete",
+		"ploceus-server-environment: external-secrets.io|externalsecrets||delete",
+		"ploceus-server-environment: apps|daemonsets,replicasets||list,delete",
+		"ploceus-server-environment: batch|cronjobs||list,delete",
+		"ploceus-server-environment: |replicationcontrollers,serviceaccounts||list,delete",
+		"ploceus-server-environment: rbac.authorization.k8s.io|rolebindings||list,delete",
+		"ploceus-server-environment: external-secrets.io|pushsecrets||list,delete",
+		"ploceus-server-environment: |configmaps|ploceus-activity,ploceus-repos,ploceus-deploys,ploceus-infra,ploceus-leftovers,ploceus-times,ploceus-infra-lock|delete",
 		"policy: |configmaps|ploceus-policy|get",
 		// In a namespace that holds nothing: what the server asks before it answers.
 		"probe: external-secrets.io|externalsecrets||create",
@@ -660,7 +671,7 @@ func TestTheRulesOfAnEnvironmentWithAPerson(t *testing.T) {
 		},
 		"ploceus-person-rolebindings": {
 			`name = request.operation == "DELETE" ? oldObject.metadata.name : object.metadata.?name.orValue("")`,
-			`variables.name != "developer" && !variables.name.startsWith("ploceus-")`,
+			`variables.name != "developer" && !variables.name.startsWith("ploceus-") || request.operation == "DELETE" && request.userInfo.username == "system:serviceaccount:ploceus-system:server" && variables.name != "ploceus-server"`,
 			`request.operation == "DELETE" || object.?subjects.orValue([]).all(s, s.kind == "ServiceAccount" && s.?namespace.orValue(request.namespace) == request.namespace)`,
 		},
 		"ploceus-person-sources": {
@@ -729,7 +740,7 @@ func TestTheRulesOfAClosedEnvironment(t *testing.T) {
 	want := []string{
 		`may = ` + asked + `request.operation == "CREATE" ? "create" : "update").allowed()`,
 		`patches = request.operation == "UPDATE" && ` + asked + `"patch").allowed()`,
-		`request.userInfo.username != ` + server + ` || (request.resource.group == "" && request.resource.resource == "configmaps" && request.?subResource.orValue("") == "" && request.?name.orValue("") == "ploceus-activity")`,
+		`request.userInfo.username != ` + server + ` || (request.?subResource.orValue("") == "" && request.resource.group + "/" + request.resource.resource + "/" + request.?name.orValue("") in [ "/configmaps/ploceus-activity", "/configmaps/ploceus-infra", "/configmaps/ploceus-repos", "/serviceaccounts/developer", "/limitranges/defaults", "/resourcequotas/ceiling", "rbac.authorization.k8s.io/rolebindings/ploceus-server", "rbac.authorization.k8s.io/rolebindings/developer", "networking.k8s.io/networkpolicies/ploceus-environment", "external-secrets.io/externalsecrets/ploceus-variables"])`,
 		`request.userInfo.username == ` + server + ` || "system:nodes" in request.userInfo.groups || variables.may || variables.patches`,
 	}
 	if !slices.Equal(got, want) {
@@ -917,5 +928,34 @@ func TestTheAccountsOfPeopleMayOnlyOpenTheServer(t *testing.T) {
 	}
 	if want := []string{"pods server-0 get", "pods/portforward server-0 get,create"}; !slices.Equal(rules, want) {
 		t.Errorf("rules %q", rules)
+	}
+}
+
+// Catches: an object that opening an environment makes and the server may not write there while it is closed, so that no
+// environment with it can be opened.
+func TestAClosedEnvironmentTakesWhatOpensIt(t *testing.T) {
+	raw, err := os.ReadFile("../lifetime/env.yaml.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := json.Marshal(platform(t, "environments.yaml")["ValidatingAdmissionPolicy ploceus-closed"].Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups := map[string]string{"RoleBinding": "rbac.authorization.k8s.io/rolebindings", "NetworkPolicy": "networking.k8s.io/networkpolicies",
+		"ServiceAccount": "/serviceaccounts", "LimitRange": "/limitranges", "ResourceQuota": "/resourcequotas", "ConfigMap": "/configmaps",
+		"ExternalSecret": "external-secrets.io/externalsecrets"}
+	made := 0
+	for _, m := range regexp.MustCompile(`(?m)^kind: (\w+)\nmetadata:(?: \{name: |\n  name: )([\w-]+)`).FindAllStringSubmatch(string(raw), -1) {
+		if m[1] == "Namespace" {
+			continue
+		}
+		made++
+		if want := groups[m[1]] + "/" + m[2]; groups[m[1]] == "" || !strings.Contains(string(policy), `\"`+want+`\"`) {
+			t.Errorf("%s %s isn't let through", m[1], m[2])
+		}
+	}
+	if made != 10 {
+		t.Errorf("%d objects read from the template", made)
 	}
 }

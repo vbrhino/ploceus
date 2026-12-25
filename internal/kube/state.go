@@ -84,6 +84,8 @@ type Applied struct {
 	// Component -> the infra workloads to wait for, those of what it requires included. Null when not read yet, empty when a
 	// rollout didn't finish.
 	Workloads map[string][]string `json:"workloads"`
+	// The environment was cleaned up since the last deploy of infra: the history of its Helm release is of before.
+	Cleaned bool `json:"cleaned,omitempty"`
 }
 
 func (k Cluster) Infra() (map[string]Needs, Applied, error) {

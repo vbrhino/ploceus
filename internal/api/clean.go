@@ -1,0 +1,168 @@
+package api
+
+// Cleaning up an environment that somebody else could change, and opening it again.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/vbrhino/ploceus/internal/clean"
+	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/lifetime"
+	"github.com/vbrhino/ploceus/internal/people"
+)
+
+// cleanUp writes the label that closes the environment and says how far it is; the loop of the server does the rest.
+func (s *Service) cleanUp(ctx context.Context, in inDelete) (Output, error) {
+	a, _ := ctx.Value(askedKey{}).(asked)
+	err := s.onEnvironment(ctx, in.NS, func(k kube.Cluster, n kube.Namespace, _ people.Directory) error {
+		if clean.Started(n) {
+			return nil
+		}
+		return clean.Start(k, n, a.who.Login)
+	})
+	return Output{in.NS + " is being cleaned up: everything in it stops\n"}, err
+}
+
+// open makes a clean environment whole again and takes the label off last. It is closed until then, so asking again
+// finishes what stopped halfway.
+func (s *Service) open(ctx context.Context, in inEnvironment) (Output, error) {
+	var n kube.Namespace
+	var k kube.Cluster
+	err := s.onEnvironment(ctx, in.NS, func(cluster kube.Cluster, read kube.Namespace, d people.Directory) error {
+		k, n = cluster, read
+		if !n.Closed() {
+			return nil
+		}
+		_, err := s.takesOver(ctx, d, whereIs(n))
+		return err
+	})
+	if err != nil || !n.Closed() {
+		return Output{in.NS + " is open\n"}, err
+	}
+	if err := openable(k, n); err != nil {
+		return Output{}, err
+	}
+	policy, err := lifetime.ReadPolicy(k)
+	if err != nil {
+		return Output{}, err
+	}
+	var made Output
+	// Outside the lock of the people: it can wait minutes for variables. Nothing is written on the Namespace until it did.
+	if made, err = output(func(out io.Writer) error { return lifetime.CreateIn(out, k, n, policy) }); err != nil {
+		return Output{}, err
+	}
+	err = s.onEnvironment(ctx, in.NS, func(k kube.Cluster, n kube.Namespace, d people.Directory) error {
+		if !n.Closed() {
+			return nil
+		}
+		if n.Metadata.Labels[kube.ClosedLabel] != kube.Clean {
+			return notClean(in.NS, "it is being cleaned up")
+		}
+		takes, err := s.takesOver(ctx, d, whereIs(n))
+		if err != nil {
+			return err
+		}
+		return clean.Open(k, n, takes)
+	})
+	return made, err
+}
+
+// openable says why an environment can't be opened now. One that isn't clean after all goes back into the loop.
+func openable(k kube.Cluster, n kube.Namespace) error {
+	ns := n.Metadata.Name
+	if !clean.Started(n) {
+		return Problem{http.StatusConflict, "environment " + ns + " was closed by a cluster admin; clean it up first, or ask a cluster admin to open it"}
+	}
+	left, err := clean.Unfinished(k, n)
+	switch {
+	case err != nil:
+		return mayNotLook(ns, err)
+	case n.Metadata.Labels[kube.ClosedLabel] == kube.Clean && left == "":
+		return nil
+	case n.Metadata.Labels[kube.ClosedLabel] == kube.Clean:
+		if err := clean.Again(k, n); err != nil && !errors.Is(err, kube.ErrChanged) {
+			return err
+		}
+	}
+	if left == "" {
+		left = "it is being cleaned up"
+	}
+	return notClean(ns, left)
+}
+
+func notClean(ns, why string) error {
+	return Problem{http.StatusConflict, fmt.Sprintf("environment %s isn't clean yet: %s; try again in a moment", ns, why)}
+}
+
+// takesOver says who owns the environment once it is open: nil when its owner stays, as who may still delete it. Of one
+// whose owner left, that is who asks, and only an admin of the team.
+func (s *Service) takesOver(ctx context.Context, d people.Directory, at where) (*clean.Holder, error) {
+	settings, err := s.settings()
+	if err != nil {
+		return nil, err
+	}
+	if at.Person == "" || at.Team == "" {
+		return nil, nil
+	}
+	switch d.Standing(at.Person, settings.Issuer, at.Spot) {
+	case people.Stays:
+		return nil, nil
+	case people.Unknown:
+		return nil, Problem{http.StatusConflict, "it can't be told whether environment " + at.ns + " still has its owner, as what is kept of them or of team " +
+			at.Team + " can't be read; a global admin looks into it"}
+	}
+	a, _ := ctx.Value(askedKey{}).(asked)
+	if d.Actor(a.who.Key, settings.Issuer).Roles[at.Team] != people.TeamAdmin {
+		return nil, Problem{http.StatusConflict, "the owner of environment " + at.ns + " is out of team " + at.Team + "; an admin of team " + at.Team + " opens it"}
+	}
+	return &clean.Holder{Person: a.who.Key, Owner: ownerName(d.People[a.who.Key].Login, a.who.Key)}, nil
+}
+
+// onEnvironment runs do under the lock of the people, on the Namespace as just read and when who asks may still do what
+// they ask by what was just read, of them and of the environment. kube.ErrChanged makes it read and decide again.
+func (s *Service) onEnvironment(ctx context.Context, ns string, do func(k kube.Cluster, n kube.Namespace, d people.Directory) error) error {
+	if err := s.onlyHere(); err != nil {
+		return err
+	}
+	settings, err := s.settings()
+	if err != nil {
+		return err
+	}
+	k, err := s.keeper()
+	if err != nil {
+		return err
+	}
+	a, _ := ctx.Value(askedKey{}).(asked)
+	err = s.held(func(d people.Directory) error {
+		_, err := kube.UntilSettled(func() (int, error) {
+			// Not with the context of the request: a change that began goes on, also when the page is closed.
+			var n kube.Namespace
+			if err := k.Get(&n, "namespace", ns); err != nil && !strings.Contains(err.Error(), "NotFound") {
+				return 0, err
+			}
+			at, err := environmentIn(n, ns)
+			if err != nil {
+				return 0, err
+			}
+			who := a.who
+			who.Actor = d.Actor(who.Key, settings.Issuer)
+			if err := allowed(who, a.route, at); err != nil {
+				return 0, err
+			}
+			if n.Metadata.DeletionTimestamp != nil {
+				return 0, Problem{http.StatusConflict, "environment " + ns + " is being deleted"}
+			}
+			return 0, do(k, n, d)
+		})
+		return err
+	})
+	if errors.Is(err, kube.ErrChanged) {
+		return Problem{http.StatusConflict, "environment " + ns + " kept changing while it was written; try again"}
+	}
+	return err
+}

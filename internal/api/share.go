@@ -4,6 +4,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -57,6 +59,20 @@ func (s *Service) share(ctx context.Context, in inShare) (Empty, error) {
 	})
 }
 
+// namedAsKnown writes down what the people call who the request is about, not what was sent: nothing checks that.
+func (s *Service) namedAsKnown(r Route) Route {
+	read := r.read
+	r.read = func(req *http.Request, body json.RawMessage) (call, error) {
+		c, err := read(req, body)
+		if err == nil && s.Laptop == nil {
+			d, _ := s.directory() // unread, or gone: no name, and the key stands beside it
+			c.what = d.People[c.detail].Login
+		}
+		return c, err
+	}
+	return r
+}
+
 func (s *Service) unshare(ctx context.Context, in inUnshare) (Unshared, error) {
 	err := s.sharing(ctx, in.NS, func(_ people.Directory, _ string, at where) ([]string, error) {
 		return slices.DeleteFunc(slices.Clone(at.Shared), func(key string) bool { return key == in.Person }), nil
@@ -82,7 +98,7 @@ func (s *Service) sharing(ctx context.Context, ns string, change func(d people.D
 		return err
 	}
 	a, _ := ctx.Value(askedKey{}).(asked)
-	return s.held(func(d people.Directory) error {
+	err = s.held(func(d people.Directory) error {
 		return lifetime.Share(k, ns, func(n kube.Namespace) ([]string, error) {
 			at, err := environmentIn(n, ns)
 			if err != nil {
@@ -96,4 +112,8 @@ func (s *Service) sharing(ctx context.Context, ns string, change func(d people.D
 			return change(d, settings.Issuer, at)
 		})
 	})
+	if errors.Is(err, kube.ErrChanged) {
+		return Problem{http.StatusConflict, "environment " + ns + " kept changing while it was shared; try again"}
+	}
+	return err
 }

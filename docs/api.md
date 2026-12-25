@@ -52,6 +52,8 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/environments/{ns}` | `destroy` | path `ns`; body `repo`, `confirm` | [Started](#started) | changes, shared with them | Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job |
 | `POST /api/environments/{ns}` | `cancel` | path `ns`; body `job` | empty object | changes, shared with them | Stop a deploy or a removal that runs, after the step it is in, or one that waits |
 | `POST /api/environments/{ns}` | `delete` | path `ns`; body `confirm` | [Output](#output) | changes, owner | Delete the environment; confirm repeats its name |
+| `POST /api/environments/{ns}` | `clean` | path `ns`; body `confirm` | [Output](#output) | changes, owner | Stop everything in it and end all its keys, so that it can be opened anew; volumes stay. confirm repeats its name |
+| `POST /api/environments/{ns}` | `open` | path `ns` | [Output](#output) | changes, owner | Open an environment that is clean; a team admin takes over one whose owner left |
 | `POST /api/environments/{ns}` | `share` | path `ns`; body `person`, `login` | empty object | changes, owner | Let somebody of its team change the environment |
 | `POST /api/environments/{ns}` | `unshare` | path `ns`; body `person`, `login` (may be left out) | [Unshared](#unshared) | changes, owner | Take that back; the answer says what goes on |
 | `GET /api/jobs` |  |  | list of [Job](#job) | each | Deploys and removals that go on, and the last ones that ended: those started here, on the server those of the environments that you may see |
@@ -169,10 +171,15 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `deleteAt` | string | only when announced |
 | `volumes` | integer | counted only when announced |
 | `closed` | boolean | nobody in it makes or changes anything until it is open again |
+| `cleanup` | string | may be left out; of a clean-up: cleaning, settling or clean |
+| `left` | string | may be left out; what a clean-up can't take away, once it took long |
+| `cleaned` | list of string | may be left out; the repositories that ran before the clean-up, to deploy again |
 | `team` | string | may be left out; on the server |
 | `may` | list of string | may be left out; on the server: of change, own and times what who asks may; empty: they may only look |
 | `shared` | list of [Sharer](#sharer) | may be left out; with whom it is shared, for who may delete it |
 | `person` | string | may be left out; the key of its owner, for who may delete it |
+| `takesOver` | string | may be left out; of a clean one: whose it becomes when it is opened, as its owner left |
+| `notOpen` | string | may be left out; of a clean one: why who asks can't open it |
 
 ### Environment
 
@@ -257,6 +264,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `components` | list of string |  |
 | `shared` | list of string | may be left out |
 | `workloads` | map of list of string |  |
+| `cleaned` | boolean | may be left out |
 
 ### Workload
 

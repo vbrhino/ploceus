@@ -215,7 +215,7 @@ func planTeam(d Directory, c TeamChange, now time.Time) ([]Write, error) {
 	p, known := d.People[c.Key]
 	switch {
 	case !known:
-		return nil, Denial("there is no such person")
+		return nil, Denial(NoSuchPerson)
 	case p.Login != c.Login && !p.Gone(now):
 		return nil, Denial(fmt.Sprintf("the name of this account is %s now, not %s; look at the list again", p.Login, c.Login))
 	}

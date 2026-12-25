@@ -182,6 +182,14 @@ func applyInfra(k kube.Cluster, repo string, mine *kube.Needs, vars map[string]s
 	if err != nil {
 		return err
 	}
+	// Before Helm is asked about the release: of one that was cut off before a clean-up it says that another operation is
+	// in progress, and a history that was forged could take volumes along. The record of the infra that is written at the end
+	// has no mark, so a deploy that stops in between does this again.
+	if current.Cleaned {
+		if err := forgetRelease(k); err != nil {
+			return err
+		}
+	}
 	delete(consumers, repo)
 	if mine != nil {
 		consumers[repo] = *mine
@@ -228,6 +236,15 @@ func applyInfra(k kube.Cluster, repo string, mine *kube.Needs, vars map[string]s
 	}
 	sayShared(shared)
 	return k.RecordInfra(repo, mine, next)
+}
+
+// forgetRelease removes the history of the Helm release of the infra, which Helm keeps in Secrets. What it installed
+// stays, and Helm takes it up again.
+func forgetRelease(k kube.Cluster) error {
+	if _, err := k.Run(nil, "delete", "secrets", "-l", "owner=helm,name="+kube.InfraRelease, "--ignore-not-found"); err != nil {
+		return fmt.Errorf("infra: the history of the release from before the clean-up can't be removed: %w", err)
+	}
+	return nil
 }
 
 // decideInfra works out what all repos need together and what is shared of it: the chart, the state to reach and the aliases.

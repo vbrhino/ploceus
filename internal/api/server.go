@@ -331,8 +331,7 @@ func mayNotLook(ns string, err error) error {
 	if !kube.Forbidden(err) {
 		return err
 	}
-	return Problem{http.StatusForbidden, "the server may not look into this environment yet; an admin runs: kubectl -n " + ns +
-		" create rolebinding ploceus-server --clusterrole=ploceus-server-environment --serviceaccount=ploceus-system:server"}
+	return Problem{http.StatusForbidden, kube.MayNotLook(ns)}
 }
 
 // shared asks once for everybody on the server. On a laptop there is nobody to share with.

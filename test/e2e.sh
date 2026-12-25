@@ -1226,6 +1226,91 @@ Y
   open_again "$made"
   is "the server deletes an environment" "$(post "$remove" "$made")" 200
   until_is "and it is gone" "kubectl get ns $made --ignore-not-found -o name" "" 90
+  # A clean-up, of an environment of its own, with everything in it that could go on.
+  local cl=clean-$R made_by="{\"action\":\"create\",\"team\":\"$blue\"}" sweep="{\"action\":\"clean\",\"confirm\":\"clean-$R\"}" open_it='{"action":"open"}'
+  # The teams of the checks on people are gone by now.
+  [ "$(teamed "$token" "$blue" make "$token" alice)" = 200 ] || bad "team $blue is made again"
+  [ "$(post "$made_by" "$cl")" = 200 ] || bad "the server makes $cl: $(cat "$T/server-$R.reply")"
+  kubectl -n "$cl" create serviceaccount owned >/dev/null
+  kubectl -n "$cl" create rolebinding owned --clusterrole=admin --serviceaccount="$cl:owned" >/dev/null
+  kubectl -n "$cl" apply -f - >/dev/null <<'Y'
+apiVersion: v1
+kind: Pod
+metadata: {name: bare}
+spec: {serviceAccountName: owned, terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sleep, "99999"]}]}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: held, finalizers: [e2e.invalid/hold]}
+spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sleep, "99999"]}]}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: nightly}
+spec: {schedule: "* * * * *", jobTemplate: {spec: {template: {spec: {restartPolicy: Never, containers: [{name: c, image: "busybox:1.37", command: [sleep, "99999"]}]}}}}}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: agent}
+spec: {selector: {matchLabels: {a: agent}}, template: {metadata: {labels: {a: agent}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sleep, "99999"]}]}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: awake, labels: {ploceus.dev/keep-awake: "true"}}
+spec: {selector: {matchLabels: {a: awake}}, template: {metadata: {labels: {a: awake}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sleep, "99999"]}]}}}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  serviceName: db
+  selector: {matchLabels: {a: db}}
+  template: {metadata: {labels: {a: db}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sleep, "99999"], volumeMounts: [{name: data, mountPath: /data}]}]}}
+  volumeClaimTemplates: [{metadata: {name: data}, spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Mi}}}}]
+Y
+  kubectl -n "$cl" wait --for=condition=Ready pod/bare pod/held --timeout=90s >/dev/null || bad "the pods of $cl run"
+  kubectl -n "$cl" rollout status statefulset/db --timeout=90s >/dev/null || bad "db of $cl runs"
+  # The token is in no output of a check.
+  local stolen volume reads
+  stolen=$(kubectl -n "$cl" exec bare -- cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+  # refused: whether the API server takes that token no more.
+  refused() { kubectl --kubeconfig "$home/server_key.yaml" --token "$stolen" -n "$cl" get pods 2>&1 | grep -cE '(You must be logged in|provide credentials|Unauthorized)'; }
+  reads=$(refused)
+  volume=$(kubectl -n "$cl" get pvc data-db-0 -o jsonpath='{.metadata.uid}')
+  [ "$(post '{"action":"persist"}' "$cl")" = 200 ] || bad "$cl is kept"
+  announced "$cl" "$(jq -nr 'now | todate')" "$(jq -nr 'now + 86400 | todate')"
+  # running: what runs or would start again, and the accounts and bindings that aren't of before.
+  running() { kubectl -n "$cl" get pods,jobs,cronjobs,daemonsets,deployments,statefulsets,replicasets -o name | wc -l | tr -d ' '; }
+  note_of() { kubectl get ns "$cl" -o json | jq -r --arg n "$1" '.metadata.annotations[$n] // ""'; }
+  closed_as() { kubectl get ns "$cl" -o jsonpath='{.metadata.labels.ploceus\.dev/closed}'; }
+  # What isn't there proves nothing when it is gone.
+  kubectl -n "$cl" get pod/bare pod/held pod/db-0 pvc/data-db-0 cronjob/nightly daemonset/agent deployment/awake statefulset/db serviceaccount/owned rolebinding/owned >/dev/null || bad "all of it is in $cl before the clean-up"
+  [ "$(post "$sweep" "$cl")" = 200 ] || bad "the clean-up of $cl: $(cat "$T/server-$R.reply")"
+  kubectl -n ploceus-system delete pod server-0 >/dev/null; kubectl -n ploceus-system rollout status statefulset/server --timeout=90s >/dev/null
+  kill $pid; wait $pid 2>/dev/null
+  PLOCEUS_HOME=$home $P ui --cluster --addr "127.0.0.1:$port" >> "$T/server-$R.log" 2>&1 & pid=$!
+  until_is "" "curl -s -o /dev/null -w '%{http_code}' $base/api/place" 200 60 >/dev/null
+  # The page names what is left after five minutes: the start is set back instead of waiting.
+  kubectl annotate ns "$cl" ploceus.dev/clean-since=2020-01-01T00:00:00Z --overwrite >/dev/null
+  until_is "" "note_of ploceus.dev/clean-left" "pod held has finalizer e2e.invalid/hold, which a cluster admin takes off" 60 >/dev/null
+  is "a pod with a finalizer is named, and the environment isn't opened" \
+    "$(note_of ploceus.dev/clean-left)|$(post "$open_it" "$cl")" "pod held has finalizer e2e.invalid/hold, which a cluster admin takes off|409"
+  kubectl -n "$cl" patch pod held --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null
+  until_is "once that is removed it ends, although the server restarted right after the request" "closed_as" clean 90
+  is "no pod, Job, CronJob, DaemonSet or workload is left, also what was kept awake, and no account of its own" \
+    "$(running) $(kubectl -n "$cl" get serviceaccount owned developer --ignore-not-found -o name | wc -l | tr -d ' ')" "0 0"
+  is "only the binding of the server is left, and a token read from a pod before is refused" \
+    "$(kubectl -n "$cl" get rolebindings -o name)|$reads $(refused)" "rolebinding.rbac.authorization.k8s.io/ploceus-server|0 1"
+  is "the volume is the same" "$(kubectl -n "$cl" get pvc data-db-0 -o jsonpath='{.metadata.uid}')" "$volume"
+  is "a kept one stays kept, and an announced deletion is off" "$(kubectl get ns "$cl" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')|$(delete_at "$cl")" "true|"
+  local opened; opened=$(post "$open_it" "$cl")
+  sleep 30
+  is "opened it is whole, and nothing of before comes back" \
+    "$opened $(closed_as)|$(running) $(kubectl -n "$cl" get rolebinding developer ploceus-server -o name | wc -l | tr -d ' ') $(kubectl -n "$cl" get serviceaccount owned --ignore-not-found -o name)" "200 |0 2 "
+  local drop="{\"action\":\"delete\",\"confirm\":\"$cl\"}"
+  [ "$(post "$drop" "$cl")" = 200 ] || bad "$cl is deleted"
+  until_is "" "kubectl get ns $cl --ignore-not-found -o name" "" 90 >/dev/null; kubectl -n ploceus-people delete configmap "team-$blue" >/dev/null
+  unset stolen
   kubectl -n "$ns" delete rolebinding ploceus-server >/dev/null
   until_is "an environment without the binding says how to add it" "got $base/api/environments/$ns | grep -c 'create rolebinding ploceus-server'" 1 20
   kubectl -n ploceus-people delete serviceaccount "$person" >/dev/null
@@ -1348,7 +1433,8 @@ fetch() {
   kubectl delete ns "$gns" >/dev/null; $P env delete "$ns" --yes >/dev/null; rm -rf "${d:?}/home"
 }
 
-# Deploys that the server starts, each in a Job. It restarts the server, so it runs after the groups that use it: server and fetch.
+# Deploys that the server starts, each in a Job. It restarts the server, as server does, so both run after the other
+# groups that use it.
 jobs_() {
   G="jobs"; local ns=jobs-$R other=next-$R gns=gitjobs-$R d=$T/jobs-$R image port pid base commit name uid new code
   local id first log second bea token start made
@@ -1448,6 +1534,27 @@ null" 180
   post "{\"action\":\"destroy\",\"repo\":\"$half\",\"confirm\":\"$half\"}" >/dev/null
   until_is "destroy through the server removes what a failed deploy applied" \
     "echo \"$made \$(kubectl -n $ns get cm half-made --ignore-not-found -o name | wc -l | tr -d ' ') \$(kubectl -n $ns get cm ploceus-leftovers -o json | jq -r '.data[\"$half\"]')\"" "configmap/half-made 0 null" 180
+
+  # A clean-up after which whoever was there left a forged record and a Helm release that is cut off.
+  local forged release stuck closed
+  forged="sha256:$(printf '0%.0s' $(seq 64))"; closed="kubectl get ns $ns -o jsonpath='{.metadata.labels.ploceus\\.dev/closed}'"
+  start_of "$shop" >/dev/null
+  until_is "" "ended $shop; kubectl -n $ns get deploy hello redis --ignore-not-found -o name | wc -l | tr -d ' '" "true null
+2" 300 >/dev/null
+  kubectl -n "$ns" patch cm ploceus-repos --type=merge -p "$(kubectl -n "$ns" get cm ploceus-repos -o json | jq -c --arg r "$shop" --arg d "$forged" '{data:{($r):(.data[$r]|fromjson|.builds.service.digest=$d|tojson)}}')" >/dev/null
+  release=sh.helm.release.v1.infra.v$(revision "$ns")
+  stuck=$(kubectl -n "$ns" get secret "$release" -o jsonpath='{.data.release}' | base64 -d | base64 -d | gunzip | jq -c '.info.status="pending-upgrade"' | gzip | base64 | tr -d '\n' | base64 | tr -d '\n')
+  kubectl -n "$ns" patch secret "$release" --type=merge -p "{\"metadata\":{\"labels\":{\"status\":\"pending-upgrade\"}},\"data\":{\"release\":\"$stuck\"}}" >/dev/null || bad "the release of $ns is cut off"
+  local sweep="{\"action\":\"clean\",\"confirm\":\"$ns\"}"
+  [ "$(post "$sweep")" = 200 ] || bad "the clean-up of $ns: $(cat "$d/reply")"
+  until_is "" "$closed" clean 90 >/dev/null
+  [ "$(post '{"action":"open"}')" = 200 ] || bad "$ns is opened: $(cat "$d/reply")"
+  start_of "$shop" >/dev/null
+  until_is "after a clean-up a deploy brings the infra back, also over a Helm release that was cut off" \
+    "ended $shop; kubectl -n $ns get deploy hello redis --ignore-not-found -o name | wc -l | tr -d ' '" "true null
+2" 300
+  is "and the image is built anew, whatever the record said" \
+    "$(got "$base/api/jobs/$(job_of "$shop")?from=0" | jq -r .text | grep -cE "not built again|registry doesn't have") $(kubectl -n "$ns" get cm ploceus-repos -o json | jq -r --arg r "$shop" --arg d "$forged" '.data[$r]|fromjson|.builds.service.digest|. != null and . != $d')" "0 true"
 
   # A deploy of another person's machine: it goes on without the connection, and everybody sees and cancels it.
   log_of() { got "$1/api/jobs/$2?from=0" | jq -r .text; }
@@ -1660,17 +1767,17 @@ left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }
 start=$SECONDS
 rm -f "$T"/*.out
 for g in service lifecycle expiry infra pins shared wake laptop replace ui mcp registry; do $g > "$T/$g.out" 2>&1 & done
-server > "$T/server.out" 2>&1 & with_server=$!
-fetch > "$T/fetch.out" 2>&1 & with_server="$with_server $!"
-# shellcheck disable=SC2086
+# server restarts the server: fetch, which uses it too, ends first.
+fetch > "$T/fetch.out" 2>&1 & with_server=$!
 wait $with_server
+server > "$T/server.out" 2>&1
 jobs_ > "$T/jobs.out" 2>&1; wait
 openid > "$T/openid.out" 2>&1
 room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=100 fetch=6 jobs=28 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=107 fetch=6 jobs=30 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

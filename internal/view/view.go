@@ -27,6 +27,10 @@ type Summary struct {
 	DeleteAt    string `json:"deleteAt" doc:"only when announced"`
 	Volumes     int    `json:"volumes" doc:"counted only when announced"`
 	Closed      bool   `json:"closed" doc:"nobody in it makes or changes anything until it is open again"`
+	// Of a clean-up: how far it is, empty of one that a cluster admin closed, what is left of it, and what ran there.
+	Cleanup string   `json:"cleanup,omitempty" doc:"of a clean-up: cleaning, settling or clean"`
+	Left    string   `json:"left,omitempty" doc:"what a clean-up can't take away, once it took long"`
+	Cleaned []string `json:"cleaned,omitempty" doc:"the repositories that ran before the clean-up, to deploy again"`
 	// The server filters by these; they are never sent.
 	PersonLabel string `json:"-"`
 	TeamLabel   string `json:"-"`
@@ -53,6 +57,7 @@ func Environments(k kube.Cluster) ([]Summary, error) {
 		}
 		e := Summary{Unread: none, Closed: n.Closed(), Name: n.Metadata.Name, Owner: n.Metadata.Labels[kube.OwnerLabel], Persistent: n.Metadata.Labels[kube.KeepLabel] == "true",
 			PersonLabel: n.Metadata.Labels[kube.PersonLabel], TeamLabel: n.Metadata.Labels[kube.TeamLabel], SharedWith: n.Metadata.Annotations[kube.SharedAnnotation]}
+		e.cleanUp(n)
 		if times, wrong := p.Of(n); wrong == nil {
 			e.SleepAfter, e.DeleteAfter = lifetime.Period(times.SleepAfter), lifetime.Period(times.DeleteAfter)
 		}
@@ -68,6 +73,16 @@ func Environments(k kube.Cluster) ([]Summary, error) {
 		list = append(list, e)
 	}
 	return list, err
+}
+
+// cleanUp takes what a clean-up notes on the Namespace.
+func (e *Summary) cleanUp(n kube.Namespace) {
+	notes := n.Metadata.Annotations
+	switch value := n.Metadata.Labels[kube.ClosedLabel]; value {
+	case kube.Cleaning, kube.Settling, kube.Clean:
+		e.Cleanup, e.Left = value, notes[kube.LeftNote]
+		e.Cleaned = strings.FieldsFunc(notes[kube.ReposNote], func(r rune) bool { return r == ',' })
+	}
 }
 
 type Workload struct {

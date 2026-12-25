@@ -246,6 +246,8 @@ const actions = {
   destroy: (env, { repo }) => destroy(env, repo),
   cancel: (env, { job }) => cancel(env, job),
   share: () => {}, // the demo is a laptop: nothing is shared there
+  clean: () => {}, // nor is anything cleaned up or opened
+  open: () => {},
   unshare: () => ({ left: ["What they started in this environment goes on, and so do the keys that they made in it"] }),
   delete: (env, { ns, confirm }) => { if (confirm !== ns) throw new Error("type the name of the environment to confirm"); delete envs[ns]; },
   deploy: (env, { repo, ref }) => deploy(env, repos.find(r => r.name === repo), ref),

@@ -243,7 +243,7 @@ assert.deepEqual([asked, told], [2, "no catalog"]);
 model.api = answers;
 assert.equal(vm.runInContext('deployButton("sam-dev").disabled', model), true);
 const offered = () => { menu = null; model.toggleMenu("sam-dev"); return texts(menu).join("|"); };
-assert(/Keep forever\|New environment\|Delete environment/.test(offered()) && /Sleep|Wake/.test(offered()), offered());
+assert(/Keep forever\|Clean up\|New environment\|Delete environment/.test(offered()) && /Sleep|Wake/.test(offered()), offered());
 Object.assign(state, { cluster: false, noDeploys: false });
 assert(!vm.runInContext('deployButton("sam-dev").disabled', model), "the laptop can deploy");
 // Catches: the server's page offers no new environment in the choice, doesn't say that it comes without credentials, or
@@ -658,29 +658,66 @@ const offers = (cluster, may, closed, asleep = true) => {
   spot.more = shown_();
   rights.toggleMenu("a");
   all.push(...["actions", "nshead", "ending", "wake"].flatMap(id => texts(spot[id])), ...texts(spot.more.menu), ...vm.runInContext("panels.catalog()", rights).flatMap(texts));
-  const offered = ["Closed", "Sleep", "Cancel, back to sleep", "Deploy repo", "Extend", "Wake", "Share", "Keep forever", "New environment", "Delete environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
+  const offered = ["Closed", "Sleep", "Cancel, back to sleep", "Deploy repo", "Extend", "Wake", "Share", "Keep forever", "Clean up", "New environment", "Delete environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
   return offered.filter(b => all.includes(b));
 };
 const changes = ["Deploy repo", "Extend", "Wake", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
 const everything = ["Deploy repo", "Extend", "Wake", "Keep forever", "New environment", "Delete environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
 // Catches: sharing offered on a laptop, where nobody signs in, or to who may not delete the environment.
-const served = everything.toSpliced(3, 0, "Share");
+const served = everything.toSpliced(3, 0, "Share").toSpliced(5, 0, "Clean up");
 assert.deepEqual(offers(false, undefined), everything, "a laptop");
 assert.deepEqual(offers(true, []), ["New environment"], "may only look, right after who may all");
 assert.deepEqual(offers(true, ["change", "own", "times"]), served, "the rights came back");
 assert.deepEqual(offers(true, undefined), ["New environment"], "no may on the server");
 assert.deepEqual(offers(true, ["change"]), ["Deploy repo", "Extend", "Wake", "New environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"]);
-assert.deepEqual(offers(true, ["own"]), ["Share", "New environment", "Delete environment"]);
+assert.deepEqual(offers(true, ["own"]), ["Share", "Clean up", "New environment", "Delete environment"]);
 assert.deepEqual(offers(true, ["times"]), ["Keep forever", "New environment"]);
 // Catches: a closed environment without its badge, or a button for what is refused there, also on a page that was open
 // when it was closed; and one that stays without its buttons after it was opened.
-const stillOffered = ["Closed", "Extend", "Share", "Keep forever", "New environment", "Delete environment", "Cancel"];
+const stillOffered = ["Closed", "Extend", "Share", "Keep forever", "Clean up", "New environment", "Delete environment", "Cancel"];
 assert.deepEqual(offers(true, ["change", "own", "times"], true), stillOffered, "closed");
 assert(!texts(spot.wake).some(t => /Volumes are kept|calls off/.test(t)), "a closed one that will be deleted keeps no volume: " + texts(spot.wake));
 assert.deepEqual(offers(true, ["change", "own", "times"], false), served, "open again");
-assert.deepEqual(offers(false, undefined, true), stillOffered.filter(b => b !== "Share"), "closed, on a laptop");
+const onLaptop = stillOffered.filter(b => !["Share", "Clean up"].includes(b));
+assert.deepEqual(offers(false, undefined, true), onLaptop, "closed, on a laptop");
 assert(["Sleep", "Cancel, back to sleep"].every(b => offers(false, undefined, false, false).includes(b)), "open, what sleeps and what waits");
-assert.deepEqual(offers(false, undefined, true, false), stillOffered.filter(b => b !== "Share"), "closed while it waits");
+assert.deepEqual(offers(false, undefined, true, false), onLaptop, "closed while it waits");
+// Catches: a clean-up of which the page says nothing, "Open" before it is clean, for who may not or where it is refused,
+// a second clean-up offered, and a name of a repository that isn't in the catalog shown.
+const shownFor = (env, cluster = true) => {
+  Object.assign(rights.state, { cluster, items: [{ name: "shop" }], jobs: [], envs: [{ name: "a", may: ["own"], ...env }],
+    view: { workloads: [], repos: { shop: { ref: "main" }, "<img src=x>": {} }, deploys: {}, times: {}, infra: { version: "", components: [] } } });
+  delete spot.actions.dataset.stamp;
+  delete spot.nshead.dataset.stamp;
+  rights.drawActions("a");
+  rights.drawHead("a");
+  spot.more = shown_();
+  rights.toggleMenu("a");
+  return [...texts(spot.actions), ...texts(spot.nshead), ...texts(spot.more.menu)].join("|");
+};
+for (const [cleanup, badge, open] of [["cleaning", "Cleaning up", false], ["settling", "Almost done", false], ["clean", "Clean", true], [undefined, "Closed", false]]) {
+  const said = shownFor({ closed: true, cleanup }).split("|");
+  assert(said.includes(badge), cleanup + ": " + said);
+  assert.equal(said.includes("Open"), open, cleanup + ": " + said);
+  assert.equal(said.includes("Clean up"), !cleanup, cleanup + ": " + said);
+}
+assert.match(shownFor({ closed: true, cleanup: "cleaning", left: "pod web comes back" }), /Not clean yet: pod web comes back/);
+assert(!shownFor({ closed: true, cleanup: "clean", may: ["change"] }).split("|").includes("Open"));
+assert(!shownFor({ closed: true, cleanup: "clean" }, false).split("|").includes("Open"));
+const notHere = shownFor({ closed: true, cleanup: "clean", notOpen: "an admin of team x opens it" });
+assert(!notHere.split("|").includes("Open") && notHere.includes("an admin of team x opens it"), notHere);
+const dialogs = [];
+Object.assign(rights, { dialog: (title, submit, onsubmit, ...content) => dialogs.push([title, ...content.flatMap(c => c ? texts(c) : [])].join("|")) });
+vm.runInContext(piece("const again =", "// Who may change it besides its owner"), rights);
+shownFor({ closed: true, cleanup: "clean", cleaned: ["shop", "<img src=x>"], takesOver: "ada" });
+rights.openDialog("a");
+rights.cleanDialog("a");
+for (const said of dialogs) {
+  assert.match(said, /Deploy again afterwards: shop\./);
+  assert(!said.includes("<img"), said);
+}
+assert.match(dialogs[0], /it becomes ada's/);
+assert.match(dialogs[1], /all keys of before end\. Volumes stay.*Services, network policies, ConfigMaps and Secrets stay/);
 // Catches: who may only look told to pick a repository, in an environment with nothing in it.
 const emptyNest = may => {
   Object.assign(rights.state, { cluster: true, envs: [{ name: "a", may }], jobs: [], view: { workloads: [], repos: {}, deploys: {}, times: {}, infra: { version: "", components: [] } } });
@@ -690,6 +727,11 @@ const emptyNest = may => {
 };
 assert.match(emptyNest([]), /Nothing is deployed here\./);
 assert.match(emptyNest(["change"]), /Pick a repository from the catalog/);
+// Catches: who may not deploy there told to deploy from their machine.
+rights.state.noDeploys = true;
+assert.match(emptyNest([]), /Nothing is deployed here\./);
+assert.match(emptyNest(["change"]), /Deploy from your machine/);
+rights.state.noDeploys = false;
 // Catches: the page of a repository that keeps its buttons when its environment is closed while it is open, and an
 // empty environment that is closed and still asks for a repository.
 Object.assign(rights.state, { cluster: false, envs: [{ name: "a" }], jobs: [], view: { workloads: [part_("web", "shop")], repos: { shop: { ref: "main" } }, deploys: {}, times: {}, infra: { version: "", components: [] } } });
@@ -719,11 +761,12 @@ assert.deepEqual(options, ["mine"]);
 
 // Catches: a choice with the owner, who has it already or who is blocked, a share or a take back of somebody else, and
 // what taking back doesn't reach gone with the dialog drawn anew.
-const asked_of = [], opened = {};
+const asked_of = [], opened = {}, failed = [], shareForm = element("form");
+let readFails = false;
 let sharedWith = [{ key: "s", name: "sal" }];
 const sharing = vm.createContext({
-  el: element, button: (textContent, _, onclick, props = {}) => Object.assign(element("button", { textContent, ...props }), { onclick }), guarded: f => f, fail: e => { throw e; }, $: () => ({ close() {} }),
-  api: async path => path === "teams" ? [{ name: "green", members: [{ key: "g", name: "gus" }] }, { name: "blue", members: [{ key: "o", name: "olga" }, { key: "s", name: "sal" }, { key: "t", name: "tom" }, { key: "b", name: "bo", blocked: true }] }]
+  el: element, button: (textContent, _, onclick, props = {}) => Object.assign(element("button", { textContent, ...props }), { onclick }), guarded: f => f, fail: e => failed.push(e.message), $: () => ({ close() {}, firstChild: shareForm }),
+  api: async path => readFails ? Promise.reject(new Error("no answer")) : path === "teams" ? [{ name: "green", members: [{ key: "g", name: "gus" }] }, { name: "blue", members: [{ key: "o", name: "olga" }, { key: "s", name: "sal" }, { key: "t", name: "tom" }, { key: "b", name: "bo", blocked: true }] }]
     : [{ name: "a", team: "blue", person: "o", shared: sharedWith }],
   act: async (ns, body) => { asked_of.push(`${ns} ${JSON.stringify(body)}`); return { left: ["goes on"] }; },
   dialog: (title, submit, onsubmit, ...content) => Object.assign(opened, { submit, onsubmit, content: content.filter(Boolean) }),
@@ -744,6 +787,20 @@ assert.equal(asked_of.at(-1), 'a {"action":"unshare","person":"s","login":"sal"}
 assert(opened.content.flatMap(texts).includes("goes on"), "what it doesn't reach");
 // Catches: who left, without a name, shown as an empty row.
 assert(opened.content.flatMap(texts).includes("s"), "the key of who has no name");
+// Catches: what taking back doesn't reach lost because reading the list again failed.
+const drawnBefore = shareForm.children.length;
+readFails = true;
+await sharing.shareDialog("a", ["still goes on"]);
+assert(shareForm.children.slice(drawnBefore).flatMap(texts).includes("still goes on"), "left, when the read fails");
+assert.deepEqual(failed, ["no answer"]);
+readFails = false;
+// Catches: an environment of nobody offered a share, or an empty dialog that doesn't say why there is none.
+const teamless = sharing.api;
+sharing.api = async path => path === "teams" ? [] : [{ name: "a", shared: [] }];
+await sharing.shareDialog("a");
+assert.equal(opened.submit, false);
+assert(opened.content.flatMap(texts).some(t => t.includes("belongs to nobody")), "no team");
+sharing.api = teamless;
 
 // Catches: a list of who waits that shows no number or link, a button that approves somebody else or sends another name,
 // a list that isn't read and drawn again after a decision, a decision that is made without the question, one that sends

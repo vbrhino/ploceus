@@ -195,6 +195,11 @@ const may = (ns, what) => !state.cluster || !!state.envs.find(e => e.name === ns
 // A closed environment takes no work until it is open again, whoever asks.
 const shut = ns => !!state.envs.find(e => e.name === ns)?.closed;
 const works = ns => may(ns, "change") && !shut(ns);
+// How far a clean-up is. A cluster admin closes without one.
+const cleanups = { cleaning: "Cleaning up", settling: "Almost done", clean: "Clean" };
+const opens = ns => { const e = state.envs.find(e => e.name === ns); return state.cluster && e?.cleanup === "clean" && may(ns, "own") && !e.notOpen; };
+// Of names that a person may have forged, only those of the catalog are shown.
+const known = names => (names || []).filter(n => state.items.some(i => i.name === n));
 function workloadStatus(w) {
   const trouble = w.trouble.state && [["Crashing", "Can't start"].includes(w.trouble.state) ? "bad" : "wait", w.trouble.state];
   if (w.kind === "Job") return w.phase === "Running" && trouble || [{ Completed: "ok", Failed: "bad" }[w.phase] || "wait", w.phase];
@@ -284,10 +289,10 @@ function namespacePage(ns) {
 
 // Drawn anew when the right to change comes or goes, and when it is closed or opened.
 function drawActions(ns) {
-  const stamp = JSON.stringify([ns, works(ns)]);
+  const stamp = JSON.stringify([ns, works(ns), opens(ns)]);
   if ($("actions").dataset.stamp === stamp) return;
   $("actions").dataset.stamp = stamp;
-  $("actions").replaceChildren(...[deployButton(ns),
+  $("actions").replaceChildren(...[opens(ns) && button("Open", "", () => openDialog(ns), { className: "primary" }), deployButton(ns),
     el("div", { className: "menuwrap" }, button("", "more", () => toggleMenu(ns), { id: "more", "aria-label": "Environment actions", "aria-expanded": "false" }))].filter(Boolean));
 }
 
@@ -345,7 +350,9 @@ function drawHead(ns) {
   if ($("nshead").dataset.stamp === stamp) return;
   $("nshead").dataset.stamp = stamp;
   $("nshead").replaceChildren(envSelect(ns),
-    info?.closed ? el("span", { className: "pill", textContent: "Closed", title: "Nothing is made or changed in it until it is open again" }) : "",
+    info?.closed ? el("span", { className: "pill", textContent: cleanups[info.cleanup] || "Closed", title: "Nothing is made or changed in it until it is open again" }) : "",
+    info?.left ? el("p", { className: "why", textContent: "Not clean yet: " + info.left }) : "",
+    info?.notOpen ? el("p", { className: "why", textContent: "You can't open it: " + info.notOpen }) : "",
     asleep ? badge(["", "Sleeping"]) : "", !info?.persistent ? "" : el("span", { className: "pill", textContent: "Kept", title: "Never sleeps and is never deleted automatically" }));
 }
 
@@ -373,6 +380,7 @@ function toggleMenu(ns) {
   const run = action => guarded(async () => { close(); await act(ns, { action }); await refresh(); });
   $("more").setAttribute("aria-expanded", "true");
   const admin = () => [state.cluster && may(ns, "own") && button("Share", "", () => { close(); shareDialog(ns); }), may(ns, "times") && (info.persistent ? button("Stop keeping", "", run("unpersist")) : button("Keep forever", "", run("persist"))),
+    state.cluster && may(ns, "own") && !info.cleanup && button("Clean up", "", () => { close(); cleanDialog(ns); }, { className: "danger" }),
     button("New environment", "", () => { close(); newDialog(); }), may(ns, "own") && button("Delete environment", "", () => { close(); deleteDialog(ns); }, { className: "danger" })];
   $("more").after(el("div", { id: "menu" }, works(ns) && (asleep ? button("Wake", "", run("wake")) : button("Sleep", "", run("sleep"))),
     admin(),
@@ -393,7 +401,7 @@ function detail(ns) {
     detail.key = "";
     const info = state.envs.find(e => e.name === ns);
     box.replaceChildren(el("div", { className: "empty" }, el("h2", { textContent: "This nest is still empty" }),
-      el("p", { textContent: `${state.noDeploys ? deployAway(ns) + "." : work ? "Pick a repository from the catalog to start." : "Nothing is deployed here."}${info?.persistent || info?.deleteAt ? "" : " " + lifetime(info)}` }), deployButton(ns)));
+      el("p", { textContent: `${!work ? "Nothing is deployed here." : state.noDeploys ? deployAway(ns) + "." : "Pick a repository from the catalog to start."}${info?.persistent || info?.deleteAt ? "" : " " + lifetime(info)}` }), deployButton(ns)));
     return;
   }
   detail.key = ns + "/" + node.key + "/" + state.tab + "/" + (node.job?.id || "") + "/" + (node.record?.at || "") + "/" + (node.deploy?.ended || "");
@@ -598,12 +606,33 @@ function deleteDialog(ns) {
   dialog(`Delete environment ${ns}?`, ["Delete", "danger"], async () => { await act(ns, { action: "delete", confirm: typed.value }); location.hash = "#/"; },
     el("p", { textContent: "Removes every repo and volume in it. This can't be undone." }), el("label", {}, `Type ${ns} to confirm`, typed));
 }
+const again = names => names.length ? el("p", { textContent: `Deploy again afterwards: ${names.join(", ")}.` }) : "";
+function cleanDialog(ns) {
+  const typed = el("input", { autocomplete: "off", required: true });
+  dialog(`Clean up ${ns}?`, ["Clean up", "danger"], () => act(ns, { action: "clean", confirm: typed.value }),
+    el("p", { textContent: `Everything in ${ns} stops, and all keys of before end. Volumes stay.` }),
+    el("p", { textContent: "Its Services, network policies, ConfigMaps and Secrets stay too. Who doesn't trust those makes a new environment." }),
+    again(known(Object.keys(state.view.repos))), el("label", {}, `Type ${ns} to confirm`, typed));
+}
+function openDialog(ns) {
+  const info = state.envs.find(e => e.name === ns), progress = el("p", { className: "soft", role: "status" });
+  dialog(`Open ${ns}?`, ["Open", "primary"], async () => {
+    progress.textContent = "Making it. Waiting for its variables can take a few minutes.";
+    await act(ns, { action: "open" });
+  }, el("p", { textContent: "It opens with nothing running in it." }),
+    info.takesOver ? el("p", { textContent: `Its owner is out of the team: it becomes ${info.takesOver}'s, and is shared with nobody.` }) : "",
+    again(known(info.cleaned)), progress);
+}
 // Who may change it besides its owner and the team admins. What taking that back doesn't reach stays in the dialog.
 async function shareDialog(ns, left) {
+  // Before anything is read again: a read that fails must not take it along.
+  const told = left && el("div", { className: "why", role: "status" }, left.map(line => el("p", { textContent: line })));
+  if (told) $("dialog").firstChild.append(told);
   let envs, teams;
   try { envs = await api("environments"); teams = await api("teams"); } catch (e) { return fail(e); }
   const info = envs.find(e => e.name === ns);
   if (!info) return $("dialog").close();
+  if (!info.team) return dialog(`Share ${ns}`, false, null, el("p", { textContent: `${ns} belongs to nobody, so it can't be shared.` }));
   const shared = info.shared || [];
   const others = (teams.find(t => t.name === info.team)?.members || []).filter(m => !m.blocked && m.key !== info.person && !shared.some(s => s.key === m.key));
   const choice = el("select", { "aria-label": "Share with" }, others.map(m => el("option", { value: m.key, textContent: m.name })));
@@ -614,8 +643,8 @@ async function shareDialog(ns, left) {
   dialog(`Share ${ns}`, others.length > 0 && ["Share", "primary"], async () => {
     const m = others.find(o => o.key === choice.value);
     await act(ns, { action: "share", person: m.key, login: m.name });
-  }, el("p", { className: "soft", textContent: "Who it is shared with can change it as you can, but not delete or share it." }),
-    left && el("div", { className: "why", role: "status" }, left.map(line => el("p", { textContent: line }))),
+  }, el("p", { className: "soft", textContent: "Who it is shared with can change it as you can, but not delete, share or keep it." }),
+    told,
     shared.length ? el("div", { className: "list" }, shared.map(s => el("div", { className: "item" }, el("b", { dir: "auto", textContent: s.name || s.key }), el("div", { className: "buttons" }, back(s))))) : el("p", { textContent: "It is shared with nobody." }),
     others.length ? el("label", {}, "Share with", choice) : el("p", { textContent: "There is nobody else in the team to share it with." }));
 }

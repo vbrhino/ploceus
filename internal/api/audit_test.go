@@ -99,6 +99,7 @@ func changes(t *testing.T) (map[string]change, func() string) {
 		`*"get -o json job d0123456789-1"*) echo '{"metadata":{"name":"d0123456789-1","labels":{"ploceus.dev/environment":"alpha","ploceus.dev/environment-uid":"1234abcd-0000"},"annotations":{}}}';;`,
 		`*"get -o json namespaces -l ploceus.dev/team="*) echo '{"items":[]}';;`,
 		`*"get -o json namespaces -l"*) echo '{"items":[{"metadata":{"name":"alpha","uid":"1234abcd-0000"}}]}';;`,
+		`*"get -o json deployments,statefulsets,daemonsets"*) echo '{"items":[]}';;`, // what a clean-up looks for
 		`*"get -o json deployments,statefulsets"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1}}]}';;`,
 		`*"get -o json configmap ploceus-catalog"*) printf '%s' '{"data":{"shop":"{repository: https://git.example/team/shop, branch: main}"}}';;`,
 		`*"get -o json configmap ploceus-deploys"*) echo '{"metadata":{"resourceVersion":"1"}}';;`,
@@ -116,8 +117,8 @@ func changes(t *testing.T) (map[string]change, func() string) {
 			body = `{"action":"create","team":"blue"}`
 		case "restart":
 			body = `{"action":"restart","workload":"web"}`
-		case "delete":
-			body = `{"action":"delete","confirm":"alpha"}`
+		case "delete", "clean":
+			body = `{"action":"` + r.Action + `","confirm":"alpha"}`
 		case "deploy":
 			body = `{"action":"deploy","repo":"shop"}`
 		case "destroy":
@@ -193,6 +194,9 @@ func eveIs(t *testing.T, action string) {
 			shared = eve
 		}
 		put(t, "alpha", env("alpha", "1234abcd-0000", carl, "blue", shared))
+	}
+	if action == "open" { // of one that is clean; an open one is left as it is
+		put(t, "alpha", `{"metadata":{"name":"alpha","uid":"1234abcd-0000","labels":{"ploceus.dev/env":"true","ploceus.dev/closed":"clean"}}}`)
 	}
 	object := func(name, kind, data string) string {
 		return `{"metadata":{"name":"` + name + `","resourceVersion":"1","labels":{"ploceus.dev/people":"` + kind + `"}},"data":{` + data + `}}`

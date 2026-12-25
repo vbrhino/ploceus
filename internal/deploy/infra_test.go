@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -46,6 +47,65 @@ esac`
 }
 
 const startingRedis = `{"kind":"Deployment","metadata":{"name":"redis","annotations":{"ploceus.dev/waking":"x","meta.helm.sh/release-name":"infra"}},"spec":{"replicas":1}}`
+
+// Catches: Helm asked about the release of before a clean-up, which can refuse every deploy or take volumes along; a
+// mark lost by a deploy that stops in between, or kept for ever; and a history that stays without anybody hearing of it.
+func TestADeployAfterACleanUpDropsTheHelmHistory(t *testing.T) {
+	const forget = "delete secrets -l owner=helm,name=" + kube.InfraRelease
+	for name, c := range map[string]struct {
+		upgrade, deleting string
+		fails             bool
+	}{
+		"it goes through":          {"true", "true", false},
+		"the rollout fails":        {"exit 1", "true", true},
+		"the history can't be had": {"true", "exit 1", true},
+	} {
+		k, _, calls := fakeInfra(t, "", 0, c.upgrade)
+		kubectl, err := exec.LookPath("kubectl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		script, err := os.ReadFile(kubectl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marked := strings.Replace(string(script), `{\"chart\"`, `{\"cleaned\":true,\"chart\"`, 1)
+		marked = strings.Replace(marked, `case "$*" in`, `case "$*" in
+  *"delete secrets "*) `+c.deleting+`;;`, 1)
+		if marked == string(script) {
+			t.Fatal("the fake changed")
+		}
+		if err := os.WriteFile(kubectl, []byte(marked), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		err = applyInfra(k, "shop", &kube.Needs{Needs: []string{"db"}}, nil, unnoted)
+		made := calls()
+		at, helm := strings.Index(made, forget), strings.Index(made, "/docker ")
+		if (err != nil) != c.fails || at < 0 || helm >= 0 && helm < at {
+			t.Errorf("%s: %v\n%s", name, err, made)
+		}
+		var records []string
+		for _, line := range strings.Split(made, "\n") {
+			if strings.Contains(line, "patch configmap ploceus-infra ") {
+				records = append(records, line)
+			}
+		}
+		switch name {
+		case "it goes through":
+			if len(records) != 2 || !strings.Contains(records[0], "cleaned") || strings.Contains(records[1], "cleaned") {
+				t.Errorf("%s: %q", name, records)
+			}
+		case "the rollout fails":
+			if len(records) != 1 || !strings.Contains(records[0], "cleaned") {
+				t.Errorf("%s: %q", name, records)
+			}
+		default:
+			if helm >= 0 || len(records) != 0 {
+				t.Errorf("%s: went on\n%s", name, made)
+			}
+		}
+	}
+}
 
 // Helm may set replicas, so a rollout while infra is queued would start it past the wake queue.
 func TestRolloutWaitsForQueuedInfra(t *testing.T) {

@@ -282,7 +282,7 @@ An invitation opens the way to the server, and [signing in](#signing-in) says wh
 | Cluster admin, once per person | `ploceus server invite bea > bea.yaml` |
 | The invited person | save that file as `server_key.yaml` in the folder of the credentials (`.state` beside `ploceus`, or `PLOCEUS_HOME`), then `ploceus ui --cluster`, which serves the page at `http://127.0.0.1:18091` |
 | The invited person | sign in on the page, which [asks to be let in](#asking-to-be-let-in); once approved, also [on the command line](#signing-in-on-the-command-line) |
-| A global admin, once per person | approve on the page, under "Waiting", and put them in a [team](#teams): making an environment takes one |
+| A global admin, or an admin of the team that the person asks for, once per person | approve on the page, under "Waiting". Making an environment takes a [team](#teams); a global admin puts somebody in one who asked for none |
 
 - The key is valid for 30 days. It opens a port-forward to the server and nothing in any environment; like every account in the cluster it may also connect to the shared infra.
 - To take it back: `kubectl -n ploceus-people delete serviceaccount bea`.
@@ -466,11 +466,12 @@ On the server, in an environment of a person and a team:
 | See it: services, logs, YAML, deploy logs, what is going on | yes | yes | yes | yes |
 | Sleep, wake, restart, deploy, remove, cancel, call off a deletion | no | yes | yes | yes |
 | Delete it, or [share](#environments-of-a-person-and-a-team) it | no | no | yes | yes |
+| [Clean it up](#clean-up-an-environment) and open it | no | no | yes | yes |
 | Never sleep or delete it, and undo that | no | no | no | yes |
 
 - The owner is the person on its label, and only while they have a role in its team.
 - Somebody without a role in the team sees nothing of it: the page and the API answer as for one that isn't there.
-- A global admin may do all of this in every environment. An environment without a person or a team is for global admins only.
+- A global admin may do all of this in every environment, but for opening one after a clean-up whose owner is blocked or out of the team: that takes an admin of the team. An environment without a person or a team is for global admins only.
 - A member who owns an environment can't keep it for ever: ask an admin of the team.
 - [`GET /api/teams`](api.md) answers with the teams that you are in, and tells who is blocked there to admins of that team and to global admins. The page shows "Teams" to global admins only.
 - The page shows only the buttons that you may use. Lists leave out what you may not see.
@@ -670,7 +671,7 @@ An environment sleeps after 8 hours without use, and is deleted with its volumes
 
 ### Close an environment
 
-A closed environment stays as it is: nobody of it makes or changes anything until it is open again. A cluster admin closes and opens it; any value of the label closes.
+A closed environment stays as it is: nobody of it makes or changes anything until it is open again. A cluster admin closes and opens it; any value of the label closes. On the server, its owner or an admin of its team can close it too, by [cleaning it up](#clean-up-an-environment).
 
 ```bash
 kubectl label namespace demo ploceus.dev/closed=true    # close
@@ -687,9 +688,33 @@ kubectl label namespace demo ploceus.dev/closed-        # open
 - What runs keeps running, and a controller may still make a pod.
 - Every deploy Job of a closed environment is removed, one that waits is never started. The record of its deploy stays as it was.
 - **The logs of its deploys from the server go with those Jobs**, also of deploys that ended, and opening it doesn't bring them back. Copy what you need first. The log of a deploy from your machine stays there.
-- The page marks it "Closed" and leaves out the buttons for what is refused.
+- The page marks it "Closed", or says how far a clean-up is, and leaves out the buttons for what is refused.
 - `connect` and `run` work there, but don't count as use: it can still sleep or be deleted while you are connected. `env extend` calls a deletion off, and so does keeping the environment.
 - From a laptop, `ploceus env extend` and "Extend" take the credentials of a cluster admin there. On the page of the server, "Extend" works for who may use it elsewhere.
+
+### Clean up an environment
+
+For an environment that somebody else could change, such as after a key got out or somebody left. It is for the server: the owner or an admin of the team chooses "Clean up" in the menu and types the name. The environment is closed at once, and the server does the rest, also after a restart.
+
+| Gone | Stays |
+|---|---|
+| every pod, Job, CronJob, DaemonSet, Deployment, StatefulSet, ReplicaSet and ReplicationController, also what is kept awake | volumes and their data, also those of infra |
+| every ExternalSecret and PushSecret | Services, Ingresses, network policies, ConfigMaps and Secrets of yours |
+| every binding but that of the server, every ServiceAccount, and with them every key and token of before | the environment, whom it is shared with, and whether it is kept |
+| the records of what was deployed, the times of wakes and the history of the infra | the chart and version of the infra |
+
+**What stays can have been changed by whoever had rights there.** If you don't trust the Services, network policies, ConfigMaps or Secrets, make a new environment instead.
+
+| The page says | Meaning |
+|---|---|
+| Cleaning up | things are being removed. After five minutes it names what is left: what comes back, is still ending, such as a pod on a node that doesn't answer, is still there, or has a finalizer. A cluster admin takes a finalizer off: nobody of a closed environment can, whoever set it |
+| Almost done | nothing is left; it waits until the last tokens are refused |
+| Clean | "Open" makes it whole again, with nothing running. Then deploy again: the dialog names the repositories. Everything is built anew, and infra takes its volumes back |
+
+- Its owner stays its owner, also a global admin without a role in the team. When the owner is blocked or out of the team, an admin of the team opens it and becomes its owner; it is then shared with nobody. When what is kept of the owner or the team can't be read, nobody opens it until a global admin has put that right.
+- One that a cluster admin closed can be cleaned up too. A value that Ploceus doesn't write, such as `true`, isn't opened by it: clean it up first, or ask a cluster admin.
+- An announced deletion is off, and the idle time starts again. Without a decision it expires as every other; one that is kept for ever waits.
+- An environment of which the binding `ploceus-server` is gone, or gives another role or more than the server, is never clean. The page says which commands a cluster admin runs to replace it.
 
 ### Other times
 
