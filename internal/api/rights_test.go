@@ -69,12 +69,14 @@ func as(s *Service, role, method, path, body string) *httptest.ResponseRecorder 
 }
 
 // stored is everybody as kubectl lists their ConfigMaps, for what reads past the directory that is kept.
-func stored(t *testing.T) string {
+func stored(t *testing.T) string { return storedAs(t, everybody()) }
+
+// storedAs is that of another directory.
+func storedAs(t *testing.T, d people.Directory) string {
 	t.Helper()
 	object := func(name, kind string, data map[string]string) any {
 		return map[string]any{"data": data, "metadata": map[string]any{"name": name, "resourceVersion": "1", "labels": map[string]string{"ploceus.dev/people": kind}}}
 	}
-	d := everybody()
 	admins := map[string]string{}
 	for key := range d.Admins {
 		admins[key] = `{"by":"installation"}`
@@ -87,7 +89,16 @@ func stored(t *testing.T) string {
 			t.Fatal(err)
 		}
 		items = append(items, object("person-"+p.Key, "person", map[string]string{"issuer": issuer, "subject": strconv.Itoa(100 + i), "login": name,
-			"state": p.State, "asked": p.Asked, "sessions": string(sessions)}))
+			"state": p.State, "asked": p.Asked, "team": p.Team, "sessions": string(sessions)}))
+	}
+	for name, team := range d.Teams {
+		entries := map[string]string{}
+		for _, roles := range []map[string]string{team.Roles, team.Blocked} {
+			for key, role := range roles {
+				entries[key] = `{"role":"` + role + `"}`
+			}
+		}
+		items = append(items, object("team-"+name, "team", entries))
 	}
 	raw, err := json.Marshal(map[string]any{"items": items})
 	if err != nil {
@@ -165,8 +176,13 @@ func bodyOf(r Route) string {
 		"cancel": `,"job":"` + jobID + `"`, "delete": `,"confirm":"alpha"`,
 		"approve": `,"login":"eve","team":"blue"`, "refuse": `,"login":"eve"`, "block": `,"login":"eve","confirm":"eve"`, "unblock": `,"login":"eve"`,
 	}[r.Action]
-	if strings.HasPrefix(r.Path, "/api/teams/") && r.Action != people.Remove {
+	switch {
+	case r.Action == "share" || r.Action == "unshare":
+		fields = `,"person":"` + keys["member"] + `","login":"member"`
+	case strings.HasPrefix(r.Path, "/api/teams/") && r.Action == people.Make:
 		fields = `,"person":"` + keys["eve"] + `","login":"eve"`
+	case strings.HasPrefix(r.Path, "/api/teams/") && r.Action != people.Remove: // somebody who is in the team
+		fields = `,"person":"` + keys["member"] + `","login":"member"`
 	}
 	return `{"action":"` + r.Action + `"` + fields + `}`
 }
@@ -182,7 +198,10 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 		own      = "404 403 403 503 404 503 404 503 403"
 		times    = "404 403 403 403 404 503 404 503 403"
 		global   = "403 403 403 403 403 403 403 503 403"
-		globally = "403 403 403 403 403 403 403 200 403"
+		// Of who waits for blue, of somebody who is in blue, and the lists.
+		applicant = "403 403 403 403 403 503 404 503 403"
+		teammate  = "403 403 403 403 403 503 403 503 403"
+		listing   = "403 403 403 403 403 200 200 200 403"
 	)
 	const one, ns = "/api/environments/{ns}", "POST /api/environments/{ns} "
 	table := map[string]string{
@@ -194,20 +213,26 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 		ns + "persist":                     times, ns + "unpersist": times,
 		ns + "extend": change, ns + "sleep": change, ns + "wake": change, ns + "restart": change, ns + "deploy": change,
 		ns + "destroy": change, ns + "cancel": change,
-		ns + "delete":     own,
-		"GET /api/people": globally, "GET /api/people/decided": globally,
-		"POST /api/people/{key} approve": global, "POST /api/people/{key} refuse": global, "POST /api/people/{key} block": global,
+		ns + "delete": own, ns + "share": own, ns + "unshare": own,
+		"GET /api/people": listing, "GET /api/people/decided": listing,
+		"POST /api/people/{key} approve": applicant, "POST /api/people/{key} refuse": applicant, "POST /api/people/{key} block": global,
 		"POST /api/people/{key} unblock": global,
-		"POST /api/teams/{team} make":    global, "POST /api/teams/{team} admin": global, "POST /api/teams/{team} member": global,
-		"POST /api/teams/{team} drop": global, "POST /api/teams/{team} remove": global,
+		"POST /api/teams/{team} make":    global, "POST /api/teams/{team} admin": teammate, "POST /api/teams/{team} member": teammate,
+		"POST /api/teams/{team} drop": teammate, "POST /api/teams/{team} remove": global,
 		// Of the session of a page and of a terminal in turn: the other kind gets 403, see below.
 		"POST /api/terminal": approved, "POST /api/key": approved,
 	}
 	// The session that a row takes, when not that of the page, and one of the wrong kind for it.
 	kinds := map[string][2]string{"POST /api/terminal": {".t", ".c"}, "POST /api/key": {".c", ".t"}}
-	// What stands in a list: of these, who may see it.
-	lists := map[string]string{"GET /api/environments": `"name":"alpha"`, "GET /api/jobs": jobID}
+	// What stands in a list, and who of these may see it.
 	sees := []string{"member", "shared", "owner", "admin", "global"}
+	lists := map[string]struct {
+		mark string
+		by   []string
+	}{
+		"GET /api/environments": {`"name":"alpha"`, sees}, "GET /api/jobs": {jobID, sees},
+		"GET /api/people": {`"name":"eve"`, []string{"admin", "global"}}, "GET /api/people/decided": {`"name":"member"`, []string{"admin", "global"}},
+	}
 
 	world(t, `*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`,
 		`*"create token person-"*) echo '{"spec":{"expirationSeconds":3600},"status":{"token":"a-key"}}';;`)
@@ -240,7 +265,7 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 			if strconv.Itoa(res.Code) != strings.Fields(want)[i] {
 				t.Errorf("%s, %s: %d %s", rowName(r), role, res.Code, res.Body)
 			}
-			if mark := lists[rowName(r)]; mark != "" && res.Code == 200 && strings.Contains(res.Body.String(), mark) != slices.Contains(sees, role) {
+			if l, is := lists[rowName(r)]; is && res.Code == 200 && strings.Contains(res.Body.String(), l.mark) != slices.Contains(l.by, role) {
 				t.Errorf("%s, %s: %s", rowName(r), role, res.Body)
 			}
 			cells++
@@ -392,9 +417,9 @@ func TestHiddenIsAsAbsent(t *testing.T) {
 		"a change":       {"elsewhere", "POST", one, `{"action":"sleep"}`, "alpha", one, `{"action":"sleep"}`, 404},
 		"a cancel":       {"elsewhere", "POST", one, cancel, "alpha", one, cancel, 404},
 		"a Job":          {"elsewhere", "GET", "/api/jobs/" + jobID, "", "job", "/api/jobs/" + jobID, "", 404},
-		"a person": {"admin", "POST", "/api/people/" + keys["eve"], `{"action":"refuse","login":"eve"}`, "",
-			"/api/people/" + nobody, `{"action":"refuse","login":"eve"}`, 403},
-		"somebody for a team": {"admin", "POST", "/api/teams/blue", teamed(keys["eve"]), "", "/api/teams/blue", teamed(nobody), 403},
+		"a person": {"elsewhere", "POST", "/api/people/" + keys["eve"], `{"action":"refuse","login":"eve"}`, "",
+			"/api/people/" + nobody, `{"action":"refuse","login":"eve"}`, 404},
+		"somebody for a team": {"admin", "POST", "/api/teams/blue", teamed(keys["elsewhere"]), "", "/api/teams/blue", teamed(nobody), 404},
 	} {
 		t.Run(name, func(t *testing.T) {
 			world(t)
@@ -465,6 +490,23 @@ func TestATakenNameSaysNothingToWhoMayNotSee(t *testing.T) {
 	}
 }
 
+// Catches: a name that is taken told with the role of when the door looked, not with that of the lock.
+func TestATakenNameGoesByTheRoleUnderTheLock(t *testing.T) {
+	lost := everybody()
+	door := everybody()
+	door.Teams["green"].Roles[keys["member"]] = people.TeamAdmin
+	calls := world(t, `*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`,
+		`*"get -o json configmap ploceus-policy"*) echo '{"data":{}}';;`)
+	put(t, "people", storedAs(t, lost))
+	s, _ := populated()
+	s.Audit = &notes{}
+	s.People = &people.Cache{Load: func() (people.Directory, error) { return door, nil }}
+	res := as(s, "member", "POST", "/api/environments/beta", `{"action":"create","team":"blue"}`)
+	if made := calls(); res.Code != 409 || res.Body.String() != "the name beta is taken; pick another one\n" || slices.ContainsFunc(strings.Split(made, "\n"), changing.MatchString) {
+		t.Errorf("%d %s, calls %s", res.Code, res.Body, made)
+	}
+}
+
 // Catches: who is blocked learns which names exist.
 func TestWhoIsBlockedLearnsNoNames(t *testing.T) {
 	world(t)
@@ -515,7 +557,8 @@ func TestTheListSaysWhatMayBeDone(t *testing.T) {
 		s, _ := populated()
 		res := as(s, role, "GET", "/api/environments", "")
 		body := res.Body.String()
-		if res.Code != 200 || !strings.Contains(body, `"team":"blue",`+want.may) || strings.Contains(body, with) != want.shared || strings.Contains(body, "nonsense") {
+		owner := strings.Contains(body, `"person":"`+keys["owner"]+`"`)
+		if res.Code != 200 || !strings.Contains(body, `"team":"blue",`+want.may) || strings.Contains(body, with) != want.shared || owner != want.shared || strings.Contains(body, "nonsense") {
 			t.Errorf("%s: %d %s", role, res.Code, body)
 		}
 	}
@@ -590,28 +633,123 @@ func TestTheRightIsAskedAgainAfterTheWait(t *testing.T) {
 	}
 }
 
-// Catches: changes that each wait for a second slot while they hold one, so that eight at once never end.
+// Catches: a change that waits for a second slot while it holds one, so that eight at once never end.
 func TestChangesDoNotWaitForEachOther(t *testing.T) {
-	world(t, `*"get -o json deployments,statefulsets") sleep 0.2; echo '{"items":[]}';;`)
+	world(t)
 	s, _ := populated()
 	s.Audit = &notes{}
 	s.recent.kept = time.Nanosecond // nothing is kept, so every kept question takes a slot
-	mux := Mux(s.Routes())
-	ctx, leave := context.WithTimeout(context.Background(), 30*time.Second)
-	defer leave()
-	var wg sync.WaitGroup
-	for range atOnce {
-		wg.Go(func() {
-			res := httptest.NewRecorder()
-			req := httptest.NewRequest("POST", "/api/environments/alpha", strings.NewReader(`{"action":"sleep"}`)).WithContext(ctx)
-			req.Header.Set("Authorization", "Bearer "+keys["owner"]+".t")
-			mux.ServeHTTP(res, req)
-			if res.Code != 200 {
-				t.Errorf("%d %s", res.Code, res.Body)
-			}
-		})
+	for range atOnce - 1 {
+		free, err := s.recent.slot(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer free()
 	}
-	wg.Wait()
+	ctx, leave := context.WithTimeout(context.Background(), 10*time.Second)
+	defer leave()
+	res := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/environments/alpha", strings.NewReader(`{"action":"sleep"}`)).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+keys["owner"]+".t")
+	Mux(s.Routes()).ServeHTTP(res, req)
+	if res.Code != 200 {
+		t.Errorf("%d %s", res.Code, res.Body)
+	}
+}
+
+// Catches: a change that is made in the name of who asked before the wait, such as a cancel with their old name.
+func TestAChangeRunsAsThePersonAfterTheWait(t *testing.T) {
+	calls := world(t)
+	renamed := false
+	s, _ := populated()
+	s.Audit = &notes{}
+	s.People = &people.Cache{Load: func() (people.Directory, error) {
+		d := everybody()
+		if renamed {
+			p := d.People[keys["owner"]]
+			p.Login = "olga-now"
+			d.People[keys["owner"]] = p
+		}
+		return d, nil
+	}}
+	s.recent.kept = time.Hour
+	as(s, "owner", "GET", "/api/environments/alpha", "") // what says where alpha is, is kept: the wait comes later
+	var release []func()
+	for range atOnce {
+		free, err := s.recent.slot(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		release = append(release, free)
+	}
+	was := allowed
+	t.Cleanup(func() { allowed = was })
+	passed, once := make(chan struct{}), sync.Once{}
+	allowed = func(who Person, row Route, at where) error {
+		defer once.Do(func() { close(passed) })
+		return was(who, row, at)
+	}
+	done := make(chan *httptest.ResponseRecorder)
+	go func() {
+		done <- as(s, "owner", "POST", "/api/environments/alpha", `{"action":"cancel","job":"`+jobID+`"}`)
+	}()
+	<-passed
+	renamed = true
+	_ = s.People.Decide(people.Decision{}, time.Now()) // whatever it says, the next question reads the people anew
+	calls()
+	for _, free := range release {
+		free()
+	}
+	res := <-done
+	if made := calls(); res.Code != 200 || !strings.Contains(made, "olga-now") {
+		t.Errorf("%d %s, calls %s", res.Code, res.Body, made)
+	}
+}
+
+// Catches: a list that names nobody it is shared with, or half of it, because the people couldn't be read.
+func TestAListFailsWithoutThePeople(t *testing.T) {
+	world(t)
+	s, _ := populated()
+	broken := false
+	s.People = &people.Cache{Load: func() (people.Directory, error) {
+		if broken {
+			return people.Directory{}, errors.New("MARK: gone")
+		}
+		return everybody(), nil
+	}}
+	was := allowed
+	t.Cleanup(func() { allowed = was })
+	allowed = func(who Person, row Route, at where) error {
+		if !broken && at.ns == "alpha" { // past the door, at the list
+			_ = s.People.Decide(people.Decision{}, time.Now())
+			broken = true
+		}
+		return was(who, row, at)
+	}
+	if res := as(s, "owner", "GET", "/api/environments", ""); res.Code != 503 || strings.Contains(res.Body.String(), "alpha") {
+		t.Errorf("%d %s", res.Code, res.Body)
+	}
+}
+
+// Catches: who sees an environment that couldn't be read told nothing, or who sees only others told of it.
+func TestOnlyWhoSeesWhatCantBeReadIsTold(t *testing.T) {
+	stamp := func(d time.Duration) string { return time.Now().Add(d).UTC().Format(time.RFC3339) }
+	activity := `{"items":[{"metadata":{"namespace":"alpha"},"data":{"last":"` + stamp(-90*24*time.Hour) + `","delete-at":"` + stamp(48*time.Hour) + `"}}]}`
+	const some = "some environments couldn't be read; the output of the server says which\n"
+	for name, broken := range map[string]string{
+		"its volumes":   `*"-n alpha get -o json persistentvolumeclaims"*) echo 'MARK' >&2; exit 1;;`,
+		"the deletions": `*"get -o json configmaps --all-namespaces"*) echo 'MARK' >&2; exit 1;;`,
+	} {
+		world(t, broken, `*"get -o json configmaps --all-namespaces"*) echo '`+activity+`';;`)
+		for role, want := range map[string]int{"owner": 502, "elsewhere": map[string]int{"its volumes": 200, "the deletions": 502}[name]} {
+			s, _ := populated()
+			var res *httptest.ResponseRecorder
+			stderr(t, func() { res = as(s, role, "GET", "/api/environments", "") })
+			if res.Code != want || want == 502 && res.Body.String() != some {
+				t.Errorf("%s, %s: %d %s", name, role, res.Code, res.Body)
+			}
+		}
+	}
 }
 
 // Catches: lists and logs that are filtered before they are kept, so each person asks the cluster.
@@ -671,7 +809,7 @@ exec "$KUBECTL" "$@"`
 	for role, want := range map[string]struct {
 		status int
 		body   string
-	}{"global": {502, some}, "member": {200, `"name":"alpha"`}, "elsewhere": {200, "[]\n"}} {
+	}{"global": {502, some}, "member": {502, some}, "elsewhere": {200, "[]\n"}} {
 		s, _ := populated()
 		var res *httptest.ResponseRecorder
 		printed := stderr(t, func() { res = as(s, role, "GET", "/api/environments", "") })
@@ -701,7 +839,7 @@ func stderr(t *testing.T, run func()) string {
 	return string(out)
 }
 
-// Catches: a right that no row uses yet and whose refusal names global admins only.
+// Catches: a refusal of the lists of people that names global admins only.
 func TestWhoMaySeeWhoIsLetIn(t *testing.T) {
 	err := allowed(Person{}, Route{Right: people.RightPeopleList}, where{})
 	if err == nil || err.Error() != "only admins may see who is let in" {

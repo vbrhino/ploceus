@@ -97,12 +97,14 @@ func TestATeamThatIsNotThereIsNotLogged(t *testing.T) {
 		status int
 		said   string
 	}{
-		"no such team":   {change{"/api/teams/red", `{"action":"member","person":"` + eve + `","login":"eve"}`}, 404, "there is no team red"},
-		"no such person": {change{"/api/teams/blue", `{"action":"drop","person":"` + strings.Repeat("0", 20) + `","login":"eve"}`}, 404, "there is no such person"},
-		"all":            {change{"/api/teams/all", `{"action":"make","person":"` + eve + `","login":"eve"}`}, 400, `not "all"`},
-		"a long name":    {change{"/api/teams/" + strings.Repeat("a", 41), `{"action":"make","person":"` + eve + `","login":"eve"}`}, 400, "a team has a name"},
-		"no key":         {change{"/api/teams/blue", `{"action":"drop","person":"--all","login":"eve"}`}, 400, "invalid request"},
-		"a team to take": {change{"/api/people/" + eve, `{"action":"approve","login":"eve","team":"--all"}`}, 400, "invalid team"},
+		"no such team":        {change{"/api/teams/red", `{"action":"member","person":"` + eve + `","login":"eve"}`}, 404, "there is no team red"},
+		"no such person":      {change{"/api/teams/blue", `{"action":"drop","person":"` + strings.Repeat("0", 20) + `","login":"eve"}`}, 404, "there is no such person"},
+		"all":                 {change{"/api/teams/all", `{"action":"make","person":"` + eve + `","login":"eve"}`}, 400, `not "all"`},
+		"a long name":         {change{"/api/teams/" + strings.Repeat("a", 41), `{"action":"make","person":"` + eve + `","login":"eve"}`}, 400, "a team has a name"},
+		"no key":              {change{"/api/teams/blue", `{"action":"drop","person":"--all","login":"eve"}`}, 400, "invalid request"},
+		"a team to take":      {change{"/api/people/" + eve, `{"action":"approve","login":"eve","team":"--all"}`}, 400, "invalid team"},
+		"a share of none":     {change{"/api/environments/alpha", `{"action":"share","person":"--all","login":"eve"}`}, 400, "invalid request"},
+		"a take back of none": {change{"/api/environments/alpha", `{"action":"unshare","person":"--all","login":"eve"}`}, 400, "invalid request"},
 	} {
 		res := send(teamed(log, nil), c.change)
 		if res.Code != c.status || !strings.Contains(res.Body.String(), c.said) {

@@ -49,7 +49,7 @@ func TestARoleCounts(t *testing.T) {
 }
 
 // Catches: a team without an admin, a typo that makes a team or an entry, a role for who isn't approved or has another
-// name by now, a change by who is no global admin, and a write where nothing changes.
+// name by now, a change by a member, and a write where nothing changes.
 func TestPlanTeam(t *testing.T) {
 	alice, bob := Key(GitHub, "1001"), Key(GitHub, "2")
 	// bob's role in blue after it, "-" for none, or why not.
@@ -72,7 +72,7 @@ func TestPlanTeam(t *testing.T) {
 		"waiting":              {Waiting, "", MakeMember, "blue", "n2", alice, "n2 isn't approved, so can't have a role; approve them first", 0},
 		"blocked":              {Blocked, "", Make, "green", "n2", alice, "n2 isn't approved, so can't have a role; approve them first", 0},
 		"another name":         {Approved, "", MakeAdmin, "blue", "rob", alice, "the name of this account is n2 now, not rob; look at the list again", 0},
-		"by no global admin":   {Approved, TeamAdmin, MakeMember, "blue", "n2", bob, OnlyAdmins, 0},
+		"by a member":          {Approved, Member, MakeAdmin, "blue", "n2", bob, OnlyAdminsOrTeam, 0},
 	} {
 		in := teams(c.state, map[string]string{"1001": TeamAdmin})
 		if c.was != "" {
@@ -82,8 +82,9 @@ func TestPlanTeam(t *testing.T) {
 		err := ChangeTeam(k, TeamChange{Action: c.action, Team: c.team, Key: bob, Login: c.login, By: c.by, Issuer: GitHub}, now)
 		var got string
 		var denied Denial
+		var barred NoRight
 		switch {
-		case errors.As(err, &denied):
+		case errors.As(err, &denied), errors.As(err, &barred):
 			got = err.Error()
 		case err != nil:
 			t.Fatal(name, err)
@@ -482,5 +483,77 @@ func TestAPersonOfAnotherProvider(t *testing.T) {
 	}
 	if entry := st().Objects["team-green"].Data[Key(GitHub, "2")]; !strings.Contains(entry, `"by":"`+alice+`"`) {
 		t.Error(entry)
+	}
+}
+
+// led is a cluster where bob is admin of blue and carl a member of it, alice the global admin and admin of green, and eve
+// waits and asked for that team.
+func led(asked, bob string) cluster {
+	c := teams(Approved, map[string]string{"2": bob, "3": Member})
+	c.Objects["team-green"] = team(map[string]string{"1001": TeamAdmin})
+	name, carl := person(GitHub, "3", Approved)
+	c.Objects[name] = carl
+	name, eve := person(GitHub, "666", Waiting)
+	eve.Data["team"] = asked
+	c.Objects[name] = eve
+	return c
+}
+
+// Catches: an admin of a team who decides about who asked for another one, meanwhile too, about who was refused, or
+// blocks; one who lost that role before the lock; and a refusal that tells whether somebody is known.
+func TestAnAdminOfATeamDecides(t *testing.T) {
+	alice, bob, eve := Key(GitHub, "1001"), Key(GitHub, "2"), Key(GitHub, "666")
+	for name, c := range map[string]struct {
+		asked, role, action, key, login, shown string
+		refused                                bool
+		want                                   error
+	}{
+		"approves":                 {"blue", TeamAdmin, Approve, eve, "n666", "blue", false, nil},
+		"refuses":                  {"blue", TeamAdmin, Refuse, eve, "n666", "", false, nil},
+		"for another team":         {"green", TeamAdmin, Approve, eve, "rob", "green", false, NoPerson(NoSuchPerson)},
+		"asks for another one now": {"green", TeamAdmin, Approve, eve, "n666", "blue", false, NoPerson(NoSuchPerson)},
+		"who was refused":          {"blue", TeamAdmin, Approve, eve, "n666", "blue", true, NoPerson(NoSuchPerson)},
+		"nobody":                   {"blue", TeamAdmin, Refuse, Key(GitHub, "404"), "n404", "", false, NoPerson(NoSuchPerson)},
+		"a member by now":          {"blue", Member, Approve, eve, "n666", "blue", false, NoRight(OnlyAdminsOrTeam)},
+		"a block":                  {"blue", TeamAdmin, Block, Key(GitHub, "3"), "n3", "", false, Denial(OnlyAdmins)},
+		"an unblock":               {"blue", TeamAdmin, Unblock, Key(GitHub, "3"), "n3", "", false, Denial(OnlyAdmins)},
+	} {
+		in := led(c.asked, c.role)
+		if c.refused {
+			object := in.Objects["person-"+eve]
+			object.Data["state"], object.Data["decided"], object.Data["by"] = Refused, now.Format(time.RFC3339), alice
+		}
+		k, state, _ := fake(t, in)
+		err := Decide(k, Decision{Action: c.action, Key: c.key, Login: c.login, Team: c.shown, By: bob, Issuer: GitHub}, now)
+		if !errors.Is(err, c.want) || (c.want == nil) != (state().Writes > 0) {
+			t.Errorf("%s: %v, %d writes", name, err, state().Writes)
+		}
+	}
+}
+
+// Catches: an admin of a team who changes another team, pulls somebody in, or learns their name or whether they are
+// known; one who lost that role before the lock; and one who makes or removes a team.
+func TestAnAdminOfATeamChangesWhoIsInIt(t *testing.T) {
+	bob, carl := Key(GitHub, "2"), Key(GitHub, "3")
+	notThere := error(NoPerson(NotThere("blue")))
+	for name, c := range map[string]struct {
+		role, action, team, key, login string
+		want                           error
+	}{
+		"raises":          {TeamAdmin, MakeAdmin, "blue", carl, "n3", nil},
+		"takes out":       {TeamAdmin, Drop, "blue", carl, "n3", nil},
+		"another team":    {TeamAdmin, MakeMember, "green", carl, "n3", NoRight(OnlyAdminsOrTeam)},
+		"no such team":    {TeamAdmin, MakeMember, "gren", carl, "n3", NoRight(OnlyAdminsOrTeam)},
+		"somebody else":   {TeamAdmin, MakeMember, "blue", Key(GitHub, "666"), "rob", notThere},
+		"nobody":          {TeamAdmin, Drop, "blue", Key(GitHub, "404"), "n404", notThere},
+		"a member by now": {Member, Drop, "blue", carl, "n3", NoRight(OnlyAdminsOrTeam)},
+		"makes one":       {TeamAdmin, Make, "red", carl, "n3", Denial(OnlyAdmins)},
+		"removes it":      {TeamAdmin, Remove, "blue", "", "", Denial(OnlyAdmins)},
+	} {
+		k, state, _ := fake(t, led("blue", c.role))
+		err := ChangeTeam(k, TeamChange{Action: c.action, Team: c.team, Key: c.key, Login: c.login, By: bob, Issuer: GitHub}, now)
+		if !errors.Is(err, c.want) || (c.want == nil) != (state().Writes > 0) {
+			t.Errorf("%s: %v, %d writes", name, err, state().Writes)
+		}
 	}
 }

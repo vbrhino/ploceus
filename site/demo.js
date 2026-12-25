@@ -245,6 +245,8 @@ const actions = {
   restart: (env, { workload }) => { touch(env); Object.assign(env.workloads.find(w => w.name === workload), { ready: 0, updated: Date.now(), readyAt: Date.now() + 4000, restarts: "", pod: hex(5) }); },
   destroy: (env, { repo }) => destroy(env, repo),
   cancel: (env, { job }) => cancel(env, job),
+  share: () => {}, // the demo is a laptop: nothing is shared there
+  unshare: () => ({ left: ["What they started in this environment goes on, and so do the keys that they made in it"] }),
   delete: (env, { ns, confirm }) => { if (confirm !== ns) throw new Error("type the name of the environment to confirm"); delete envs[ns]; },
   deploy: (env, { repo, ref }) => deploy(env, repos.find(r => r.name === repo), ref),
 };

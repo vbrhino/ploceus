@@ -336,6 +336,13 @@ kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-e
 - One that was made by `ploceus env create`, or before environments had a person, belongs to nobody. On the server only global admins see and change it, and it doesn't make it again: a cluster admin does.
 - Of two who make the same name at once, one gets it.
 
+**Sharing.** The owner of an environment, or an admin of its team, lets somebody else of that team change it: "Share" in the menu of the environment, then choose them. "Take back" ends that.
+
+- Who it is shared with can do with it what [the table](#who-may-do-what) says: not delete it, share it or keep it.
+- A share counts while that person has a role in the team. Sharing is refused for who isn't approved, isn't in the team or owns it.
+- Taking it back counts from their next request. What they started in the environment goes on, and so do the keys that they made in it. It also works for somebody who left the team.
+- It is the annotation `ploceus.dev/shared-with` on the namespace, which only the server writes.
+
 ### What can't be made in an environment with a person
 
 Every key in such an environment belongs to a pod there, and nobody from outside gets rights in it. The API server itself refuses the rest, and says why.
@@ -378,11 +385,11 @@ ploceus people                             # who is on the list, and the days th
 
 Whoever signs in for the first time waits. Their page shows their name, since when they wait and "Sign out", and, when there are [teams](#teams), a choice of the one they ask for, which the output of the server notes. It shows the names of the teams and nothing else of them, and the server answers them nothing else. It opens by itself once they are approved, without a new sign-in while their session lasts, which is 12 hours.
 
-A global admin sees "Waiting" at the top of the page: everybody who waits, with the number of their account at the provider, and the buttons "Approve", "Refuse" and "Block". Below them stands everybody else. A name can be chosen to look like that of somebody else, so check the number. At GitHub the name links to the profile.
+An admin of the team that somebody asks for can approve and refuse them, through the [API](api.md). A global admin sees "Waiting" at the top of the page: everybody who waits, with the number of their account at the provider, and the buttons "Approve", "Refuse" and "Block". Below them stands everybody else. A name can be chosen to look like that of somebody else, so check the number. At GitHub the name links to the profile.
 
 "Approve" lets them in, as a member of the team that stands beside their number, or of none when there is none. When they picked another one meanwhile, or the team is gone, the approval is refused: look at the list again. An approval takes away what other teams still held of them.
 
-An approval opens no environment by itself: what somebody sees and changes goes by their [teams](#who-may-do-what). Deciding who is let in, and the teams, are for global admins.
+An approval opens no environment by itself: what somebody sees and changes goes by their [teams](#who-may-do-what). Who decides about people and teams is under [Teams](#teams).
 
 - At most 50 wait. Who comes after that reads "Too many people are waiting" until there is room. Who is approved or waits already signs in as before.
 - A request is gone 14 days after asking; its owner can then ask again.
@@ -412,6 +419,14 @@ A team is a list of people with a role each: `member` or `admin`. A person can b
 
 A global admin sees "Teams" at the top of the page.
 
+An admin of a team decides about that team through the [API](api.md); the page has no panel for them.
+
+| An admin of a team | Only a global admin |
+|---|---|
+| Approves and refuses who waits for the team | Approves who was refused or asks for no team |
+| Gives, changes and takes the roles of who is in the team | Adds somebody to a team |
+| Lists who waits for the team and who has a role in it | Blocks, unblocks, makes and removes teams |
+
 | To | On the page |
 |---|---|
 | Make a team | a name, its first admin, "Make team" |
@@ -430,13 +445,13 @@ A global admin sees "Teams" at the top of the page.
 
 On the server, in an environment of a person and a team:
 
-| | Member | Its owner | Admin of the team |
-|---|---|---|---|
-| Make an environment in the team | yes | yes | yes |
-| See it: services, logs, YAML, deploy logs, what is going on | yes | yes | yes |
-| Sleep, wake, restart, deploy, remove, cancel, call off a deletion | no | yes | yes |
-| Delete it | no | yes | yes |
-| Never sleep or delete it, and undo that | no | no | yes |
+| | Member | Shared with them | Owner | Team admin |
+|---|---|---|---|---|
+| Make an environment in the team | yes | yes | yes | yes |
+| See it: services, logs, YAML, deploy logs, what is going on | yes | yes | yes | yes |
+| Sleep, wake, restart, deploy, remove, cancel, call off a deletion | no | yes | yes | yes |
+| Delete it, or [share](#environments-of-a-person-and-a-team) it | no | no | yes | yes |
+| Never sleep or delete it, and undo that | no | no | no | yes |
 
 - The owner is the person on its label, and only while they have a role in its team.
 - Somebody without a role in the team sees nothing of it: the page and the API answer as for one that isn't there.

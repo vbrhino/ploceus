@@ -649,17 +649,19 @@ const offers = (cluster, may) => {
   spot.more = shown_();
   rights.toggleMenu("a");
   all.push(...["actions", "ending", "wake"].flatMap(id => texts(spot[id])), ...texts(spot.more.menu), ...vm.runInContext("panels.catalog()", rights).flatMap(texts));
-  const offered = ["Deploy repo", "Extend", "Wake", "Keep forever", "New environment", "Delete environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
+  const offered = ["Deploy repo", "Extend", "Wake", "Share", "Keep forever", "New environment", "Delete environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
   return offered.filter(b => all.includes(b));
 };
 const changes = ["Deploy repo", "Extend", "Wake", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
 const everything = ["Deploy repo", "Extend", "Wake", "Keep forever", "New environment", "Delete environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
+// Catches: sharing offered on a laptop, where nobody signs in, or to who may not delete the environment.
+const served = everything.toSpliced(3, 0, "Share");
 assert.deepEqual(offers(false, undefined), everything, "a laptop");
 assert.deepEqual(offers(true, []), ["New environment"], "may only look, right after who may all");
-assert.deepEqual(offers(true, ["change", "own", "times"]), everything, "the rights came back");
+assert.deepEqual(offers(true, ["change", "own", "times"]), served, "the rights came back");
 assert.deepEqual(offers(true, undefined), ["New environment"], "no may on the server");
 assert.deepEqual(offers(true, ["change"]), ["Deploy repo", "Extend", "Wake", "New environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"]);
-assert.deepEqual(offers(true, ["own"]), ["New environment", "Delete environment"]);
+assert.deepEqual(offers(true, ["own"]), ["Share", "New environment", "Delete environment"]);
 assert.deepEqual(offers(true, ["times"]), ["Keep forever", "New environment"]);
 // Catches: who may only look told to pick a repository, in an environment with nothing in it.
 const emptyNest = may => {
@@ -678,6 +680,34 @@ vm.runInContext(piece("function deploySheet(", "/* Small dialogs */"), rights);
 Object.assign(rights.state, { cluster: true, envs: [{ name: "theirs", may: [] }, { name: "mine", may: ["change"] }] });
 rights.deploySheet("theirs");
 assert.deepEqual(options, ["mine"]);
+
+// Catches: a choice with the owner, who has it already or who is blocked, a share or a take back of somebody else, and
+// what taking back doesn't reach gone with the dialog drawn anew.
+const asked_of = [], opened = {};
+let sharedWith = [{ key: "s", name: "sal" }];
+const sharing = vm.createContext({
+  el: element, button: (textContent, _, onclick, props = {}) => Object.assign(element("button", { textContent, ...props }), { onclick }), guarded: f => f, fail: e => { throw e; }, $: () => ({ close() {} }),
+  api: async path => path === "teams" ? [{ name: "green", members: [{ key: "g", name: "gus" }] }, { name: "blue", members: [{ key: "o", name: "olga" }, { key: "s", name: "sal" }, { key: "t", name: "tom" }, { key: "b", name: "bo", blocked: true }] }]
+    : [{ name: "a", team: "blue", person: "o", shared: sharedWith }],
+  act: async (ns, body) => { asked_of.push(`${ns} ${JSON.stringify(body)}`); return { left: ["goes on"] }; },
+  dialog: (title, submit, onsubmit, ...content) => Object.assign(opened, { submit, onsubmit, content: content.filter(Boolean) }),
+});
+vm.runInContext(piece("// Who may change it besides", "const rule"), sharing);
+const tree_ = e => [e, ...e.children?.filter(Boolean).flatMap(tree_) || []];
+const inDialog = () => opened.content.flatMap(tree_);
+await sharing.shareDialog("a");
+assert.deepEqual(inDialog().filter(e => e.value).map(e => e.value), ["t"]);
+inDialog().find(e => e["aria-label"] === "Share with").value = "t";
+await opened.onsubmit();
+assert.equal(asked_of.at(-1), 'a {"action":"share","person":"t","login":"tom"}');
+sharedWith = [];
+const gone = inDialog().find(e => e["aria-label"] === "Take back sal");
+sharedWith = [{ key: "s", name: "" }];
+await gone.onclick();
+assert.equal(asked_of.at(-1), 'a {"action":"unshare","person":"s","login":"sal"}');
+assert(opened.content.flatMap(texts).includes("goes on"), "what it doesn't reach");
+// Catches: who left, without a name, shown as an empty row.
+assert(opened.content.flatMap(texts).includes("s"), "the key of who has no name");
 
 // Catches: a list of who waits that shows no number or link, a button that approves somebody else or sends another name,
 // a list that isn't read and drawn again after a decision, a decision that is made without the question, one that sends

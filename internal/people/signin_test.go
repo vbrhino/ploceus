@@ -317,11 +317,10 @@ func TestFromAskingToApproved(t *testing.T) {
 	if status, body := in.me(eve); status != 200 || body != `{"login":"eve"}` {
 		t.Error("after the approval", status, body)
 	}
-	const only = "only a global admin may do that\n"
-	if status, body := approve(eve, "2", "bob"); status != 403 || body != only {
+	if status, body := approve(eve, "2", "bob"); status != 403 || body != "only a global admin or an admin of the team may do that\n" {
 		t.Error("approved without being admin", status, body)
 	}
-	if status, body := in.as(eve, "GET", here, "/api/people", ""); status != 403 || body != only {
+	if status, body := in.as(eve, "GET", here, "/api/people", ""); status != 403 || body != "only admins may see who is let in\n" {
 		t.Error(status, body)
 	}
 	in.waits(bob, "bob")

@@ -119,9 +119,7 @@ func (s *Service) createHere(ctx context.Context, in inCreate) (Output, error) {
 	}
 	a, _ := ctx.Value(askedKey{}).(asked)
 	var n kube.Namespace
-	read := false
-	err = s.People.Hold(func(d people.Directory) error {
-		read = true
+	err = s.held(func(d people.Directory) error {
 		if err := mayMake(d, a.who.Key, in.Team, settings.Issuer); err != nil {
 			return err
 		}
@@ -137,13 +135,23 @@ func (s *Service) createHere(ctx context.Context, in inCreate) (Output, error) {
 		return err
 	})
 	if err != nil {
-		if !read {
-			fmt.Fprintln(os.Stderr, "the people can't be read:", err)
-			return Output{}, Problem{http.StatusServiceUnavailable, "who may sign in can't be read; try again"}
-		}
 		return Output{}, err
 	}
 	return output(func(out io.Writer) error { return lifetime.CreateIn(out, k, n, policy) })
+}
+
+// held runs do under the lock of the people, on who was just read.
+func (s *Service) held(do func(people.Directory) error) error {
+	read := false
+	err := s.People.Hold(func(d people.Directory) error {
+		read = true
+		return do(d)
+	})
+	if err != nil && !read {
+		fmt.Fprintln(os.Stderr, "the people can't be read:", err)
+		return Problem{http.StatusServiceUnavailable, "who may sign in can't be read; try again"}
+	}
+	return err
 }
 
 // ownerName makes a name at the provider fit a label and a command line. It is only shown: rights go by the key.

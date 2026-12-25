@@ -750,7 +750,7 @@ Y
     kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|jobs)-$1\$" |
       while read -r name; do kubectl -n ploceus-people delete "$name" >/dev/null; done
   }
-  forget '^(eve|bob|carol|dan|fay|gus|hal)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
+  forget '^(eve|bob|carol|dan|fay|gus|hal|ida)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
   # New accounts with numbers of this run: they are removed again, so that the list of who waits never fills up.
   local eve=66$R bob=67$R eves bobs
   # as_of <session> <path> [curl arguments]: the status of what that session asks.
@@ -989,7 +989,30 @@ Y
   # sleeps <session> <environment>: the status.
   sleeps() { as_of "$1" "environments/$2" -d '{"action":"sleep"}'; }
   is "a member can't change the environment of a teammate, and the owner can" "$(sleeps "$twins" "$same") $(sleeps "$guss" "$same")" "403 200"
+  # Outside $(...), as above.
+  local erase="{\"action\":\"delete\",\"confirm\":\"$same\"}" lend="{\"action\":\"share\",\"person\":\"${twins%%.*}\",\"login\":\"gus-$R\"}"
+  local pass_on="{\"action\":\"share\",\"person\":\"${guss%%.*}\",\"login\":\"gus-$R\"}" recall="{\"action\":\"unshare\",\"person\":\"${twins%%.*}\",\"login\":\"gus-$R\"}"
+  # shared_with <environment>: its annotation.
+  shared_with() { kubectl get ns "$1" -o jsonpath='{.metadata.annotations.ploceus\.dev/shared-with}'; }
+  is "shared with them a teammate can change it, and can't delete, share or keep it" \
+    "$(as_of "$guss" "environments/$same" -d "$lend") $(sleeps "$twins" "$same") $(as_of "$twins" "environments/$same" -d "$erase") $(as_of "$twins" "environments/$same" -d "$pass_on") $(as_of "$twins" "environments/$same" -d '{"action":"persist"}') $(shared_with "$same")" \
+    "200 200 403 403 403 ${twins%%.*}"
+  # as_developer <kubectl arguments>: asked of the API server as the account of that environment. Only its rights say "no".
+  as_developer() {
+    local said; said=$(kubectl "$@" "--as=system:serviceaccount:$same:developer" --dry-run=server 2>&1) && { echo -n "yes "; return; }
+    if grep -q '(Forbidden)' <<<"$said"; then echo -n "no "; else echo -n "$said "; fi
+  }
+  is "the account of an environment can't write whom it is shared with, or its labels" \
+    "$(as_developer -n "$same" create configmap probe)$(as_developer annotate namespace "$same" ploceus.dev/shared-with=0123456789abcdef0123 --overwrite)$(as_developer label namespace "$same" ploceus.dev/person=0123456789abcdef0123 --overwrite)" "yes no no "
+  local said_back; said_back=$(curl -s -H "Authorization: Bearer $guss" -H 'X-Ploceus: 1' -d "$recall" "$base/api/environments/$same")
+  is "a share that is taken back counts at the next request, and the answer says what may go on" \
+    "$(jq -r '.left[0]|test("goes on")' <<<"$said_back") $(sleeps "$twins" "$same") $(shared_with "$same")" "true 403 "
   teamed "$token" "$blue" admin "$twins" "gus-$R" >/dev/null
+  local ida=75$R idas
+  idas=$(session "ida-$R" "$ida"); as_of "$idas" me -d "{\"team\":\"$blue\"}" >/dev/null
+  local letin="{\"action\":\"approve\",\"login\":\"ida-$R\",\"team\":\"$blue\"}" shut="{\"action\":\"block\",\"login\":\"ida-$R\",\"confirm\":\"ida-$R\"}"
+  is "a team admin approves who waits for their team, and can't block" \
+    "$(as_of "$twins" "people/${idas%%.*}" -d "$letin") $(as_of "$idas" teams) $(as_of "$twins" "people/${idas%%.*}" -d "$shut")" "200 200 403"
   is "a team admin changes and keeps an environment of their team, and gets 404 for one of another team" \
     "$(sleeps "$twins" "$same") $(as_of "$twins" "environments/$same" -d '{"action":"persist"}') $(as_of "$twins" "environments/$same" -d '{"action":"unpersist"}') $(sleeps "$twins" "$theirs")" \
     "200 200 200 404"
@@ -1002,7 +1025,7 @@ Y
   is "a team with an environment stays, an empty one goes" \
     "$(removal "$blue") $(removal "$green") $(kubectl -n ploceus-people get configmaps "team-$blue" "team-$green" --ignore-not-found -o name)" "400 200 configmap/team-$blue"
   $P env delete "$same" --yes >/dev/null; $P env delete "$race" --yes >/dev/null
-  forget "^(eve|bob|carol|dan|fay|gus|hal)-$R\$"; unteam "$R"
+  forget "^(eve|bob|carol|dan|fay|gus|hal|ida)-$R\$"; unteam "$R"
   is "the server keeps an environment and lets it go" "$(post '{"action":"persist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')$(post '{"action":"unpersist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')" 200true200
   local people='{"action":"delete","confirm":"ploceus-people"}'
   local more='[{"op":"add","path":"/subjects/-","value":{"kind":"ServiceAccount","name":"server","namespace":"ploceus-system"}}]'
@@ -1560,7 +1583,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=88 fetch=6 jobs=28 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=18 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=92 fetch=6 jobs=28 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

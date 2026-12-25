@@ -16,7 +16,8 @@ import (
 // openRequests is how many may wait at once: anybody with an account at the provider can ask.
 const openRequests = 50
 
-// The actions that change the state of a person. All but ask are those of a global admin.
+// The actions that change the state of a person. All but ask are those of an admin: approve and refuse also of an admin
+// of the team that who waits asked for, block and unblock of global admins only.
 const (
 	ask     = "ask"
 	Approve = "approve"
@@ -130,16 +131,39 @@ func (d Directory) otherAdmin(key, issuer string) bool {
 	return false
 }
 
-// Decide makes what an admin decided, when who asks is still an admin and it still can be done.
+// mayDecide says why who asks may not decide this about p, the zero value for a key that nobody has. The team of the
+// right is the one that somebody who waits asked for, as just read: who was refused asked for no team any more.
+func (d Directory) mayDecide(c Decision, p Person) error {
+	a := d.Actor(c.By, c.Issuer)
+	if c.Action != Approve && c.Action != Refuse {
+		if !May(a, RightGlobal, Spot{}) {
+			return Denial(OnlyAdmins)
+		}
+		return nil
+	}
+	team := ""
+	if p.State == Waiting {
+		team = d.Asked(p)
+	}
+	switch {
+	case May(a, RightPeople, Spot{Team: team}):
+		return nil
+	case May(a, RightPeopleList, Spot{}):
+		return NoPerson(NoSuchPerson)
+	}
+	return NoRight(OnlyAdminsOrTeam)
+}
+
+// Decide makes what an admin decided, when who asks may still do so and it still can be done.
 func Decide(k kube.Cluster, c Decision, now time.Time) error {
 	return Change(k, func(d Directory) ([]Write, error) {
-		if !May(d.Actor(c.By, c.Issuer), RightGlobal, Spot{}) {
-			return nil, Denial(OnlyAdmins)
-		}
 		p, known := d.People[c.Key]
+		if err := d.mayDecide(c, p); err != nil {
+			return nil, err
+		}
 		switch {
 		case !known:
-			return nil, Denial("there is no such person")
+			return nil, Denial(NoSuchPerson)
 		case p.Login != c.Login && !p.Gone(now):
 			return nil, Denial(fmt.Sprintf("the name of this account is %s now, not %s; look at the list again", p.Login, c.Login))
 		// Stopped between the two writes of a block of oneself, nobody could finish it: no admin any more, and still in.

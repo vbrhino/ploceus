@@ -102,6 +102,22 @@ func NotInTeam(team string) string {
 	return "you aren't in team " + team + "; a global admin puts you in one"
 }
 
+// OnlyAdminsOrTeam is what who may not decide about people or a team is told.
+const OnlyAdminsOrTeam = "only a global admin or an admin of the team may do that"
+
+// NoSuchPerson is about a key that nobody has, and what an admin of a team hears about who doesn't wait for theirs.
+const NoSuchPerson = "there is no such person"
+
+// NotThere is about somebody who isn't in a team, known or not. A key can be computed, so the two must not differ.
+func NotThere(team string) string {
+	return "there is no such person in team " + team + "; a global admin adds people"
+}
+
+// NoPerson is why something isn't done about somebody who, to who asks, isn't there.
+type NoPerson string
+
+func (n NoPerson) Error() string { return string(n) }
+
 // NoRight is why something isn't done for want of a right.
 type NoRight string
 

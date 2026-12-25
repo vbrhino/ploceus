@@ -368,7 +368,7 @@ function toggleMenu(ns) {
   const info = state.envs.find(e => e.name === ns), asleep = state.view.workloads.some(w => w.asleep);
   const run = action => guarded(async () => { close(); await act(ns, { action }); await refresh(); });
   $("more").setAttribute("aria-expanded", "true");
-  const admin = () => [may(ns, "times") && (info.persistent ? button("Stop keeping", "", run("unpersist")) : button("Keep forever", "", run("persist"))),
+  const admin = () => [state.cluster && may(ns, "own") && button("Share", "", () => { close(); shareDialog(ns); }), may(ns, "times") && (info.persistent ? button("Stop keeping", "", run("unpersist")) : button("Keep forever", "", run("persist"))),
     button("New environment", "", () => { close(); newDialog(); }), may(ns, "own") && button("Delete environment", "", () => { close(); deleteDialog(ns); }, { className: "danger" })];
   $("more").after(el("div", { id: "menu" }, may(ns, "change") && (asleep ? button("Wake", "", run("wake")) : button("Sleep", "", run("sleep"))),
     admin(),
@@ -594,6 +594,27 @@ function deleteDialog(ns) {
   dialog(`Delete environment ${ns}?`, ["Delete", "danger"], async () => { await act(ns, { action: "delete", confirm: typed.value }); location.hash = "#/"; },
     el("p", { textContent: "Removes every repo and volume in it. This can't be undone." }), el("label", {}, `Type ${ns} to confirm`, typed));
 }
+// Who may change it besides its owner and the team admins. What taking that back doesn't reach stays in the dialog.
+async function shareDialog(ns, left) {
+  let envs, teams;
+  try { envs = await api("environments"); teams = await api("teams"); } catch (e) { return fail(e); }
+  const info = envs.find(e => e.name === ns);
+  if (!info) return $("dialog").close();
+  const shared = info.shared || [];
+  const others = (teams.find(t => t.name === info.team)?.members || []).filter(m => !m.blocked && m.key !== info.person && !shared.some(s => s.key === m.key));
+  const choice = el("select", { "aria-label": "Share with" }, others.map(m => el("option", { value: m.key, textContent: m.name })));
+  const back = s => button("Take back", "", guarded(async () => {
+    const answer = await act(ns, { action: "unshare", person: s.key, login: s.name });
+    await shareDialog(ns, answer.left);
+  }), { "aria-label": "Take back " + (s.name || s.key) });
+  dialog(`Share ${ns}`, others.length > 0 && ["Share", "primary"], async () => {
+    const m = others.find(o => o.key === choice.value);
+    await act(ns, { action: "share", person: m.key, login: m.name });
+  }, el("p", { className: "soft", textContent: "Who it is shared with can change it as you can, but not delete or share it." }),
+    left && el("div", { className: "why", role: "status" }, left.map(line => el("p", { textContent: line }))),
+    shared.length ? el("div", { className: "list" }, shared.map(s => el("div", { className: "item" }, el("b", { textContent: s.name || s.key }), el("div", { className: "buttons" }, back(s))))) : el("p", { textContent: "It is shared with nobody." }),
+    others.length ? el("label", {}, "Share with", choice) : el("p", { textContent: "There is nobody else in the team to share it with." }));
+}
 const rule = { required: true, pattern: "[a-z0-9]([a-z0-9\\-]{0,38}[a-z0-9])?", title: "Lowercase letters, digits and hyphens", autocomplete: "off" };
 // On the server an environment belongs to who signed in and to one of their teams; on a laptop its owner is typed.
 async function newDialog() {
@@ -653,7 +674,7 @@ const panels = {
     const others = (state.others || []).map(p => personRow(p, [p.admin ? "global admin" : p.state, `number ${p.number}`, p.team && `team ${p.team}`, p.state !== "approved" && Date.parse(p.since) && `since ${moment(p.since)}`].filter(Boolean).join(", "),
       p.state === "refused" && button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name, team: p.team }); }), { "aria-label": "Approve " + p.name }),
       p.state === "blocked" ? decisionButton("Unblock", p) : !p.you && decisionButton("Block", p)));
-    return [panelHead("Waiting"), el("p", { className: "soft", textContent: "Whoever is approved sees the environments of their teams and changes their own; a team admin changes all of their team. A name can look like that of somebody else: check the number." }),
+    return [panelHead("Waiting"), el("p", { className: "soft", textContent: "Whoever is approved sees the environments of their teams, and changes their own and those shared with them; a team admin changes all of their team. A name can look like that of somebody else: check the number." }),
       state.said && el("div", { className: "why", role: "status" }, state.said.map(line => el("p", { textContent: line }))),
       rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is waiting." }),
       others.length && el("h2", { textContent: "Everybody else" }), others.length && el("div", { className: "list" }, others)].filter(Boolean);
@@ -680,7 +701,7 @@ const panels = {
           button("Add as admin", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "admin", person: p.key, login: p.name }); }), { "aria-label": "Add an admin to " + t.name })),
         el("div", { className: "buttons" }, button("Remove team", "", () => removalDialog(t.name), { className: "danger", "aria-label": "Remove team " + t.name }))];
     });
-    return [panelHead("Teams"), el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one: only that team sees it, and its owner and the team admins change it." }),
+    return [panelHead("Teams"), el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one: only that team sees it, and its owner, the team admins and who it is shared with change it." }),
       el("form", { className: "buttons", onsubmit: make }, name, first, el("button", { type: "submit", className: "primary", textContent: "Make team" })),
       ...teams].filter(Boolean);
   },

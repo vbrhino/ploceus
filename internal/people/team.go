@@ -20,7 +20,8 @@ const (
 	TeamAdmin = "admin"
 )
 
-// The actions on a team, all of a global admin: those that give a role are named after it.
+// The actions on a team: to make and to remove one is up to global admins, the rest also to an admin of the team. Those
+// that give a role are named after it.
 const (
 	Make       = "make"
 	MakeAdmin  = TeamAdmin
@@ -49,6 +50,16 @@ type Team struct {
 	Blocked map[string]string // the roles of who is blocked, which count again after an unblock
 	entries map[string]string // as the object holds them, also those that count for nothing
 	version string
+}
+
+// Has says whether the team holds an entry for this key, also one that counts for nothing.
+func (t Team) Has(key string) bool {
+	for _, entries := range []map[string]string{t.entries, t.Roles, t.Blocked} {
+		if _, is := entries[key]; is {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *Directory) addTeam(o object) {
@@ -160,7 +171,7 @@ func (d Directory) leave(key, but string) []Write {
 	return writes
 }
 
-// TeamChange is what a global admin does with a team. Key and Login are of the person it is about, as the admin saw them,
+// TeamChange is what an admin does with a team. Key and Login are of the person it is about, as the admin saw them,
 // By the key of the admin, and Issuer the provider that signs in now. A removal is about no person.
 type TeamChange struct {
 	Action, Team, Key, Login, By, Issuer string
@@ -168,12 +179,29 @@ type TeamChange struct {
 	going                                bool     // every one of them is being deleted
 }
 
+// mayChange says why who asks may not make this change of the team. An admin of the team who is no global one can only
+// change who is in it already: that comes before anything about the person, such as their name, is told.
+func (d Directory) mayChange(c TeamChange, t Team) error {
+	a := d.Actor(c.By, c.Issuer)
+	switch {
+	case c.Action == Make || c.Action == Remove:
+		if !May(a, RightGlobal, Spot{}) {
+			return Denial(OnlyAdmins)
+		}
+	case !May(a, RightPeople, Spot{Team: c.Team}):
+		return NoRight(OnlyAdminsOrTeam)
+	case !May(a, RightGlobal, Spot{}) && !t.Has(c.Key):
+		return NoPerson(NotThere(c.Team))
+	}
+	return nil
+}
+
 // planTeam decides what an action on a team writes.
 func planTeam(d Directory, c TeamChange, now time.Time) ([]Write, error) {
-	if !May(d.Actor(c.By, c.Issuer), RightGlobal, Spot{}) {
-		return nil, Denial(OnlyAdmins)
-	}
 	t, exists := d.Teams[c.Team]
+	if err := d.mayChange(c, t); err != nil {
+		return nil, err
+	}
 	switch {
 	case !TeamName(c.Team):
 		return nil, Denial(fmt.Sprintf("%q: %s", c.Team, TeamNameRule))
@@ -230,7 +258,7 @@ func removeTeam(c TeamChange, t Team) ([]Write, error) {
 	return []Write{w}, nil
 }
 
-// ChangeTeam makes what a global admin did with a team, when it still can be done.
+// ChangeTeam makes what an admin did with a team, when it still can be done.
 func ChangeTeam(k kube.Cluster, c TeamChange, now time.Time) error {
 	return Change(k, func(d Directory) ([]Write, error) {
 		// Inside the lock, and again on a conflict: no environment is made in the team meanwhile.

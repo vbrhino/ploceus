@@ -8,10 +8,11 @@ import (
 	"github.com/vbrhino/ploceus/internal/people"
 )
 
-// rightMarks are the rights as docs/api.md shows them. Who may use an open row shows the mark of its access.
+// rightMarks are the rights as docs/api.md shows them: the least of the columns of the table in the guide that has them.
+// Who may use an open row shows the mark of its access.
 var rightMarks = map[people.Right]string{
-	people.RightEach: "each", people.RightCreate: "create", people.RightSee: "see", people.RightChange: "change",
-	people.RightOwn: "own", people.RightTimes: "times", people.RightPeople: "people", people.RightPeopleList: "people list",
+	people.RightEach: "each", people.RightCreate: "member", people.RightSee: "member", people.RightChange: "shared with them",
+	people.RightOwn: "owner", people.RightTimes: "team admin", people.RightPeople: "team admin", people.RightPeopleList: "team admin",
 	people.RightGlobal: "global admin",
 }
 

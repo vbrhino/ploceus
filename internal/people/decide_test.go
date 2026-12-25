@@ -97,12 +97,15 @@ func TestTransitions(t *testing.T) {
 // Catches: somebody who was no admin any more when their decision was made, or who is one of another provider.
 func TestOnlyAnAdminDecides(t *testing.T) {
 	bob := Key(GitHub, "2")
-	for name, c := range map[string]Decision{
-		"no admin":         {Action: Block, Key: Key(GitHub, "1001"), Login: "n1001", By: bob, Issuer: GitHub},
-		"another provider": {Action: Approve, Key: bob, Login: "n2", By: Key(GitHub, "1001"), Issuer: other},
+	for name, c := range map[string]struct {
+		Decision
+		said string
+	}{
+		"no admin":         {Decision{Action: Block, Key: Key(GitHub, "1001"), Login: "n1001", By: bob, Issuer: GitHub}, OnlyAdmins},
+		"another provider": {Decision{Action: Approve, Key: bob, Login: "n2", By: Key(GitHub, "1001"), Issuer: other}, OnlyAdminsOrTeam},
 	} {
 		k, state, _ := fake(t, standing(Waiting))
-		if err := Decide(k, c, now); err == nil || err.Error() != OnlyAdmins || state().Writes != 0 {
+		if err := Decide(k, c.Decision, now); err == nil || err.Error() != c.said || state().Writes != 0 {
 			t.Errorf("%s: %v, %d writes", name, err, state().Writes)
 		}
 	}

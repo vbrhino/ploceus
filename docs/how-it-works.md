@@ -106,14 +106,15 @@ With an OpenID Connect provider (the setting `issuer`) the server first reads it
 With GitHub the server exchanges the code, asks it for the number and the name of the account, and drops the token of GitHub. A person is the provider and that number; the name is only shown. Somebody unknown is written down as waiting, at most 50 at a time.
 
 ```
-first sign-in ──► waiting ──► approved          (a global admin, on the page or with "ploceus people add")
+first sign-in ──► waiting ──► approved          (an admin, or "ploceus people add")
                   may ask who they are,
                   pick a team and sign out
 ```
 
 | From | To | How |
 |---|---|---|
-| waiting | approved, refused, blocked | a global admin |
+| waiting | approved, refused | a global admin, or an admin of the team asked for |
+| waiting | blocked | a global admin |
 | waiting | gone | 14 days after asking |
 | refused | approved, blocked | a global admin |
 | refused | gone, may ask again | 14 days after the decision |
@@ -122,7 +123,7 @@ first sign-in ──► waiting ──► approved          (a global admin, on 
 
 Gone counts from the moment it is read, by the clock, so nothing has to run for it. The object is removed by a later first sign-in, at most 20 at a time and only as it was read. A request whose time can't be read is gone; a refusal whose date can't be read stays.
 
-A decision is made on what is read right before the write: who decides is still a global admin, and one is left, as nobody blocks themselves. A block removes the entry in `admins` first, then writes state and sessions in one patch.
+A decision is made on what is read right before the write: who decides still has the right, about the team that is written, and a global admin is left, as nobody blocks themselves. A block removes the entry in `admins` first, then writes state and sessions in one patch.
 
 A team is a ConfigMap `team-<name>` with an entry for each person, by their key, so "one admin remains" is one write. A role counts only for who is approved. A block of who isn't approved takes their entries away, so that no unblock makes them count. What somebody who waits asks for is a field of their ConfigMap; an approval is for the team that the admin saw, compared with that field. It writes the entry of the team first, then takes the entries in other teams away, then writes the person: stopped in between, they still wait, and approving again finishes it.
 
@@ -155,7 +156,7 @@ The NetworkPolicy `ploceus-environment` lets the pods of an environment in from 
 
 ## Permissions
 
-Kubernetes gives people no rights for the page of the server: the server has them, and decides by itself what a signed-in person may. Each row of its [API](api.md) names a right, and one table ([may.go](../internal/people/may.go)) says who has it, from the roles in teams and the labels of the environment. The keys in the annotation `ploceus.dev/shared-with` of its namespace may change it too, while they have a role in its team. The right is asked before a change, and again after it waited its turn. [The guide](guide.md#who-may-do-what) has the table.
+Kubernetes gives people no rights for the page of the server: the server has them, and decides by itself what a signed-in person may. Each row of its [API](api.md) names a right, and one table ([may.go](../internal/people/may.go)) says who has it, from the roles in teams and the labels of the environment. The keys in the annotation `ploceus.dev/shared-with` of its namespace may change it too, while they have a role in its team. Only the server writes that annotation, with the `resourceVersion` that it read, under the lock of the changes of people: an account inside the namespace, admin there included, can read its Namespace and not write it. The right is asked before a change, and again after it waited its turn. [The guide](guide.md#who-may-do-what) has the table.
 
 | Who | May |
 |---|---|

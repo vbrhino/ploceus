@@ -30,6 +30,7 @@ type Summary struct {
 	PersonLabel string `json:"-"`
 	TeamLabel   string `json:"-"`
 	SharedWith  string `json:"-"`
+	Unread      bool   `json:"-"` // whether its deletion is announced, or its volumes, couldn't be read
 }
 
 // Environments lists what the admin can see, without what is being deleted.
@@ -43,12 +44,13 @@ func Environments(k kube.Cluster) ([]Summary, error) {
 		return nil, err
 	}
 	ends, err := lifetime.Deletions(k, p, found)
+	none := err != nil // no deletion is known
 	list := []Summary{}
 	for _, n := range found {
 		if n.Metadata.DeletionTimestamp != nil {
 			continue
 		}
-		e := Summary{Name: n.Metadata.Name, Owner: n.Metadata.Labels[kube.OwnerLabel], Persistent: n.Metadata.Labels[kube.KeepLabel] == "true",
+		e := Summary{Unread: none, Name: n.Metadata.Name, Owner: n.Metadata.Labels[kube.OwnerLabel], Persistent: n.Metadata.Labels[kube.KeepLabel] == "true",
 			PersonLabel: n.Metadata.Labels[kube.PersonLabel], TeamLabel: n.Metadata.Labels[kube.TeamLabel], SharedWith: n.Metadata.Annotations[kube.SharedAnnotation]}
 		if times, wrong := p.Of(n); wrong == nil {
 			e.SleepAfter, e.DeleteAfter = lifetime.Period(times.SleepAfter), lifetime.Period(times.DeleteAfter)
@@ -58,7 +60,7 @@ func Environments(k kube.Cluster) ([]Summary, error) {
 			var claims struct{ Items []struct{} }
 			// The server may not look into an environment that lacks its RoleBinding; that one says so when it is opened.
 			if wrong := k.In(e.Name).Get(&claims, "persistentvolumeclaims"); !kube.Forbidden(wrong) {
-				err = errors.Join(err, wrong)
+				err, e.Unread = errors.Join(err, wrong), e.Unread || wrong != nil
 			}
 			e.Volumes = len(claims.Items)
 		}

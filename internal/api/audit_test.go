@@ -94,7 +94,8 @@ type change struct{ path, body string }
 // does something.
 func changes(t *testing.T) (map[string]change, func() string) {
 	// The first case that fits answers, so the list of this test goes before that of noBeta.
-	calls := cluster(t, append(append([]string{`*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`}, noBeta...),
+	calls := cluster(t, append(append([]string{`*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`,
+		`*"get -o json namespace alpha"*) cat "$PLOCEUS_HOME/alpha" 2>/dev/null || echo '{"metadata":{"name":"alpha","uid":"1234abcd-0000","labels":{"ploceus.dev/env":"true"}}}';;`}, noBeta...),
 		`*"get -o json job d0123456789-1"*) echo '{"metadata":{"name":"d0123456789-1","labels":{"ploceus.dev/environment":"alpha","ploceus.dev/environment-uid":"1234abcd-0000"},"annotations":{}}}';;`,
 		`*"get -o json namespaces -l ploceus.dev/team="*) echo '{"items":[]}';;`,
 		`*"get -o json namespaces -l"*) echo '{"items":[{"metadata":{"name":"alpha","uid":"1234abcd-0000"}}]}';;`,
@@ -131,6 +132,8 @@ func changes(t *testing.T) (map[string]change, func() string) {
 			body = `{"action":"` + r.Action + `","person":"` + eve + `","login":"eve"}`
 		case "block":
 			body = `{"action":"block","login":"eve","confirm":"eve"}`
+		case "share", "unshare":
+			body = `{"action":"` + r.Action + `","person":"` + eve + `","login":"eve"}`
 		}
 		ns := "alpha"
 		if r.Action == "create" {
@@ -162,6 +165,8 @@ func roleOf(action string) string {
 		return people.Member
 	case people.MakeMember, people.Drop:
 		return people.TeamAdmin
+	case "share", "unshare":
+		return people.Member
 	}
 	return ""
 }
@@ -171,7 +176,7 @@ func stateOf(action string) string {
 	switch action {
 	case people.Unblock:
 		return people.Blocked
-	case people.Make, people.MakeAdmin, people.MakeMember, people.Drop:
+	case people.Make, people.MakeAdmin, people.MakeMember, people.Drop, "share", "unshare":
 		return people.Approved
 	}
 	return people.Waiting
@@ -180,6 +185,15 @@ func stateOf(action string) string {
 // eveIs writes the list of the cluster: bea, the admin of everything and of team blue, and eve as the action takes her.
 func eveIs(t *testing.T, action string) {
 	t.Helper()
+	// For sharing alpha is carl's in blue, and for an unshare shared with eve; else it has no person and no team.
+	_ = os.Remove(filepath.Join(os.Getenv("PLOCEUS_HOME"), "alpha"))
+	if action == "share" || action == "unshare" {
+		shared := ""
+		if action == "unshare" {
+			shared = eve
+		}
+		put(t, "alpha", env("alpha", "1234abcd-0000", carl, "blue", shared))
+	}
 	object := func(name, kind, data string) string {
 		return `{"metadata":{"name":"` + name + `","resourceVersion":"1","labels":{"ploceus.dev/people":"` + kind + `"}},"data":{` + data + `}}`
 	}
@@ -248,7 +262,10 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 		if action == "create" {
 			want.Team = "blue"
 		}
-		want.What = map[string]string{"restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1"}[action]
+		if action == "share" || action == "unshare" {
+			want.Team, want.Detail = "blue", eve
+		}
+		want.What = map[string]string{"restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1", "share": "eve", "unshare": "eve"}[action]
 		if strings.HasPrefix(c.path, "/api/people/") {
 			want.Env, want.What, want.Detail = "", "eve", eve
 			if action != people.Unblock {

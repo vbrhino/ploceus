@@ -1,0 +1,99 @@
+package api
+
+// Whom an environment is shared with: who may delete it says so, about somebody of its team.
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+
+	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/lifetime"
+	"github.com/vbrhino/ploceus/internal/people"
+)
+
+type inShare struct {
+	inEnvironment
+	Person string `json:"person" doc:"the key of the person" audit:"detail"`
+	Login  string `json:"login" doc:"the name that the list showed" audit:"what"`
+}
+
+func (in inShare) check() error { return inPerson{Key: in.Person}.check() }
+
+// inUnshare needs no name: who is gone has none, and any key that the environment is shared with can be taken back.
+type inUnshare struct {
+	inEnvironment
+	Person string `json:"person" doc:"the key of the person" audit:"detail"`
+	Login  string `json:"login,omitempty" doc:"the name that the list showed" audit:"what"`
+}
+
+func (in inUnshare) check() error { return inPerson{Key: in.Person}.check() }
+
+// Unshared is what taking a share back leaves as it is.
+type Unshared struct {
+	Left []string `json:"left" doc:"what taking it back doesn't reach"`
+}
+
+func (s *Service) share(ctx context.Context, in inShare) (Empty, error) {
+	return Empty{}, s.sharing(ctx, in.NS, func(d people.Directory, issuer string, at where) ([]string, error) {
+		if at.Person == "" || at.Team == "" {
+			return nil, Problem{http.StatusConflict, "environment " + in.NS + " belongs to nobody, so it can't be shared"}
+		}
+		// One answer for everybody who can't get it: an owner may not learn who is known, or blocked.
+		if d.Actor(in.Person, issuer).Roles[at.Team] == "" {
+			return nil, Problem{http.StatusNotFound, people.NotThere(at.Team)}
+		}
+		if in.Person == at.Person {
+			return nil, Problem{http.StatusBadRequest, "environment " + in.NS + " is theirs already"}
+		}
+		if name := d.People[in.Person].Login; name != in.Login {
+			return nil, Problem{http.StatusBadRequest, fmt.Sprintf("the name of this account is %s now, not %s; look at the list again", name, in.Login)}
+		}
+		if slices.Contains(at.Shared, in.Person) {
+			return at.Shared, nil
+		}
+		return append(slices.Clone(at.Shared), in.Person), nil
+	})
+}
+
+func (s *Service) unshare(ctx context.Context, in inUnshare) (Unshared, error) {
+	err := s.sharing(ctx, in.NS, func(_ people.Directory, _ string, at where) ([]string, error) {
+		return slices.DeleteFunc(slices.Clone(at.Shared), func(key string) bool { return key == in.Person }), nil
+	})
+	if err != nil {
+		return Unshared{}, err
+	}
+	return Unshared{[]string{"What they started in this environment goes on, and so do the keys that they made in it"}}, nil
+}
+
+// sharing changes whom an environment is shared with, under the lock of the people: who asks may still do so by what was
+// just read, of them and of the environment.
+func (s *Service) sharing(ctx context.Context, ns string, change func(d people.Directory, issuer string, at where) ([]string, error)) error {
+	if err := s.onlyHere(); err != nil {
+		return err
+	}
+	settings, err := s.settings()
+	if err != nil {
+		return err
+	}
+	k, err := s.keeper()
+	if err != nil {
+		return err
+	}
+	a, _ := ctx.Value(askedKey{}).(asked)
+	return s.held(func(d people.Directory) error {
+		return lifetime.Share(k, ns, func(n kube.Namespace) ([]string, error) {
+			at, err := environmentIn(n, ns)
+			if err != nil {
+				return nil, err
+			}
+			who := a.who
+			who.Actor = d.Actor(who.Key, settings.Issuer)
+			if err := allowed(who, a.route, at); err != nil {
+				return nil, err
+			}
+			return change(d, settings.Issuer, at)
+		})
+	})
+}

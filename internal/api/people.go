@@ -1,6 +1,6 @@
 package api
 
-// Who is let in, and the teams, for the global admins of the server.
+// Who is let in: up to global admins, and to the admins of a team about who asks for it.
 
 import (
 	"context"
@@ -91,7 +91,7 @@ func (s *Service) ofAPerson(r Route) Route {
 		}
 		key := req.PathValue("key")
 		c.there = func(context.Context) (where, string, error) {
-			var at where
+			at := where{person: true}
 			d, err := s.directory()
 			if err != nil {
 				return at, "", err
@@ -114,7 +114,7 @@ func (s *Service) ofAPerson(r Route) Route {
 	return r
 }
 
-var noSuchPerson = Problem{http.StatusNotFound, "there is no such person"}
+var noSuchPerson = Problem{http.StatusNotFound, people.NoSuchPerson}
 
 func (s *Service) waiting(ctx context.Context, _ None) ([]Applicant, error) {
 	return s.applicants(ctx, people.Directory.Waiting)
@@ -122,6 +122,24 @@ func (s *Service) waiting(ctx context.Context, _ None) ([]Applicant, error) {
 
 func (s *Service) others(ctx context.Context, _ None) ([]Applicant, error) {
 	return s.applicants(ctx, people.Directory.Others)
+}
+
+// theirs says whether who asks decides about this person: who waits, for a team of theirs; who doesn't, has a role in
+// one. Global admins see everybody.
+func theirs(ctx context.Context, d people.Directory, p people.Person) bool {
+	if can(ctx, people.RightGlobal, where{}) == nil {
+		return true
+	}
+	if p.State == people.Waiting {
+		return can(ctx, people.RightPeople, where{Spot: people.Spot{Team: d.Asked(p)}}) == nil
+	}
+	// Never by the team that they asked for: that of who was refused is no right of its admins.
+	for name, t := range d.Teams {
+		if t.Roles[p.Key]+t.Blocked[p.Key] != "" && can(ctx, people.RightPeople, where{Spot: people.Spot{Team: name}}) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // applicants are those of the provider that signs in now.
@@ -140,6 +158,9 @@ func (s *Service) applicants(ctx context.Context, of func(people.Directory, stri
 	asking, _ := ctx.Value(askedKey{}).(asked)
 	list := []Applicant{}
 	for _, p := range of(d, settings.Issuer, time.Now()) {
+		if !theirs(ctx, d, p) {
+			continue
+		}
 		a := Applicant{Key: p.Key, Name: p.Login, Number: p.Subject, State: p.State, Since: p.Asked, Admin: d.Admins[p.Key]}
 		if p.State != people.Waiting {
 			a.Since = p.Decided
@@ -195,7 +216,7 @@ func (s *Service) withoutAdmin(key string) []string {
 // decide makes a decision of who asks; noun is what it is called when it can't be written. It gives what the decision
 // didn't reach.
 func (s *Service) decide(ctx context.Context, in inPerson, action, team, noun string) (left []string, err error) {
-	err = s.global(ctx, noun, func(by, issuer string) error {
+	err = s.asAdmin(ctx, noun, func(by, issuer string) error {
 		err := s.People.Decide(people.Decision{Action: action, Key: in.Key, Login: in.Login, Team: team, By: by, Issuer: issuer}, time.Now())
 		left, err = keyStays("Their key for Kubernetes works for an hour at most", err)
 		return err
@@ -213,8 +234,8 @@ func keyStays(say string, err error) ([]string, error) {
 	return []string{say + ": kubectl -n " + people.Namespace + " delete serviceaccount " + stays.Account}, nil
 }
 
-// global makes what a global admin asks for, with their key and the provider that signs in now.
-func (s *Service) global(ctx context.Context, noun string, make func(by, issuer string) error) error {
+// asAdmin makes what an admin asks for, with their key and the provider that signs in now.
+func (s *Service) asAdmin(ctx context.Context, noun string, make func(by, issuer string) error) error {
 	if err := s.onlyHere(); err != nil {
 		return err
 	}
@@ -229,7 +250,13 @@ func (s *Service) global(ctx context.Context, noun string, make func(by, issuer 
 // written answers for a change of the people: why it isn't made, or only that it can't be written.
 func written(noun string, err error) error {
 	var denied people.Denial
+	var barred people.NoRight
+	var absent people.NoPerson
 	switch {
+	case errors.As(err, &barred): // who asks lost the right while the request came in
+		return Problem{http.StatusForbidden, err.Error()}
+	case errors.As(err, &absent):
+		return Problem{http.StatusNotFound, err.Error()}
 	case errors.As(err, &denied):
 		return Problem{http.StatusBadRequest, err.Error()}
 	case err != nil:

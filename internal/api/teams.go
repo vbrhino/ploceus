@@ -1,6 +1,6 @@
 package api
 
-// The teams of the server: whoever is in one sees it, and global admins change them.
+// The teams of the server: whoever is in one sees it. Global admins change them, and the admins of each who is in it.
 
 import (
 	"cmp"
@@ -64,11 +64,15 @@ func (s *Service) ofATeam(r Route) Route {
 		}
 		// The person is in the body, so the field that the log has of it says who.
 		name, person := req.PathValue("team"), c.detail
-		c.there = func(context.Context) (where, string, error) {
+		c.there = func(ctx context.Context) (where, string, error) {
 			at := where{Spot: people.Spot{Team: name}}
 			d, err := s.directory()
 			if err != nil {
 				return at, "", err
+			}
+			// Before whether the person is known: who decides about this team alone hears the same either way.
+			if r.Right == people.RightPeople && can(ctx, people.RightPeople, at) == nil && can(ctx, people.RightGlobal, at) != nil && !d.Teams[name].Has(person) {
+				return at, "", Problem{http.StatusNotFound, people.NotThere(name)}
 			}
 			if _, known := d.People[person]; !known && r.Action != people.Remove {
 				return at, "", noSuchPerson
@@ -121,14 +125,14 @@ func (s *Service) teams(ctx context.Context, _ None) ([]Team, error) {
 
 func (s *Service) changeTeam(action string) func(context.Context, inTeam) (Empty, error) {
 	return func(ctx context.Context, in inTeam) (Empty, error) {
-		return Empty{}, s.global(ctx, "change of the team", func(by, issuer string) error {
+		return Empty{}, s.asAdmin(ctx, "change of the team", func(by, issuer string) error {
 			return s.People.ChangeTeam(people.TeamChange{Action: action, Team: in.Team, Key: in.Person, Login: in.Login, By: by, Issuer: issuer}, time.Now())
 		})
 	}
 }
 
 func (s *Service) removeTeam(ctx context.Context, in inTeamName) (Empty, error) {
-	return Empty{}, s.global(ctx, "change of the team", func(by, issuer string) error {
+	return Empty{}, s.asAdmin(ctx, "change of the team", func(by, issuer string) error {
 		return s.People.ChangeTeam(people.TeamChange{Action: people.Remove, Team: in.Team, By: by, Issuer: issuer}, time.Now())
 	})
 }

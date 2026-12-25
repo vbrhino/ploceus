@@ -16,6 +16,7 @@ type Namespace struct {
 	Metadata struct {
 		Name              string
 		UID               string
+		ResourceVersion   string
 		Labels            map[string]string
 		Annotations       map[string]string
 		DeletionTimestamp *string

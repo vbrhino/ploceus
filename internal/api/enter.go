@@ -156,8 +156,9 @@ func logged(ctx context.Context, log Log, e audit.Entry, run func(context.Contex
 
 // where is the place of what a request is about.
 type where struct {
-	ns    string
-	owner string // the name on the label, for a refusal
+	ns     string
+	owner  string // the name on the label, for a refusal
+	person bool   // it is somebody who asks to be let in, not a team or an environment
 	people.Spot
 }
 
@@ -184,6 +185,10 @@ var allowed = func(who Person, row Route, at where) error {
 	if people.May(who.Actor, row.Right, at.Spot) {
 		return nil
 	}
+	// An admin of another team hears of somebody what they hear of a key that nobody has.
+	if row.Right == people.RightPeople && at.person && people.May(who.Actor, people.RightPeopleList, at.Spot) {
+		return noSuchPerson
+	}
 	return Problem{http.StatusForbidden, whyNot(row.Right, at)}
 }
 
@@ -198,6 +203,8 @@ func whyNot(right people.Right, at where) string {
 		return "only the owner of environment " + at.ns + " and the admins of team " + at.Team + " may do that"
 	case people.RightTimes:
 		return "only an admin of team " + at.Team + " decides whether environment " + at.ns + " is kept"
+	case people.RightPeople:
+		return people.OnlyAdminsOrTeam
 	case people.RightPeopleList:
 		return "only admins may see who is let in"
 	case people.RightNone:

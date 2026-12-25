@@ -47,8 +47,8 @@ func (s *Service) Routes() []Route {
 	}
 	onLaptop := func(r Route) Route { r.Laptop = true; return r }
 	open := func(who Access, r Route) Route { r.Who = who; return r }
-	decision := func(action, about string) Route {
-		return Route{Method: http.MethodPost, Path: "/api/people/{key}", Action: action, About: about, Changes: true, Right: people.RightGlobal}
+	decision := func(right people.Right, action, about string) Route {
+		return Route{Method: http.MethodPost, Path: "/api/people/{key}", Action: action, About: about, Changes: true, Right: right}
 	}
 	signing := func(path, about string) Route {
 		return Route{Method: http.MethodPost, Path: path, About: about, Right: people.RightOpen}
@@ -57,8 +57,8 @@ func (s *Service) Routes() []Route {
 	each := func(path, about string) Route {
 		return Route{Method: http.MethodPost, Path: path, About: about, Right: people.RightEach}
 	}
-	teamed := func(action, about string) Route {
-		return Route{Method: http.MethodPost, Path: "/api/teams/{team}", Action: action, About: about, Changes: true, Right: people.RightGlobal}
+	teamed := func(right people.Right, action, about string) Route {
+		return Route{Method: http.MethodPost, Path: "/api/teams/{team}", Action: action, About: about, Changes: true, Right: right}
 	}
 	rows := []Route{
 		route(open(Anybody, get(people.RightOpen, "/api/place", "Where this runs, and what works there")), s.place),
@@ -70,18 +70,18 @@ func (s *Service) Routes() []Route {
 		route(each("/api/key", "A key for Kubernetes that lasts an hour, for the session of a command line"), s.issueKey),
 		route(open(SignedIn, get(people.RightOpen, "/api/me", "Who is signed in")), s.me),
 		route(open(SignedIn, signing("/api/me", "Pick the team that you ask for, while you wait")), s.pickTeam),
-		route(get(people.RightGlobal, "/api/people", "Who waits to be let in, the longest first"), s.waiting),
-		route(get(people.RightGlobal, "/api/people/decided", "Who doesn't wait: approved, refused and blocked, by name"), s.others),
-		route(decision("approve", "Let in who waits or was refused"), s.approve),
-		route(decision("refuse", "Refuse who waits; they can ask again after 14 days"), s.refuse),
-		route(decision("block", "End the sessions of a person and let them in no more; confirm repeats their name"), s.block),
-		route(decision("unblock", "Let in who was blocked"), s.unblock),
+		route(get(people.RightPeopleList, "/api/people", "Who waits to be let in, the longest first; a team admin gets who waits for their teams"), s.waiting),
+		route(get(people.RightPeopleList, "/api/people/decided", "Who doesn't wait: approved, refused and blocked, by name; a team admin gets who has a role in their teams"), s.others),
+		route(decision(people.RightPeople, "approve", "Let in who waits or was refused; a team admin only who waits for their team"), s.approve),
+		route(decision(people.RightPeople, "refuse", "Refuse who waits; they can ask again after 14 days; a team admin only who waits for their team"), s.refuse),
+		route(decision(people.RightGlobal, "block", "End the sessions of a person and let them in no more; confirm repeats their name"), s.block),
+		route(decision(people.RightGlobal, "unblock", "Let in who was blocked"), s.unblock),
 		route(get(people.RightEach, "/api/teams", "The teams that you are in, with who is in them; a global admin gets every team"), s.teams),
-		route(teamed(people.Make, "Make a team, with its first admin"), s.changeTeam(people.Make)),
-		route(teamed(people.MakeAdmin, "Make somebody an admin of a team"), s.changeTeam(people.MakeAdmin)),
-		route(teamed(people.MakeMember, "Make somebody a member of a team"), s.changeTeam(people.MakeMember)),
-		route(teamed(people.Drop, "Take somebody out of a team"), s.changeTeam(people.Drop)),
-		route(teamed(people.Remove, "Remove a team that has no environments"), s.removeTeam),
+		route(teamed(people.RightGlobal, people.Make, "Make a team, with its first admin"), s.changeTeam(people.Make)),
+		route(teamed(people.RightPeople, people.MakeAdmin, "Make somebody an admin of a team; a team admin only who is in it"), s.changeTeam(people.MakeAdmin)),
+		route(teamed(people.RightPeople, people.MakeMember, "Make somebody a member of a team; a team admin only who is in it"), s.changeTeam(people.MakeMember)),
+		route(teamed(people.RightPeople, people.Drop, "Take somebody out of a team; a team admin only who is in it"), s.changeTeam(people.Drop)),
+		route(teamed(people.RightGlobal, people.Remove, "Remove a team that has no environments"), s.removeTeam),
 		route(get(people.RightEach, "/api/catalog", "Repositories that can be deployed"), s.catalog),
 		route(onLaptop(get(people.RightEach, "/api/branches", "Branches of a repository")), s.branches),
 		route(get(people.RightEach, "/api/environments", "The environments that you may see"), s.environments),
@@ -102,6 +102,8 @@ func (s *Service) Routes() []Route {
 		route(post(people.RightChange, "destroy", "Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job"), s.destroy),
 		route(post(people.RightChange, "cancel", "Stop a deploy or a removal that runs, after the step it is in, or one that waits"), s.cancel),
 		route(post(people.RightOwn, "delete", "Delete the environment; confirm repeats its name"), s.remove),
+		route(post(people.RightOwn, "share", "Let somebody of its team change the environment"), s.share),
+		route(post(people.RightOwn, "unshare", "Take that back; the answer says what goes on"), s.unshare),
 		route(get(people.RightEach, "/api/jobs", "Deploys and removals that go on, and the last ones that ended: those started here, on the server those of the environments that you may see"), s.listJobs),
 		route(get(people.RightEach, "/api/jobs/{id}", "Output of one job from a position on"), s.jobLog),
 	}
@@ -286,6 +288,7 @@ type Listed struct {
 	Team   string   `json:"team,omitempty" doc:"on the server"`
 	May    []string `json:"may,omitzero" doc:"on the server: of change, own and times what who asks may; empty: they may only look"`
 	Shared []Sharer `json:"shared,omitempty" doc:"with whom it is shared, for who may delete it"`
+	Person string   `json:"person,omitempty" doc:"the key of its owner, for who may delete it"`
 }
 
 // Sharer is somebody whom an environment is shared with.
@@ -310,10 +313,7 @@ func (s *Service) environments(ctx context.Context, _ None) ([]Listed, error) {
 		}
 		return list, err
 	})
-	if errors.Is(err, errSomeUnread) && can(ctx, people.RightGlobal, where{}) != nil {
-		err = nil
-	}
-	list := []Listed{}
+	list, unread := []Listed{}, false
 	for _, e := range all {
 		at := where{ns: e.Name, owner: e.Owner, Spot: people.SpotOf(e.PersonLabel, e.TeamLabel, e.SharedWith)}
 		if can(ctx, people.RightSee, at) != nil {
@@ -325,7 +325,11 @@ func (s *Service) environments(ctx context.Context, _ None) ([]Listed, error) {
 				return nil, wrong
 			}
 		}
-		list = append(list, listed)
+		list, unread = append(list, listed), unread || e.Unread
+	}
+	// Who sees none of what couldn't be read isn't told, but global admins: they look after all of it.
+	if errors.Is(err, errSomeUnread) && !unread && can(ctx, people.RightGlobal, where{}) != nil {
+		err = nil
 	}
 	return list, err
 }
@@ -341,8 +345,12 @@ func (s *Service) mayWith(ctx context.Context, e *Listed, at where) error {
 			e.May = append(e.May, r.name)
 		}
 	}
+	owns := can(ctx, people.RightOwn, at) == nil
+	if owns {
+		e.Person = at.Person
+	}
 	var err error
-	if len(at.Shared) > 0 && can(ctx, people.RightOwn, at) == nil {
+	if owns && len(at.Shared) > 0 {
 		var d people.Directory
 		d, err = s.directory()
 		for _, key := range at.Shared {
