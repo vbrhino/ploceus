@@ -12,11 +12,11 @@ From a tool for one developer to a platform that a whole organisation shares. No
 
 | Stage | Result | For whom |
 |:---|:---|:---|
-| **Today** | Environments that sleep, wake in a queue and clean up; a service on your laptop; failures that explain themselves; an MCP server | One developer, a local cluster, and coding agents on that laptop |
+| **Today** | Environments that sleep, wake in a queue and clean up; a service on your laptop; failures that explain themselves; an MCP server. A server in the cluster that deploys, with sign-in, approval, teams and roles, and an audit log | Developers on one local cluster, and coding agents on a laptop. Signing in works with a stand-in for GitHub |
 | **1. Solid ground** (done) | Code with clear borders, no needless waiting, failures that explain themselves, and an MCP server that agents work with fluently | Contributors, and coding agents on a laptop |
-| **2. In the cluster** | One installation with one address, on any cluster | A small team that trusts each other |
-| **3. Login, teams and admins** | Everybody signs in, is approved, and can do only what the role allows | An organisation with several teams |
-| **4. Every day** | Fast, for a price that an admin sets; works from an IDE, syncs files, grows the cluster when needed | Developers who use it all day |
+| **2. In the cluster** (partly) | One installation with one address, on any cluster | A small team that trusts each other |
+| **3. Login, teams and admins** (partly) | Everybody signs in, is approved, and can do only what the role allows | An organisation with several teams |
+| **4. Every day** (partly) | Fast, for a price that an admin sets; works from an IDE, syncs files, grows the cluster when needed | Developers who use it all day |
 | **5. Automation** | Environments for pull requests, tests and agents | CI, and coding agents anywhere |
 
 ## How it fits together
@@ -57,7 +57,7 @@ flowchart LR
 
 ## The stages in steps
 
-Every step is one pull request, works by itself and leaves the end-to-end checks green.
+Every step works by itself and leaves the end-to-end checks green. In stages 2 to 4, "Now" says what is true: ✓ it works and is checked, ◐ a part does, – not begun.
 
 ### 1. Solid ground
 
@@ -105,30 +105,30 @@ Done: all of it is in what Ploceus does today.
 
 **2.1 A server** · [#8](https://github.com/vbrhino/ploceus/issues/8)
 
-| Step | What | Needs |
-|:---|:---|:---|
-| 2.1.1 | Describe the API that UI, command line and agents share | 1.1 |
-| 2.1.2 | Split what needs a laptop from what doesn't | 2.1.1 |
-| 2.1.3 | Run the server in the cluster, reachable from inside only, with the least permissions | 2.1.2 |
-| 2.1.4 | Audit log: who did what, where and when | 2.1.3 |
+| Step | What | Needs | Now |
+|:---|:---|:---|:---|
+| 2.1.1 | Describe the API that UI, command line and agents share | 1.1 | ✓ [docs/api.md](docs/api.md) |
+| 2.1.2 | Split what needs a laptop from what doesn't | 2.1.1 | ✓ |
+| 2.1.3 | Run the server in the cluster, reachable from inside only, with the least permissions | 2.1.2 | ✓ |
+| 2.1.4 | Audit log: who did what, where and when | 2.1.3 | ✓ |
 
 **2.2 Build and deploy as a job** · [#9](https://github.com/vbrhino/ploceus/issues/9)
 
-| Step | What | Needs |
-|:---|:---|:---|
-| 2.2.1 | Fetch a repository at a commit, with read-only access | 2.1.3 |
-| 2.2.2 | Run the deploy commands in a job that has the rights of one environment | 2.2.1 |
-| 2.2.3 | Follow and cancel a deploy; it goes on when the browser closes | 2.2.2, 1.2.1 |
+| Step | What | Needs | Now |
+|:---|:---|:---|:---|
+| 2.2.1 | Fetch a repository at a commit, with read-only access | 2.1.3 | ✓ |
+| 2.2.2 | Run the deploy commands in a job that has the rights of one environment | 2.2.1 | ✓ |
+| 2.2.3 | Follow and cancel a deploy; it goes on when the browser closes | 2.2.2, 1.2.1 | ✓ |
 
 **2.3 Install anywhere** · [#10](https://github.com/vbrhino/ploceus/issues/10)
 
-| Step | What | Needs |
-|:---|:---|:---|
-| 2.3.1 | Signed images and binaries from CI | |
-| 2.3.2 | A Helm chart with settings for domain, storage, registry and certificates | 2.1.3, 2.3.1 |
-| 2.3.3 | Allow clusters that aren't local, by an explicit choice | 2.3.2, 3.1 |
-| 2.3.4 | Checks on several Kubernetes versions, and for upgrades | 2.3.2 |
-| 2.3.5 | First stable release | 2.3.3, 2.3.4, 3.3 |
+| Step | What | Needs | Now |
+|:---|:---|:---|:---|
+| 2.3.1 | Signed images and binaries from CI | | ◐ The workflow is there; there is no release yet |
+| 2.3.2 | A Helm chart with settings for domain, storage, registry and certificates | 2.1.3, 2.3.1 | ✓ From a checkout; the chart isn't published |
+| 2.3.3 | Allow clusters that aren't local, by an explicit choice | 2.3.2, 3.1 | ◐ The chart installs on other clusters; the command line refuses them |
+| 2.3.4 | Checks on several Kubernetes versions, and for upgrades | 2.3.2 | ✓ The oldest and the newest version, and an upgrade |
+| 2.3.5 | First stable release | 2.3.3, 2.3.4, 3.3 | – |
 
 ### 3. Login, teams and admins
 
@@ -140,14 +140,14 @@ sign in with GitHub ──► waiting ──► approved ──► member of a t
 
 **3.1 Login and approval** · [#11](https://github.com/vbrhino/ploceus/issues/11)
 
-| Step | What | Needs |
-|:---|:---|:---|
-| 3.1.1 | People as objects in the cluster; the first global admin is named at installation | 2.1.3 |
-| 3.1.2 | Sign in with any GitHub account, without access to its repositories | 3.1.1 |
-| 3.1.3 | A new person waits and sees nothing until an admin approves | 3.1.2 |
-| 3.1.4 | Refuse, block and expire; a block works at once | 3.1.3 |
-| 3.1.5 | `ploceus login`, with short-lived credentials instead of a file | 3.1.3 |
-| 3.1.6 | Other providers that speak OpenID Connect | 3.1.3 |
+| Step | What | Needs | Now |
+|:---|:---|:---|:---|
+| 3.1.1 | People as objects in the cluster; the first global admin is named at installation | 2.1.3 | ✓ |
+| 3.1.2 | Sign in with any GitHub account, without access to its repositories | 3.1.1 | ◐ Works with a stand-in; not tried with GitHub itself |
+| 3.1.3 | A new person waits and sees nothing until an admin approves | 3.1.2 | ✓ |
+| 3.1.4 | Refuse, block and expire; a block works at once | 3.1.3 | ◐ Built; not finished |
+| 3.1.5 | `ploceus login`, with short-lived credentials instead of a file | 3.1.3 | ✓ |
+| 3.1.6 | Other providers that speak OpenID Connect | 3.1.3 | ◐ Works with a stand-in; not tried with a real provider |
 
 **3.2 Teams and roles** · [#12](https://github.com/vbrhino/ploceus/issues/12)
 
@@ -161,56 +161,56 @@ sign in with GitHub ──► waiting ──► approved ──► member of a t
 | Create teams, appoint global admins | | | ✓ |
 | Shared infra and the settings of Ploceus | | | ✓ |
 
-| Step | What | Needs |
-|:---|:---|:---|
-| 3.2.1 | Teams, with one or more admins each; an environment belongs to a person and a team | 3.1.1 |
-| 3.2.2 | The table above, checked in one place in the server | 3.2.1, 3.1.3 |
-| 3.2.3 | The same rights in Kubernetes itself, so that nobody gets around the server | 3.2.2, 3.1.5 |
-| 3.2.4 | Global admins add and remove each other; one always remains | 3.2.2 |
-| 3.2.5 | Limits per team: memory, environments, sleep and deletion | 3.2.2 |
-| 3.2.6 | What happens with environments when somebody leaves | 3.2.2 |
+| Step | What | Needs | Now |
+|:---|:---|:---|:---|
+| 3.2.1 | Teams, with one or more admins each; an environment belongs to a person and a team | 3.1.1 | ✓ |
+| 3.2.2 | The table above, checked in one place in the server | 3.2.1, 3.1.3 | ◐ All but shared infra, and times within the global limits |
+| 3.2.3 | The same rights in Kubernetes itself, so that nobody gets around the server | 3.2.2, 3.1.5 | ✓ |
+| 3.2.4 | Global admins add and remove each other; one always remains | 3.2.2 | ✓ |
+| 3.2.5 | Limits per team: memory, environments, sleep and deletion | 3.2.2 | ◐ The number of environments, through the API |
+| 3.2.6 | What happens with environments when somebody leaves | 3.2.2 | ✓ An admin gives them to somebody else, or they expire |
 
 **3.3 Admin interface** · [#13](https://github.com/vbrhino/ploceus/issues/13)
 
-| Step | What | Needs |
-|:---|:---|:---|
-| 3.3.1 | Requests: approve or refuse, with a notice when somebody waits | 3.2.2 |
-| 3.3.2 | People, teams and roles | 3.3.1 |
-| 3.3.3 | Environments per team: use, age, date of deletion | 3.2.2 |
-| 3.3.4 | Settings for sleep, deletion and limits | 3.2.5 |
-| 3.3.5 | The audit log | 2.1.4 |
+| Step | What | Needs | Now |
+|:---|:---|:---|:---|
+| 3.3.1 | Requests: approve or refuse, with a notice when somebody waits | 3.2.2 | ✓ |
+| 3.3.2 | People, teams and roles | 3.3.1 | ◐ Most of it; adding somebody by name is on the command line |
+| 3.3.3 | Environments per team: use, age, date of deletion | 3.2.2 | ◐ How many each team has |
+| 3.3.4 | Settings for sleep, deletion and limits | 3.2.5 | – |
+| 3.3.5 | The audit log | 2.1.4 | – |
 
 ### 4. Every day
 
-| Step | What | Needs |
-|:---|:---|:---|
-| 4.1 · [#14](https://github.com/vbrhino/ploceus/issues/14) | Replace a service from an IDE, with a debugger | 1.1 |
-| 4.2 · [#15](https://github.com/vbrhino/ploceus/issues/15) | The queue asks an autoscaler for a node; a load test with fifty environments | 1.1 |
-| 4.3 · [#16](https://github.com/vbrhino/ploceus/issues/16) | Sync files to a container in the cluster, for what can't run on a laptop | 4.1 |
-| 4.4 · [#17](https://github.com/vbrhino/ploceus/issues/17) | Opening the address of a sleeping service wakes it | 2.1 |
+| Step | What | Needs | Now |
+|:---|:---|:---|:---|
+| 4.1 · [#14](https://github.com/vbrhino/ploceus/issues/14) | Replace a service from an IDE, with a debugger | 1.1 | ◐ A service that an IDE starts takes the traffic; not tried with a debugger |
+| 4.2 · [#15](https://github.com/vbrhino/ploceus/issues/15) | The queue asks an autoscaler for a node; a load test with fifty environments | 1.1 | ◐ It asks, up to a maximum, and the load test is there; it doesn't see by itself whether there is an autoscaler |
+| 4.3 · [#16](https://github.com/vbrhino/ploceus/issues/16) | Sync files to a container in the cluster, for what can't run on a laptop | 4.1 | – |
+| 4.4 · [#17](https://github.com/vbrhino/ploceus/issues/17) | Opening the address of a sleeping service wakes it | 2.1 | – |
 
 **4.5 Faster, for a price that an admin sets** · [#24](https://github.com/vbrhino/ploceus/issues/24)
 
 Off by default. The UI shows what each option costs and saves. When a node gets full, these give way first.
 
-| Step | What | Costs | Needs |
-|:---|:---|:---|:---|
-| 4.5.1 | Pull images to the nodes beforehand | disk | 1.4.1 |
-| 4.5.2 | Light sleep: chosen infra stays awake longer than the services | memory | 1.4.3 |
-| 4.5.3 | Extra CPU while a service starts | a short peak | 1.4.1 |
-| 4.5.4 | Spares: environments with infra ready, handed out on request | memory and volumes | 4.2, 3.2.5 |
-| 4.5.5 | Price and gain of every option, from measurements | | 4.5.1 |
+| Step | What | Costs | Needs | Now |
+|:---|:---|:---|:---|:---|
+| 4.5.1 | Pull images to the nodes beforehand | disk | 1.4.1 | – |
+| 4.5.2 | Light sleep: chosen infra stays awake longer than the services | memory | 1.4.3 | – |
+| 4.5.3 | Extra CPU while a service starts | a short peak | 1.4.1 | – |
+| 4.5.4 | Spares: environments with infra ready, handed out on request | memory and volumes | 4.2, 3.2.5 | – |
+| 4.5.5 | Price and gain of every option, from measurements | | 4.5.1 | – |
 
 **4.6 Small things that help** · [#25](https://github.com/vbrhino/ploceus/issues/25)
 
-| Step | What | Needs |
-|:---|:---|:---|
-| 4.6.1 | Wake before work: at a set hour, spread by the queue | |
-| 4.6.2 | Compare two environments: commits, infra and which variables differ | |
-| 4.6.3 | A message in a chat for a deletion, a failed deploy or a request | 1.2.1 |
-| 4.6.4 | What sleeping saves, per team and over time | |
-| 4.6.5 | A button "Open in Ploceus" for the README of a repository | 2.1.3 |
-| 4.6.6 | Variables per person and per team | 3.2.1 |
+| Step | What | Needs | Now |
+|:---|:---|:---|:---|
+| 4.6.1 | Wake before work: at a set hour, spread by the queue | | – |
+| 4.6.2 | Compare two environments: commits, infra and which variables differ | | ✓ |
+| 4.6.3 | A message in a chat for a deletion, a failed deploy or a request | 1.2.1 | – |
+| 4.6.4 | What sleeping saves, per team and over time | | – |
+| 4.6.5 | A button "Open in Ploceus" for the README of a repository | 2.1.3 | – |
+| 4.6.6 | Variables per person and per team | 3.2.1 | – |
 
 ### 5. Automation
 
