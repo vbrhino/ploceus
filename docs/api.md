@@ -55,6 +55,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/environments/{ns}` | `cancel` | path `ns`; body `job` | empty object | changes, shared with them | Stop a deploy or a removal that runs, after the step it is in, or one that waits |
 | `POST /api/environments/{ns}` | `delete` | path `ns`; body `confirm` | [Output](#output) | changes, owner | Delete the environment; confirm repeats its name |
 | `POST /api/environments/{ns}` | `clean` | path `ns`; body `confirm` | [Output](#output) | changes, owner | Stop everything in it and end all its keys, so that it can be opened anew; volumes stay. confirm repeats its name |
+| `POST /api/environments/{ns}` | `give` | path `ns`; body `confirm`, `person`, `login`, `team` | [Output](#output) | changes, global admin | Clean up an environment and give it to a person and a team of theirs; volumes stay. confirm repeats its name |
 | `POST /api/environments/{ns}` | `open` | path `ns` | [Output](#output) | changes, owner | Open an environment that is clean; a team admin takes over one whose owner left |
 | `POST /api/environments/{ns}` | `share` | path `ns`; body `person`, `login` | empty object | changes, owner | Let somebody of its team change the environment |
 | `POST /api/environments/{ns}` | `unshare` | path `ns`; body `person`, `login` (may be left out) | [Unshared](#unshared) | changes, owner | Take that back; the answer says what goes on |

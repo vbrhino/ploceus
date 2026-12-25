@@ -4,6 +4,7 @@ package clean
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
@@ -50,7 +51,7 @@ func Again(k kube.Cluster, n kube.Namespace) error {
 	return patch(k, n, map[string]any{kube.ClosedLabel: kube.Cleaning}, map[string]any{kube.SettlingNote: nil})
 }
 
-// Holder is who takes over an environment whose owner left: the key and the name to show.
+// Holder is who takes over an environment: the key and the name to show.
 type Holder struct{ Person, Owner string }
 
 // Open takes the label and the notes off the Namespace as it was read, in one write, with its new owner when there is
@@ -64,4 +65,21 @@ func Open(k kube.Cluster, n kube.Namespace, takes *Holder) error {
 		labels[kube.PersonLabel], labels[kube.OwnerLabel], notes[kube.SharedAnnotation] = takes.Person, takes.Owner, nil
 	}
 	return write(k, n, labels, notes)
+}
+
+// Give writes on a closed Namespace, as it was read, whose it is from here: that person in that team, shared with nobody;
+// kube.ErrChanged when it changed meanwhile.
+func Give(k kube.Cluster, n kube.Namespace, to Holder, team string) error {
+	return write(k, n, map[string]any{kube.PersonLabel: to.Person, kube.TeamLabel: team, kube.OwnerLabel: to.Owner},
+		map[string]any{kube.SharedAnnotation: nil})
+}
+
+// Reachable says whether the server has its binding in the environment. Without it nothing there can be cleaned up.
+func Reachable(k kube.Cluster, ns string) (bool, error) {
+	var o Object
+	err := k.In(ns).Get(&o, "rolebinding", binding)
+	if err != nil && strings.Contains(err.Error(), "NotFound") {
+		return false, nil
+	}
+	return err == nil && serversOwn(o), err
 }

@@ -83,7 +83,8 @@ type Holder struct {
 }
 
 // Claim makes the Namespace of an environment of the server, or finds the one that this holder may finish. The server
-// writes it once, with kubectl create: of two at once one gets it, and person, team and times never change after.
+// writes it once, with kubectl create: of two at once one gets it. The times never change
+// after; person and team only when a global admin gives it away.
 func Claim(k kube.Cluster, ns string, h Holder) (kube.Namespace, error) {
 	var n kube.Namespace
 	if !kube.EnvironmentName(ns) || h.Person == "" || h.Team == "" {

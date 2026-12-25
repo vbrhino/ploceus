@@ -27,8 +27,9 @@ func binding(t *testing.T, d people.Directory, alpha string) (s *Service, calls 
 		`*"-n ploceus-people patch configmap "*|*"-n ploceus-people create -f -"*|*"-n ploceus-people delete --raw"*) cat >/dev/null; if [ -e "$PLOCEUS_HOME/after" ]; then cp "$PLOCEUS_HOME/after" "$PLOCEUS_HOME/people"; fi;;`,
 		`*"get -o json namespaces -l ploceus.dev/team=red"*) echo '{"items":[]}';;`,
 		`*"get -o json rolebindings --all-namespaces"*) if [ -e "$PLOCEUS_HOME/nobindings" ]; then echo 'error: the server is away' >&2; exit 1; fi; cat "$PLOCEUS_HOME/bindings" 2>/dev/null || echo '{"items":[]}';;`,
+		servers,
 		`*"get -o json rolebinding ploceus-people"*) echo 'Error from server (NotFound): rolebindings not found' >&2; exit 1;;`,
-		`*"patch namespace alpha"*) cat "$PLOCEUS_HOME/alphaAfter" > "$PLOCEUS_HOME/alpha";;`,
+		`*"patch namespace alpha"*) if [ -e "$PLOCEUS_HOME/once" ]; then if [ -e "$PLOCEUS_HOME/patched" ]; then echo 'error: the server is away' >&2; exit 1; fi; : > "$PLOCEUS_HOME/patched"; fi; cat "$PLOCEUS_HOME/alphaAfter" > "$PLOCEUS_HOME/alpha";;`,
 		`*"create -f -"*|*"patch rolebinding "*|*"rolebindings/ploceus-people -f -"*) doc=$(cat); if [ -e "$PLOCEUS_HOME/stuck" ]; then echo 'error: the server is away' >&2; exit 1; fi; case "$doc" in *'"kind":"Namespace"'*|*'kind: Namespace'*) cat "$PLOCEUS_HOME/alphaAfter" > "$PLOCEUS_HOME/alpha";; *) printf '%s %s\n' "$*" "$doc" >> "$PLOCEUS_HOME/made";; esac;;`)
 	put(t, "people", storedAs(t, d))
 	put(t, "alpha", alpha)
@@ -140,6 +141,8 @@ func TestEveryChangeOfARightWritesTheBindings(t *testing.T) {
 		}, alpha: open, had: all, role: "global", path: "/api/teams/red", body: member("make", "member"), want: []string{"admin", "global", "member", "owner", "shared"}},
 		"clean up": {alpha: closedAs("", keys["owner"]), alphaAfter: closedAs("cleaning", keys["owner"]), had: all, role: "owner", path: environment,
 			body: `{"action":"clean","confirm":"alpha"}`},
+		"give": {alpha: closedAs("", keys["owner"]), alphaAfter: closedAs("cleaning", keys["owner"]), had: all, role: "global", path: environment,
+			body: member("give", "member")[:len(member("give", "member"))-1] + `,"team":"blue","confirm":"alpha"}`},
 		"open": {alpha: closedAs("clean", keys["owner"]), alphaAfter: closedAs("", keys["owner"]), role: "owner", path: environment,
 			body: `{"action":"open"}`, want: all},
 		"create": {alphaAfter: open, role: "owner", path: environment, body: `{"action":"create","team":"blue"}`, want: all},
@@ -217,6 +220,8 @@ func TestALossThatIsNotInKubernetesIsNamed(t *testing.T) {
 			"Kubernetes still lets them change alpha: the server keeps trying to take that away"},
 		"clean up": {"owner", environment, `{"action":"clean","confirm":"alpha"}`, closedAs("cleaning", keys["owner"]), nil,
 			"Kubernetes still lets people change it: the server keeps trying to take that away"},
+		"give": {"global", environment, `{"action":"give","person":"` + keys["member"] + `","login":"member","team":"blue","confirm":"alpha"}`,
+			closedAs("cleaning", keys["owner"]), nil, "Kubernetes still lets people change it: the server keeps trying to take that away"},
 		"share": {"owner", environment, `{"action":"share","person":"` + keys["member"] + `","login":"member"}`,
 			alphaNow(keys["owner"], "blue", keys["shared"]+","+keys["member"]), nil, ""},
 	}

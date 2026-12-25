@@ -365,6 +365,7 @@ ploceus audit -n demo --since 7d     # one environment, the last week
 | making an environment, approving, a change of a team | the one that the request names |
 | refusing or blocking who waits or was refused | the one they asked for |
 | anything else about an environment | the one on its label |
+| giving an environment to somebody | the one that it had, never the one that it goes to; the entry names the person and that team |
 
 - An entry has no team when there is none: about an environment from before, a first request, somebody who picked no team, somebody who is approved, who can be in several, and the entry that counts refusals.
 - The name is the one somebody signed in with. An entry that says `(not checked)` holds a name that nobody checked.
@@ -527,9 +528,11 @@ On the server, in an environment of a person and a team:
 | Delete it, or [share](#environments-of-a-person-and-a-team) it | no | no | yes | yes | nobody |
 | [Clean it up](#clean-up-an-environment) and open it | no | no | yes | yes | nobody |
 | Never sleep or delete it, and undo that | no | no | no | yes | nobody |
+| [Give it](#give-an-environment-to-somebody) to somebody | no | no | no | no | nobody |
 
 - The owner is the person on its label, and only while they have a role in its team.
 - Somebody without a role in the team sees nothing of it: the page and the API answer as for one that isn't there.
+- Only a global admin gives an environment to somebody.
 - A global admin may do all of this in every environment, but for opening one after a clean-up whose owner is blocked or out of the team: that takes an admin of the team. An environment without a person or a team is for global admins only.
 - A member who owns an environment can't keep it for ever: ask an admin of the team.
 - [`GET /api/teams`](api.md) answers with the teams that you are in, and tells who is blocked there to admins of that team and to global admins. The page shows "Teams" to global admins only.
@@ -812,6 +815,24 @@ For an environment that somebody else could change, such as after a key got out 
 - One that a cluster admin closed can be cleaned up too. A value that Ploceus doesn't write, such as `true`, isn't opened by it: clean it up first, or ask a cluster admin.
 - An announced deletion is off, and the idle time starts again. Without a decision it expires as every other; one that is kept for ever waits.
 - An environment of which the binding `ploceus-server` is gone, or gives another role or more than the server, is never clean. The page says which commands a cluster admin runs to replace it.
+
+### Give an environment to somebody
+
+For one that has no person, such as one that `ploceus env create` made, or that is of somebody else or another team. A global admin chooses "Give to somebody" on the page of the server, then a team and somebody who has a role in it, and types the name. The page shows an environment without a person as "Not given to anybody". Nobody has to give one: it goes on as it is.
+
+The question first names the Deployments, StatefulSets and Jobs that run there, the infra, the repositories to deploy again and the volumes. Anything else that runs there, such as a CronJob, a DaemonSet or a pod of its own, isn't named and is deleted too. Then:
+
+1. It is [cleaned up](#clean-up-an-environment): everything in it stops and every key of before ends, also those in files of `ploceus env create`.
+2. It gets the person, the team and the owner's name of the new one, and is shared with nobody.
+3. Once it is clean, the new owner or an admin of the team chooses "Open" and deploys again.
+
+- **Volumes stay with what is in them, and the new owner can read that.** So do Services, network policies, ConfigMaps and Secrets.
+- An announced deletion is off and the idle time starts again, also when it was clean already.
+- Whether it is kept, whether it sleeps and times of its own stay as they are.
+- A global admin without a role in the team can't get it, nor can who waits or is blocked. To whom has it in that team already it can't be given: that is "Clean up".
+- One that is being cleaned up or is clean can be given. One that a cluster admin closed can't: a cluster admin opens it first.
+- When the server stops between 1 and 2, or the second write fails, it is closed and still of who had it, and the answer says so: give it again.
+- Without the binding `ploceus-server` the server can't clean it up: the refusal says what a cluster admin runs, and nothing is changed.
 
 ### Cleaned up by itself
 

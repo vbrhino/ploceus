@@ -705,7 +705,7 @@ const spot = {}, shown_ = () => ({ dataset: {}, children: [], contains: () => fa
 const rights = vm.createContext({ state: {}, last: () => "a", el: element, button: (textContent, _, onclick, props = {}) => ({ textContent, ...props, children: [] }),
   $: id => id === "menu" ? null : spot[id] ||= shown_(), document: { addEventListener() {} }, setTimeout: () => 0, guarded: f => f, dot: () => "", badge: () => "",
   deployLogs: async () => {}, workloadLogs: async () => {}, searchBox: () => element("div"), panelHead: () => element("div") });
-vm.runInContext(piece("const later =", "function route(") + piece("const deployAway", "const last =") + piece("/* Model", "/* Namespace page */") +
+vm.runInContext(piece("const later =", "function route(") + piece("const deployAway", "const last =") + piece("const isAdmin", "const leadsATeam") + piece("/* Model", "/* Namespace page */") +
   piece("function drawActions", "// An environment that the server may not") + piece("function drawHead(", "function drawTree(") + piece("function toggleMenu(", "async function showText") + piece("const repoRow", "function deploySheet(") +
   "const panels = {" + piece("  catalog() {", "  local() {") + "};", rights);
 const part_ = (name, repo, more) => ({ kind: "Deployment", name, repo, wanted: 1, ready: 1, trouble: { state: "", reason: "" }, ...more });
@@ -794,6 +794,55 @@ dialogs.length = 0;
 await vm.runInContext('cleanUpOf("other")', rights);
 assert.equal(asked_view, "other");
 assert.match(dialogs[0], /Clean up other\?.*Deploy again afterwards: shop\./);
+// Catches: giving offered to who is no global admin, on a laptop or where a cluster admin closed, and an environment
+// without a person that doesn't say so or has no button on the page itself.
+const giving = (env, me = { admin: true }, cluster = true) => {
+  Object.assign(rights.state, { me });
+  const said = shownFor(env, cluster).split("|");
+  rights.state.me = undefined;
+  return [said.includes("Not given to anybody"), said.filter(t => t === "Give to somebody").length];
+};
+const owned = { person: "p", team: "blue" };
+assert.deepEqual(giving({}), [true, 2]);
+assert.deepEqual(giving(owned), [false, 1]);
+assert.deepEqual(giving({ ...owned, closed: true, cleanup: "clean" }), [false, 1]);
+assert.deepEqual(giving({ closed: true }), [true, 0]);
+assert.deepEqual(giving({}, { admin: false }), [false, 0]);
+assert.deepEqual(giving({}, { admin: true }, false), [false, 0]);
+// Catches: a question that leaves out what stops, what is installed or deployed again, who reads the volumes or that
+// some of it couldn't be read; who has it offered it again, or somebody blocked; and another account or team sent than
+// the one that was picked.
+const questions = [], given = [];
+const teamsList = [{ name: "blue", members: [{ key: "p", name: "olga" }, { key: "q", name: "quin" }, { key: "b", name: "bo", blocked: true }] }, { name: "red", members: [{ key: "r", name: "rex" }] }, { name: "green", members: [] }];
+const there = { repos: { shop: {}, hidden: {} }, infra: { components: ["postgres"] }, workloads: [{ name: "shop-web", kind: "Deployment" }, { name: "postgres", kind: "StatefulSet", infra: true }, { name: "data-db-0", kind: "PersistentVolumeClaim" }] };
+let unreadable = false;
+Object.assign(rights, { guarded: f => f, fail: () => {}, act: async (ns, body) => given.push([ns, body]), dialog: (title, submit, onsubmit, ...content) => questions.push({ submit, onsubmit, content: content.flat().filter(Boolean) }),
+  api: async path => { if (path === "teams") return teamsList; if (unreadable) throw new Error("the server may not look"); return there; } });
+Object.assign(rights.state, { items: [{ name: "shop" }], envs: [{ name: "a", person: "p", team: "blue", cleaned: ["mail"] }] });
+rights.state.items.push({ name: "mail" });
+await vm.runInContext('giveDialog("a")', rights);
+const question = questions[0].content.flatMap(texts).join("|");
+for (const said of [/all keys of before end/, /shared with nobody/, /Stops: shop-web\./, /such as a CronJob, a DaemonSet or a pod of its own, isn't named here and is deleted too/, /installed again with a deploy: postgres\./, /Deploy again afterwards: mail, shop\./, /1 to deploy again that isn't in the catalog/,
+  /new owner can read that: data-db-0\./, /ConfigMaps and Secrets stay/, /Type a to confirm/]) assert.match(question, said);
+const all_ = e => [e, ...(e.children || []).flatMap(all_)];
+const [teamBox, personBox, typedBox] = questions[0].content.flatMap(all_).filter(e => e.required);
+assert.deepEqual([teamBox.children.map(o => o.value), personBox.children.map(o => o.value)], [["blue", "red"], ["q"]]);
+Object.assign(teamBox, { value: "red" });
+teamBox.onchange();
+assert.deepEqual(personBox.children.map(o => o.value), ["r"]);
+Object.assign(personBox, { value: "r" });
+Object.assign(typedBox, { value: "typed" }); // the server compares it with the name
+await questions[0].onsubmit();
+assert.deepEqual(JSON.parse(JSON.stringify(given)), [["a", { action: "give", person: "r", login: "rex", team: "red", confirm: "typed" }]]);
+unreadable = true;
+await vm.runInContext('giveDialog("a")', rights);
+assert.match(questions[1].content.flatMap(texts).join("|"), /can't be read, so its workloads, infra, volumes and repositories to deploy again may not be named here: the server may not look/);
+assert(questions[1].submit, "it can still be given");
+// Catches: a question that says nothing runs, or names nothing else that goes, where only infra is read.
+unreadable = false;
+there.workloads = [{ name: "postgres", kind: "StatefulSet", infra: true }];
+await vm.runInContext('giveDialog("a")', rights);
+assert.match(questions[2].content.flatMap(texts).join("|"), /Besides infra, no Deployment, StatefulSet or Job is there now\.\|Anything else that runs there, such as a CronJob/);
 // Catches: the dialog that a question opens, such as the answer to a taken back share, closed by the one who opened it.
 const order = [], forms = [];
 const boxed = vm.createContext({ el: (tag, props) => (tag === "form" && forms.push(props), props), button: () => ({}), guarded: f => f,

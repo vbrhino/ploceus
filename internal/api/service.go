@@ -113,6 +113,7 @@ func (s *Service) Routes() []Route {
 		route(post(people.RightChange, "cancel", "Stop a deploy or a removal that runs, after the step it is in, or one that waits"), s.cancel),
 		route(post(people.RightOwn, "delete", "Delete the environment; confirm repeats its name"), s.remove),
 		route(post(people.RightOwn, "clean", "Stop everything in it and end all its keys, so that it can be opened anew; volumes stay. confirm repeats its name"), s.cleanUp),
+		toTeam(s.namedAsKnown(route(post(people.RightGlobal, "give", "Clean up an environment and give it to a person and a team of theirs; volumes stay. confirm repeats its name"), s.give))),
 		route(post(people.RightOwn, "open", "Open an environment that is clean; a team admin takes over one whose owner left"), s.open),
 		route(post(people.RightOwn, "share", "Let somebody of its team change the environment"), s.share),
 		s.namedAsKnown(route(post(people.RightOwn, "unshare", "Take that back; the answer says what goes on"), s.unshare)),

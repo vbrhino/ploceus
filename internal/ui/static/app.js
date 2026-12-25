@@ -202,6 +202,8 @@ const takes = (ns, item) => !state.cluster || !!teamOf(ns) && !!item.teams?.some
 const cleanups = { cleaning: "Cleaning up", settling: "Almost done", clean: "Clean" };
 const cleanedBy = by => by === "-" ? "by itself, as its owner left" : "by " + by;
 const opens = ns => { const e = state.envs.find(e => e.name === ns); return state.cluster && e?.cleanup === "clean" && may(ns, "own") && !e.notOpen; };
+// Giving is for global admins, and not of one that a cluster admin closed.
+const givable = ns => { const e = state.envs.find(e => e.name === ns); return state.cluster && isAdmin() && !!e && !(e.closed && !e.cleanup); };
 // Of names that a person may have forged, only those of the catalog are shown.
 const known = names => (names || []).filter(n => state.items.some(i => i.name === n));
 function workloadStatus(w) {
@@ -350,11 +352,14 @@ function closedPage(ns, why) {
 function drawHead(ns) {
   const info = state.envs.find(e => e.name === ns), scaled = state.view.workloads.filter(w => w.wanted || w.asleep);
   const asleep = scaled.some(w => w.asleep);
-  const stamp = JSON.stringify([state.envs, asleep]);
+  const unowned = state.cluster && isAdmin() && !!info && !(info.person && info.team);
+  const stamp = JSON.stringify([state.envs, asleep, unowned, givable(ns)]);
   if ($("nshead").dataset.stamp === stamp) return;
   $("nshead").dataset.stamp = stamp;
   $("nshead").replaceChildren(envSelect(ns),
     info?.closed ? el("span", { className: "pill", textContent: cleanups[info.cleanup] || "Closed", title: "Nothing is made or changed in it until it is open again" }) : "",
+    unowned ? el("p", { className: "soft" }, "Not given to anybody") : "",
+    unowned && givable(ns) ? button("Give to somebody", "", () => giveDialog(ns)) : "",
     info?.cleanedBy ? el("p", { className: "soft", textContent: "Cleaned up " + cleanedBy(info.cleanedBy) }) : "",
     info?.left ? el("p", { className: "why", textContent: "Not clean yet: " + info.left }) : "",
     info?.notOpen ? el("p", { className: "why", textContent: "You can't open it: " + info.notOpen }) : "",
@@ -385,6 +390,7 @@ function toggleMenu(ns) {
   const run = action => guarded(async () => { close(); await act(ns, { action }); await refresh(); });
   $("more").setAttribute("aria-expanded", "true");
   const admin = () => [state.cluster && may(ns, "own") && button("Share", "", () => { close(); shareDialog(ns); }), may(ns, "times") && (info.persistent ? button("Stop keeping", "", run("unpersist")) : button("Keep forever", "", run("persist"))),
+    givable(ns) && button("Give to somebody", "", () => { close(); giveDialog(ns); }, { className: "danger" }),
     state.cluster && may(ns, "own") && !info.cleanup && button("Clean up", "", () => { close(); cleanDialog(ns); }, { className: "danger" }),
     button("New environment", "", () => { close(); newDialog(); }), may(ns, "own") && button("Delete environment", "", () => { close(); deleteDialog(ns); }, { className: "danger" })];
   $("more").after(el("div", { id: "menu" }, works(ns) && (asleep ? button("Wake", "", run("wake")) : button("Sleep", "", run("sleep"))),
@@ -632,6 +638,42 @@ function cleanDialog(ns, view = state.view) {
     el("p", { textContent: "Its Services, network policies, ConfigMaps and Secrets stay too. Who doesn't trust those makes a new environment." }),
     again(known(Object.keys(view.repos))), el("label", {}, `Type ${ns} to confirm`, typed));
 }
+// It names what is there now, so it reads that first; what can't be read it says.
+const giveDialog = guarded(async ns => {
+  const teams = await api("teams");
+  let view, unread;
+  try { view = await api(nsPath(ns)); } catch (e) { unread = e.message; }
+  const info = state.envs.find(e => e.name === ns);
+  // Who has it in that team isn't offered: that is "Clean up".
+  const members = t => t.members.filter(m => !m.blocked && !(t.name === info?.team && m.key === info.person));
+  const open = teams.filter(t => members(t).length);
+  const team = el("select", { required: true }, open.map(t => el("option", { value: t.name, textContent: t.name })));
+  const person = el("select", { required: true }), typed = el("input", { autocomplete: "off", required: true });
+  let listed = [];
+  const fill = () => {
+    listed = members(open.find(t => t.name === team.value) || open[0]);
+    person.replaceChildren(...listed.map(m => el("option", { value: m.key, textContent: m.name })));
+  };
+  if (open.length) { team.value = open[0].name; fill(); team.onchange = fill; }
+  const workloads = view?.workloads || [], named = list => list.map(w => w.name).join(", ");
+  const volumes = workloads.filter(w => w.kind === "PersistentVolumeClaim"), running = workloads.filter(w => w.kind !== "PersistentVolumeClaim" && !w.infra);
+  // A clean-up empties the record of repositories and notes them.
+  const repos = [...new Set([...info?.cleaned || [], ...Object.keys(view?.repos || {})])], others = repos.length - known(repos).length;
+  const line = text => el("p", { textContent: text });
+  dialog(`Give ${ns} to somebody`, open.length > 0 && ["Give", "danger"], () => {
+    const { key, name } = listed.find(m => m.key === person.value);
+    return act(ns, { action: "give", person: key, login: name, team: team.value, confirm: typed.value });
+  },
+    line(`Everything in ${ns} stops, and all keys of before end. It is shared with nobody any more.`),
+    unread ? el("p", { className: "why", textContent: `What is there now can't be read, so its workloads, infra, volumes and repositories to deploy again may not be named here: ${unread}` }) : [
+      line(running.length ? `Stops: ${named(running)}.` : "Besides infra, no Deployment, StatefulSet or Job is there now."),
+      line("Anything else that runs there, such as a CronJob, a DaemonSet or a pod of its own, isn't named here and is deleted too."),
+      view.infra.components.length ? line(`Infra, installed again with a deploy: ${view.infra.components.join(", ")}.`) : ""],
+    again(known(repos)), others ? line(`And ${others} to deploy again that ${others > 1 ? "aren't" : "isn't"} in the catalog.`) : "",
+    line(`Volumes stay with what is in them, and the new owner can read that${volumes.length ? `: ${named(volumes)}` : ""}.`),
+    line("Services, network policies, ConfigMaps and Secrets stay too."),
+    open.length ? [el("label", {}, "Team", team), el("label", {}, "Person", person), el("label", {}, `Type ${ns} to confirm`, typed)] : line("No team has anybody who can get it."));
+});
 function openDialog(ns) {
   const info = state.envs.find(e => e.name === ns), progress = el("p", { className: "soft", role: "status" });
   dialog(`Open ${ns}?`, ["Open", "primary"], async () => {

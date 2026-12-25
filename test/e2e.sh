@@ -931,10 +931,10 @@ Y
   }
   # unteam <number>: the teams of this script with such a number.
   unteam() {
-    kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|jobs)-$1\$" |
+    kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|red|jobs)-$1\$" |
       while read -r name; do kubectl -n ploceus-people delete "$name" >/dev/null; done
   }
-  forget '^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia|plain|member|shared|owner|lead|other|waits)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
+  forget '^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia|plain|member|shared|owner|lead|other|waits|pat|sue|rex)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
   # New accounts with numbers of this run: they are removed again, so that the list of who waits never fills up.
   local eve=66$R bob=67$R eves bobs
   # as_of <session> <path> [curl arguments]: the status of what that session asks.
@@ -1510,6 +1510,66 @@ Y
   local drop="{\"action\":\"delete\",\"confirm\":\"$cl\"}"
   [ "$(post "$drop" "$cl")" = 200 ] || bad "$cl is deleted"
   until_is "" "kubectl get ns $cl --ignore-not-found -o name" "" 90 >/dev/null
+  # Giving: an environment from before, made on a command line, goes to a person and then to one of another team.
+  local gift=gift-$R beside=beside-$R red=e2e-red-$R pats sues rexs name
+  pats=$(session "pat-$R" "91$R"); sues=$(session "sue-$R" "92$R"); rexs=$(session "rex-$R" "93$R")
+  decision approve "$pats" "pat-$R" >/dev/null; decision approve "$sues" "sue-$R" >/dev/null; decision approve "$rexs" "rex-$R" >/dev/null
+  [ "$(teamed "$token" "$blue" member "$pats" "pat-$R")$(teamed "$token" "$blue" member "$sues" "sue-$R")$(teamed "$token" "$red" make "$rexs" "rex-$R")" = 200200200 ] || bad "the people who get it have a team"
+  # holds <environment> <command>: a workload on a volume, made with the key of its file.
+  holds() {
+    kubectl --kubeconfig ".state/$1.yaml" apply -f - >/dev/null <<Y
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: files}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Mi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec: {strategy: {type: Recreate}, selector: {matchLabels: {a: web}}, template: {metadata: {labels: {a: web}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sh, -c, "$2"], volumeMounts: [{name: files, mountPath: /files}]}], volumes: [{name: files, persistentVolumeClaim: {claimName: files}}]}}}
+Y
+    kubectl -n "$1" rollout status deployment/web --timeout=90s >/dev/null
+  }
+  for name in "$gift" "$beside"; do
+    $P env create "$name" --owner alice >/dev/null || bad "env create"
+    holds "$name" "echo kept-$R > /files/file; sleep 99999" || bad "web of $name runs"
+  done
+  # filed_key <environment>: whether the API server refuses the key of its file.
+  filed_key() { kubectl --kubeconfig ".state/$1.yaml" get pods 2>&1 | grep -cE '(You must be logged in|provide credentials|Unauthorized)'; }
+  gift_to() { post "{\"action\":\"give\",\"confirm\":\"$gift\",\"person\":\"${1%%.*}\",\"login\":\"$2\",\"team\":\"$3\"}" "$gift"; }
+  closed_gift() { kubectl get ns "$gift" -o jsonpath='{.metadata.labels.ploceus\.dev/closed}'; }
+  owner_of() { kubectl get ns "$gift" -o jsonpath='{.metadata.labels.ploceus\.dev/person} {.metadata.labels.ploceus\.dev/team}'; }
+  # What isn't there before proves nothing when it is gone.
+  kubectl -n "$gift" get deploy/web pvc/files >/dev/null || bad "all of it is in $gift before it is given"
+  local had out; had=$(filed_key "$gift")
+  out=$(gift_to "$pats" "pat-$R" "$blue")
+  until_is "" closed_gift clean 90 >/dev/null
+  is "a given environment is cleaned up: its key file is refused, the workload is gone, the volume stays" \
+    "$out $had $(filed_key "$gift") $(kubectl -n "$gift" get deploy,pods -o name | wc -l | tr -d ' ') $(kubectl -n "$gift" get pvc files -o name)|$(owner_of)" \
+    "200 0 1 0 persistentvolumeclaim/files|${pats%%.*} $blue"
+  [ "$(as_of "$pats" "environments/$gift" -d '{"action":"open"}')" = 200 ] || bad "pat opens $gift"
+  # by <session> <kubectl arguments>: in the environment, as the account of that person, with their rights.
+  by() { local who; who=$(account_of "$1"); shift; kubectl -n "$gift" --as="$who" "$@"; }
+  until_is "" "by $pats auth can-i create deployments" yes >/dev/null
+  by "$pats" create deployment web --image=busybox:1.37 --dry-run=client -o json -- sleep 99999 |
+    jq '.spec.template.spec |= (.terminationGracePeriodSeconds=0 | .containers[0].volumeMounts=[{name:"files",mountPath:"/files"}] | .volumes=[{name:"files",persistentVolumeClaim:{claimName:"files"}}])' |
+    by "$pats" apply -f - >/dev/null
+  kubectl -n "$gift" rollout status deployment/web --timeout=90s >/dev/null || bad "web of pat runs"
+  is "the new owner deploys again, and reads the file that was there" "$(by "$pats" exec deploy/web -- cat /files/file)" "kept-$R"
+  share_gift() { as_of "$pats" "environments/$gift" -d "{\"action\":\"share\",\"person\":\"${sues%%.*}\",\"login\":\"sue-$R\"}"; }
+  [ "$(share_gift)" = 200 ] || bad "pat shares $gift"
+  [ -n "$(kubectl get ns "$gift" -o jsonpath='{.metadata.annotations.ploceus\.dev/shared-with}')" ] || bad "$gift is shared"
+  out=$(gift_to "$rexs" "rex-$R" "$red")
+  until_is "" closed_gift clean 90 >/dev/null
+  [ "$(as_of "$rexs" "environments/$gift" -d '{"action":"open"}')" = 200 ] || bad "rex opens $gift"
+  until_is "" "by $rexs auth can-i create deployments" yes >/dev/null
+  is "given to another team, who had it can't see or change it, nobody shares it, and the one beside it goes on" \
+    "$out $(as_of "$pats" "environments/$gift") $(by "$pats" auth can-i create deployments 2>/dev/null) $(owner_of)|$(kubectl get ns "$gift" -o jsonpath='{.metadata.annotations.ploceus\.dev/shared-with}')|$(replicas "$beside")$(kubectl --kubeconfig ".state/$beside.yaml" get deploy web -o name)" \
+    "200 404 no ${rexs%%.*} $red||web=1 deployment.apps/web"
+  for name in "$gift" "$beside"; do $P env delete "$name" --yes >/dev/null; done
+  for name in "$gift" "$beside"; do kubectl wait --for=delete "namespace/$name" --timeout=90s >/dev/null 2>&1; done
+  teamed "$token" "$blue" drop "$pats" "pat-$R" >/dev/null; teamed "$token" "$blue" drop "$sues" "sue-$R" >/dev/null
+  forget "^(pat|sue|rex)-$R\$"; kubectl -n ploceus-people delete configmap "team-$red" >/dev/null
   # By itself. Alice made the team anew and is its admin; kim, lee, mo and nia are members, with environments of their own.
   local kims lees mos nias kimenv=kim-$R leeenv=lee-$R niaenv=nia-$R
   # joins <login> <number>: somebody new, approved and in the team; their session.
@@ -2031,7 +2091,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=126 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=129 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

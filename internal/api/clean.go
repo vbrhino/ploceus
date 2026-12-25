@@ -40,16 +40,21 @@ func (s *Service) cleanUp(ctx context.Context, in inDelete) (Output, error) {
 	if err != nil {
 		return Output{}, err
 	}
-	// Its binding goes at once: it has admin, and the clean-up takes a while to get to it.
-	left, err := s.bind(rights.Touched{Namespaces: []string{in.NS}})
+	return Output{said + s.lingering(in.NS)}, nil
+}
+
+// lingering takes the binding of a closed environment away at once, as it has admin and the clean-up takes a while to get
+// to it, and says when Kubernetes still lets people change it.
+func (s *Service) lingering(ns string) string {
+	left, err := s.bind(rights.Touched{Namespaces: []string{ns}})
 	stale := slices.IndexFunc(left, func(l rights.Left) bool { return len(l.Stale) > 0 })
 	switch {
 	case stale >= 0 && left[stale].Finalizer != "":
-		said += "Kubernetes still lets people change it" + heldThere(left[stale].Finalizer) + "\n"
+		return "Kubernetes still lets people change it" + heldThere(left[stale].Finalizer) + "\n"
 	case stale >= 0 || err != nil:
-		said += "Kubernetes still lets people change it" + keepsTrying + "\n"
+		return "Kubernetes still lets people change it" + keepsTrying + "\n"
 	}
-	return Output{said}, nil
+	return ""
 }
 
 var onlyOnTheServer = Problem{http.StatusConflict, "this works on the page of the server"}

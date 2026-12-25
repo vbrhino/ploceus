@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -103,7 +104,7 @@ func changes(t *testing.T) (map[string]change, func() string) {
 		`*"get -o json deployments,statefulsets"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1}}]}';;`,
 		`*"get -o json configmap ploceus-catalog"*) printf '%s' '{"data":{"shop":"{repository: https://git.example/team/shop, branch: main, teams: [all]}"}}';;`,
 		`*"get -o json configmap ploceus-deploys"*) echo '{"metadata":{"resourceVersion":"1"}}';;`,
-		`*"get -o json configmap ploceus-repos"*) echo '{"data":{"shop":"{}"}}';;`)...)
+		`*"get -o json configmap ploceus-repos"*) echo '{"data":{"shop":"{}"}}';;`, servers)...)
 	t.Setenv("PLOCEUS_JOB_IMAGE", "registry.local:5000/ploceus/ploceus")
 	t.Setenv("PLOCEUS_BUILDCTL_IMAGE", "moby/buildkit")
 	all := map[string]change{}
@@ -131,6 +132,8 @@ func changes(t *testing.T) (map[string]change, func() string) {
 			body = `{"action":"` + r.Action + `","login":"eve"}`
 		case "make", "admin", "member", "drop":
 			body = `{"action":"` + r.Action + `","person":"` + eve + `","login":"eve"}`
+		case "give":
+			body = `{"action":"give","person":"` + eve + `","login":"eve","team":"blue","confirm":"alpha"}`
 		case "block", "appoint", "dismiss":
 			body = `{"action":"` + r.Action + `","login":"eve","confirm":"eve"}`
 		case "share", "unshare":
@@ -166,7 +169,7 @@ func roleOf(action string) string {
 		return people.Member
 	case people.MakeMember, people.Drop:
 		return people.TeamAdmin
-	case "share", "unshare":
+	case "share", "unshare", "give":
 		return people.Member
 	}
 	return ""
@@ -177,7 +180,7 @@ func stateOf(action string) string {
 	switch action {
 	case people.Unblock:
 		return people.Blocked
-	case people.Make, people.MakeAdmin, people.MakeMember, people.Drop, people.Appoint, people.Dismiss, "share", "unshare":
+	case people.Make, people.MakeAdmin, people.MakeMember, people.Drop, people.Appoint, people.Dismiss, "share", "unshare", "give":
 		return people.Approved
 	}
 	return people.Waiting
@@ -197,6 +200,9 @@ func eveIs(t *testing.T, action string) {
 	}
 	if action == "deploy" { // only into an environment of a team
 		put(t, "alpha", `{"metadata":{"name":"alpha","uid":"1234abcd-0000","labels":{"ploceus.dev/env":"true","ploceus.dev/team":"blue"}}}`)
+	}
+	if action == "give" { // a clean one takes the second write only; this fake wouldn't close an open one
+		put(t, "alpha", `{"metadata":{"name":"alpha","uid":"1234abcd-0000","labels":{"ploceus.dev/env":"true","ploceus.dev/closed":"clean"}}}`)
 	}
 	if action == "open" { // of one that is clean; an open one is left as it is
 		put(t, "alpha", `{"metadata":{"name":"alpha","uid":"1234abcd-0000","labels":{"ploceus.dev/env":"true","ploceus.dev/closed":"clean"}}}`)
@@ -279,7 +285,10 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 		if action == "share" || action == "unshare" {
 			want.Team, want.Detail = "blue", eve
 		}
-		want.What = map[string]string{"restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1", "share": "eve", "unshare": "eve"}[action]
+		if action == "give" {
+			want.Detail, want.What = eve+" to team blue", "eve"
+		}
+		want.What = cmp.Or(want.What, map[string]string{"restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1", "share": "eve", "unshare": "eve"}[action])
 		if strings.HasPrefix(c.path, "/api/people/") {
 			want.Env, want.What, want.Detail = "", "eve", eve
 			// Of who is approved no team was asked for any more.
