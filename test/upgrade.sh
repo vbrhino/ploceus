@@ -67,7 +67,8 @@ main() { # bash reads a function as a whole, so the checkout can replace this fi
   for _ in $(seq 60); do [[ $(kubectl -n ploceus-system get sts server -o jsonpath='{..image}') == *@sha256:00000000* ]] && break; sleep 1; done
   docker kill "$(docker ps -q --filter ancestor=alpine/k8s:1.34.1)" >/dev/null; wait "$asking" || true; asking=''
   is "it leaves the release halfway" "$(kubectl -n ploceus-system get secret -l owner=helm,name=ploceus,status=pending-upgrade -o name | wc -l | tr -d ' ')" 1
-  is "and the next run finishes it" "$(./local/up.sh >/dev/null 2>&1; echo $?) $(kubectl -n ploceus-system get secret -l owner=helm,name=ploceus,status=deployed -o name | wc -l | tr -d ' ')" "0 1"
+  local rc=0; ./local/up.sh > "$tmp/again" 2>&1 || { rc=$?; tail -20 "$tmp/again"; }
+  is "and the next run finishes it" "$rc $(kubectl -n ploceus-system get secret -l owner=helm,name=ploceus,status=deployed -o name | wc -l | tr -d ' ')" "0 1"
   exit $fail
 }
 main "$@"
