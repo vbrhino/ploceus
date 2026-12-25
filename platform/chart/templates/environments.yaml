@@ -1,7 +1,8 @@
 # What may be made in an environment with a person: every key there belongs to a pod, nobody from outside gets rights in
-# it, and the secret store gives only what the settings name. The API server itself refuses the rest.
+# it, and the secret store gives only what the settings name. A closed environment stays as it is, and a Service of any
+# environment reaches no further than its environment. The API server itself refuses the rest.
 
-# Holds nothing. The server asks here for what each policy refuses, before there is any environment with a person.
+# Holds nothing. The server asks here for what the policies refuse, before there is any environment to ask it in.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -17,6 +18,7 @@ rules:
   - {apiGroups: [""], resources: [serviceaccounts/token], resourceNames: [default], verbs: [create]}
   - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], resourceNames: [ploceus-server], verbs: [delete]}
   - {apiGroups: [external-secrets.io], resources: [externalsecrets], verbs: [create]}
+  - {apiGroups: [""], resources: [services], verbs: [create]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -188,3 +190,44 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata: {name: ploceus-person-sources}
 spec: {policyName: ploceus-person-sources, validationActions: [Deny]}
+---
+# Kubernetes sends what nodes and pods ask of an address in externalIPs to the pods of that Service, whose it may be, and
+# a LoadBalancer or NodePort opens a port on the node. It holds for everybody, so also without a person.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: ploceus-services}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    # Where it holds, the bindings say: a selector here would keep it from the probe, which is no environment.
+    resourceRules: [{apiGroups: [""], apiVersions: [v1], resources: [services], operations: [CREATE, UPDATE]}]
+  # What was there before may stay: a controller takes its finalizer off with an update, without which its environment
+  # could not be deleted.
+  validations:
+    - expression: >-
+        object.spec.?externalIPs.orValue([]).all(ip, request.operation == "UPDATE" && ip in oldObject.spec.?externalIPs.orValue([]))
+      message: "a Service in an environment has no externalIPs; use an Ingress to reach it from outside, or ploceus connect from a laptop"
+    - expression: >-
+        object.spec.type in ["ClusterIP", "ExternalName"] || request.operation == "UPDATE" && object.spec.type == oldObject.spec.type
+      message: "a Service in an environment is of type ClusterIP or ExternalName; use an Ingress to reach it from outside, or ploceus connect from a laptop"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-services}
+spec:
+  policyName: ploceus-services
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions: [{key: ploceus.dev/env, operator: Exists}]
+---
+# For the server to ask. The probe must not get the label of an environment, or it would be one.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-services-probe}
+spec:
+  policyName: ploceus-services
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: ploceus-probe}

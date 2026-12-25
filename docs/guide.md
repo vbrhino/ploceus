@@ -87,7 +87,7 @@ kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes
 
 - `webhook-ca.pem` is the certificate of the authority that signed `webhook.pem`; for a self-signed one it is `webhook.pem` itself. `'not' failed` on `certificates.webhook.ca` means that the file doesn't start with `-----BEGIN CERTIFICATE-----`, or holds a private key.
 - Run `helm test` after the server is ready: one that isn't there looks as closed as one behind a policy.
-- The server answers only after the API server refused what each of its seven admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
+- The server answers only after the API server refused what each of its eight admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
 - Upgrade with the same command and the same file; environments go on meanwhile. Never uninstall to upgrade, and don't let Helm roll back or clean up after a failed run: both delete what people made.
 - After an upgrade from a version that didn't clean up by itself, the open environments of who is blocked or out of their team are cleaned up in the first round of the server. Unblock or put back before the upgrade whoever should keep theirs; afterwards an admin of the team [opens](#clean-up-an-environment) it.
 - An upgrade makes whoever may change an environment `admin` of its namespace [in Kubernetes](#in-kubernetes). A version without this keeps no binding right, while keys still work: after going back to one, delete the bindings with `kubectl get rolebindings -A --field-selector metadata.name=ploceus-people -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | xargs -I{} kubectl -n {} delete rolebinding ploceus-people`.
@@ -103,6 +103,15 @@ kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes
 
   Opening a cleaned environment during the upgrade can fail once: ask again.
 - An upgrade that was killed leaves a note that stops the next one. Delete it, which removes no object, and upgrade again: `kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)'`.
+- A Service that is already in an environment and reaches [further than it may](#how-far-a-service-reaches) stays as it is. As a cluster admin, this lists them:
+
+  ```bash
+  kubectl get services -A -o json |
+    jq -r --argjson ns "$(kubectl get namespaces -l ploceus.dev/env -o json | jq -c '[.items[].metadata.name]')" '.items[]
+      | select(IN(.metadata.namespace; $ns[]))
+      | select((.spec.externalIPs // [] | length) > 0 or (IN(.spec.type; "ClusterIP", "ExternalName") | not))
+      | "\(.metadata.namespace) \(.metadata.name) \(.spec.type) \(.spec.externalIPs // [] | join(","))"'
+  ```
 - `storage.class` can't change after the installation.
 - Without `environments.infraChart` the chart is `oci://registry.local:5000/demo/demo-infra`, that of the local registry.
 - A server whose image didn't start stays stuck, also after a good upgrade: `kubectl -n ploceus-system delete pod server-0`.
@@ -241,6 +250,12 @@ ploceus env create demo --owner <its owner>
 ```
 
 `<its owner>` is the name on the label `ploceus.dev/owner` of the namespace, not a login. If it has times of its own, add `--sleep-after` and `--delete-after`, or it follows the policy again. Making it again on the server adds it too, and keeps the times.
+
+## How far a Service reaches
+
+A Service of an environment is of type `ClusterIP`, headless ones too, or `ExternalName`, and has no `externalIPs`: any other could take what is meant for another address in the cluster or on a node. The API server refuses the rest to everybody, cluster admins too, in every environment. `deploy` fails with what it says. To reach a service from outside, use an Ingress; from your machine, `ploceus connect`.
+
+One that was there before stays. It can be deleted, and changed as long as it gets no other type and no new address in `externalIPs`.
 
 ## Work on your own machine
 

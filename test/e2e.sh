@@ -800,6 +800,45 @@ rights_in_kubernetes() {
     "$(cells "$mine")$(as_of "$waits" terminal -d "{\"challenge\":\"$(challenge_of waits)\"}") $(fenced "" ploceus-person-rolebindings --kubeconfig "$home/server_key.yaml" --token "$owned" -n "$mine" patch rolebinding ploceus-people --type=merge -p '{"metadata":{"labels":{"probe":"x"}}}' --dry-run=server)" \
     "nnn nnn yyy yyy yyy nnn yyy 403 no "
   is "and in that of another team" "$(cells "$away")" "nnn nnn nnn nnn nnn yyy yyy "
+  # reaching <kubectl arguments>: a ClusterIP, a headless one and an ExternalName are made; externalIPs, a LoadBalancer
+  # and a NodePort are not, neither new nor out of the first one.
+  service() { echo "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"probe\"},\"spec\":{$1,\"ports\":[{\"port\":80}]}}"; }
+  outward='"externalIPs":["192.0.2.1"]'
+  reaching() {
+    local spec
+    fenced "" ploceus-services "$@" create service clusterip plain --tcp=80
+    fenced "" ploceus-services "$@" create service clusterip headless --clusterip=None --dry-run=server
+    fenced "" ploceus-services "$@" create service externalname elsewhere --external-name=example.com --dry-run=server
+    for spec in "$outward" '"type":"LoadBalancer"' '"type":"NodePort"'; do
+      service "$spec" | fenced "" ploceus-services "$@" create -f - --dry-run=server
+      fenced "" ploceus-services "$@" patch service plain --type=merge -p "{\"spec\":{$spec}}" --dry-run=server
+    done
+    kubectl "$@" delete service plain >/dev/null
+  }
+  local reached="yes yes yes no no no no no no "
+  # Catches: a person whose Service takes what is meant for an address elsewhere, or opens a port on the node.
+  is "in the environment of a person no Service reaches further than the environment" \
+    "$(reaching --kubeconfig "$home/server_key.yaml" --token "$owned" -n "$mine")" "$reached"
+  # One from before the rule, here from before its namespace was an environment, with a finalizer as a controller puts.
+  local old=older-$R
+  kubectl create namespace "$old" >/dev/null
+  service "$outward" | kubectl -n "$old" create -f - >/dev/null
+  kubectl -n "$old" patch service probe --type=merge -p '{"metadata":{"finalizers":["e2e.invalid/hold"]}}' >/dev/null
+  kubectl label namespace "$old" ploceus.dev/env=true >/dev/null
+  wider() { fenced "" ploceus-services -n "$old" patch service probe --type=merge -p '{"spec":{"externalIPs":["192.0.2.1","192.0.2.2"]}}' --dry-run=server; }
+  older() {
+    local _
+    for _ in $(seq 30); do [ "$(wider)" = "no " ] && break; sleep 1; done
+    wider
+    fenced "" ploceus-services -n "$old" annotate service probe probe=x
+    kubectl -n "$old" delete service probe --wait=false >/dev/null
+    fenced "" ploceus-services -n "$old" patch service probe --type=merge -p '{"metadata":{"finalizers":null}}'
+    kubectl -n "$old" get service probe --ignore-not-found -o name
+  }
+  # Catches: a rule that only holds where there is a person, or one that keeps an older Service from being deleted.
+  is "nor without a person with the key of its file, and an older one is changed otherwise and deleted" \
+    "$(reaching --kubeconfig ".state/$ns.yaml" -n "$ns")|$(older)" "$reached|no yes yes "
+  kubectl delete namespace "$old" --wait=false >/dev/null
   # nobody <kubectl arguments>: what no key of a person may, each y or n.
   nobody() {
     local what got
@@ -2107,7 +2146,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=20 expiry=23 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=130 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=20 expiry=23 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=132 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done
