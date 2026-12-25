@@ -3,6 +3,7 @@ package people
 // Teams: who has which role in one. An object each, so that "one admin remains" is one write.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -287,8 +288,12 @@ func removeTeam(c TeamChange, t Team) ([]Write, error) {
 }
 
 // ChangeTeam makes what an admin did with a team, when it still can be done.
-func ChangeTeam(k kube.Cluster, c TeamChange, now time.Time) error {
-	return Change(k, func(d Directory) ([]Write, error) {
+func ChangeTeam(ctx context.Context, k kube.Cluster, c TeamChange, now time.Time) error {
+	by := For(c.By)
+	if c.Action == Drop || c.Action == MakeMember {
+		by = by.First()
+	}
+	return Change(ctx, k, by, func(d Directory) ([]Write, error) {
 		// Inside the lock, and again on a conflict: no environment is made in the team meanwhile.
 		if (c.Action == Remove || c.Action == Make) && TeamName(c.Team) {
 			var list struct{ Items []kube.Namespace }
@@ -320,8 +325,8 @@ func (d Directory) with(team, admin string) Directory {
 }
 
 // PickTeam sets the team that who waits asks for. wrote is false when nothing had to be written.
-func PickTeam(k kube.Cluster, issuer, key, team string, now time.Time) (wrote bool, err error) {
-	err = Change(k, func(d Directory) ([]Write, error) {
+func PickTeam(ctx context.Context, k kube.Cluster, issuer, key, team string, now time.Time) (wrote bool, err error) {
+	err = Change(ctx, k, For(key), func(d Directory) ([]Write, error) {
 		wrote = false
 		p, known := d.People[key]
 		switch {

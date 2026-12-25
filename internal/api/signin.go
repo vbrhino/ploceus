@@ -30,6 +30,9 @@ const (
 // signInsAtOnce is how many sign-ins ask the provider at the same time.
 const signInsAtOnce = 4
 
+// picksAtOnce is how many of those who wait write their choice of a team at once.
+const picksAtOnce = 4
+
 // door says who asks, and whether somebody of that standing may use a route. With a refusal it gives the person when
 // they are known, for the log.
 func (s *Service) door(r *http.Request, need Access) (Person, error) {
@@ -192,11 +195,10 @@ func (s *Service) newSession(ctx context.Context, in inSession) (Session, error)
 	if err != nil {
 		return Session{}, err
 	}
-	defer s.signIns.Add(-1)
-	if s.signIns.Add(1) > signInsAtOnce {
-		return Session{}, Problem{http.StatusServiceUnavailable, "many are signing in at once; try again"}
+	who, err := s.identify(ctx, provider, in)
+	if errors.As(err, new(Problem)) {
+		return Session{}, err
 	}
-	who, err := provider.Identify(ctx, in.Code, in.State, in.Key)
 	if err != nil {
 		s.note("session", "failed", "", "")
 		var refused login.Refused
@@ -206,11 +208,13 @@ func (s *Service) newSession(ctx context.Context, in inSession) (Session, error)
 		return Session{}, err
 	}
 	key := people.Key(who.Issuer, who.Subject)
-	token, err := s.openSession(who)
+	token, err := s.openSession(ctx, who)
 	var denied people.NotApproved
 	switch {
 	case errors.Is(err, people.ErrNoAdmin) && settings.OpenID != "":
 		return Session{}, firstAdmin(who, settings.Issuer)
+	case errors.Is(err, people.ErrBusy):
+		return Session{}, tooMany
 	case errors.Is(err, people.ErrNoAdmin):
 		return Session{}, noAdmin(settings.Issuer)
 	case errors.Is(err, people.ErrFull):
@@ -228,11 +232,21 @@ func (s *Service) newSession(ctx context.Context, in inSession) (Session, error)
 	return Session{token}, nil
 }
 
+// identify asks the provider who signed in, a few at a time. The place is given back before anything else is waited for:
+// who waits for the lock of the people mustn't keep others from the provider.
+func (s *Service) identify(ctx context.Context, provider login.Provider, in inSession) (login.Identity, error) {
+	defer s.signIns.Add(-1)
+	if s.signIns.Add(1) > signInsAtOnce {
+		return login.Identity{}, Problem{http.StatusServiceUnavailable, "many are signing in at once; try again"}
+	}
+	return provider.Identify(ctx, in.Code, in.State, in.Key)
+}
+
 // openSession writes a session. A first one is a request to be let in, which is written down like every change: before it
 // happens. Who finds the list full isn't, so that strangers can't push the rest out of the log.
-func (s *Service) openSession(who login.Identity) (string, error) {
+func (s *Service) openSession(ctx context.Context, who login.Identity) (string, error) {
 	// Whether it is a request is decided on what was just read, never on the directory that is kept.
-	token, err := s.People.NewSession(who.Issuer, who.Subject, who.Login, false, time.Now())
+	token, err := s.People.NewSession(ctx, who.Issuer, who.Subject, who.Login, false, time.Now())
 	if !errors.Is(err, people.ErrRequest) {
 		return token, err
 	}
@@ -246,7 +260,7 @@ func (s *Service) openSession(who login.Identity) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("the audit log can't be written: %w", err)
 	}
-	token, err = s.People.NewSession(who.Issuer, who.Subject, who.Login, true, time.Now())
+	token, err = s.People.NewSession(ctx, who.Issuer, who.Subject, who.Login, true, time.Now())
 	e.Outcome = "done"
 	if err != nil {
 		e.Outcome = "failed"
@@ -277,7 +291,10 @@ func (s *Service) signOut(ctx context.Context, _ None) (Ended, error) {
 		return Ended{}, err
 	}
 	a, _ := ctx.Value(askedKey{}).(asked)
-	left, err := keyStays("Your key for Kubernetes works for an hour at most; an admin can end it", s.People.SignOut(a.token, time.Now()))
+	left, err := keyStays("Your key for Kubernetes works for an hour at most; an admin can end it", s.People.SignOut(ctx, a.token, time.Now()))
+	if errors.Is(err, people.ErrBusy) {
+		return Ended{}, tooMany
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "a session can't be ended:", err)
 		return Ended{}, Problem{http.StatusServiceUnavailable, "the session can't be ended; try again"}
@@ -330,8 +347,8 @@ type inPick struct {
 	Team string `json:"team" doc:"one of those that GET /api/me names" audit:"team"`
 }
 
-// pickTeam isn't written down in the log: a stranger could push the rest out of it, or keep the lock busy. For that it
-// also takes one of the places of the sign-ins.
+// pickTeam isn't written down in the log: a stranger could push the rest out of it. Who waits is a stranger too, so only
+// a few picks wait for the lock of the people at once, in places of their own: the sign-ins of others go on.
 func (s *Service) pickTeam(ctx context.Context, in inPick) (Empty, error) {
 	if err := s.onlyHere(); err != nil {
 		return Empty{}, err
@@ -363,11 +380,11 @@ func (s *Service) pickTeam(ctx context.Context, in inPick) (Empty, error) {
 		return Empty{}, Problem{http.StatusServiceUnavailable, "your choice is still being written; try again"}
 	}
 	defer s.picking.Delete(a.who.Key)
-	defer s.signIns.Add(-1)
-	if s.signIns.Add(1) > signInsAtOnce {
-		return Empty{}, Problem{http.StatusServiceUnavailable, "many are signing in at once; try again"}
+	defer s.picks.Add(-1)
+	if s.picks.Add(1) > picksAtOnce {
+		return Empty{}, Problem{http.StatusServiceUnavailable, "many are choosing a team at once; try again"}
 	}
-	if err := written("choice", s.People.PickTeam(settings.Issuer, a.who.Key, in.Team, time.Now())); err != nil {
+	if err := written("choice", s.People.PickTeam(ctx, settings.Issuer, a.who.Key, in.Team, time.Now())); err != nil {
 		return Empty{}, err
 	}
 	if s.Audit != nil {

@@ -142,7 +142,7 @@ func TestTheLockIsFreeWhileVariablesArrive(t *testing.T) {
 	at := func(name string) string { return filepath.Join(os.Getenv("PLOCEUS_HOME"), name) }
 	kubetest.Eventually(t, "the wait", func() bool { _, err := os.Stat(at("waiting")); return err == nil })
 	free := make(chan error, 1)
-	go func() { free <- s.People.Hold(func(people.Directory) error { return nil }) }()
+	go func() { free <- s.People.Hold(t.Context(), people.Itself, func(people.Directory) error { return nil }) }()
 	select {
 	case err := <-free:
 		if err != nil {

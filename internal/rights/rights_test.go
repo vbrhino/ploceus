@@ -132,7 +132,7 @@ func TestInDoubtNothingIsWritten(t *testing.T) {
 		if len(said) == 0 {
 			t.Errorf("%s: nothing is said", name)
 		}
-		if _, err := writer.Write(kube.Cluster{}, Touched{Namespaces: []string{"alpha", "beta"}}); err == nil && !c.accounts {
+		if _, err := writer.Write(kube.Cluster{}, people.Itself, Touched{Namespaces: []string{"alpha", "beta"}}); err == nil && !c.accounts {
 			t.Errorf("%s: a handler goes on", name)
 		}
 		if writes := w.writes(); len(writes) != 0 && !c.accounts {
@@ -187,7 +187,7 @@ func TestAHandlerWritesWhatItTouched(t *testing.T) {
 	s := many(2 * atOnce)
 	s.Envs["zulu"] = of("", "")
 	writer, w := fake(t, s)
-	if left, err := writer.Write(kube.Cluster{}, Touched{Namespaces: []string{"zulu"}}); err != nil || len(left) != 0 {
+	if left, err := writer.Write(kube.Cluster{}, people.Itself, Touched{Namespaces: []string{"zulu"}}); err != nil || len(left) != 0 {
 		t.Fatal(left, err)
 	}
 	if writes := w.writes(); len(writes) != 1 || !strings.HasPrefix(writes[0], "-n zulu create") {
@@ -200,7 +200,7 @@ func TestAHandlerWritesWhatItTouched(t *testing.T) {
 	}
 	s.Envs["other"] = of("", "") // wants a binding, but mo has no part in it
 	writer, w = fake(t, s)
-	if left, err := writer.Write(kube.Cluster{}, Touched{Key: key("3")}); err != nil || len(left) != 0 {
+	if left, err := writer.Write(kube.Cluster{}, people.Itself, Touched{Key: key("3")}); err != nil || len(left) != 0 {
 		t.Fatal(left, err)
 	}
 	if writes := w.writes(); len(writes) != 2*atOnce || slices.ContainsFunc(writes, func(c string) bool { return strings.Contains(c, "other") }) {
@@ -281,7 +281,7 @@ func TestAConflictDecidesAgain(t *testing.T) {
 	newer.Version = "8"
 	s.Meanwhile = map[string]cluster{"alpha": {Envs: map[string]env{"alpha": of(kube.Cleaning, "")}, Bindings: map[string]rolebinding{"alpha": newer}}}
 	writer, w := fake(t, s)
-	if left, err := writer.Write(kube.Cluster{}, Touched{Namespaces: []string{"alpha"}}); err != nil || len(left) != 0 {
+	if left, err := writer.Write(kube.Cluster{}, people.Itself, Touched{Namespaces: []string{"alpha"}}); err != nil || len(left) != 0 {
 		t.Fatal(left, err)
 	}
 	if _, there := w.state().Bindings["alpha"]; there {
@@ -332,7 +332,7 @@ func TestAWrongRoleIsReplaced(t *testing.T) {
 	if writes := w.writes(); len(writes) != 0 || len(said) != 1 || !strings.Contains(said[0], "has finalizer example.com/hold") {
 		t.Errorf("%q %q", writes, said)
 	}
-	left, err := writer.Write(kube.Cluster{}, Touched{Namespaces: []string{"alpha"}})
+	left, err := writer.Write(kube.Cluster{}, people.Itself, Touched{Namespaces: []string{"alpha"}})
 	if err != nil || len(left) != 1 {
 		t.Error(left, err)
 	}

@@ -86,7 +86,7 @@ func (s *Service) give(ctx context.Context, in inGive) (Output, error) {
 	}
 	a, _ := ctx.Value(askedKey{}).(asked)
 	closed, value := false, ""
-	err = s.onEnvironment(ctx, in.NS, func(k kube.Cluster, n kube.Namespace, d people.Directory) error {
+	err = s.onEnvironment(ctx, asks(ctx), in.NS, func(k kube.Cluster, n kube.Namespace, d people.Directory) error {
 		if n.Closed() && !clean.Started(n) {
 			return Problem{http.StatusConflict, "environment " + in.NS + " was closed by a cluster admin; ask a cluster admin to open it first"}
 		}
@@ -135,7 +135,7 @@ func (s *Service) give(ctx context.Context, in inGive) (Output, error) {
 		return Output{}, err
 	}
 	// Also when the second write failed: it is closed.
-	lingers := s.lingering(in.NS)
+	lingers := s.lingering(ctx, in.NS)
 	if err != nil {
 		why := "it couldn't be written"
 		var p Problem

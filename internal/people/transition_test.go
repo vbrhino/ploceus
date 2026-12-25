@@ -25,7 +25,7 @@ func TestTheLimitHoldsForThoseWhoAskAtOnce(t *testing.T) {
 	got := make(chan error, 8)
 	for i := range cap(got) {
 		wg.Go(func() {
-			_, err := NewSession(k, GitHub, strconv.Itoa(900+i), "eve", true, now)
+			_, err := NewSession(t.Context(), k, GitHub, strconv.Itoa(900+i), "eve", true, now)
 			got <- err
 		})
 	}
@@ -73,7 +73,7 @@ func TestApprove(t *testing.T) {
 			d.Data["login"] = "bob"
 		}
 		k, state, _ := fake(t, c.in)
-		err := Decide(k, byAlice(Approve, c.key, c.login), now.Add(time.Minute))
+		err := Decide(t.Context(), k, byAlice(Approve, c.key, c.login), now.Add(time.Minute))
 		got := state().Objects["person-"+bob].Data
 		if c.want != "" {
 			var denied Denial
@@ -89,11 +89,11 @@ func TestApprove(t *testing.T) {
 // Catches: a session that the approval ends, so that who waited has to sign in again.
 func TestApprovalKeepsTheSession(t *testing.T) {
 	k, _, _ := fake(t, standing(Approved))
-	token, err := NewSession(k, GitHub, "666", "eve", true, now)
+	token, err := NewSession(t.Context(), k, GitHub, "666", "eve", true, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Decide(k, byAlice(Approve, Key(GitHub, "666"), "eve"), now); err != nil {
+	if err := Decide(t.Context(), k, byAlice(Approve, Key(GitHub, "666"), "eve"), now); err != nil {
 		t.Fatal(err)
 	}
 	d, err := Read(k)

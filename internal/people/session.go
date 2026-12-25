@@ -1,6 +1,7 @@
 package people
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -95,11 +96,11 @@ func newToken(key string) string {
 // NewSession lets in who is approved or waits: it keeps the hash of a new token on their object, with the name they have
 // now, and gives the token. Who is unknown, or whose request or refusal is gone, starts to wait: only when logged says
 // that the caller wrote the request down.
-func NewSession(k kube.Cluster, issuer, subject, login string, logged bool, now time.Time) (string, error) {
+func NewSession(ctx context.Context, k kube.Cluster, issuer, subject, login string, logged bool, now time.Time) (string, error) {
 	key := Key(issuer, subject)
 	token := newToken(key)
 	var gone []removal
-	err := Change(k, func(d Directory) ([]Write, error) {
+	err := Change(ctx, k, For(key), func(d Directory) ([]Write, error) {
 		gone = nil
 		if !d.HasAdmin(issuer) {
 			return nil, ErrNoAdmin
@@ -144,13 +145,11 @@ func NewSession(k kube.Cluster, issuer, subject, login string, logged bool, now 
 
 // SignOut ends the session of a token; the others of that person go on. That of a terminal takes the keys of the
 // person with it, those of other machines too.
-func SignOut(k kube.Cluster, token string, now time.Time) error {
+func SignOut(ctx context.Context, k kube.Cluster, token string, now time.Time) error {
 	key, _, _ := strings.Cut(token, ".")
-	hash := hashOf(token)
-	return Change(k, func(d Directory) ([]Write, error) {
-		p, known := d.People[key]
-		i := slices.IndexFunc(p.Sessions, func(s Session) bool { return s.Hash == hash })
-		if !known || i < 0 {
+	return Change(ctx, k, For(key), func(d Directory) ([]Write, error) {
+		p, i := d.kept(token)
+		if i < 0 {
 			return nil, nil
 		}
 		write, err := p.keep(now, slices.Delete(slices.Clone(p.Sessions), i, i+1))
@@ -159,6 +158,13 @@ func SignOut(k kube.Cluster, token string, now time.Time) error {
 		}
 		return []Write{write}, err
 	})
+}
+
+// kept is the person that the token names and where their sessions have it, over or not; -1 when nowhere.
+func (d Directory) kept(token string) (Person, int) {
+	key, _, _ := strings.Cut(token, ".")
+	p, hash := d.People[key], hashOf(token)
+	return p, slices.IndexFunc(p.Sessions, func(s Session) bool { return s.Hash == hash })
 }
 
 // keep is the write of these sessions: those that ended go at each one.

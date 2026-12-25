@@ -6,6 +6,7 @@ package rights
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -42,7 +43,7 @@ func (w *Writer) retire(k kube.Cluster, envs []kube.Namespace) (done []string, e
 		return err
 	}
 	// People that can't be read hold nothing up: then nothing on the server can start a clean-up either.
-	if held := w.People.Hold(remove); held != nil && !under {
+	if held := w.People.Hold(context.Background(), people.Itself, remove); held != nil && !under {
 		err = remove(people.Directory{})
 	}
 	return done, err

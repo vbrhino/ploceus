@@ -16,6 +16,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/kubetest"
 )
 
 // thing is an object of the fake cluster.
@@ -68,7 +69,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(kubetest.Run(m))
 }
 
 func read(file string) (s fake) {

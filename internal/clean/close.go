@@ -3,6 +3,7 @@ package clean
 // Closing by itself: an environment whose owner is blocked or out of its team is cleaned up without anybody asking.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -30,14 +31,14 @@ type Closer struct {
 }
 
 // Close decides about one environment on what is just read, and starts its clean-up when its owner left. closed says
-// that it is being cleaned up, or was, by itself.
-func (c *Closer) Close(k kube.Cluster, ns string) (closed bool, err error) {
+// that it is being cleaned up, or was, by itself. by is who it is for.
+func (c *Closer) Close(k kube.Cluster, ns string, by people.Waiter) (closed bool, err error) {
 	issuer, err := c.Issuer()
 	if err != nil {
 		return false, err
 	}
 	// Not inside Change, and no Change inside: both take the same lock.
-	err = c.People.Hold(func(d people.Directory) error {
+	err = c.People.Hold(context.Background(), by, func(d people.Directory) error {
 		var n kube.Namespace
 		var entry audit.Entry
 		var key string
@@ -109,7 +110,7 @@ func (c *Closer) sweep(k kube.Cluster, envs []kube.Namespace) error {
 		if d.Closes(issuer, n) == "" {
 			continue
 		}
-		if _, err := c.Close(k, n.Metadata.Name); err != nil {
+		if _, err := c.Close(k, n.Metadata.Name, people.Itself); err != nil {
 			failed = append(failed, fmt.Errorf("%s: %w", n.Metadata.Name, err))
 		}
 	}

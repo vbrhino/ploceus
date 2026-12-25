@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/kubetest"
 	"github.com/vbrhino/ploceus/internal/people"
 )
 
@@ -67,7 +68,7 @@ func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "kubectl" {
 		os.Exit(kubectl(os.Getenv("FAKE_CLUSTER"), os.Args[1:]))
 	}
-	os.Exit(m.Run())
+	os.Exit(kubetest.Run(m))
 }
 
 func load(dir string) (c cluster) {

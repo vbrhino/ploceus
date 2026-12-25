@@ -60,14 +60,14 @@ func (s *Service) grant(ctx context.Context, in inTerminal) (Code, error) {
 		return Code{}, err
 	}
 	a, _ := ctx.Value(askedKey{}).(asked)
-	code, err := s.People.Grant(settings.Issuer, a.token, in.Challenge, time.Now())
+	code, err := s.People.Grant(ctx, settings.Issuer, a.token, in.Challenge, time.Now())
 	if err != nil {
 		return Code{}, terminalProblem(settings.Issuer, "the code can't be written down", err)
 	}
 	return Code{code}, nil
 }
 
-func (s *Service) redeem(_ context.Context, in inRedeem) (Terminal, error) {
+func (s *Service) redeem(ctx context.Context, in inRedeem) (Terminal, error) {
 	if err := s.onlyHere(); err != nil {
 		return Terminal{}, err
 	}
@@ -75,7 +75,7 @@ func (s *Service) redeem(_ context.Context, in inRedeem) (Terminal, error) {
 	if err != nil {
 		return Terminal{}, err
 	}
-	token, login, seconds, err := s.People.Redeem(settings.Issuer, in.Code, in.Secret, time.Now())
+	token, login, seconds, err := s.People.Redeem(ctx, settings.Issuer, in.Code, in.Secret, time.Now())
 	if err != nil {
 		return Terminal{}, terminalProblem(settings.Issuer, "the sign-in can't be written down", err)
 	}
@@ -94,7 +94,7 @@ func (s *Service) issueKey(ctx context.Context, _ None) (Key, error) {
 		return Key{}, err
 	}
 	a, _ := ctx.Value(askedKey{}).(asked)
-	key, seconds, err := s.People.IssueKey(settings.Issuer, a.token, time.Now())
+	key, seconds, err := s.People.IssueKey(ctx, settings.Issuer, a.token, time.Now())
 	if err != nil {
 		return Key{}, terminalProblem(settings.Issuer, "the key can't be made", err)
 	}
@@ -104,6 +104,8 @@ func (s *Service) issueKey(ctx context.Context, _ None) (Key, error) {
 // terminalProblem is what a command line is told. What the cluster said is for who reads the output of the server.
 func terminalProblem(issuer, failed string, err error) error {
 	switch {
+	case errors.Is(err, people.ErrBusy):
+		return tooMany
 	case errors.Is(err, people.ErrBadCode), errors.Is(err, people.ErrNotPage), errors.Is(err, people.ErrNotTerminal):
 		return Problem{http.StatusForbidden, err.Error()}
 	case errors.Is(err, people.ErrSessionOver):

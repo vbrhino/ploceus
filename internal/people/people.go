@@ -3,6 +3,7 @@ package people
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,7 +13,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -153,29 +153,45 @@ type Write struct {
 	account    bool     // Name is the account of a person to remove, not a ConfigMap
 }
 
-// The server is one process. Without this two who ask at once would both find room for one more.
-var changing sync.Mutex
-
 // Hold gives do everybody as just read, and keeps every change of this server out until it returns. do changes nothing
-// here: Change, Decide, NewSession and the others would wait for do to end, for ever.
-func Hold(k kube.Cluster, do func(Directory) error) error {
-	changing.Lock()
-	defer changing.Unlock()
+// here: Change, Decide, NewSession and the others would wait for do to end, for ever. by says whose turn it is; ctx ends
+// the wait for it, and nothing that do began.
+func Hold(ctx context.Context, k kube.Cluster, by Waiter, do func(Directory) error) error {
+	release, err := changing.take(ctx, by)
+	if err != nil {
+		return err
+	}
+	defer release()
 	d, err := Read(k)
 	if err != nil {
+		return err
+	}
+	if err := gone(ctx, by); err != nil {
 		return err
 	}
 	return do(d)
 }
 
+// gone is that who asked hung up before anything was written for them.
+func gone(ctx context.Context, by Waiter) error {
+	if by.begun || ctx.Err() == nil {
+		return nil
+	}
+	return errors.Join(ErrBusy, ctx.Err())
+}
+
 // Change reads, lets decide choose, and writes; on a conflict all three again. decide has no side effects. An account
-// that can't be removed holds nothing else up: the rest is written, and the error is a KeyStays.
-func Change(k kube.Cluster, decide func(Directory) ([]Write, error)) error {
-	changing.Lock()
-	defer changing.Unlock()
+// that can't be removed holds nothing else up: the rest is written, and the error is a KeyStays. by and ctx are those of
+// Hold: from the first write on it finishes, whoever hung up.
+func Change(ctx context.Context, k kube.Cluster, by Waiter, decide func(Directory) ([]Write, error)) error {
+	release, err := changing.take(ctx, by)
+	if err != nil {
+		return err
+	}
+	defer release()
 	var last string
 	var stays error
-	_, err := kube.UntilSettled(func() (int, error) {
+	_, err = kube.UntilSettled(func() (int, error) {
 		d, err := Read(k)
 		if err != nil {
 			return 0, err
@@ -185,12 +201,16 @@ func Change(k kube.Cluster, decide func(Directory) ([]Write, error)) error {
 			return 0, err
 		}
 		stays = nil
+		if err := gone(ctx, by); err != nil {
+			return 0, err
+		}
 		for _, w := range writes { // before the first write: else half of it is done
 			if d.skipped[w.Name] {
 				return 0, fmt.Errorf("configmap %s in %s is in the way, and isn't a valid one; look at it with kubectl and remove it", w.Name, Namespace)
 			}
 		}
 		for _, w := range writes {
+			by.begun = true
 			if w.account {
 				if err := removeAccount(k.In(Namespace), w.Name); err != nil {
 					stays = KeyStays{w.Name, err}

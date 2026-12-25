@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/kubetest"
 )
 
 type stored struct {
@@ -54,7 +55,7 @@ func TestMain(m *testing.M) {
 	case "helm", "docker":
 		os.Exit(1)
 	}
-	os.Exit(m.Run())
+	os.Exit(kubetest.Run(m))
 }
 
 func load(dir string) (c cluster) {
@@ -372,4 +373,11 @@ func fakeKubectl(dir string, args []string) int {
 		return 0
 	}
 	return refuse("Forbidden", "not expected: "+all)
+}
+
+// busy says whether the lock is taken.
+func busy(q *queue) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.taken
 }

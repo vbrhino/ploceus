@@ -15,7 +15,7 @@ const secret = "the-secret-of-a-command"
 // bobsPage signs bob in on the page.
 func bobsPage(t *testing.T, k kube.Cluster) string {
 	t.Helper()
-	token, err := NewSession(k, GitHub, "2", "n2", false, now)
+	token, err := NewSession(t.Context(), k, GitHub, "2", "n2", false, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,9 +26,9 @@ func bobsPage(t *testing.T, k kube.Cluster) string {
 func bobsTerminal(t *testing.T, k kube.Cluster) (page, code, terminal string) {
 	t.Helper()
 	page = bobsPage(t, k)
-	code, err := Grant(k, GitHub, page, Challenge(secret), now)
+	code, err := Grant(t.Context(), k, GitHub, page, Challenge(secret), now)
 	if err == nil {
-		terminal, _, _, err = Redeem(k, GitHub, code, secret, now)
+		terminal, _, _, err = Redeem(t.Context(), k, GitHub, code, secret, now)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -50,14 +50,14 @@ func who(t *testing.T, k kube.Cluster, token string) bool {
 func TestACodeIsNoSession(t *testing.T) {
 	k, state, _ := fake(t, standing(Approved))
 	page := bobsPage(t, k)
-	code, err := Grant(k, GitHub, page, Challenge(secret), now)
+	code, err := Grant(t.Context(), k, GitHub, page, Challenge(secret), now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if who(t, k, code) || !who(t, k, page) {
 		t.Error("the code is a session, or the page is none")
 	}
-	token, login, seconds, err := Redeem(k, GitHub, code, secret, now)
+	token, login, seconds, err := Redeem(t.Context(), k, GitHub, code, secret, now)
 	if err != nil || login != "n2" || seconds != 43200 || !who(t, k, token) || who(t, k, code) {
 		t.Error(err, login, seconds)
 	}
@@ -73,7 +73,7 @@ func TestACodeIsNoSession(t *testing.T) {
 	}
 	o.Data["sessions"] = `[{"hash":"` + hashOf(token) + `","until":"2031-01-01T00:00:00Z","for":"something-new","challenge":"` + Challenge(secret) + `"}]`
 	save(os.Getenv("FAKE_CLUSTER"), c)
-	if _, _, _, err := Redeem(k, GitHub, token, secret, now); !errors.Is(err, ErrBadCode) {
+	if _, _, _, err := Redeem(t.Context(), k, GitHub, token, secret, now); !errors.Is(err, ErrBadCode) {
 		t.Error("a purpose that isn't known is traded as a code", err)
 	}
 }
@@ -83,11 +83,11 @@ func TestACodeIsNoSession(t *testing.T) {
 func TestACodeNeedsItsSecret(t *testing.T) {
 	k, state, _ := fake(t, standing(Approved))
 	page := bobsPage(t, k)
-	first, err := Grant(k, GitHub, page, Challenge(secret), now)
+	first, err := Grant(t.Context(), k, GitHub, page, Challenge(secret), now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	code, err := Grant(k, GitHub, page, Challenge(secret), now)
+	code, err := Grant(t.Context(), k, GitHub, page, Challenge(secret), now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestACodeNeedsItsSecret(t *testing.T) {
 		"the page session": {GitHub, page, secret, now},
 		"other provider":   {other, code, secret, now},
 	} {
-		if token, _, _, err := Redeem(k, c.issuer, c.code, c.secret, c.at); !errors.Is(err, ErrBadCode) || token != "" {
+		if token, _, _, err := Redeem(t.Context(), k, c.issuer, c.code, c.secret, c.at); !errors.Is(err, ErrBadCode) || token != "" {
 			t.Error(name, err)
 		}
 	}
@@ -120,7 +120,7 @@ func TestACodeNeedsItsSecret(t *testing.T) {
 	}
 	person := "person-" + Key(GitHub, "2")
 	change(func(c cluster) { c.Objects[person].Data["state"] = Blocked })
-	if _, _, _, err := Redeem(k, GitHub, code, secret, now); !errors.Is(err, ErrBadCode) {
+	if _, _, _, err := Redeem(t.Context(), k, GitHub, code, secret, now); !errors.Is(err, ErrBadCode) {
 		t.Error("blocked", err)
 	}
 	var admin stored
@@ -129,14 +129,14 @@ func TestACodeNeedsItsSecret(t *testing.T) {
 		admin = c.Objects[kindAdmins]
 		delete(c.Objects, kindAdmins)
 	})
-	if _, _, _, err := Redeem(k, GitHub, code, secret, now); !errors.Is(err, ErrNoAdmin) {
+	if _, _, _, err := Redeem(t.Context(), k, GitHub, code, secret, now); !errors.Is(err, ErrNoAdmin) {
 		t.Error("no admin", err)
 	}
 	change(func(c cluster) { c.Objects[kindAdmins] = admin })
-	if _, _, _, err := Redeem(k, GitHub, code, secret, now.Add(59*time.Second)); err != nil {
+	if _, _, _, err := Redeem(t.Context(), k, GitHub, code, secret, now.Add(59*time.Second)); err != nil {
 		t.Error("the right one", err)
 	}
-	if _, _, _, err := Redeem(k, GitHub, code, secret, now); !errors.Is(err, ErrBadCode) {
+	if _, _, _, err := Redeem(t.Context(), k, GitHub, code, secret, now); !errors.Is(err, ErrBadCode) {
 		t.Error("twice", err)
 	}
 }
@@ -146,7 +146,7 @@ func TestACodeNeedsItsSecret(t *testing.T) {
 func TestOnlyAPageMakesACode(t *testing.T) {
 	k, state, _ := fake(t, standing(Approved))
 	page, _, terminal := bobsTerminal(t, k)
-	code, err := Grant(k, GitHub, page, Challenge(secret), now)
+	code, err := Grant(t.Context(), k, GitHub, page, Challenge(secret), now)
 	if err != nil {
 		t.Fatal("the page", err)
 	}
@@ -160,14 +160,14 @@ func TestOnlyAPageMakesACode(t *testing.T) {
 		"a page, over": {page, now.Add(12 * time.Hour), ErrSessionOver},
 		"nothing":      {Key(GitHub, "2") + ".x", now, ErrSessionOver},
 	} {
-		if got, err := Grant(k, GitHub, c.token, Challenge(secret), c.at); !errors.Is(err, c.want) || got != "" {
+		if got, err := Grant(t.Context(), k, GitHub, c.token, Challenge(secret), c.at); !errors.Is(err, c.want) || got != "" {
 			t.Error(name, err)
 		}
 	}
 	c := state()
 	c.Objects["person-"+Key(GitHub, "2")].Data["state"] = Blocked // with kubectl, so the sessions stay
 	save(os.Getenv("FAKE_CLUSTER"), c)
-	if _, err := Grant(k, GitHub, page, Challenge(secret), now); !errors.Is(err, ErrNotApproved) {
+	if _, err := Grant(t.Context(), k, GitHub, page, Challenge(secret), now); !errors.Is(err, ErrNotApproved) {
 		t.Error(err)
 	}
 }
@@ -177,7 +177,7 @@ func TestOnlyAPageMakesACode(t *testing.T) {
 func TestOnlyATerminalGetsAKey(t *testing.T) {
 	k, state, calls := fake(t, standing(Approved))
 	page, _, terminal := bobsTerminal(t, k)
-	code, err := Grant(k, GitHub, page, Challenge(secret), now)
+	code, err := Grant(t.Context(), k, GitHub, page, Challenge(secret), now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestOnlyATerminalGetsAKey(t *testing.T) {
 		"a code":           {code, now, ErrNotTerminal},
 		"a terminal, over": {terminal, now.Add(12 * time.Hour), ErrSessionOver},
 	} {
-		if key, _, err := IssueKey(k, GitHub, c.token, c.at); !errors.Is(err, c.want) || key != "" {
+		if key, _, err := IssueKey(t.Context(), k, GitHub, c.token, c.at); !errors.Is(err, c.want) || key != "" {
 			t.Error(name, err)
 		}
 	}
@@ -201,19 +201,19 @@ func TestOnlyATerminalGetsAKey(t *testing.T) {
 		save(os.Getenv("FAKE_CLUSTER"), c)
 	}
 	change(func(c *cluster) { c.TokenFails = "Error from server (Forbidden): MARK" })
-	if _, _, err := IssueKey(k, GitHub, terminal, now); err == nil || !strings.Contains(err.Error(), "MARK") || state().Made != 0 {
+	if _, _, err := IssueKey(t.Context(), k, GitHub, terminal, now); err == nil || !strings.Contains(err.Error(), "MARK") || state().Made != 0 {
 		t.Error(err, state().Made)
 	}
 	change(func(c *cluster) {
 		c.TokenFails = `error: failed to create token: namespaces "` + Namespace + `" not found`
 	})
-	if _, _, err := IssueKey(k, GitHub, terminal, now); err == nil || strings.Contains(calls(), "create serviceaccount") {
+	if _, _, err := IssueKey(t.Context(), k, GitHub, terminal, now); err == nil || strings.Contains(calls(), "create serviceaccount") {
 		t.Error("a missing namespace", err, calls())
 	}
 	change(func(c *cluster) { c.TokenFails = "" })
 	writes := state().Writes
 	for range 2 {
-		key, seconds, err := IssueKey(k, GitHub, terminal, now)
+		key, seconds, err := IssueKey(t.Context(), k, GitHub, terminal, now)
 		if err != nil || key != "KEY-"+account+"-1" || seconds != 3600 {
 			t.Fatal(key, seconds, err)
 		}
@@ -222,11 +222,11 @@ func TestOnlyATerminalGetsAKey(t *testing.T) {
 		t.Error("writes", c.Writes-writes, "accounts", c.Made, calls())
 	}
 	change(func(c *cluster) { c.TokenSays = `{"spec":{"expirationSeconds":3600},"status":{"note":"MARK"}}` })
-	if key, _, err := IssueKey(k, GitHub, terminal, now); err == nil || key != "" || err.Error() != "the answer of kubectl create token has no key" {
+	if key, _, err := IssueKey(t.Context(), k, GitHub, terminal, now); err == nil || key != "" || err.Error() != "the answer of kubectl create token has no key" {
 		t.Error(key, err)
 	}
 	change(func(c *cluster) { c.TokenSays, c.Objects[account].Data["state"] = "", Blocked })
-	if _, _, err := IssueKey(k, GitHub, terminal, now); !errors.Is(err, ErrNotApproved) {
+	if _, _, err := IssueKey(t.Context(), k, GitHub, terminal, now); !errors.Is(err, ErrNotApproved) {
 		t.Error("blocked with kubectl", err)
 	}
 }
@@ -238,7 +238,7 @@ func TestAnAccountThatAppearsMeanwhileStillGivesAKey(t *testing.T) {
 	c := state()
 	c.Races = true
 	save(os.Getenv("FAKE_CLUSTER"), c)
-	key, _, err := IssueKey(k, GitHub, terminal, now)
+	key, _, err := IssueKey(t.Context(), k, GitHub, terminal, now)
 	if err != nil || key != "KEY-person-"+Key(GitHub, "2")+"-1" {
 		t.Fatal(key, err)
 	}
@@ -260,14 +260,14 @@ func TestABlockAndAKeyAtOnce(t *testing.T) {
 		c := state()
 		c.Hold, c.Accounts = hold, map[string]int{"person-" + bob: 1}
 		save(os.Getenv("FAKE_CLUSTER"), c)
-		block := func() error { return cache.Decide(byAlice(Block, bob, "n2"), now) }
+		block := func() error { return cache.Decide(t.Context(), byAlice(Block, bob, "n2"), now) }
 		type answer struct {
 			key string
 			err error
 		}
 		asked, blocked := make(chan answer, 1), make(chan error, 1)
 		ask := func() {
-			key, _, err := cache.IssueKey(GitHub, terminal, now)
+			key, _, err := cache.IssueKey(t.Context(), GitHub, terminal, now)
 			asked <- answer{key, err}
 		}
 		if hold == "token" {
@@ -276,8 +276,7 @@ func TestABlockAndAKeyAtOnce(t *testing.T) {
 			go func() { blocked <- block() }()
 		}
 		release := held(t)
-		if changing.TryLock() {
-			changing.Unlock()
+		if !busy(&changing) {
 			t.Error("nothing is locked during", hold)
 		}
 		if hold == "token" {
@@ -314,7 +313,7 @@ func TestABlockEndsTheKeyBeforeTheState(t *testing.T) {
 	with := func(t *testing.T) (kube.Cluster, func() cluster, func() string, string, string) {
 		k, state, calls := fake(t, standing(Approved))
 		page, _, terminal := bobsTerminal(t, k)
-		if _, _, err := IssueKey(k, GitHub, terminal, now); err != nil {
+		if _, _, err := IssueKey(t.Context(), k, GitHub, terminal, now); err != nil {
 			t.Fatal(err)
 		}
 		return k, state, calls, page, terminal
@@ -331,7 +330,7 @@ func TestABlockEndsTheKeyBeforeTheState(t *testing.T) {
 			t.Error("the account after the state, or not at all:", calls)
 		}
 	}
-	block := func(k kube.Cluster) error { return Decide(k, byAlice(Block, bob, "n2"), now) }
+	block := func(k kube.Cluster) error { return Decide(t.Context(), k, byAlice(Block, bob, "n2"), now) }
 	t.Run("a block", func(t *testing.T) {
 		k, state, calls, _, _ := with(t)
 		if err := block(k); err != nil || len(state().Accounts) != 0 {
@@ -348,10 +347,10 @@ func TestABlockEndsTheKeyBeforeTheState(t *testing.T) {
 	})
 	t.Run("a logout", func(t *testing.T) {
 		k, state, calls, page, terminal := with(t)
-		if err := SignOut(k, page, now); err != nil || len(state().Accounts) != 1 {
+		if err := SignOut(t.Context(), k, page, now); err != nil || len(state().Accounts) != 1 {
 			t.Fatal("a logout of the page", err, state().Accounts)
 		}
-		if err := SignOut(k, terminal, now); err != nil || len(state().Accounts) != 0 || len(sessionsOf(t, state(), "2")) != 0 {
+		if err := SignOut(t.Context(), k, terminal, now); err != nil || len(state().Accounts) != 0 || len(sessionsOf(t, state(), "2")) != 0 {
 			t.Fatal(err, state().Accounts)
 		}
 		before(t, calls())
@@ -362,7 +361,7 @@ func TestABlockEndsTheKeyBeforeTheState(t *testing.T) {
 	}{"fails once": {1, 0, false}, "fails twice": {2, 1, true}} {
 		for of, end := range map[string]func(k kube.Cluster, terminal string) error{
 			"a block":  func(k kube.Cluster, _ string) error { return block(k) },
-			"a logout": func(k kube.Cluster, terminal string) error { return SignOut(k, terminal, now) },
+			"a logout": func(k kube.Cluster, terminal string) error { return SignOut(t.Context(), k, terminal, now) },
 		} {
 			t.Run(of+", "+name, func(t *testing.T) {
 				k, state, _, _, terminal := with(t)
@@ -399,18 +398,18 @@ func TestALoginRightAfterARead(t *testing.T) {
 		return d
 	}
 	read()
-	code, err := c.Grant(GitHub, page, Challenge(secret), now)
+	code, err := c.Grant(t.Context(), GitHub, page, Challenge(secret), now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, _, _, err := c.Redeem(GitHub, code, secret, now)
+	token, _, _, err := c.Redeem(t.Context(), GitHub, code, secret, now)
 	if err != nil {
 		t.Fatal("the code isn't known: ", err)
 	}
 	if _, is := read().Who(GitHub, token, now); !is {
 		t.Fatal("the session isn't known")
 	}
-	if _, _, err := c.IssueKey(GitHub, token, now); err != nil {
+	if _, _, err := c.IssueKey(t.Context(), GitHub, token, now); err != nil {
 		t.Error(err)
 	}
 }
@@ -419,11 +418,14 @@ func TestALoginRightAfterARead(t *testing.T) {
 func TestAStrangerNeverTakesTheLock(t *testing.T) {
 	k, _, _ := fake(t, standing(Approved))
 	c := &Cache{K: k}
-	changing.Lock()
-	defer changing.Unlock()
+	release, err := changing.take(t.Context(), Itself)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
 	said := make(chan error, 1)
 	go func() {
-		_, _, _, err := c.Redeem(GitHub, Key(GitHub, "2")+".guess", secret, now)
+		_, _, _, err := c.Redeem(t.Context(), GitHub, Key(GitHub, "2")+".guess", secret, now)
 		said <- err
 	}()
 	select {

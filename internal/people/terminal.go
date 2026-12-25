@@ -4,6 +4,7 @@ package people
 // session of its own, and that session for keys of Kubernetes.
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base32"
@@ -42,10 +43,10 @@ func Challenge(secret string) string {
 
 // Grant gives a code to the page whose session the token is. It is good for a minute, and only with the secret of the
 // challenge. One waits at a time.
-func Grant(k kube.Cluster, issuer, token, challenge string, now time.Time) (string, error) {
+func Grant(ctx context.Context, k kube.Cluster, issuer, token, challenge string, now time.Time) (string, error) {
 	key, _, _ := strings.Cut(token, ".")
 	code := newToken(key)
-	err := Change(k, func(d Directory) ([]Write, error) {
+	err := Change(ctx, k, For(key), func(d Directory) ([]Write, error) {
 		p, s, ok := d.session(issuer, token, now)
 		switch {
 		case !ok:
@@ -79,10 +80,10 @@ func (d Directory) redeemable(issuer, code, secret string, now time.Time) (Perso
 
 // Redeem puts the session of a terminal in the place of a code, and gives its token, the name of the person and how
 // long the session lasts, in seconds. A wrong secret changes nothing.
-func Redeem(k kube.Cluster, issuer, code, secret string, now time.Time) (token, login string, seconds int, err error) {
+func Redeem(ctx context.Context, k kube.Cluster, issuer, code, secret string, now time.Time) (token, login string, seconds int, err error) {
 	key, _, _ := strings.Cut(code, ".")
 	token = newToken(key)
-	err = Change(k, func(d Directory) ([]Write, error) {
+	err = Change(ctx, k, For(key), func(d Directory) ([]Write, error) {
 		p, err := d.redeemable(issuer, code, secret, now)
 		if err != nil {
 			return nil, err
@@ -102,21 +103,31 @@ func Redeem(k kube.Cluster, issuer, code, secret string, now time.Time) (token, 
 // IssueKey gives a key of Kubernetes of an hour to the terminal whose session the token is, and its seconds as the API
 // server answers them. It is made under the lock of the people: a block waits for it and then removes the account, or
 // is first and the key is refused.
-func IssueKey(k kube.Cluster, issuer, token string, now time.Time) (key string, seconds int, err error) {
-	err = Hold(k, func(d Directory) error {
-		p, s, ok := d.session(issuer, token, now)
-		switch {
-		case !ok:
-			return ErrSessionOver
-		case s.For != forTerminal:
-			return ErrNotTerminal
-		case p.State != Approved:
-			return NotApproved{p.State, p.Decided}
+func IssueKey(ctx context.Context, k kube.Cluster, issuer, token string, now time.Time) (key string, seconds int, err error) {
+	owner, _, _ := strings.Cut(token, ".")
+	err = Hold(ctx, k, For(owner), func(d Directory) error {
+		p, err := d.keyHolder(issuer, token, now)
+		if err != nil {
+			return err
 		}
 		key, seconds, err = newKey(k.In(Namespace), "person-"+p.Key)
 		return err
 	})
 	return key, seconds, err
+}
+
+// keyHolder is the person whose terminal the token is of, when they may have a key.
+func (d Directory) keyHolder(issuer, token string, now time.Time) (Person, error) {
+	p, s, ok := d.session(issuer, token, now)
+	switch {
+	case !ok:
+		return Person{}, ErrSessionOver
+	case s.For != forTerminal:
+		return Person{}, ErrNotTerminal
+	case p.State != Approved:
+		return Person{}, NotApproved{p.State, p.Decided}
+	}
+	return p, nil
 }
 
 // newKey asks for a token of the account, which is made when it isn't there yet.

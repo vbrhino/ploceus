@@ -62,7 +62,7 @@ func TestMain(m *testing.M) {
 			testApp(os.Args[2])
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(kubetest.Run(m))
 }
 
 // exit ends as the command line does.

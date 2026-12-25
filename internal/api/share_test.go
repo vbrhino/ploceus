@@ -271,7 +271,7 @@ func TestAShareWaitsForAChangeOfThePeople(t *testing.T) {
 	delete(out.Teams["blue"].Roles, keys["member"])
 	without := storedAs(t, out)
 	done := make(chan *httptest.ResponseRecorder, 1)
-	err := s.People.Hold(func(people.Directory) error {
+	err := s.People.Hold(t.Context(), people.Itself, func(people.Directory) error {
 		go func() { done <- shareWith(s, "owner", "share", keys["member"], "member") }()
 		select {
 		case res := <-done:

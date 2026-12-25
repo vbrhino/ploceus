@@ -44,10 +44,10 @@ func (s *Service) Rights() *rights.Writer {
 
 // bind writes what a change touched. Never under the lock of the people: it takes it. What goes wrong is said in the
 // output of the server.
-func (s *Service) bind(t rights.Touched) (left []rights.Left, err error) {
+func (s *Service) bind(by people.Waiter, t rights.Touched) (left []rights.Left, err error) {
 	k, err := s.keeper()
 	if err == nil {
-		left, err = s.Rights().Write(k, t)
+		left, err = s.Rights().Write(k, by, t)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "the rights in Kubernetes aren't written:", err)
@@ -62,7 +62,7 @@ func (s *Service) bind(t rights.Touched) (left []rights.Left, err error) {
 // reach, which begin with still: none when Kubernetes says so too. lost are the environments that they could change and
 // no longer may, and false when that isn't known; it is asked only when the bindings couldn't be looked at.
 func (s *Service) taken(ctx context.Context, key, still string, lost func() ([]where, bool)) []string {
-	left, err := s.bind(rights.Touched{Key: key})
+	left, err := s.bind(after(ctx).First(), rights.Touched{Key: key})
 	var stays []where
 	if err != nil {
 		all, known := lost()

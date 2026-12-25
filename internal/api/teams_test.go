@@ -169,7 +169,7 @@ func TestPickingATeam(t *testing.T) {
 			d.Admins = map[string]bool{"carl": true}
 		})
 	}
-	const busy = "many are signing in at once; try again\n"
+	const busy = "many are choosing a team at once; try again\n"
 	for name, c := range map[string]struct {
 		state  string
 		status int
@@ -179,17 +179,18 @@ func TestPickingATeam(t *testing.T) {
 		"approved": {people.Approved, 400, "you are approved already; an admin puts you in a team\n", 0},
 		"blocked":  {people.Blocked, 403, notApproved + "\n", 0},
 		"refused":  {people.Refused, 403, notApproved + "\n", 0},
-		"cluster":  {people.Waiting, 503, "the choice can't be written down; try again\n", signInsAtOnce - 1},
-		"too many": {people.Waiting, 503, busy, signInsAtOnce},
+		"cluster":  {people.Waiting, 503, "the choice can't be written down; try again\n", picksAtOnce - 1},
+		"too many": {people.Waiting, 503, busy, picksAtOnce},
 	} {
 		s := waits(c.state)
-		s.signIns.Store(c.others)
+		s.picks.Store(c.others)
+		s.signIns.Store(signInsAtOnce) // who signs in takes no place from who picks
 		res := bare(s, "POST", "/api/me", `{"team":"blue"}`, "Bearer "+token)
-		if res.Code != c.status || res.Body.String() != c.said || s.signIns.Load() != c.others {
+		if res.Code != c.status || res.Body.String() != c.said || s.picks.Load() != c.others || s.signIns.Load() != signInsAtOnce {
 			t.Errorf("%s: %d %s", name, res.Code, res.Body)
 		}
 	}
-	// Catches: one account that waits takes every place of the sign-ins, with a team that it asks for already, one that
+	// Catches: one account that waits takes every place of the picks, with a team that it asks for already, one that
 	// isn't there, or many picks at once.
 	for team, want := range map[string]string{"green": "you ask for team green already\n", "red": "there is no such team; pick another one\n",
 		"blue": "your choice is still being written; try again\n"} {
@@ -204,8 +205,8 @@ func TestPickingATeam(t *testing.T) {
 		if team == "blue" {
 			s.picking.Store(bea, true)
 		}
-		s.signIns.Store(signInsAtOnce)
-		if res := bare(s, "POST", "/api/me", `{"team":"`+team+`"}`, "Bearer "+token); res.Body.String() != want || s.signIns.Load() != signInsAtOnce {
+		s.picks.Store(picksAtOnce)
+		if res := bare(s, "POST", "/api/me", `{"team":"`+team+`"}`, "Bearer "+token); res.Body.String() != want || s.picks.Load() != picksAtOnce {
 			t.Errorf("%s: %d %s", team, res.Code, res.Body)
 		}
 	}

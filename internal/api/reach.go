@@ -91,7 +91,7 @@ func (s *Service) reach(ctx context.Context, r *Reach, was lookedAt, key, action
 			continue
 		}
 		if at.Person == key && !at.closed && closesOwn(before, action, team, at.Team) {
-			switch done, err := s.closeNow(at.ns); {
+			switch done, err := s.closeNow(ctx, at.ns); {
 			case done:
 				closed = append(closed, at)
 			case err != nil:
@@ -142,12 +142,12 @@ func ownClose(d people.Directory, key, action, team string) string {
 	return ""
 }
 
-func (s *Service) closeNow(ns string) (bool, error) {
+func (s *Service) closeNow(ctx context.Context, ns string) (bool, error) {
 	k, err := s.keeper()
 	if err != nil {
 		return false, err
 	}
-	return s.Closer().Close(k, ns)
+	return s.Closer().Close(k, ns, after(ctx).First())
 }
 
 // named gives the names of those that who asks may see, at most mostNamed of them, and how many there are besides.

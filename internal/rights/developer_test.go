@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/people"
 )
 
 // older is an environment as an older version left it: olga's, right otherwise, with the account developer and its binding.
@@ -363,7 +364,7 @@ func TestAHandlerLeavesTheDeveloperToTheRepair(t *testing.T) {
 	s := team()
 	older(&s, "alpha", of("", ""))
 	writer, w := fake(t, s)
-	if _, err := writer.Write(kube.Cluster{}, Touched{Namespaces: []string{"alpha"}}); err != nil {
+	if _, err := writer.Write(kube.Cluster{}, people.Itself, Touched{Namespaces: []string{"alpha"}}); err != nil {
 		t.Fatal(err)
 	}
 	if calls := w.calls(); slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, developer) }) {
@@ -421,7 +422,7 @@ func TestOnlyTheLoopStopsAtATimeout(t *testing.T) {
 	s := many(2)
 	s.Refuses = map[string]string{"create env-00": late, "create env-01": late}
 	writer, _ := fake(t, s)
-	if left, err := writer.Write(kube.Cluster{}, Touched{Namespaces: []string{"env-00", "env-01"}}); err != nil || len(left) != 2 {
+	if left, err := writer.Write(kube.Cluster{}, people.Itself, Touched{Namespaces: []string{"env-00", "env-01"}}); err != nil || len(left) != 2 {
 		t.Error(left, err)
 	}
 	s = team()
@@ -463,7 +464,7 @@ func TestARemovalThatAFinalizerKeepsIsNotDone(t *testing.T) {
 	b.Finalizers = []string{"example.com/hold"}
 	s.Bindings["alpha"] = b
 	writer, _ := fake(t, s)
-	left, err := writer.Write(kube.Cluster{}, Touched{Namespaces: []string{"alpha"}})
+	left, err := writer.Write(kube.Cluster{}, people.Itself, Touched{Namespaces: []string{"alpha"}})
 	if err != nil || len(left) != 1 || left[0].Finalizer != "example.com/hold" || !slices.Equal(left[0].Stale, []string{key("2")}) {
 		t.Error(left, err)
 	}
@@ -477,14 +478,14 @@ func TestTheSecondLookAndTheDeletionThatIsDone(t *testing.T) {
 	s.Bindings["alpha"] = bound("1", "2", "3", "4")
 	s.Refuses = map[string]string{"patch alpha": "Error from server (Conflict): the object has been modified", "get alpha": "Error from server (InternalError): no"}
 	writer, w := fake(t, s)
-	left, err := writer.Write(kube.Cluster{}, Touched{Namespaces: []string{"alpha"}})
+	left, err := writer.Write(kube.Cluster{}, people.Itself, Touched{Namespaces: []string{"alpha"}})
 	if writes := w.writes(); err != nil || len(left) != 1 || len(writes) != 1 {
 		t.Error(left, err, writes)
 	}
 	s.Envs["alpha"] = of(kube.Cleaning, "")
 	s.Refuses = map[string]string{"delete alpha": "Error from server (NotFound): gone"}
 	writer, _ = fake(t, s)
-	if left, err := writer.Write(kube.Cluster{}, Touched{Namespaces: []string{"alpha"}}); err != nil || len(left) != 0 {
+	if left, err := writer.Write(kube.Cluster{}, people.Itself, Touched{Namespaces: []string{"alpha"}}); err != nil || len(left) != 0 {
 		t.Error(left, err)
 	}
 }

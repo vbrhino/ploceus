@@ -479,6 +479,7 @@ An approval opens no environment by itself: what somebody sees and changes goes 
 | Unblock | who is blocked | they are approved, and sign in again. It doesn't make them a global admin again; the roles that they had in [teams](#teams) when approved count again |
 
 - A block or a refusal ends the sessions, so the next request is refused. What already began goes on.
+- A block, a refusal, the removal of a global admin, a drop from a team, a demotion and taking a share back go ahead of everything else that the server has to write, so they hold within seconds, however much others ask. Many requests of the person themselves don't delay them: [only a few of one person wait](#signing-in-on-the-command-line).
 - A block [cleans up](#cleaned-up-by-itself) the environments of that person by itself. The question before it names those that the page knows of.
 - A block ends the [keys for Kubernetes](#signing-in-on-the-command-line) of that person within about ten seconds, and none is given while it is made. When their account can't be removed, the block still counts and the answer gives the command that removes it. It takes them out of every environment [in Kubernetes](#in-kubernetes) too.
 - **A block doesn't reach everything.** Keys that an admin gave out as files keep working where nothing is cleaned up: `ploceus server invite`, `ploceus env create`. What the person started in environments of others goes on, so do the keys of the pods there, and so does a connection that is open. The answer [names those environments](#who-may-have-left-something).
@@ -650,6 +651,7 @@ The page shows a short code, such as `K7QX-2MPA`, and asks whether your terminal
 - The key may open a port-forward to the server and, like every account in the cluster, connect to the shared infra. In the environments that you may change it is [`admin`](#in-kubernetes), and [`deploy`, `connect` and `run`](#with-which-key) use it there.
 - `kubectl` gets a new key from `ploceus` by itself while the session lasts. After that it says to run `ploceus login` again.
 - Until the server has an address, the way to it is still the file of `ploceus server invite`, and it has to be good at each renewal: it lasts 30 days.
+- The server writes about people one change at a time, and lets only a few requests of one person wait for that: enough for two terminals and a page at once. More are answered with "too many of your requests are being worked on; try again in a moment", which `ploceus` does by itself a few times.
 - You have one account, `person-<key>`, for all your machines. A logout on one ends the keys of all of them within about ten seconds; run `ploceus login` on the others, which needs no browser while their session lasts.
 - Without a network, `ploceus logout` removes the session from your machine, and the server ends it by itself at the time that it prints.
 - A connection that is open, such as `kubectl logs -f` or a port-forward, goes on until it ends, also after a logout or a block.

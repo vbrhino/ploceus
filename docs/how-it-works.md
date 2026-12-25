@@ -125,6 +125,14 @@ first sign-in ──► waiting ──► approved          (an admin, or "ploce
 
 Gone counts from the moment it is read, by the clock, so nothing has to run for it. The object is removed by a later first sign-in, at most 20 at a time and only as it was read. A request whose time can't be read is gone; a refusal whose date can't be read stays.
 
+Everything that is written about people goes through one lock, `changing` in `internal/people`, as the server is one process. Each holder asks Kubernetes several things, so it is a queue with rules:
+
+- A person, by their key, has one place: they hold the lock or are queued for it, and two more wait outside for at most 5 seconds. Over that the server answers 429 and has changed nothing; the audit log has what was asked of a route that it records, and that it failed. A laptop asks for one key at a time, so two terminals and a page stay under it.
+- What takes something away (a block, a refusal, the removal of a global admin, a drop or a demotion in a team, taking a share back) is queued ahead of the rest and has a place of its own, so it waits for the holder and for others that take something away. After four of them one of the rest goes.
+- The wait ends with the request. From the first write on a change finishes, and what follows it, such as the bindings and the clean-up after a block, is never refused. It takes the person's place too, next in line, so however many requests of theirs keep coming, they never have two turns in a row in one part of the queue while somebody else waits there.
+- The loops of the server are queued with the rest, and never refused.
+- What is kept of the people refuses first, without the lock: a sign-out of a session that is gone, and a key for who may not have one.
+
 A decision is made on what is read right before the write: who decides still has the right, about the team that is written, and a global admin is left, as nobody blocks themselves. A block removes the entry in `admins` first, then writes state and sessions in one patch.
 
 The global admins are the entries of the ConfigMap `admins`, which count for who is approved and of the provider that signs in. The first is named by who installs, with `ploceus people add --admin`; after that they appoint and remove each other on the page. A removal is one write of that object with the version that was read, refused when no other one counts, so of two who remove each other one stays.

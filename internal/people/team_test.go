@@ -79,7 +79,7 @@ func TestPlanTeam(t *testing.T) {
 			in.Objects["team-blue"] = team(map[string]string{"1001": TeamAdmin, "2": c.was})
 		}
 		k, state, _ := fake(t, in)
-		err := ChangeTeam(k, TeamChange{Action: c.action, Team: c.team, Key: bob, Login: c.login, By: c.by, Issuer: GitHub}, now)
+		err := ChangeTeam(t.Context(), k, TeamChange{Action: c.action, Team: c.team, Key: bob, Login: c.login, By: c.by, Issuer: GitHub}, now)
 		var got string
 		var denied Denial
 		var barred NoRight
@@ -109,10 +109,10 @@ func TestATeamCalledAllThatIsThere(t *testing.T) {
 	in.Objects["team-all"] = team(map[string]string{"1001": TeamAdmin})
 	k, state, _ := fake(t, in)
 	change := TeamChange{Action: MakeMember, Team: "all", Key: Key(GitHub, "2"), Login: "n2", By: Key(GitHub, "1001"), Issuer: GitHub}
-	if err := ChangeTeam(k, change, now); err != nil || state().Objects["team-all"].Data[change.Key] == "" {
+	if err := ChangeTeam(t.Context(), k, change, now); err != nil || state().Objects["team-all"].Data[change.Key] == "" {
 		t.Fatal(err, state().Objects["team-all"])
 	}
-	if err := ChangeTeam(k, TeamChange{Action: Remove, Team: "all", By: change.By, Issuer: GitHub}, now); err != nil {
+	if err := ChangeTeam(t.Context(), k, TeamChange{Action: Remove, Team: "all", By: change.By, Issuer: GitHub}, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, there := state().Objects["team-all"]; there {
@@ -128,10 +128,10 @@ func TestAnEmptyTeamIsATeam(t *testing.T) {
 		return TeamChange{Action: action, Team: "blue", Key: bob, Login: "n2", By: Key(GitHub, "1001"), Issuer: GitHub}
 	}
 	k, state, _ := fake(t, teams(Approved, nil))
-	if err := ChangeTeam(k, change(Make), now); err == nil || err.Error() != "there is a team blue already" || state().Writes != 0 {
+	if err := ChangeTeam(t.Context(), k, change(Make), now); err == nil || err.Error() != "there is a team blue already" || state().Writes != 0 {
 		t.Error(err, state().Writes)
 	}
-	if err := ChangeTeam(k, change(MakeAdmin), now); err != nil {
+	if err := ChangeTeam(t.Context(), k, change(MakeAdmin), now); err != nil {
 		t.Fatal(err)
 	}
 	if d, err := Read(k); err != nil || d.Teams["blue"].Roles[bob] != TeamAdmin {
@@ -142,7 +142,7 @@ func TestAnEmptyTeamIsATeam(t *testing.T) {
 // Catches: a team made with an entry for a key that nobody has.
 func TestNobodyUnknownGetsARole(t *testing.T) {
 	k, state, _ := fake(t, teams(Approved, nil))
-	err := ChangeTeam(k, TeamChange{Action: Make, Team: "green", Key: Key(GitHub, "404"), By: Key(GitHub, "1001"), Issuer: GitHub}, now)
+	err := ChangeTeam(t.Context(), k, TeamChange{Action: Make, Team: "green", Key: Key(GitHub, "404"), By: Key(GitHub, "1001"), Issuer: GitHub}, now)
 	if err == nil || err.Error() != "there is no such person" || state().Writes != 0 {
 		t.Error(err, state().Writes)
 	}
@@ -167,7 +167,7 @@ func TestOneTeamAdminRemains(t *testing.T) {
 	} {
 		for _, action := range []string{Drop, MakeMember} {
 			k, state, _ := fake(t, c)
-			if err := ChangeTeam(k, change(action, alice, "n1001"), now); err == nil || err.Error() != only || state().Writes != 0 {
+			if err := ChangeTeam(t.Context(), k, change(action, alice, "n1001"), now); err == nil || err.Error() != only || state().Writes != 0 {
 				t.Errorf("%s, %s: %v, %d writes", what, action, err, state().Writes)
 			}
 		}
@@ -175,7 +175,7 @@ func TestOneTeamAdminRemains(t *testing.T) {
 
 	// Catches: a blocked admin who can't be taken out, because their entry reads as that of the last one.
 	blocked, _, _ := fake(t, teams(Blocked, map[string]string{"2": TeamAdmin}))
-	if err := ChangeTeam(blocked, change(Drop, bob, "n2"), now); err != nil {
+	if err := ChangeTeam(t.Context(), blocked, change(Drop, bob, "n2"), now); err != nil {
 		t.Error(err)
 	}
 
@@ -183,7 +183,7 @@ func TestOneTeamAdminRemains(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	for i, c := range []TeamChange{change(Drop, bob, "n2"), change(Drop, alice, "n1001")} {
-		wg.Go(func() { errs[i] = ChangeTeam(k, c, now) })
+		wg.Go(func() { errs[i] = ChangeTeam(t.Context(), k, c, now) })
 	}
 	wg.Wait()
 	if (errs[0] == nil) == (errs[1] == nil) || len(state().Objects["team-blue"].Data) != 1 {
@@ -222,7 +222,7 @@ func TestAnApprovalIsForTheTeamShown(t *testing.T) {
 		"none any more":     {"", "blue", "n666 asks for no team now; look at the list again"},
 	} {
 		k, state, _ := fake(t, asked(c.asked))
-		err := Decide(k, approve(c.shown), now)
+		err := Decide(t.Context(), k, approve(c.shown), now)
 		if c.want != "" {
 			if err == nil || err.Error() != c.want || state().Writes != 0 {
 				t.Errorf("%s: %v, %d writes", name, err, state().Writes)
@@ -247,13 +247,13 @@ func TestAnApprovalIsForTheTeamShown(t *testing.T) {
 	stopped := asked("blue")
 	stopped.Fail = map[int]string{2: "Error from server (InternalError): stop"}
 	k, state, _ := fake(t, stopped)
-	if err := Decide(k, approve("blue"), now); err == nil {
+	if err := Decide(t.Context(), k, approve("blue"), now); err == nil {
 		t.Fatal("went on")
 	}
 	if got := state().Objects["person-"+eve].Data["state"]; got != Waiting || state().Objects["team-blue"].Data[eve] == "" {
 		t.Error("the team first:", got, state().Objects["team-blue"].Data)
 	}
-	if err := Decide(k, approve("blue"), now); err != nil || state().Objects["person-"+eve].Data["state"] != Approved {
+	if err := Decide(t.Context(), k, approve("blue"), now); err != nil || state().Objects["person-"+eve].Data["state"] != Approved {
 		t.Error(err)
 	}
 }
@@ -301,7 +301,7 @@ func TestWhoWaitsPicksATeam(t *testing.T) {
 			key = Key(GitHub, "2")
 		}
 		k, state, _ := fake(t, c.in)
-		wrote, err := PickTeam(k, GitHub, key, c.team, now)
+		wrote, err := PickTeam(t.Context(), k, GitHub, key, c.team, now)
 		if c.want == "" {
 			if err != nil || wrote != (c.writes == 1) || state().Objects["person-"+key].Data["team"] != c.team {
 				t.Errorf("%s: %v %v %v", name, err, wrote, state().Objects["person-"+key].Data)
@@ -317,7 +317,7 @@ func TestWhoWaitsPicksATeam(t *testing.T) {
 	over := asked("blue")
 	over.Objects["person-"+eve].Data["asked"] = now.Add(-30 * 24 * time.Hour).Format(time.RFC3339)
 	k, state, _ := fake(t, over)
-	if _, err := NewSession(k, GitHub, "666", "eve", true, now); err != nil {
+	if _, err := NewSession(t.Context(), k, GitHub, "666", "eve", true, now); err != nil {
 		t.Fatal(err)
 	}
 	if got, is := state().Objects["person-"+eve].Data["team"]; is {
@@ -342,16 +342,16 @@ func TestOnlyAPickThatWritesAsksAgain(t *testing.T) {
 		return d.People[eve].Team
 	}
 	read()
-	if err := c.PickTeam(GitHub, eve, "blue", now); err != nil {
+	if err := c.PickTeam(t.Context(), GitHub, eve, "blue", now); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.PickTeam(GitHub, eve, "red", now); err == nil {
+	if err := c.PickTeam(t.Context(), GitHub, eve, "red", now); err == nil {
 		t.Fatal("red")
 	}
 	if read(); reads != 1 {
 		t.Error("read", reads, "times")
 	}
-	if err := c.PickTeam(GitHub, eve, "green", now); err != nil || read() != "green" || reads != 2 {
+	if err := c.PickTeam(t.Context(), GitHub, eve, "green", now); err != nil || read() != "green" || reads != 2 {
 		t.Error(err, reads)
 	}
 }
@@ -403,7 +403,7 @@ func TestATeamThatCantBeRemoved(t *testing.T) {
 			c.change(&in)
 		}
 		k, state, _ := fake(t, in)
-		err := ChangeTeam(k, TeamChange{Action: Remove, Team: c.team, By: c.by, Issuer: GitHub}, now)
+		err := ChangeTeam(t.Context(), k, TeamChange{Action: Remove, Team: c.team, By: c.by, Issuer: GitHub}, now)
 		var denied Denial
 		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) || errors.As(err, &denied) != c.denied {
 			t.Errorf("%s: %v", name, err)
@@ -426,7 +426,7 @@ func TestWhatABlockAndAnApprovalTakeAway(t *testing.T) {
 	}
 	for state, kept := range map[string]bool{Waiting: false, Refused: false, Approved: true} {
 		k, st, calls := fake(t, two(state))
-		if err := Decide(k, Decision{Action: Block, Key: bob, Login: "n2", By: alice, Issuer: GitHub}, now); err != nil {
+		if err := Decide(t.Context(), k, Decision{Action: Block, Key: bob, Login: "n2", By: alice, Issuer: GitHub}, now); err != nil {
 			t.Fatal(state, err)
 		}
 		for _, name := range []string{"team-blue", "team-green"} {
@@ -446,7 +446,7 @@ func TestWhatABlockAndAnApprovalTakeAway(t *testing.T) {
 		}
 	}
 	k, st, _ := fake(t, two(Waiting))
-	if err := Decide(k, Decision{Action: Approve, Key: bob, Login: "n2", By: alice, Issuer: GitHub}, now); err != nil {
+	if err := Decide(t.Context(), k, Decision{Action: Approve, Key: bob, Login: "n2", By: alice, Issuer: GitHub}, now); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"team-blue", "team-green"} {
@@ -469,17 +469,17 @@ func TestAPersonOfAnotherProvider(t *testing.T) {
 		k, st, _ := fake(t, c)
 		login := o.Data["login"]
 		if action == "pick" {
-			if _, err := PickTeam(k, GitHub, dan, "blue", now); err == nil || st().Writes != 0 {
+			if _, err := PickTeam(t.Context(), k, GitHub, dan, "blue", now); err == nil || st().Writes != 0 {
 				t.Error("pick:", err, st().Writes)
 			}
 			continue
 		}
 		change := TeamChange{Action: action, Team: "blue", Key: dan, Login: login, By: alice, Issuer: GitHub}
-		if err := ChangeTeam(k, change, now); err == nil || !strings.Contains(err.Error(), "can't have a role") || st().Writes != 0 {
+		if err := ChangeTeam(t.Context(), k, change, now); err == nil || !strings.Contains(err.Error(), "can't have a role") || st().Writes != 0 {
 			t.Error("role:", err, st().Writes)
 		}
 		change.Action, change.Team = Drop, "green"
-		if err := ChangeTeam(k, change, now); err != nil {
+		if err := ChangeTeam(t.Context(), k, change, now); err != nil {
 			t.Error("drop:", err)
 		}
 		if _, is := st().Objects["team-green"].Data[dan]; is {
@@ -495,7 +495,7 @@ func TestAPersonOfAnotherProvider(t *testing.T) {
 		t.Error("an environment for who can't sign in:", err)
 	}
 	k, st, _ := fake(t, teams(Approved, nil))
-	if err := ChangeTeam(k, TeamChange{Action: Make, Team: "green", Key: Key(GitHub, "2"), Login: "n2", By: alice, Issuer: GitHub}, now); err != nil {
+	if err := ChangeTeam(t.Context(), k, TeamChange{Action: Make, Team: "green", Key: Key(GitHub, "2"), Login: "n2", By: alice, Issuer: GitHub}, now); err != nil {
 		t.Fatal(err)
 	}
 	if entry := st().Objects["team-green"].Data[Key(GitHub, "2")]; !strings.Contains(entry, `"by":"`+alice+`"`) {
@@ -541,7 +541,7 @@ func TestAnAdminOfATeamDecides(t *testing.T) {
 			object.Data["state"], object.Data["decided"], object.Data["by"] = Refused, now.Format(time.RFC3339), alice
 		}
 		k, state, _ := fake(t, in)
-		err := Decide(k, Decision{Action: c.action, Key: c.key, Login: c.login, Team: c.shown, By: bob, Issuer: GitHub}, now)
+		err := Decide(t.Context(), k, Decision{Action: c.action, Key: c.key, Login: c.login, Team: c.shown, By: bob, Issuer: GitHub}, now)
 		if !errors.Is(err, c.want) || (c.want == nil) != (state().Writes > 0) {
 			t.Errorf("%s: %v, %d writes", name, err, state().Writes)
 		}
@@ -568,7 +568,7 @@ func TestAnAdminOfATeamChangesWhoIsInIt(t *testing.T) {
 		"removes it":      {TeamAdmin, Remove, "blue", "", "", Denial(OnlyAdmins)},
 	} {
 		k, state, _ := fake(t, led("blue", c.role))
-		err := ChangeTeam(k, TeamChange{Action: c.action, Team: c.team, Key: c.key, Login: c.login, By: bob, Issuer: GitHub}, now)
+		err := ChangeTeam(t.Context(), k, TeamChange{Action: c.action, Team: c.team, Key: c.key, Login: c.login, By: bob, Issuer: GitHub}, now)
 		if !errors.Is(err, c.want) || (c.want == nil) != (state().Writes > 0) {
 			t.Errorf("%s: %v, %d writes", name, err, state().Writes)
 		}
@@ -598,7 +598,7 @@ func TestATeamIsNotMadeOverOpenEnvironments(t *testing.T) {
 		in.Used, in.Persons = []string{"alpha"}, map[string]string{"alpha": Key(GitHub, "3")}
 		c.change(&in)
 		k, state, _ := fake(t, in)
-		err := ChangeTeam(k, TeamChange{Action: Make, Team: "blue", Key: bob, Login: "n2", By: alice, Issuer: GitHub}, now)
+		err := ChangeTeam(t.Context(), k, TeamChange{Action: Make, Team: "blue", Key: bob, Login: "n2", By: alice, Issuer: GitHub}, now)
 		if (err == nil) != c.made || (state().Writes == 1) != c.made {
 			t.Error(name, err, state().Writes)
 		}

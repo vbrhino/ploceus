@@ -33,7 +33,7 @@ func TestLimitsThatCantBeRead(t *testing.T) {
 			t.Errorf("%q: closes %q", raw, why)
 		}
 		change := TeamChange{Action: Drop, Team: "blue", Key: bob, Login: "n2", By: alice, Issuer: GitHub}
-		if err := ChangeTeam(k, change, now); err != nil || state().Objects["team-blue"].Data["limits"] != raw {
+		if err := ChangeTeam(t.Context(), k, change, now); err != nil || state().Objects["team-blue"].Data["limits"] != raw {
 			t.Errorf("%q: %v", raw, err)
 		}
 	}
@@ -70,7 +70,7 @@ func TestSettingTheLimitsOfATeam(t *testing.T) {
 			in.Objects["team-blue"].Data["limits"] = c.was
 		}
 		k, state, _ := fake(t, in)
-		err := ChangeTeam(k, TeamChange{Action: Limit, Team: "blue", By: c.by, Issuer: GitHub, Limits: c.set, Shown: c.shown}, now)
+		err := ChangeTeam(t.Context(), k, TeamChange{Action: Limit, Team: "blue", By: c.by, Issuer: GitHub, Limits: c.set, Shown: c.shown}, now)
 		got := state().Objects["team-blue"].Data["limits"]
 		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) || !strings.HasPrefix(got, c.entry) ||
 			(c.entry == "") != (got == "") || state().Writes != c.writes {

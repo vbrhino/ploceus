@@ -4,6 +4,7 @@ package people
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -162,8 +163,12 @@ func (d Directory) mayDecide(c Decision, p Person) error {
 }
 
 // Decide makes what an admin decided, when who asks may still do so and it still can be done.
-func Decide(k kube.Cluster, c Decision, now time.Time) error {
-	return Change(k, func(d Directory) ([]Write, error) {
+func Decide(ctx context.Context, k kube.Cluster, c Decision, now time.Time) error {
+	by := For(c.By)
+	if c.Action == Block || c.Action == Refuse || c.Action == Dismiss {
+		by = by.First()
+	}
+	return Change(ctx, k, by, func(d Directory) ([]Write, error) {
 		p, known := d.People[c.Key]
 		if err := d.mayDecide(c, p); err != nil {
 			return nil, err

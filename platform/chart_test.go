@@ -20,6 +20,9 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// The real helm, which only renders here: found before TestMain takes it off PATH.
+var realHelm, _ = exec.LookPath("helm")
+
 const (
 	digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	image  = "registry.local:5000/ploceus/ploceus@" + digest
@@ -69,7 +72,7 @@ func helmFrom(t *testing.T, settings string, flags ...string) (string, error) {
 	args := append([]string{"template", "ploceus", "chart", "-n", "ploceus-system", "-f", settings,
 		"-f", write(t, filepath.Join(dir, "fingerprint.yaml"), "certificates: {builder: {fingerprint: \"00\"}}\n"),
 		"--set", "image=" + image, "--set-file", "certificates.webhook.ca=" + write(t, filepath.Join(dir, "ca.pem"), ca)}, flags...)
-	cmd := exec.Command("helm", args...)
+	cmd := exec.Command(realHelm, args...)
 	cmd.Env = append(os.Environ(), "HOME="+dir, "HELM_CACHE_HOME="+dir, "HELM_CONFIG_HOME="+dir, "HELM_DATA_HOME="+dir, "KUBECONFIG="+dir+"/none")
 	var out, said strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &said

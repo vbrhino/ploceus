@@ -145,7 +145,7 @@ sign in with GitHub ──► waiting ──► approved ──► member of a t
 | 3.1.1 | People as objects in the cluster; the first global admin is named at installation | 2.1.3 | ✓ |
 | 3.1.2 | Sign in with any GitHub account, without access to its repositories | 3.1.1 | ◐ Works with a stand-in; not tried with GitHub itself |
 | 3.1.3 | A new person waits and sees nothing until an admin approves | 3.1.2 | ✓ |
-| 3.1.4 | Refuse, block and expire; a block works at once | 3.1.3 | ◐ Built; not finished |
+| 3.1.4 | Refuse, block and expire; a block works at once | 3.1.3 | ✓ |
 | 3.1.5 | `ploceus login`, with short-lived credentials instead of a file | 3.1.3 | ✓ |
 | 3.1.6 | Other providers that speak OpenID Connect | 3.1.3 | ◐ Works with a stand-in; not tried with a real provider |
 

@@ -127,7 +127,7 @@ func Add(out io.Writer, k kube.Cluster, a Account, admin, yes bool) error {
 		return err
 	}
 	var done, isAdmin bool
-	err = Change(k, func(d Directory) ([]Write, error) {
+	err = Change(context.Background(), k, Itself, func(d Directory) ([]Write, error) {
 		writes, err := planAdd(d, a, admin, now.UTC().Format(time.RFC3339))
 		key := Key(a.Issuer, a.Subject)
 		isAdmin = admin || d.Admins[key]

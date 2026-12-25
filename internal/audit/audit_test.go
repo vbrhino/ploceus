@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/kubetest"
 )
 
 // TestMain makes the test program the fake kubectl too: a shell can't apply a merge patch.
@@ -25,7 +26,7 @@ func TestMain(m *testing.M) {
 	if dir := os.Getenv("FAKE_KUBECTL"); dir != "" {
 		os.Exit(fakeKubectl(dir, os.Args[1:]))
 	}
-	os.Exit(m.Run())
+	os.Exit(kubetest.Run(m))
 }
 
 type object struct {

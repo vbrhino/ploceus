@@ -167,7 +167,7 @@ func (s *Service) applicants(ctx context.Context, of func(people.Directory, stri
 func (s *Service) approve(ctx context.Context, in inApproval) (Empty, error) {
 	_, err := s.decide(ctx, in.inPerson, people.Approve, in.Team, "approval")
 	if err == nil {
-		_, _ = s.bind(rights.Touched{Key: in.Key}) // nobody lost anything
+		_, _ = s.bind(after(ctx), rights.Touched{Key: in.Key}) // nobody lost anything
 	}
 	return Empty{}, err
 }
@@ -197,7 +197,7 @@ func (s *Service) block(ctx context.Context, in inConfirmed) (Reach, error) {
 func (s *Service) unblock(ctx context.Context, in inPerson) (Empty, error) {
 	_, err := s.decide(ctx, in, people.Unblock, "", "unblock")
 	if err == nil {
-		_, _ = s.bind(rights.Touched{Key: in.Key}) // nobody lost anything
+		_, _ = s.bind(after(ctx), rights.Touched{Key: in.Key}) // nobody lost anything
 	}
 	return Empty{}, err
 }
@@ -205,7 +205,7 @@ func (s *Service) unblock(ctx context.Context, in inPerson) (Empty, error) {
 func (s *Service) appoint(ctx context.Context, in inConfirmed) (Empty, error) {
 	_, err := s.decide(ctx, in.inPerson, people.Appoint, "", "appointment")
 	if err == nil {
-		_, _ = s.bind(rights.Touched{Key: in.Key}) // nobody lost anything
+		_, _ = s.bind(after(ctx), rights.Touched{Key: in.Key}) // nobody lost anything
 	}
 	return Empty{}, err
 }
@@ -242,7 +242,7 @@ func (s *Service) withoutAdmin(key string) []string {
 // didn't reach.
 func (s *Service) decide(ctx context.Context, in inPerson, action, team, noun string) (left []string, err error) {
 	err = s.asAdmin(ctx, noun, func(by, issuer string) error {
-		err := s.People.Decide(people.Decision{Action: action, Key: in.Key, Login: in.Login, Team: team, By: by, Issuer: issuer}, time.Now())
+		err := s.People.Decide(ctx, people.Decision{Action: action, Key: in.Key, Login: in.Login, Team: team, By: by, Issuer: issuer}, time.Now())
 		left, err = keyStays("Their key for Kubernetes works for an hour at most", err)
 		return err
 	})
@@ -279,6 +279,8 @@ func written(noun string, err error) error {
 	var absent people.NoPerson
 	var stale people.Changed
 	switch {
+	case errors.Is(err, people.ErrBusy):
+		return tooMany
 	case errors.As(err, &barred): // who asks lost the right while the request came in
 		return Problem{http.StatusForbidden, err.Error()}
 	case errors.As(err, &absent):

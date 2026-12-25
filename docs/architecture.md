@@ -62,6 +62,7 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 12. **The API runs without a laptop.** A deploy is followed and cancelled through `api.Runner`, which is the Jobs on the server and the machine of a person elsewhere. What needs that machine is in `internal/laptop` or `internal/checkout`, behind `api.Laptop`, and only `cmd/ploceus` and `internal/mcp` import them. A test keeps `internal/api`, `internal/ui` and `internal/server` free of both.
 13. **An environment is its namespace with its UID, not its name.** An account or a Job of one that is gone never counts for one with its name.
 14. **A key of a repository is a file in one container.** The server never reads it, and the container that mounts it ends before anything of the repository runs.
+15. **One lock for the people, and one way to it.** `people.Change` and `people.Hold` take it, each told who it is for: `people.For` a person who has written nothing yet, `people.Begun` one who has, `people.Itself` a loop of the server. Only the first can be refused, so a request never passes itself off as the others, and what takes something away adds `First`. A test reads the code for another way to the lock. [How it works](how-it-works.md) says who waits for whom.
 
 ## Tests
 

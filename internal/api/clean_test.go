@@ -28,7 +28,7 @@ func cleaning(t *testing.T, d people.Directory, alpha string) (s *Service, writt
 	t.Helper()
 	calls := world(t, `*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`,
 		`*"get -o json deployments,statefulsets,daemonsets"*) cat "$PLOCEUS_HOME/found" 2>/dev/null || echo '{"items":[]}';;`,
-		`*"apply -f -"*) cat >/dev/null; if [ -e "$PLOCEUS_HOME/meanwhile" ]; then cp "$PLOCEUS_HOME/meanwhile" "$PLOCEUS_HOME/alpha"; fi; if [ -e "$PLOCEUS_HOME/refuses" ]; then echo 'error: the server is away' >&2; exit 1; fi;;`,
+		`*"apply -f -"*) cat >/dev/null; if [ -e "$PLOCEUS_HOME/slow" ]; then : > "$PLOCEUS_HOME/applying"; i=0; while [ ! -f "$PLOCEUS_HOME/go" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; fi; if [ -e "$PLOCEUS_HOME/meanwhile" ]; then cp "$PLOCEUS_HOME/meanwhile" "$PLOCEUS_HOME/alpha"; fi; if [ -e "$PLOCEUS_HOME/refuses" ]; then echo 'error: the server is away' >&2; exit 1; fi;;`,
 		`*"patch configmap "*) if [ -e "$PLOCEUS_HOME/after" ]; then cp "$PLOCEUS_HOME/after" "$PLOCEUS_HOME/people"; fi;;`,
 		`*"patch namespace alpha"*) if [ -e "$PLOCEUS_HOME/stuck" ]; then echo 'error: the server is away' >&2; exit 1; fi; for last; do :; done; printf '%s\n' "$last" >> "$PLOCEUS_HOME/patches";;`)
 	put(t, "people", storedAs(t, d))

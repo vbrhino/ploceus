@@ -43,7 +43,7 @@ func TestWhoAppointsAndRemoves(t *testing.T) {
 		c.do.Issuer = GitHub
 		k, state, _ := fake(t, c.in)
 		var denied Denial
-		if err := Decide(k, c.do, now); !errors.As(err, &denied) || err.Error() != c.said || state().Writes != 0 {
+		if err := Decide(t.Context(), k, c.do, now); !errors.As(err, &denied) || err.Error() != c.said || state().Writes != 0 {
 			t.Errorf("%s: %v, %d writes", what, err, state().Writes)
 		}
 	}
@@ -56,14 +56,14 @@ func TestAnAppointmentAndARemovalChangeTheRightOnly(t *testing.T) {
 	in := withTeam(standing(Approved))
 	in.Objects["person-"+bob].Data["sessions"] = `[{"hash":"h","until":"2031-01-01T00:00:00Z"}]`
 	k, state, _ := fake(t, in)
-	if err := Decide(k, byAlice(Appoint, bob, "n2"), now.Add(time.Minute)); err != nil {
+	if err := Decide(t.Context(), k, byAlice(Appoint, bob, "n2"), now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	want := `{"at":"2030-05-06T07:01:00Z","by":"` + Key(GitHub, "1001") + `"}`
 	if got := state(); got.Objects[kindAdmins].Data[bob] != want || got.Writes != 1 {
 		t.Error(got.Objects[kindAdmins].Data, got.Writes)
 	}
-	if err := Decide(k, byAlice(Dismiss, bob, "n2"), now); err != nil {
+	if err := Decide(t.Context(), k, byAlice(Dismiss, bob, "n2"), now); err != nil {
 		t.Fatal(err)
 	}
 	got := state()
@@ -83,12 +83,12 @@ func TestOneAdminRemainsAfterARemoval(t *testing.T) {
 	foreign.Objects[kindAdmins].Data[Key(other, "7")] = "{}"
 	for what, c := range map[string]cluster{"alone": standing(Approved), "beside one who is blocked": admins2(Blocked), "beside one of another provider": foreign} {
 		k, state, _ := fake(t, c)
-		if err := Decide(k, byAlice(Dismiss, alice, "n1001"), now); err == nil || err.Error() != onlyAdmin || state().Writes != 0 {
+		if err := Decide(t.Context(), k, byAlice(Dismiss, alice, "n1001"), now); err == nil || err.Error() != onlyAdmin || state().Writes != 0 {
 			t.Errorf("%s: %v, %d writes", what, err, state().Writes)
 		}
 	}
 	k, state, _ := fake(t, admins2(Approved))
-	if err := Decide(k, byAlice(Dismiss, alice, "n1001"), now); err != nil {
+	if err := Decide(t.Context(), k, byAlice(Dismiss, alice, "n1001"), now); err != nil {
 		t.Fatal(err)
 	}
 	if _, named := state().Objects[kindAdmins].Data[alice]; named {
@@ -105,7 +105,7 @@ func TestOfTwoWhoRemoveEachOtherOneStays(t *testing.T) {
 	without.Version = 2
 	c.Meanwhile = map[int]map[string]stored{1: {kindAdmins: without}}
 	k, state, _ := fake(t, c)
-	err := Decide(k, byAlice(Dismiss, bob, "n2"), now)
+	err := Decide(t.Context(), k, byAlice(Dismiss, bob, "n2"), now)
 	got := state().Objects[kindAdmins].Data
 	if _, stays := got[bob]; err == nil || err.Error() != OnlyAdmins || !stays || len(got) != 1 || got[alice] != "" {
 		t.Error(err, got)

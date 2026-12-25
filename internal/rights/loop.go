@@ -132,7 +132,7 @@ func (w *Writer) accounts(k kube.Cluster, d people.Directory, issuer string) (al
 	}
 	all = len(found) <= atOnce
 	// Under the lock that a key is made under, and by who is just read: they may have been approved meanwhile.
-	err = w.People.Hold(func(d people.Directory) error {
+	err = w.People.Hold(context.Background(), people.Itself, func(d people.Directory) error {
 		if err := doubt(d, issuer); err != nil {
 			return err
 		}

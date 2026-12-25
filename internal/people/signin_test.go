@@ -47,10 +47,13 @@ type installation struct {
 // ringed is the audit log with a ring in memory: the fake cluster holds people only.
 type ringed struct {
 	*audit.Log
+	mu      sync.Mutex
 	entries []audit.Entry
 }
 
 func (r *ringed) Begin(e audit.Entry) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	e.Outcome = "asked"
 	r.entries = append(r.entries, e)
 	r.Note(e)
@@ -58,8 +61,22 @@ func (r *ringed) Begin(e audit.Entry) (string, error) {
 }
 
 func (r *ringed) End(_ string, e audit.Entry) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.entries[len(r.entries)-1] = e
 	r.Note(e)
+}
+
+// locked takes the lines of requests that are answered at once: a buffer doesn't, the output of the server does.
+type locked struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *locked) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 func installed(t *testing.T, c func(issuer string) people.FakeCluster) *installation {
@@ -96,7 +113,7 @@ func installed(t *testing.T, c func(issuer string) people.FakeCluster) *installa
 	}
 	k, state, _ := people.Fake(t, c(provider.URL))
 	in.state = state
-	log := &ringed{Log: audit.New(in.out)}
+	log := &ringed{Log: audit.New(&locked{w: in.out})}
 	in.ring = log
 	in.service = func() *api.Service {
 		return &api.Service{Audit: log, People: &people.Cache{K: k}, Login: func() (login.Settings, error) {

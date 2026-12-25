@@ -33,7 +33,7 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(kubetest.Run(m))
 }
 
 // fakeDeploy runs until a file appears, or until it is asked to stop: then it prints a lot and gives up its lock.

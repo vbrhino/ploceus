@@ -4,6 +4,7 @@ package rights
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -360,9 +361,9 @@ func doubt(d people.Directory, issuer string) error {
 }
 
 // Write gives what a change touched its binding, all of it, decided on what is read under the lock of the people: never
-// call it while holding that lock. left is what isn't right yet; an error is that nothing was looked at.
-func (w *Writer) Write(k kube.Cluster, t Touched) (left []Left, err error) {
-	left, _, err = w.pass(k, func(all []change) []change {
+// call it while holding that lock. by is who it is for. left is what isn't right yet; an error is that nothing was looked at.
+func (w *Writer) Write(k kube.Cluster, by people.Waiter, t Touched) (left []Left, err error) {
+	left, _, err = w.pass(k, by, func(all []change) []change {
 		return slices.DeleteFunc(all, func(c change) bool {
 			return !slices.Contains(t.Namespaces, c.n.Metadata.Name) && (t.Key == "" || !c.involves(t.Key))
 		})
@@ -372,7 +373,7 @@ func (w *Writer) Write(k kube.Cluster, t Touched) (left []Left, err error) {
 
 // repair writes about atOnce of all that is wrong: what takes a right away before what gives one.
 func (w *Writer) repair(k kube.Cluster) (left []Left, done []string, err error) {
-	return w.pass(k, func(all []change) []change {
+	return w.pass(k, people.Itself, func(all []change) []change {
 		// New losses, those that failed before, gains, failed gains. What ran out of time goes with the failed gains, as the
 		// pass stops there and new gains must not wait for it. Of the same rank, the one that failed longest ago comes first.
 		rank := func(c change) int {
@@ -411,12 +412,12 @@ func (w *Writer) repair(k kube.Cluster) (left []Left, done []string, err error) 
 
 // pass is the one that writes. choose picks and orders what it writes, at most limit changes when limit is more than 0.
 // One environment that fails doesn't stop the others; with hurry a call that times out does, so that the lock is free.
-func (w *Writer) pass(k kube.Cluster, choose func([]change) []change, limit int, hurry bool) (left []Left, done []string, err error) {
+func (w *Writer) pass(k kube.Cluster, by people.Waiter, choose func([]change) []change, limit int, hurry bool) (left []Left, done []string, err error) {
 	issuer, err := w.Issuer()
 	if err != nil {
 		return nil, nil, err
 	}
-	err = w.People.Hold(func(d people.Directory) error {
+	err = w.People.Hold(context.Background(), by, func(d people.Directory) error {
 		if err := doubt(d, issuer); err != nil {
 			return err
 		}

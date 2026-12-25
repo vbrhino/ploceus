@@ -25,7 +25,7 @@ func (s *Service) cleanUp(ctx context.Context, in inDelete) (Output, error) {
 	}
 	a, _ := ctx.Value(askedKey{}).(asked)
 	said := in.NS + " is being cleaned up: everything in it stops\n"
-	err := s.onEnvironment(ctx, in.NS, func(k kube.Cluster, n kube.Namespace, _ people.Directory) error {
+	err := s.onEnvironment(ctx, asks(ctx), in.NS, func(k kube.Cluster, n kube.Namespace, _ people.Directory) error {
 		if !clean.Started(n) {
 			return clean.Start(k, n, a.who.Login)
 		}
@@ -40,13 +40,13 @@ func (s *Service) cleanUp(ctx context.Context, in inDelete) (Output, error) {
 	if err != nil {
 		return Output{}, err
 	}
-	return Output{said + s.lingering(in.NS)}, nil
+	return Output{said + s.lingering(ctx, in.NS)}, nil
 }
 
 // lingering takes the binding of a closed environment away at once, as it has admin and the clean-up takes a while to get
 // to it, and says when Kubernetes still lets people change it.
-func (s *Service) lingering(ns string) string {
-	left, err := s.bind(rights.Touched{Namespaces: []string{ns}})
+func (s *Service) lingering(ctx context.Context, ns string) string {
+	left, err := s.bind(after(ctx).First(), rights.Touched{Namespaces: []string{ns}})
 	stale := slices.IndexFunc(left, func(l rights.Left) bool { return len(l.Stale) > 0 })
 	switch {
 	case stale >= 0 && left[stale].Finalizer != "":
@@ -67,7 +67,7 @@ func (s *Service) open(ctx context.Context, in inEnvironment) (Output, error) {
 	}
 	var n kube.Namespace
 	var k kube.Cluster
-	err := s.onEnvironment(ctx, in.NS, func(cluster kube.Cluster, read kube.Namespace, d people.Directory) error {
+	err := s.onEnvironment(ctx, asks(ctx), in.NS, func(cluster kube.Cluster, read kube.Namespace, d people.Directory) error {
 		k, n = cluster, read
 		if !n.Closed() {
 			return nil
@@ -90,7 +90,8 @@ func (s *Service) open(ctx context.Context, in inEnvironment) (Output, error) {
 	if made, err = output(func(out io.Writer) error { return lifetime.CreateIn(out, k, n, policy) }); err != nil {
 		return Output{}, err
 	}
-	err = s.onEnvironment(ctx, in.NS, func(k kube.Cluster, n kube.Namespace, d people.Directory) error {
+	// The environment is made by now, so this finishes.
+	err = s.onEnvironment(ctx, after(ctx), in.NS, func(k kube.Cluster, n kube.Namespace, d people.Directory) error {
 		if !n.Closed() {
 			return nil
 		}
@@ -104,7 +105,7 @@ func (s *Service) open(ctx context.Context, in inEnvironment) (Output, error) {
 		return clean.Open(k, n, takes)
 	})
 	if err == nil {
-		_, _ = s.bind(rights.Touched{Namespaces: []string{in.NS}}) // nobody lost anything
+		_, _ = s.bind(after(ctx), rights.Touched{Namespaces: []string{in.NS}}) // nobody lost anything
 	}
 	return made, err
 }
@@ -160,9 +161,15 @@ func (s *Service) takesOver(ctx context.Context, d people.Directory, at where) (
 	return &clean.Holder{Person: a.who.Key, Owner: ownerName(d.People[a.who.Key].Login, a.who.Key)}, nil
 }
 
+// asks is who asks, before anything is written for them.
+func asks(ctx context.Context) people.Waiter {
+	a, _ := ctx.Value(askedKey{}).(asked)
+	return people.For(a.who.Key)
+}
+
 // onEnvironment runs do under the lock of the people, on the Namespace as just read and when who asks may still do what
 // they ask by what was just read, of them and of the environment. kube.ErrChanged makes it read and decide again.
-func (s *Service) onEnvironment(ctx context.Context, ns string, do func(k kube.Cluster, n kube.Namespace, d people.Directory) error) error {
+func (s *Service) onEnvironment(ctx context.Context, by people.Waiter, ns string, do func(k kube.Cluster, n kube.Namespace, d people.Directory) error) error {
 	if err := s.onlyHere(); err != nil {
 		return err
 	}
@@ -175,7 +182,7 @@ func (s *Service) onEnvironment(ctx context.Context, ns string, do func(k kube.C
 		return err
 	}
 	a, _ := ctx.Value(askedKey{}).(asked)
-	err = s.held(func(d people.Directory) error {
+	err = s.held(ctx, by, func(d people.Directory) error {
 		_, err := kube.UntilSettled(func() (int, error) {
 			// Not with the context of the request: a change that began goes on, also when the page is closed.
 			var n kube.Namespace

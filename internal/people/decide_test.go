@@ -58,7 +58,7 @@ func TestTransitions(t *testing.T) {
 	} {
 		for action, want := range map[string]string{Approve: c.approve, Refuse: c.refuse, Block: c.block, Unblock: c.unblock} {
 			k, state, _ := fake(t, aged(c.state, c.age))
-			err := Decide(k, byAlice(action, bob, "n2"), now)
+			err := Decide(t.Context(), k, byAlice(action, bob, "n2"), now)
 			got := state().Objects["person-"+bob].Data
 			if want != Approved && want != Refused && want != Blocked {
 				var denied Denial
@@ -75,7 +75,7 @@ func TestTransitions(t *testing.T) {
 			}
 		}
 		k, state, _ := fake(t, aged(c.state, c.age))
-		_, err := NewSession(k, GitHub, "2", "n2", false, now)
+		_, err := NewSession(t.Context(), k, GitHub, "2", "n2", false, now)
 		switch c.signIn {
 		case "asks":
 			if !errors.Is(err, ErrRequest) || state().Writes != 0 {
@@ -105,7 +105,7 @@ func TestOnlyAnAdminDecides(t *testing.T) {
 		"another provider": {Decision{Action: Approve, Key: bob, Login: "n2", By: Key(GitHub, "1001"), Issuer: other}, OnlyAdminsOrTeam},
 	} {
 		k, state, _ := fake(t, standing(Waiting))
-		if err := Decide(k, c.Decision, now); err == nil || err.Error() != c.said || state().Writes != 0 {
+		if err := Decide(t.Context(), k, c.Decision, now); err == nil || err.Error() != c.said || state().Writes != 0 {
 			t.Errorf("%s: %v, %d writes", name, err, state().Writes)
 		}
 	}
@@ -130,7 +130,7 @@ func TestOneAdminRemains(t *testing.T) {
 	foreign.Objects[kindAdmins].Data[Key(other, "7")] = "{}"
 	for what, c := range map[string]cluster{"the last one": standing(Approved), "another one is blocked": admins2(Blocked), "one of another provider": foreign} {
 		k, state, _ := fake(t, c)
-		if err := Decide(k, byAlice(Block, alice, "n1001"), now); err == nil || err.Error() != only || state().Writes != 0 {
+		if err := Decide(t.Context(), k, byAlice(Block, alice, "n1001"), now); err == nil || err.Error() != only || state().Writes != 0 {
 			t.Errorf("%s: %v, %d writes", what, err, state().Writes)
 		}
 	}
@@ -139,7 +139,7 @@ func TestOneAdminRemains(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	for i, c := range []Decision{byAlice(Block, bob, "n2"), {Action: Block, Key: alice, Login: "n1001", By: bob, Issuer: GitHub}} {
-		wg.Go(func() { errs[i] = Decide(k, c, now) })
+		wg.Go(func() { errs[i] = Decide(t.Context(), k, c, now) })
 	}
 	wg.Wait()
 	d, err := Read(k)
@@ -151,13 +151,13 @@ func TestOneAdminRemains(t *testing.T) {
 	}
 
 	k, state, calls := fake(t, admins2(Approved))
-	if err := Decide(k, byAlice(Block, bob, "n2"), now); err != nil {
+	if err := Decide(t.Context(), k, byAlice(Block, bob, "n2"), now); err != nil {
 		t.Fatal(err)
 	}
 	if made := calls(); strings.Index(made, "patch configmap admins ") > strings.Index(made, "patch configmap person-"+bob) || !strings.Contains(made, `"`+bob+`":null`) {
 		t.Errorf("admins first: %s", made)
 	}
-	if err := Decide(k, byAlice(Unblock, bob, "n2"), now); err != nil {
+	if err := Decide(t.Context(), k, byAlice(Unblock, bob, "n2"), now); err != nil {
 		t.Fatal(err)
 	}
 	if _, named := state().Objects[kindAdmins].Data[bob]; named || state().Objects["person-"+bob].Data["state"] != Approved {
@@ -169,14 +169,14 @@ func TestOneAdminRemains(t *testing.T) {
 func TestABlockRemovesAnyEntry(t *testing.T) {
 	bob := Key(GitHub, "2")
 	k, state, _ := fake(t, admins2(Waiting))
-	if err := Decide(k, byAlice(Block, bob, "n2"), now); err != nil {
+	if err := Decide(t.Context(), k, byAlice(Block, bob, "n2"), now); err != nil {
 		t.Fatal(err)
 	}
 	if _, named := state().Objects[kindAdmins].Data[bob]; named {
 		t.Error("still named")
 	}
 	k, state, _ = fake(t, admins2(Blocked)) // blocked with kubectl
-	err := Decide(k, byAlice(Unblock, bob, "n2"), now)
+	err := Decide(t.Context(), k, byAlice(Unblock, bob, "n2"), now)
 	if err == nil || !strings.Contains(err.Error(), "so unblocking would make them one") || state().Writes != 0 {
 		t.Error(err)
 	}
@@ -185,7 +185,7 @@ func TestABlockRemovesAnyEntry(t *testing.T) {
 // Catches: who blocks themselves and is stopped between the two writes: no admin any more, so nobody who can finish it.
 func TestNobodyBlocksThemselves(t *testing.T) {
 	k, state, _ := fake(t, admins2(Approved))
-	err := Decide(k, byAlice(Block, Key(GitHub, "1001"), "n1001"), now)
+	err := Decide(t.Context(), k, byAlice(Block, Key(GitHub, "1001"), "n1001"), now)
 	if err == nil || err.Error() != "you can't block yourself; ask another admin" || state().Writes != 0 {
 		t.Error(err, state().Writes)
 	}
@@ -200,7 +200,7 @@ func TestABlockReadsAdminsAgain(t *testing.T) {
 	without.Version = 2
 	c.Meanwhile = map[int]map[string]stored{1: {kindAdmins: without}}
 	k, state, _ := fake(t, c)
-	err := Decide(k, byAlice(Block, bob, "n2"), now)
+	err := Decide(t.Context(), k, byAlice(Block, bob, "n2"), now)
 	if err == nil || err.Error() != OnlyAdmins || state().Objects["person-"+bob].Data["state"] != Approved || len(state().Objects[kindAdmins].Data) != 1 {
 		t.Error(err, state().Objects["person-"+bob].Data, state().Objects[kindAdmins].Data)
 	}
@@ -211,11 +211,11 @@ func TestABlockEndsAllSessions(t *testing.T) {
 	bob := Key(GitHub, "2")
 	k, state, calls := fake(t, standing(Approved))
 	for range 2 {
-		if _, err := NewSession(k, GitHub, "2", "n2", false, now); err != nil {
+		if _, err := NewSession(t.Context(), k, GitHub, "2", "n2", false, now); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := Decide(k, byAlice(Block, bob, "n2"), now); err != nil {
+	if err := Decide(t.Context(), k, byAlice(Block, bob, "n2"), now); err != nil {
 		t.Fatal(err)
 	}
 	patch := calls()[strings.LastIndex(calls(), "patch configmap"):]
@@ -242,10 +242,10 @@ func TestExpiredIsGone(t *testing.T) {
 	if _, ok := d.Who(GitHub, bob+".t", now.Add(-2*24*time.Hour)); !ok {
 		t.Error("gone before its time")
 	}
-	if err := Decide(k, byAlice(Approve, bob, "another name"), now); err == nil || !strings.HasPrefix(err.Error(), "this request has expired") {
+	if err := Decide(t.Context(), k, byAlice(Approve, bob, "another name"), now); err == nil || !strings.HasPrefix(err.Error(), "this request has expired") {
 		t.Error(err)
 	}
-	token, err := NewSession(k, GitHub, "2", "n2", true, now)
+	token, err := NewSession(t.Context(), k, GitHub, "2", "n2", true, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestExpiredIsGone(t *testing.T) {
 	}
 	k, _, _ = fake(t, full)
 	for i := range 3 {
-		_, err := NewSession(k, GitHub, strconv.Itoa(900+i), "eve", true, now)
+		_, err := NewSession(t.Context(), k, GitHub, strconv.Itoa(900+i), "eve", true, now)
 		if (i < 2) != (err == nil) || i == 2 && !errors.Is(err, ErrFull) {
 			t.Error(i, err)
 		}
@@ -273,7 +273,7 @@ func TestExpiredIsGone(t *testing.T) {
 	refused := standing(Refused)
 	refused.Objects["person-"+bob].Data["decided"] = "long ago"
 	k, _, _ = fake(t, refused)
-	if _, err := NewSession(k, GitHub, "2", "n2", true, now); !errors.Is(err, ErrNotApproved) {
+	if _, err := NewSession(t.Context(), k, GitHub, "2", "n2", true, now); !errors.Is(err, ErrNotApproved) {
 		t.Error("a broken date lifts a refusal", err)
 	}
 }
@@ -287,7 +287,7 @@ func TestEachProviderHasItsOwnList(t *testing.T) {
 	}
 	c.Objects["person-"+Key(GitHub, "103")].Data["asked"] = now.Add(-48 * time.Hour).Format(time.RFC3339)
 	k, _, _ := fake(t, c)
-	if _, err := NewSession(k, GitHub, "900", "eve", true, now); err != nil {
+	if _, err := NewSession(t.Context(), k, GitHub, "900", "eve", true, now); err != nil {
 		t.Fatal(err)
 	}
 	d, err := Read(k)
@@ -319,10 +319,10 @@ func expiredToo(n int) cluster {
 // who is approved that removes anything.
 func TestWhatIsExpiredIsRemovedByWhoAsks(t *testing.T) {
 	k, state, _ := fake(t, expiredToo(25))
-	if _, err := NewSession(k, GitHub, "1001", "n1001", false, now); err != nil || len(state().Objects) != 29 {
+	if _, err := NewSession(t.Context(), k, GitHub, "1001", "n1001", false, now); err != nil || len(state().Objects) != 29 {
 		t.Fatal(err, len(state().Objects))
 	}
-	if _, err := NewSession(k, GitHub, "900", "eve", true, now); err != nil {
+	if _, err := NewSession(t.Context(), k, GitHub, "900", "eve", true, now); err != nil {
 		t.Fatal(err)
 	}
 	// 29 before, one asks, 20 go.
@@ -347,7 +347,7 @@ func TestTheObjectThatIsRemovedIsTheOneThatWasRead(t *testing.T) {
 		k, state, _ := fake(t, in)
 		var token string
 		var err error
-		said := stderr(t, func() { token, err = NewSession(k, GitHub, "900", "eve", true, now) })
+		said := stderr(t, func() { token, err = NewSession(t.Context(), k, GitHub, "900", "eve", true, now) })
 		if strings.Contains(said, "an expired request isn't removed") != (what == "refused") {
 			t.Errorf("%s: said %q", what, said)
 		}
@@ -364,12 +364,12 @@ func TestTheLockIsFreeWhileExpiredRequestsGo(t *testing.T) {
 	k, state, _ := fake(t, c)
 	done := make(chan error, 1)
 	go func() {
-		_, err := NewSession(k, GitHub, "900", "eve", true, now)
+		_, err := NewSession(t.Context(), k, GitHub, "900", "eve", true, now)
 		done <- err
 	}()
 	held := held(t)
 	other := make(chan error, 1)
-	go func() { other <- Change(k, func(Directory) ([]Write, error) { return nil, nil }) }()
+	go func() { other <- Change(t.Context(), k, For(""), func(Directory) ([]Write, error) { return nil, nil }) }()
 	select {
 	case err := <-other:
 		if err != nil {

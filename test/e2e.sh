@@ -22,7 +22,7 @@ apps   ui         35 beside
 apps   mcp        31 beside
 apps   registry    5 beside
 apps   fetch       6 first
-people people     37 turn
+people people     38 turn
 people teams      24 turn
 server operate    48 turn
 rights rights     13 turn
@@ -1222,6 +1222,25 @@ people() {
   wait $asking
   until_is "a block ends the key at once, and none that was asked meanwhile is left" \
     "echo \"$before \$(kubectl -n ploceus-people get serviceaccount $account --ignore-not-found -o name)|\$(ended_key $kkey) \$(as_of $last key -d '{}')\"" "0 |1 401" 60
+  # Catches: many questions for a key by somebody that a block of them waits behind, so that they keep their rights.
+  local gus=74$R guss gterm gkey flooding took quick seen pair
+  # One of its own: "signin" leaves that of its login in "challenge".
+  pair=$(python3 -c 'import base64,hashlib,sys;print(base64.b32encode(hashlib.sha256(sys.argv[1].encode()).digest()).decode().rstrip("="))' "$secret")
+  guss=$(session "gus-$R" "$gus"); decision approve "$guss" "gus-$R" >/dev/null
+  # terminal_of <page session>: the session of a command line of theirs.
+  terminal_of() { trade "$(curl -s -H "Authorization: Bearer $1" -H 'X-Ploceus: 1' -d "{\"challenge\":\"$pair\"}" "$base/api/terminal" | jq -r .code)" "$secret"; }
+  gterm=$(terminal_of "$guss")
+  gkey=$(curl -s -H "Authorization: Bearer $gterm" -H 'X-Ploceus: 1' -d '{}' "$base/api/key" | jq -r '.key // empty')
+  : > "$T/flood-$R"; : > "$T/asked-$R"
+  ( while [ -e "$T/flood-$R" ]; do
+      for _ in $(seq 40); do as_of "$gterm" key -d '{}' -w '%{http_code}\n' >> "$T/asked-$R" & done; wait
+    done ) & flooding=$!
+  until_is "" "grep -qx 429 $T/asked-$R && echo full" full 60 >/dev/null
+  seen=$(grep -qx 429 "$T/asked-$R" && echo full)
+  took=$SECONDS; said=$(decision block "$guss" "gus-$R"); quick=$((SECONDS - took <= 10))
+  until_is "a block of who asks for keys all the time holds within seconds: their next request is refused and their key is dead" \
+    "echo \"$seen ${said##* } $quick \$(as_of $gterm key -d '{}') \$(ended_key $gkey)\"" "full 200 1 401 1" 30
+  rm "$T/flood-$R"; wait $flooding; rm "$T/asked-$R"
   # made_for <name>: an account of ploceus-people, for "create -f -".
   made_for() { echo "{\"apiVersion\":\"v1\",\"kind\":\"ServiceAccount\",\"metadata\":{\"name\":\"$1\"}}"; }
   # token <name> <duration>: asked as the server, and what it gives is thrown away. Only a refusal by the policy is "no".
@@ -1264,7 +1283,7 @@ people() {
   kubectl -n ploceus-people patch cm admins --type=merge -p "{\"data\":{\"$key\":null}}" >/dev/null
   kubectl -n ploceus-people delete cm "person-$key" >/dev/null
   server_teardown
-  forget "^(eve|bob|carol|dan|fay|hal)-$R\$"
+  forget "^(eve|bob|carol|dan|fay|gus|hal)-$R\$"
 }
 
 # Teams and rights: who sees and changes what.

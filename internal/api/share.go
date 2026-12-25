@@ -40,7 +40,7 @@ type Unshared struct {
 }
 
 func (s *Service) share(ctx context.Context, in inShare) (Empty, error) {
-	err := s.sharing(ctx, in.NS, func(d people.Directory, issuer string, at where) ([]string, error) {
+	err := s.sharing(ctx, people.For, in.NS, func(d people.Directory, issuer string, at where) ([]string, error) {
 		if at.Person == "" || at.Team == "" {
 			return nil, Problem{http.StatusConflict, "environment " + in.NS + " belongs to nobody, so it can't be shared"}
 		}
@@ -60,7 +60,7 @@ func (s *Service) share(ctx context.Context, in inShare) (Empty, error) {
 		return append(slices.Clone(at.Shared), in.Person), nil
 	})
 	if err == nil {
-		_, _ = s.bind(rights.Touched{Namespaces: []string{in.NS}}) // nobody lost anything
+		_, _ = s.bind(after(ctx), rights.Touched{Namespaces: []string{in.NS}}) // nobody lost anything
 	}
 	return Empty{}, err
 }
@@ -81,7 +81,8 @@ func (s *Service) namedAsKnown(r Route) Route {
 
 func (s *Service) unshare(ctx context.Context, in inUnshare) (Unshared, error) {
 	var could []string
-	err := s.sharing(ctx, in.NS, func(d people.Directory, issuer string, at where) ([]string, error) {
+	first := func(key string) people.Waiter { return people.For(key).First() }
+	err := s.sharing(ctx, first, in.NS, func(d people.Directory, issuer string, at where) ([]string, error) {
 		rest := at.Spot
 		rest.Shared = slices.DeleteFunc(slices.Clone(at.Shared), func(key string) bool { return key == in.Person })
 		could = nil
@@ -94,7 +95,7 @@ func (s *Service) unshare(ctx context.Context, in inUnshare) (Unshared, error) {
 		return Unshared{}, err
 	}
 	left := []string{"What they started in this environment goes on, and so do the keys of its pods, which they may have copied: cleaning it up ends both"}
-	unbound, err := s.bind(rights.Touched{Namespaces: []string{in.NS}})
+	unbound, err := s.bind(after(ctx).First(), rights.Touched{Namespaces: []string{in.NS}})
 	stale := slices.IndexFunc(unbound, func(l rights.Left) bool { return slices.Contains(l.Stale, in.Person) })
 	switch {
 	case stale >= 0 && unbound[stale].Finalizer != "":
@@ -107,7 +108,7 @@ func (s *Service) unshare(ctx context.Context, in inUnshare) (Unshared, error) {
 
 // sharing changes whom an environment is shared with, under the lock of the people: who asks may still do so by what was
 // just read, of them and of the environment.
-func (s *Service) sharing(ctx context.Context, ns string, change func(d people.Directory, issuer string, at where) ([]string, error)) error {
+func (s *Service) sharing(ctx context.Context, turn func(key string) people.Waiter, ns string, change func(d people.Directory, issuer string, at where) ([]string, error)) error {
 	if err := s.onlyHere(); err != nil {
 		return err
 	}
@@ -120,7 +121,7 @@ func (s *Service) sharing(ctx context.Context, ns string, change func(d people.D
 		return err
 	}
 	a, _ := ctx.Value(askedKey{}).(asked)
-	err = s.held(func(d people.Directory) error {
+	err = s.held(ctx, turn(a.who.Key), func(d people.Directory) error {
 		return lifetime.Share(k, ns, func(n kube.Namespace) ([]string, error) {
 			at, err := environmentIn(n, ns)
 			if err != nil {

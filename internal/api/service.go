@@ -33,6 +33,7 @@ type Service struct {
 	People  *people.Cache
 	Login   func() (login.Settings, error)
 	signIns atomic.Int32
+	picks   atomic.Int32
 	picking sync.Map // the keys of who picks a team right now
 	recent  recent
 	kept    jobs.Logs // the logs of ended containers of the Jobs

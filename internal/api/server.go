@@ -176,7 +176,7 @@ func (s *Service) createHere(ctx context.Context, in inCreate) (Output, error) {
 	}
 	a, _ := ctx.Value(askedKey{}).(asked)
 	var n kube.Namespace
-	err = s.held(func(d people.Directory) error {
+	err = s.held(ctx, people.For(a.who.Key), func(d people.Directory) error {
 		if err := mayMake(d, a.who.Key, in.Team, settings.Issuer); err != nil {
 			return err
 		}
@@ -197,18 +197,27 @@ func (s *Service) createHere(ctx context.Context, in inCreate) (Output, error) {
 	}
 	made, err := output(func(out io.Writer) error { return lifetime.CreateIn(out, k, n, policy) })
 	// The Namespace says whose it is from here, also when the rest didn't come.
-	_, _ = s.bind(rights.Touched{Namespaces: []string{in.NS}})
+	_, _ = s.bind(after(ctx), rights.Touched{Namespaces: []string{in.NS}})
 	return made, err
 }
 
+// after is who asks, for what follows a write of theirs.
+func after(ctx context.Context) people.Waiter {
+	a, _ := ctx.Value(askedKey{}).(asked)
+	return people.Begun(a.who.Key)
+}
+
 // held runs do under the lock of the people, on who was just read.
-func (s *Service) held(do func(people.Directory) error) error {
+func (s *Service) held(ctx context.Context, by people.Waiter, do func(people.Directory) error) error {
 	read := false
-	err := s.People.Hold(func(d people.Directory) error {
+	err := s.People.Hold(ctx, by, func(d people.Directory) error {
 		read = true
 		return do(d)
 	})
-	if err != nil && !read {
+	switch {
+	case errors.Is(err, people.ErrBusy):
+		return tooMany
+	case err != nil && !read:
 		fmt.Fprintln(os.Stderr, "the people can't be read:", err)
 		return Problem{http.StatusServiceUnavailable, "who may sign in can't be read; try again"}
 	}

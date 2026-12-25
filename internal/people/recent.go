@@ -1,6 +1,7 @@
 package people
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"time"
@@ -84,27 +85,37 @@ func (c *Cache) drop() {
 }
 
 // Hold is that of this package: do gets what was just read, never what is kept.
-func (c *Cache) Hold(do func(Directory) error) error { return Hold(c.K, do) }
+func (c *Cache) Hold(ctx context.Context, by Waiter, do func(Directory) error) error {
+	return Hold(ctx, c.K, by, do)
+}
 
 // NewSession is that of this package, after which the next read asks again.
-func (c *Cache) NewSession(issuer, subject, login string, logged bool, now time.Time) (string, error) {
-	token, err := NewSession(c.K, issuer, subject, login, logged, now)
+func (c *Cache) NewSession(ctx context.Context, issuer, subject, login string, logged bool, now time.Time) (string, error) {
+	token, err := NewSession(ctx, c.K, issuer, subject, login, logged, now)
 	// Nothing was written for these, and whoever signs in over and over must not keep everybody reading.
 	if !errors.Is(err, ErrNoAdmin) && !errors.Is(err, ErrNotApproved) && !errors.Is(err, ErrRequest) && !errors.Is(err, ErrFull) {
-		c.drop()
+		c.changed(err)
 	}
 	return token, err
 }
 
+// changed is drop after what may have written: who got no turn did not.
+func (c *Cache) changed(err error) {
+	if !errors.Is(err, ErrBusy) {
+		c.drop()
+	}
+}
+
 // Grant is that of this package, after which the next read asks again: the code comes back within milliseconds.
-func (c *Cache) Grant(issuer, token, challenge string, now time.Time) (string, error) {
-	defer c.drop()
-	return Grant(c.K, issuer, token, challenge, now)
+func (c *Cache) Grant(ctx context.Context, issuer, token, challenge string, now time.Time) (string, error) {
+	code, err := Grant(ctx, c.K, issuer, token, challenge, now)
+	c.changed(err)
+	return code, err
 }
 
 // Redeem is that of this package. Anybody can send this, so what is kept refuses first, without the lock; after a write
 // the next read asks again.
-func (c *Cache) Redeem(issuer, code, secret string, now time.Time) (token, login string, seconds int, err error) {
+func (c *Cache) Redeem(ctx context.Context, issuer, code, secret string, now time.Time) (token, login string, seconds int, err error) {
 	d, err := c.Read()
 	if err == nil {
 		_, err = d.redeemable(issuer, code, secret, now)
@@ -112,39 +123,59 @@ func (c *Cache) Redeem(issuer, code, secret string, now time.Time) (token, login
 	if err != nil {
 		return "", "", 0, err
 	}
-	defer c.drop()
-	return Redeem(c.K, issuer, code, secret, now)
+	token, login, seconds, err = Redeem(ctx, c.K, issuer, code, secret, now)
+	c.changed(err)
+	return token, login, seconds, err
 }
 
-// IssueKey is that of this package: nothing of the person changes, so what is kept stays.
-func (c *Cache) IssueKey(issuer, token string, now time.Time) (string, int, error) {
-	return IssueKey(c.K, issuer, token, now)
+// IssueKey is that of this package: nothing of the person changes, so what is kept stays. That refuses first, so that
+// who may have no key, such as who was just blocked, takes no turn.
+func (c *Cache) IssueKey(ctx context.Context, issuer, token string, now time.Time) (string, int, error) {
+	d, err := c.Read()
+	if err == nil {
+		_, err = d.keyHolder(issuer, token, now)
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	return IssueKey(ctx, c.K, issuer, token, now)
 }
 
 // Decide is that of this package, after which the next read asks again.
-func (c *Cache) Decide(d Decision, now time.Time) error {
-	defer c.drop()
-	return Decide(c.K, d, now)
+func (c *Cache) Decide(ctx context.Context, d Decision, now time.Time) error {
+	err := Decide(ctx, c.K, d, now)
+	c.changed(err)
+	return err
 }
 
 // ChangeTeam is that of this package, after which the next read asks again.
-func (c *Cache) ChangeTeam(t TeamChange, now time.Time) error {
-	defer c.drop()
-	return ChangeTeam(c.K, t, now)
+func (c *Cache) ChangeTeam(ctx context.Context, t TeamChange, now time.Time) error {
+	err := ChangeTeam(ctx, c.K, t, now)
+	c.changed(err)
+	return err
 }
 
 // PickTeam is that of this package, after which the next read asks again when something was written.
-func (c *Cache) PickTeam(issuer, key, team string, now time.Time) error {
-	wrote, err := PickTeam(c.K, issuer, key, team, now)
+func (c *Cache) PickTeam(ctx context.Context, issuer, key, team string, now time.Time) error {
+	wrote, err := PickTeam(ctx, c.K, issuer, key, team, now)
 	var denied Denial
 	if wrote || err != nil && !errors.As(err, &denied) {
-		c.drop()
+		c.changed(err)
 	}
 	return err
 }
 
-// SignOut is that of this package, after which the next read asks again.
-func (c *Cache) SignOut(token string, now time.Time) error {
-	defer c.drop()
-	return SignOut(c.K, token, now)
+// SignOut is that of this package, after which the next read asks again. A session that is kept nowhere is over, and
+// takes no turn.
+func (c *Cache) SignOut(ctx context.Context, token string, now time.Time) error {
+	d, err := c.Read()
+	if err != nil {
+		return err
+	}
+	if _, i := d.kept(token); i < 0 {
+		return nil
+	}
+	err = SignOut(ctx, c.K, token, now)
+	c.changed(err)
+	return err
 }

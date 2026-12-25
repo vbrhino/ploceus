@@ -141,14 +141,14 @@ func (s *Service) changeTeam(action string) func(context.Context, inTeam) (Reach
 			was = s.lookBefore()
 		}
 		err := s.asAdmin(ctx, "change of the team", func(by, issuer string) error {
-			return s.People.ChangeTeam(people.TeamChange{Action: action, Team: in.Team, Key: in.Person, Login: in.Login, By: by, Issuer: issuer}, time.Now())
+			return s.People.ChangeTeam(ctx, people.TeamChange{Action: action, Team: in.Team, Key: in.Person, Login: in.Login, By: by, Issuer: issuer}, time.Now())
 		})
 		var r Reach
 		if err != nil {
 			return r, err
 		}
 		if !takes {
-			_, _ = s.bind(rights.Touched{Key: in.Person}) // nobody lost anything
+			_, _ = s.bind(after(ctx), rights.Touched{Key: in.Person}) // nobody lost anything
 			return r, nil
 		}
 		// Who was a member already, or is no member now, loses nothing by being made one.
@@ -164,6 +164,6 @@ func (s *Service) changeTeam(action string) func(context.Context, inTeam) (Reach
 
 func (s *Service) removeTeam(ctx context.Context, in inTeamName) (Empty, error) {
 	return Empty{}, s.asAdmin(ctx, "change of the team", func(by, issuer string) error {
-		return s.People.ChangeTeam(people.TeamChange{Action: people.Remove, Team: in.Team, By: by, Issuer: issuer}, time.Now())
+		return s.People.ChangeTeam(ctx, people.TeamChange{Action: people.Remove, Team: in.Team, By: by, Issuer: issuer}, time.Now())
 	})
 }

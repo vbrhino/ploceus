@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/kubetest"
 )
 
 // The test binary is the kubectl of these tests: it keeps objects in files and answers by name and by label.
@@ -25,7 +26,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(kubetest.Run(m))
 }
 
 type stored = map[string]any

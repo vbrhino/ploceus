@@ -115,7 +115,7 @@ func TestAReadThatBeganBeforeTheBlock(t *testing.T) {
 		got <- d.People[bob].State
 	}()
 	<-read
-	if err := c.Decide(byAlice(Block, bob, "n2"), now); err != nil {
+	if err := c.Decide(t.Context(), byAlice(Block, bob, "n2"), now); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -143,7 +143,7 @@ func TestASignInThatWritesNothingKeepsWhatWasRead(t *testing.T) {
 	}
 	read()
 	for subject, want := range map[string]error{"2": ErrNotApproved, "900": ErrRequest} {
-		if _, err := c.NewSession(GitHub, subject, "x", false, now); !errors.Is(err, want) {
+		if _, err := c.NewSession(t.Context(), GitHub, subject, "x", false, now); !errors.Is(err, want) {
 			t.Fatal(err)
 		}
 		read()
@@ -161,7 +161,7 @@ func TestAReadDuringADecisionIsNotKept(t *testing.T) {
 	cache := &Cache{K: k}
 	bob := Key(GitHub, "2")
 	done := make(chan error, 1)
-	go func() { done <- cache.Decide(byAlice(Block, bob, "n2"), now) }()
+	go func() { done <- cache.Decide(t.Context(), byAlice(Block, bob, "n2"), now) }()
 	release := held(t)
 	if d, err := cache.Read(); err != nil || d.People[bob].State != Approved {
 		t.Error("before the patch", d.People[bob].State, err)

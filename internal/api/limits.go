@@ -50,7 +50,7 @@ func limitsInTheLog(r Route) Route {
 
 func (s *Service) limitTeam(ctx context.Context, in inLimit) (Empty, error) {
 	return Empty{}, s.asAdmin(ctx, "change of the team", func(by, issuer string) error {
-		return s.People.ChangeTeam(people.TeamChange{Action: people.Limit, Team: in.Team, By: by, Issuer: issuer,
+		return s.People.ChangeTeam(ctx, people.TeamChange{Action: people.Limit, Team: in.Team, By: by, Issuer: issuer,
 			Limits: people.Limits{Environments: in.Environments}, Shown: in.Shown}, time.Now())
 	})
 }

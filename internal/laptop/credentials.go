@@ -210,6 +210,32 @@ func post(ctx context.Context, address, path, session string, body, into any) er
 }
 
 func ask(ctx context.Context, method, address, path, session string, raw []byte, into any) error {
+	var busy error
+	for tries := 0; ; tries++ {
+		err := askOnce(ctx, method, address, path, session, raw, into)
+		var no refused
+		if busy != nil && err != nil && ctx.Err() != nil {
+			return busy // the time ran out while it was asked again: what the server said is the reason
+		}
+		if errors.As(err, &no) && no.status == http.StatusTooManyRequests {
+			busy = err
+		}
+		if !errors.As(err, &no) || no.status != http.StatusTooManyRequests || tries == len(busyWaits) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(busyWaits[tries]):
+		}
+	}
+}
+
+// busyWaits are the waits before the server is asked again, when it has too much of this person already. Nothing was
+// done then, so asking again is harmless.
+var busyWaits = []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
+
+func askOnce(ctx context.Context, method, address, path, session string, raw []byte, into any) error {
 	req, err := http.NewRequestWithContext(ctx, method, "http://"+address+"/api/"+path, bytes.NewReader(raw))
 	if err != nil {
 		return err

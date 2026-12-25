@@ -594,7 +594,7 @@ func TestTheRightIsAskedAgainAfterTheWait(t *testing.T) {
 		}, 409, "blue"},
 		"the person is blocked": {func(_ *testing.T, s *Service, gone *bool) {
 			*gone = true
-			_ = s.People.Decide(people.Decision{}, time.Now()) // whatever it says, the next question reads the people anew
+			_ = s.People.Decide(t.Context(), people.Decision{}, time.Now()) // whatever it says, the next question reads the people anew
 		}, 403, "blue"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -708,7 +708,7 @@ func TestAChangeRunsAsThePersonAfterTheWait(t *testing.T) {
 	}()
 	<-passed
 	renamed = true
-	_ = s.People.Decide(people.Decision{}, time.Now()) // whatever it says, the next question reads the people anew
+	_ = s.People.Decide(t.Context(), people.Decision{}, time.Now()) // whatever it says, the next question reads the people anew
 	calls()
 	for _, free := range release {
 		free()
@@ -734,7 +734,7 @@ func TestAListFailsWithoutThePeople(t *testing.T) {
 	t.Cleanup(func() { allowed = was })
 	allowed = func(who Person, row Route, at where) error {
 		if !broken && at.ns == "alpha" { // past the door, at the list
-			_ = s.People.Decide(people.Decision{}, time.Now())
+			_ = s.People.Decide(t.Context(), people.Decision{}, time.Now())
 			broken = true
 		}
 		return was(who, row, at)

@@ -92,6 +92,7 @@ type stubServer struct {
 	holdCode  chan struct{} // the trade of a code waits for this
 	holdEnd   chan struct{} // the end of a session waits for this
 	held      chan struct{}
+	busy      int    // so many questions are answered with 429 first
 	me        string // what it says of who asks
 }
 
@@ -100,6 +101,9 @@ func (s *stubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/")
 	s.asked = append(s.asked, strings.TrimSpace(path+" "+r.Header.Get("Authorization")))
 	status, hold := s.status[path], s.hold
+	if s.busy > 0 {
+		s.busy, status = s.busy-1, http.StatusTooManyRequests
+	}
 	s.mu.Unlock()
 	want := http.MethodPost
 	if path == "me" {
