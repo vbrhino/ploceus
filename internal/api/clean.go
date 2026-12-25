@@ -42,8 +42,12 @@ func (s *Service) cleanUp(ctx context.Context, in inDelete) (Output, error) {
 	}
 	// Its binding goes at once: it has admin, and the clean-up takes a while to get to it.
 	left, err := s.bind(rights.Touched{Namespaces: []string{in.NS}})
-	if err != nil || slices.ContainsFunc(left, func(l rights.Left) bool { return len(l.Stale) > 0 }) {
-		said += "Kubernetes still lets people change it" + byItself + "\n"
+	stale := slices.IndexFunc(left, func(l rights.Left) bool { return len(l.Stale) > 0 })
+	switch {
+	case stale >= 0 && left[stale].Finalizer != "":
+		said += "Kubernetes still lets people change it" + heldThere(left[stale].Finalizer) + "\n"
+	case stale >= 0 || err != nil:
+		said += "Kubernetes still lets people change it" + keepsTrying + "\n"
 	}
 	return Output{said}, nil
 }

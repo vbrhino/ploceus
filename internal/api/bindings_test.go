@@ -17,11 +17,13 @@ import (
 
 // binding is a server whose cluster has these people and this alpha. What a change writes of the people makes them
 // "after", and a patch of the Namespace makes alpha "alphaAfter". "nobindings" fails the list of bindings, "stuck" every
-// write of one.
+// write of one, "keeps" the removal of an account and "noapply" what a new environment is made of.
 func binding(t *testing.T, d people.Directory, alpha string) (s *Service, calls func() string) {
 	t.Helper()
 	calls = world(t,
 		`*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`,
+		`*"delete --raw /api/v1/namespaces/ploceus-people/serviceaccounts/"*) if [ -e "$PLOCEUS_HOME/keeps" ]; then echo 'error: the server is away' >&2; exit 1; fi;;`,
+		`*"apply -f -"*) cat >/dev/null; if [ -e "$PLOCEUS_HOME/noapply" ]; then echo 'error: invalid manifest' >&2; exit 1; fi;;`,
 		`*"-n ploceus-people patch configmap "*|*"-n ploceus-people create -f -"*|*"-n ploceus-people delete --raw"*) cat >/dev/null; if [ -e "$PLOCEUS_HOME/after" ]; then cp "$PLOCEUS_HOME/after" "$PLOCEUS_HOME/people"; fi;;`,
 		`*"get -o json namespaces -l ploceus.dev/team=red"*) echo '{"items":[]}';;`,
 		`*"get -o json rolebindings --all-namespaces"*) if [ -e "$PLOCEUS_HOME/nobindings" ]; then echo 'error: the server is away' >&2; exit 1; fi; cat "$PLOCEUS_HOME/bindings" 2>/dev/null || echo '{"items":[]}';;`,
@@ -202,14 +204,14 @@ func TestALossThatIsNotInKubernetesIsNamed(t *testing.T) {
 		says                         string // empty: nothing about Kubernetes
 	}{
 		"unshare": {"owner", environment, `{"action":"unshare","person":"` + keys["shared"] + `","login":"shared"}`, alphaNow(keys["owner"], "blue", ""), nil,
-			"Kubernetes still lets them change alpha: that goes on by itself"},
+			"Kubernetes still lets them change alpha: the server keeps trying to take that away"},
 		"block": {"global", "/api/people/" + keys["shared"], `{"action":"block","login":"shared","confirm":"shared"}`, open, state("shared", people.Blocked),
-			"Kubernetes still lets them change alpha: that goes on by itself"},
+			"They are still named in the binding of alpha: the server keeps trying to take that away"},
 		"drop": {"admin", "/api/teams/blue", `{"action":"drop","person":"` + keys["shared"] + `","login":"shared"}`, open,
 			func(d people.Directory) { delete(d.Teams["blue"].Roles, keys["shared"]) },
-			"Kubernetes still lets them change alpha: that goes on by itself"},
+			"Kubernetes still lets them change alpha: the server keeps trying to take that away"},
 		"clean up": {"owner", environment, `{"action":"clean","confirm":"alpha"}`, closedAs("cleaning", keys["owner"]), nil,
-			"Kubernetes still lets people change it: that goes on by itself"},
+			"Kubernetes still lets people change it: the server keeps trying to take that away"},
 		"share": {"owner", environment, `{"action":"share","person":"` + keys["member"] + `","login":"member"}`,
 			alphaNow(keys["owner"], "blue", keys["shared"]+","+keys["member"]), nil, ""},
 	}
@@ -250,10 +252,83 @@ func TestALossNamesOnlyWhatWhoAsksMaySee(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.WithValue(t.Context(), askedKey{}, asked{who: Person{Actor: everybody().Actor(keys["admin"], settings.Issuer)}})
-	got := s.taken(ctx, keys["shared"], func() ([]where, bool) {
+	got := s.taken(ctx, keys["shared"], stillLets, func() ([]where, bool) {
 		return []where{{ns: "alpha", Spot: people.Spot{Person: keys["owner"], Team: "blue"}}, {ns: "elsewhere", Spot: people.Spot{Person: keys["owner"], Team: "red"}}}, true
 	})
-	if want := []string{"Kubernetes still lets them change alpha, 1 more: that goes on by itself"}; !slices.Equal(got, want) {
+	if want := []string{"Kubernetes still lets them change alpha, 1 more: the server keeps trying to take that away"}; !slices.Equal(got, want) {
 		t.Errorf("%q", got)
+	}
+	got = s.taken(ctx, keys["shared"], stillLets, func() ([]where, bool) {
+		return []where{{ns: "elsewhere", Spot: people.Spot{Person: keys["owner"], Team: "red"}}}, true
+	})
+	if want := []string{"Kubernetes still lets them change 1 environment: the server keeps trying to take that away"}; !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+}
+
+// Catches: a block of an owner whose closed environment keeps its binding until the loop gets to it.
+func TestAfterABlockTheClosedEnvironmentLosesItsBinding(t *testing.T) {
+	s, calls := binding(t, everybody(), alphaNow(keys["owner"], "blue", ""))
+	put(t, "after", storedAs(t, changed(state("owner", people.Blocked))))
+	put(t, "alphaAfter", closedAs("cleaning", keys["owner"]))
+	put(t, "bindings", bindingOf("admin", "global", "owner"))
+	res := posted(t, s, "global", "/api/people/"+keys["owner"], `{"action":"block","login":"owner","confirm":"owner"}`)
+	if made := madeBindings(); res.Code != 200 || !strings.Contains(made, "delete --raw") || strings.Contains(res.Body.String(), "binding") {
+		t.Errorf("%d %s %q\n%s", res.Code, res.Body, made, calls())
+	}
+}
+
+// Catches: who keeps a key that works told that only their name is left, and a binding that a finalizer keeps told as
+// something that the server will take away.
+func TestWhatIsSaidOfARightThatStays(t *testing.T) {
+	held := strings.Replace(bindingOf("admin", "global", "owner", "shared"), `"uid":"u1"`, `"uid":"u1","deletionTimestamp":"2001-02-03T04:05:06Z","finalizers":["example.com/hold"]`, 1)
+	const block, finalizer = `{"action":"block","login":"shared","confirm":"shared"}`, `alpha: rolebinding ploceus-people there has finalizer example.com/hold, which a cluster admin takes off`
+	person := "/api/people/" + keys["shared"]
+	for name, c := range map[string]struct {
+		broken, path, body, bindings, says string
+	}{
+		"the account stays": {"keeps", person, block, "", "Kubernetes still lets them change alpha: the server keeps trying to take that away"},
+		"held, blocked":     {"", person, block, held, "They are still named in the binding of " + finalizer},
+		"held, cleaned up": {"", "/api/environments/alpha", `{"action":"clean","confirm":"alpha"}`, held,
+			"Kubernetes still lets people change it: rolebinding ploceus-people there has finalizer example.com/hold, which a cluster admin takes off"},
+		"held, unshared": {"", "/api/environments/alpha", `{"action":"unshare","person":"` + keys["shared"] + `","login":"shared"}`, held,
+			"Kubernetes still lets them change " + finalizer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, calls := binding(t, everybody(), alphaNow(keys["owner"], "blue", keys["shared"]))
+			put(t, "after", storedAs(t, changed(state("shared", people.Blocked))))
+			put(t, "alphaAfter", alphaNow(keys["owner"], "blue", ""))
+			if strings.Contains(c.body, `"clean"`) {
+				put(t, "alpha", closedAs("", keys["owner"]))
+				put(t, "alphaAfter", closedAs("cleaning", keys["owner"]))
+			}
+			put(t, "bindings", bindingOf("admin", "global", "owner", "shared"))
+			if c.bindings != "" {
+				put(t, "bindings", c.bindings)
+			} else {
+				put(t, "stuck", "x")
+			}
+			if c.broken != "" {
+				put(t, c.broken, "x")
+			}
+			role := "global"
+			if c.path != person {
+				role = "owner"
+			}
+			if res := posted(t, s, role, c.path, c.body); res.Code != 200 || !strings.Contains(res.Body.String(), c.says) {
+				t.Errorf("%d %s\n%s", res.Code, res.Body, calls())
+			}
+		})
+	}
+}
+
+// Catches: a new environment of which the rest failed, with nobody in it until the loop gets to it.
+func TestTheBindingIsWrittenAlsoWhenTheRestOfANewEnvironmentFails(t *testing.T) {
+	s, calls := binding(t, everybody(), "")
+	put(t, "alphaAfter", alphaNow(keys["owner"], "blue", ""))
+	put(t, "noapply", "x")
+	res := posted(t, s, "owner", "/api/environments/alpha", `{"action":"create","team":"blue"}`)
+	if made := lastOfAlpha(madeBindings()); res.Code == 200 || !strings.Contains(made, "person-"+keys["owner"]) {
+		t.Errorf("%d %s %q\n%s", res.Code, res.Body, made, calls())
 	}
 }

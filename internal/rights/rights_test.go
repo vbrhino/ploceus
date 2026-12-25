@@ -266,7 +266,7 @@ func TestARoundWithNothingToDoCostsTheSame(t *testing.T) {
 		}
 		costs = append(costs, len(calls))
 	}
-	if costs[0] != costs[1] || costs[0] > 3 {
+	if costs[0] != costs[1] || costs[0] > 4 {
 		t.Errorf("calls for 1 and 30 environments: %v", costs)
 	}
 }
@@ -390,7 +390,7 @@ func TestNoAccountGoesWhenTheAdminsGoMeanwhile(t *testing.T) {
 	s.Accounts = []string{"person-" + key("9")}
 	s.Unnames = true
 	writer, w := fake(t, s)
-	if said := w.round(writer, now); len(w.state().Accounts) != 1 || len(said) != 1 {
+	if said := w.round(writer, now); len(w.state().Accounts) != 1 || len(said) != 1 || !strings.Contains(said[0], "ploceus people add <name> --admin") {
 		t.Error(w.state().Accounts, said)
 	}
 }

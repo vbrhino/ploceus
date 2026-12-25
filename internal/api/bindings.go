@@ -10,14 +10,26 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/people"
 	"github.com/vbrhino/ploceus/internal/rights"
 )
 
 const (
-	byItself  = ": that goes on by itself"
-	unwritten = "The rights in Kubernetes couldn't be written" + byItself
+	keepsTrying = ": the server keeps trying to take that away"
+	unwritten   = "The rights in Kubernetes couldn't be written: the server keeps trying to"
 )
+
+// What is said of a right that still holds: by a key that still works, or only by a name in a binding.
+const (
+	stillLets  = "Kubernetes still lets them change "
+	stillNamed = "They are still named in the binding of "
+)
+
+// heldThere says why a binding stays that the server can't remove.
+func heldThere(finalizer string) string {
+	return ": rolebinding " + rights.Binding + " there " + kube.Held(finalizer)
+}
 
 // Rights is the one writer of the bindings that say who may change an environment, for the loop of the server too.
 func (s *Service) Rights() *rights.Writer {
@@ -46,34 +58,42 @@ func (s *Service) bind(t rights.Touched) (left []rights.Left, err error) {
 	return left, err
 }
 
-// taken writes a change that takes rights from the person with this key, and gives the line for what a change didn't
-// reach: none when Kubernetes says so too. lost are the environments that they could change and no longer may, and false
-// when that isn't known; it is asked only when the bindings couldn't be looked at.
-func (s *Service) taken(ctx context.Context, key string, lost func() ([]where, bool)) []string {
+// taken writes a change that takes rights from the person with this key, and gives the lines for what a change didn't
+// reach, which begin with still: none when Kubernetes says so too. lost are the environments that they could change and
+// no longer may, and false when that isn't known; it is asked only when the bindings couldn't be looked at.
+func (s *Service) taken(ctx context.Context, key, still string, lost func() ([]where, bool)) []string {
 	left, err := s.bind(rights.Touched{Key: key})
-	var still []where
+	var stays []where
 	if err != nil {
 		all, known := lost()
 		if !known {
 			return []string{unwritten}
 		}
-		still = all
+		stays = all
 	}
+	var lines []string
 	for _, l := range left {
-		if slices.Contains(l.Stale, key) {
-			still = append(still, whereIs(l.Namespace))
+		at := whereIs(l.Namespace)
+		switch {
+		case !slices.Contains(l.Stale, key):
+		case l.Finalizer != "" && can(ctx, people.RightSee, at) == nil:
+			lines = append(lines, still+at.ns+heldThere(l.Finalizer))
+		default:
+			stays = append(stays, at)
 		}
 	}
-	names, more := named(ctx, still)
+	names, more := named(ctx, stays)
 	switch {
 	case len(names) == 0 && more == 0:
-		return nil
+		return lines
+	case len(names) == 0 && more == 1:
+		names = []string{"1 environment"}
 	case len(names) == 0:
-		return []string{fmt.Sprintf("Kubernetes still lets them change %d environments%s", more, byItself)}
+		names = []string{fmt.Sprintf("%d environments", more)}
 	case more > 0:
 		names = append(names, fmt.Sprintf("%d more", more))
 	}
-	return []string{"Kubernetes still lets them change " + strings.Join(names, ", ") + byItself}
+	return append(lines, still+strings.Join(names, ", ")+keepsTrying)
 }
 
 // lostBy says what somebody could change before a change of theirs and not after it, by what was read before.

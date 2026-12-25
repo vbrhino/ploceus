@@ -56,12 +56,13 @@ func Create(out io.Writer, ns, owner string, own map[string]string) error {
 	if p, err = p.with(own); err != nil {
 		return err
 	}
-	namespace, rest, err := render(values{NS: ns, Owner: owner, Own: own})
+	_, person := existing.Metadata.Labels[kube.PersonLabel]
+	namespace, rest, err := render(values{NS: ns, Owner: owner, Own: own, Developer: !person})
 	if err != nil {
 		return err
 	}
 	keys := writeCredentials
-	if _, person := existing.Metadata.Labels[kube.PersonLabel]; person {
+	if person {
 		keys = nil
 	}
 	return settle(out, k, append(namespace, rest...), ns, owner, p, keys)
@@ -140,7 +141,8 @@ func CreateIn(out io.Writer, k kube.Cluster, n kube.Namespace, p Policy) error {
 	if err != nil {
 		return err
 	}
-	_, rest, err := render(values{NS: ns, Owner: owner})
+	_, person := n.Metadata.Labels[kube.PersonLabel]
+	_, rest, err := render(values{NS: ns, Owner: owner, Developer: !person})
 	if err != nil {
 		return err
 	}
@@ -163,13 +165,14 @@ func without(doc []byte) []byte {
 type values struct {
 	NS, Owner, Person, Team string
 	Own                     map[string]string // times of its own
+	Developer               bool              // with the account developer: only where the Namespace has no person
 }
 
 // render fills in the template: the Namespace, which comes first, and everything in it.
 func render(v values) (namespace, rest []byte, err error) {
 	var doc strings.Builder
 	err = template.Must(template.New("env").Parse(envTemplate)).Execute(&doc, map[string]any{
-		"NS": v.NS, "Owner": v.Owner, "Person": v.Person, "Team": v.Team, "Own": v.Own, "Now": kube.Now(),
+		"NS": v.NS, "Owner": v.Owner, "Person": v.Person, "Team": v.Team, "Own": v.Own, "Developer": v.Developer, "Now": kube.Now(),
 		"Store": config.Current.SecretStore, "Variables": config.Current.Variables,
 	})
 	first, others, _ := strings.Cut(doc.String(), "\n---\n")

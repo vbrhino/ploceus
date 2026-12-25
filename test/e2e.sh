@@ -813,7 +813,7 @@ rights_in_kubernetes() {
   # bound <session of the person>: how often the binding names them.
   bound() { kubectl -n "$mine" get rolebinding ploceus-people -o json | jq --arg n "person-${1%%.*}" '[.subjects[]?|select(.name==$n)]|length'; }
   # becomes <y|n> <key>: what that key reads, once it is that or after a few seconds. A binding arrives by a watch.
-  becomes() { local got; for _ in $(seq 10); do got=$(said with_key "$2" -n "$mine" get deployments); [ "$got" = "$1" ] && break; sleep 0.5; done; echo -n "$got"; }
+  becomes() { local got; for _ in $(seq 30); do got=$(said with_key "$2" -n "$mine" get deployments); [ "$got" = "$1" ] && break; sleep 0.5; done; echo -n "$got"; }
   local back shrunk lost
   back="$(bound "$shareds")$(becomes y "$theirs")"; sharing unshare "$shareds" shared >/dev/null; back="$back$(bound "$shareds")$(becomes n "$theirs")"
   sharing share "$members" member >/dev/null
@@ -841,8 +841,17 @@ rights_in_kubernetes() {
   kubectl -n "$mine" patch rolebinding ploceus-people --type=json -p "[{\"op\":\"add\",\"path\":\"/subjects/-\",\"value\":{\"kind\":\"ServiceAccount\",\"name\":\"$account\",\"namespace\":\"ploceus-people\"}}]" >/dev/null || bad "the binding of $mine is changed by hand"
   until_is "the repair takes out who was put in by hand, and removes the account of who was blocked with kubectl" \
     "echo \"$had \$(bound $plains) \$(kubectl -n ploceus-people get serviceaccount $account --ignore-not-found -o name)|\"" "serviceaccount/$account 0 |" 90
-  $P env delete "$mine" --yes >/dev/null; $P env delete "$away" --yes >/dev/null
-  kubectl wait --for=delete "namespace/$mine" "namespace/$away" --timeout=90s >/dev/null 2>&1 # their teams go below
+  # As an older version left an environment of a person: made without one, so with the account and a key of it, then
+  # given the person and the team.
+  local old=old-$R
+  $P env create "$old" --owner alice >/dev/null || bad "env create"
+  old_key() { kubectl --kubeconfig ".state/$old.yaml" -n "$old" get deployments 2>&1; }
+  kubectl -n "$old" get serviceaccount/developer rolebinding/developer >/dev/null && old_key >/dev/null || bad "$old has the account developer, and its key works"
+  kubectl label namespace "$old" "ploceus.dev/person=${owners%%.*}" "ploceus.dev/team=$blue" >/dev/null
+  until_is "the account developer of an older version and its binding go by themselves where there is a person, its key is refused and that of the owner works" \
+    "echo \"\$(kubectl -n $old get serviceaccount/developer rolebinding/developer --ignore-not-found -o name)|\$(old_key | grep -cE '(You must be logged in|provide credentials|Unauthorized)') \$(said with_key \$owned -n $old get deployments)\"" "|1 y" 90
+  $P env delete "$mine" --yes >/dev/null; $P env delete "$away" --yes >/dev/null; $P env delete "$old" --yes >/dev/null
+  kubectl wait --for=delete "namespace/$mine" "namespace/$away" "namespace/$old" --timeout=90s >/dev/null 2>&1 # their teams go below
   forget "^(plain|member|shared|owner|lead|other|waits)-$R\$"; unteam "$R"
 }
 
@@ -1133,13 +1142,15 @@ Y
   is "shared with them a teammate can change it, and can't delete, share or keep it" \
     "$(as_of "$guss" "environments/$same" -d "$lend") $(sleeps "$twins" "$same") $(as_of "$twins" "environments/$same" -d "$erase") $(as_of "$twins" "environments/$same" -d "$pass_on") $(as_of "$twins" "environments/$same" -d '{"action":"persist"}') $(shared_with "$same")" \
     "200 200 403 403 403 ${twins%%.*}"
-  # as_developer <kubectl arguments>: asked of the API server as the account of that environment. Only its rights say "no".
-  as_developer() {
-    local said; said=$(kubectl "$@" "--as=system:serviceaccount:$same:developer" --dry-run=server 2>&1) && { echo -n "yes "; return; }
+  # account_of <session>: the account that the keys of that person are of.
+  account_of() { echo "system:serviceaccount:ploceus-people:person-${1%%.*}"; }
+  # as_owner <kubectl arguments>: asked of the API server as the account of who owns that environment. Only its rights say "no".
+  as_owner() {
+    local said; said=$(kubectl "$@" "--as=$(account_of "$guss")" --dry-run=server 2>&1) && { echo -n "yes "; return; }
     if grep -q '(Forbidden)' <<<"$said"; then echo -n "no "; else echo -n "$said "; fi
   }
-  is "the account of an environment can't write whom it is shared with, or its labels" \
-    "$(as_developer -n "$same" create configmap probe)$(as_developer annotate namespace "$same" ploceus.dev/shared-with=0123456789abcdef0123 --overwrite)$(as_developer label namespace "$same" ploceus.dev/person=0123456789abcdef0123 --overwrite)" "yes no no "
+  is "the account of who owns an environment can't write whom it is shared with, or its labels" \
+    "$(as_owner -n "$same" create configmap probe)$(as_owner annotate namespace "$same" ploceus.dev/shared-with=0123456789abcdef0123 --overwrite)$(as_owner label namespace "$same" ploceus.dev/person=0123456789abcdef0123 --overwrite)" "yes no no "
   local said_back; said_back=$(curl -s -H "Authorization: Bearer $guss" -H 'X-Ploceus: 1' -d "$recall" "$base/api/environments/$same")
   is "a share that is taken back counts at the next request, and the answer says what may go on" \
     "$(jq -r '.left[0]|test("goes on")' <<<"$said_back") $(sleeps "$twins" "$same") $(shared_with "$same")" "true 403 "
@@ -1172,7 +1183,8 @@ Y
   is "it may change environments only, and not their Pod Security" \
     "$(tried label namespace "$made" probe=x)$(tried label namespace ploceus-people ploceus.dev/env=true pod-security.kubernetes.io/enforce=baseline --overwrite)$(tried label namespace "$made" pod-security.kubernetes.io/enforce=privileged --overwrite)" "yes no no "
   is "it may delete environments only" "$(tried delete namespace "$made" --wait=false)$(tried delete namespace ploceus-people --wait=false)" "yes no "
-  is "it binds roles in environments only" "$(gives "$made" admin "$made:developer")$(gives kube-system admin kube-system:developer)" "yes no "
+  is "it binds roles in environments only, and the account developer where there is no person" \
+    "$(gives "$ns" admin "$ns:developer")$(gives "$made" admin "$made:developer")$(gives kube-system admin kube-system:developer)" "yes no no "
   is "it can't make itself admin of an environment" \
     "$(gives "$made" ploceus-server-environment ploceus-system:server)$(gives "$made" admin ploceus-system:server)" "yes no "
   # The account of the deploys carries the UID of its environment: not the name alone, and no other environment's.
@@ -1181,11 +1193,12 @@ Y
   is "a role goes only to the account it is for" \
     "$(gives "$made" admin "ploceus-builds:env-$made-$uid")$(gives "$made" admin "ploceus-builds:env-$made")$(gives "$made" admin "ploceus-builds:env-$made-$others")$(gives "$made" admin "ploceus-builds:env-$ns-$others")$(gives "$made" admin "$made:default")$(gives "$made" ploceus-server-environment "$made:developer")$(gives "$made" ploceus-server "$made:developer")" "yes no no no no no no "
   is "a binding that exists falls under the same rule" \
-    "$(tried -n "$made" annotate rolebinding developer probe=x)$(tried -n "$made" patch rolebinding developer --type=json -p "$more")" "yes no "
+    "$(tried -n "$made" annotate rolebinding ploceus-people probe=x)$(tried -n "$made" patch rolebinding ploceus-people --type=json -p "$more")" "yes no "
 
-  # What may be made in an environment with a person, asked of the API server as that environment's developer, as a
+  # What may be made in an environment with a person, asked of the API server as the account of who owns it, as a
   # cluster admin and as External Secrets.
-  local developer=system:serviceaccount:$made:developer operator=system:serviceaccount:external-secrets:external-secrets
+  local owning operator=system:serviceaccount:external-secrets:external-secrets
+  owning=$(account_of "$token")
   # fenced <account, empty for the cluster admin> <policy> <kubectl arguments>: "yes", "no" when that policy refuses, else
   # what was said. What a yes gives, such as a token, is not printed.
   fenced() {
@@ -1194,13 +1207,13 @@ Y
     if grep -q "ValidatingAdmissionPolicy '$policy' .*denied request" <<<"$said"; then echo -n "no "; else echo -n "$said "; fi
   }
   keys() { fenced "$1" ploceus-person-keys "${@:2}"; }
-  binds() { fenced "$developer" ploceus-person-rolebindings -n "$made" "$@"; }
+  binds() { fenced "$owning" ploceus-person-rolebindings -n "$made" "$@"; }
   sources() { fenced "" ploceus-person-sources -n "$1" create -f - --dry-run=server; }
-  local forever='{"apiVersion":"v1","kind":"Secret","metadata":{"name":"forever","annotations":{"kubernetes.io/service-account.name":"developer"}},"type":"kubernetes.io/service-account-token"}'
+  local forever='{"apiVersion":"v1","kind":"Secret","metadata":{"name":"forever","annotations":{"kubernetes.io/service-account.name":"default"}},"type":"kubernetes.io/service-account-token"}'
   is "nobody makes a permanent token there, and an ordinary Secret is made" \
-    "$(for who in "$developer" "" "$operator"; do keys "$who" -n "$made" create -f - --dry-run=server <<<"$forever"; done)$(keys "$developer" -n "$made" create secret generic probe --from-literal=a=b --dry-run=server)" "no no no yes "
+    "$(for who in "$owning" "" "$operator"; do keys "$who" -n "$made" create -f - --dry-run=server <<<"$forever"; done)$(keys "$owning" -n "$made" create secret generic probe --from-literal=a=b --dry-run=server)" "no no no yes "
   local image; image=$(kubectl -n ploceus-system get statefulset server -o jsonpath='{.spec.template.spec.containers[0].image}')
-  kubectl -n "$made" apply --as="$developer" -f - >/dev/null <<Y
+  kubectl -n "$made" apply --as="$owning" -f - >/dev/null <<Y
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: app}
@@ -1234,10 +1247,10 @@ spec:
       command: [sh, -c, "until kubectl get configmap greeting -o jsonpath='{.data.word}'; do sleep 1; done; echo; sleep 99999"]
 Y
   until_is "an app with its own account, role and binding reads with the token of its pod" "kubectl -n $made logs app | tail -1" hello 90
-  local bound; bound=$(keys "$developer" -n "$made" create token app --bound-object-kind Pod --bound-object-name app --bound-object-uid "$(kubectl -n "$made" get pod app -o jsonpath='{.metadata.uid}')")
+  local bound; bound=$(keys "$owning" -n "$made" create token app --bound-object-kind Pod --bound-object-name app --bound-object-uid "$(kubectl -n "$made" get pod app -o jsonpath='{.metadata.uid}')")
   is "only pods get tokens in an environment with a person" \
-    "$(for who in "$developer" "" "$operator"; do keys "$who" -n "$made" create token developer; done)$bound$(keys "" -n "$ns" create token developer)" "no no no no yes "
-  # binding <subject>: whether the developer may bind it.
+    "$(for who in "$owning" "" "$operator"; do keys "$who" -n "$made" create token default; done)$bound$(keys "" -n "$ns" create token developer)" "no no no no yes "
+  # binding <subject>: whether the owner may bind it.
   binding() { echo "{\"apiVersion\":\"rbac.authorization.k8s.io/v1\",\"kind\":\"RoleBinding\",\"metadata\":{\"name\":\"probe\"},\"roleRef\":{\"apiGroup\":\"rbac.authorization.k8s.io\",\"kind\":\"ClusterRole\",\"name\":\"view\"},\"subjects\":[$1]}" | binds create -f - --dry-run=server; }
   local app="{\"kind\":\"ServiceAccount\",\"name\":\"app\"" outside='"apiGroup":"rbac.authorization.k8s.io"'
   local mine="$app,\"namespace\":\"$made\"}" short="$app}" theirs="$app,\"namespace\":\"$ns\"}"
@@ -1247,15 +1260,15 @@ Y
   is "a binding there is only for accounts of that environment" \
     "$(for subject in "$mine" "$short" "$theirs" "$user" "$group"; do binding "$subject"; done)$added" "yes yes no no no no "
   is "the bindings of Ploceus stay as they are, and an own one goes" \
-    "$(binds annotate rolebinding developer probe=x --dry-run=server)$(binds delete rolebinding developer --dry-run=server)$(binds delete rolebinding ploceus-server --dry-run=server)$(binds create rolebinding ploceus-people --clusterrole=view --serviceaccount="$made:app" --dry-run=server)$(binds delete rolebinding app --dry-run=server)" "no no no no yes "
+    "$(binds annotate rolebinding ploceus-people probe=x --dry-run=server)$(binds delete rolebinding ploceus-people --dry-run=server)$(binds delete rolebinding ploceus-server --dry-run=server)$(binds create rolebinding ploceus-people --clusterrole=view --serviceaccount="$made:app" --dry-run=server)$(binds create rolebinding developer --clusterrole=view --serviceaccount="$made:app" --dry-run=server)$(binds delete rolebinding app --dry-run=server)" "no no no no no yes "
   # For real: --raw has no dry run, and "delete --all" goes one by one.
   local all; all=$(binds delete --raw "/apis/rbac.authorization.k8s.io/v1/namespaces/$made/rolebindings")
-  kubectl -n "$made" create rolebinding own --clusterrole=view --serviceaccount="$made:app" --as="$developer" >/dev/null
-  kubectl -n "$made" label rolebinding own "probe=$R" --as="$developer" >/dev/null
+  kubectl -n "$made" create rolebinding own --clusterrole=view --serviceaccount="$made:app" --as="$owning" >/dev/null
+  kubectl -n "$made" label rolebinding own "probe=$R" --as="$owning" >/dev/null
   local labelled; labelled=$(kubectl -n "$made" get rolebinding -l "probe=$R" -o name)
-  kubectl -n "$made" delete rolebinding -l "probe=$R" --as="$developer" >/dev/null
+  kubectl -n "$made" delete rolebinding -l "probe=$R" --as="$owning" >/dev/null
   is "they can't be removed all at once either, and by label an own one goes" \
-    "$all$(kubectl -n "$made" get rolebinding developer ploceus-server -o name | wc -l | tr -d ' ') $labelled $(kubectl -n "$made" get rolebinding own --ignore-not-found -o name)" "no 2 rolebinding.rbac.authorization.k8s.io/own "
+    "$all$(kubectl -n "$made" get rolebinding ploceus-people ploceus-server -o name | wc -l | tr -d ' ') $labelled $(kubectl -n "$made" get rolebinding own --ignore-not-found -o name)" "no 2 rolebinding.rbac.authorization.k8s.io/own "
   # secret <what it takes> [store]: whether that ExternalSecret may be made.
   secret() { echo "{\"apiVersion\":\"external-secrets.io/v1\",\"kind\":\"ExternalSecret\",\"metadata\":{\"name\":\"probe\"},\"spec\":{\"secretStoreRef\":{\"kind\":\"ClusterSecretStore\",\"name\":\"${2:-demo-vault}\"},$1}}" | sources "$made"; }
   local named='"data":[{"secretKey":"a","remoteRef":{"key":"demo-token"}}]' unnamed='"data":[{"secretKey":"a","remoteRef":{"key":"another"}}]'
@@ -1293,9 +1306,12 @@ Y
   shutting() { fenced "$1" ploceus-closed "${@:2}"; }
   # close <environment>: waits until the API server refuses a write there; only then the others are asked.
   close() {
+    local who=system:serviceaccount:$1:developer person
+    person=$(kubectl get ns "$1" -o jsonpath='{.metadata.labels.ploceus\.dev/person}')
+    [ -z "$person" ] || who=$(account_of "$person")
     kubectl label namespace "$1" ploceus.dev/closed=true >/dev/null
     for _ in $(seq 30); do
-      [ "$(shutting "system:serviceaccount:$1:developer" -n "$1" create configmap waits --dry-run=server)" = "no " ] && return; sleep 1
+      [ "$(shutting "$who" -n "$1" create configmap waits --dry-run=server)" = "no " ] && return; sleep 1
     done
     bad "environment $1 doesn't close"
   }
@@ -1427,7 +1443,7 @@ Y
   local opened; opened=$(post "$open_it" "$cl")
   sleep 30
   is "opened it is whole, and nothing of before comes back" \
-    "$opened $(closed_as)|$(running) $(kubectl -n "$cl" get rolebinding developer ploceus-server -o name | wc -l | tr -d ' ') $(kubectl -n "$cl" get serviceaccount owned --ignore-not-found -o name)" "200 |0 2 "
+    "$opened $(closed_as)|$(running) $(kubectl -n "$cl" get rolebinding ploceus-people ploceus-server -o name | wc -l | tr -d ' ') $(kubectl -n "$cl" get serviceaccount owned developer --ignore-not-found -o name)" "200 |0 2 "
   local drop="{\"action\":\"delete\",\"confirm\":\"$cl\"}"
   [ "$(post "$drop" "$cl")" = 200 ] || bad "$cl is deleted"
   until_is "" "kubectl get ns $cl --ignore-not-found -o name" "" 90 >/dev/null
@@ -1952,7 +1968,7 @@ room > "$T/room.out" 2>&1
 chart > "$T/chart.out" 2>&1
 G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of a checkout are left behind" "$(ls -d .state/src-* 2>/dev/null | wc -l | tr -d ' ')" 0; } > "$T/cleanup.out"; rm -f .state/*-"$R".yaml .state/*-"$R".toolbox.yaml
 # A group that stops halfway prints no FAIL, so the number of checks is fixed.
-for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=119 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
+for e in service=26 lifecycle=20 expiry=20 infra=15 pins=8 shared=13 wake=12 laptop=8 replace=21 ui=35 mcp=31 registry=5 server=120 fetch=6 jobs=32 openid=5 room=5 chart=4 cleanup=2; do
   G=${e%=*}; if grep -q '^room not tried' "$T/$G.out"; then e=$G=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "${e#*=}" ] || bad "ran $n checks, expected ${e#*=}" >> "$T/$G.out"
 done

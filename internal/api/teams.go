@@ -149,7 +149,7 @@ func (s *Service) changeTeam(action string) func(context.Context, inTeam) (Reach
 			s.reach(ctx, &r, was, in.Person, action, in.Team)
 		}
 		// After what closes their own, so that those lose their binding in the same answer.
-		r.Left = append(r.Left, s.taken(ctx, in.Person, s.lostBy(was, in.Person, action, in.Team))...)
+		r.Left = append(r.Left, s.taken(ctx, in.Person, stillLets, s.lostBy(was, in.Person, action, in.Team))...)
 		return r, nil
 	}
 }

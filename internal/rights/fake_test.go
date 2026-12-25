@@ -36,6 +36,11 @@ type rolebinding struct {
 	Finalizers   []string
 }
 
+type developerAccount struct {
+	UID        string
+	Finalizers []string
+}
+
 type person struct{ Subject, State, Issuer, Role, Team string } // Role in Team, blue when empty
 
 type cluster struct {
@@ -46,7 +51,9 @@ type cluster struct {
 	Envs     map[string]env
 	Bindings map[string]rolebinding
 	Accounts []string
-	Broken   string            // "people", "namespaces", "bindings", "accounts": that list fails halfway
+	Old      map[string]rolebinding // the bindings developer
+	Devs     map[string]developerAccount
+	Broken   string            // "people", "namespaces", "bindings", "old", "accounts": that list fails halfway
 	Refuses  map[string]string // "create alpha": what that write answers
 	// Meanwhile is made just before the first write to that environment.
 	Meanwhile map[string]cluster
@@ -73,7 +80,8 @@ func load(dir string) (c cluster) {
 
 func save(dir string, c cluster) {
 	raw, err := json.Marshal(c)
-	if err := errors.Join(err, os.WriteFile(filepath.Join(dir, "state"), raw, 0o600)); err != nil {
+	next := filepath.Join(dir, "state.next")
+	if err := errors.Join(err, os.WriteFile(next, raw, 0o600), os.Rename(next, filepath.Join(dir, "state"))); err != nil {
 		panic(err)
 	}
 }
@@ -255,6 +263,26 @@ func kubectl(dir string, args []string) int {
 			items = append(items, c.binding(name))
 		}
 		return list(c.Broken == "bindings", items)
+	case all == "get -o json rolebindings --all-namespaces --field-selector metadata.name="+developer:
+		var items []any
+		for _, name := range names(c.Old) {
+			b := c.Old[name]
+			meta := map[string]any{"name": developer, "namespace": name, "uid": b.UID, "finalizers": b.Finalizers}
+			if b.Going {
+				meta["deletionTimestamp"] = "2001-02-03T04:05:06Z"
+			}
+			items = append(items, map[string]any{"metadata": meta})
+		}
+		return list(c.Broken == "old", items)
+	case all == "get -o json serviceaccount "+developer:
+		a, is := c.Devs[ns]
+		if !is {
+			return refuse("NotFound", `serviceaccounts "developer" not found`)
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"metadata": map[string]any{"name": developer, "uid": a.UID, "finalizers": a.Finalizers}})
+		return 0
+	case strings.HasPrefix(all, "delete --raw ") && strings.HasSuffix(args[2], "/"+developer):
+		return c.deleteDeveloper(dir, args[2])
 	case all == "get -o json serviceaccounts" && ns == people.Namespace:
 		var items []any
 		for _, name := range c.Accounts {
@@ -277,6 +305,10 @@ func kubectl(dir string, args []string) int {
 		_ = json.NewEncoder(os.Stdout).Encode(c.namespace(args[4]))
 		return 0
 	case all == "get -o json rolebinding "+Binding:
+		if said := c.Refuses["get "+ns]; said != "" {
+			fmt.Fprintln(os.Stderr, said)
+			return 1
+		}
 		if _, is := c.Bindings[ns]; !is {
 			return refuse("NotFound", `rolebindings "`+Binding+`" not found`)
 		}
@@ -284,6 +316,10 @@ func kubectl(dir string, args []string) int {
 		return 0
 	case strings.HasPrefix(all, "delete --raw /api/v1/namespaces/"+people.Namespace+"/serviceaccounts/"):
 		name := all[strings.LastIndex(all, "/")+1:]
+		if said := c.Refuses["delete "+name]; said != "" {
+			fmt.Fprintln(os.Stderr, said)
+			return 1
+		}
 		c.Accounts = slices.DeleteFunc(c.Accounts, func(a string) bool { return a == name })
 		save(dir, c)
 		return 0
@@ -366,6 +402,45 @@ func kubectl(dir string, args []string) int {
 		}
 	default:
 		return refuse("Forbidden", "not expected: "+strconv.Quote(all))
+	}
+	save(dir, c)
+	return 0
+}
+
+// deleteDeveloper deletes the account or the binding developer at path, only of what was read. One with a finalizer stays.
+func (c cluster) deleteDeveloper(dir, path string) int {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	ns, kind := parts[len(parts)-3], parts[len(parts)-2]
+	var options struct{ Preconditions struct{ UID string } }
+	if stdin, _ := io.ReadAll(os.Stdin); json.Unmarshal(stdin, &options) != nil {
+		return refuse("Forbidden", "not of what was read")
+	}
+	if said := c.Refuses["delete "+kind+" "+ns]; said != "" {
+		fmt.Fprintln(os.Stderr, said)
+		return 1
+	}
+	switch kind {
+	case "serviceaccounts":
+		a := c.Devs[ns]
+		if options.Preconditions.UID != a.UID {
+			return refuse("Conflict", "the UID in the precondition does not match")
+		}
+		if len(a.Finalizers) == 0 {
+			delete(c.Devs, ns)
+		}
+	case "rolebindings":
+		b := c.Old[ns]
+		if options.Preconditions.UID != b.UID {
+			return refuse("Conflict", "the UID in the precondition does not match")
+		}
+		if len(b.Finalizers) == 0 {
+			delete(c.Old, ns)
+		} else {
+			b.Going = true
+			c.Old[ns] = b
+		}
+	default:
+		return refuse("Forbidden", "not expected: "+path)
 	}
 	save(dir, c)
 	return 0

@@ -256,7 +256,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"ploceus-server: |namespaces||get,list,create,patch,delete",
 		// Both kept to environments by a policy of the API server.
 		"ploceus-server: rbac.authorization.k8s.io|rolebindings||get,create,patch",
-		"ploceus-server: rbac.authorization.k8s.io|rolebindings|ploceus-people|list",
+		"ploceus-server: rbac.authorization.k8s.io|rolebindings|ploceus-people,developer|list",
 		"ploceus-server: rbac.authorization.k8s.io|clusterroles|admin,ploceus-server-environment|bind",
 		"ploceus-server-environment: |configmaps||create",
 		"ploceus-server-environment: |serviceaccounts,limitranges,resourcequotas||get,create,patch",
@@ -648,6 +648,8 @@ func TestTheRulesOfTheBindingsOfTheServer(t *testing.T) {
 			`: s.name == "developer" && s.?namespace.orValue("") == request.namespace ` +
 			`|| s.name == "env-" + request.namespace + "-" + dyn(namespaceObject).metadata.uid.substring(0, 8) ` +
 			`&& s.?namespace.orValue("") == "ploceus-builds")) | the server gives a role only to the account it is for`,
+		`!namespaceObject.metadata.?labels[?"ploceus.dev/person"].hasValue() || object.metadata.?name.orValue("") != "developer" ` +
+			`&& object.?subjects.orValue([]).all(s, s.name != "developer") | an environment with a person has no account developer`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("%s", strings.Join(got, "\n"))

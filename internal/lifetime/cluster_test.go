@@ -235,3 +235,32 @@ func TestNamesInTheTemplate(t *testing.T) {
 		}
 	}
 }
+
+// Catches: an environment with a person that gets the account developer and its binding again, when the server makes or
+// opens it or a cluster admin makes it again; and one without a person that loses them.
+func TestOnlyAnEnvironmentWithoutAPersonGetsTheAccountDeveloper(t *testing.T) {
+	const account, bound = "metadata: {name: developer, namespace: alpha}\n", "subjects: [{kind: ServiceAccount, name: developer, namespace: alpha}]"
+	for name, person := range map[string]string{"with a person": "k1", "a person label that is empty": "", "without": "-"} {
+		n, label := made(), ""
+		if person != "-" {
+			n.Metadata.Labels[kube.PersonLabel], label = person, `,"ploceus.dev/person":"`+person+`"`
+		}
+		for how, create := range map[string]func() error{
+			"CreateIn": func() error { return CreateIn(io.Discard, kube.Cluster{}, n, DefaultPolicy) },
+			// What comes after the apply, the files of a key, isn't what this is about.
+			"Create": func() error { _ = Create(io.Discard, "alpha", "alice", nil); return nil },
+		} {
+			_, applied, _ := server(t, `echo '{"metadata":{"name":"alpha","labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice"`+label+`}}}'`, "0", "")
+			if err := create(); err != nil {
+				t.Fatal(name, how, err)
+			}
+			doc, want := applied(), 0
+			if person == "-" {
+				want = 1
+			}
+			if strings.Count(doc, account) != 2*want || strings.Count(doc, bound) != want || !strings.Contains(doc, "name: ploceus-activity") {
+				t.Errorf("%s, %s: %s", name, how, doc)
+			}
+		}
+	}
+}

@@ -95,9 +95,12 @@ func (s *Service) unshare(ctx context.Context, in inUnshare) (Unshared, error) {
 	}
 	left := []string{"What they started in this environment goes on, and so do the keys of its pods, which they may have copied: cleaning it up ends both"}
 	unbound, err := s.bind(rights.Touched{Namespaces: []string{in.NS}})
-	stale := slices.ContainsFunc(unbound, func(l rights.Left) bool { return slices.Contains(l.Stale, in.Person) })
-	if stale || err != nil && could != nil {
-		left = append(left, "Kubernetes still lets them change "+in.NS+byItself)
+	stale := slices.IndexFunc(unbound, func(l rights.Left) bool { return slices.Contains(l.Stale, in.Person) })
+	switch {
+	case stale >= 0 && unbound[stale].Finalizer != "":
+		left = append(left, stillLets+in.NS+heldThere(unbound[stale].Finalizer))
+	case stale >= 0 || err != nil && could != nil:
+		left = append(left, stillLets+in.NS+keepsTrying)
 	}
 	return Unshared{left, could}, nil
 }

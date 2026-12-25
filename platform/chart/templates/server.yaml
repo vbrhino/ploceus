@@ -90,6 +90,11 @@ spec:
         || s.name == "env-" + request.namespace + "-" + dyn(namespaceObject).metadata.uid.substring(0, 8)
         && s.?namespace.orValue("") == "ploceus-builds"))
       message: the server gives a role only to the account it is for
+    # In an environment with a person only keys of people open it.
+    - expression: >-
+        !namespaceObject.metadata.?labels[?"ploceus.dev/person"].hasValue() || object.metadata.?name.orValue("") != "developer"
+        && object.?subjects.orValue([]).all(s, s.name != "developer")
+      message: an environment with a person has no account developer
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -126,8 +131,8 @@ metadata: {name: ploceus-server}
 rules:
   - {apiGroups: [""], resources: [namespaces], verbs: [get, list, create, patch, delete]}
   - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], verbs: [get, create, patch]}
-  # who may change each environment, listed by name over all of them
-  - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], resourceNames: [ploceus-people], verbs: [list]}
+  # who may change each environment, and the account developer of an older version, listed by name over all of them
+  - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], resourceNames: [ploceus-people, developer], verbs: [list]}
   - {apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles], resourceNames: [admin, ploceus-server-environment], verbs: [bind]}
   # announced deletions, asked by name
   - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity], verbs: [get, list]}

@@ -91,6 +91,17 @@ kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes
 - Upgrade with the same command and the same file; environments go on meanwhile. Never uninstall to upgrade, and don't let Helm roll back or clean up after a failed run: both delete what people made.
 - After an upgrade from a version that didn't clean up by itself, the open environments of who is blocked or out of their team are cleaned up in the first round of the server. Unblock or put back before the upgrade whoever should keep theirs; afterwards an admin of the team [opens](#clean-up-an-environment) it.
 - An upgrade makes whoever may change an environment `admin` of its namespace [in Kubernetes](#in-kubernetes). A version without this keeps no binding right, while keys still work: after going back to one, delete the bindings with `kubectl get rolebindings -A --field-selector metadata.name=ploceus-people -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | xargs -I{} kubectl -n {} delete rolebinding ploceus-people`.
+- An upgrade removes the account `developer` and its binding from [environments of a person](#what-cant-be-made-in-an-environment-with-a-person), within seconds after the server runs. That ends every file with a key of `developer` there, and a pod that names the account, with `serviceAccountName: developer`, doesn't start again: give it an account of its own. The token of one that runs ends too. This finds those pods, and the workloads that would make one:
+
+  ```bash
+  kubectl get pods,deployments,statefulsets,daemonsets,cronjobs -A -o json |
+    jq -r --argjson ns "$(kubectl get namespaces -l ploceus.dev/person -o json | jq -c '[.items[].metadata.name]')" '.items[]
+      | select(IN(.metadata.namespace; $ns[]))
+      | select((.spec.jobTemplate.spec.template.spec // .spec.template.spec // .spec).serviceAccountName == "developer")
+      | "\(.metadata.namespace) \(.kind)/\(.metadata.name)"'
+  ```
+
+  Opening a cleaned environment during the upgrade can fail once: ask again.
 - An upgrade that was killed leaves a note that stops the next one. Delete it, which removes no object, and upgrade again: `kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)'`.
 - `storage.class` can't change after the installation.
 - Without `environments.infraChart` the chart is `oci://registry.local:5000/demo/demo-infra`, that of the local registry.
@@ -300,8 +311,8 @@ These work only on your own machine, or for a cluster admin:
 | Services on localhost, run a service | `ploceus connect -n demo`, `ploceus run` |
 | `deploy`, `connect` and `run` with credentials of an environment | `ploceus env create demo --owner <who>`, by a cluster admin. An environment that the server made has a person and [gets none](#what-cant-be-made-in-an-environment-with-a-person) |
 
-- An environment that the server makes follows the policy and gets the variables of the server's settings: `environments` in the values of the [chart](#install-with-the-chart). An upgrade with other ones restarts the server. It makes no credentials, and `ploceus env create` makes none for it either.
-- The server can touch environments only. The API server itself refuses it any other namespace, a namespace without Pod Security `baseline`, and a role for anybody but the accounts it is for: that of the developers of an environment, that of its deploys, whose name ends in the UID of the environment, and in [`ploceus-people`](#in-kubernetes) those of people. That needs Kubernetes 1.30 or newer.
+- An environment that the server makes follows the policy and gets the variables of the server's settings: `environments` in the values of the [chart](#install-with-the-chart). An upgrade with other ones restarts the server. It makes no credentials, and `ploceus env create` makes none for it either. It has no account `developer`.
+- The server can touch environments only. The API server itself refuses it any other namespace, a namespace without Pod Security `baseline`, and a role for anybody but the accounts it is for: the account `developer` of an environment without a person, that of its deploys, whose name ends in the UID of the environment, and in [`ploceus-people`](#in-kubernetes) those of people. That needs Kubernetes 1.30 or newer.
 
 The server shows the YAML of a workload without the values of its variables.
 
@@ -375,7 +386,8 @@ Every key in such an environment belongs to a pod there, and nobody from outside
 - `ploceus env create` on it applies everything, sets its times and says that no credentials were made. So nobody deploys, connects or runs there from their own machine: use the page, or an environment that `ploceus env create` made. It applies the settings of the machine it runs on: with another store or key than the installation has, the ExternalSecret is refused, so keep them the same.
 - A ClusterSecretStore that logs in with an account has to name the namespace of that account; without it, it asks for tokens in the environment.
 - A ClusterExternalSecret for all namespaces is refused in these for a key that the settings don't name.
-- What was made before an environment had a person stays. A file of `ploceus env create` ends by itself, after at most 30 days. A permanent token, a binding for somebody from outside and a SecretStore don't: remove those yourself.
+- Only keys of people open it: it has no account `developer` and no binding of that name, and nobody but a cluster admin can make that binding. Where an environment got a person later, both are removed by themselves within seconds, and a file of `ploceus env create` is refused. An account `developer` that somebody makes there has no rights and stays.
+- Other things that were made before an environment had a person stay. A permanent token, a binding for somebody from outside and a SecretStore don't end by themselves: remove those yourself.
 - External Secrets 2.15 and older lets who is admin in an environment make a SecretStore, which can send the token of its controller to any address. In an environment without a person nothing stops that: use 3.0 or later.
 
 ### Who is let in
@@ -493,7 +505,7 @@ How fast a right ends:
 
 | What happens | In Kubernetes |
 |---|---|
-| A change on the page or through the API | written before the answer, and the API server follows within seconds. An environment that couldn't be written is named in the answer, and is tried again by itself |
+| A change on the page or through the API | written before the answer, and the API server follows within seconds. A right that was taken away and couldn't be written is named in the answer, and the server keeps trying. A binding that a finalizer holds is named with it: a cluster admin takes it off |
 | A change of the people with `kubectl`, or a binding changed by hand | put right by itself, within about ten seconds |
 | A block | the account and its keys end, and the person is taken out of every binding |
 | Somebody is removed from the list with `kubectl` | out of the bindings within about ten seconds; their account is removed within about a minute, which ends their keys |

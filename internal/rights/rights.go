@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/clean"
@@ -21,6 +21,10 @@ import (
 const Binding = "ploceus-people"
 
 const atOnce = 10 // about as many writes in one lock of the people: sign-ins and blocks wait for it
+
+// The part of those writes for losses that failed before. They may be refused in every round, and what ranks after them
+// needs a turn too.
+const failedAtOnce = atOnce / 2
 
 // reference is what a binding names: its role, or one of who gets it.
 type reference struct {
@@ -49,8 +53,36 @@ type Writer struct {
 
 	// Only the loop.
 	accountsAt time.Time
-	// The environments whose last write failed, which come last so that they don't hold up the others. Under the lock.
-	failed sync.Map
+	// The environments whose account developer couldn't be removed. Only the loop.
+	stuck failures
+	// The environments whose last write of the binding failed. Under the lock.
+	failed failures
+}
+
+// failure is the last one of an environment: when, counted in failures, and whether it ran out of time.
+type failure struct {
+	at   int
+	late bool
+}
+
+// failures are kept until nothing is wrong with the environment any more, so that one which fails doesn't get ahead of the others
+// again just because it wasn't tried for a while. One that never failed has the zero failure, which sorts first.
+type failures struct {
+	count int
+	of    map[string]failure
+}
+
+func (f *failures) add(ns string, err error) {
+	if f.of == nil {
+		f.of = map[string]failure{}
+	}
+	f.count++
+	f.of[ns] = failure{f.count, timedOut(err)}
+}
+
+// keep drops those of environments that aren't among these.
+func (f *failures) keep(there []string) {
+	maps.DeleteFunc(f.of, func(ns string, _ failure) bool { return !slices.Contains(there, ns) })
 }
 
 // Touched is what a change of a handler reaches: these environments, and every one whose binding gains or loses the
@@ -64,8 +96,14 @@ type Touched struct {
 type Left struct {
 	Namespace kube.Namespace
 	Stale     []string
+	Finalizer string // what keeps the binding from being removed, which only a cluster admin takes off
 	Err       error
 }
+
+// heldBy says that a finalizer keeps something that is being deleted.
+type heldBy struct{ what, finalizer string }
+
+func (h heldBy) Error() string { return h.what + " " + kube.Held(h.finalizer) }
 
 type action int
 
@@ -180,15 +218,27 @@ func plan(envs []kube.Namespace, bindings []binding, changers func(people.Spot) 
 	return all
 }
 
-// read lists the environments and their bindings. What can't be read is an error, never an empty list.
+// named lists the bindings of one name over all namespaces. What can't be read is an error, never an empty list.
+func named(k kube.Cluster, name string) ([]binding, error) {
+	var list struct{ Items []binding }
+	err := k.Get(&list, "rolebindings", "--all-namespaces", "--field-selector", "metadata.name="+name)
+	return list.Items, err
+}
+
+// read lists the environments and their bindings.
 func read(k kube.Cluster) ([]kube.Namespace, []binding, error) {
 	envs, err := k.Environments()
 	if err != nil {
 		return nil, nil, err
 	}
-	var list struct{ Items []binding }
-	err = k.Get(&list, "rolebindings", "--all-namespaces", "--field-selector", "metadata.name="+Binding)
-	return envs, list.Items, err
+	bindings, err := named(k, Binding)
+	return envs, bindings, err
+}
+
+// timedOut says whether a call ran out of time: the next one would likely do the same.
+func timedOut(err error) bool {
+	return err != nil && slices.ContainsFunc([]string{"context deadline exceeded", "Client.Timeout", "i/o timeout", "TLS handshake timeout", "(Timeout)", "(ServerTimeout)"},
+		func(says string) bool { return strings.Contains(err.Error(), says) })
 }
 
 // reread is one environment and its binding as they are now.
@@ -212,11 +262,10 @@ func write(k kube.Cluster, c change) error {
 	ns := c.n.Metadata.Name
 	switch c.do {
 	case held:
-		why := "rolebinding " + Binding + " is being deleted"
-		if len(c.old.Metadata.Finalizers) > 0 {
-			why = "rolebinding " + Binding + " " + kube.Held(c.old.Metadata.Finalizers[0])
+		if err := heldErr("rolebinding "+Binding, c.old.Metadata.Finalizers); err != nil {
+			return err
 		}
-		return errors.New(why)
+		return errors.New("rolebinding " + Binding + " is being deleted")
 	case create:
 		return makeBinding(k, ns, c.subjects)
 	case patch:
@@ -232,7 +281,11 @@ func write(k kube.Cluster, c change) error {
 		}
 		return makeBinding(k, ns, c.subjects)
 	case remove:
-		return deleteBinding(k, ns, c.old.Metadata.UID)
+		if err := deleteBinding(k, ns, c.old.Metadata.UID); err != nil {
+			return err
+		}
+		// The deletion of one with a finalizer is taken too, and the binding stays.
+		return heldErr("rolebinding "+Binding, c.old.Metadata.Finalizers)
 	}
 	return nil
 }
@@ -255,13 +308,24 @@ func makeBinding(k kube.Cluster, ns string, who []reference) error {
 	return changed(err, "(AlreadyExists)")
 }
 
-// deleteBinding removes the binding that was read, and not one that was made since. One that is gone is done.
+func heldErr(what string, finalizers []string) error {
+	if len(finalizers) == 0 {
+		return nil
+	}
+	return heldBy{what, finalizers[0]}
+}
+
 func deleteBinding(k kube.Cluster, ns, uid string) error {
+	return deleteRead(k, "/apis/rbac.authorization.k8s.io/v1/namespaces/"+ns+"/rolebindings/"+Binding, uid)
+}
+
+// deleteRead removes the object that was read, and not one that was made since. One that is gone is done.
+func deleteRead(k kube.Cluster, path, uid string) error {
 	options, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]string{"uid": uid}})
 	if err != nil {
 		return err
 	}
-	_, err = k.Run(options, "delete", "--raw", "/apis/rbac.authorization.k8s.io/v1/namespaces/"+ns+"/rolebindings/"+Binding, "-f", "-")
+	_, err = k.Run(options, "delete", "--raw", path, "-f", "-")
 	if err != nil && strings.Contains(err.Error(), "(NotFound)") {
 		return nil
 	}
@@ -289,7 +353,8 @@ func apply(k kube.Cluster, c change, changers func(people.Spot) []string) (chang
 // them everybody's rights.
 func doubt(d people.Directory, issuer string) error {
 	if issuer == "" || !d.HasAdmin(issuer) {
-		return errors.New("there is no global admin of the provider that signs in, so the rights in Kubernetes stay as they are")
+		return errors.New("there is no global admin of the provider that signs in, so the rights in Kubernetes stay as they are; " +
+			"a cluster admin names one with: ploceus people add <name> --admin")
 	}
 	return nil
 }
@@ -301,30 +366,52 @@ func (w *Writer) Write(k kube.Cluster, t Touched) (left []Left, err error) {
 		return slices.DeleteFunc(all, func(c change) bool {
 			return !slices.Contains(t.Namespaces, c.n.Metadata.Name) && (t.Key == "" || !c.involves(t.Key))
 		})
-	}, 0)
+	}, 0, false)
 	return left, err
 }
 
 // repair writes about atOnce of all that is wrong: what takes a right away before what gives one.
 func (w *Writer) repair(k kube.Cluster) (left []Left, done []string, err error) {
 	return w.pass(k, func(all []change) []change {
+		// New losses, those that failed before, gains, failed gains. What ran out of time goes with the failed gains, as the
+		// pass stops there and new gains must not wait for it. Of the same rank, the one that failed longest ago comes first.
 		rank := func(c change) int {
-			switch _, failed := w.failed.Load(c.n.Metadata.Name); {
-			case failed:
-				return 2
-			case c.loses():
+			last := w.failed.of[c.n.Metadata.Name]
+			switch {
+			case last.late:
+				return 3
+			case c.loses() && last.at == 0:
 				return 0
+			case c.loses():
+				return 1
+			case last.at == 0:
+				return 2
 			}
-			return 1
+			return 3
 		}
-		slices.SortStableFunc(all, func(a, b change) int { return cmp.Compare(rank(a), rank(b)) })
-		return all
-	}, atOnce)
+		slices.SortStableFunc(all, func(a, b change) int {
+			return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(w.failed.of[a.n.Metadata.Name].at, w.failed.of[b.n.Metadata.Name].at))
+		})
+		// Failed losses over their part get only the writes that are left.
+		var first, over []change
+		failed := 0
+		for _, c := range all {
+			if rank(c) == 1 && c.do != held { // a held one costs no write
+				failed++
+				if failed > failedAtOnce {
+					over = append(over, c)
+					continue
+				}
+			}
+			first = append(first, c)
+		}
+		return append(first, over...)
+	}, atOnce, true)
 }
 
 // pass is the one that writes. choose picks and orders what it writes, at most limit changes when limit is more than 0.
-// One environment that fails doesn't stop the others.
-func (w *Writer) pass(k kube.Cluster, choose func([]change) []change, limit int) (left []Left, done []string, err error) {
+// One environment that fails doesn't stop the others; with hurry a call that times out does, so that the lock is free.
+func (w *Writer) pass(k kube.Cluster, choose func([]change) []change, limit int, hurry bool) (left []Left, done []string, err error) {
 	issuer, err := w.Issuer()
 	if err != nil {
 		return nil, nil, err
@@ -338,8 +425,14 @@ func (w *Writer) pass(k kube.Cluster, choose func([]change) []change, limit int)
 			return err
 		}
 		changers := d.Changers(issuer)
+		all := plan(envs, bindings, changers)
+		var wrong []string
+		for _, c := range all {
+			wrong = append(wrong, c.n.Metadata.Name)
+		}
+		w.failed.keep(wrong) // one that was put right otherwise starts afresh
 		written := 0
-		for _, c := range choose(plan(envs, bindings, changers)) {
+		for _, c := range choose(all) {
 			if limit > 0 && written >= limit {
 				break
 			}
@@ -349,11 +442,18 @@ func (w *Writer) pass(k kube.Cluster, choose func([]change) []change, limit int)
 			ns := c.n.Metadata.Name
 			now, err := apply(k, c, changers)
 			if err != nil {
-				w.failed.Store(ns, true)
-				left = append(left, Left{Namespace: c.n, Stale: now.stale(), Err: fmt.Errorf("%s: %w", ns, err)})
+				w.failed.add(ns, err)
+				l := Left{Namespace: c.n, Stale: now.stale(), Err: fmt.Errorf("%s: %w", ns, err)}
+				if h := (heldBy{}); errors.As(err, &h) {
+					l.Finalizer = h.finalizer
+				}
+				left = append(left, l)
+				if hurry && timedOut(err) {
+					break
+				}
 				continue
 			}
-			w.failed.Delete(ns)
+			delete(w.failed.of, ns)
 			done = append(done, ns)
 		}
 		return nil

@@ -53,11 +53,25 @@ func say(log io.Writer, before map[string]bool, lines []string) map[string]bool 
 
 // round looks without the lock whether anything is wrong, and only then takes it. Its calls are the same for any number
 // of environments. It gives what to say.
-func (w *Writer) round(k kube.Cluster, now time.Time) (lines []string) {
-	issuer, err := w.Issuer()
+func (w *Writer) round(k kube.Cluster, now time.Time) []string {
+	issuer, unknown := w.Issuer()
+	envs, err := k.Environments()
 	if err != nil {
 		return []string{err.Error()}
 	}
+	// Each of these takes its own lock and stops in it at a call that times out. The others still run.
+	lines, err := w.retire(k, envs)
+	if err != nil {
+		lines = append(lines, err.Error())
+	}
+	if unknown != nil {
+		return append(lines, unknown.Error())
+	}
+	return append(lines, w.keep(k, envs, issuer, now)...)
+}
+
+// keep puts right the bindings that say who may change, and removes the accounts of who may not sign in.
+func (w *Writer) keep(k kube.Cluster, envs []kube.Namespace, issuer string, now time.Time) (lines []string) {
 	d, err := w.People.Read()
 	if err != nil {
 		return []string{err.Error()}
@@ -65,7 +79,7 @@ func (w *Writer) round(k kube.Cluster, now time.Time) (lines []string) {
 	if err := doubt(d, issuer); err != nil {
 		return []string{err.Error()}
 	}
-	envs, bindings, err := read(k)
+	bindings, err := named(k, Binding)
 	if err != nil {
 		return []string{err.Error()}
 	}
@@ -124,8 +138,13 @@ func (w *Writer) accounts(k kube.Cluster, d people.Directory, issuer string) (al
 		}
 		var failed []error
 		for _, account := range found[:min(len(found), atOnce)] {
-			if gone(d, account) {
-				failed = append(failed, people.RemoveAccount(k, account))
+			if !gone(d, account) {
+				continue
+			}
+			err := people.RemoveAccount(k, account)
+			failed = append(failed, err)
+			if timedOut(err) {
+				break
 			}
 		}
 		return errors.Join(failed...)

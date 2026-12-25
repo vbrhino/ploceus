@@ -185,7 +185,11 @@ func (s *Service) block(ctx context.Context, in inBlock) (Reach, error) {
 	r := Reach{Left: append(slices.Clone(unreached), left...), Teams: s.withoutAdmin(in.Key)}
 	s.reach(ctx, &r, was, in.Key, people.Block, "")
 	// After what closes their own, so that those lose their binding in the same answer.
-	r.Left = append(r.Left, s.taken(ctx, in.Key, s.lostBy(was, in.Key, people.Block, ""))...)
+	still := stillNamed // the account is gone, and with it every key
+	if len(left) > 0 {
+		still = stillLets
+	}
+	r.Left = append(r.Left, s.taken(ctx, in.Key, still, s.lostBy(was, in.Key, people.Block, ""))...)
 	return r, nil
 }
 
