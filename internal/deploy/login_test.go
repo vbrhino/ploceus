@@ -106,16 +106,21 @@ func TestARegistryWithoutLogin(t *testing.T) {
 	}
 }
 
-// Catches: a registry that wants another login, read as an image that is gone, so that every deploy builds again.
-func TestARefusedLoginBuildsNothing(t *testing.T) {
-	f := fakeCluster(t)
-	dir := running(t, f)
-	withLogin(t)
-	deployed(t, f, dir, Source{})
-	f.script(t, "docker", `case "$*" in *"/manifests/"*) exit 89;; *"show chart"*) printf 'version: 1.0.0\ndependencies: [{name: x, alias: redis, condition: redis.enabled}]\n';; *buildx*) echo "$*" >> "`+f.path("again")+`";; esac`)
-	err := Run(Source{Dir: dir}, "alpha")
-	if err == nil || !strings.Contains(err.Error(), "refuses the login") || f.flagged("again") {
-		t.Errorf("%v, built:\n%s", err, f.read("again"))
+// Catches: a registry that wants another login or shows a certificate that isn't trusted, read as an image that is gone, so that every
+// deploy builds again.
+func TestARegistryThatSaysNoBuildsNothing(t *testing.T) {
+	for exit, said := range map[string]string{"89": "refuses the login", "90": "no authority is named here"} {
+		t.Run(said, func(t *testing.T) {
+			f := fakeCluster(t)
+			dir := running(t, f)
+			withLogin(t)
+			deployed(t, f, dir, Source{})
+			f.script(t, "docker", `case "$*" in *"/manifests/"*) exit `+exit+`;; *"show chart"*) printf 'version: 1.0.0\ndependencies: [{name: x, alias: redis, condition: redis.enabled}]\n';; *buildx*) echo "$*" >> "`+f.path("again")+`";; esac`)
+			err := Run(Source{Dir: dir}, "alpha")
+			if err == nil || !strings.Contains(err.Error(), said) || f.flagged("again") {
+				t.Errorf("%v, built:\n%s", err, f.read("again"))
+			}
+		})
 	}
 }
 

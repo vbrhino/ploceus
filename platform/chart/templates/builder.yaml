@@ -1,20 +1,33 @@
 {{- /* The one place for the version of BuildKit: also .github/release.sh names it. */ -}}
 {{- define "ploceus.buildkit" -}}moby/buildkit:v0.27.0{{- end -}}
+{{- define "ploceus.buildkitd" -}}
+{{- if and .Values.registry.insecure .Values.registry.ca -}}
+{{- fail "registry.insecure is plain http, which checks no certificate: leave out registry.insecure or registry.ca" -}}
+{{- end -}}
+[registry."{{ .Values.registry.address }}"]
+{{- if .Values.registry.insecure }}
+  http = true
+{{- end }}
+{{- if .Values.registry.ca }}
+  ca = ["/etc/buildkit/registry-ca.pem"]
+{{- end }}
+# A "# syntax=" line in a Dockerfile runs that image as part of the builder, which could open any cache folder.
+[frontend."gateway.v0"]
+  allowedRepositories = ["docker/dockerfile"]
+[worker.oci]
+  gc = true
+  maxUsedSpace = "10GB"
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: buildkit, namespace: ploceus-system}
 data:
   buildkitd.toml: |
-    [registry."{{ .Values.registry.address }}"]
-    {{- if .Values.registry.insecure }}
-      http = true
-    {{- end }}
-    # A "# syntax=" line in a Dockerfile runs that image as part of the builder, which could open any cache folder.
-    [frontend."gateway.v0"]
-      allowedRepositories = ["docker/dockerfile"]
-    [worker.oci]
-      gc = true
-      maxUsedSpace = "10GB"
+    {{- include "ploceus.buildkitd" . | nindent 4 }}
+  {{- with .Values.registry.ca }}
+  registry-ca.pem: |
+    {{- . | nindent 4 }}
+  {{- end }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -25,7 +38,10 @@ spec:
   template:
     metadata:
       labels: {app: buildkit}
-      annotations: {ploceus.dev/certificate: "{{ .Values.certificates.builder.fingerprint }}"}
+      # It reads its settings and the authority of the registry when it starts: other ones make a new pod.
+      annotations:
+        ploceus.dev/certificate: "{{ .Values.certificates.builder.fingerprint }}"
+        ploceus.dev/settings: "{{ printf "%s%s" (include "ploceus.buildkitd" .) .Values.registry.ca | sha256sum }}"
     spec:
       {{- with .Values.registry.hostAliases }}
       hostAliases: {{ toJson . }}

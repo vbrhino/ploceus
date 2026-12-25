@@ -14,5 +14,5 @@ for ns in $environments ploceus-shared; do
 done | sort
 kubectl get ns,sc -o json | jq -r '.items[]|"\(.kind)/\(.metadata.name) \(.metadata.uid)"'
 kubectl -n ploceus-system get deploy,sts,cronjob,svc,pvc -o json | jq -r '.items[]|"\(.kind)/\(.metadata.name) \(.metadata.uid) \(.metadata.generation // "")"'
-kubectl -n ploceus-system get pod buildkit-0 -o jsonpath='builder {.metadata.uid}{"\n"}'
+kubectl -n ploceus-system get pod buildkit-0 -o jsonpath='builder {.metadata.uid} {.metadata.annotations.ploceus\.dev/settings}{"\n"}'
 kubectl -n ploceus-system get cm -o json | jq -r '.items[]|select(.metadata.name|test("^ploceus-(policy|catalog|audit)"))|"\(.metadata.name) \(.data // {}|keys|length) \(if .metadata.name|test("audit") then "" else .data end)"'

@@ -90,9 +90,17 @@ func (inPod) Has(image string) (has, asked bool, err error) {
 	if err != nil {
 		return false, true, err
 	}
+	ca, err := registryCA()
+	if err != nil {
+		return false, true, err
+	}
 	cmd := exec.Command("curl", "-sI", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}", "-H", "Accept: "+manifestTypes, "-K", "-", image)
-	cmd.Stdin = strings.NewReader(login)
+	cmd.Stdin = strings.NewReader(curlCA(ca) + login)
 	code, err := cmd.Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && slices.Contains(certificateCodes, exit.ExitCode()) {
+		return false, true, untrusted()
+	}
 	if string(code) == "401" {
 		return false, true, loginRefused(login != "")
 	}

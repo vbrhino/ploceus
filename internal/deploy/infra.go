@@ -408,18 +408,28 @@ func (c chart) workloads(manifest string, components []string) (map[string][]str
 }
 
 func helm(k kube.Cluster, files map[string]string, args ...string) *exec.Cmd {
-	if config.Env("PLOCEUS_PLAIN_HTTP", "true") == "true" {
-		args = append(args, "--plain-http")
+	files = maps.Clone(files)
+	if files == nil {
+		files = map[string]string{}
+	}
+	ca, refused := registryCA()
+	// Both say how our registry is reached: a chart from another one is none of their business.
+	if strings.HasPrefix(config.Current.InfraChart, "oci://"+registry+"/") {
+		if plainHTTP() {
+			args = append(args, "--plain-http")
+		}
+		if ca != "" {
+			files["/registry-ca.pem"] = ca
+			args = append(args, "--ca-file", "/registry-ca.pem") // two arguments: a pod replaces whole ones
+		}
 	}
 	var vars map[string]string
 	if login := loginFile(); login != "" { // for Helm only: the commands of a repository never get it
-		files = maps.Clone(files)
-		if files == nil {
-			files = map[string]string{}
-		}
 		files["/registry.json"], vars = login, map[string]string{helmLogin: "/registry.json"}
 	}
-	return tools.Command(k, files, vars, append([]string{"helm", "--namespace", k.NS}, args...)...)
+	cmd := tools.Command(k, files, vars, append([]string{"helm", "--namespace", k.NS}, args...)...)
+	cmd.Err = cmp.Or(refused, cmd.Err) // Helm doesn't start, also in a removal
+	return cmd
 }
 
 // helmLogin names the file in which Helm finds logins.

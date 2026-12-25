@@ -21,6 +21,11 @@
       "properties": {
         "address": {"type": "string", "pattern": "^[A-Za-z0-9.-]+:[0-9]{1,5}$"},
         "insecure": {"type": "boolean"},
+        "ca": {
+          "type": "string",
+          "$comment": "Only 'not': the message of a failed pattern quotes the value, which may be a key",
+          "not": {"anyOf": [{"pattern": "PRIVATE KEY"}, {"not": {"pattern": "^($|-----BEGIN CERTIFICATE-----)"}}]}
+        },
         "login": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9.-]*[a-z0-9])?)?$"},
         "hostAliases": {
           "type": "array",

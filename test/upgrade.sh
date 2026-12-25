@@ -49,7 +49,11 @@ main() { # bash reads a function as a whole, so the checkout can replace this fi
   git checkout -q --detach "$new"; ./local/up.sh
   kill "$asking"; wait "$asking" 2>/dev/null || true; asking=''
   theirs > "$tmp/after"
-  is "environments, policy and the builder are untouched" "$(diff "$tmp/before" "$tmp/after" | grep '^<' || true)" ""
+  # Another builder only for other settings.
+  if [ "$(awk '/^builder /{print $3}' "$tmp/before")" != "$(awk '/^builder /{print $3}' "$tmp/after")" ]; then
+    sed -i.bak '/^builder /d' "$tmp/before" "$tmp/after"
+  fi
+  is "environments and policy are untouched, and the builder unless its settings changed" "$(diff "$tmp/before" "$tmp/after" | grep '^<' || true)" ""
   is "a running service answered all the time" "$(grep -c '^200$' "$tmp/answers" | sed 's/^[1-9][0-9]*$/yes/') $(grep -vc '^200$' "$tmp/answers" || true)" "yes 0"
   is "the policy still counts" "$(./ploceus policy | grep -c 30d)" 1
   ./ploceus wake -n sleeps >/dev/null; kubectl -n sleeps rollout status sts/db --timeout=120s >/dev/null

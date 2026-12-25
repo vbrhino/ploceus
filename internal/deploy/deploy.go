@@ -24,8 +24,10 @@ import (
 // deployScript works on a copy, because the deploy commands rewrite k8s files in place.
 const deployScript = `set -euo pipefail
 if [ -n "$1" ]; then # before anything is printed: the exit code then says why nothing was done
+  failed=0 # of the first transfer that failed
   codes=$({ cat; for image in $1; do printf 'url = "%s"\noutput = "/dev/null"\n' "$image"; done; } |
-    curl -sI -m 5 -w '%{http_code}\n' -H 'Accept: ` + manifestTypes + `' -K - || true) # stdin holds the login
+    curl -sI -m 5 --fail-early -w '%{http_code}\n' -H 'Accept: ` + manifestTypes + `' -K -) || failed=$? # stdin holds the login
+  case $failed in 60|77) exit 90;; esac # the certificate
   case $codes in *401*) exit 89;; esac
   [ "$(sort -u <<<"$codes")" = 200 ] || exit 88
 fi
@@ -40,7 +42,7 @@ while [ $# -gt 0 ]; do
   bash -eo pipefail -c "$c"
 done`
 
-const imageGoneCode, refusedCode = 88, 89 // as in deployScript
+const imageGoneCode, refusedCode, untrustedCode = 88, 89, 90 // as in deployScript
 
 var errImageGone = errors.New("the registry doesn't have the last image any more")
 
@@ -157,8 +159,8 @@ func (m *manifest) deployTo(k kube.Cluster, s Source, a *attempt) error {
 func (m *manifest) prepare(k kube.Cluster, s Source, a *attempt) (p Prepared, vars map[string]string, err error) {
 	p = Prepared{Commit: s.Commit, Ref: s.Ref}
 	step("Read manifest")
-	if len(m.issues) > 0 {
-		return p, nil, errors.New(strings.Join(m.issues, "; "))
+	if err := m.refusal(); err != nil {
+		return p, nil, err
 	}
 	if stopAsked() { // a deploy that is cancelled wakes nothing
 		return p, nil, stop.ErrStopped
@@ -200,6 +202,15 @@ func (m *manifest) prepare(k kube.Cluster, s Source, a *attempt) (p Prepared, va
 		last = nil
 	}
 	return p, vars, m.images(k, vars, last, &p)
+}
+
+// refusal is why nothing of this deploy can start.
+func (m *manifest) refusal() error {
+	if len(m.issues) > 0 {
+		return errors.New(strings.Join(m.issues, "; "))
+	}
+	_, err := registryCA() // before the login goes anywhere
+	return err
 }
 
 // variables gives what the infra and the commands get from the environment, and has their values masked from here on.
@@ -270,13 +281,17 @@ func (m *manifest) runCommands(k kube.Cluster, vars map[string]string, a *attemp
 		args = append(args, m.deployNames[i], command)
 	}
 	var log bytes.Buffer
-	cmd := tools.Command(k, map[string]string{"/src": m.dir}, vars, args...)
-	var login string
+	files := map[string]string{"/src": m.dir}
+	var settings string
+	var sent bool
 	if len(unchecked) > 0 {
-		if login, err = curlLogin(); err != nil {
+		if settings, sent, err = askSettings(files); err != nil {
 			return state, "", err
 		}
-		cmd.Stdin = strings.NewReader(login)
+	}
+	cmd := tools.Command(k, files, vars, args...)
+	if len(unchecked) > 0 {
+		cmd.Stdin = strings.NewReader(settings)
 	}
 	stdout, stderr := piped(output), piped(output)
 	names := collect(a, slices.Concat(state.Repos[m.name].Resources, state.Leftovers[m.name]))
@@ -289,7 +304,7 @@ func (m *manifest) runCommands(k kube.Cluster, vars map[string]string, a *attemp
 	names.end(err != nil)
 	if err != nil {
 		if len(unchecked) > 0 && log.Len() == 0 {
-			if why := notStarted(err, login != ""); why != nil {
+			if why := notStarted(err, sent); why != nil {
 				return state, "", why
 			}
 		}
@@ -309,6 +324,8 @@ func notStarted(err error, sent bool) error {
 		return errImageGone
 	case refusedCode:
 		return loginRefused(sent)
+	case untrustedCode:
+		return untrusted()
 	}
 	return nil
 }
@@ -436,7 +453,7 @@ func inherited(args []string) (all []string) {
 }
 
 func registryURL() string {
-	if config.Env("PLOCEUS_PLAIN_HTTP", "true") == "true" {
+	if plainHTTP() {
 		return "http://" + registry
 	}
 	return "https://" + registry

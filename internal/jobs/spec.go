@@ -37,7 +37,7 @@ func FromEnv() (Settings, error) {
 			return s, fmt.Errorf("PLOCEUS_HOST_ALIASES: %w", err)
 		}
 	}
-	for _, name := range []string{"PLOCEUS_REGISTRY", "PLOCEUS_PLAIN_HTTP", "PLOCEUS_INFRA_CHART", "PLOCEUS_DOMAIN"} {
+	for _, name := range []string{"PLOCEUS_REGISTRY", "PLOCEUS_PLAIN_HTTP", "PLOCEUS_REGISTRY_CA", "PLOCEUS_INFRA_CHART", "PLOCEUS_DOMAIN"} {
 		if v := config.Env(name, ""); v != "" {
 			s.Env[name] = v
 		}

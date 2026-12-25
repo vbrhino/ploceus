@@ -165,6 +165,10 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"no authority":                         {[]string{"--set-file", "certificates.webhook.ca=" + empty}, `certificates[./]webhook[./]ca`},
 		"a key as authority":                   {[]string{"--set-file", "certificates.webhook.ca=" + key}, `certificates[./]webhook[./]ca`},
 		"a key beside the authority":           {[]string{"--set-file", "certificates.webhook.ca=" + withCA}, `certificates[./]webhook[./]ca`},
+		"a key as authority of the registry":   {[]string{"--set", "registry.insecure=false", "--set-file", "registry.ca=" + key}, `registry[./]ca`},
+		"a key beside that of the registry":    {[]string{"--set", "registry.insecure=false", "--set-file", "registry.ca=" + withCA}, `registry[./]ca`},
+		"no certificate of the registry":       {[]string{"--set", "registry.insecure=false", "--set", "registry.ca=ca.pem"}, `registry[./]ca`},
+		"an authority beside plain http":       {[]string{"--set-file", "registry.ca=" + write(t, filepath.Join(t.TempDir(), "r.pem"), ca)}, `registry\.insecure.*registry\.ca`},
 		"a node port out of range":             {[]string{"--set", "builder.nodePort=80"}, `builder[./]nodePort`},
 		"a negative maximum of nodes":          {[]string{"--set", "wake.maxNodes=-1"}, `wake[./]maxNodes`},
 		"a maximum of nodes that is no number": {[]string{"--set", "wake.maxNodes=many"}, `wake[./]maxNodes`},
@@ -420,6 +424,49 @@ func TestAnotherAuthorityRestartsTheWebhook(t *testing.T) {
 	other := write(t, filepath.Join(t.TempDir(), "other.pem"), "-----BEGIN CERTIFICATE-----\nb3RoZXI=\n-----END CERTIFICATE-----\n")
 	if reflect.DeepEqual(template(render(t)), template(render(t, "--set-file", "certificates.webhook.ca="+other))) {
 		t.Error("the same pods")
+	}
+}
+
+// Catches: an authority of the registry that the builder, the server or its Jobs don't get, a builder that still skips TLS,
+// and settings for one in an installation that names none.
+func TestTheAuthorityOfTheRegistryArrives(t *testing.T) {
+	all := render(t, "--set", "registry.insecure=false", "--set-file", "registry.ca="+write(t, filepath.Join(t.TempDir(), "r.pem"), ca))
+	for _, key := range []string{"ConfigMap ploceus-system/buildkit", "ConfigMap ploceus-system/ploceus-config", "ConfigMap ploceus-builds/ploceus-config"} {
+		if got := at(all[key], "data", "registry-ca.pem"); got != ca {
+			t.Errorf("%s: %q", key, got)
+		}
+	}
+	toml, _ := at(all["ConfigMap ploceus-system/buildkit"], "data", "buildkitd.toml").(string)
+	if !strings.Contains(toml, "[registry.\"registry.local:5000\"]\n  ca = [\"/etc/buildkit/registry-ca.pem\"]\n") || strings.Contains(toml, "http = true") {
+		t.Errorf("the builder:\n%s", toml)
+	}
+	if got := at(all["ConfigMap ploceus-system/server-deploys"], "data", "PLOCEUS_REGISTRY_CA"); got != "/etc/ploceus-config/registry-ca.pem" {
+		t.Errorf("the Jobs: %v", got)
+	}
+	if got := text(t, render(t)); strings.Contains(got, "registry-ca") || strings.Contains(got, "PLOCEUS_REGISTRY_CA") || strings.Contains(got, `ca = [`) {
+		t.Error("an authority that nobody named")
+	}
+}
+
+// Catches: a builder that goes on with the authority or the settings of before, as it reads them when it starts.
+func TestAnotherAuthorityOrSettingRestartsTheBuilder(t *testing.T) {
+	dir := t.TempDir()
+	one, two := write(t, filepath.Join(dir, "one.pem"), ca), write(t, filepath.Join(dir, "two.pem"), "-----BEGIN CERTIFICATE-----\nb3RoZXI=\n-----END CERTIFICATE-----\n")
+	template := func(flags ...string) string {
+		return text(t, at(render(t, flags...)["StatefulSet ploceus-system/buildkit"], "spec", "template"))
+	}
+	with := func(file string) []string {
+		return []string{"--set", "registry.insecure=false", "--set-file", "registry.ca=" + file}
+	}
+	for name, c := range map[string][2][]string{
+		"an authority":          {{"--set", "registry.insecure=false"}, with(one)},
+		"another authority":     {with(one), with(two)},
+		"without plain http":    {nil, {"--set", "registry.insecure=false"}},
+		"another registry name": {nil, {"--set", "registry.address=images.example:443"}},
+	} {
+		if template(c[0]...) == template(c[1]...) {
+			t.Errorf("%s: the same pods", name)
+		}
 	}
 }
 

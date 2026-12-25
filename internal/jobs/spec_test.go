@@ -137,6 +137,16 @@ func TestTheServerNamesTheSecretOfTheLogin(t *testing.T) {
 	}
 }
 
+// Catches: a server that knows the authority of its registry and whose Jobs don't.
+func TestTheServerPassesTheAuthorityOfTheRegistryOn(t *testing.T) {
+	t.Setenv("PLOCEUS_JOB_IMAGE", "image")
+	t.Setenv("PLOCEUS_BUILDCTL_IMAGE", "buildkit")
+	t.Setenv("PLOCEUS_REGISTRY_CA", "/etc/ploceus-config/registry-ca.pem")
+	if s, err := FromEnv(); err != nil || s.Env["PLOCEUS_REGISTRY_CA"] != "/etc/ploceus-config/registry-ca.pem" {
+		t.Errorf("%v %v", s.Env, err)
+	}
+}
+
 // Catches: a pod that Pod Security "restricted" refuses, or one that lets something through: the token of an account by
 // itself, something of the node, processes that see each other.
 func TestTheJobHasRestrictedPods(t *testing.T) {
