@@ -26,7 +26,7 @@ func TestNoLoopbackAddressForARealProvider(t *testing.T) {
 	refused("clientID: app\ninsecure: true\nauthorize: http://p.example/a\ntoken: https://p.example/t\napi: http://p.example\n", "http://127.0.0.1:18091")
 	read(t, "clientID: app\naddress: https://ploceus.example\n", "s")
 	read(t, "clientID: app\ninsecure: true\naddress: http://ui.ploceus.localhost:18088/\n", "s")
-	read(t, standInSettings+"address: http://127.0.0.1:18091\n", "s")
+	read(t, standInSettings+"address: http://127.0.0.1:18091\n", "stand-in-s")
 	for _, address := range []string{"https://ex ample", "https://ｌｏｃａｌｈｏｓｔ", "https://a.example/page", "https://u@a.example", "ftp://a.example", "a.example"} {
 		if _, err := Read(files(t, "clientID: app\naddress: '"+address+"'\n", "s")); err == nil {
 			t.Errorf("%s is an address", address)
@@ -38,7 +38,7 @@ func TestNoLoopbackAddressForARealProvider(t *testing.T) {
 func TestPlainHTTPOnlyStaysOnThisMachine(t *testing.T) {
 	const settings = "clientID: app\ninsecure: true\nauthorize: http://p.example/a\ntoken: http://p.example/t\napi: http://p.example\n"
 	for _, address := range []string{"http://127.0.0.1:18091", "http://127.0.0.2", "http://[::1]:18091", "http://localhost", "http://ui.ploceus.localhost:18088"} {
-		read(t, settings+"address: '"+address+"'\n", "s")
+		read(t, settings+"address: '"+address+"'\n", "stand-in-s")
 	}
 	for _, address := range []string{"http://ploceus.example", "http://192.0.2.7", "http://127.1", "http://3232235777", "http://0.0.0.0", "http://localhost.example", "http://xlocalhost", "http://localhost.."} {
 		if _, err := Read(files(t, settings+"address: '"+address+"'\n", "s")); err == nil || !strings.HasPrefix(err.Error(), "sign-in is off: ") || address != "http://localhost.." && !strings.Contains(err.Error(), "ends on .localhost") {
@@ -67,7 +67,8 @@ func TestWrongSettingsKeepSignInOff(t *testing.T) {
 		"no address":           {"clientID: app\n", "s", "clientID and address"},
 		"empty":                {"{}\n", "s", "clientID and address"},
 		"no secret":            {good, "\n", "Secret ploceus-login"},
-		"an unknown field":     {good + "tenant: a\n", "s", "can't be read"},
+		"an unknown field":     {good + "tenant: a\n", "s", `doesn't know the setting "tenant": the chart is newer than the server`},
+		"a setting twice":      {good + "clientID: b\n", "s", "can't be read"},
 		"http":                 {"clientID: app\naddress: http://ploceus.example\n", "s", "insecure: true"},
 		"http of a provider":   {good + "authorize: http://p.example/a\ntoken: https://p.example/t\napi: https://p.example\n", "s", "insecure: true"},
 		"only an api":          {good + "api: https://p.example\n", "s", "go with authorize"},
@@ -109,5 +110,36 @@ func TestWhatFollowsFromTheSettings(t *testing.T) {
 	if !strings.HasPrefix(at, "https://github.com/login/oauth/authorize?") || !strings.Contains(at, "redirect_uri=https%3A%2F%2Fploceus.example%2F&") ||
 		strings.Contains(at, key) || strings.Contains(at, "scope") {
 		t.Error(at)
+	}
+}
+
+// Catches: the real secret sent to the stand-in, or over http to anybody on the line, because settings and secret were set
+// in the wrong order; and a pair that belongs together refused.
+func TestTheSecretGoesWithItsProvider(t *testing.T) {
+	const (
+		page     = "clientID: app\ninsecure: true\naddress: http://ui.ploceus.localhost:18088\n"
+		http     = "authorize: http://p.example/a\ntoken: http://p.example/t\napi: http://p.example\n"
+		https    = "authorize: https://p.example/a\ntoken: https://p.example/t\napi: https://p.example\n"
+		tokenOff = "authorize: https://p.example/a\ntoken: http://p.example/t\napi: https://p.example\n"
+	)
+	const standIn, real = "stand-in-0123", "0123456789abcdef0123456789abcdef01234567"
+	for name, c := range map[string]struct{ provider, secret, said string }{
+		"the stand-in's with the stand-in": {http, standIn, ""},
+		"the stand-in's with its issuer":   {"issuer: HTTP://p.example\n", standIn, ""},
+		"the stand-in's with github.com":   {"", standIn, "is the stand-in's"},
+		"the stand-in's with https":        {https, standIn, "is the stand-in's"},
+		"the stand-in's with an issuer":    {"issuer: https://p.example\n", standIn, "is the stand-in's"},
+		"the stand-in's with some https":   {tokenOff, standIn, "is the stand-in's"},
+		"a real one with github.com":       {"", real, ""},
+		"a real one with https":            {https, real, ""},
+		"a real one with http":             {http, real, "over http"},
+		"a real one with one http":         {tokenOff, real, "over http"},
+		"a real one with an http issuer":   {"issuer: HTTP://p.example\n", real, "over http"},
+	} {
+		_, err := Read(files(t, page+c.provider, c.secret+"\n"))
+		if c.said == "" && err != nil || c.said != "" && (err == nil || !strings.Contains(err.Error(), c.said) ||
+			!strings.Contains(err.Error(), "delete secret ploceus-login") || strings.Contains(err.Error(), c.secret)) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

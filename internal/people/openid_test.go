@@ -40,7 +40,7 @@ func installedOpenID(t *testing.T, subject, tenant string) *openIDInstallation {
 	in.at = "http://" + provider.Listener.Addr().String()
 	mux := http.NewServeMux()
 	for _, name := range []string{"/a", "/b"} {
-		stand := standin.Handler(standin.Config{ClientID: "app", Secret: "s", Back: address + "/", Issuer: in.at + name + "/"})
+		stand := standin.Handler(standin.Config{ClientID: "app", Secret: "stand-in-s", Back: address + "/", Issuer: in.at + name + "/"})
 		mux.Handle(name+"/", http.StripPrefix(name, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/oidc/token" || subject == "" {
 				stand.ServeHTTP(w, r)
@@ -60,7 +60,7 @@ func installedOpenID(t *testing.T, subject, tenant string) *openIDInstallation {
 			t.Fatal(err)
 		}
 	}
-	write("client-secret", "s")
+	write("client-secret", "stand-in-s")
 	in.use = func(tenant string) {
 		write("login.yaml", "clientID: app\ninsecure: true\naddress: "+address+"\nissuer: "+in.at+tenant+"\n")
 	}
@@ -120,7 +120,7 @@ func TestTheFirstAdminOfAnOpenIDConnectProvider(t *testing.T) {
 	in := installedOpenID(t, subject, "/a/")
 	status, body, session := in.finish(in.approve(url.QueryEscape(name) + ":5"))
 	issuer := in.at + "/a"
-	want := "No admin has been named yet: ploceus people add 'o'\\''$(id)' --id 'u '\\''; `id` \\' --issuer " + issuer + " --admin\n"
+	want := "No admin has been named yet: ploceus people add 'o'\\''$(id)' --id 'u '\\''; `id` \\' --issuer '" + issuer + "' --admin\n"
 	if status != 503 || body != want || session != "" || in.state().Writes != 0 || len(in.ring.entries) != 0 {
 		t.Fatalf("%d %q, %d writes, %v", status, body, in.state().Writes, in.ring.entries)
 	}
@@ -147,7 +147,7 @@ func TestOnlyTheProviderThatIsSetCounts(t *testing.T) {
 		t.Error("the session of before:", status, body)
 	}
 	status, body, again := in.finish(in.approve("alice:1001"))
-	if status != 503 || again != "" || !strings.Contains(body, "--id 'u-1001' --issuer "+in.at+"/b --admin") {
+	if status != 503 || again != "" || !strings.Contains(body, "--id 'u-1001' --issuer '"+in.at+"/b' --admin") {
 		t.Error("the admin of before:", status, body)
 	}
 	in.use("/a/")

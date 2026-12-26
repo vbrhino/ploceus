@@ -270,7 +270,7 @@ func (s *signIns) asking() int {
 func readSettings(t *testing.T, provider string) func() (login.Settings, error) {
 	dir := t.TempDir()
 	file, secret := filepath.Join(dir, "login.yaml"), filepath.Join(dir, "client-secret")
-	for name, text := range map[string]string{file: "clientID: app\ninsecure: true\naddress: https://example.com\nauthorize: " + provider + "\ntoken: " + provider + "\napi: " + provider + "\n", secret: "s"} {
+	for name, text := range map[string]string{file: "clientID: app\ninsecure: true\naddress: https://example.com\nauthorize: " + provider + "\ntoken: " + provider + "\napi: " + provider + "\n", secret: "stand-in-s"} {
 		if err := os.WriteFile(name, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}

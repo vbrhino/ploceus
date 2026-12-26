@@ -33,6 +33,8 @@ var loginPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,39}$`)
 
 var lookupTime = 10 * time.Second
 
+var noRedirect = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
 // Find gives the account that was meant. With a number nothing is asked; else GitHub, at api, is asked for it.
 func Find(api, name, number, issuer string) (Account, error) {
 	if shown(name) == "" {
@@ -97,7 +99,8 @@ func (e NotLooked) Error() string {
 func LookUp(ctx context.Context, api, issuer, name string) (Account, error) {
 	ctx, cancel := context.WithTimeout(ctx, lookupTime)
 	defer cancel()
-	a, err := lookup(ctx, http.DefaultClient, api, name)
+	// The settings name the provider: an answer that sends elsewhere isn't followed, as at a sign-in.
+	a, err := lookup(ctx, noRedirect, api, name)
 	a.Issuer = issuer
 	return a, err
 }

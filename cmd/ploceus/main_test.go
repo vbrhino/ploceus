@@ -130,7 +130,7 @@ func TestCredentialAnswersGit(t *testing.T) {
 
 // Catches: the page of the server served where the local cluster doesn't sign anybody in.
 func TestThePageOfTheServerIsWhereItSignsIn(t *testing.T) {
-	raw, err := os.ReadFile("../../local/values.yaml")
+	raw, err := os.ReadFile("../../local/stand-in.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

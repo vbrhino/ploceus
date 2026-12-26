@@ -30,6 +30,7 @@ rights leaving    12 turn
 server giving     3  turn
 jobs   jobs       32 turn
 jobs   openid      5 alone
+jobs   switching   5 alone
 apps   room        5 alone
 server chart       4 alone
 all    cleanup     2 last
@@ -89,8 +90,8 @@ run_janitor() {
 # Signing in at the server, through the stand-in of the local cluster. The page is at the address of its settings
 # there, whatever port a run forwards.
 begin() { curl -s -H 'Host: 127.0.0.1:18091' -H 'X-Ploceus: 1' -d '{}' "$1/api/login"; }
-# approved <answer of begin> <github name>:<number>: where the stand-in sends the browser to.
-approved() { curl -s -o /dev/null -w '%{redirect_url}' "$(jq -r .url <<<"$1")&as=$2"; }
+# approved <answer of begin> <github name>:<number>: where the stand-in sends the browser to, with its word.
+approved() { curl -s -o /dev/null -w '%{redirect_url}' -G --data-urlencode word@.state/stand-in-word "$(jq -r .url <<<"$1")&as=$2"; }
 # redeem <base> <answer of begin> <that address>: what the server answers.
 redeem() {
   curl -s -H 'X-Ploceus: 1' -d "$(jq -c --arg u "$3" '($u|split("?")[1]|split("&")|map(split("=")|{(.[0]):.[1]})|add) as $q | {code:$q.code,state:$q.state,key}' <<<"$2")" "$1/api/session"
@@ -2716,7 +2717,7 @@ openid() (
   settings "$after"; reopen
   is "after a change of provider the session of the old admin counts no more" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "$base/api/me")" 401
   is "with no admin of it, a sign-in gives no session and says who to name" "$(enter "$olga:72$R")" \
-    "No admin has been named yet: ploceus people add '$olga' --id 'u-72$R' --issuer $idp --admin"
+    "No admin has been named yet: ploceus people add '$olga' --id 'u-72$R' --issuer '$idp' --admin"
   $P people add "$olga" --id "u-72$R" --issuer "$idp" --admin --yes >/dev/null || bad "people add"
   start=$(begin "$base"); back=$(approved "$start" "$olga:72$R")
   is "named that way they sign in" "$(me "$(redeem "$base" "$start" "$back" | jq -r .session)" | jq -r .login)" "$olga"
@@ -2724,6 +2725,49 @@ openid() (
   restore
   is "with the settings back the old session works" "$(me "$token" | jq -r .login)" alice
   trap 'kill "$pid" 2>/dev/null' EXIT
+)
+
+# Who gets a code of the stand-in, and local/sign-in.sh. It changes the settings of sign-in, so it runs alone.
+switching() (
+  G=switching; d=$T/switching-$R; ns=sw-$R other=sw-other-$R pid=''
+  mkdir -p "$d/home"; cp .state/admin.yaml "$d/home/admin.yaml"
+  $P env create "$ns" --owner alice >/dev/null || bad "env create"
+  kubectl create namespace "$other" >/dev/null
+  # The stand-in comes back, however this ends.
+  restore() { ./local/sign-in.sh stand-in > "$d/restore.log" 2>&1 || bad "the stand-in is not back: $(tail -n 3 "$d/restore.log")"; }
+  done_with() { [ -z "$pid" ] || kill "$pid" 2>/dev/null; $P env delete "$ns" --yes >/dev/null; kubectl wait --for=delete "namespace/$ns" --timeout=90s >/dev/null 2>&1; kubectl delete namespace "$other" >/dev/null; }
+  trap 'restore; done_with' EXIT
+  local query='client_id=ploceus-local&redirect_uri=http%3A%2F%2F127.0.0.1%3A18091%2F&code_challenge=c&code_challenge_method=S256&response_type=code&scope=openid&nonce=n'
+  asked() { curl -s -o /dev/null -w '%{http_code}%{redirect_url}' "http://login.ploceus.localhost:18088/$1?$query$2"; }
+  is "without its word the stand-in gives no code, by its link, its page or OpenID Connect" \
+    "$(asked login/oauth/authorize '&as=alice:1001') $(asked login/oauth/authorize '&name=alice&id=1001') $(asked oidc/authorize '&as=alice:1001&word=wrong')" "403 403 403"
+  # probe <namespace>: whether a pod there finds the stand-in, and reaches it.
+  probe() {
+    kubectl -n "$1" run probe --image=busybox:1.37 --restart=Never --command -- sh -c 'sleep 5; n=login.ploceus-login.svc.cluster.local
+      nslookup -type=a $n >/dev/null 2>&1 && echo -n "found "; wget -q -T 5 -O /dev/null http://$n:8080/.well-known/openid-configuration 2>/dev/null && echo reached || echo closed' >/dev/null
+    for _ in $(seq 90); do case $(kubectl -n "$1" get pod probe -o jsonpath='{.status.phase}') in Succeeded | Failed) break ;; esac; sleep 1; done
+    kubectl -n "$1" logs probe
+  }
+  is "no pod reaches the stand-in directly, of an environment or of a namespace without a policy" "$(probe "$ns"); $(probe "$other")" "found closed; found closed"
+  settings() { kubectl -n ploceus-system get cm ploceus-login -o 'jsonpath={.data.login\.yaml}' | grep -c "clientID: e2e-$R"; }
+  there() { kubectl get namespace ploceus-login --ignore-not-found -o name; }
+  ./local/sign-in.sh github "e2e-$R" > "$d/github.log" 2>&1
+  is "sign-in.sh sets the settings of GitHub and takes the stand-in from the cluster" "$? $(settings) $(there)" "0 1 "
+  ./local/chart.sh upgrade > "$d/upgrade.log" 2>&1
+  is "an upgrade of the chart keeps them, and brings no stand-in" "$? $(settings) $(there)" "0 1 "
+  ./local/sign-in.sh stand-in > "$d/back.log" 2>&1; local back=$?
+  # A new server pod reads the settings at once.
+  kubectl -n ploceus-system delete pod server-0 >/dev/null
+  for _ in $(seq 180); do
+    [ "$(kubectl -n ploceus-system get pod server-0 -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ] && break; sleep 1
+  done
+  port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'); base=http://127.0.0.1:$port
+  PLOCEUS_HOME=$d/home $P ui --cluster --addr "127.0.0.1:$port" > "$d/ui.log" 2>&1 & pid=$!
+  for _ in $(seq 60); do curl -s -o /dev/null "$base/api/place" && break; sleep 1; done
+  local start token
+  start=$(begin "$base"); token=$(redeem "$base" "$start" "$(approved "$start" alice:1001)" | jq -r .session)
+  is "and back, somebody signs in through the stand-in again" "$back $(got "$base/api/me" | jq -r .login)" "0 alice"
+  trap done_with EXIT
 )
 
 left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }

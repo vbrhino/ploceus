@@ -1,11 +1,12 @@
 // Package standin speaks the calls of GitHub and of an OpenID Connect provider that a sign-in makes, for the local
-// cluster and for tests. It checks nobody: whoever reaches it is who they say they are. Nothing of the platform may
-// import it.
+// cluster and for tests. It checks nobody: whoever reaches it, and has its word when it has one, is who they say they
+// are. Nothing of the platform may import it.
 package standin
 
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -24,6 +25,7 @@ type Config struct {
 	Back     string // the callback
 	Issuer   string // of OpenID Connect; empty: from the request
 	Browser  string // where the browser reaches it for OpenID Connect; empty: at the issuer
+	Word     string // asked for before a code is given; empty: none is asked, which is for tests
 }
 
 type account struct {
@@ -79,10 +81,11 @@ func same(asked, given string) bool {
 var page = template.Must(template.New("").Parse(`<!DOCTYPE html>
 <meta charset="utf-8"><meta name="color-scheme" content="dark"><title>Stand-in for GitHub</title>
 <h1>Stand-in for GitHub</h1>
-<p style="color:#ff6b9e"><strong>This checks nobody.</strong> Whoever reaches this page is who they say they are. For a local cluster only.</p>
+<p style="color:#ff6b9e"><strong>This checks nobody.</strong> Whoever reaches this page and has its word is who they say they are. For a local cluster only.</p>
 <form>
 {{range $name, $value := .}}<input type="hidden" name="{{$name}}" value="{{index $value 0}}">
-{{end}}<p><label>Name <input name="name" required pattern="[A-Za-z0-9\-]{1,39}"></label>
+{{end}}<p><label>Word <input name="word" required type="password" autocomplete="off"></label> — it is in <code>.state/stand-in-word</code> of the checkout
+<p><label>Name <input name="name" required pattern="[A-Za-z0-9\-]{1,39}"></label>
 <p><label>Number <input name="id" required type="number" min="1"></label>
 <p><button>Sign in</button>
 </form>`))
@@ -107,11 +110,15 @@ func (s *standin) authorize(w http.ResponseWriter, r *http.Request) {
 		name, number, _ = strings.Cut(as, ":")
 	}
 	if name == "" && number == "" {
-		for _, k := range []string{"as", "name", "id"} {
+		for _, k := range []string{"as", "name", "id", "word"} {
 			q.Del(k)
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = page.Execute(w, q)
+		return
+	}
+	if s.Word != "" && subtle.ConstantTimeCompare([]byte(q.Get("word")), []byte(s.Word)) != 1 {
+		http.Error(w, "this needs the word of the stand-in, which is in .state/stand-in-word of the checkout", http.StatusForbidden)
 		return
 	}
 	id, err := strconv.ParseInt(number, 10, 64)

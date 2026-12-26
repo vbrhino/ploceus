@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 unset HTTPS_PROXY HTTP_PROXY ALL_PROXY
 S=$PWD/.state; mkdir -p "$S"; chmod 700 "$S"
 export KUBECONFIG=$S/admin.yaml
+. local/cluster.sh
 
 docker network inspect ploceus >/dev/null 2>&1 || docker network create --subnet 172.30.77.0/24 ploceus >/dev/null
 docker inspect ploceus-registry >/dev/null 2>&1 ||
@@ -22,6 +23,9 @@ docker exec ploceus-k3s cat /etc/rancher/k3s/k3s.yaml | sed 's#127.0.0.1:6443#12
 sed 's#https://127.0.0.1:16443#https://ploceus-k3s:6443#' "$KUBECONFIG" > "$S/admin.toolbox.yaml"
 chmod 600 "$KUBECONFIG" "$S/admin.toolbox.yaml"
 kubectl get nodes
+# What an admin set for sign-in stays. When it can't be read, the run stops here, before it changes anything.
+pointing >/dev/null
+client_secret >/dev/null
 
 # The builder answers only who has a certificate of its authority. A checkout takes the ones that the cluster has, so that
 # all can build. Others are made when there are none, or a month before they end: the authority ends first.
@@ -288,20 +292,37 @@ DOCKER_AUTH_CONFIG=$(cat "$L") docker buildx --builder ploceus-tls build "$S/log
 kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)' >/dev/null
 # With the caBundle, not before the build: a run that stops there leaves the webhook as it is.
 kubectl -n ploceus-system create secret tls webhook-tls --cert="$S/tls.crt" --key="$S/tls.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-# The client secret of the sign-in, before the server starts. The stand-in takes any.
-[ -s "$S/login-secret" ] || ( umask 077; openssl rand -hex 24 > "$S/login-secret" )
-kubectl -n ploceus-system create secret generic ploceus-login --from-file=client-secret="$S/login-secret" \
-  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+# Sign-in: the settings that the cluster has stay. Read again, as the builds took a while. The stand-in's client secret is
+# made when the cluster has none, before the server starts.
+points=$(pointing)
+if [ "$points" = stand-in ]; then stand_in_secret; fi
+keep_secret
+# Of an older up.sh, which kept the secret in a file.
+! grep -qxE '[0-9a-f]{48}' "$S/login-secret" 2>/dev/null || rm -f "$S/login-secret"
 ./local/chart.sh upgrade >/dev/null
-# The first admin of the stand-in: sign in there as alice, number 1001. The chart made the namespace of the people.
-if ! said=$(PLOCEUS_HOME=$S ./ploceus people add alice --id 1001 --issuer http://login.ploceus.localhost:18088 --admin --yes 2>&1 >/dev/null); then
-  echo "$said" >&2
-  grep -q ' is blocked since ' <<<"$said" || exit 1
-  echo "going on: alice stays blocked" >&2
+server_reads_secret
+if [ "$points" = stand-in ]; then
+  # The first admin of the stand-in: sign in there as alice, number 1001. The chart made the namespace of the people.
+  if ! said=$(PLOCEUS_HOME=$S ./ploceus people add alice --id 1001 --issuer http://login.ploceus.localhost:18088 --admin --yes 2>&1 >/dev/null); then
+    echo "$said" >&2
+    grep -q ' is blocked since ' <<<"$said" || exit 1
+    echo "going on: alice stays blocked" >&2
+  fi
+  stand_in
+else
+  # The provider of the settings, as the list of people writes it, and the command that makes its first admin.
+  setting() { sed -n "s/^  $1:[[:space:]]*//p" "$S/login-values.yaml" | tr -d "\"'" | sed 's|/*$||'; }
+  issuer=$(setting issuer)
+  [ -n "$issuer" ] || issuer=$(setting authorize | sed 's|^\([a-z]*://[^/]*\).*|\1|')
+  issuer=${issuer:-https://github.com}
+  if ! people=$(PLOCEUS_HOME=$S ./ploceus people 2>/dev/null); then
+    echo "the list of people can't be read, so whether there is a global admin isn't known: ./ploceus people" >&2
+  elif [ -z "$(awk -v i="  $issuer  " 'index($0, i) && / global admin$/' <<<"$people")" ]; then
+    add="./ploceus people add <name> --admin"
+    [ "$issuer" = https://github.com ] || add="./ploceus people add <name> --id <number or sub> --issuer '$issuer' --admin"
+    echo "No global admin yet; make the first one with: $add"
+  fi
 fi
-kubectl apply -f local/login.yaml >/dev/null
-kubectl -n ploceus-login rollout restart deployment/login >/dev/null # the tag stays, the image doesn't
-kubectl -n ploceus-login rollout status deployment/login --timeout=120s >/dev/null
 # A StatefulSet doesn't replace a pod that never got ready, not even with a good image. Only that pod is deleted.
 server() { kubectl -n ploceus-system get "$1" -o jsonpath="$2"; }
 for _ in $(seq 30); do # until the revision is that of this upgrade

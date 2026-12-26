@@ -2,10 +2,12 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -73,8 +75,20 @@ var grants = regexp.MustCompile(`rbac\.authorization\.k8s\.io|NetworkPolicy|admi
 // standInFile installs the stand-in for GitHub in the local cluster. It has an Ingress, so it is read here too.
 const standInFile = "../../local/login.yaml"
 
+// onlyTheDoors is the spec of the one policy of the stand-in: Traefik, for the browser, and the server, which each
+// namespace and label name together.
+const onlyTheDoors = `
+podSelector: {matchLabels: {app: login}}
+policyTypes: [Ingress]
+ingress:
+  - from:
+      - {namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}}
+      - {namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ploceus-system}}, podSelector: {matchLabels: {app: server}}}
+    ports: [{port: 8080}]
+`
+
 // beyondStandIn says what a text of that file holds that reaches further than the stand-in: another namespace, rights
-// or an account, or an Ingress to something else.
+// or an account, an Ingress to something else, or a policy that lets in more.
 func beyondStandIn(text string) (found []string) {
 	for _, doc := range strings.Split(text, "\n---\n") {
 		var o struct {
@@ -99,13 +113,20 @@ func beyondStandIn(text string) (found []string) {
 			return []string{err.Error()}
 		}
 		what := o.Kind + " " + o.Metadata.Namespace + "/" + o.Metadata.Name
+		var whole struct{ Spec any }
+		var doors any
+		if err := errors.Join(yaml.Unmarshal([]byte(doc), &whole), yaml.Unmarshal([]byte(onlyTheDoors), &doors)); err != nil {
+			return []string{err.Error()}
+		}
 		switch {
 		case o.Kind == "Namespace" && o.Metadata.Name == "ploceus-login":
 			continue
-		case o.Metadata.Namespace != "ploceus-login" || !slices.Contains([]string{"Deployment", "Service", "Ingress"}, o.Kind):
+		case o.Metadata.Namespace != "ploceus-login" || !slices.Contains([]string{"Deployment", "Service", "Ingress", "NetworkPolicy"}, o.Kind):
 			found = append(found, what)
 		case o.Kind == "Service" && (o.Spec.Type != "" || o.Spec.Selector["app"] != "login"):
 			found = append(found, what+" reaches another pod, or from outside")
+		case o.Kind == "NetworkPolicy" && !reflect.DeepEqual(whole.Spec, doors):
+			found = append(found, what+" lets in others than Traefik and the server")
 		case o.Kind == "Ingress":
 			if o.Spec.DefaultBackend != nil || o.Spec.TLS != nil {
 				found = append(found, what+" takes more than its host")
@@ -122,7 +143,7 @@ func beyondStandIn(text string) (found []string) {
 	return found
 }
 
-// Catches: a way into the server, or rights, that come with the stand-in.
+// Catches: a way into the server, or rights, that come with the stand-in, and a stand-in that any pod reaches.
 func TestTheStandInReachesOnlyItself(t *testing.T) {
 	raw, err := os.ReadFile(standInFile)
 	if err != nil {
@@ -132,22 +153,31 @@ func TestTheStandInReachesOnlyItself(t *testing.T) {
 		t.Error(found)
 	}
 	for name, added := range map[string]string{
-		"an Ingress to the server": "kind: Ingress\nmetadata: {name: in, namespace: ploceus-system}\nspec: {rules: [{host: login.ploceus.localhost, http: {paths: [{backend: {service: {name: server}}}]}}]}",
-		"a Service of the server":  "kind: Service\nmetadata: {name: server, namespace: ploceus-login}\nspec: {selector: {app: server}}",
-		"an Ingress to another":    "kind: Ingress\nmetadata: {name: in, namespace: ploceus-login}\nspec: {rules: [{host: login.ploceus.localhost, http: {paths: [{backend: {service: {name: server}}}]}}]}",
-		"everything else":          "kind: Ingress\nmetadata: {name: in, namespace: ploceus-login}\nspec: {defaultBackend: {service: {name: login}}}",
-		"a role":                   "kind: RoleBinding\nmetadata: {name: r, namespace: ploceus-login}",
-		"an account":               "kind: ServiceAccount\nmetadata: {name: a, namespace: ploceus-login}",
+		"an Ingress to the server":  "kind: Ingress\nmetadata: {name: in, namespace: ploceus-system}\nspec: {rules: [{host: login.ploceus.localhost, http: {paths: [{backend: {service: {name: server}}}]}}]}",
+		"a Service of the server":   "kind: Service\nmetadata: {name: server, namespace: ploceus-login}\nspec: {selector: {app: server}}",
+		"an Ingress to another":     "kind: Ingress\nmetadata: {name: in, namespace: ploceus-login}\nspec: {rules: [{host: login.ploceus.localhost, http: {paths: [{backend: {service: {name: server}}}]}}]}",
+		"everything else":           "kind: Ingress\nmetadata: {name: in, namespace: ploceus-login}\nspec: {defaultBackend: {service: {name: login}}}",
+		"a role":                    "kind: RoleBinding\nmetadata: {name: r, namespace: ploceus-login}",
+		"an account":                "kind: ServiceAccount\nmetadata: {name: a, namespace: ploceus-login}",
+		"a policy that lets all in": "kind: NetworkPolicy\nmetadata: {name: a, namespace: ploceus-login}\nspec: {podSelector: {}, ingress: [{}]}",
 	} {
 		if beyondStandIn(string(raw)+"\n---\n"+added) == nil {
 			t.Errorf("%s passes", name)
 		}
 	}
+	// Two entries of "from" are either of them: every pod of kube-system, and Traefik's labels in any namespace.
+	apart := strings.Replace(string(raw), "\n          podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}", "\n        - podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}", 1)
+	if apart == string(raw) || beyondStandIn(apart) == nil {
+		t.Error("a selector of pods apart from its namespace passes")
+	}
+	if !strings.Contains(string(raw), "\nkind: NetworkPolicy\n") {
+		t.Error("the stand-in has no policy")
+	}
 }
 
 // Catches: a local cluster whose settings, stand-in and first admin don't go together, so that nobody can sign in.
 func TestTheLocalClusterSignsInThroughTheStandIn(t *testing.T) {
-	raw, err := os.ReadFile("../../local/values.yaml")
+	raw, err := os.ReadFile("../../local/stand-in.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +190,7 @@ func TestTheLocalClusterSignsInThroughTheStandIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, text := range map[string][]byte{"login.yaml": settings, "client-secret": []byte("x")} {
+	for name, text := range map[string][]byte{"login.yaml": settings, "client-secret": []byte("stand-in-x")} {
 		if err := os.WriteFile(filepath.Join(dir, name), text, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -188,6 +218,10 @@ func TestTheLocalClusterSignsInThroughTheStandIn(t *testing.T) {
 	if !strings.Contains(string(stand), "{name: CLIENT_ID, value: "+s.ClientID+"}") || !strings.Contains(string(stand), "host: login.ploceus.localhost") ||
 		!strings.HasPrefix(s.Authorize, "http://login.ploceus.localhost:18088/") || !strings.HasPrefix(s.Token, "http://login.ploceus-login.svc:8080/") {
 		t.Errorf("%+v", s)
+	}
+	// Without the word the stand-in doesn't start.
+	if !strings.Contains(string(stand), "{name: WORD, valueFrom: {secretKeyRef: {name: stand-in-word, key: word}}}") {
+		t.Error("the stand-in doesn't take its word from the Secret")
 	}
 }
 

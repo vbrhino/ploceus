@@ -24,7 +24,7 @@ func against(t *testing.T, provider http.Handler, more string) Settings {
 	s := httptest.NewServer(provider)
 	t.Cleanup(s.Close)
 	return read(t, "clientID: app\naddress: http://127.0.0.1:18091\ninsecure: true\nauthorize: "+s.URL+
-		"/login/oauth/authorize\ntoken: "+s.URL+"/login/oauth/access_token\napi: "+s.URL+"\n"+more, "the-secret")
+		"/login/oauth/authorize\ntoken: "+s.URL+"/login/oauth/access_token\napi: "+s.URL+"\n"+more, "stand-in-secret")
 }
 
 func files(t *testing.T, settings, secret string) (string, string) {
@@ -56,7 +56,7 @@ func provider(s Settings) Provider {
 	return p
 }
 
-var stand = standin.Config{ClientID: "app", Secret: "the-secret", Back: back}
+var stand = standin.Config{ClientID: "app", Secret: "stand-in-secret", Back: back}
 
 // browser opens an address of the stand-in as that account, and gives what comes back to the page.
 func browser(t *testing.T, address, as string) (code, state string) {
@@ -243,7 +243,7 @@ func TestNoSecretInAnError(t *testing.T) {
 			t.Errorf("%s: %v", path, err)
 		}
 	}
-	gone := read(t, "clientID: app\naddress: http://127.0.0.1:18091\ninsecure: true\nauthorize: http://127.0.0.1:1/a\ntoken: http://127.0.0.1:1/MARK\napi: http://127.0.0.1:1\n", "MARK")
+	gone := read(t, "clientID: app\naddress: http://127.0.0.1:18091\ninsecure: true\nauthorize: http://127.0.0.1:1/a\ntoken: http://127.0.0.1:1/MARK\napi: http://127.0.0.1:1\n", "stand-in-MARK")
 	key := NewKey()
 	if _, err := provider(gone).Identify(context.Background(), "MARK", hash("state:"+key), key); err == nil || strings.Contains(err.Error(), "MARK") {
 		t.Error(err)

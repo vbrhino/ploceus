@@ -1,0 +1,9 @@
+# The sign-in settings of the stand-in of local/login.yaml. local/chart.sh gives them to the chart while the cluster has
+# none, or points there.
+login:
+  clientID: ploceus-local
+  address: http://127.0.0.1:18091
+  authorize: http://login.ploceus.localhost:18088/login/oauth/authorize # for the browser
+  token: http://login.ploceus-login.svc:8080/login/oauth/access_token # for the server
+  api: http://login.ploceus-login.svc:8080
+  insecure: true

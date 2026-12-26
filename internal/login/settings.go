@@ -54,6 +54,10 @@ func Read(file, secretFile string) (Settings, error) {
 	}
 	var s Settings
 	if err := yaml.UnmarshalStrict(raw, &s); err != nil {
+		// Never passed over: a setting of a newer chart can be a restriction.
+		if field := unknownField.FindStringSubmatch(err.Error()); field != nil {
+			return Settings{}, off("this server doesn't know the setting %q: the chart is newer than the server, so update the server", field[1])
+		}
 		return Settings{}, off("the settings can't be read: %v", err)
 	}
 	secret, err := os.ReadFile(secretFile)
@@ -64,7 +68,38 @@ func Read(file, secretFile string) (Settings, error) {
 	if err := s.check(); err != nil {
 		return Settings{}, err
 	}
+	if err := s.secretFits(); err != nil {
+		return Settings{}, err
+	}
 	return s, nil
+}
+
+var unknownField = regexp.MustCompile(`unknown field "([^"]*)"`)
+
+// standInSecret starts the client secret of the stand-in, which local/up.sh makes.
+const standInSecret = "stand-in-"
+
+// secretFits keeps a real secret from the stand-in, and from anybody on the line: settings and secret are set one after
+// the other, in any order.
+func (s Settings) secretFits() error {
+	plain, all := false, true
+	for _, address := range []string{s.Authorize, s.Token, s.API, s.OpenID} {
+		if address == "" {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(address), "http:") {
+			plain = true
+		} else {
+			all = false
+		}
+	}
+	switch standIn := strings.HasPrefix(s.Secret, standInSecret); {
+	case standIn && !all:
+		return off("the client secret is the stand-in's and the provider isn't the stand-in; an admin runs kubectl -n ploceus-system delete secret ploceus-login, makes it again with the secret of the provider and restarts the server, see the guide")
+	case !standIn && plain:
+		return off("the provider is over http, where only the secret of the stand-in goes; an admin sets https addresses, or for the stand-in of a local cluster runs kubectl -n ploceus-system delete secret ploceus-login and then local/up.sh")
+	}
+	return nil
 }
 
 func off(format string, args ...any) error {

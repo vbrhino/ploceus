@@ -82,7 +82,7 @@ func noAdmin(issuer string) error {
 func firstAdmin(who login.Identity, issuer string) error {
 	quoted := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 	return Problem{http.StatusServiceUnavailable, "No admin has been named yet: ploceus people add " + quoted(who.Login) +
-		" --id " + quoted(who.Subject) + " --issuer " + issuer + " --admin"}
+		" --id " + quoted(who.Subject) + " --issuer " + quoted(issuer) + " --admin"}
 }
 
 // Address is the address of the page as the settings have it now, and whether it is one of a name; without settings there

@@ -152,8 +152,34 @@ case "$*" in
 *-checkend*) ! { [ -e $d/ending ] && grep -qxF -f $d/ending "$in"; };;
 *-fingerprint*) echo "sha256 Fingerprint=$(cksum < "$in" | cut -d' ' -f1)";;
 *'rand -hex 24') echo 0a1b2c3d;;
+*'rand -hex 16') echo 5ec0ede0;;
 rand*) echo feedface;;
 esac`
+
+// What the scripts ask of the cluster about sign-in. In $d, each only when the cluster has it: "settings" (login.yaml),
+// "client-secret", "word", "secret-made" and "server-started". "unreadable" names a read that the API server refuses.
+const fakeSignIn = `[ ! -f $d/unreadable ] || case "$*" in *"$(cat $d/unreadable)"*) exit 1;; esac
+held() { jq -n --rawfile s $d/$1 "{data: {\"$2\": (\$s | @base64)}}"; }
+case "$*" in
+*'get configmap ploceus-login'*) [ ! -f $d/settings ] || jq -Rs '{data: {"login.yaml": .}}' $d/settings; exit;;
+*'get secret ploceus-login'*creationTimestamp*) cat $d/secret-made 2>/dev/null; exit 0;;
+*'get pod server-0'*creationTimestamp*) cat $d/server-started 2>/dev/null; exit 0;;
+*'get secret ploceus-login'*) [ ! -f $d/client-secret ] || held client-secret client-secret; exit;;
+*'get secret stand-in-word'*'-o name') [ ! -f $d/word ] || echo secret/stand-in-word; exit;;
+*'get secret stand-in-word'*) held word word; exit;;
+*'delete secret ploceus-login'*) rm $d/client-secret; exit;;
+*'create -f -') made=$(cat); name=$(jq -r .metadata.name <<<"$made"); file=client-secret; [ $name != stand-in-word ] || file=word # also the key
+  [ ! -f $d/$file ] || { echo "$name already exists" >&2; exit 1; }
+  jq -j --arg key $file '.stringData[$key] // ""' <<<"$made" > $d/$file
+  echo "created $name immutable=$(jq -r .immutable <<<"$made")" >> $d/calls; exit;;
+esac
+`
+
+// signedIn is a fake kubectl of a script that only asks about sign-in.
+func signedIn(t *testing.T, dir string) {
+	t.Helper()
+	write(t, filepath.Join(dir, "bin/kubectl"), "#!/bin/bash\nd='"+dir+"'\necho \"kubectl $*\" >> $d/calls\n"+fakeSignIn)
+}
 
 // cluster fakes what local/up.sh asks of docker, openssl and kubectl, for a new cluster. In dir: registry/ is the
 // container of the registry, node/ the files of the node, "pw" the password that the registry takes, "secret" the Secret
@@ -162,12 +188,12 @@ func cluster(t *testing.T) (dir string, calls func() string) {
 	t.Helper()
 	dir, calls = checkout(t, map[string]string{"openssl": "", "go": "", "helm": "", "sleep": "", "docker": "", "kubectl": ""})
 	script := func(file, body string) {
-		write(t, filepath.Join(dir, file), "#!/bin/sh\nd='"+dir+"'\n"+body+"\n")
+		write(t, filepath.Join(dir, file), "#!/bin/bash\nd='"+dir+"'\n"+body+"\n")
 	}
 	fake := func(name, body string) { script("bin/"+name, "echo \""+name+" $*\" >> $d/calls\n"+body) }
 	fake("docker", strings.Replace(fakeDocker, "DIGEST", digest, 1))
 	fake("openssl", fakeOpenssl)
-	fake("kubectl", `case "$*" in
+	fake("kubectl", fakeSignIn+`case "$*" in
 *'get secret registry-login'*) [ ! -f $d/secret ] || cat $d/secret;;
 *'get secret'*' -o json') echo '{}';;
 *'apply -f -') cat >/dev/null;;

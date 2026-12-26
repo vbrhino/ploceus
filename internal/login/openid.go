@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/people"
 )
 
 // openID signs in with an OpenID Connect provider, with the code flow. Who somebody is comes from the ID token of the
@@ -81,7 +82,11 @@ func discover(issuer string) (endpoints, error) {
 		Token     string   `json:"token_endpoint"`
 		Methods   []string `json:"token_endpoint_auth_methods_supported"`
 	}
-	if status, err := do(req, &d); err != nil || status != http.StatusOK {
+	status, err := do(req, &d)
+	if status == http.StatusNotFound {
+		return endpoints{}, errors.New("the provider answers with status 404 to discovery; an admin checks issuer, which is written as the provider does")
+	}
+	if err != nil || status != http.StatusOK {
 		return endpoints{}, failed(status, err)
 	}
 	if d.Issuer != issuer {
@@ -168,7 +173,7 @@ func (o openID) who(token, key string, now time.Time) (Identity, error) {
 		return Identity{}, err
 	}
 	sub, ok := claim[string](claims, "sub")
-	if !ok || sub == "" || len(sub) > 255 || strings.ContainsFunc(sub, func(r rune) bool { return r < ' ' || r > '~' }) {
+	if _, usable := people.Subject(false, sub); !ok || sub == "" || !usable { // as "people add" takes it
 		return Identity{}, Refused("the ID token has no usable sub; an admin checks the provider")
 	}
 	preferred, _ := claim[string](claims, "preferred_username")

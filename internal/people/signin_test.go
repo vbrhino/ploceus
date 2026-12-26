@@ -83,7 +83,7 @@ func (l *locked) Write(p []byte) (int, error) {
 func installed(t *testing.T, c func(issuer string) people.FakeCluster) *installation {
 	t.Helper()
 	in := &installation{t: t, out: &bytes.Buffer{}}
-	stand := standin.Handler(standin.Config{ClientID: "app", Secret: "SECRET-of-the-client", Back: address + "/"})
+	stand := standin.Handler(standin.Config{ClientID: "app", Secret: "stand-in-SECRET-of-the-client", Back: address + "/"})
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/login/oauth/access_token" {
 			stand.ServeHTTP(w, r)
@@ -107,7 +107,7 @@ func installed(t *testing.T, c func(issuer string) people.FakeCluster) *installa
 	in.issuer = provider.URL
 	dir := t.TempDir()
 	for name, text := range map[string]string{"login.yaml": "clientID: app\ninsecure: true\naddress: " + address + "\nauthorize: " + provider.URL +
-		"/login/oauth/authorize\ntoken: " + provider.URL + "/login/oauth/access_token\napi: " + provider.URL + "\n", "client-secret": "SECRET-of-the-client"} {
+		"/login/oauth/authorize\ntoken: " + provider.URL + "/login/oauth/access_token\napi: " + provider.URL + "\n", "client-secret": "stand-in-SECRET-of-the-client"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -480,7 +480,7 @@ func TestNoSecretInTheOutput(t *testing.T) {
 	all := in.out.String() + string(errs) + strings.Join(said, "")
 	_, secret, _ := strings.Cut(session, ".")
 	_, theirs, _ := strings.Cut(waiting, ".")
-	for _, value := range append([]string{"SECRET-of-the-client", secret, theirs, a.code, a.key, blocked.code, blocked.key, stranger.code, stranger.key, "CODE-made-up", "KEY-made-up", "STATE-made-up"}, in.tokens...) {
+	for _, value := range append([]string{"stand-in-SECRET-of-the-client", secret, theirs, a.code, a.key, blocked.code, blocked.key, stranger.code, stranger.key, "CODE-made-up", "KEY-made-up", "STATE-made-up"}, in.tokens...) {
 		// Its start: the log cuts long names.
 		if value == "" || strings.Contains(all, value[:min(len(value), 16)]) {
 			t.Errorf("%q in %s", value, all)

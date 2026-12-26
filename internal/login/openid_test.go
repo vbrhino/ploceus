@@ -110,10 +110,10 @@ func TestSignInWithOpenIDConnect(t *testing.T) {
 	forget(t)
 	server := httptest.NewUnstartedServer(nil)
 	issuer := "http://" + server.Listener.Addr().String() + "/tenant/a"
-	server.Config.Handler = http.StripPrefix("/tenant/a", standin.Handler(standin.Config{ClientID: "app", Secret: "the-secret", Back: back, Issuer: issuer}))
+	server.Config.Handler = http.StripPrefix("/tenant/a", standin.Handler(standin.Config{ClientID: "app", Secret: "stand-in-secret", Back: back, Issuer: issuer}))
 	server.Start()
 	t.Cleanup(server.Close)
-	s := read(t, openIDSettings+"issuer: "+issuer+"\n", "the-secret")
+	s := read(t, openIDSettings+"issuer: "+issuer+"\n", "stand-in-secret")
 	p, ctx, key := provider(s), context.Background(), NewKey()
 	at, err := url.Parse(p.SignInURL(key))
 	if err != nil {
@@ -139,7 +139,7 @@ func TestSignInWithOpenIDConnect(t *testing.T) {
 			t.Error("without", without, res.Status)
 		}
 	}
-	res, err := http.PostForm(issuer+"/oidc/token", url.Values{"client_id": {"app"}, "client_secret": {"the-secret"}})
+	res, err := http.PostForm(issuer+"/oidc/token", url.Values{"client_id": {"app"}, "client_secret": {"stand-in-secret"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestSignInWithOpenIDConnect(t *testing.T) {
 // Catches: a token of another provider, client or sign-in, an old one, or one that isn't signed, that signs somebody in.
 func TestATokenThatIsNotForThisSignIn(t *testing.T) {
 	f := newFake(t)
-	s, key := f.settings(t, "s"), NewKey()
+	s, key := f.settings(t, "stand-in-s"), NewKey()
 	const mark = "MARK-of-the-token"
 	signed := map[string]any{"alg": "RS256"}
 	token := func(header, claims map[string]any) string {
@@ -203,34 +203,36 @@ func TestATokenThatIsNotForThisSignIn(t *testing.T) {
 	good := f.claims(key)
 	null := json.RawMessage("null")
 	for name, c := range map[string]struct{ id, said string }{
-		"another issuer":       {with(map[string]any{"iss": f.url + "/" + mark}), "another issuer"},
-		"a slash at the end":   {with(map[string]any{"iss": f.url + "/"}), "another issuer"},
-		"no issuer":            {with(map[string]any{"iss": nil, "Iss": f.url}), "another issuer"},
-		"another audience":     {with(map[string]any{"aud": mark}), "another audience"},
-		"one more audience":    {with(map[string]any{"aud": []string{"app", mark}}), "another audience"},
-		"no audience":          {with(map[string]any{"aud": nil}), "another audience"},
-		"an empty audience":    {with(map[string]any{"aud": []string{}}), "another audience"},
-		"another client":       {with(map[string]any{"azp": mark}), "another client"},
-		"an empty azp":         {with(map[string]any{"azp": null}), "another client"},
-		"expired":              {with(map[string]any{"exp": time.Now().Add(-2 * time.Minute).Unix()}), "expired"},
-		"no expiry":            {with(map[string]any{"exp": nil}), "expired"},
-		"an expiry as text":    {with(map[string]any{"exp": "9999999999"}), "expired"},
-		"another sign-in":      {with(map[string]any{"nonce": hash("nonce:" + NewKey())}), "nonce"},
-		"no nonce":             {with(map[string]any{"nonce": nil}), "nonce"},
-		"no subject":           {with(map[string]any{"sub": nil, "SUB": "s-1"}), "usable sub"},
-		"an empty subject":     {with(map[string]any{"sub": ""}), "usable sub"},
-		"a long subject":       {with(map[string]any{"sub": strings.Repeat("a", 256)}), "usable sub"},
-		"a subject on lines":   {with(map[string]any{"sub": "a\n" + mark}), "usable sub"},
-		"a subject with é":     {with(map[string]any{"sub": "é" + mark}), "usable sub"},
-		"not signed":           {token(map[string]any{"alg": "none"}, good), "isn't signed"},
-		"not signed, loudly":   {token(map[string]any{"alg": "NoNe"}, good), "isn't signed"},
-		"no algorithm":         {token(map[string]any{"ALG": "RS256"}, good), "isn't signed"},
-		"two parts":            {encoded(t, signed) + "." + encoded(t, good), "can't be read"},
-		"five parts":           {with(nil) + ".c2ln.c2ln", "can't be read"},
-		"no signature":         {encoded(t, signed) + "." + encoded(t, good) + ".", "can't be read"},
-		"padded":               {with(nil) + "==", "can't be read"},
-		"claims that are none": {encoded(t, signed) + "." + encoded(t, mark) + ".c2ln", "can't be read"},
-		"no token":             {"", "can't be read"},
+		"another issuer":             {with(map[string]any{"iss": f.url + "/" + mark}), "another issuer"},
+		"a slash at the end":         {with(map[string]any{"iss": f.url + "/"}), "another issuer"},
+		"no issuer":                  {with(map[string]any{"iss": nil, "Iss": f.url}), "another issuer"},
+		"another audience":           {with(map[string]any{"aud": mark}), "another audience"},
+		"one more audience":          {with(map[string]any{"aud": []string{"app", mark}}), "another audience"},
+		"no audience":                {with(map[string]any{"aud": nil}), "another audience"},
+		"an empty audience":          {with(map[string]any{"aud": []string{}}), "another audience"},
+		"another client":             {with(map[string]any{"azp": mark}), "another client"},
+		"an empty azp":               {with(map[string]any{"azp": null}), "another client"},
+		"expired":                    {with(map[string]any{"exp": time.Now().Add(-2 * time.Minute).Unix()}), "expired"},
+		"no expiry":                  {with(map[string]any{"exp": nil}), "expired"},
+		"an expiry as text":          {with(map[string]any{"exp": "9999999999"}), "expired"},
+		"another sign-in":            {with(map[string]any{"nonce": hash("nonce:" + NewKey())}), "nonce"},
+		"no nonce":                   {with(map[string]any{"nonce": nil}), "nonce"},
+		"no subject":                 {with(map[string]any{"sub": nil, "SUB": "s-1"}), "usable sub"},
+		"an empty subject":           {with(map[string]any{"sub": ""}), "usable sub"},
+		"a long subject":             {with(map[string]any{"sub": strings.Repeat("a", 256)}), "usable sub"},
+		"a space before the subject": {with(map[string]any{"sub": " " + mark}), "usable sub"},
+		"a space after the subject":  {with(map[string]any{"sub": mark + " "}), "usable sub"},
+		"a subject on lines":         {with(map[string]any{"sub": "a\n" + mark}), "usable sub"},
+		"a subject with é":           {with(map[string]any{"sub": "é" + mark}), "usable sub"},
+		"not signed":                 {token(map[string]any{"alg": "none"}, good), "isn't signed"},
+		"not signed, loudly":         {token(map[string]any{"alg": "NoNe"}, good), "isn't signed"},
+		"no algorithm":               {token(map[string]any{"ALG": "RS256"}, good), "isn't signed"},
+		"two parts":                  {encoded(t, signed) + "." + encoded(t, good), "can't be read"},
+		"five parts":                 {with(nil) + ".c2ln.c2ln", "can't be read"},
+		"no signature":               {encoded(t, signed) + "." + encoded(t, good) + ".", "can't be read"},
+		"padded":                     {with(nil) + "==", "can't be read"},
+		"claims that are none":       {encoded(t, signed) + "." + encoded(t, mark) + ".c2ln", "can't be read"},
+		"no token":                   {"", "can't be read"},
 	} {
 		f.gives(c.id)
 		who, err := identify(t, s, key)
@@ -244,7 +246,7 @@ func TestATokenThatIsNotForThisSignIn(t *testing.T) {
 // Catches: a name or an address of a person kept, a name too long, or one that a command takes for a flag.
 func TestTheNameThatIsShown(t *testing.T) {
 	f := newFake(t)
-	s, key := f.settings(t, "s"), NewKey()
+	s, key := f.settings(t, "stand-in-s"), NewKey()
 	for want, more := range map[string]map[string]any{
 		"bea":                         {"preferred_username": "bea@corp.example"},
 		"ann":                         {"preferred_username": "--ann"},
@@ -267,7 +269,7 @@ func TestTheNameThatIsShown(t *testing.T) {
 // Catches: the secret in the form where the provider wants it in the header or the other way around, sent unencoded, or
 // shown in an error with what the provider answered.
 func TestHowTheClientProvesItself(t *testing.T) {
-	const secret = "s3 cr:t+%/SECRET"
+	const secret = "stand-in-s3 cr:t+%/SECRET"
 	for name, c := range map[string]struct {
 		methods []string
 		post    bool
@@ -308,7 +310,7 @@ func TestHowTheClientProvesItself(t *testing.T) {
 // Catches: the browser, the code or the secret sent where a provider that isn't the one of the setting says.
 func TestDiscoveryThatCantBeTrusted(t *testing.T) {
 	f := newFake(t)
-	s := f.settings(t, "s")
+	s := f.settings(t, "stand-in-s")
 	other := newFake(t)
 	refused := func(name, said string) {
 		t.Helper()
@@ -335,7 +337,7 @@ func TestDiscoveryThatCantBeTrusted(t *testing.T) {
 		refused(name, c.said)
 	}
 	f.change = nil
-	for status, said := range map[int32]string{404: "status 404", 302: "status 302"} {
+	for status, said := range map[int32]string{404: "status 404 to discovery; an admin checks issuer", 302: "status 302"} {
 		f.status.Store(status)
 		refused("an answer of "+said, said)
 	}
@@ -343,14 +345,14 @@ func TestDiscoveryThatCantBeTrusted(t *testing.T) {
 	// A redirect that would lead to a good answer is not followed.
 	moved := httptest.NewServer(http.RedirectHandler(other.url+"/.well-known/openid-configuration", http.StatusFound))
 	t.Cleanup(moved.Close)
-	s = read(t, openIDSettings+"issuer: "+moved.URL+"\n", "s")
+	s = read(t, openIDSettings+"issuer: "+moved.URL+"\n", "stand-in-s")
 	other.change = func(doc map[string]any) { doc["issuer"] = moved.URL }
 	refused("moved", "status 302")
 
 	// The query of the sign-in address is the provider's and stays.
 	f.change = func(doc map[string]any) { doc["authorization_endpoint"] = f.url + "/a?policy=one" }
 	forget(t)
-	if at := provider(f.settings(t, "s")).SignInURL("k"); !strings.Contains(at, "/a?") || !strings.Contains(at, "policy=one") || !strings.Contains(at, "client_id=app") {
+	if at := provider(f.settings(t, "stand-in-s")).SignInURL("k"); !strings.Contains(at, "/a?") || !strings.Contains(at, "policy=one") || !strings.Contains(at, "client_id=app") {
 		t.Error(at)
 	}
 }
@@ -390,7 +392,7 @@ func TestDiscoveryIsKept(t *testing.T) {
 	now := time.Now()
 	clock = func() time.Time { return now }
 	t.Cleanup(func() { clock = time.Now })
-	first, second := a.settings(t, "s"), b.settings(t, "s")
+	first, second := a.settings(t, "stand-in-s"), b.settings(t, "stand-in-s")
 	ask := func(s Settings) string {
 		p, err := s.Provider()
 		if err != nil {

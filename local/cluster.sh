@@ -1,0 +1,89 @@
+# shellcheck shell=bash
+# What the cluster has of sign-in, for up.sh, chart.sh and sign-in.sh: sourced from the root of the checkout, with S set
+# to its .state. Nothing here prints a secret or the word of the stand-in.
+# Errexit doesn't reach into "$(...)": call these as a command or as x=$(...), never inside "if" or "||".
+cluster() { KUBECONFIG=$S/admin.yaml kubectl "$@"; }
+
+# pointing says where the sign-in settings of the cluster point: "stand-in", also when there are none, or "elsewhere".
+# Those of elsewhere are left in .state/login-values.yaml, as values of the chart.
+pointing() {
+  local json yaml line value host all=0 at=0
+  unreadable() { echo "can't read the sign-in settings of the cluster$1; nothing is changed" >&2; }
+  json=$(cluster -n ploceus-system get configmap ploceus-login --ignore-not-found -o json) || { unreadable ""; return 1; }
+  [ -n "$json" ] || { echo stand-in; return; }
+  yaml=$(jq -er '.data["login.yaml"] | select(length > 0)' <<<"$json") || { unreadable ": the ConfigMap ploceus-login has no login.yaml"; return 1; }
+  # Only the flat form that the chart writes: one that is read halfway could be taken for the stand-in's.
+  while IFS= read -r line; do
+    case $line in
+    '' | '#'* | '{}' | '- '* | '  - '*) continue ;;
+    [A-Za-z]*:*) ;;
+    *) unreadable ": write login.yaml as one \"name: value\" on a line"; return 1 ;;
+    esac
+    case ${line%%:*} in authorize | token | api | issuer) ;; *) continue ;; esac
+    value=$(sed -e 's/^[^:]*:[[:space:]]*//' -e 's/[[:space:]]#.*$//' -e 's/[[:space:]]*$//' <<<"$line" | tr -d "\"'")
+    [ -n "$value" ] || continue
+    host=$(sed -e 's|^[A-Za-z]*://||' -e 's|[/?#].*||' -e 's|:[0-9]*$||' <<<"$value" | tr '[:upper:]' '[:lower:]')
+    all=$((all + 1))
+    case $host in login.ploceus.localhost | login.ploceus-login.svc) at=$((at + 1)) ;; esac
+  done <<<"$yaml"
+  if [ $at = 0 ]; then
+    { echo 'login:'; sed 's/^/  /' <<<"$yaml"; } > "$S/login-values.yaml" || return 1
+    echo elsewhere
+  elif [ $at = $all ]; then
+    echo stand-in
+  else
+    echo "the sign-in settings of the cluster point only partly at the stand-in: set every address of the provider to it, or none, with kubectl -n ploceus-system edit configmap ploceus-login; nothing is changed" >&2
+    return 1
+  fi
+}
+
+# client_secret says which the cluster has: none, stand-in, old (as an older local/up.sh made it) or other.
+client_secret() {
+  local json
+  json=$(cluster -n ploceus-system get secret ploceus-login --ignore-not-found -o json) ||
+    { echo "can't read the Secret ploceus-login of the cluster; nothing is changed" >&2; return 1; }
+  [ -n "$json" ] || { echo none; return; }
+  jq -r '.data["client-secret"] // "" | @base64d | gsub("^\\s+|\\s+$"; "") |
+    if startswith("stand-in-") then "stand-in" elif test("^[0-9a-f]{48}$") then "old" else "other" end' <<<"$json"
+}
+
+# Only for settings that point at the stand-in. Made straight into the cluster, and with "create": one that somebody else
+# just made stays.
+stand_in_secret() {
+  local has
+  has=$(client_secret) || return 1
+  case $has in
+  none) ;;
+  old) cluster -n ploceus-system delete secret ploceus-login >/dev/null || return 1 ;;
+  *) return 0 ;;
+  esac
+  openssl rand -hex 24 | jq -R '{apiVersion: "v1", kind: "Secret", metadata: {name: "ploceus-login", namespace: "ploceus-system"},
+    immutable: true, stringData: {"client-secret": ("stand-in-" + .)}}' | cluster create -f - >/dev/null
+}
+
+# keep_secret makes the Secret immutable: an up.sh from before, which applies its own over it, then stops.
+keep_secret() {
+  local has
+  has=$(client_secret) || return 1
+  [ "$has" = none ] || cluster -n ploceus-system patch secret ploceus-login --type=merge -p '{"immutable":true}' >/dev/null
+}
+
+# An immutable Secret is mounted once: a server from before it was made starts again.
+server_reads_secret() {
+  local made started
+  made=$(cluster -n ploceus-system get secret ploceus-login --ignore-not-found -o 'jsonpath={.metadata.creationTimestamp}') || return 1
+  started=$(cluster -n ploceus-system get pod server-0 --ignore-not-found -o 'jsonpath={.metadata.creationTimestamp}') || return 1
+  [ -z "$made" ] || [ -z "$started" ] || [[ $started > $made ]] || cluster -n ploceus-system delete pod server-0 --wait=false >/dev/null
+}
+
+# stand_in installs local/login.yaml with its word, which every checkout takes from the cluster.
+stand_in() {
+  local there
+  cluster apply -f local/login.yaml >/dev/null
+  there=$(cluster -n ploceus-login get secret stand-in-word --ignore-not-found -o name)
+  [ -n "$there" ] || openssl rand -hex 16 | jq -R '{apiVersion: "v1", kind: "Secret",
+    metadata: {name: "stand-in-word", namespace: "ploceus-login"}, stringData: {word: .}}' | cluster create -f - >/dev/null
+  (umask 077; cluster -n ploceus-login get secret stand-in-word -o json | jq -j '.data.word // "" | @base64d' > "$S/stand-in-word")
+  cluster -n ploceus-login rollout restart deployment/login >/dev/null # the tag stays, the image doesn't
+  cluster -n ploceus-login rollout status deployment/login --timeout=120s >/dev/null
+}

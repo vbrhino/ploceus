@@ -542,7 +542,7 @@ func checkout(t *testing.T, programs map[string]string) (dir string, calls func(
 			t.Fatal(err)
 		}
 	}
-	for _, file := range []string{"up.sh", "chart.sh", "values.yaml", "vault.yaml"} {
+	for _, file := range []string{"up.sh", "chart.sh", "cluster.sh", "sign-in.sh", "values.yaml", "stand-in.yaml", "vault.yaml"} {
 		write(t, filepath.Join(dir, "local", file), read(t, "../local/"+file))
 	}
 	write(t, filepath.Join(dir, "local/publish-infra.sh"), "#!/bin/sh\n")
@@ -588,7 +588,7 @@ func TestChartScript(t *testing.T) {
 		t.Errorf("ran helm:\n%s", calls())
 	}
 
-	const settings = " -f /values.yaml --set-file certificates.webhook.ca=/webhook.pem --set-string certificates.builder.fingerprint=AA:BB --set-string image=registry.local:5000/ploceus/ploceus@"
+	const settings = " -f /values.yaml -f /login.yaml --set-file certificates.webhook.ca=/webhook.pem --set-string certificates.builder.fingerprint=AA:BB --set-string image=registry.local:5000/ploceus/ploceus@"
 	const authority = " --set-file registry.ca=/registry-ca.pem"
 	ask := func(want string, args ...string) {
 		t.Helper()
@@ -780,8 +780,9 @@ func TestUpInstallsWithTheChart(t *testing.T) {
 'cp '*/registry.login.yml' '*) touch "$0.locked";;
 esac`,
 				"kubectl": `case "$*" in
+*'get secret ploceus-login'*) ;;
 *'get secret'*' -o json') echo '{}';;
-*'apply -f -') cat >/dev/null;;
+*'apply -f -'|*'create -f -') cat >/dev/null;;
 *'get sts/server'*observedGeneration*) echo "$*" >> "$0.asked"; if [ "$(grep -c . "$0.asked")" -ge 2 ]; then echo 2; else echo 1; fi;;
 *'get sts/server'*'.metadata.generation'*) echo 2;;
 *'get sts/server'*updateRevision*) if [ "$(grep -c . "$0.asked" 2>/dev/null)" -ge 2 ]; then echo ` + c.wanted + `; else echo ` + c.running + `; fi;;
@@ -801,8 +802,8 @@ esac`,
 				"rollout status statefulset/buildkit",
 				"--metadata-file",
 				"delete secret -l owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)",
-				"create secret tls webhook-tls",                                  // with its caBundle, so that a failed build leaves the old one
-				"create secret generic ploceus-login --from-file=client-secret=", // before the server starts
+				"create secret tls webhook-tls", // with its caBundle, so that a failed build leaves the old one
+				"create -f -",                   // the client secret, before the server starts
 				" upgrade --install ploceus /chart --take-ownership",
 				"ploceus people add alice --id 1001 --issuer http://login.ploceus.localhost:18088 --admin --yes",
 				"apply -f local/login.yaml",

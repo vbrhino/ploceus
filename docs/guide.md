@@ -38,7 +38,7 @@ chmod +x ploceus-linux-amd64
 
 ## Install with the chart
 
-`platform/chart` holds everything that Ploceus runs in a cluster. `local/up.sh` installs it for you, with [local/values.yaml](../local/values.yaml). A cluster admin installs it from a checkout; it is not published. The command line works with a local cluster only.
+`platform/chart` holds everything that Ploceus runs in a cluster. `local/up.sh` installs it for you, with [local/values.yaml](../local/values.yaml) and the [sign-in settings of that cluster](#the-settings-of-the-local-cluster). A cluster admin installs it from a checkout; it is not published. The command line works with a local cluster only.
 
 The cluster needs Kubernetes 1.30 to 1.37, tested at every change (take one that still gets fixes), an ingress controller, network policies and a registry that the nodes can read, with a login of their own when it asks for one: the chart gives the nodes none. The chart takes a released image by its digest, `ghcr.io/vbrhino/ploceus@sha256:<digest>`. Or build the image from a checkout and push it to your registry:
 
@@ -769,21 +769,42 @@ No environment may be able to take the page's address: its host isn't the `domai
 - Over plain http the address is a loopback one or a name that ends on `.localhost`, and `insecure: true` is set. Anything else is https.
 - A host has no empty part between dots, such as `localhost..`.
 
-**On the local cluster** `local/up.sh` has set all this up with the stand-in. Run `ploceus ui --cluster`, open the page, and sign in as `alice`, number `1001`: the first global admin. Others sign in under a number of their own and wait, or are added with the number and the provider, as the stand-in is not asked for them:
+**On the local cluster** `local/up.sh` sets all this up with the stand-in. Run `ploceus ui --cluster`, open the page, and sign in as `alice`, number `1001`: the first global admin. The stand-in asks for its word, which is in `.state/stand-in-word`. Others sign in under a number of their own and wait, or are added with the number and the provider, as the stand-in is not asked for them:
 
 ```bash
 ploceus people add bea --id 1002 --issuer http://login.ploceus.localhost:18088
 ```
 
-The client secret is no setting. Put it in the cluster from a file that isn't in a repository:
+The client secret is no setting. Set the settings first, then the secret: from a file that isn't in a repository, or from the keyboard, never typed in the command.
 
 ```bash
 kubectl -n ploceus-system create secret generic ploceus-login --from-file=client-secret=<file>
+
+# or from the keyboard
+read -rs secret && printf %s "$secret" | kubectl -n ploceus-system create secret generic ploceus-login --from-file=client-secret=/dev/stdin; unset secret
 ```
 
-- Both are read each time they are needed; no restart.
+- The server reads the settings each time it needs them. It takes a secret that starts with `stand-in-` only when the whole provider is over http, and any other one only when no address of the provider is: a real secret never goes to the stand-in, in whatever order the two are set.
+- A secret that `local/up.sh` or `local/sign-in.sh` made or saw is immutable. To replace it, delete it (`kubectl -n ploceus-system delete secret ploceus-login`), create it, and start the server again (`kubectl -n ploceus-system delete pod server-0`).
 - For `organisations`, the GitHub App needs to read the members of each organisation, and be installed there. An invitation that isn't accepted is no membership.
-- `authorize`, `token` and `api` name a provider that speaks like GitHub, and `insecure: true` allows one over http. The stand-in in `local/` uses them. It checks nobody: whoever reaches it is whoever they say.
+- `authorize`, `token` and `api` name a provider that speaks like GitHub, and `insecure: true` allows one over http. The stand-in in `local/` uses them. It checks nobody: whoever reaches it and has its word is whoever they say.
+- A setting that the server doesn't know turns sign-in off, as it can be a restriction. The message names it: the chart is newer than the server.
+
+#### The settings of the local cluster
+
+They belong to the cluster, which several checkouts can share. `local/up.sh` and `local/chart.sh upgrade` read them there. None, or ones that point at the stand-in: the stand-in's, of `local/stand-in.yaml`. Anything else stays. When they can't be read, or only some addresses of the provider are the stand-in's, the script stops before it changes anything.
+
+```bash
+local/sign-in.sh github <client ID> [organisation]   # GitHub, at http://ui.ploceus.localhost:18088; the stand-in goes
+local/sign-in.sh stand-in                            # back
+```
+
+- Nobody signs in with GitHub there yet: the server answers no named address.
+- `github` sets the settings. The client secret is yours to set then, with `--kubeconfig .state/admin.yaml` on the commands above; the script prints them.
+- `stand-in` removes no secret. While there is one that isn't the stand-in's, it stops and says how to remove it.
+- With other settings than the stand-in's, `up.sh` adds no `alice`; without a global admin it says which command makes the first one.
+- The word of the stand-in is in the cluster too. Each checkout takes it, the settings and the secret from there.
+- `local/up.sh` of an older checkout stops with `field is immutable when 'immutable' is set`, before it upgrades the chart. Update that checkout.
 
 #### Signing in on the command line
 
@@ -833,7 +854,7 @@ The client secret goes in the Secret `ploceus-login`, as above. At the provider,
 - allowed one redirect address: `address` with `/`, such as `https://ploceus.example/`;
 - the only audience of its ID tokens: a token that names another one too is refused. `azp`, when there, is the client ID.
 
-The name that is shown is `preferred_username` in the ID token, up to the first `@`. A provider that leaves it out there shows people by their `sub`.
+The name that is shown is `preferred_username` in the ID token, up to the first `@`. A provider that leaves it out there shows people by their `sub`. A `sub` with a space at either end is refused.
 
 **The first admin.** A `sub` can differ per application, so only a sign-in tells it. With no global admin of the provider, a sign-in gives no session and answers with the command:
 

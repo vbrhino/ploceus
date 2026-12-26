@@ -3,6 +3,7 @@ package people
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -480,5 +481,20 @@ func TestWhoIsLetInIsReadAtOnce(t *testing.T) {
 	}
 	if d, err := c.Read(); err != nil || d.People[Key(GitHub, "1001")].State != Approved {
 		t.Errorf("%v %+v", err, d.People)
+	}
+}
+
+// Catches: a provider that sends the server to another address for the number of a name, which would then be let in.
+func TestLookUpFollowsNoRedirect(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"id":7,"login":"somebody"}`)
+	}))
+	t.Cleanup(other.Close)
+	moved := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusFound))
+	t.Cleanup(moved.Close)
+	a, err := LookUp(context.Background(), moved.URL, GitHub, "somebody")
+	var not NotLooked
+	if !errors.As(err, &not) || not.Status != http.StatusFound || a.Subject != "" {
+		t.Errorf("%+v %v", a, err)
 	}
 }
