@@ -1,6 +1,7 @@
 package lifetime
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
 )
@@ -82,5 +84,24 @@ esac`
 		if !strings.Contains(string(calls), "-n beta patch Deployment web") {
 			t.Errorf("%s: beta wasn't handled: %s%s", name, calls, out.String())
 		}
+	}
+}
+
+// Catches: the wait for the variables of a new environment cut off at the limit of a call, or without any.
+func TestTheWaitForTheVariablesKeepsItsOwnTime(t *testing.T) {
+	kubetest.Hanging(t, `case "$*" in *" wait --for=condition=Ready "*) sleep 1;; esac`)
+	was, wait := config.Current.Variables, variablesWait
+	t.Cleanup(func() { config.Current.Variables, variablesWait = was, wait })
+	config.Current.Variables = map[string]string{"TOKEN": "token"}
+	k := kube.Cluster{Limit: 500 * time.Millisecond}
+	wanted := func() error {
+		return settle(io.Discard, k, nil, "alpha", "olga", DefaultPolicy, nil)
+	}
+	if err := wanted(); err != nil {
+		t.Error(err)
+	}
+	variablesWait = 200 * time.Millisecond
+	if err := wanted(); !kube.TimedOut(err) {
+		t.Error("its own limit:", err)
 	}
 }

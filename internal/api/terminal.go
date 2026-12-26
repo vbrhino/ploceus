@@ -139,6 +139,8 @@ func terminalProblem(issuer, failed string, err error) error {
 		return Problem{http.StatusForbidden, notApproved}
 	case errors.Is(err, people.ErrNoAdmin):
 		return noAdmin(issuer)
+	case !inTime(err):
+		return notAnswered(err)
 	}
 	fmt.Fprintf(os.Stderr, "%s: %v\n", failed, err)
 	return Problem{http.StatusServiceUnavailable, failed + "; try again"}

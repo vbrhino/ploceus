@@ -436,6 +436,28 @@ func TestOnlyTheLoopStopsAtATimeout(t *testing.T) {
 	}
 }
 
+// Catches: a handler that holds the lock of the people for a limit at each environment, and one that leaves out whom an
+// environment that it didn't try still lets change it.
+func TestAHandlerWritesNothingMoreAfterATimeout(t *testing.T) {
+	s := team()
+	s.Refuses = map[string]string{}
+	all := []string{"a", "b", "c"}
+	for _, ns := range all {
+		s.Envs[ns], s.Bindings[ns] = of("", ""), bound("1", "2", "3", "4")
+		s.Refuses["patch "+ns] = late
+	}
+	writer, w := fake(t, s)
+	left, err := writer.Write(kube.Cluster{}, people.Itself, Touched{Namespaces: all})
+	if writes := w.writes(); err != nil || len(writes) != 1 || len(left) != 3 {
+		t.Fatal(err, writes, left)
+	}
+	for _, l := range left {
+		if len(l.Stale) == 0 {
+			t.Error(l.Namespace.Metadata.Name, l.Err)
+		}
+	}
+}
+
 // Catches: a loss that failed before and holds up new losses, or waits behind every gain.
 func TestAFailedLossComesAfterNewLossesAndBeforeGains(t *testing.T) {
 	s := team()

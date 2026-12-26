@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/audit"
 	"github.com/vbrhino/ploceus/internal/clean"
@@ -36,6 +37,8 @@ type Service struct {
 	// Cluster gives the address of the API server for laptops and the certificate of its authority, for a command line
 	// that signs in.
 	Cluster func() (address, authority string, err error)
+	// Limit is the longest that one call of a change may take; zero, as on a laptop, is no limit.
+	Limit   time.Duration
 	signIns signIns
 	picks   atomic.Int32
 	picking sync.Map // the keys of who picks a team right now

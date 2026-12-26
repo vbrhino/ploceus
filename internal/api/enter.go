@@ -113,10 +113,17 @@ func enter(rows []Route, r *http.Request) (any, error) {
 		who = now
 		ctx = context.WithValue(ctx, askedKey{}, asked{who, row, r.Host, token, place})
 	}
-	if row.log == nil {
-		return c.run(ctx)
+	run := func(ctx context.Context) (any, error) {
+		v, err := c.run(ctx)
+		if row.Method == http.MethodPost && kube.TimedOut(err) {
+			err = notAnswered(err)
+		}
+		return v, err
 	}
-	return logged(ctx, row, entryOf(who, row, ns, c), c.run)
+	if row.log == nil {
+		return run(ctx)
+	}
+	return logged(ctx, row, entryOf(who, row, ns, c), run)
 }
 
 // ruling says why a request goes no further. In this order: the refusal of the door, an error of the place, the right,
@@ -181,7 +188,10 @@ func logged(ctx context.Context, row Route, e audit.Entry, run func(context.Cont
 	v, err := run(ctx)
 	// Never "refused" once it began: part of the change may be made.
 	e.Outcome = "done"
-	if err != nil {
+	switch {
+	case isUnanswered(err): // not known: it stays "asked"
+		e.Outcome = "asked"
+	case err != nil:
 		e.Outcome = "failed"
 	}
 	// Who gets no turn changed nothing and can ask over and over: a later entry within the hour is taken out again, so

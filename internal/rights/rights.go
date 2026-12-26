@@ -360,6 +360,8 @@ func doubt(d people.Directory, issuer string) error {
 	return nil
 }
 
+var errNotTried = errors.New("not written, as a write before it got no answer")
+
 // Write gives what a change touched its binding, all of it, decided on what is read under the lock of the people: never
 // call it while holding that lock. by is who it is for. left is what isn't right yet; an error is that nothing was looked at.
 func (w *Writer) Write(k kube.Cluster, by people.Waiter, t Touched) (left []Left, err error) {
@@ -411,13 +413,14 @@ func (w *Writer) repair(k kube.Cluster) (left []Left, done []string, err error) 
 }
 
 // pass is the one that writes. choose picks and orders what it writes, at most limit changes when limit is more than 0.
-// One environment that fails doesn't stop the others; with hurry a call that times out does, so that the lock is free.
+// One environment that fails doesn't stop the others. After a call that times out nothing more is written, so that the
+// lock is free: with hurry the pass ends there, without it left also names what wasn't tried.
 func (w *Writer) pass(k kube.Cluster, by people.Waiter, choose func([]change) []change, limit int, hurry bool) (left []Left, done []string, err error) {
 	issuer, err := w.Issuer()
 	if err != nil {
 		return nil, nil, err
 	}
-	err = w.People.Within(k.Limit).Hold(context.Background(), by, func(d people.Directory) error {
+	err = w.People.Hold(context.Background(), by, func(d people.Directory) error {
 		if err := doubt(d, issuer); err != nil {
 			return err
 		}
@@ -432,10 +435,14 @@ func (w *Writer) pass(k kube.Cluster, by people.Waiter, choose func([]change) []
 			wrong = append(wrong, c.n.Metadata.Name)
 		}
 		w.failed.keep(wrong) // one that was put right otherwise starts afresh
-		written := 0
+		written, late := 0, false
 		for _, c := range choose(all) {
 			if limit > 0 && written >= limit {
 				break
+			}
+			if late && c.do != held { // a held one costs no write
+				left = append(left, Left{Namespace: c.n, Stale: c.stale(), Err: fmt.Errorf("%s: %w", c.n.Metadata.Name, errNotTried)})
+				continue
 			}
 			if c.do != held {
 				written++
@@ -449,8 +456,11 @@ func (w *Writer) pass(k kube.Cluster, by people.Waiter, choose func([]change) []
 					l.Finalizer = h.finalizer
 				}
 				left = append(left, l)
-				if hurry && timedOut(err) {
-					break
+				if timedOut(err) {
+					if hurry {
+						break
+					}
+					late = true
 				}
 				continue
 			}

@@ -300,11 +300,7 @@ func why(j Job, p *Pod) string {
 func Tend(ctx context.Context, log io.Writer) {
 	said := ""
 	for {
-		k, err := kube.Admin()
-		if err == nil {
-			k.Steady, k.OwnClock = true, true
-			err = round(k)
-		}
+		err := tendOnce(kube.RunLimit)
 		now := ""
 		if err != nil {
 			now = err.Error()
@@ -319,6 +315,16 @@ func Tend(ctx context.Context, log io.Writer) {
 		case <-time.After(tendEvery):
 		}
 	}
+}
+
+// tendOnce is a round as the server, each call of which ends after limit.
+func tendOnce(limit time.Duration) error {
+	k, err := kube.Admin()
+	if err != nil {
+		return err
+	}
+	k.Steady, k.OwnClock, k.Limit = true, true, limit
+	return round(k)
 }
 
 // round reads, decides and acts. What can't be read leads to nothing.

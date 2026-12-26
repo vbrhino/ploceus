@@ -136,6 +136,9 @@ func (s *Service) give(ctx context.Context, in inGive) (Output, error) {
 	}
 	// Also when the second write failed: it is closed.
 	lingers := s.lingering(ctx, in.NS)
+	if !inTime(err) {
+		return Output{}, notAnswered(err)
+	}
 	if err != nil {
 		why := "it couldn't be written"
 		var p Problem

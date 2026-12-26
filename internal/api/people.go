@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/people"
 	"github.com/vbrhino/ploceus/internal/rights"
 )
@@ -180,7 +181,8 @@ func (s *Service) refuse(ctx context.Context, in inPerson) (Empty, error) {
 func (s *Service) block(ctx context.Context, in inConfirmed) (Reach, error) {
 	was := s.lookBefore()
 	left, err := s.decide(ctx, in.inPerson, people.Block, "", "block")
-	if err != nil {
+	// With lines in left the block is written, and what follows it goes on also when the account got no answer.
+	if err != nil && len(left) == 0 {
 		return Reach{}, err
 	}
 	r := Reach{Left: append(slices.Clone(unreached), left...), Teams: s.withoutAdmin(in.Key)}
@@ -191,6 +193,9 @@ func (s *Service) block(ctx context.Context, in inConfirmed) (Reach, error) {
 		still = stillLets
 	}
 	r.Left = append(r.Left, s.taken(ctx, in.Key, still, s.lostBy(was, in.Key, people.Block, ""))...)
+	if err != nil {
+		return Reach{}, err
+	}
 	return r, nil
 }
 
@@ -250,13 +255,19 @@ func (s *Service) decide(ctx context.Context, in inPerson, action, team, noun st
 }
 
 // keyStays takes an account that couldn't be removed out of an error: all else is done, so it is said and no failure.
+// Unless the removal got no answer: then the keys may still be good, and it isn't said that it worked.
 func keyStays(say string, err error) ([]string, error) {
 	var stays people.KeyStays
 	if !errors.As(err, &stays) {
 		return nil, err
 	}
 	fmt.Fprintln(os.Stderr, stays)
-	return []string{say + ": kubectl -n " + people.Namespace + " delete serviceaccount " + stays.Account}, nil
+	left := []string{say + ": kubectl -n " + people.Namespace + " delete serviceaccount " + stays.Account}
+	if kube.TimedOut(stays.Why) {
+		// Asked again, a logout doesn't get to the account: what removes it is said here.
+		return left, Problem{unanswered.Status, unanswered.Text + "\n" + left[0]}
+	}
+	return left, nil
 }
 
 // asAdmin makes what an admin asks for, with their key and the provider that signs in now.
@@ -289,6 +300,10 @@ func written(noun string, err error) error {
 		return Problem{http.StatusBadRequest, err.Error()}
 	case errors.As(err, &stale):
 		return Problem{http.StatusConflict, err.Error()}
+	case isUnanswered(err):
+		return err
+	case !inTime(err):
+		return notAnswered(err)
 	case err != nil:
 		fmt.Fprintf(os.Stderr, "the %s can't be written: %v\n", noun, err)
 		return Problem{http.StatusServiceUnavailable, "the " + noun + " can't be written down; try again"}

@@ -32,19 +32,6 @@ type asking struct {
 	stale bool // something changed while it was asked, so it may be from before
 }
 
-// Within is c for a caller whose calls end after limit, and c itself when that is zero: what it asks, also under the lock,
-// ends then too. It never waits for a question of c, which has no limit. What c keeps of the moment, it starts with.
-func (c *Cache) Within(limit time.Duration) *Cache {
-	if limit == 0 {
-		return c
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	k := c.K
-	k.Limit = limit
-	return &Cache{K: k, Load: c.Load, d: c.d, at: c.at}
-}
-
 // Read gives everybody.
 func (c *Cache) Read() (Directory, error) {
 	for {

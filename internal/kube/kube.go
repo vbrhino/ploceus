@@ -26,9 +26,8 @@ func InCluster() bool { return os.Getenv("KUBERNETES_SERVICE_HOST") != "" }
 // PodKubeconfig names the setting of a pod that holds the file kubectl reads there.
 const PodKubeconfig = "PLOCEUS_KUBECONFIG"
 
-// RunLimit is the longest that one call of the waker or the janitor may take, and one that the loop of the clean-up,
-// the rights, the limits or the machine policy makes, also for the people and under their lock. So may one that writes or
-// tidies the audit log, whoever it is for. The other calls of the page have none.
+// RunLimit is the longest that one call may take of the waker, the janitor, the loops of the server and its audit log,
+// one about the people, and one of a change for the page. The other reads for the page end with their request.
 const RunLimit = 30 * time.Second
 
 // Cluster talks to the API server with one identity: a developer (namespace) or the admin.

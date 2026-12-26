@@ -29,7 +29,7 @@ func TestTheRepairGoesOnAfterPeopleThatHang(t *testing.T) {
 *) echo '{"items":[]}';;
 esac`)
 	k := kube.Cluster{Limit: 2 * time.Second}
-	w := &Writer{People: &people.Cache{}, Issuer: func() (string, error) { return "https://git.example", nil }}
+	w := &Writer{People: &people.Cache{K: k}, Issuer: func() (string, error) { return "https://git.example", nil }}
 	var n kube.Namespace
 	n.Metadata.Name, n.Metadata.Labels = "alpha", map[string]string{kube.PersonLabel: "somebody"}
 	for name, run := range map[string]func() string{

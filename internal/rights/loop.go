@@ -73,7 +73,7 @@ func (w *Writer) round(k kube.Cluster, now time.Time) []string {
 
 // keep puts right the bindings that say who may change, and removes the accounts of who may not sign in.
 func (w *Writer) keep(k kube.Cluster, envs []kube.Namespace, issuer string, now time.Time) (lines []string) {
-	d, err := w.People.Within(k.Limit).Read()
+	d, err := w.People.Read()
 	if err != nil {
 		return []string{err.Error()}
 	}
@@ -133,7 +133,7 @@ func (w *Writer) accounts(k kube.Cluster, d people.Directory, issuer string) (al
 	}
 	all = len(found) <= atOnce
 	// Under the lock that a key is made under, and by who is just read: they may have been approved meanwhile.
-	err = w.People.Within(k.Limit).Hold(context.Background(), people.Itself, func(d people.Directory) error {
+	err = w.People.Hold(context.Background(), people.Itself, func(d people.Directory) error {
 		if err := doubt(d, issuer); err != nil {
 			return err
 		}

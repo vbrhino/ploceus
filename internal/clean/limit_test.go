@@ -22,10 +22,10 @@ func TestTheCloserGoesOnAfterPeopleThatHang(t *testing.T) {
 *) exit 1;;
 esac`)
 	k := kube.Cluster{Limit: 2 * time.Second}
-	c := &Closer{People: &people.Cache{}, Issuer: func() (string, error) { return provider, nil }}
+	c := &Closer{People: &people.Cache{K: k}, Issuer: func() (string, error) { return provider, nil }}
 	var n kube.Namespace
 	n.Metadata.Name, n.Metadata.Labels = "alpha", map[string]string{kube.PersonLabel: "somebody"}
-	if err := c.left(k, []kube.Namespace{n}, map[string]bool{}); !kube.TimedOut(err) {
+	if err := c.left([]kube.Namespace{n}, map[string]bool{}); !kube.TimedOut(err) {
 		t.Error("before the lock:", err)
 	}
 	if _, err := c.Close(k, "alpha", people.Itself); !kube.TimedOut(err) {
@@ -81,7 +81,7 @@ esac`)
 			log := audit.New(io.Discard)
 			log.Limit = 2 * time.Second
 			k := kube.Cluster{Limit: 2 * time.Second}
-			c := &Closer{People: &people.Cache{}, Issuer: func() (string, error) { return provider, nil }, Log: log}
+			c := &Closer{People: &people.Cache{K: k}, Issuer: func() (string, error) { return provider, nil }, Log: log}
 			begun := time.Now()
 			closed, err := c.Close(k, "alpha", people.Itself)
 			if took := time.Since(begun); took > 15*time.Second {

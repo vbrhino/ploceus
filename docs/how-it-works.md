@@ -147,7 +147,7 @@ not on the list ──────────► approved          (a global ad
 
 Gone counts from the moment it is read, by the clock, so nothing has to run for it. The object is removed by a later first sign-in, at most 20 at a time and only as it was read. A request whose time can't be read is gone; a refusal whose date can't be read stays.
 
-Everything that is written about people goes through one lock, `changing` in `internal/people`, as the server is one process. Each holder asks Kubernetes several things, so it is a queue with rules:
+Everything that is written about people goes through one lock, `changing` in `internal/people`, as the server is one process. Each call of the server about the people, and each call of a change for the page, ends after 30 seconds, so one that hangs doesn't keep the lock; a change whose write ended so is answered with 504 and stays `asked` in the audit log. Not so for the write of a binding: no other one is written under that lock after it, the answer names what is left, and the loop writes it. Each holder asks Kubernetes several things, so it is a queue with rules:
 
 - A person, by their key, has one place: they hold the lock or are queued for it, and two more wait outside for at most 5 seconds. Over that the server answers 429 and has changed nothing; the audit log has what was asked of a route that it records, and that it failed. A laptop asks for one key at a time, so two terminals and a page stay under it.
 - What takes something away (a block, a refusal, the removal of a global admin, a drop or a demotion in a team, taking a share back) is queued ahead of the rest and has a place of its own, so it waits for the holder and for others that take something away. After four of them one of the rest goes.

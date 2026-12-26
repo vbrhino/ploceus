@@ -233,6 +233,8 @@ func (s *Service) newSession(ctx context.Context, in inSession) (Session, error)
 		return Session{}, firstAdmin(who, settings.Issuer)
 	case errors.Is(err, people.ErrBusy):
 		return Session{}, tooMany
+	case isUnanswered(err):
+		return Session{}, err
 	case errors.Is(err, people.ErrNoAdmin):
 		return Session{}, noAdmin(settings.Issuer)
 	case errors.Is(err, people.ErrFull):
@@ -256,6 +258,9 @@ func (s *Service) openSession(ctx context.Context, who login.Identity) (string, 
 	// Whether it is a request is decided on what was just read, never on the directory that is kept.
 	token, err := s.People.NewSession(ctx, who.Issuer, who.Subject, who.Login, false, time.Now())
 	if !errors.Is(err, people.ErrRequest) {
+		if !inTime(err) {
+			err = notAnswered(err)
+		}
 		return token, err
 	}
 	var log Log = noLog{}
@@ -270,7 +275,10 @@ func (s *Service) openSession(ctx context.Context, who login.Identity) (string, 
 	}
 	token, err = s.People.NewSession(ctx, who.Issuer, who.Subject, who.Login, true, time.Now())
 	e.Outcome = "done"
-	if err != nil {
+	switch {
+	case !inTime(err):
+		e.Outcome, err = "asked", notAnswered(err)
+	case err != nil:
 		e.Outcome = "failed"
 	}
 	log.End(begun, e)
@@ -302,6 +310,12 @@ func (s *Service) signOut(ctx context.Context, _ None) (Ended, error) {
 	left, err := keyStays("Your key for Kubernetes works for an hour at most; an admin can end it", s.People.SignOut(ctx, a.token, time.Now()))
 	if errors.Is(err, people.ErrBusy) {
 		return Ended{}, tooMany
+	}
+	if isUnanswered(err) {
+		return Ended{}, err
+	}
+	if !inTime(err) {
+		return Ended{}, notAnswered(err)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "a session can't be ended:", err)

@@ -50,7 +50,7 @@ func Run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return serve(ctx, doorsOf(pages), log, service.Closer(), service.Rights(), &limits.Writer{People: service.People.Within(kube.RunLimit)}, around, 2*time.Second)
+	return serve(ctx, doorsOf(pages), log, service.Closer(), service.Rights(), &limits.Writer{People: service.People}, around, 2*time.Second)
 }
 
 // podRange is that of the cluster, as the chart gives it; none without it.
@@ -75,8 +75,8 @@ func handler(service *api.Service, pods netip.Prefix) (http.Handler, error) {
 func service(log *audit.Log) (*api.Service, error) {
 	k, err := kube.Admin()
 	// The server has no right to the trial create by which the cluster tells its time.
-	k.Steady, k.OwnClock = true, true
-	return &api.Service{Audit: log, Login: login.Mounted, People: &people.Cache{K: k}, Cluster: func() (string, string, error) {
+	k.Steady, k.OwnClock, k.Limit = true, true, kube.RunLimit
+	return &api.Service{Audit: log, Limit: k.Limit, Login: login.Mounted, People: &people.Cache{K: k}, Cluster: func() (string, string, error) {
 		return cluster(os.Getenv("PLOCEUS_CLUSTER_ADDRESS"), authorityFile)
 	}}, err
 }

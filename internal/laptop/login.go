@@ -310,7 +310,10 @@ func openBrowser(address string) {
 
 // Logout ends the session, here first: what is kept says that it is leaving before the server is asked, and goes also
 // when the server can't be reached.
-func Logout(out io.Writer) error {
+func Logout(out io.Writer) error { return logout(out, keyWait) }
+
+// logout waits that long for the server.
+func logout(out io.Writer, wait time.Duration) error {
 	dir, err := filepath.Abs(config.Home())
 	if err != nil {
 		return err
@@ -341,7 +344,7 @@ func Logout(out io.Writer) error {
 			return err
 		}
 		var answer struct{ Left []string }
-		ctx, cancel := context.WithTimeout(context.Background(), keyWait)
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
 		defer cancel()
 		forward, err := reachServer(ctx, s.Server, "")
 		if err == nil {
@@ -357,10 +360,20 @@ func Logout(out io.Writer) error {
 		case errors.As(err, &no) && no.status == http.StatusUnauthorized && !s.Renew.IsZero() && time.Now().Before(ends):
 			return fmt.Errorf("signed out here; the session was over already, so your key for Kubernetes isn't ended: it can work until %s", clock(ends))
 		case errors.As(err, &no) && no.status == http.StatusUnauthorized: // over already
-		case errors.As(err, &no):
+		case errors.As(err, &no) && no.status != http.StatusGatewayTimeout: // which is no answer of the cluster
 			return fmt.Errorf("signed out here; the server said %q, so the session ends there by itself at %s", no.said, clock(s.Until))
 		case err != nil:
-			return fmt.Errorf("signed out here; the server couldn't be reached, so the session ends there by itself at %s (%w)", clock(s.Until), err)
+			// The server may have ended the session and not the key, and asked again it doesn't get to that. It can take
+			// longer than this waits, so what ends the key is said here.
+			still := ""
+			if key, _, _ := strings.Cut(session, "."); people.IsKey(key) && !s.Renew.IsZero() && time.Now().Before(ends) {
+				still = fmt.Sprintf("; your key for Kubernetes may not be ended: it can work until %s, and an admin can end it: kubectl -n %s delete serviceaccount %s",
+					clock(ends), people.Namespace, people.AccountOf(key))
+			}
+			if no.status != 0 || errors.Is(err, context.DeadlineExceeded) {
+				return fmt.Errorf("signed out here; the server didn't answer in time, so the session ends there by itself at %s at the latest%s", clock(s.Until), still)
+			}
+			return fmt.Errorf("signed out here; the server couldn't be reached, so the session ends there by itself at %s%s (%w)", clock(s.Until), still, err)
 		}
 		if len(answer.Left) > 0 {
 			for _, line := range answer.Left {

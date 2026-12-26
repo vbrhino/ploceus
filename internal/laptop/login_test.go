@@ -712,6 +712,41 @@ func TestALogoutDuringARenewal(t *testing.T) {
 	}
 }
 
+// Catches: a logout that gives up before the server answers, or that the cluster didn't answer, and leaves a key good
+// without saying how to end it, and one that prints the session.
+func TestALogoutWithoutAnAnswerSaysHowToEndTheKey(t *testing.T) {
+	server, dir, _ := loginWorld(t)
+	person := strings.Repeat("ab", 10)
+	renew := time.Now().Add(time.Hour)
+	says := func(wait time.Duration, begin string) {
+		t.Helper()
+		keep(t, dir, signedIn{Session: person + ".SECRET-MARK", Until: renew, Renew: renew})
+		want := "it can work until " + clock(renew.Add(keyMargin)) + ", and an admin can end it: kubectl -n ploceus-people delete serviceaccount person-" + person
+		got := fmt.Sprint(logout(io.Discard, wait))
+		if !strings.HasPrefix(got, "signed out here; "+begin) || !strings.Contains(got, want) || strings.Contains(got, "SECRET-MARK") {
+			t.Error(got)
+		}
+		if _, err := os.Stat(filepath.Join(dir, loginFile)); !os.IsNotExist(err) {
+			t.Error("the sign-in stays", err)
+		}
+	}
+	server.status["signout"] = http.StatusGatewayTimeout
+	says(keyWait, "the server didn't answer in time")
+	delete(server.status, "signout")
+	server.holdEnd, server.held = make(chan struct{}), make(chan struct{}, 1)
+	says(3*time.Second, "the server didn't answer in time") // enough to get to the server
+	select {
+	case <-server.held:
+	default:
+		t.Error("the server wasn't asked")
+	}
+	close(server.holdEnd)
+	if err := os.WriteFile(filepath.Join(os.Getenv("FAKE_DIR"), "no-forward"), []byte("no route to host"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	says(keyWait, "the server couldn't be reached")
+}
+
 // Catches: a session that others can read, also in a file or folder that was there with more.
 func TestTheFilesAreForTheirOwner(t *testing.T) {
 	server, dir, _ := loginWorld(t)

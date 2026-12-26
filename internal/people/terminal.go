@@ -188,12 +188,15 @@ func RemoveAccount(k kube.Cluster, account string) error {
 	return removeAccount(k.In(Namespace), account)
 }
 
-// removeAccount tries twice. One that isn't there is done.
+// removeAccount tries twice, once when the call got no answer in time. One that isn't there is done.
 func removeAccount(k kube.Cluster, name string) (err error) {
 	for range 2 {
 		_, err = k.Run(nil, "delete", "--raw", "/api/v1/namespaces/"+Namespace+"/serviceaccounts/"+name)
 		if err == nil || strings.Contains(err.Error(), "(NotFound)") {
 			return nil
+		}
+		if kube.TimedOut(err) {
+			break
 		}
 	}
 	return err

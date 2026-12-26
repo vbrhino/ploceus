@@ -461,7 +461,7 @@ On the page of the server, global admins and team admins read it behind "Log", n
 
 - An entry has no team when there is none: about an environment from before, a first request, somebody who picked no team, somebody who is approved, who can be in several, and the entry that counts refusals.
 - The name is the one somebody signed in with. An entry that says `(not checked)` holds a name that nobody checked, on the page too.
-- When the log can't be written, the server changes nothing and says why. An entry that stays on `asked` is a change that the server didn't see the end of, or didn't start because the log gave no answer in time.
+- When the log can't be written, the server changes nothing and says why. An entry that stays on `asked` is a change that the server didn't see the end of, or didn't start because the log gave no answer in time. So does a change whose write to the cluster got no answer within 30 seconds: the page reads "the cluster didn't answer in time; the change may have arrived, so look before you ask again".
 - It outlives the environment. It keeps at least the last 7500 entries, unless they are old: once a day, a part of the log whose newest entry is older than 90 days is emptied.
 - After 100 refused changes within an hour, one entry counts the rest.
 - A change that is refused for too many requests at once is `failed`, and takes one entry an hour for each person: further ones within the hour aren't kept.
@@ -828,7 +828,7 @@ The command prints a short code, such as `K7QX-2MPA`, and the page asks you to t
 - Until the server has an address, the way to it is still the file of `ploceus server invite`, and it has to be good at each renewal: it lasts 30 days.
 - The server writes about people one change at a time, and lets only a few requests of one person wait for that: enough for two terminals and a page at once. More are answered with "too many of your requests are being worked on; try again in a moment", which `ploceus` does by itself a few times.
 - You have one account, `person-<key>`, for all your machines. A logout on one ends the keys of all of them within about ten seconds; run `ploceus login` on the others, which needs no browser while their session lasts.
-- Without a network, `ploceus logout` removes the session from your machine, and the server ends it by itself at the time that it prints. A logout that was stopped before it ended is run again: meanwhile nothing counts as signed in.
+- Without a network, `ploceus logout` removes the session from your machine, and the server ends it by itself at the time that it prints. The same when the server doesn't answer in time. A key that you had can still work then: `logout` says until when, and what an admin runs to end it. A logout that was stopped before it ended is run again: meanwhile nothing counts as signed in.
 - When the server says that the session was over already, a key that you had can still work; `logout` says until when.
 - A connection that is open, such as `kubectl logs -f` or a port-forward, goes on until it ends, also after a logout or a block.
 - What is kept is in the folder of the credentials: `login.json`, with the session, the key, the cluster and the address of the server, and `login_key.yaml`, which holds no secret. While a deploy runs there is also its folder `deploy-key-…`, with [the key for its commands](#with-which-key).

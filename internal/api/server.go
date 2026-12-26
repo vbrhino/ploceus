@@ -104,9 +104,9 @@ func notForTeam(e catalog.Entry, ns, team string) error {
 	return nil
 }
 
-// teamOf reads the team of an environment anew: a kept answer can be of before it changed.
-func (s *Service) teamOf(ctx context.Context, ns string) (string, error) {
-	n, err := s.namespace(ctx, ns)
+// teamOf reads the team of an environment anew, with the cluster of a change: a kept answer can be of before it changed.
+func teamOf(k kube.Cluster, ns string) (string, error) {
+	n, err := namespaceIn(k, ns)
 	if err != nil {
 		return "", err
 	}
@@ -261,7 +261,7 @@ func (s *Service) deployHere(ctx context.Context, in inDeploy) (Started, error) 
 		return Started{}, Problem{http.StatusConflict, problem.Error()}
 	}
 	// Like the rest of the change, it goes on when the page is closed.
-	team, err := s.teamOf(context.WithoutCancel(ctx), in.NS)
+	team, err := teamOf(k, in.NS)
 	if err != nil {
 		return Started{}, err
 	}
@@ -336,6 +336,9 @@ func (s *Service) turn(ctx context.Context, places *recent) (func(), error) {
 func (s *Service) keeper() (kube.Cluster, error) {
 	k, err := kube.Admin()
 	k.Steady, k.OwnClock = true, true
+	if s.Laptop == nil {
+		k.Limit = s.Limit
+	}
 	return k, err
 }
 
@@ -393,11 +396,15 @@ func (s *Service) isEnvironment(ctx context.Context, ns string) (where, error) {
 
 // namespace reads one; a name that there is none with gives an empty one.
 func (s *Service) namespace(ctx context.Context, ns string) (kube.Namespace, error) {
-	var n kube.Namespace
 	k, err := s.admin(ctx)
 	if err != nil {
-		return n, err
+		return kube.Namespace{}, err
 	}
+	return namespaceIn(k, ns)
+}
+
+func namespaceIn(k kube.Cluster, ns string) (kube.Namespace, error) {
+	var n kube.Namespace
 	if err := k.Get(&n, "namespace", ns); err != nil && !strings.Contains(err.Error(), "NotFound") {
 		return kube.Namespace{}, err
 	}
@@ -444,6 +451,9 @@ func (s *Service) developer(ctx context.Context, ns string) (kube.Cluster, error
 func (s *Service) changer(ns string) (kube.Cluster, error) {
 	k, err := kube.Developer(ns)
 	k.Steady, k.OwnClock = s.Laptop == nil, s.Laptop == nil
+	if s.Laptop == nil {
+		k.Limit = s.Limit
+	}
 	return k, err
 }
 

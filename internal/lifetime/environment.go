@@ -275,13 +275,20 @@ func settle(out io.Writer, k kube.Cluster, doc []byte, ns, owner string, p Polic
 		}
 	}
 	if len(config.Current.Variables) > 0 {
-		// The last limit on a request wins: the one of the server would cut the wait off.
-		if _, err := k.In(ns).Run(nil, "wait", "--for=condition=Ready", "externalsecret/ploceus-variables", "--timeout=150s", "--request-timeout=160s"); err != nil {
+		// The last limit on a request wins: the one of the server would cut the wait off. So would a limit on the call.
+		waiting := k.In(ns)
+		if waiting.Limit > 0 {
+			waiting.Limit = variablesWait
+		}
+		if _, err := waiting.Run(nil, "wait", "--for=condition=Ready", "externalsecret/ploceus-variables", "--timeout=150s", "--request-timeout=160s"); err != nil {
 			return fmt.Errorf("vault variables did not arrive: %w", err)
 		}
 	}
 	return finish(out, k, ns, owner, p, keys)
 }
+
+// variablesWait is the limit on the call that waits for the variables: a little above what it waits itself.
+var variablesWait = 170 * time.Second
 
 // apply repeats what is refused for want of a right: the server gets its rights in a new environment from the template
 // itself, and they arrive a moment later.
