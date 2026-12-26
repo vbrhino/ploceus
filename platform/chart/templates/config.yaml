@@ -25,6 +25,15 @@ data:
   PLOCEUS_REGISTRY_CA: /etc/ploceus-config/registry-ca.pem # in ploceus-config, which the pods of deploys mount too
   {{- end }}
 ---
+# No environment may be able to take the address of the page, nor stand below it.
+{{- $address := (.Values.login | default dict).address | default "" }}
+{{- if $address }}
+{{- $host := (urlParse $address).hostname | lower | trimSuffix "." }}
+{{- $below := printf ".%s" .Values.domain }}
+{{- if or (eq $host .Values.domain) (hasSuffix (printf ".%s" $host) .Values.domain) (and (hasSuffix $below $host) (contains "-" (trimSuffix $below $host))) }}
+{{- fail (printf "login.address: an environment could have %s, or has its addresses below it; give the page an address outside %s, or one below it without a dash, such as ui.%s" $host .Values.domain .Values.domain) }}
+{{- end }}
+{{- end }}
 # How people sign in, for the server. The client secret is no value: whoever installs makes the Secret ploceus-login.
 apiVersion: v1
 kind: ConfigMap

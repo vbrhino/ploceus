@@ -64,11 +64,46 @@ func Create(out io.Writer, ns, owner string, own map[string]string) error {
 	if err != nil {
 		return err
 	}
+	if existing.Metadata.Name == "" { // there is none yet
+		if err := tellApart(k, ns); err != nil {
+			return err
+		}
+	}
 	keys := writeCredentials
 	if person {
 		keys = nil
 	}
 	return settle(out, k, append(namespace, rest...), ns, owner, p, keys)
+}
+
+// Clash refuses a new environment whose name ends on a dash and the name of another one, or the reverse: a host
+// ending on the longer one ends on the shorter one too, so it could be of either.
+type Clash struct{ New, Other string }
+
+func (c Clash) Error() string {
+	return fmt.Sprintf("environment %q can't be made beside environment %q: one name ends the other, so an address can't tell them apart; pick another name", c.New, c.Other)
+}
+
+// clashes gives the environment that a new one with this name can't be told apart from, or "".
+func clashes(ns string, existing []kube.Namespace) string {
+	for _, n := range existing {
+		if other := n.Metadata.Name; strings.HasSuffix(ns, "-"+other) || strings.HasSuffix(other, "-"+ns) {
+			return other
+		}
+	}
+	return ""
+}
+
+// tellApart says whether an environment that isn't there may be made: not when the others can't be read.
+func tellApart(k kube.Cluster, ns string) error {
+	all, err := k.Environments()
+	if err != nil {
+		return err
+	}
+	if other := clashes(ns, all); other != "" {
+		return Clash{ns, other}
+	}
+	return nil
 }
 
 // followPolicy takes away the times of an environment that aren't given again: an apply leaves what the server wrote.
@@ -122,6 +157,9 @@ func Claim(k kube.Cluster, ns string, h Holder, room func() error) (kube.Namespa
 		case err == nil:
 			return n, mayFinish(n, ns, h)
 		case !strings.Contains(err.Error(), "NotFound"):
+			return n, err
+		}
+		if err := tellApart(k, ns); err != nil {
 			return n, err
 		}
 		if err := room(); err != nil {

@@ -1,6 +1,6 @@
 # What may be made in an environment with a person: every key there belongs to a pod, nobody from outside gets rights in
-# it, and the secret store gives only what the settings name. A closed environment stays as it is, and a Service of any
-# environment reaches no further than its environment. The API server itself refuses the rest.
+# it, and the secret store gives only what the settings name. A closed environment stays as it is, and a Service or an
+# Ingress of any environment reaches no further than its environment. The API server itself refuses the rest.
 
 # Holds nothing. The server asks here for what the policies refuse, before there is any environment to ask it in.
 apiVersion: v1
@@ -19,6 +19,7 @@ rules:
   - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], resourceNames: [ploceus-server], verbs: [delete]}
   - {apiGroups: [external-secrets.io], resources: [externalsecrets], verbs: [create]}
   - {apiGroups: [""], resources: [services], verbs: [create]}
+  - {apiGroups: [networking.k8s.io], resources: [ingresses], verbs: [create]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -227,6 +228,68 @@ kind: ValidatingAdmissionPolicyBinding
 metadata: {name: ploceus-services-probe}
 spec:
   policyName: ploceus-services
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: ploceus-probe}
+---
+# Traefik sends a request to who names its host, so an Ingress of an environment names only hosts of its own: one label
+# that ends on its name. The rest of the route is kept as narrow. It holds for everybody, so also without a person.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: ploceus-ingresses}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules: [{apiGroups: [networking.k8s.io], apiVersions: [v1], resources: [ingresses], operations: [CREATE, UPDATE]}]
+  variables:
+    # A controller takes its finalizer off with an update, without which the environment of an older one could not be
+    # deleted: one that leaves the spec and what Traefik reads as they were always passes.
+    - name: same
+      expression: >-
+        request.operation == "UPDATE" && object.spec == oldObject.spec
+        && object.metadata.?annotations.orValue({}).all(k, !k.startsWith("traefik.ingress.kubernetes.io/") || k in oldObject.metadata.?annotations.orValue({}) && oldObject.metadata.annotations[k] == object.metadata.annotations[k])
+        && oldObject.metadata.?annotations.orValue({}).all(k, !k.startsWith("traefik.ingress.kubernetes.io/") || k in object.metadata.?annotations.orValue({}))
+    # What a host of this environment ends on. Compared as text: in a regular expression the dots would match anything.
+    - name: ending
+      expression: >-
+        "-" + request.namespace + "." + {{ .Values.domain | toJson }}
+  validations:
+    - expression: >-
+        variables.same || !has(object.spec.defaultBackend)
+      message: "an Ingress in an environment has no defaultBackend, which answers for every host; give it a rule whose host is <name>-<environment>.<domain>"
+    - expression: >-
+        variables.same || object.spec.?rules.orValue([]).all(r, r.?host.orValue("").endsWith(variables.ending) && r.?host.orValue("").substring(0, r.?host.orValue("").size() - variables.ending.size()).matches("^[a-z0-9-]+$"))
+      message: "every rule of an Ingress in an environment has a host of its own: it is <name>-<environment>.<domain>, with a name of a-z, 0-9 and -; the annotation ploceus.dev/generate-host: \"true\" fills it in"
+    - expression: >-
+        variables.same || object.spec.?tls.orValue([]).all(t, t.?hosts.orValue([]).size() > 0 && t.?hosts.orValue([]).all(h, h.endsWith(variables.ending) && h.substring(0, h.size() - variables.ending.size()).matches("^[a-z0-9-]+$")))
+      message: "every entry of tls names hosts of this environment, written out: each is <name>-<environment>.<domain>, with a name of a-z, 0-9 and -"
+    # The others can widen the route, win from another one or go through an object elsewhere.
+    - expression: >-
+        variables.same || object.metadata.?annotations.orValue({}).all(k, !k.startsWith("traefik.ingress.kubernetes.io/")
+        || k == "traefik.ingress.kubernetes.io/router.entrypoints" && object.metadata.annotations[k] in ["web", "websecure", "web,websecure", "websecure,web"]
+        || k == "traefik.ingress.kubernetes.io/router.tls" && object.metadata.annotations[k] in ["true", "false"])
+      message: "of the annotations of Traefik an Ingress in an environment has only router.entrypoints, with web, websecure or web,websecure, and router.tls, with true or false; leave out the others"
+    # A backtick would end the rule that Traefik writes of a path.
+    - expression: >-
+        variables.same || object.spec.?rules.orValue([]).all(r, r.?http.?paths.orValue([]).all(p, p.?path.orValue("/").matches("^/[A-Za-z0-9._~/-]*$")))
+      message: "a path of an Ingress in an environment starts with / and holds only letters, digits and . _ ~ / -"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-ingresses}
+spec:
+  policyName: ploceus-ingresses
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions: [{key: ploceus.dev/env, operator: Exists}]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-ingresses-probe}
+spec:
+  policyName: ploceus-ingresses
   validationActions: [Deny]
   matchResources:
     namespaceSelector:

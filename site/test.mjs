@@ -2040,4 +2040,7 @@ assert(named.includes("waiting") && /id="asking"[^>]*data-panel="waiting"/.test(
 assert(named.indexOf("settings") === named.indexOf("teams") + 1 && /id="setting"[^>]*data-panel="settings"[^>]*hidden/.test(html), html);
 assert(named.includes("teams") && /id="teaming"[^>]*data-panel="teams"[^>]*hidden/.test(html), html);
 assert(named.includes("log") && /id="logging"[^>]*data-panel="log"[^>]*hidden/.test(html), html);
+// Catches: a demo that makes an environment whose name ends another one, or refuses one that only ends like another.
+const make = async (name, body) => (await fetch("/api/environments/" + name, { method: "POST", body: JSON.stringify({ action: "create", ...body }) })).ok;
+assert.deepEqual([await make("dev", { owner: "sam" }), await make("x-sam-dev", { team: "blue" }), await make("samdev", { owner: "sam" }), await make("sam-dev", { owner: "sam" })], [false, false, true, true]);
 console.log(`ok: ${calls} calls, ${actions.size} actions (${[...actions].join(", ")})`);

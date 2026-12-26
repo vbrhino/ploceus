@@ -280,6 +280,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"probe: rbac.authorization.k8s.io|rolebindings|ploceus-server|delete",
 		"probe: |serviceaccounts/token|default|create",
 		"probe: |services||create",
+		"probe: networking.k8s.io|ingresses||create",
 		"probe-closed: |configmaps||create",
 		"server-jobs: batch|jobs||get,list,create,patch,delete",
 		"server-jobs: |pods||get,list",
@@ -582,6 +583,12 @@ func TestThePolicyFencesTheServer(t *testing.T) {
 			"ploceus-services-probe": `{"matchResources":{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-probe"}}},` +
 				`"policyName":"ploceus-services","validationActions":["Deny"]}`,
 		}},
+		"ploceus-ingresses": {"environments.yaml", `[{"apiGroups":["networking.k8s.io"],"apiVersions":["v1"],"operations":["CREATE","UPDATE"],"resources":["ingresses"]}]`, "null", nil, map[string]string{
+			"ploceus-ingresses": `{"matchResources":{"namespaceSelector":{"matchExpressions":[{"key":"ploceus.dev/env","operator":"Exists"}]}},` +
+				`"policyName":"ploceus-ingresses","validationActions":["Deny"]}`,
+			"ploceus-ingresses-probe": `{"matchResources":{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-probe"}}},` +
+				`"policyName":"ploceus-ingresses","validationActions":["Deny"]}`,
+		}},
 	}
 	var awaited, installed, named []string
 	for _, f := range fences {
@@ -702,6 +709,50 @@ func TestTheRulesOfServices(t *testing.T) {
 	want := []string{
 		`object.spec.?externalIPs.orValue([]).all(ip, request.operation == "UPDATE" && ip in oldObject.spec.?externalIPs.orValue([])) | a Service in an environment has no externalIPs` + instead,
 		`object.spec.type in ["ClusterIP", "ExternalName"] || request.operation == "UPDATE" && object.spec.type == oldObject.spec.type | a Service in an environment is of type ClusterIP or ExternalName` + instead,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%s", strings.Join(got, "\n"))
+	}
+}
+
+// Catches: an Ingress policy that lets a foreign host, a route without one or a wider one through, on making one or
+// changing one that is there, or that refuses the update with which a controller takes its finalizer off an older one.
+func TestTheRulesOfIngresses(t *testing.T) {
+	var spec struct {
+		Variables, Validations []struct{ Name, Expression, Message string }
+	}
+	raw, _ := json.Marshal(platform(t, "environments.yaml")["ValidatingAdmissionPolicy ploceus-ingresses"].Spec)
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, v := range spec.Variables {
+		got = append(got, v.Name+" = "+v.Expression)
+	}
+	for _, v := range spec.Validations {
+		got = append(got, v.Expression+" | "+v.Message)
+	}
+	const (
+		traefik = `traefik.ingress.kubernetes.io/`
+		now     = `object.metadata.?annotations.orValue({})`
+		before  = `oldObject.metadata.?annotations.orValue({})`
+		hosts   = `is <name>-<environment>.<domain>, with a name of a-z, 0-9 and -; the annotation ploceus.dev/generate-host: "true" fills it in`
+		host    = `r.?host.orValue("")`
+	)
+	want := []string{
+		`same = request.operation == "UPDATE" && object.spec == oldObject.spec && ` +
+			now + `.all(k, !k.startsWith("` + traefik + `") || k in ` + before + ` && oldObject.metadata.annotations[k] == object.metadata.annotations[k]) && ` +
+			before + `.all(k, !k.startsWith("` + traefik + `") || k in ` + now + `)`,
+		`ending = "-" + request.namespace + "." + {{ .Values.domain | toJson }}`,
+		`variables.same || !has(object.spec.defaultBackend) | an Ingress in an environment has no defaultBackend, which answers for every host; give it a rule whose host is <name>-<environment>.<domain>`,
+		`variables.same || object.spec.?rules.orValue([]).all(r, ` + host + `.endsWith(variables.ending) && ` + host + `.substring(0, ` + host +
+			`.size() - variables.ending.size()).matches("^[a-z0-9-]+$")) | every rule of an Ingress in an environment has a host of its own: it ` + hosts,
+		`variables.same || object.spec.?tls.orValue([]).all(t, t.?hosts.orValue([]).size() > 0 && t.?hosts.orValue([]).all(h, ` + `h.endsWith(variables.ending) && h.substring(0, h.size() - variables.ending.size()).matches("^[a-z0-9-]+$")` +
+			`)) | every entry of tls names hosts of this environment, written out: each is <name>-<environment>.<domain>, with a name of a-z, 0-9 and -`,
+		`variables.same || ` + now + `.all(k, !k.startsWith("` + traefik + `") || k == "` + traefik +
+			`router.entrypoints" && object.metadata.annotations[k] in ["web", "websecure", "web,websecure", "websecure,web"] || k == "` + traefik +
+			`router.tls" && object.metadata.annotations[k] in ["true", "false"]) | of the annotations of Traefik an Ingress in an environment has only router.entrypoints, with web, websecure or web,websecure, and router.tls, with true or false; leave out the others`,
+		`variables.same || object.spec.?rules.orValue([]).all(r, r.?http.?paths.orValue([]).all(p, p.?path.orValue("/").matches("^/[A-Za-z0-9._~/-]*$"))) | a path of an Ingress in an environment starts with / and holds only letters, digits and . _ ~ / -`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("%s", strings.Join(got, "\n"))

@@ -1,6 +1,7 @@
 package lifetime
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ func server(t *testing.T, namespace, refused, reason string) (calls, applied fun
 	script := `#!/bin/sh
 cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
+  *"get -o json namespaces "*) echo '{"items":[]}';;
   *"get -o json namespace "*) ` + namespace + `;;
   *"get -o json configmap ploceus-policy"*) echo '{"data":{}}';;
   *"apply -f -"*) cat > applied; echo x >> applies; [ $(grep -c x applies) -gt ` + refused + ` ] || { echo '` + reason + `' >&2; exit 1; };;
@@ -165,6 +167,7 @@ func TestClaim(t *testing.T) {
 				script := `#!/bin/sh
 cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
+  *"get -o json namespaces "*) echo '{"items":[]}';;
   *"get -o json namespace "*) [ ! -f broken ] || { echo 'Unable to connect to the server' >&2; exit 1; }; [ -f there ] && cat there || { echo 'Error from server (NotFound): namespaces "alpha" not found' >&2; exit 1; };;
   *"create -f -"*) cat > made; if [ -f later ]; then mv later there; fi; [ ! -f there ] || { echo 'Error from server (AlreadyExists): namespaces "alpha" already exists' >&2; exit 1; };;
 esac`
@@ -266,3 +269,104 @@ func TestOnlyAnEnvironmentWithoutAPersonGetsTheAccountDeveloper(t *testing.T) {
 }
 
 func anyRoom() error { return nil }
+
+// Catches: a pair whose addresses can't be told apart, in one direction only, or a name that merely ends like another.
+func TestTheNamesThatClash(t *testing.T) {
+	for _, c := range []struct{ new, there, want string }{
+		{"b", "a-b", "a-b"},
+		{"a-b", "b", "b"},
+		{"x-a-b", "a-b", "a-b"},
+		{"b", "ab", ""},
+		{"ab", "b", ""},
+		{"a-b", "a", ""},
+		{"alpha", "alpha", ""}, // the same one, which is made again
+	} {
+		var there kube.Namespace
+		there.Metadata.Name = c.there
+		if got := clashes(c.new, []kube.Namespace{made(), there}); got != c.want {
+			t.Errorf("%s beside %s: %q", c.new, c.there, got)
+		}
+	}
+}
+
+// Catches: a pair that is made by Claim or Create, also when the other one came between two tries; something written
+// before the refusal; the room of a team asked first; a list that can't be read taken for no other environments; and
+// an environment of a pair that can't be made again.
+func TestNoNewEnvironmentBesideOneItsNameClashesWith(t *testing.T) {
+	const there = `{"items":[{"metadata":{"name":"x-alpha","deletionTimestamp":"2030-01-01T00:00:00Z","labels":{"ploceus.dev/env":"true"}}}]}`
+	const ours = `{"metadata":{"name":"alpha","labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice","ploceus.dev/person":"k1","ploceus.dev/team":"blue"}}}`
+	for name, c := range map[string]struct {
+		ns, list string
+		late     bool   // the other one comes after the first look, and the Namespace of another is gone again
+		found    string // the Namespace itself, when it is there
+		want     string // the other one; "-": the list can't be read
+	}{
+		"shorter":     {"alpha", there, false, "", "x-alpha"},
+		"longer":      {"x-alpha", `{"items":[{"metadata":{"name":"alpha"}}]}`, false, "", "alpha"},
+		"second try":  {"alpha", there, true, "", "x-alpha"},
+		"no list":     {"alpha", "", false, "", "-"},
+		"made again":  {"alpha", there, false, ours, ""},
+		"nothing yet": {"alpha", `{"items":[]}`, false, "", ""},
+	} {
+		for _, how := range []string{"Claim", "Create"} {
+			if how == "Create" && c.late {
+				continue
+			}
+			t.Run(name+" "+how, func(t *testing.T) {
+				calls, _, dir := server(t, absent, "0", "")
+				script := `#!/bin/sh
+cd "` + dir + `"; echo "$*" >> calls
+case "$*" in
+  *"get -o json namespaces "*) if [ -f late ]; then rm late; echo '{"items":[]}'; elif [ -f list ]; then cat list; else echo 'Unable to connect to the server' >&2; exit 1; fi;;
+  *"get -o json namespace "*) [ -f found ] && cat found || { echo 'Error from server (NotFound): not found' >&2; exit 1; };;
+  *"get -o json configmap ploceus-policy"*) echo '{"data":{}}';;
+  *"create -f -"*) cat >/dev/null; [ ! -f raced ] || { rm raced; echo 'Error from server (AlreadyExists): already exists' >&2; exit 1; };;
+  *) cat >/dev/null;;
+esac`
+				files := map[string]string{"kubectl": script, "list": c.list, "found": c.found}
+				if c.late {
+					files["late"], files["raced"] = "x", "x"
+				}
+				for file, text := range files {
+					if text == "" {
+						continue
+					}
+					if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				asked := 0
+				var err error
+				if how == "Claim" {
+					_, err = Claim(kube.Cluster{}, c.ns, Holder{Person: "k1", Team: "blue", Owner: "alice"}, func() error { asked++; return nil })
+				} else {
+					// What comes after the apply isn't what this is about.
+					err = Create(io.Discard, c.ns, "alice", nil)
+					if c.want == "" && strings.Contains(calls(), "apply -f -") {
+						err = nil
+					}
+				}
+				var clash Clash
+				switch {
+				case c.want == "" && err != nil:
+					t.Fatal(err, calls())
+				case c.want == "-" && (err == nil || !strings.Contains(err.Error(), "Unable to connect")):
+					t.Fatal(err)
+				case c.want != "" && c.want != "-" && (!errors.As(err, &clash) || clash.Other != c.want || !strings.Contains(err.Error(), `beside environment "`+c.want+`"`) || !strings.Contains(err.Error(), "pick another name")):
+					t.Fatal(err)
+				}
+				creates := 0
+				if how == "Claim" && c.found == "" && c.want == "" || c.late {
+					creates = 1
+				}
+				made := calls()
+				if got := strings.Count(made, "create -f -"); got != creates || how == "Claim" && asked != creates {
+					t.Errorf("%d creates, room asked %d: %s", got, asked, made)
+				}
+				if c.want != "" && strings.Contains(made, "apply") {
+					t.Errorf("written: %s", made)
+				}
+			})
+		}
+	}
+}

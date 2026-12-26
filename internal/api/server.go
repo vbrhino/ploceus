@@ -183,6 +183,10 @@ func (s *Service) createHere(ctx context.Context, in inCreate) (Output, error) {
 		n, err = lifetime.Claim(k, in.NS, lifetime.Holder{Person: a.who.Key, Team: in.Team, Owner: ownerName(d.People[a.who.Key].Login, a.who.Key),
 			Own: policy.Capped(d.Teams[in.Team].Limits.Times())},
 			func() error { return room(k, d, in.Team) })
+		// Whose the other one is, who asks may not see.
+		if clash := (lifetime.Clash{}); errors.As(err, &clash) {
+			return Problem{http.StatusConflict, "the name " + in.NS + " can't be told apart from another one in addresses; pick another one"}
+		}
 		// Of a name that is taken, only who may see what has it is told why.
 		if err != nil && n.Metadata.Name != "" {
 			who, row := a.who, a.route

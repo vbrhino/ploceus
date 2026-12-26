@@ -229,3 +229,15 @@ func TestANewEnvironmentNeedsATeamOrAnOwner(t *testing.T) {
 		}
 	}
 }
+
+// Catches: an environment whose addresses could be of another one, and an answer that names that other one, which who
+// asks may not see.
+func TestANameThatEndsAnotherIsRefusedWithoutNamingIt(t *testing.T) {
+	calls, made := making(t, blueList("bea", "approved", ""),
+		`*"get -o json namespaces -l ploceus.dev/env=true"*) echo '{"items":[{"metadata":{"name":"their-beta"}}]}';;`)
+	res := create(inBlue(), 20*time.Second)
+	if said := res.Body.String(); res.Code != 409 || !strings.Contains(said, "the name beta can't be told apart from another one in addresses; pick another one") ||
+		strings.Contains(said, "their") || made() != "" {
+		t.Errorf("%d %s, made %s, calls %s", res.Code, said, made(), calls())
+	}
+}

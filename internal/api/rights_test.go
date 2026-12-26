@@ -150,7 +150,7 @@ func world(t *testing.T, more ...string) (calls func() string) {
 	calls = cluster(t, append(more,
 		`*"get -o json namespace alpha"*) `+absent("namespaces", "alpha"),
 		`*"get -o json namespace beta"*) `+absent("namespaces", "beta"),
-		`*"get -o json namespaces -l"*) printf '{"items":['; cat "$PLOCEUS_HOME/alpha"; printf ,; cat "$PLOCEUS_HOME/beta"; printf ']}';;`,
+		`*"get -o json namespaces -l"*) printf '{"items":['; c=; for f in alpha beta; do [ ! -e "$PLOCEUS_HOME/$f" ] || { printf %s "$c"; cat "$PLOCEUS_HOME/$f"; c=,; }; done; printf ']}';;`,
 		`*"get -o json job `+jobID+`"*) `+absent("jobs.batch", "job"),
 		`*"get -o json job "*) echo 'Error from server (NotFound): jobs.batch not found' >&2; exit 1;;`,
 		`*"get -o json jobs -l"*) printf '{"items":['; cat "$PLOCEUS_HOME/job"; printf ']}';;`)...)

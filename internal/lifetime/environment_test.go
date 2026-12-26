@@ -19,7 +19,7 @@ func TestEnvCreateNeverTakesOver(t *testing.T) {
 		"api timeout":       {`echo "Unable to connect to the server: timeout" >&2; exit 1`, "timeout"},
 		"foreign namespace": {`echo '{"metadata":{"name":"alpha"}}'`, "not a Ploceus environment"},
 		"other owner":       {kubetest.Environment("bob"), "belongs to bob"},
-		"absent":            {`echo 'Error from server (NotFound): namespaces "alpha" not found' >&2; exit 1`, ""},
+		"absent":            {`case "$*" in *" namespaces "*) echo '{"items":[]}';; *) echo 'Error from server (NotFound): namespaces "alpha" not found' >&2; exit 1;; esac`, ""},
 		"own environment":   {kubetest.Environment("alice"), ""},
 		"being deleted":     {`echo '{"metadata":{"name":"alpha","deletionTimestamp":"2001-01-01T00:00:00Z","labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice"}}}'`, "still being deleted"},
 	} {

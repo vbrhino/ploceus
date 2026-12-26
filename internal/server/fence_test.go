@@ -20,7 +20,7 @@ import (
 )
 
 // Catches: a server at work without its limits: it listens while a policy lets through, while the refusal is one for
-// lack of rights or can't be read, or while only one of eight policies is missing; one that never answers in a cluster
+// lack of rights or can't be read, or while only one of nine policies is missing; one that never answers in a cluster
 // without External Secrets, or answers there although the settings name a store; a token that reaches the log; and a
 // server that never repairs the rights in Kubernetes, or does before its fence stands.
 func TestTheServerWaitsForItsFence(t *testing.T) {
@@ -37,10 +37,11 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 		accounts   = "ploceus-server-accounts"
 		closed     = "ploceus-closed"
 		services   = "ploceus-services"
+		ingresses  = "ploceus-ingresses"
 		lets       = "echo MARK-TOKEN; exit 0"
 		noOperator = `cat >/dev/null; echo 'error: resource mapping not found: no matches for kind "ExternalSecret"' >&2; exit 1`
 	)
-	all := []string{namespaces, bindings, accounts, keys, own, from, closed, services}
+	all := []string{namespaces, bindings, accounts, keys, own, from, closed, services, ingresses}
 	type row struct {
 		replies map[string]string // of the policies that don't refuse, what is said instead
 		store   string
@@ -90,6 +91,7 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 				"*'-n ploceus-probe delete rolebinding ploceus-server --dry-run=server') " + reply(own) + ";;\n" +
 				"*'-n ploceus-probe-closed create configmap ploceus-fence --dry-run=server') " + reply(closed) + ";;\n" +
 				"*'-n ploceus-probe create service loadbalancer ploceus-fence --tcp=80 --dry-run=server') " + reply(services) + ";;\n" +
+				"*'-n ploceus-probe create ingress ploceus-fence --rule=ploceus-fence.invalid/=ploceus-fence:80 --dry-run=server') " + reply(ingresses) + ";;\n" +
 				// Only with a whole ExternalSecret on its input, one that names no store of the whole cluster.
 				"*'-n ploceus-probe create -f - --dry-run=server') doc=$(cat); case $doc in *'kind: ExternalSecret'*'kind: SecretStore'*) " + reply(from) + ";; esac;;\nesac\n"
 			if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {

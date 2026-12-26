@@ -91,7 +91,7 @@ The registry is asked over TLS. For one with a certificate of an authority of it
 
 - `webhook-ca.pem` is the certificate of the authority that signed `webhook.pem`; for a self-signed one it is `webhook.pem` itself. `'not' failed` on `certificates.webhook.ca` or `registry.ca` means that the file doesn't start with `-----BEGIN CERTIFICATE-----`, or holds a private key.
 - Run `helm test` after the server is ready: one that isn't there looks as closed as one behind a policy.
-- The server answers only after the API server refused what each of its eight admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
+- The server answers only after the API server refused what each of its nine admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
 - When `ploceus policy set` made the ConfigMap `ploceus-policy` before the chart did, add `--take-ownership` (Helm 3.17 or later) to the upgrade: without it Helm refuses to touch the ConfigMap. Its settings stay.
 - Upgrade with the same command and the same file; environments go on meanwhile. Never uninstall to upgrade, and don't let Helm roll back or clean up after a failed run: both delete what people made.
 - After an upgrade from a version that didn't clean up by itself, the open environments of who is blocked or out of their team are cleaned up in the first round of the server. Unblock or put back before the upgrade whoever should keep theirs; afterwards an admin of the team [opens](#clean-up-an-environment) it.
@@ -116,6 +116,31 @@ The registry is asked over TLS. For one with a certificate of an authority of it
       | select(IN(.metadata.namespace; $ns[]))
       | select((.spec.externalIPs // [] | length) > 0 or (IN(.spec.type; "ClusterIP", "ExternalName") | not))
       | "\(.metadata.namespace) \(.metadata.name) \(.spec.type) \(.spec.externalIPs // [] | join(","))"'
+  ```
+- An Ingress that is already in an environment and that [the rule on hosts](#which-hosts-an-ingress-takes) would refuse stays as it is. As a cluster admin, with your `domain` for `dev.example`, this lists them:
+
+  ```bash
+  kubectl get ingresses -A -o json |
+    jq -r --arg d dev.example --argjson ns "$(kubectl get namespaces -l ploceus.dev/env -o json | jq -c '[.items[].metadata.name]')" '
+      def t: "traefik.ingress.kubernetes.io/";
+      .items[]
+      | select(IN(.metadata.namespace; $ns[]))
+      | "-\(.metadata.namespace).\($d)" as $end
+      | def own: . != null and endswith($end) and (rtrimstr($end) | test("^[a-z0-9-]+$"));
+        select(.spec.defaultBackend != null
+          or any(.spec.rules[]?; .host | own | not)
+          or any(.spec.tls[]?; (.hosts // [] | length) == 0 or any(.hosts[]?; own | not))
+          or any(.metadata.annotations // {} | to_entries[] | select(.key | startswith(t));
+            (.key == t + "router.entrypoints" and IN(.value; "web", "websecure", "web,websecure", "websecure,web")
+              or .key == t + "router.tls" and IN(.value; "true", "false")) | not)
+          or any(.spec.rules[]?.http.paths[]?; .path // "/" | test("^/[A-Za-z0-9._~/-]*$") | not))
+        | "\(.metadata.namespace) \(.metadata.name)"'
+  ```
+- Environments whose names can't be [told apart in addresses](#environments-of-a-person-and-a-team), one name ending on a dash and the other one, stay too, and each of such a pair can take addresses of the other. Deleting one of them solves it. This lists the pairs, the shorter name first:
+
+  ```bash
+  kubectl get namespaces -l ploceus.dev/env -o json |
+    jq -r '[.items[].metadata.name] as $all | $all[] as $a | $all[] as $b | select($b | endswith("-" + $a)) | "\($a) \($b)"'
   ```
 - `storage.class` can't change after the installation.
 - Without `environments.infraChart` the chart is `oci://registry.local:5000/demo/demo-infra`, that of the local registry.
@@ -268,6 +293,17 @@ ploceus env create demo --owner <its owner>
 A Service of an environment is of type `ClusterIP`, headless ones too, or `ExternalName`, and has no `externalIPs`: any other could take what is meant for another address in the cluster or on a node. The API server refuses the rest to everybody, cluster admins too, in every environment. `deploy` fails with what it says. To reach a service from outside, use an Ingress; from your machine, `ploceus connect`.
 
 One that was there before stays. It can be deleted, and changed as long as it gets no other type and no new address in `externalIPs`.
+
+## Which hosts an Ingress takes
+
+An Ingress in an environment names only hosts of that environment: `<name>-<environment>.<domain>`, with a name of `a-z`, `0-9` and `-`, so one label and no wildcard. `ploceus.dev/generate-host: "true"` [fills it in](#describe-a-repository); the name of the Ingress then has no dot. The address of the page, of the sign-in and of another environment can't be taken. The API server refuses the rest to everybody, cluster admins too, in every environment, and `deploy` fails with what it says:
+
+- every rule has such a host, and there is no `defaultBackend`;
+- every entry of `tls` names at least one host, and only such ones, written out: `generate-host` fills in only the hosts of rules;
+- of the annotations of Traefik there are only `router.entrypoints`, with `web`, `websecure` or `web,websecure`, and `router.tls`, with `true` or `false`;
+- a path starts with `/` and holds only letters, digits and `. _ ~ / -`.
+
+One that was there before stays. It can be deleted, and changed where the `spec` and the annotations of Traefik stay as they are; another change has to meet all of this.
 
 ## Work on your own machine
 
@@ -432,6 +468,7 @@ kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-e
 - Making one that exists finishes it for the same person and the same team, also after a new name at the provider. Anybody else is refused, also with the same name, and a global admin too. Person, team and times don't change by it.
 - One that was made by `ploceus env create`, or before environments had a person, belongs to nobody. On the server only global admins see and change it, and it doesn't make it again: a cluster admin does.
 - Of two who make the same name at once, one gets it.
+- No new environment has a name that ends on a dash and the name of another one, or the reverse: beside `b` there is no `a-b`, since a host ending on `-a-b.<domain>` ends on `-b.<domain>` too. `ab` beside `b` is fine. `ploceus env create` names the other one; the server only says to pick another name. One that exists is never refused for its name. A cluster admin and the server at the very same moment can still make such a pair; [the list](#install-with-the-chart) finds it.
 
 **Sharing.** The owner of an environment, or an admin of its team, lets somebody else of that team change it: "Share" in the menu of the environment, then choose them. "Take back" ends that.
 
@@ -685,6 +722,8 @@ login:
   address: https://ploceus.example      # where the page is, port included: the only place codes are sent to
   organisations: [my-org]               # optional: only active members of one of these
 ```
+
+No environment may be able to take the page's address: its host isn't the `domain` or a parent of it, and below the `domain` it has no dash, such as `ui.<domain>`. The chart refuses the rest.
 
 **On the local cluster** `local/up.sh` has set all this up with the stand-in. Run `ploceus ui --cluster`, open the page, and sign in as `alice`, number `1001`: the first global admin. Others sign in under a number of their own and wait, or are added with the number and the provider, as the stand-in is not asked for them:
 

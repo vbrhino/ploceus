@@ -236,7 +236,14 @@ const view = e => ({ closed: false, last: iso(e.last), infra: { chart: "", versi
   workloads: e.workloads.map(shown), repos: e.repos, deploys: Object.fromEntries(Object.entries(e.deploys).map(([name, d]) => [name, outcome(e, name, d)])), times: e.times, local: { on: e.linked, here: e.linked, ports: e.linked ? ports(e) : {} } });
 
 const actions = {
-  create: (env, { ns, owner }) => { if (envs[ns] && envs[ns].owner !== owner) throw new Error(`environment "${ns}" belongs to ${envs[ns].owner}`); touch(envs[ns] || newEnv(ns, owner)); },
+  create: (env, { ns, owner }) => {
+    if (envs[ns] && envs[ns].owner !== owner) throw new Error(`environment "${ns}" belongs to ${envs[ns].owner}`);
+    // A host ending on the longer name ends on the shorter one too, so it could be of either. The demo makes no such pair.
+    const other = Object.keys(envs).find(n => ns.endsWith("-" + n) || n.endsWith("-" + ns));
+    if (other) throw new Error(owner ? `environment "${ns}" can't be made beside environment "${other}": one name ends the other, so an address can't tell them apart; pick another name`
+      : `the name ${ns} can't be told apart from another one in addresses; pick another one`);
+    touch(envs[ns] || newEnv(ns, owner));
+  },
   persist: env => { touch(env); env.persistent = true; },
   unpersist: env => { touch(env); env.persistent = false; },
   extend: touch,

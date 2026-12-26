@@ -55,7 +55,7 @@ func TestTheNumberOfATeam(t *testing.T) {
 		// Waiting for the one that goes isn't enough here.
 		"far above":  {"member", `{"environments":1}`, ofBlue(going + "," + kept + "," + cleaned), 409, "it has 3, and its limit is 1; delete 2 first"},
 		"unreadable": {"", `no limit`, ofBlue(""), 409, "can't be read"},
-		"no list":    {"member", `{"environments":5}`, `*"get -o json namespaces -l"*) echo 'MARK' >&2; exit 1;;`, 503, "can't be counted"},
+		"no list":    {"member", `{"environments":5}`, `*"get -o json namespaces -l ploceus.dev/team"*) echo 'MARK' >&2; exit 1;;`, 503, "can't be counted"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls, made := making(t, limited(c.role, c.entry), c.list)
@@ -64,7 +64,7 @@ func TestTheNumberOfATeam(t *testing.T) {
 			if res.Code != c.code || !strings.Contains(res.Body.String(), c.said) || (made() == "") != (c.code != 200) || strings.Contains(res.Body.String(), "MARK") {
 				t.Errorf("%d %s, made %s", res.Code, res.Body, made())
 			}
-			if strings.Contains(asked, "namespaces -l") == (name == "no limit" || name == "unreadable") {
+			if strings.Contains(asked, "namespaces -l ploceus.dev/team") == (name == "no limit" || name == "unreadable") {
 				t.Errorf("calls %s", asked)
 			}
 		})

@@ -25,7 +25,7 @@ apps   fetch       6 first
 people people     38 turn
 people teams      34 turn
 server operate    51 turn
-rights rights     13 turn
+rights rights     17 turn
 rights leaving    12 turn
 server giving     3  turn
 jobs   jobs       32 turn
@@ -903,12 +903,58 @@ rights_in_kubernetes() {
   # Catches: a person whose Service takes what is meant for an address elsewhere, or opens a port on the node.
   is "in the environment of a person no Service reaches further than the environment" \
     "$(reaching --kubeconfig "$home/server_key.yaml" --token "$owned" -n "$mine")" "$reached"
+  # probe_ingress <annotations> <spec>
+  probe_ingress() { echo "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"Ingress\",\"metadata\":{\"name\":\"probe\",\"annotations\":{$1}},\"spec\":{$2}}"; }
+  backend='{"service":{"name":"plain","port":{"number":80}}}'
+  # to <host, or nothing> [path]: the rules of an Ingress with one rule.
+  to() { echo "\"rules\":[{${1:+\"host\":\"$1\",}\"http\":{\"paths\":[{\"path\":\"${2:-/}\",\"pathType\":\"Prefix\",\"backend\":$backend}]}}]"; }
+  # asked <annotations> <spec> <kubectl arguments>
+  asked() { local a=$1 s=$2; shift 2; probe_ingress "$a" "$s" | fenced "" ploceus-ingresses "$@" create -f - --dry-run=server; }
+  # hosted <environment> <another environment> <kubectl arguments>: a generated host and one of its own are taken; the
+  # page, the stand-in, a name below the page, a wildcard, a host of the other environment, no host, a default backend,
+  # TLS of another, two annotations of Traefik and a backtick in a path are not.
+  hosted() {
+    local env=$1 other=$2 d=ploceus.localhost own host t=traefik.ingress.kubernetes.io/router; shift 2
+    own=x-$env.$d
+    asked '"ploceus.dev/generate-host":"true"' "$(to "")" "$@"
+    asked "\"$t.entrypoints\":\"web\",\"$t.tls\":\"true\"" "$(to "$own"),\"tls\":[{\"hosts\":[\"$own\"]}]" "$@"
+    for host in "ui.$d" "login.$d" "a.ui.$d" "*.$d" "x-$other.$d" ""; do asked "" "$(to "$host")" "$@"; done
+    asked "" "$(to "$own"),\"defaultBackend\":$backend" "$@"
+    asked "" "$(to "$own"),\"tls\":[{\"hosts\":[\"ui.$d\"]}]" "$@"
+    asked "\"$t.pathmatcher\":\"PathRegexp\"" "$(to "$own")" "$@"
+    asked "\"$t.priority\":\"1000\"" "$(to "$own")" "$@"
+    asked "" "$(to "$own" '/a`b')" "$@"
+  }
+  local fenced_hosts="yes yes no no no no no no no no no no no "
+  # Catches: a person whose Ingress takes what is meant for the page, the sign-in or another environment.
+  is "in the environment of a person an Ingress takes only hosts of its own" \
+    "$(hosted "$mine" "$away" --kubeconfig "$home/server_key.yaml" --token "$owned" -n "$mine")" "$fenced_hosts"
+  # Catches: a rule that only holds where there is a person.
+  is "and without a person with the key of its file" "$(hosted "$ns" "$mine" --kubeconfig ".state/$ns.yaml" -n "$ns")" "$fenced_hosts"
+  # Catches: a pair of names whose addresses can't be told apart, or an answer of the server that names the other one.
+  is "no environment is made whose name ends that of another" \
+    "$($P env create "x-$mine" --owner alice 2>&1 | grep -c "beside environment \"$mine\"") $(making "$owners" "x-$mine" | tr -d '\n')$(kubectl get namespace "x-$mine" --ignore-not-found -o name)" \
+    "1 the name x-$mine can't be told apart from another one in addresses; pick another one 409"
   # One from before the rule, here from before its namespace was an environment, with a finalizer as a controller puts.
   local old=older-$R
   kubectl create namespace "$old" >/dev/null
   probe_service "$outward" | kubectl -n "$old" create -f - >/dev/null
   kubectl -n "$old" patch service probe --type=merge -p '{"metadata":{"finalizers":["e2e.invalid/hold"]}}' >/dev/null
+  probe_ingress "" "$(to older.invalid)" | kubectl -n "$old" create -f - >/dev/null
+  kubectl -n "$old" patch ingress probe --type=merge -p '{"metadata":{"finalizers":["e2e.invalid/hold"]}}' >/dev/null
   kubectl label namespace "$old" ploceus.dev/env=true >/dev/null
+  second() { fenced "" ploceus-ingresses -n "$old" patch ingress probe --type=json -p '[{"op":"add","path":"/spec/rules/-","value":{"host":"login.ploceus.localhost"}}]' --dry-run=server; }
+  older_ingress() {
+    local _
+    for _ in $(seq 30); do [ "$(second)" = "no " ] && break; sleep 1; done
+    second
+    fenced "" ploceus-ingresses -n "$old" label ingress probe probe=x
+    kubectl -n "$old" delete ingress probe --wait=false >/dev/null
+    fenced "" ploceus-ingresses -n "$old" patch ingress probe --type=merge -p '{"metadata":{"finalizers":null}}'
+    kubectl -n "$old" get ingress probe --ignore-not-found -o name
+  }
+  # Catches: a rule that keeps an older Ingress from being deleted, or that lets one take more than it has.
+  is "an older Ingress takes no second foreign host, is changed otherwise and deleted" "$(older_ingress)" "no yes yes "
   wider() { fenced "" ploceus-services -n "$old" patch service probe --type=merge -p '{"spec":{"externalIPs":["192.0.2.1","192.0.2.2"]}}' --dry-run=server; }
   older() {
     local _

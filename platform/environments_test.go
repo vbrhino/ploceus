@@ -69,3 +69,50 @@ func TestOnlyTheKeysOfTheSettingsPass(t *testing.T) {
 		}
 	}
 }
+
+// Catches: a domain that isn't quoted in the policy on Ingresses, which then doesn't compile, or another domain than
+// that of the settings, so that every host of an environment is refused.
+func TestTheHostsOfAnIngressEndOnTheDomain(t *testing.T) {
+	policy := render(t, "--set", "domain=dev.example")["ValidatingAdmissionPolicy /ploceus-ingresses"]
+	ending := text(t, at(policy, "spec", "variables", 1, "expression"))
+	var expression, domain string
+	if err := json.Unmarshal([]byte(ending), &expression); err != nil {
+		t.Fatal(err)
+	}
+	named, found := strings.CutPrefix(expression, `"-" + request.namespace + "." + `)
+	if err := json.Unmarshal([]byte(named), &domain); !found || err != nil || domain != "dev.example" {
+		t.Errorf("%v %q", err, expression)
+	}
+}
+
+// Catches: a page of the server at an address that an environment could take, or above all of them; and one that is
+// refused although no environment can have it.
+func TestTheAddressOfThePageIsNoHostOfAnEnvironment(t *testing.T) {
+	for _, c := range []struct {
+		domain, address string
+		passes          bool
+	}{
+		{"ploceus.localhost", "http://ui.ploceus.localhost:18088", true},
+		{"ploceus.localhost", "http://127.0.0.1:18091", true},
+		{"dev.example", "https://ploceus.example", true},
+		{"dev.example", "https://xdev.example", true}, // ends like the domain, and isn't above or below it
+		{"dev.example", "https://my-ui.tools.example", true},
+		{"dev.example", "https://dev.example", false},
+		{"dev.example", "https://DEV.Example.:8443/", false},
+		{"team.dev.example", "https://dev.example", false},
+		{"team.dev.example", "https://example/", false},
+		{"dev.example", "https://ui-demo.dev.example", false},
+		{"dev.example", "https://UI-Demo.Dev.Example.:443", false},
+		{"dev.example", "https://ui.a-b.dev.example", false},
+	} {
+		out, err := helm(t, "--set", "domain="+c.domain, "--set", "login.address="+c.address)
+		said := err != nil && strings.Contains(out, "login.address") && strings.Contains(out, "such as ui."+c.domain)
+		if c.passes != (err == nil) || !c.passes && !said {
+			t.Errorf("%s with %s: %v %.400s", c.address, c.domain, err, out)
+		}
+	}
+	// Without sign-in there is nothing to check.
+	if out, err := helm(t, "--set", "login=null"); err != nil {
+		t.Errorf("%v %.400s", err, out)
+	}
+}
