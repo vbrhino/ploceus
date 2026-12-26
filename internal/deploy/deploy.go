@@ -21,19 +21,28 @@ import (
 	"github.com/vbrhino/ploceus/internal/wake"
 )
 
-// deployScript works on a copy, because the deploy commands rewrite k8s files in place.
+// askScript looks for images in the registry. Its exit code says why nothing is done; it prints nothing.
+const askScript = `set -euo pipefail
+failed=0 # of the first transfer that failed
+codes=$({ cat; for image in $1; do printf 'url = "%s"\noutput = "/dev/null"\n' "$image"; done; } |
+  curl -sI -m 5 --fail-early -w '%{http_code}\n' -H 'Accept: ` + manifestTypes + `' -K -) || failed=$? # stdin holds the login
+case $failed in 60|77) exit 90;; esac # the certificate
+case $codes in *401*) exit 89;; esac
+[ "$(sort -u <<<"$codes")" = 200 ] || exit 88`
+
+// deployScript works on a copy, because the deploy commands rewrite k8s files in place. The variables come on stdin, so
+// that none has a say in docker or in what comes before the commands; all of it is read, so that no command can.
+// env gives them to the shell of the commands: it takes every name, a shell can't set each one (UID, api.token).
 const deployScript = `set -euo pipefail
-if [ -n "$1" ]; then # before anything is printed: the exit code then says why nothing was done
-  failed=0 # of the first transfer that failed
-  codes=$({ cat; for image in $1; do printf 'url = "%s"\noutput = "/dev/null"\n' "$image"; done; } |
-    curl -sI -m 5 --fail-early -w '%{http_code}\n' -H 'Accept: ` + manifestTypes + `' -K -) || failed=$? # stdin holds the login
-  case $failed in 60|77) exit 90;; esac # the certificate
-  case $codes in *401*) exit 89;; esac
-  [ "$(sort -u <<<"$codes")" = 200 ] || exit 88
-fi
-src=$2; shift 2
+src=$1; shift
 mkdir -p /work && cd /work
 tar -C "$src" --exclude=./.git --exclude=node_modules --exclude=target -cf - . | tar -xf -
+variables=()
+while IFS= read -r -d ''; do variables+=("$REPLY"); done # NAME=value, each with a zero byte behind it
+exec env -- "${variables[@]}" "$BASH" -c '` + commandsScript + `' deploy "$@"`
+
+// commandsScript runs the deploy commands. It stands in single quotes in deployScript, so it has none itself.
+const commandsScript = `set -euo pipefail
 export PLOCEUS_ENV=/tmp/ploceus.env; touch "$PLOCEUS_ENV"
 while [ $# -gt 0 ]; do
   echo "==> $(date -u +%FT%TZ) $1"; c=$2; shift 2
@@ -42,7 +51,7 @@ while [ $# -gt 0 ]; do
   bash -eo pipefail -c "$c"
 done`
 
-const imageGoneCode, refusedCode, untrustedCode = 88, 89, 90 // as in deployScript
+const imageGoneCode, refusedCode, untrustedCode = 88, 89, 90 // as in askScript
 
 var errImageGone = errors.New("the registry doesn't have the last image any more")
 
@@ -131,7 +140,7 @@ type Prepared struct {
 	Commit, Ref string
 	Builds      map[string]kube.Build
 	Vars        map[string]string // PLOCEUS_BUILD_*
-	Unchecked   []string          // images that the deploy commands have to find in the registry before they start
+	Unchecked   []string          // images that the registry has to have before the deploy commands start
 	Begun       time.Time         // of the steps so far, when another process does Apply
 	Steps       []string
 	At          []time.Duration
@@ -276,23 +285,20 @@ func (m *manifest) runCommands(k kube.Cluster, vars map[string]string, a *attemp
 	if err := a.stillOurs(); err != nil {
 		return state, "", err
 	}
-	args := []string{"bash", "-c", deployScript, "deploy", strings.Join(unchecked, " "), "/src"}
+	if err := askRegistry(k, unchecked); err != nil {
+		return state, "", err
+	}
+	args := []string{"bash", "-c", deployScript, "deploy", "/src"}
 	for i, command := range m.deploy {
 		args = append(args, m.deployNames[i], command)
 	}
+	given, err := onStdin(vars)
+	if err != nil {
+		return state, "", err
+	}
 	var log bytes.Buffer
-	files := map[string]string{"/src": m.dir}
-	var settings string
-	var sent bool
-	if len(unchecked) > 0 {
-		if settings, sent, err = askSettings(files); err != nil {
-			return state, "", err
-		}
-	}
-	cmd := tools.Command(k, files, vars, args...)
-	if len(unchecked) > 0 {
-		cmd.Stdin = strings.NewReader(settings)
-	}
+	cmd := tools.Command(k, map[string]string{"/src": m.dir}, "", args...)
+	cmd.Stdin = strings.NewReader(given)
 	stdout, stderr := piped(output), piped(output)
 	names := collect(a, slices.Concat(state.Repos[m.name].Resources, state.Leftovers[m.name]))
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(stdout, &log, watch, names), stderr
@@ -303,18 +309,51 @@ func (m *manifest) runCommands(k kube.Cluster, vars map[string]string, a *attemp
 	stderr.Close()
 	names.end(err != nil)
 	if err != nil {
-		if len(unchecked) > 0 && log.Len() == 0 {
-			if why := notStarted(err, sent); why != nil {
-				return state, "", why
-			}
-		}
 		return state, "", k.CutOff(fmt.Errorf("deploy command%s: %w", m.failedStep(log.String()), err))
 	}
 	return state, log.String(), nil
 }
 
-// notStarted reads why deployScript ended before the first command; nil for any other end.
-func notStarted(err error, sent bool) error {
+// askRegistry looks for the images that couldn't be looked up before. It gets the login of the registry, so it runs in a
+// command of its own that gets none of the variables of the environment.
+func askRegistry(k kube.Cluster, unchecked []string) error {
+	if len(unchecked) == 0 {
+		return nil
+	}
+	files := map[string]string{}
+	settings, sent, err := askSettings(files)
+	if err != nil {
+		return err
+	}
+	cmd := tools.Command(k, files, "", "bash", "-c", askScript, "ask", strings.Join(unchecked, " "))
+	cmd.Stdin = strings.NewReader(settings)
+	printed := piped(output)
+	cmd.Stdout, cmd.Stderr = printed, printed
+	err = run(cmd)
+	printed.Close()
+	if err == nil {
+		return nil
+	}
+	if why := notFound(err, sent); why != nil {
+		return why
+	}
+	return k.CutOff(fmt.Errorf("asking the registry for the last images: %w", err))
+}
+
+// onStdin is what deployScript reads the variables from.
+func onStdin(vars map[string]string) (string, error) {
+	var all strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(vars)) {
+		if strings.Contains(vars[name], "\x00") { // what follows it would be another variable
+			return "", fmt.Errorf("variable %s holds a zero byte, which no environment can take", name)
+		}
+		all.WriteString(name + "=" + vars[name] + "\x00")
+	}
+	return all.String(), nil
+}
+
+// notFound reads why askScript didn't find the images; nil for any other end.
+func notFound(err error, sent bool) error {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) {
 		return nil

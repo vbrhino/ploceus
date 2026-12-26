@@ -368,7 +368,7 @@ var source = regexp.MustCompile(`\A\s*# Source: [^/\n]+/charts/([^/\n]+)/`)
 
 func infraWorkloads(k kube.Cluster, c chart, components []string) (map[string][]string, error) {
 	// Not through helm: "get" refuses --plain-http.
-	out, said, err := printedBy(tools.Command(k, nil, nil, "helm", "--namespace", k.NS, "get", "manifest", kube.InfraRelease))
+	out, said, err := printedBy(tools.Command(k, nil, "", "helm", "--namespace", k.NS, "get", "manifest", kube.InfraRelease))
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		return nil, errors.New(strings.TrimSpace(said))
@@ -423,11 +423,12 @@ func helm(k kube.Cluster, files map[string]string, args ...string) *exec.Cmd {
 			args = append(args, "--ca-file", "/registry-ca.pem") // two arguments: a pod replaces whole ones
 		}
 	}
-	var vars map[string]string
+	var logins string
 	if login := loginFile(); login != "" { // for Helm only: the commands of a repository never get it
-		files["/registry.json"], vars = login, map[string]string{helmLogin: "/registry.json"}
+		logins = "/registry.json"
+		files[logins] = login
 	}
-	cmd := tools.Command(k, files, vars, append([]string{"helm", "--namespace", k.NS}, args...)...)
+	cmd := tools.Command(k, files, logins, append([]string{"helm", "--namespace", k.NS}, args...)...)
 	cmd.Err = cmp.Or(refused, cmd.Err) // Helm doesn't start, also in a removal
 	return cmd
 }

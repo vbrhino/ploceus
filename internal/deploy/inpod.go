@@ -26,7 +26,7 @@ type inPod struct {
 }
 
 // Command gets an environment made from nothing, as a container of docker does: of this process only PATH and HOME.
-func (inPod) Command(k kube.Cluster, files, vars map[string]string, command ...string) *exec.Cmd {
+func (inPod) Command(k kube.Cluster, files map[string]string, logins string, command ...string) *exec.Cmd {
 	args := slices.Clone(command[1:])
 	for i, a := range args {
 		if here, ok := files[a]; ok {
@@ -37,12 +37,8 @@ func (inPod) Command(k kube.Cluster, files, vars map[string]string, command ...s
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "KUBECONFIG=" + k.Config}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = time.Second // what it started can hold its output open
-	for _, name := range slices.Sorted(maps.Keys(vars)) {
-		value := vars[name]
-		if name == helmLogin { // it names one of the files
-			value = files[value]
-		}
-		cmd.Env = append(cmd.Env, name+"="+value)
+	if logins != "" {
+		cmd.Env = append(cmd.Env, helmLogin+"="+files[logins])
 	}
 	return cmd
 }

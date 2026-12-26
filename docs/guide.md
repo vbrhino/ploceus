@@ -87,7 +87,7 @@ kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes
 
 The registry is asked over TLS. For one with a certificate of an authority of its own, give the authority to the chart, `--set-file registry.ca=registry-ca.pem`. The builder, deploys, removals and the server's deploys then check the registry against it. A registry that shows a certificate that this authority didn't sign gets no login, and the deploy says so. The chart gives the nodes nothing: they need the authority in their own settings. A deploy from a laptop gets nothing from the chart either: it needs the authority in `.state/registry-ca.pem`, or in the file that `PLOCEUS_REGISTRY_CA` names, and the login in `.state/registry.json` or `PLOCEUS_REGISTRY_LOGIN`. Another authority, or another setting of the builder, restarts the builder, which ends the builds that run.
 
-`registry: {insecure: true}` asks over plain http, only for a registry without a login: together with `registry.login` or `registry.ca` it is refused.
+`registry: {insecure: true}` asks over plain http, only for a registry without a login: together with `registry.login` or `registry.ca` it is refused. A deploy from a laptop to a registry of your own over plain http needs `PLOCEUS_PLAIN_HTTP=true`.
 
 - `webhook-ca.pem` is the certificate of the authority that signed `webhook.pem`; for a self-signed one it is `webhook.pem` itself. `'not' failed` on `certificates.webhook.ca` or `registry.ca` means that the file doesn't start with `-----BEGIN CERTIFICATE-----`, or holds a private key.
 - Run `helm test` after the server is ready: one that isn't there looks as closed as one behind a policy.

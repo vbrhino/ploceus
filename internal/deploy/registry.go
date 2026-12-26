@@ -27,7 +27,7 @@ func registryCA() (string, error) {
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && named == "":
 		if plainHTTP() && loginFile() != "" {
-			return "", errors.New("the registry has a login, and over plain http anybody on the network reads it: take PLOCEUS_PLAIN_HTTP away, or the login")
+			return "", errors.New("the registry has a login, in .state/registry.json or PLOCEUS_REGISTRY_LOGIN, and over plain http anybody on the network reads it: take PLOCEUS_PLAIN_HTTP away, or the login")
 		}
 		return "", nil
 	case err != nil: // whoever names one doesn't mean the authorities of the system
@@ -47,16 +47,17 @@ func untrusted() error {
 	if ca, err := registryCA(); err == nil && ca != "" {
 		used = "the authority is read from " + ca
 	}
+	hint := ""
 	if config.Env("PLOCEUS_REGISTRY_CA", "") == "" && !inJob() { // then local/up.sh is what writes the file
-		used += "; for the local cluster, run local/up.sh"
+		hint = "; for the local cluster, run local/up.sh"
 	}
-	return fmt.Errorf("%w; %s: PLOCEUS_REGISTRY_CA or .state/registry-ca.pem names it on a machine, registry.ca of the chart for the server", errCertificate, used)
+	return fmt.Errorf("%w; %s: PLOCEUS_REGISTRY_CA or .state/registry-ca.pem names it on a machine, registry.ca of the chart for the server%s", errCertificate, used, hint)
 }
 
-// certificateCodes are how curl ends when it doesn't trust the server, or can't read the authority. Also in deployScript.
+// certificateCodes are how curl ends when it doesn't trust the server, or can't read the authority. Also in askScript.
 var certificateCodes = []int{60, 77}
 
-// askSettings is what deployScript reads on stdin to ask the registry, and says whether a login is in it. It adds to
+// askSettings is what askScript reads on stdin to ask the registry, and says whether a login is in it. It adds to
 // files what those settings name.
 func askSettings(files map[string]string) (settings string, sent bool, err error) {
 	login, err := curlLogin()

@@ -37,9 +37,9 @@ What runs a deploy is behind `Tools`:
 
 | | Laptop: `docker.go` | Pod: `inpod.go` |
 |---|---|---|
-| Commands | in a container of the toolbox image | the programs themselves, with an environment made from nothing |
+| Commands | in a container of the toolbox image, never with a variable of the environment in the `docker` command | the programs themselves, with an environment made from nothing |
 | Builds | `docker buildx` | `buildctl`: `PLOCEUS_BUILDCTL`, certificate in `PLOCEUS_BUILDER_CERTS` |
-| Is an image still in the registry | the deploy commands look | looked up before building |
+| Is an image still in the registry | a container of its own asks, right before the deploy commands | looked up before building |
 | Login of the registry (`login.go`), never for the commands of a repository | `.state/registry.json`, for `docker buildx`, Helm and the question above | a Secret, mounted where no command of a repository runs: `build`, and a removal |
 | Authority of the registry (`registry.go`), public | `PLOCEUS_REGISTRY_CA`, else `.state/registry-ca.pem` | `registry.ca` of the chart, in the ConfigMap `ploceus-config` |
 | Files of the repository | any path | through `os.Root`: nothing outside the source |

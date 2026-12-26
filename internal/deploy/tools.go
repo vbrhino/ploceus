@@ -17,12 +17,13 @@ import (
 // Tools runs what a deploy needs. A laptop does it in containers of docker; in a pod everything is at hand.
 type Tools interface {
 	// Command runs in the image with kubectl, kustomize, helm and envsubst. files maps a name in it to a file or folder
-	// here, and the command names it by that name.
-	Command(k kube.Cluster, files, vars map[string]string, command ...string) *exec.Cmd
+	// here, and the command names it by that name. logins is the name in files of the file with the logins of Helm, or
+	// empty. The command takes no other variables: those of an environment would have a say in the program that runs it.
+	Command(k kube.Cluster, files map[string]string, logins string, command ...string) *exec.Cmd
 	// Build builds, pushes and returns the digest.
 	Build(k kube.Cluster, b Build, out io.Writer) (digest string, err error)
-	// Has says whether the registry has the image. asked is false where the registry can't be reached from here: the
-	// deploy commands then look before they start. A registry that wants another login is an error, not an image that is gone.
+	// Has says whether the registry has the image. asked is false where the registry can't be reached from here: then
+	// it is asked right before the deploy commands. A registry that wants another login is an error, not an image that is gone.
 	Has(image string) (has, asked bool, err error)
 }
 

@@ -23,7 +23,7 @@ var toolboxImage = config.Env("PLOCEUS_TOOLBOX", "alpine/k8s:1.34.1")
 type docker struct{}
 
 // Command runs in a container of the toolbox image, with the developer's credentials.
-func (docker) Command(k kube.Cluster, files, vars map[string]string, command ...string) *exec.Cmd {
+func (docker) Command(k kube.Cluster, files map[string]string, logins string, command ...string) *exec.Cmd {
 	mount, at := strings.TrimSuffix(k.Config, ".yaml")+".toolbox.yaml:/kubeconfig:ro", "/kubeconfig"
 	var noKey error
 	switch {
@@ -39,16 +39,15 @@ func (docker) Command(k kube.Cluster, files, vars map[string]string, command ...
 		args = append(args, "-v", files[name]+":"+name+":ro")
 	}
 	environ := k.Environ()
-	for name, value := range vars { // values travel through the environment, not the process list
-		args = append(args, "-e", name)
-		environ = append(environ, name+"="+value)
+	if logins != "" {
+		args, environ = append(args, "-e", helmLogin), append(environ, helmLogin+"="+logins)
 	}
 	cmd := exec.Command("docker", append(append(args, toolboxImage), command...)...)
 	cmd.Env, cmd.Err = environ, cmp.Or(noKey, cmd.Err)
 	return cmd
 }
 
-// Has leaves the question to the deploy commands: the registry is only reached on the network of the cluster.
+// Has leaves the question to askRegistry: the registry is only reached on the network of the cluster.
 func (docker) Has(string) (has, asked bool, err error) { return false, false, nil }
 
 // loginEnv holds a login for docker, beside those in its config.json.

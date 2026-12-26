@@ -56,7 +56,7 @@ func (f fake) asPod(t *testing.T) {
 	f.script(t, "helm", `case "$*" in *"show chart"*) printf 'version: 1.0.0\ndependencies: [{name: x, alias: redis, condition: redis.enabled}]\n';; esac`)
 	f.script(t, "buildctl", `echo "$*" >> "`+f.path("buildctl-ran")+`"
 while [ "$1" != --metadata-file ]; do shift; done; echo '{"containerimage.digest":"sha256:`+strings.Repeat("a", 64)+`"}' > "$2"`)
-	f.script(t, "bash", `env > "`+f.path("pod-env")+`"; echo "$4" > "`+f.path("pod-images")+`"; echo "$5" > "`+f.path("pod-source")+`"
+	f.script(t, "bash", `env > "`+f.path("pod-env")+`"; cat > "`+f.path("pod-stdin")+`"; echo "$4" > "`+f.path("pod-source")+`"
 echo "==> 2030-01-01T00:00:00Z Apply"; echo "deployment.apps/shop unchanged"`)
 	f.script(t, "curl", `if [ -e "`+f.path("gone")+`" ]; then printf 404; else printf 200; fi`)
 }
@@ -71,10 +71,10 @@ func prepared(t *testing.T, f fake, dir string) Prepared {
 	return p
 }
 
-func environment(text string) map[string]string {
+func environment(text, end string) map[string]string {
 	all := map[string]string{}
-	for line := range strings.Lines(text) {
-		name, value, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "=")
+	for _, line := range strings.Split(strings.TrimSuffix(text, end), end) {
+		name, value, _ := strings.Cut(line, "=")
 		all[name] = value
 	}
 	return all
@@ -88,12 +88,7 @@ func TestBothKindsOfToolsGiveTheCommandsTheSameVariables(t *testing.T) {
 	config.Current.Variables = map[string]string{"TOKEN": "token"}
 	f.write(t, "secret", `{"data":{"TOKEN":"`+base64.StdEncoding.EncodeToString([]byte("one-value"))+`"}}`)
 	deployed(t, f, dir, Source{Commit: "abc"})
-	all, args, laptop := environment(f.read("laptop-env")), strings.Split(f.read("laptop-args"), "\n"), map[string]string{}
-	for i, a := range args {
-		if a == "-e" && !strings.HasPrefix(args[i+1], "KUBECONFIG=") {
-			laptop[args[i+1]] = all[args[i+1]]
-		}
-	}
+	laptop := environment(f.read("laptop-stdin"), "\x00")
 
 	f.asPod(t)
 	p := prepared(t, f, dir)
@@ -103,13 +98,17 @@ func TestBothKindsOfToolsGiveTheCommandsTheSameVariables(t *testing.T) {
 	if err := ApplyJob(io.Discard, Source{Dir: dir, Name: "shop"}, jobCluster, jobPod, p); err != nil {
 		t.Fatal(err)
 	}
-	pod := environment(f.read("pod-env"))
+	pod := environment(f.read("pod-env"), "\n")
 	if pod["KUBECONFIG"] != jobCluster.Config {
 		t.Errorf("KUBECONFIG=%s", pod["KUBECONFIG"])
 	}
 	for _, own := range []string{"PATH", "HOME", "KUBECONFIG", "PWD", "OLDPWD", "SHLVL", "_"} {
 		delete(pod, own)
 	}
+	if len(pod) > 0 {
+		t.Errorf("the program of the commands starts with %v", slices.Sorted(maps.Keys(pod)))
+	}
+	pod = environment(f.read("pod-stdin"), "\x00")
 	if !maps.Equal(pod, laptop) || laptop["TOKEN"] != "one-value" || laptop["PLOCEUS_BUILD_SERVICE_IMAGE"] == "" {
 		t.Errorf("pod:    %v\nlaptop: %v", slices.Sorted(maps.Keys(pod)), slices.Sorted(maps.Keys(laptop)))
 	}
@@ -339,6 +338,7 @@ func TestValuesOfVariablesAreMasked(t *testing.T) {
 	f.write(t, "shop/ploceus.yaml", "name: shop\nbuild: {service: .}\ndeploy: [{name: Use hunter22, command: x}]\n")
 	f.script(t, "docker", `case "$*" in *metadata-file*) echo "built with hunter22"; echo "warned about hunter22" >&2
 while [ "$1" != --metadata-file ]; do shift; done; echo '{"containerimage.digest":"sha256:`+strings.Repeat("a", 64)+`"}' > "$2";;
+*/manifests/*) ;;
 *bash*) echo "==> 2030-01-01T00:00:00Z Use hunter22"
 printf 'split hunt'; sleep 0.2; echo between >&2; sleep 0.2; echo 'er22 done'; echo second-line; echo "deployment.apps/shop unchanged"; printf 'no end hunter22'
 [ ! -e "`+f.path("broken")+`" ] || exit 1;; esac`)

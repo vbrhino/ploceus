@@ -100,7 +100,11 @@ func NewSession(ctx context.Context, k kube.Cluster, issuer, subject, login stri
 	key := Key(issuer, subject)
 	token := newToken(key)
 	var gone []removal
-	err := Change(ctx, k, For(key), func(d Directory) ([]Write, error) {
+	by := For(key)
+	if logged { // the request is in the log: it has begun, so who hangs up doesn't end it
+		by = Begun(key)
+	}
+	err := Change(ctx, k, by, func(d Directory) ([]Write, error) {
 		gone = nil
 		if !d.HasAdmin(issuer) {
 			return nil, ErrNoAdmin

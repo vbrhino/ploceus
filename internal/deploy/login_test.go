@@ -71,7 +71,8 @@ func TestDeployCommandsNeverGetTheLogin(t *testing.T) {
 		if given := strings.Contains(got, "@env DOCKER_AUTH_CONFIG="); given != build || !build && strings.Contains(got, "@env "+secret) {
 			t.Errorf("DOCKER_AUTH_CONFIG %t: %s\n%s", given, args, got)
 		}
-		if sent := strings.Contains(got, "@stdin "+header); sent != asking || !asking && strings.Contains(got, "@stdin") {
+		commands := strings.Contains(args, " bash -c ") && !asking
+		if sent := strings.Contains(got, "@stdin "+header); sent != asking || !asking && !commands && strings.Contains(got, "@stdin") {
 			t.Errorf("on stdin %t: %s\n%s", sent, args, got)
 		}
 		switch {
@@ -100,7 +101,7 @@ func TestARegistryWithoutLogin(t *testing.T) {
 		t.Errorf("%d builds of the same source", n)
 	}
 	for _, call := range calls() {
-		if strings.Contains(call, "registry.json") || strings.Contains(call, "@env ") || strings.Contains(call, "@stdin ") {
+		if strings.Contains(call, "registry.json") || strings.Contains(call, "@env ") || strings.Contains(call, "@stdin "+header) {
 			t.Errorf("%s", call)
 		}
 	}
@@ -124,9 +125,9 @@ func TestARegistryThatSaysNoBuildsNothing(t *testing.T) {
 	}
 }
 
-// Catches: the script that asks on a laptop: a login in an argument, a 401 that reads as "gone", an image that is asked
-// for without the login or not at all, and a command of a repository that reads the login from stdin.
-func TestTheDeployScriptAsksWithTheLogin(t *testing.T) {
+// Catches: the script that asks on a laptop: a login in an argument, a 401 that reads as "gone", and an image that is
+// asked for without the login or not at all.
+func TestTheScriptAsksWithTheLogin(t *testing.T) {
 	for name, c := range map[string]struct {
 		codes string
 		exit  int
@@ -140,8 +141,7 @@ func TestTheDeployScriptAsksWithTheLogin(t *testing.T) {
 			dir := t.TempDir()
 			f := fake{dir: dir}
 			f.script(t, "curl", `echo "$*" > "`+f.path("args")+`"; cat > "`+f.path("stdin")+`"; [ -z "`+c.codes+`" ] && exit 7; printf '%s\n' `+c.codes)
-			script := strings.NewReplacer("/work", f.path("work"), "/tmp/ploceus.env", f.path("env")).Replace(deployScript)
-			cmd := exec.Command("bash", "-c", script, "deploy", "http://r/v2/a/manifests/x http://r/v2/b/manifests/y", t.TempDir(), "Look", "cat; echo end") // a source of its own: not the copy in itself
+			cmd := exec.Command("bash", "-c", askScript, "ask", "http://r/v2/a/manifests/x http://r/v2/b/manifests/y")
 			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
 			cmd.Stdin = strings.NewReader(header + "\n")
 			var out bytes.Buffer
@@ -159,7 +159,7 @@ func TestTheDeployScriptAsksWithTheLogin(t *testing.T) {
 			if got := f.read("stdin"); got != want || strings.Contains(f.read("args"), secret) || !strings.Contains(f.read("args"), "-K -") {
 				t.Errorf("curl %s\n%s", f.read("args"), got)
 			}
-			if c.exit == 0 && !strings.HasSuffix(out.String(), "+ cat; echo end\nend\n") || c.exit != 0 && out.Len() > 0 {
+			if out.Len() > 0 {
 				t.Errorf("printed %q", out.String())
 			}
 		})

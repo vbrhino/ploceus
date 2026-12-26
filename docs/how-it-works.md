@@ -42,7 +42,7 @@ A cancel is noted on the Job. One that waits is deleted. One that runs is sent `
 
 ## Builds
 
-For every entry under `build`, `ploceus-repos` keeps what the last image was made from, its digest and when. A deploy of the same source within 24 hours takes that image. Right before the deploy commands, the container that runs them asks the registry for the digest; any answer other than "found" builds, except a refused login or a certificate that isn't trusted, which fail the deploy. Only the digest comes from the record: registry and name come from the command line. The registry is asked over TLS and its certificate checked before the login is sent; plain http is only for a registry without a login.
+For every entry under `build`, `ploceus-repos` keeps what the last image was made from, its digest and when. A deploy of the same source within 24 hours takes that image. Right before the deploy commands, a container without the variables of the environment asks the registry for the digest; any answer other than "found" builds, except a refused login or a certificate that isn't trusted, which fail the deploy. Only the digest comes from the record: registry and name come from the command line. The registry is asked over TLS and its certificate checked before the login is sent; plain http is only for a registry without a login.
 
 Only the environment that built an image reuses it. Who can write its record can deploy anything there already. A record that environments share would let one developer put an image into the environment of another. Another environment builds again, mostly from the builder's cache.
 
@@ -129,7 +129,7 @@ Everything that is written about people goes through one lock, `changing` in `in
 
 - A person, by their key, has one place: they hold the lock or are queued for it, and two more wait outside for at most 5 seconds. Over that the server answers 429 and has changed nothing; the audit log has what was asked of a route that it records, and that it failed. A laptop asks for one key at a time, so two terminals and a page stay under it.
 - What takes something away (a block, a refusal, the removal of a global admin, a drop or a demotion in a team, taking a share back) is queued ahead of the rest and has a place of its own, so it waits for the holder and for others that take something away. After four of them one of the rest goes.
-- The wait ends with the request. From the first write on a change finishes, and what follows it, such as the bindings and the clean-up after a block, is never refused. It takes the person's place too, next in line, so however many requests of theirs keep coming, they never have two turns in a row in one part of the queue while somebody else waits there.
+- The wait ends with the request. From the first write on a change finishes, and a first sign-in from when its request is in the audit log. What follows a change, such as the bindings and the clean-up after a block, is never refused. It takes the person's place too, next in line, so however many requests of theirs keep coming, they never have two turns in a row in one part of the queue while somebody else waits there.
 - The loops of the server are queued with the rest, and never refused.
 - What is kept of the people refuses first, without the lock: a sign-out of a session that is gone, and a key for who may not have one.
 

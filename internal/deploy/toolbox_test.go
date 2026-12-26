@@ -315,16 +315,16 @@ func TestNoCommandStartsWithoutAKey(t *testing.T) {
 	}
 	defer key.close()
 	s.set(func() { s.over = errors.New("your session is over: run ploceus login") })
-	if err := (docker{}).Command(k, nil, nil, "true").Err; err != nil {
+	if err := (docker{}).Command(k, nil, "", "true").Err; err != nil {
 		t.Errorf("the key in the folder is still good: %v", err)
 	}
 	key.ends = time.Now()
-	if err := (docker{}).Command(k, nil, nil, "true").Run(); err == nil || !strings.Contains(err.Error(), "run ploceus login") || f.read("laptop-args") != "" {
+	if err := (docker{}).Command(k, nil, "", "true").Run(); err == nil || !strings.Contains(err.Error(), "run ploceus login") || f.read("laptop-args") != "" {
 		t.Errorf("started with %v: %s", err, f.read("laptop-args"))
 	}
 	// Catches: a command that never started blamed on the key of the one before.
 	key.Step()
-	never := (docker{}).Command(k, nil, nil, "true").Run()
+	never := (docker{}).Command(k, nil, "", "true").Run()
 	if got := k.CutOff(never); got.Error() != never.Error() {
 		t.Errorf("blamed: %v", got)
 	}
@@ -334,7 +334,7 @@ func TestNoCommandStartsWithoutAKey(t *testing.T) {
 	}
 	// Catches: a caller that forgets the key, for which docker would make a folder where the file should be.
 	k.Toolbox = nil
-	if cmd := (docker{}).Command(k, nil, nil, "true"); cmd.Err == nil {
+	if cmd := (docker{}).Command(k, nil, "", "true"); cmd.Err == nil {
 		t.Errorf("started without any key: %v", cmd.Args)
 	}
 }

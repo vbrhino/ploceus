@@ -25,11 +25,11 @@ func running(t *testing.T, f fake) (dir string) {
 	docker := `#!/bin/sh
 printf 'docker %s %s\n' "$1" "$2" >> "` + f.path("calls") + `"
 [ "$1" != buildx ] || echo "$*" >> "` + f.path("buildx") + `"
-case "$*" in *" bash -c "*) env > "` + f.path("laptop-env") + `"; printf '%s\n' "$@" > "` + f.path("laptop-args") + `";; esac
+case "$*" in *" bash -c "*) env > "` + f.path("laptop-env") + `"; printf '%s\n' "$@" > "` + f.path("laptop-args") + `"; cat > "` + f.path("laptop-stdin") + `";; esac
 case "$*" in
   *"show chart"*) printf 'version: 1.0.0\ndependencies: [{name: x, alias: redis, condition: redis.enabled}]\n';;
   *metadata-file*) [ -e "` + f.path("late") + `" ] && touch "` + f.path("shop/late") + `"; while [ "$1" != --metadata-file ]; do shift; done; echo '{"containerimage.digest":"sha256:` + strings.Repeat("a", 64) + `"}' > "$2";;
-  */manifests/*) [ -e "` + f.path("gone") + `" ] && exit 88; echo "==> 2030-01-01T00:00:00Z Apply"; echo "deployment.apps/shop unchanged";;
+  */manifests/*) [ ! -e "` + f.path("gone") + `" ] || exit 88;;
   *bash*) echo "==> 2030-01-01T00:00:00Z Apply"; echo "deployment.apps/shop unchanged";;
 esac`
 	for name, text := range map[string]string{
@@ -68,7 +68,7 @@ func TestAnUnchangedDeployStartsFewProcesses(t *testing.T) {
 	dir := running(t, f)
 	deployed(t, f, dir, Source{})
 	calls, said := deployed(t, f, dir, Source{})
-	if len(calls) > 18 || !strings.Contains(said, "already run") || !strings.Contains(said, "infra 1.0.0: up to date (redis)") {
+	if len(calls) > 19 || !strings.Contains(said, "already run") || !strings.Contains(said, "infra 1.0.0: up to date (redis)") {
 		t.Errorf("%d processes. Each one makes every deploy slower: read more in one call, or at the same time\n%s\n%s", len(calls), strings.Join(calls, "\n"), said)
 	}
 	if strings.Contains(strings.Join(calls, "\n"), "configmap "+kube.LeftoversState) {

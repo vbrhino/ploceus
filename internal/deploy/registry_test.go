@@ -146,8 +146,7 @@ func TestAnotherCertificateGetsNoLogin(t *testing.T) {
 			if err != nil || !sent {
 				t.Fatal(sent, err)
 			}
-			script := strings.NewReplacer("/work", t.TempDir()+"/work", "/tmp/ploceus.env", t.TempDir()+"/env").Replace(deployScript)
-			cmd := exec.Command("bash", "-c", script, "deploy", image, t.TempDir())
+			cmd := exec.Command("bash", "-c", askScript, "ask", image)
 			cmd.Stdin = strings.NewReader(settings)
 			err = cmd.Run()
 			code := 0
@@ -155,7 +154,7 @@ func TestAnotherCertificateGetsNoLogin(t *testing.T) {
 			if errors.As(err, &exit) {
 				code = exit.ExitCode()
 			}
-			if code != c.exited || c.want != nil && !errors.Is(notStarted(err, sent), c.want) {
+			if code != c.exited || c.want != nil && !errors.Is(notFound(err, sent), c.want) {
 				t.Errorf("the script: %v, want %d", err, c.exited)
 			}
 
@@ -313,7 +312,7 @@ func TestAnAuthorityThatCannotCountIsRefused(t *testing.T) {
 // Catches: a script that reads how curl ended for the last image only, and takes an earlier one that wasn't trusted for gone.
 func TestOneUntrustedAnswerIsEnough(t *testing.T) {
 	trusted, other := registryThatNotes(t, true), registryThatNotes(t, true)
-	cmd := exec.Command("bash", "-c", deployScript, "deploy", other.url+"/v2/a/manifests/x "+trusted.url+"/v2/b/manifests/y", t.TempDir())
+	cmd := exec.Command("bash", "-c", askScript, "ask", other.url+"/v2/a/manifests/x "+trusted.url+"/v2/b/manifests/y")
 	cmd.Stdin = strings.NewReader(curlCA(trusted.ca))
 	var exit *exec.ExitError
 	if err := cmd.Run(); !errors.As(err, &exit) || exit.ExitCode() != untrustedCode {
@@ -346,7 +345,7 @@ func TestHowCurlEndsTellsACertificateFromAGoneImage(t *testing.T) {
 			if has || !errors.Is(err, c.want) || c.want == nil && err != nil {
 				t.Errorf("has %t: %v", has, err)
 			}
-			cmd := exec.Command("bash", "-c", deployScript, "deploy", image, t.TempDir())
+			cmd := exec.Command("bash", "-c", askScript, "ask", image)
 			cmd.Stdin = strings.NewReader("")
 			var exit *exec.ExitError
 			if err := cmd.Run(); !errors.As(err, &exit) || exit.ExitCode() != c.script {
