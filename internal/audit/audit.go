@@ -73,7 +73,10 @@ func (f Filter) Keeps(e Entry) bool {
 
 // Log writes the ring. Only one process does: the server, of which there is one.
 type Log struct {
-	out io.Writer
+	// Limit is that of each call, whoever asked for the entry: one that hangs keeps every other entry waiting for mu, and
+	// the clean-up writes its own with the people locked.
+	Limit time.Duration
+	out   io.Writer
 
 	mu      sync.Mutex
 	loaded  bool
@@ -126,7 +129,7 @@ func (r *Repeats) Do(kind string, line func(), rest func(more int)) {
 }
 
 // New writes each entry to out too: a cluster that collects output keeps it where a taken-over server can't change it.
-func New(out io.Writer) *Log { return &Log{out: out} }
+func New(out io.Writer) *Log { return &Log{Limit: kube.RunLimit, out: out} }
 
 // cluster opens the ring for the server. It has no right to the trial create by which the cluster tells its time, and
 // an entry is written also when whoever asked is gone.
@@ -291,6 +294,7 @@ func (l *Log) Expire() error {
 
 func (l *Log) open() (kube.Cluster, time.Time, error) {
 	k, err := cluster()
+	k.Limit = l.Limit
 	if err != nil {
 		return k, time.Time{}, err
 	}

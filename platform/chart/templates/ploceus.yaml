@@ -81,6 +81,8 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 0
+      # A net under the limit of each call: a Job that never ends keeps every next one from starting.
+      activeDeadlineSeconds: 1800
       template:
         spec:
           serviceAccountName: janitor

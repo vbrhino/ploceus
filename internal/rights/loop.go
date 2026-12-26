@@ -24,6 +24,7 @@ func Tend(ctx context.Context, log io.Writer, w *Writer) {
 	for w != nil {
 		k, err := kube.Admin()
 		k.Steady, k.OwnClock = true, true
+		k.Limit = kube.RunLimit
 		var lines []string
 		if err == nil {
 			lines = w.round(k, time.Now())
@@ -72,7 +73,7 @@ func (w *Writer) round(k kube.Cluster, now time.Time) []string {
 
 // keep puts right the bindings that say who may change, and removes the accounts of who may not sign in.
 func (w *Writer) keep(k kube.Cluster, envs []kube.Namespace, issuer string, now time.Time) (lines []string) {
-	d, err := w.People.Read()
+	d, err := w.People.Within(k.Limit).Read()
 	if err != nil {
 		return []string{err.Error()}
 	}
@@ -132,7 +133,7 @@ func (w *Writer) accounts(k kube.Cluster, d people.Directory, issuer string) (al
 	}
 	all = len(found) <= atOnce
 	// Under the lock that a key is made under, and by who is just read: they may have been approved meanwhile.
-	err = w.People.Hold(context.Background(), people.Itself, func(d people.Directory) error {
+	err = w.People.Within(k.Limit).Hold(context.Background(), people.Itself, func(d people.Directory) error {
 		if err := doubt(d, issuer); err != nil {
 			return err
 		}

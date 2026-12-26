@@ -43,7 +43,7 @@ func (c *Closer) Close(k kube.Cluster, ns string, by people.Waiter) (closed bool
 		return false, err
 	}
 	// Not inside Change, and no Change inside: both take the same lock.
-	err = c.People.Hold(context.Background(), by, func(d people.Directory) error {
+	err = c.People.Within(k.Limit).Hold(context.Background(), by, func(d people.Directory) error {
 		var n kube.Namespace
 		var entry audit.Entry
 		var key string
@@ -101,7 +101,7 @@ func (c *Closer) sweep(k kube.Cluster, envs []kube.Namespace) error {
 		due[ns.(string)] = true
 		return true
 	})
-	if err := c.left(envs, due); err != nil {
+	if err := c.left(k, envs, due); err != nil {
 		return err
 	}
 	var failed []error
@@ -114,7 +114,7 @@ func (c *Closer) sweep(k kube.Cluster, envs []kube.Namespace) error {
 }
 
 // left adds to due the open environments whose owner left, by the people as kept.
-func (c *Closer) left(envs []kube.Namespace, due map[string]bool) error {
+func (c *Closer) left(k kube.Cluster, envs []kube.Namespace, due map[string]bool) error {
 	var open []kube.Namespace
 	for _, n := range envs {
 		if !n.Closed() && n.Metadata.DeletionTimestamp == nil && n.Metadata.Labels[kube.PersonLabel] != "" {
@@ -128,7 +128,7 @@ func (c *Closer) left(envs []kube.Namespace, due map[string]bool) error {
 	if err != nil {
 		return err
 	}
-	d, err := c.People.Read()
+	d, err := c.People.Within(k.Limit).Read()
 	if err != nil {
 		return err
 	}

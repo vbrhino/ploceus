@@ -103,12 +103,14 @@ func tend(out io.Writer, k kube.Cluster, p Policy, n kube.Namespace) error {
 		return nil
 	}
 	if s.sleep {
+		var unread error                     // of the last look at the record: nothing is stopped on it, and the run says it
 		count, err := Sleep(k, func() bool { // somebody may have come back since the list was read
 			var again activityMap
-			return k.Get(&again, "configmap", kube.Activity) == nil && again.Data["last"] == cm.Data["last"]
+			unread = k.Get(&again, "configmap", kube.Activity)
+			return unread == nil && again.Data["last"] == cm.Data["last"]
 		})
 		fmt.Fprintf(out, "sleep %s (idle %s): %d workloads\n", k.NS, idle, count)
-		failures = append(failures, err)
+		failures = append(failures, err, unread)
 	}
 	return errors.Join(failures...)
 }

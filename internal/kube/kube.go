@@ -26,11 +26,20 @@ func InCluster() bool { return os.Getenv("KUBERNETES_SERVICE_HOST") != "" }
 // PodKubeconfig names the setting of a pod that holds the file kubectl reads there.
 const PodKubeconfig = "PLOCEUS_KUBECONFIG"
 
+// RunLimit is the longest that one call of the waker or the janitor may take, and one that the loop of the clean-up,
+// the rights, the limits or the machine policy makes, also for the people and under their lock. So may one that writes or
+// tidies the audit log, whoever it is for. The other calls of the page have none.
+const RunLimit = 30 * time.Second
+
 // Cluster talks to the API server with one identity: a developer (namespace) or the admin.
 type Cluster struct {
 	Config, NS string
-	Steady     bool // calls end in time, and Ctrl-C doesn't interrupt them
-	// Context ends the calls with it; nil where they run to their end.
+	// Steady calls aren't interrupted by Ctrl-C. Where kubectl has a kubeconfig file, or runs outside a pod, it gives up
+	// a request after 8 s; in a pod without a file only Limit ends a call.
+	Steady bool
+	// Limit is the longest that one Run may take; zero is no limit.
+	Limit time.Duration
+	// Context ends the calls with it; nil where only Limit ends them.
 	Context  context.Context
 	OwnClock bool // Time asks this machine: asking the cluster takes the right to create
 	Toolbox  Toolbox
@@ -189,13 +198,34 @@ type Quoted struct{ Summary, Text string }
 
 func (q Quoted) Error() string { return q.Text }
 
+// overdue is what the error of a call that took longer than Limit says. It reads as no answer of the API server.
+const overdue = "didn't end within"
+
+var errOverdue = errors.New(overdue)
+
+// TimedOut says whether a call took longer than Limit. A write may have arrived or not.
+func TimedOut(err error) bool { return err != nil && strings.Contains(err.Error(), overdue) }
+
 func (k Cluster) Run(stdin []byte, args ...string) (string, error) {
+	if k.Limit > 0 {
+		parent := k.Context
+		if parent == nil {
+			parent = context.Background()
+		}
+		ctx, done := context.WithTimeoutCause(parent, k.Limit, errOverdue)
+		defer done()
+		k.Context = ctx
+	}
 	cmd := k.Command(args...)
 	cmd.Stdin = bytes.NewReader(stdin)
 	var out, errs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	if err := cmd.Run(); err != nil {
 		said := strings.TrimSpace(errs.String())
+		// What kubectl wrote before it was stopped is left out: it is no answer, and could be read as one.
+		if k.Limit > 0 && errors.Is(context.Cause(k.Context), errOverdue) {
+			said = fmt.Sprintf("%s %s", overdue, k.Limit)
+		}
 		return out.String(), Quoted{"kubectl " + args[0] + " failed", fmt.Sprintf("kubectl %s: %s%s", args[0], said, k.advice(said))}
 	}
 	return out.String(), nil

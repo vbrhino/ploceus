@@ -33,6 +33,7 @@ func Tend(ctx context.Context, log io.Writer, closer *Closer) {
 		k, err := kube.Admin()
 		if err == nil {
 			k.Steady, k.OwnClock = true, true
+			k.Limit = kube.RunLimit
 			err = round(k, closer)
 		}
 		now := ""

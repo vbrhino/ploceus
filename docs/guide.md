@@ -461,7 +461,7 @@ On the page of the server, global admins and team admins read it behind "Log", n
 
 - An entry has no team when there is none: about an environment from before, a first request, somebody who picked no team, somebody who is approved, who can be in several, and the entry that counts refusals.
 - The name is the one somebody signed in with. An entry that says `(not checked)` holds a name that nobody checked, on the page too.
-- When the log can't be written, the server changes nothing and says why. An entry that stays on `asked` is a change that the server didn't see the end of.
+- When the log can't be written, the server changes nothing and says why. An entry that stays on `asked` is a change that the server didn't see the end of, or didn't start because the log gave no answer in time.
 - It outlives the environment. It keeps at least the last 7500 entries, unless they are old: once a day, a part of the log whose newest entry is older than 90 days is emptied.
 - After 100 refused changes within an hour, one entry counts the rest.
 - A change that is refused for too many requests at once is `failed`, and takes one entry an hour for each person: further ones within the hour aren't kept.

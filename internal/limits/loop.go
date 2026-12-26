@@ -44,6 +44,7 @@ func Tend(ctx context.Context, log io.Writer, w *Writer) {
 	for w != nil {
 		k, err := kube.Admin()
 		k.Steady, k.OwnClock = true, true
+		k.Limit = kube.RunLimit
 		var lines []string
 		if err == nil {
 			lines = w.round(k)

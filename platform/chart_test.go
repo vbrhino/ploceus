@@ -967,3 +967,11 @@ func TestARunStepHasANetworkOfItsOwn(t *testing.T) {
 		t.Errorf("annotation %v, want %s", got, sum(own))
 	}
 }
+
+// Catches: a Job of the janitor that never ends and so keeps every next one from starting.
+func TestTheJanitorHasADeadline(t *testing.T) {
+	job := render(t)["CronJob ploceus-system/janitor"]
+	if got := fmt.Sprint(at(job, "spec", "jobTemplate", "spec", "activeDeadlineSeconds")); got != "1800" {
+		t.Error("the deadline is", got)
+	}
+}

@@ -48,7 +48,7 @@ Only the environment that built an image reuses it. Who can write its record can
 
 ## The wake queue
 
-A team that wakes everything at once overloads the nodes. So waking is a request, and the **waker** decides when a workload starts:
+A team that wakes everything at once overloads the nodes. So waking is a request, and the **waker** decides when a workload starts. Each of its calls to the cluster ends after 30 seconds, and a later round decides from what it reads. The waker goes by this:
 
 - Infra first, then the services that use it. A service waits only for the infra that its own repository asks for, or for all infra when that isn't clear.
 - At most four starts at a time in the whole cluster (`PLOCEUS_WAKE_SLOTS`). One that takes longer than ten minutes gives up its place, and a Deployment whose pods the [quota refuses](guide.md#limit-on-memory) holds none once no pod of it that was made is still starting. A StatefulSet says that only in events, which the waker can't read, so it keeps its place for the ten minutes.
@@ -89,7 +89,7 @@ Requests are often missing or wrong. The waker looks every minute at what each c
 
 ## Sleeping and deleting
 
-The **janitor** runs every ten minutes. It puts idle environments to sleep, which sets replicas to zero and keeps the volumes. Deletion takes two steps: it writes down a date, and deletes only when that date passes without any use.
+The **janitor** runs every ten minutes. It puts idle environments to sleep, which sets replicas to zero and keeps the volumes. Deletion takes two steps: it writes down a date, and deletes only when that date passes without any use. Each of its calls ends after 30 seconds, so a read without an answer changes nothing in that environment, the others are still handled, and its Job ends after half an hour at the latest.
 
 The last use and the date are in the ConfigMap `ploceus-activity`, which people in the environment can write. A record that is missing or unreadable, and a last use more than an hour ahead of the clock, lead to nothing. The page and `ploceus env list` judge by the same function as the janitor and say that such an environment can't expire, as they do of an immutable record with no date in it. A clock that is off by up to an hour counts as use. The server judges by its own clock; a laptop asks that of the cluster when something looks ahead by its own.
 
@@ -115,7 +115,7 @@ The server answers loopback hosts only, so a named address signs in nobody. Ever
 
 ## The audit log
 
-The server writes an entry before a change and writes it again with the outcome, and without the first write nothing changes. One person has at most 20 such changes in progress: one more gets no entry and changes nothing, so that what one person asks at once can't move the ring on. The entries are keys in a ring of sixteen ConfigMaps in `ploceus-system`, 500 in each, and the next one is emptied when the current one is full. A ConfigMap whose newest entry is older than 90 days is emptied too. Each entry also goes to the output of the server.
+The server writes an entry before a change and writes it again with the outcome, and without the first write nothing changes. Each call that writes or tidies the log ends after 30 seconds: a first write without an answer counts as none, though its entry can stand there on `asked`. One person has at most 20 such changes in progress: one more gets no entry and changes nothing, so that what one person asks at once can't move the ring on. The entries are keys in a ring of sixteen ConfigMaps in `ploceus-system`, 500 in each, and the next one is emptied when the current one is full. A ConfigMap whose newest entry is older than 90 days is emptied too. Each entry also goes to the output of the server.
 
 The page reads the ring in one call for everybody who asks at that moment. The server lets each entry through by the right of who asks, then filters and cuts, so an answer never tells how many entries it leaves out for want of a right.
 

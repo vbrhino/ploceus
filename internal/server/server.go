@@ -50,7 +50,7 @@ func Run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return serve(ctx, doorsOf(pages), log, service.Closer(), service.Rights(), &limits.Writer{People: service.People}, around, 2*time.Second)
+	return serve(ctx, doorsOf(pages), log, service.Closer(), service.Rights(), &limits.Writer{People: service.People.Within(kube.RunLimit)}, around, 2*time.Second)
 }
 
 // podRange is that of the cluster, as the chart gives it; none without it.

@@ -238,7 +238,7 @@ func read(k kube.Cluster) ([]kube.Namespace, []binding, error) {
 
 // timedOut says whether a call ran out of time: the next one would likely do the same.
 func timedOut(err error) bool {
-	return err != nil && slices.ContainsFunc([]string{"context deadline exceeded", "Client.Timeout", "i/o timeout", "TLS handshake timeout", "(Timeout)", "(ServerTimeout)"},
+	return kube.TimedOut(err) || err != nil && slices.ContainsFunc([]string{"context deadline exceeded", "Client.Timeout", "i/o timeout", "TLS handshake timeout", "(Timeout)", "(ServerTimeout)"},
 		func(says string) bool { return strings.Contains(err.Error(), says) })
 }
 
@@ -417,7 +417,7 @@ func (w *Writer) pass(k kube.Cluster, by people.Waiter, choose func([]change) []
 	if err != nil {
 		return nil, nil, err
 	}
-	err = w.People.Hold(context.Background(), by, func(d people.Directory) error {
+	err = w.People.Within(k.Limit).Hold(context.Background(), by, func(d people.Directory) error {
 		if err := doubt(d, issuer); err != nil {
 			return err
 		}

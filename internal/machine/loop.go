@@ -29,6 +29,7 @@ func Tend(ctx context.Context, log io.Writer, at netip.AddrPort) {
 	for at.IsValid() {
 		k, err := kube.Admin()
 		k.Steady, k.OwnClock = true, true
+		k.Limit = kube.RunLimit
 		var lines []string
 		if err == nil {
 			lines = round(k, at)

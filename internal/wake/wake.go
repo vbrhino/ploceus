@@ -361,6 +361,7 @@ func Run() error {
 	if err != nil {
 		return err
 	}
+	k.Limit = kube.RunLimit
 	slots, err := strconv.Atoi(config.Env("PLOCEUS_WAKE_SLOTS", "4"))
 	if err != nil || slots < 1 {
 		return errors.New("PLOCEUS_WAKE_SLOTS must be a positive number")

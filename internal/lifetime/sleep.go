@@ -89,6 +89,11 @@ func Janitor(out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	k.Limit = kube.RunLimit
+	return janitor(out, k)
+}
+
+func janitor(out io.Writer, k kube.Cluster) error {
 	envs, err := k.Environments()
 	if err != nil {
 		return err

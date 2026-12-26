@@ -104,7 +104,8 @@ func startWorkload(k kube.Cluster, w kube.Workload, annotations map[string]any, 
 		"metadata": map[string]any{"annotations": with, "resourceVersion": w.Metadata.ResourceVersion},
 		"spec":     map[string]any{"replicas": count, "template": map[string]any{"spec": map[string]any{"containers": containers}}},
 	})
-	if err == nil || errors.Is(err, kube.ErrChanged) {
+	// A hang is no refusal: the next round sees whether the patch arrived.
+	if err == nil || errors.Is(err, kube.ErrChanged) || kube.TimedOut(err) {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "%s starts without measured requests: %v\n", w.ID(), err)
