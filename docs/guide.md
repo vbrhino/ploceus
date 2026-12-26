@@ -470,6 +470,8 @@ A global admin sees "Waiting" at the top of the page: everybody who waits, with 
 
 An admin of a team sees "Waiting" too, about who asks for one of their teams, with "Approve" and "Refuse". For both, the button counts who waits.
 
+The questions and answers of "Waiting" and "Teams" show the number beside the name. When the person is gone from your list meanwhile, the message says to look at the list again.
+
 "Approve" lets them in, as a member of the team that stands beside their number, or of none when there is none. When they picked another one meanwhile, or the team is gone, the approval is refused: look at the list again. An approval takes away what other teams still held of them.
 
 An approval opens no environment by itself: what somebody sees and changes goes by their [teams](#who-may-do-what). Who decides about people and teams is under [Teams](#teams).
@@ -519,9 +521,7 @@ A global admin may do everything: every environment, every team and all people. 
 
 A team is a list of people with a role each: `member` or `admin`. A person can be in several. A role in a team is what it takes to make an [environment](#environments-of-a-person-and-a-team) in it, and to see the environments of that team.
 
-A global admin sees "Teams" at the top of the page.
-
-An admin of a team approves and refuses who waits for it on the page, [under "Waiting"](#asking-to-be-let-in). The roles in the team they change through the [API](api.md): the page has no panel of teams for them.
+A global admin and an admin of a team see "Teams" at the top of the page: a global admin every team, an admin of a team those that they are an admin of. Who becomes an admin of a team while the page is open, and had no such button, loads the page again.
 
 | An admin of a team | Only a global admin |
 |---|---|
@@ -533,14 +533,15 @@ An admin of a team approves and refuses who waits for it on the page, [under "Wa
 
 | To | On the page |
 |---|---|
-| Make a team | a name, its first admin, "Make team". Refused when it would clean up open environments of others, as after the team was lost: [clean them up](#clean-up-an-environment) first, or ask a cluster admin to restore the team |
-| Put somebody in it | choose them, "Add as member" or "Add as admin" |
-| Change a role | "Make admin", "Make member" |
-| Take somebody out | "Remove", which asks first. Their environments in that team are [cleaned up](#cleaned-up-by-itself) |
-| Remove the team | "Remove team". Refused while it has environments, also one that is being deleted |
+| Make a team | a global admin: a name, its first admin, "Make team". Refused when it would clean up open environments of others, as after the team was lost: [clean them up](#clean-up-an-environment) first, or ask a cluster admin to restore the team |
+| Put somebody in it | a global admin: choose them, "Add as member" or "Add as admin" |
+| Change a role | a global admin or an admin of the team: "Make admin", "Make member" |
+| Take somebody out | a global admin or an admin of the team: "Remove", which asks first. Their environments in that team are [cleaned up](#cleaned-up-by-itself) |
+| Remove the team | a global admin: "Remove team". Refused while it has environments, also one that is being deleted |
 
 - A name has lowercase letters, digits and hyphens, at most 40. No new team can be called `all`: in [the catalog](#repositories-for-the-server) that means every team.
 - Only who is approved gets a role. A role with another name, written with `kubectl`, gives nothing.
+- Who changes their own role or takes themselves out reads the answer in a dialog, and the page shows what they may still do.
 - A team keeps at least one admin: the last one can't be taken out or made a member. A block can leave it without one, and says so.
 - A team is a ConfigMap `team-<name>` in `ploceus-people`, with an entry for each person.
 - Every change is in the [audit log](#one-address-for-a-team).
@@ -611,7 +612,7 @@ On the server, in an environment of a person and a team:
 - Only a global admin gives an environment to somebody.
 - A global admin may do all of this in every environment, but for opening one after a clean-up whose owner is blocked or out of the team: that takes an admin of the team. An environment without a person or a team is for global admins only.
 - A member who owns an environment can't keep it for ever or change its times: ask an admin of the team.
-- [`GET /api/teams`](api.md) answers with the teams that you are in, and tells who is blocked there to admins of that team and to global admins. The page shows "Teams" to global admins only.
+- [`GET /api/teams`](api.md) answers with the teams that you are in, and tells who is blocked there to admins of that team and to global admins. The page shows "Teams" to global admins and to admins of a team.
 - The page shows only the buttons that you may use. Lists leave out what you may not see.
 - A right that ends counts from the next request, also for a change that waits its turn. In an environment of somebody else, nothing that began ends when a right goes: a deploy that runs, or a Job that waits, goes on. See [who may have left something](#who-may-have-left-something).
 - Which repositories can be deployed into an environment goes by its team, as [the catalog](#repositories-for-the-server) names them.

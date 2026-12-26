@@ -622,7 +622,7 @@ function dialog(title, submit, onsubmit, ...content) {
     const then = await onsubmit?.(e);
     $("dialog").close();
     if (typeof then === "function") await then(); // another dialog, which the close above would have taken along
-    await refresh();
+    await refresh().catch(fail); // not closing that one
   }) },
     el("h2", { textContent: title }), ...content,
     el("div", { className: "foot" }, button(submit ? submit[2] || "Cancel" : "Close", "", () => $("dialog").close()), submit && el("button", { type: "submit", className: submit[1], textContent: submit[0] }))));
@@ -698,13 +698,13 @@ function openDialog(ns) {
     again(known(info.cleaned)), progress);
 }
 // What a change that took rights away did and didn't reach, after its first line: texts, and environments as { ns }.
-function told(first, answer) {
+function told(first, answer, you) {
   const names = (list, more) => (list || []).join(", ") + (more ? `${list?.length ? " and " : ""}${more} more` : "");
-  const lines = [first, ...answer.left || [], ...answer.teams || []];
+  const lines = [first, ...(answer.left || []).map(line => you ? yours(line) : line), ...answer.teams || []];
   if (answer.closed || answer.moreClosed) lines.push("Being cleaned up by themselves: " + names(answer.closed, answer.moreClosed) + ".");
-  if (answer.notClosed || answer.moreNotClosed) lines.push("Not cleaned up: these of their own run on, as the server can't tell their owner or team for sure:", ...(answer.notClosed || []).map(ns => ({ ns })));
+  if (answer.notClosed || answer.moreNotClosed) lines.push(`Not cleaned up: these of ${you ? "your" : "their"} own run on, as the server can't tell their owner or team for sure:`, ...(answer.notClosed || []).map(ns => ({ ns })));
   if (answer.moreNotClosed) lines.push(`And ${answer.moreNotClosed} more that run on.`);
-  if (answer.could || answer.moreCould) lines.push("They could change these, and may have left something that goes on:", ...(answer.could || []).map(ns => ({ ns })));
+  if (answer.could || answer.moreCould) lines.push(`${you ? "You" : "They"} could change these, and may have left something that goes on:`, ...(answer.could || []).map(ns => ({ ns })));
   if (answer.moreCould) lines.push(`And ${answer.moreCould} more.`);
   return lines;
 }
@@ -713,11 +713,20 @@ function toldBox(lines) {
     may(ns, "own") && el("div", { className: "buttons" }, button("Clean up", "", () => cleanUpOf(ns), { "aria-label": "Clean up " + ns })));
   return el("div", { className: "why", role: "status" }, lines.map(line => line.ns ? row(line.ns) : el("p", { textContent: line })));
 }
+// About oneself. "They" and "you" take the same verbs, so swapping the words is enough, also in what the server says.
+const yours = text => text.replace(/(?<![\w-])(they|their|theirs|them)(?![\w-])/gi, word => {
+  const you = { they: "you", their: "your", theirs: "yours", them: "you" }[word.toLowerCase()];
+  return word[0] === "T" ? "Y" + you.slice(1) : you;
+});
+// Isolated by characters, where no element fits, so a name mustn't bring its own. With the number, as a name can look
+// like that of somebody else.
+const named = (name, number) => `\u2068${name.replace(/[\u2066-\u2069]/g, "")}\u2069` + (number === undefined ? "" : `, number ${number}`);
+const amid = (name, number) => named(name, number) + (number === undefined ? "" : ","); // where the sentence goes on
 // What is cleaned up by itself once they are blocked, out of a team or no global admin, as far as the lists of this page
 // know. reached says whether the change ends their place there.
-function closing(key, reached = () => true) {
+function closing(key, reached = () => true, you) {
   const names = state.envs.filter(e => e.person === key && !e.closed && reached(e)).map(e => e.name);
-  return el("p", { textContent: names.length ? `Cleaned up at once, with everything that runs there: ${names.join(", ")}. Volumes stay. What the server can't tell for sure it leaves running, and the answer names it.` : "This page knows of no environment of theirs that would be cleaned up." });
+  return el("p", { textContent: names.length ? `Cleaned up at once, with everything that runs there: ${names.join(", ")}. Volumes stay. What the server can't tell for sure it leaves running, and the answer names it.` : `This page knows of no environment of ${you ? "yours" : "theirs"} that would be cleaned up.` });
 }
 // Who may change it besides its owner and the team admins. What taking that back doesn't reach stays in the dialog.
 async function shareDialog(ns, left) {
@@ -802,7 +811,7 @@ const panels = {
     const rows = (state.requests || []).map(p => personRow(p, [`Account number ${p.number}`, p.team && `team ${p.team}`, `asked ${moment(p.since)}`].filter(Boolean).join(", "),
       button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name, team: p.team }); }), { className: "primary", "aria-label": "Approve " + p.name }),
       decisionButton("Refuse", p), all && decisionButton("Block", p)));
-    const others = (state.others || []).map(p => personRow(p, [p.admin ? "global admin" : p.state, `number ${p.number}`, p.team && `team ${p.team}`, p.state !== "approved" && Date.parse(p.since) && `since ${moment(p.since)}`].filter(Boolean).join(", "),
+    const others = (all && state.others || []).map(p => personRow(p, [p.admin ? "global admin" : p.state, `number ${p.number}`, p.team && `team ${p.team}`, p.state !== "approved" && Date.parse(p.since) && `since ${moment(p.since)}`].filter(Boolean).join(", "),
       p.state === "refused" && button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name, team: p.team }); }), { "aria-label": "Approve " + p.name }),
       p.state === "approved" && decisionButton(p.admin ? "Take away global admin" : "Make global admin", p),
       p.state === "blocked" ? decisionButton("Unblock", p) : !p.you && decisionButton("Block", p)));
@@ -814,12 +823,12 @@ const panels = {
       others.length && el("h2", { textContent: "Everybody else" }), others.length && el("div", { className: "list" }, others)].filter(Boolean);
   },
   teams() {
-    const approved = (state.others || []).filter(p => p.state === "approved");
-    // A choice holds no elements: the name is isolated by characters, so it mustn't bring its own.
-    const choice = (label, people) => el("select", { "aria-label": label }, people.map(p => el("option", { value: p.key, textContent: `\u2068${p.name.replace(/[\u2066-\u2069]/g, "")}\u2069, number ${p.number}` })));
+    const all = isAdmin(), approved = (state.others || []).filter(p => p.state === "approved");
+    const choice = (label, people) => el("select", { "aria-label": label }, people.map(p => el("option", { value: p.key, textContent: named(p.name, p.number) })));
     const chosen = select => approved.find(p => p.key === select.value);
     const name = el("input", { ...rule, placeholder: "name of a new team", "aria-label": "Name of the new team" });
     const first = choice("First admin of the new team", approved);
+    const change = (team, body) => guarded(async () => { (await changeTeam(team, body))?.(); }); // of oneself, the answer is a dialog
     const make = guarded(async () => { const p = chosen(first); await changeTeam(name.value, { action: "make", person: p.key, login: p.name }); });
     state.counts = new Map(); // by team, to draw the numbers again without the panel
     state.periods = new Map(); // and the limits on memory and time
@@ -831,24 +840,25 @@ const panels = {
       state.periods.set(t.name, periods);
       drawPeriods(periods, t);
       const rows = t.members.map(m => el("div", { className: "item" }, el("div", {}, el("b", { dir: "auto", textContent: m.name }), el("span", { textContent: m.blocked ? "blocked, " + m.role : m.role })), el("div", { className: "buttons" },
-        m.blocked ? "" : m.role === "admin" ? button("Make member", "", guarded(async () => { await changeTeam(t.name, { action: "member", person: m.key, login: m.name }); }), { "aria-label": `Make ${m.name} a member of ${t.name}` })
-          : button("Make admin", "", guarded(async () => { await changeTeam(t.name, { action: "admin", person: m.key, login: m.name }); }), { "aria-label": `Make ${m.name} an admin of ${t.name}` }),
+        m.blocked ? "" : m.role === "admin" ? button("Make member", "", change(t.name, { action: "member", person: m.key, login: m.name }), { "aria-label": `Make ${m.name} a member of ${t.name}` })
+          : button("Make admin", "", change(t.name, { action: "admin", person: m.key, login: m.name }), { "aria-label": `Make ${m.name} an admin of ${t.name}` }),
         button("Remove", "", () => dropDialog(t.name, m), { "aria-label": `Remove ${m.name} from ${t.name}` }))));
-      const outside = approved.filter(p => !t.members.some(m => m.key === p.key));
+      const outside = all ? approved.filter(p => !t.members.some(m => m.key === p.key)) : [];
       const added = choice("Somebody to add to " + t.name, outside);
       return [el("h2", { textContent: t.name }),
         !t.members.some(m => m.role === "admin" && !m.blocked) && el("p", { className: "soft", textContent: "No admin: make somebody one." }),
         rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is in it." }),
         count, periods,
         ...state.envs.filter(e => e.team === t.name && e.cantExpire).map(e => el("p", { className: "why", textContent: `${e.name} can't expire: ${e.cantExpire}.` })),
-        outside.length && el("div", { className: "buttons" }, added,
+        outside.length > 0 && el("div", { className: "buttons" }, added,
           button("Add as member", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "member", person: p.key, login: p.name }); }), { "aria-label": "Add a member to " + t.name }),
           button("Add as admin", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "admin", person: p.key, login: p.name }); }), { "aria-label": "Add an admin to " + t.name })),
-        el("div", { className: "buttons" }, button("Remove team", "", () => removalDialog(t.name), { className: "danger", "aria-label": "Remove team " + t.name }))];
+        all && el("div", { className: "buttons" }, button("Remove team", "", () => removalDialog(t.name), { className: "danger", "aria-label": "Remove team " + t.name }))];
     });
     return [panelHead("Teams"), el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one: only that team sees it, and its owner, the team admins and who it is shared with change it." }),
+      !all && el("p", { className: "soft", textContent: "A global admin adds people and makes teams." }),
       state.said && toldBox(state.said),
-      el("form", { className: "buttons", onsubmit: make }, name, first, el("button", { type: "submit", className: "primary", textContent: "Make team" })),
+      all && el("form", { className: "buttons", onsubmit: make }, name, first, el("button", { type: "submit", className: "primary", textContent: "Make team" })),
       ...teams].filter(Boolean);
   },
   catalog() {
@@ -913,18 +923,19 @@ const panels = {
       ...block("Use it from an AI agent (MCP over stdio)", "ploceus mcp")];
   },
 };
-// Who waits, for a global admin of the server or an admin of a team, and for the first also who else is known. Who is told
-// that they are neither any more isn't asked about it again.
+// Who waits, for a global admin of the server or an admin of a team, with who else is known and the teams: the latter of
+// their teams only. Who is told that they are neither any more isn't asked about it again.
 const isAdmin = () => !!state.me?.admin && !state.notAdmin;
 const leadsATeam = () => !state.notLead && state.me?.adminOf?.length > 0;
 async function requests() {
   if (!state.cluster) return;
   const admin = isAdmin();
   if (!admin && !leadsATeam()) return noRequests();
-  let list, others = [], teams = [];
+  let list, others, teams;
   try {
     list = await api("people");
-    if (admin) { others = await api("people/decided"); teams = await api("teams"); }
+    others = await api("people/decided");
+    teams = await api("teams");
   } catch (e) {
     if (e.status !== 403) throw e;
     if (!admin) state.notLead = true;
@@ -932,15 +943,20 @@ async function requests() {
     return requests();
   }
   // Who is a global admin no more but still an admin of a team is refused nothing: only their own row tells.
-  if (others.some(p => p.you && !p.admin)) {
+  if (admin && others.some(p => p.you && !p.admin)) {
     state.me = await api("me");
     state.notAdmin = true;
     return requests();
   }
-  $("asking").hidden = false;
+  if (!admin) {
+    // Whom they lead can change while the page is open: their own row and the teams tell, without asking more.
+    const you = others.find(p => p.you);
+    if (you) state.me.adminOf = teams.filter(t => t.members.some(m => m.key === you.key && m.role === "admin")).map(t => t.name);
+    if (!leadsATeam()) return noRequests();
+    teams = teams.filter(t => state.me.adminOf.includes(t.name)); // also a member of others, which aren't theirs to change
+  }
+  $("asking").hidden = $("teaming").hidden = false;
   $("asking").textContent = list.length ? `Waiting (${list.length})` : "Waiting";
-  $("teaming").hidden = !admin;
-  if (!admin && $("drawer").dataset.panel === "teams") closePanel();
   // The numbers are drawn in place and stay out of the stamps: a redraw would empty a name that is being typed.
   const still = teams.map(({ environments, limits, ...team }) => team);
   state.teams = teams;
@@ -978,35 +994,58 @@ const moment = stamp => new Date(stamp).toLocaleString("en-GB", { day: "numeric"
 const personRow = (p, about, ...buttons) => el("div", { className: "item" }, el("div", {},
   el("b", { dir: "auto" }, p.profile ? el("a", { href: p.profile, target: "_blank", rel: "noopener", textContent: p.name }) : p.name),
   el("span", { textContent: about })), el("div", { className: "buttons" }, buttons));
+// Who isn't there for this admin any more stands on a list that is out of date.
+const lookAgain = e => e.status === 404 ? Object.assign(new Error(e.message + "; look at the list again"), { status: 404 }) : e;
 async function decide(p, body) {
   state.said = null;
   let answer;
   try { answer = await api("people/" + encodeURIComponent(p.key), body); } catch (e) {
     await requests().catch(() => {}); // the list is out of date; why it was refused is what gets said
-    throw e;
+    throw lookAgain(e);
   }
+  const own = body.action === "dismiss" && p.you;
   // What a block or a removal doesn't reach stays in the panel until the next decision.
-  if (answer.left) state.said = told(body.action === "dismiss" ? `${p.name} is no global admin any more.` : `${p.name} is blocked.`, answer);
-  if (body.action !== "dismiss" || !p.you) return requests();
-  // The panel that would say it is gone with the right.
+  if (answer.left) state.said = told(own ? "You are no global admin any more." : `${amid(p.name, p.number)} ${body.action === "dismiss" ? "is no global admin any more" : "is blocked"}.`, answer, own);
+  if (!own) return requests();
+  state.notAdmin = true;
+  return ownChange("You are no global admin any more");
+}
+// After a change of one's own rights. What it took is noted by the caller first, so that the buttons go also when "me"
+// can't be read. The answer stands in a dialog, as the panel may be gone with the right.
+async function ownChange(title) {
   const said = state.said;
-  [state.me, state.envs] = await Promise.all([api("me"), api("environments")]);
-  await requests();
-  return () => dialog("You are no global admin any more", false, null, toldBox(said));
+  state.said = null;
+  const [me, envs] = await Promise.allSettled([api("me"), api("environments")]);
+  if (me.status === "fulfilled") state.me = me.value;
+  if (envs.status === "fulfilled") state.envs = envs.value;
+  const failed = [me, envs].find(read => read.status === "rejected");
+  if (failed) fail(failed.reason);
+  await requests().catch(fail);
+  return said && (() => dialog(title, false, null, toldBox(said)));
 }
 async function changeTeam(team, body) {
   state.said = null;
-  const answer = await api("teams/" + encodeURIComponent(team), body);
+  const you = state.others?.find(p => p.you), own = ["member", "drop"].includes(body.action) && !!you && you.key === body.person;
+  let answer;
+  try { answer = await api("teams/" + encodeURIComponent(team), body); } catch (e) {
+    await requests().catch(() => {});
+    throw lookAgain(e);
+  }
   // Only who lost a right has an answer to read.
-  if (answer.left) state.said = told(body.action === "drop" ? `${body.login} is out of team ${team}.` : `${body.login} is a member of team ${team} now.`, answer);
-  await requests();
+  if (answer.left) {
+    const who = own ? "You are" : `${amid(body.login, state.others?.find(p => p.key === body.person)?.number)} is`;
+    state.said = told(`${who} ${body.action === "drop" ? `out of team ${team}.` : `a member of team ${team} now.`}`, answer, own);
+  }
+  if (!own) return requests();
+  if (state.me.adminOf) state.me.adminOf = state.me.adminOf.filter(name => name !== team);
+  return ownChange("Your place in a team changed");
 }
 function dropDialog(team, m) {
-  // A global admin keeps their rights without a role, so nothing of theirs is cleaned up.
-  const global = state.others?.find(p => p.key === m.key)?.admin;
-  dialog(`Remove ${m.name} from ${team}?`, ["Remove", "danger"], () => changeTeam(team, { action: "drop", person: m.key, login: m.name }),
-    el("p", { textContent: "They lose their place in the team, and with it what they may do there." }),
-    global ? el("p", { textContent: "They are a global admin, so nothing of theirs is cleaned up." }) : closing(m.key, e => e.team === team));
+  const person = state.others?.find(p => p.key === m.key), you = person?.you, say = text => you ? yours(text) : text;
+  dialog(`Remove ${amid(m.name, person?.number)} from ${team}?`, ["Remove", "danger"], () => changeTeam(team, { action: "drop", person: m.key, login: m.name }),
+    el("p", { textContent: say("They lose their place in the team, and with it what they may do there.") }),
+    // A global admin keeps their rights without a role, so nothing of theirs is cleaned up.
+    person?.admin ? el("p", { textContent: say("They are a global admin, so nothing of theirs is cleaned up.") }) : closing(m.key, e => e.team === team, you));
 }
 function removalDialog(team) {
   dialog(`Remove team ${team}?`, ["Remove", "danger"], () => changeTeam(team, { action: "remove" }),
@@ -1032,11 +1071,14 @@ function decisionDialog(label, p) {
   }[label];
   // Their own in a team that they are in stay.
   const outside = e => state.teams.some(t => t.name === e.team && !t.members.some(m => m.key === p.key));
-  const closes = { Block: () => closing(p.key), "Take away global admin": () => closing(p.key, outside) }[label];
+  const you = label === "Take away global admin" && p.you, who = named(p.name, p.number);
+  const closes = { Block: () => closing(p.key), "Take away global admin": () => closing(p.key, outside, you) }[label];
   const confirms = !["Refuse", "Unblock"].includes(label);
-  const title = { "Make global admin": `Make ${p.name} a global admin?`, "Take away global admin": `Take global admin away from ${p.name}?` }[label] || `${label} ${p.name}?`;
+  const title = { "Make global admin": `Make ${amid(p.name, p.number)} a global admin?`, "Take away global admin": `Take global admin away from ${who}?` }[label] || `${label} ${who}?`;
   dialog(title, [label, "danger"], () => decide(p, send()),
-    el("p", { textContent: question(label, p) }), ...(confirms ? [closes?.(), el("label", {}, `Type ${p.name} to confirm`, typed)].filter(Boolean) : []));
+    el("p", { textContent: you ? yours(question(label, p)) : question(label, p) }),
+    // An element isolates the name here: it is typed over, and characters would be copied with it.
+    ...(confirms ? [closes?.(), el("label", {}, el("span", {}, "Type ", el("bdi", { textContent: p.name }), " to confirm"), typed)].filter(Boolean) : []));
 }
 const decisionButton = (label, p) => button(label, "", () => decisionDialog(label, p), { "aria-label": `${label} ${p.name}` });
 function emptyPage() {

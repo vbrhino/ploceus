@@ -83,7 +83,7 @@ state.view = healthy;
 
 // The page of a repository shows why its parts don't run, also when only the reason changed.
 const element = (tag, props = {}, ...children) => {
-  const e = { ...props, children: children.flat().filter(Boolean) };
+  const e = { tag, ...props, children: children.flat().filter(Boolean) };
   e.replaceChildren = (...all) => { e.children = all; };
   e.append = (...all) => { e.children.push(...all); };
   return e;
@@ -884,12 +884,18 @@ await vm.runInContext('giveDialog("a")', rights);
 assert.match(questions[2].content.flatMap(texts).join("|"), /Besides infra, no Deployment, StatefulSet or Job is there now\.\|Anything else that runs there, such as a CronJob/);
 // Catches: the dialog that a question opens, such as the answer to a taken back share, closed by the one who opened it.
 const order = [], forms = [];
-const boxed = vm.createContext({ el: (tag, props) => (tag === "form" && forms.push(props), props), button: () => ({}), guarded: f => f,
+const boxed = vm.createContext({ el: (tag, props) => (tag === "form" && forms.push(props), props), button: () => ({}), guarded: f => f, fail: () => {},
   refresh: async () => order.push("refresh"), $: () => ({ replaceChildren() {}, showModal() {}, close: () => order.push("close") }) });
 vm.runInContext(piece("function dialog(", "function destroyDialog("), boxed);
 boxed.dialog("t", ["Go", ""], async () => () => order.push("next"));
 await forms[0].onsubmit({});
 assert.deepEqual(order, ["close", "next", "refresh"]);
+// Catches: the answer of a change closed again as the reading after it fails.
+Object.assign(boxed, { guarded: f => async e => { try { await f(e); } catch { order.push("closed by the failure"); } }, refresh: async () => { throw new Error("no answer"); }, fail: e => order.push(e.message) });
+order.length = 0;
+boxed.dialog("t", ["Go", ""], async () => () => order.push("next"));
+await forms.at(-1).onsubmit({});
+assert.deepEqual(order, ["close", "next", "no answer"]);
 // Catches: who may only look told to pick a repository, in an environment with nothing in it.
 const emptyNest = may => {
   Object.assign(rights.state, { cluster: true, envs: [{ name: "a", may }], jobs: [], view: { workloads: [], repos: {}, deploys: {}, times: {}, infra: { version: "", components: [] } } });
@@ -1021,18 +1027,18 @@ for (const [name, label, sent, warns] of [["amy", "Block", '{"action":"block","l
   asked_to = null;
   await press(name, label);
   if (warns) {
-    assert.deepEqual([posted, asked_to.title], [[], `${label} ${name}?`]);
+    assert.deepEqual([posted, asked_to.title], [[], `${label} \u2068${name}\u2069, number 666?`]);
     assert.match(asked_to.said, warns);
     // Catches: a confirmation that the page fills in by itself.
     if (label === "Block") {
-      assert.match(asked_to.said, /Type amy to confirm/);
+      assert.match(asked_to.said, /Type \|amy\| to confirm/);
       assert.match(asked_to.said, /Cleaned up at once[^|]*: amy-red\./); // that of the key of who is blocked, in every team
       asked_to.typed.value = "Amy"; // what was typed is sent: the server says whether it is the name
     }
     await asked_to.submit();
   }
   assert.equal(posted[0][1], sent);
-  if (label === "Block") assert(drawer.flatMap(texts).join("|").includes("amy is blocked.|keys stay|team blue has no admin"), "what a block doesn't reach");
+  if (label === "Block") assert(drawer.flatMap(texts).join("|").includes("\u2068amy\u2069, number 666, is blocked.|keys stay|team blue has no admin"), "what a block doesn't reach");
 }
 // Catches: a question that doesn't say what the right gives or takes, a confirmation that is left out or filled in by the
 // page, another action, clean-up promised of what they keep through a team, and an answer that isn't shown.
@@ -1049,7 +1055,7 @@ for (const [name, label, sent, says] of [
   await press(name, label);
   assert.equal(posted.length, 0);
   assert.match(asked_to.said, says);
-  assert.match(asked_to.said, new RegExp(`Type ${name} to confirm`));
+  assert.match(asked_to.said, new RegExp(`Type \\|${name}\\| to confirm`));
   asked_to.typed.value = "Sam";
   await asked_to.submit();
   assert.equal(posted[0][1], sent);
@@ -1077,7 +1083,7 @@ adminPage.api = async (path, body) => body ? { left: ["pods go on"], closed: ["g
 nodes.drawer.dataset.panel = "teams";
 drawer = [];
 await adminPage.changeTeam("blue", { action: "drop", person: "2".repeat(20), login: "gil" });
-assert(drawer.flatMap(texts).join("|").includes("gil is out of team blue.|pods go on|Being cleaned up by themselves: gils."), drawer.flatMap(texts).join("|"));
+assert(drawer.flatMap(texts).join("|").includes("\u2068gil\u2069 is out of team blue.|pods go on|Being cleaned up by themselves: gils."), drawer.flatMap(texts).join("|"));
 adminPage.api = plainApi;
 adminPage.state.said = null;
 nodes.drawer.dataset.panel = "waiting";
@@ -1186,7 +1192,7 @@ assert.equal(await pressed("Make gil an admin of blue"), `teams/blue {"action":"
 // Catches: who is taken out without the question, one that names what stays or leaves out what is cleaned up.
 posted.length = 0;
 await panel().flatMap(all).find(x => x["aria-label"] === "Remove gil from blue").onclick();
-assert.deepEqual([posted, asked_to.title], [[], "Remove gil from blue?"]);
+assert.deepEqual([posted, asked_to.title], [[], "Remove \u2068gil\u2069 from blue?"]);
 assert.match(asked_to.said, /Cleaned up at once, with everything that runs there: gils\./);
 assert.doesNotMatch(asked_to.said, /gil-shut|gil-red/);
 await asked_to.submit();
@@ -1249,18 +1255,18 @@ const waitingFor = (me, answers) => {
       return typeof answer === "function" ? answer() : answer ?? [];
     },
   });
-  vm.runInContext(piece("let errorTimer", "/* Signing in") + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()"), page);
+  vm.runInContext(piece("let errorTimer", "/* Signing in") + saying + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()"), page);
   const panel = () => vm.runInContext("panels.waiting()", page);
   return { page, nodes, sent, closed, panel, said: () => panel().flatMap(texts).join("|"), drawn: () => drawer.flatMap(texts).join("|") };
 };
 const forbidden = () => { throw Object.assign(new Error("no"), { status: 403 }); };
 const asker = { ...waiter, team: "blue" };
 
-// Catches: a team admin without the count or the rows, offered to block or to see the teams, asking for what only the
-// panels of a global admin show, or not told for which teams they decide.
+// Catches: a team admin without the count, the rows or the button of the teams, offered to block, or not told for which
+// teams they decide.
 let wp = waitingFor({ adminOf: ["blue"] }, { people: [asker] });
 await wp.page.requests();
-assert.deepEqual([wp.sent, wp.nodes.asking.hidden, wp.nodes.asking.textContent, wp.nodes.teaming.hidden], [["people"], false, "Waiting (1)", true]);
+assert.deepEqual([wp.nodes.asking.hidden, wp.nodes.asking.textContent, wp.nodes.teaming.hidden], [false, "Waiting (1)", false]);
 assert.match(wp.said(), /You decide who asks for team blue; a global admin decides about the rest\..*\|eve\|Account number 666, team blue, asked 2 Jan[^|]*\|Approve\|Refuse$/);
 wp = waitingFor({ adminOf: ["blue", "red"] }, {});
 await wp.page.requests();
@@ -1282,33 +1288,41 @@ assert.deepEqual([wp.sent, wp.nodes.asking.hidden, wp.closed], [["people"], true
 let refusals = 1;
 wp = waitingFor({ admin: true, adminOf: ["blue"] }, { people: () => refusals-- ? forbidden() : [asker] });
 await wp.page.requests();
-assert.deepEqual([wp.sent, wp.nodes.asking.hidden, wp.nodes.asking.textContent, wp.nodes.teaming.hidden], [["people", "people"], false, "Waiting (1)", true]);
+assert.deepEqual([wp.sent, wp.nodes.asking.hidden, wp.nodes.asking.textContent, wp.nodes.teaming.hidden], [["people", "people", "people/decided", "teams"], false, "Waiting (1)", false]);
 // Catches: the same, as the server answers it: nothing is refused, so the page goes on offering "Block" and "Teams" to
-// who became an admin of a team.
+// who became an admin of a team, and in an open "Teams" also "Make team".
 const own = admin => ({ ...asker, key: "1".repeat(20), name: "me", state: "approved", you: true, ...(admin && { admin }) });
 const answered = { people: [asker], "people/decided": [own(true)], me: { adminOf: ["blue"] } };
 wp = waitingFor({ admin: true }, answered);
 await wp.page.requests();
 assert(wp.said().includes("Block"), "a global admin blocks"); // or the check below proves nothing
-wp.nodes.drawer.dataset.panel = "waiting";
+answered.teams = [{ name: "blue", members: [{ key: own().key, name: "me", role: "admin" }] }];
+await wp.page.requests();
+wp.nodes.drawer.dataset.panel = "teams";
 answered["people/decided"] = [own(false)];
 await wp.page.requests();
-assert.deepEqual([wp.nodes.asking.hidden, wp.nodes.teaming.hidden], [false, true]);
+assert.deepEqual([wp.nodes.asking.hidden, wp.nodes.teaming.hidden], [false, false]);
+assert(wp.drawn().includes("A global admin adds people") && !/Make team|Remove team/.test(wp.drawn()), wp.drawn());
+wp.nodes.drawer.dataset.panel = "waiting";
+answered["people/decided"] = [own(true)];
+wp.page.state.notAdmin = false;
+await wp.page.requests();
+answered["people/decided"] = [own(false)];
+await wp.page.requests();
 assert(wp.drawn().includes("team blue;") && !/Block|Everybody else/.test(wp.drawn()), wp.drawn());
 wp.sent.length = 0;
 await wp.page.requests();
-assert.deepEqual(wp.sent, ["people"]);
+assert.deepEqual(wp.sent, ["people", "people/decided", "teams"]);
 
 // Catches: who gives up their own right and never reads what it closed, as the panel that would say it is gone.
 let mine = true;
 wp = waitingFor({ admin: true }, { people: () => mine ? [] : forbidden(), "people/decided": [own(true)], me: {}, environments: [], post: () => { mine = false; return { left: ["pods go on"], closed: ["mine"] }; } });
 await wp.page.requests();
 let gone_;
-vm.runInContext(saying, wp.page);
 Object.assign(wp.page, { may: () => false, dialog: (title, submit, onsubmit, ...content) => { gone_ = [title, ...content.flatMap(texts)].join("|"); } });
 const then = await wp.page.decide({ ...own(true), name: "me" }, { action: "dismiss", login: "me", confirm: "me" });
 await then();
-assert.match(gone_, /no global admin any more\|me is no global admin any more\.\|pods go on\|Being cleaned up by themselves: mine\./);
+assert.match(gone_, /no global admin any more\|You are no global admin any more\.\|pods go on\|Being cleaned up by themselves: mine\./);
 assert.deepEqual([wp.nodes.asking.hidden, wp.page.state.me.admin], [true, undefined]);
 
 // Catches: a refused approval that says nothing or something else, or leaves the row of before on the page.
@@ -1321,9 +1335,127 @@ for (const fails of [false, true]) {
   answers.people = again;
   wp.sent.length = 0;
   await wp.panel().find(e => e.className === "list").children[0].children[1].children[0].onclick();
-  assert.deepEqual(wp.sent, ['people/0123456789abcdef0123 {"action":"approve","login":"eve","team":"blue"}', "people"]);
+  assert.deepEqual(wp.sent.slice(0, 2), ['people/0123456789abcdef0123 {"action":"approve","login":"eve","team":"blue"}', "people"]);
   assert.deepEqual([wp.nodes.error.textContent, wp.nodes.error.hidden], ["eve asks for another team now; look at the list again", false]);
   if (!fails) assert(wp.drawn().includes("Nobody is waiting."), wp.drawn()); // read, but not drawn anew
+}
+
+// A team admin who leads blue and is only a member of red, with their own row among the others.
+const meKey = "9".repeat(20), me_ = { ...asker, key: meKey, name: "me", number: "9", state: "approved", you: true };
+const gil = { ...me_, key: "2".repeat(20), name: "gil", number: "22", you: false }, boss = { ...gil, key: "4".repeat(20), name: "boss", number: "44", admin: true };
+const leading = (mine = "admin") => [{ name: "blue", members: [{ key: meKey, name: "me", role: mine }, { key: gil.key, name: "gil", role: "member" }, { key: boss.key, name: "boss", role: "admin" }, { key: "5", name: "bea", role: "member", blocked: true }] },
+  { name: "red", members: [{ key: meKey, name: "me", role: "member" }, { key: "6", name: "rex", role: "member" }] }];
+const leads = async (answers = {}, adminOf = ["blue"]) => {
+  const full = { people: [], "people/decided": [gil, me_, boss], teams: leading(), me: { adminOf: [] }, environments: [], post: {}, ...answers };
+  const made = waitingFor({ adminOf }, full);
+  let asked, boxes = [];
+  Object.assign(made.page, { may: () => false, guarded: f => f, dialog: (title, submit, onsubmit, ...content) => { asked = { title, submit: onsubmit, said: content.flatMap(texts).join("|") }; boxes.push(asked); } });
+  await made.page.requests();
+  const teams = () => vm.runInContext("panels.teams()", made.page);
+  const buttons = () => teams().flatMap(e => [e, ...(e.children || []).flatMap(c => [c, ...c?.children?.flatMap(x => [x, ...x?.children || []]) || []])]).filter(e => e?.onclick);
+  const press = label => buttons().find(b => b["aria-label"] === label).onclick();
+  return { ...made, answers: full, teams, press, buttons, boxes, asked: () => asked };
+};
+// Catches: a team admin shown a team where they are only a member, or offered what only a global admin may do.
+let lead = await leads();
+const theirs_ = lead.teams().flatMap(texts).join("|");
+assert.match(theirs_, /A global admin adds people and makes teams\..*\|blue\|me\|admin\|Make member\|Remove\|gil\|member\|Make admin\|Remove\|boss\|.*\|bea\|blocked, member\|Remove\|/);
+assert(!/\|red\||rex|Make team|Remove team|Add as/.test(theirs_), theirs_);
+// Catches: who leads two teams offered the people of one for the other.
+lead = await leads({ teams: [...leading(), { name: "green", members: [{ key: meKey, name: "me", role: "admin" }] }] }, ["blue", "green"]);
+assert(!/Add as|Somebody to add|Make team/.test(lead.teams().flatMap(texts).join("|") + lead.buttons().map(b => b["aria-label"]).join()), "offered to add");
+// Catches: the own row of a team admin taken for a global admin who is one no more, which asks for ever.
+assert.deepEqual(lead.sent, ["people", "people/decided", "teams"]);
+// Catches: a team that somebody is made admin of, or no longer leads, while the page is open, not told or still shown.
+assert(lead.said().includes("teams blue, green;"), lead.said());
+lead.answers.teams = leading("member").concat({ name: "green", members: [{ key: meKey, name: "me", role: "admin" }] });
+lead.sent.length = 0;
+await lead.page.requests();
+assert(lead.said().includes("team green;") && !lead.teams().flatMap(texts).includes("blue"), lead.said());
+assert.deepEqual(lead.sent, ["people", "people/decided", "teams"]);
+// Catches: the buttons kept by who leads no team any more, while the server still refuses nothing.
+lead.answers.teams = leading("member");
+await lead.page.requests();
+assert.deepEqual([lead.nodes.asking.hidden, lead.nodes.teaming.hidden], [true, true]);
+
+// Catches: a button of a team admin that sends another action, team or person; a removal without the environments of
+// that person in that team, or without its answer.
+lead = await leads({ post: { left: ["pods go on"] } });
+lead.page.state.envs = [{ name: "gil-blue", person: gil.key, team: "blue" }, { name: "gil-red", person: gil.key, team: "red" }];
+for (const [label, action] of [["Make gil an admin of blue", "admin"], ["Make boss a member of blue", "member"]]) {
+  lead.sent.length = 0;
+  await lead.press(label);
+  assert.equal(lead.sent[0], `teams/blue {"action":"${action}","person":"${label.includes("gil") ? gil.key : boss.key}","login":"${label.split(" ")[1]}"}`);
+}
+lead.press("Remove gil from blue");
+assert.equal(lead.asked().title, "Remove \u2068gil\u2069, number 22, from blue?");
+assert.match(lead.asked().said, /They lose.*there: gil-blue\./);
+assert.doesNotMatch(lead.asked().said, /gil-red/);
+lead.nodes.drawer.dataset.panel = "teams";
+lead.sent.length = 0;
+assert.equal(await lead.asked().submit(), undefined);
+assert.equal(lead.sent[0], `teams/blue {"action":"drop","person":"${gil.key}","login":"gil"}`);
+assert(lead.drawn().includes("\u2068gil\u2069, number 22, is out of team blue.|pods go on"), lead.drawn());
+// Catches: clean-up promised to a team admin of what a global admin keeps.
+lead.press("Remove boss from blue");
+assert.match(lead.asked().said, /They are a global admin, so nothing of theirs is cleaned up/);
+
+// Catches: who removes or demotes themselves told about "them", left without the answer as the panel or "me" is gone, or
+// keeping the buttons.
+for (const [label, first, meFails] of [["Make me a member of blue", "You are a member of team blue now.", false], ["Remove me from blue", "You are out of team blue.", false], ["Remove me from blue", "You are out of team blue.", true]]) {
+  lead = await leads({ post: { left: ["What they started goes on, which they may have copied: their-ns"] }, environments: [{ name: "fresh" }] });
+  if (meFails) lead.answers.me = () => { throw new Error("me fails"); };
+  let gone = false;
+  lead.answers.people = () => gone ? forbidden() : [];
+  const post = lead.answers.post;
+  lead.answers.post = () => { gone = true; return post; };
+  lead.nodes.drawer.dataset.panel = "teams";
+  await lead.press(label);
+  if (label.startsWith("Remove")) {
+    assert.match(lead.asked().said, /You lose your place in the team, and with it what you may do there\..*of yours/);
+    lead.boxes.length = 0;
+    await (await lead.asked().submit())();
+  }
+  assert(lead.asked().said.startsWith(`${first}|What you started goes on, which you may have copied: their-ns`), lead.asked().said);
+  assert.deepEqual([lead.nodes.asking.hidden, lead.nodes.teaming.hidden, lead.nodes.drawer.dataset.panel], [true, true, undefined]);
+  assert.deepEqual([lead.page.state.envs.map(e => e.name), lead.nodes.error?.textContent || ""], [["fresh"], meFails ? "me fails" : ""]);
+}
+// Catches: who demotes themselves in one of two teams, while "me" fails, still shown that team.
+lead = await leads({ teams: [...leading(), { name: "green", members: [{ key: meKey, name: "me", role: "admin" }] }], post: { left: ["x"] }, me: () => { throw new Error("me fails"); } }, ["blue", "green"]);
+lead.answers["people/decided"] = [gil]; // no own row to tell it by
+await (await lead.page.changeTeam("blue", { action: "member", person: meKey, login: "me" }))?.();
+assert.deepEqual([...lead.page.state.me.adminOf], ["green"]);
+// Catches: a global admin who gives up their right while "me" fails and keeps what only the right gives.
+lead = waitingFor({ admin: true }, { "people/decided": [own(true)], me: () => { throw new Error("me fails"); }, post: { left: ["x"] } });
+await lead.page.requests();
+Object.assign(lead.page, { may: () => false, dialog: () => {} });
+await lead.page.decide(own(true), { action: "dismiss", login: "me", confirm: "me" });
+assert.equal(lead.nodes.teaming.hidden, true);
+// Catches: a global admin who takes themselves out told about "them", or losing the panel that they keep.
+const both = { ...me_, admin: true };
+lead = waitingFor({ admin: true }, { "people/decided": [both], teams: leading(), me: { admin: true }, environments: [], post: { left: ["x"], could: ["other"], notClosed: ["kept"] } });
+let box_;
+Object.assign(lead.page, { may: () => false, guarded: f => f, dialog: (title, submit, onsubmit, ...content) => { box_ = { submit: onsubmit, said: content.flatMap(texts).join("|") }; } });
+await lead.page.requests();
+lead.nodes.drawer.dataset.panel = "teams";
+lead.page.dropDialog("blue", { key: meKey, name: "me" });
+assert.match(box_.said, /You are a global admin, so nothing of yours is cleaned up\./);
+await (await box_.submit())();
+assert.match(box_.said, /these of your own run on.*\|kept\|You could change these.*\|other/);
+assert.deepEqual([lead.nodes.teaming.hidden, lead.nodes.drawer.dataset.panel], [false, "teams"]);
+// Catches: the question about oneself that speaks of somebody else.
+let self_;
+lead.page.dialog = (title, submit, onsubmit, ...content) => { self_ = content.flatMap(texts).join("|"); };
+lead.page.decisionDialog("Take away global admin", own(true));
+assert.match(self_, /You lose what only the right gives.*no role of yours.*you started.*of yours/);
+assert(!/\b(They|they|theirs?|them)\b/.test(self_), self_);
+
+// Catches: a failure about somebody who is gone from the list that doesn't say to look again, or that leaves the row.
+for (const change of [p => p.decide(gil, { action: "approve", login: "gil" }), p => p.changeTeam("blue", { action: "admin", person: gil.key, login: "gil" })]) {
+  lead = await leads({ post: () => { throw Object.assign(new Error("there is no such person"), { status: 404 }); } });
+  lead.sent.length = 0;
+  await assert.rejects(change(lead.page), { message: "there is no such person; look at the list again" });
+  assert.equal(lead.sent[1], "people", "read again");
 }
 
 // Catches: a name that is read as HTML, or that turns around the number or the buttons beside it, in any list of people.
@@ -1342,6 +1474,15 @@ for (const name of odd) {
   assert.equal(teams.flatMap(texts).filter(t => / can't expire: /.test(t)).join("|"), "old can't expire: it has no record.");
   assert.equal(isolated(teams, name), 1, "a member of a team");
   assert(teams.flatMap(texts).includes(`\u2068${name.replace(/[\u2066\u2069]/g, "")}\u2069, number 666`), "in a choice");
+  // Catches: a question that shows the name without its number, or lets it turn that around.
+  let shown;
+  wp.page.dialog = (title, submit, onsubmit, ...content) => { shown = { title, content }; };
+  const clean = `\u2068${name.replace(/[\u2066-\u2069]/g, "")}\u2069, number 666`;
+  wp.page.decisionDialog("Block", person);
+  assert.equal(shown.title, `Block ${clean}?`);
+  assert.equal(shown.content.flat().flatMap(nodesOf).find(e => e.textContent === name && !e.dir)?.tag, "bdi", "the name to type");
+  wp.page.dropDialog("blue", { key: person.key, name });
+  assert.equal(shown.title, `Remove ${clean}, from blue?`);
   sharedWith = [{ key: "s", name }];
   await sharing.shareDialog("a");
   assert.equal(isolated(opened.content, name), 1, "who it is shared with");

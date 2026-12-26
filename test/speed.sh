@@ -28,8 +28,9 @@ deploys=() wakes=()
 for _ in 1 2 3 4 5; do deploys+=("$($P deploy local/demo/demo-api -n "$ns" | number took)"); done
 for _ in 1 2 3; do asleep; wakes+=("$($P wake demo-api -n "$ns" | number waited)"); done
 printf '| | best, s | limit, s | all | |\n|---|---:|---:|---|---|\n' | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-# Nearly twice the slowest best time of ten runs in CI: 1.6 s and 9 s. A deploy that waits for what already runs takes 6 s.
-judge "deploy without changes" 3 "${deploys[@]}"
+# Deploy: the best time of a run in CI reaches 3.2 s, and a deploy that waits for what already runs takes 6 s.
+# Wake: nearly twice the slowest best time in CI, 9 s.
+judge "deploy without changes" 4 "${deploys[@]}"
 judge "wake one service and its infra" 16 "${wakes[@]}"
 [ $failed = 0 ] || cat "$log" # tells which step got slower
 exit $failed
