@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -16,9 +17,14 @@ const limitsEntry = "limits"
 
 const maxEnvironments = 1000
 
+// A container that names no limit of its own gets 4Gi (the LimitRange of an environment), and a quota below that would
+// refuse the first one.
+const minMemory, maxMemory = 4, 1000
+
 // Limits are the most that a team can have. What is left out has no limit.
 type Limits struct {
 	Environments *int `json:"environments,omitempty" doc:"the most environments that the team can have"`
+	MemoryGi     *int `json:"memoryGi,omitempty" doc:"the most memory, in Gi, that the limits of all containers of one environment of the team come to"`
 	// Without SleepAfter nothing is limited in time, as DeleteAfter is only set together with it.
 	SleepAfter  string `json:"sleepAfter,omitempty" doc:"the longest that an environment of the team is without use before it sleeps"`
 	DeleteAfter string `json:"deleteAfter,omitempty" doc:"the longest that one sleeps before it is deleted"`
@@ -27,9 +33,20 @@ type Limits struct {
 }
 
 func (l Limits) same(other Limits) bool {
-	a, b := l.Environments, other.Environments
 	return l.Unreadable == other.Unreadable && l.SleepAfter == other.SleepAfter && l.DeleteAfter == other.DeleteAfter &&
-		(a == nil) == (b == nil) && (a == nil || *a == *b)
+		sameNumber(l.Environments, other.Environments) && sameNumber(l.MemoryGi, other.MemoryGi)
+}
+
+func sameNumber(a, b *int) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
+
+// AboveMemory says why an environment whose containers have limits of this many bytes together has more than the team
+// allows; empty when it doesn't.
+func (l Limits) AboveMemory(used float64) string {
+	if l.MemoryGi == nil || used <= float64(*l.MemoryGi)*(1<<30) {
+		return ""
+	}
+	// Rounded up: a little more than the limit must not read as the limit.
+	return fmt.Sprintf("its containers have memory limits of %gGi together, and its team allows %dGi at most", math.Ceil(used/(1<<30)*10)/10, *l.MemoryGi)
 }
 
 // Times are the longest times that the limits allow; zero where there is no limit.
@@ -84,6 +101,10 @@ func parseLimits(raw string) (Limits, error) {
 			if err := json.Unmarshal(value, &l.Environments); err != nil || l.Environments == nil || *l.Environments < 0 || *l.Environments > maxEnvironments {
 				return Limits{}, fmt.Errorf("a team can have 0 to %d environments", maxEnvironments)
 			}
+		case "memoryGi":
+			if err := json.Unmarshal(value, &l.MemoryGi); err != nil || l.MemoryGi == nil || *l.MemoryGi < minMemory || *l.MemoryGi > maxMemory {
+				return Limits{}, fmt.Errorf("an environment can have %d to %dGi of memory", minMemory, maxMemory)
+			}
 		case "sleepAfter", "deleteAfter":
 			// null leaves a string as it is.
 			var text string
@@ -118,7 +139,7 @@ func limitTeam(c TeamChange, t Team, now time.Time) ([]Write, error) {
 	}
 	w := teamWrite(c.Team, t)
 	to := c.Limits
-	if to.Environments == nil && to.SleepAfter == "" && to.DeleteAfter == "" {
+	if to.same(Limits{}) {
 		if _, is := t.entries[limitsEntry]; !is {
 			return nil, nil
 		}
@@ -128,6 +149,9 @@ func limitTeam(c TeamChange, t Team, now time.Time) ([]Write, error) {
 	fields := map[string]any{"by": c.By, "at": now.UTC().Format(time.RFC3339)}
 	if to.Environments != nil {
 		fields["environments"] = *to.Environments
+	}
+	if to.MemoryGi != nil {
+		fields["memoryGi"] = *to.MemoryGi
 	}
 	for name, text := range map[string]string{"sleepAfter": to.SleepAfter, "deleteAfter": to.DeleteAfter} {
 		if text != "" {

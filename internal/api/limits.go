@@ -14,19 +14,21 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	memory "github.com/vbrhino/ploceus/internal/limits"
 	"github.com/vbrhino/ploceus/internal/people"
 )
 
 type inLimit struct {
 	inTeamName
 	Environments *int          `json:"environments,omitempty" doc:"the most environments that the team can have, 0 to 1000; left out: no limit"`
+	MemoryGi     *int          `json:"memoryGi,omitempty" doc:"the most memory of each environment in Gi, 4 to 1000; left out: no limit"`
 	SleepAfter   *string       `json:"sleepAfter,omitempty" doc:"the longest without use before one sleeps, such as 8h or 3d; left out: no limit"`
 	DeleteAfter  *string       `json:"deleteAfter,omitempty" doc:"the longest asleep before one is deleted, only with sleepAfter; left out: no limit"`
 	Shown        people.Limits `json:"shown,omitzero" doc:"the limits that the list showed; left out: none"`
 }
 
 func (in inLimit) limits() people.Limits {
-	l := people.Limits{Environments: in.Environments}
+	l := people.Limits{Environments: in.Environments, MemoryGi: in.MemoryGi}
 	if in.SleepAfter != nil {
 		l.SleepAfter = *in.SleepAfter
 	}
@@ -62,12 +64,12 @@ func limitsInput(r Route) Route {
 			return c, err
 		}
 		// Matched as the input is, whatever the case of the names.
-		var given struct{ Environments, SleepAfter, DeleteAfter json.RawMessage }
+		var given struct{ Environments, MemoryGi, SleepAfter, DeleteAfter json.RawMessage }
 		var to inLimit
 		if err := errors.Join(json.Unmarshal(body, &given), json.Unmarshal(body, &to)); err != nil {
 			return c, err
 		}
-		for _, value := range []json.RawMessage{given.Environments, given.SleepAfter, given.DeleteAfter} {
+		for _, value := range []json.RawMessage{given.Environments, given.MemoryGi, given.SleepAfter, given.DeleteAfter} {
 			if string(value) == "null" {
 				return c, Problem{http.StatusBadRequest, "a limit can't be null; leave it out to have none"}
 			}
@@ -83,6 +85,9 @@ func inWords(l people.Limits) string {
 	if l.Environments != nil {
 		set = append(set, fmt.Sprintf("environments: %d", *l.Environments))
 	}
+	if l.MemoryGi != nil {
+		set = append(set, fmt.Sprintf("memory: %dGi", *l.MemoryGi))
+	}
 	if l.SleepAfter != "" {
 		set = append(set, "sleep after: "+l.SleepAfter)
 	}
@@ -97,6 +102,35 @@ func (s *Service) limitTeam(ctx context.Context, in inLimit) (Empty, error) {
 		return s.People.ChangeTeam(ctx, people.TeamChange{Action: people.Limit, Team: in.Team, By: by, Issuer: issuer,
 			Limits: in.limits(), Shown: in.Shown}, time.Now())
 	})
+}
+
+// capMemory gives an environment that was just made whole the memory of its team. It fails nothing: the loop of the
+// server writes what didn't get there.
+func (s *Service) capMemory(k kube.Cluster, n kube.Namespace) {
+	d, err := s.directory()
+	if err == nil {
+		err = memory.Set(k, n, d)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "the memory limit of "+n.Metadata.Name+" isn't written yet:", err)
+	}
+}
+
+// memoryUsed is how many bytes of memory limits the containers of each environment have together, asked once for
+// everybody. A list that fails gives nil: who is above isn't known then.
+func (s *Service) memoryUsed(ctx context.Context) map[string]float64 {
+	used, err := shared(ctx, s, "team-memory", func(ctx context.Context) (map[string]float64, error) {
+		k, err := s.admin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return memory.Used(k)
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "the memory of the environments can't be listed:", err)
+		return nil
+	}
+	return used
 }
 
 // teamEnvironments are the environments of the teams that match, those being deleted too: their pods and volumes are

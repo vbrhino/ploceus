@@ -15,6 +15,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/clean"
 	"github.com/vbrhino/ploceus/internal/jobs"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/limits"
 	"github.com/vbrhino/ploceus/internal/login"
 	"github.com/vbrhino/ploceus/internal/people"
 	"github.com/vbrhino/ploceus/internal/rights"
@@ -38,7 +39,7 @@ func Run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	web := &http.Server{Addr: ":8080", Handler: pages, ReadHeaderTimeout: 5 * time.Second}
-	return serve(ctx, web, log, service.Closer(), service.Rights(), 2*time.Second)
+	return serve(ctx, web, log, service.Closer(), service.Rights(), &limits.Writer{People: service.People}, 2*time.Second)
 }
 
 // service is what the server answers with: it lets in who signed in, as the settings and the people say.
@@ -50,7 +51,7 @@ func service(log *audit.Log) (*api.Service, error) {
 }
 
 // serve works and listens once the fence stands, and until ctx ends.
-func serve(ctx context.Context, web *http.Server, log *audit.Log, closer *clean.Closer, writer *rights.Writer, every time.Duration) error {
+func serve(ctx context.Context, web *http.Server, log *audit.Log, closer *clean.Closer, writer *rights.Writer, memory *limits.Writer, every time.Duration) error {
 	k, err := kube.Admin()
 	if err != nil {
 		return err
@@ -62,6 +63,7 @@ func serve(ctx context.Context, web *http.Server, log *audit.Log, closer *clean.
 	go jobs.Tend(ctx, os.Stderr)
 	go clean.Tend(ctx, os.Stderr, closer)
 	go rights.Tend(ctx, os.Stderr, writer) // a loop of its own: a pass of a clean-up can make many deletions
+	go limits.Tend(ctx, os.Stderr, memory)
 	failed := make(chan error, 1)
 	go func() { failed <- web.ListenAndServe() }()
 	select {

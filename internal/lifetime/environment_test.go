@@ -206,3 +206,11 @@ func TestEnvCreateTakesOldTimesOff(t *testing.T) {
 		t.Errorf("calls %s", made)
 	}
 }
+
+// Catches: a template that names the memory limit, so that making an environment again takes what the server wrote, or
+// leaves a limit that nobody can take off.
+func TestTheTemplateLeavesTheMemoryLimitAlone(t *testing.T) {
+	if strings.Contains(envTemplate, "limits.memory") {
+		t.Error("env.yaml.tmpl names limits.memory")
+	}
+}

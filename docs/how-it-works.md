@@ -51,7 +51,7 @@ Only the environment that built an image reuses it. Who can write its record can
 A team that wakes everything at once overloads the nodes. So waking is a request, and the **waker** decides when a workload starts:
 
 - Infra first, then the services that use it. A service waits only for the infra that its own repository asks for, or for all infra when that isn't clear.
-- At most four starts at a time in the whole cluster (`PLOCEUS_WAKE_SLOTS`). One that takes longer than ten minutes gives up its place.
+- At most four starts at a time in the whole cluster (`PLOCEUS_WAKE_SLOTS`). One that takes longer than ten minutes gives up its place, and a Deployment whose pods the [quota refuses](guide.md#limit-on-memory) holds none once no pod of it that was made is still starting. A StatefulSet says that only in events, which the waker can't read, so it keeps its place for the ten minutes.
 - Only when a node has room: below 80% CPU, and below 85% memory with the new workload and the starts in progress included.
 
 A StatefulSet counts a pod that is still stopping as ready. So one that was just put to sleep is released only when its old pod has stopped, or after ten minutes in the queue.
@@ -144,6 +144,8 @@ An environment that the server makes has the labels of its person and its team o
 The limits of a team are the entry `limits` of its ConfigMap, which one function checks where it is written and where it is read. The server counts the namespaces with the label of the team, asked anew, under that same lock: right before it makes the Namespace of a new environment, and before it gives one to another team. So of two who take the last place, the second counts the first. A limit that can't be read, or a list that fails, gives nothing new and takes nothing away.
 
 The limits on time are asked where times are written, and nowhere else: when the server makes an environment, and for `times` and `persist`. Those two run under the same lock, on the Namespace and the people as just read, record a use first, as `extend` does, and patch the Namespace with its `resourceVersion`. The times are the annotations `ploceus.dev/sleep-after` and `ploceus.dev/delete-after` that the janitor reads, which nobody in the environment can write. So the janitor knows no limit, and a lower one stops and deletes nothing.
+
+The limit on memory is `limits.memory` in the ResourceQuota `ceiling` of each environment, which the template of an environment never names, so an apply leaves it. The server writes it when it makes or opens an environment. A loop brings it to the rest: every 15 seconds it takes the people from what it keeps of them, lists the namespaces and the quotas of that name once, and writes where they differ, at most ten at a time, with the `resourceVersion` and without the lock. One that fails ranks after those that didn't. It marks what it wrote with the annotation `ploceus.dev/memory`, and takes a limit off only where mark and value still match. A value without the mark that is less than the limit stays.
 
 A person in the state `blocked` or `refused`, or in one that means nothing, gets no session. Who waits or is approved gets a session: random, and kept as its SHA-256 hash in the ConfigMap of the person in `ploceus-people`. The server reads that list at most every two seconds, and after a change of its own it reads again: an answer to a question from before the change is thrown away.
 

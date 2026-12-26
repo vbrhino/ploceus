@@ -39,7 +39,7 @@ func TestEveryRowPassesAllowed(t *testing.T) {
 			for name := range fields(r.in) { // input that passes: it is checked before the right
 				value := "x"
 				switch {
-				case name == "environments" || name == "shown" || name == "sleepAfter" || name == "deleteAfter": // no text or a period, and each may be left out
+				case name == "environments" || name == "memoryGi" || name == "shown" || name == "sleepAfter" || name == "deleteAfter": // no text or a period, and each may be left out
 					continue
 				case name == "person":
 					value = bea

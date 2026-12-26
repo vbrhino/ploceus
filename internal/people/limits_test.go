@@ -20,7 +20,9 @@ func TestLimitsThatCantBeRead(t *testing.T) {
 		`{"sleepAfter":"8h","deleteAfter":"never"}`: false, `{"sleepAfter":"8h","deleteAfter":"1m"}`: false,
 		`{"sleepAfter":"1m","deleteAfter":"1h"}`: true, `{"environments":-1}`: false,
 		`{"environments":1001}`: false, `{"environments":1.5}`: false, `{"environments":"5"}`: false, `{"environments":5} {}`: false,
-		`{"environments":5,"memoryGi":16}`: false, `{"deleteAfter":"14d"}`: false, `{"Environments":5}`: false,
+		`{"environments":5,"cpu":16}`: false,
+		`{"memoryGi":4}`:              true, `{"environments":5,"memoryGi":1000}`: true, `{"memoryGi":3}`: false, `{"memoryGi":1001}`: false,
+		`{"memoryGi":null}`: false, `{"memoryGi":"16"}`: false, `{"memoryGi":4.5}`: false, `{"deleteAfter":"14d"}`: false, `{"Environments":5}`: false,
 	} {
 		c := teams(Blocked, map[string]string{"1001": TeamAdmin, "2": Member})
 		c.Objects["team-blue"].Data["limits"] = raw
@@ -48,6 +50,7 @@ func TestSettingTheLimitsOfATeam(t *testing.T) {
 	alice, bob := Key(GitHub, "1001"), Key(GitHub, "2")
 	n := func(i int) Limits { return Limits{Environments: &i} }
 	broken := Limits{Unreadable: true}
+	gi := func(i int) Limits { return Limits{MemoryGi: &i} }
 	for name, c := range map[string]struct {
 		was, by     string // the entry; empty: none
 		set, shown  Limits
@@ -68,6 +71,9 @@ func TestSettingTheLimitsOfATeam(t *testing.T) {
 		// Each of the two is compared with what the list showed.
 		"sleep set meanwhile":  {`{"sleepAfter":"2h"}`, alice, n(5), Limits{SleepAfter: "1h"}, "changed meanwhile", `{"sleepAfter":"2h"}`, 0},
 		"delete set meanwhile": {`{"sleepAfter":"2h","deleteAfter":"2d"}`, alice, n(5), Limits{SleepAfter: "2h"}, "changed meanwhile", `{"sleepAfter":"2h","deleteAfter":"2d"}`, 0},
+		"memory only":          {"", alice, gi(16), Limits{}, "", `{"at":`, 1},
+		"memory set meanwhile": {`{"memoryGi":8}`, alice, gi(16), gi(32), "changed meanwhile", `{"memoryGi":8}`, 0},
+		"too little memory":    {"", alice, gi(3), Limits{}, "4 to 1000Gi", "", 0},
 		"nothing to take":      {"", alice, Limits{}, Limits{}, "", "", 0},
 		"too many":             {"", alice, n(1001), Limits{}, "a team can have 0 to 1000 environments", "", 0},
 		"fewer than none":      {"", alice, n(-1), Limits{}, "a team can have 0 to 1000 environments", "", 0},

@@ -254,6 +254,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"ploceus-server-environment: |pods/log||get",
 		"ploceus-server: |configmaps|ploceus-activity|get,list",
 		"ploceus-server: |namespaces||get,list,create,patch,delete",
+		"ploceus-server: |resourcequotas|ceiling|list",
 		// Both kept to environments by a policy of the API server.
 		"ploceus-server: rbac.authorization.k8s.io|rolebindings||get,create,patch",
 		"ploceus-server: rbac.authorization.k8s.io|rolebindings|ploceus-people,developer|list",

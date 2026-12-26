@@ -527,7 +527,7 @@ An admin of a team approves and refuses who waits for it on the page, [under "Wa
 |---|---|
 | Approves and refuses who waits for the team | Approves who was refused or asks for no team |
 | Gives, changes and takes the roles of who is in the team | Adds somebody to a team |
-| [Says when its environments sleep and are deleted](#other-times), within the limits, and keeps one where no limit on time is set | Sets the limits on [environments](#the-number-of-environments) and [on time](#limits-on-time) |
+| [Says when its environments sleep and are deleted](#other-times), within the limits, and keeps one where no limit on time is set | Sets the limits on [environments](#the-number-of-environments), [on memory](#limit-on-memory) and [on time](#limits-on-time) |
 | Lists who waits for the team and who has a role in it | Blocks, unblocks, makes and removes teams |
 | | [Appoints and removes global admins](#global-admins) |
 
@@ -547,10 +547,10 @@ An admin of a team approves and refuses who waits for it on the page, [under "Wa
 
 ### The number of environments
 
-A global admin sets how many [environments](#environments-of-a-person-and-a-team) a team can have, and [how long they may live](#limits-on-time), through the [API](api.md): the page has no form for it. From 0 to 1000; without a number there is no limit.
+A global admin sets how many [environments](#environments-of-a-person-and-a-team) a team can have, [how much memory](#limit-on-memory) each can have and [how long they may live](#limits-on-time), through the [API](api.md): the page has no form for it. Environments from 0 to 1000; without a number there is no limit.
 
 ```json
-{"action": "limit", "environments": 5, "sleepAfter": "8h", "deleteAfter": "14d", "shown": {"environments": 3}}
+{"action": "limit", "environments": 5, "memoryGi": 16, "sleepAfter": "8h", "deleteAfter": "14d", "shown": {"environments": 3}}
 ```
 
 Post it to `/api/teams/<team>`. It replaces all limits of the team: one that is left out is no limit, and `null` or an empty text is refused. `shown` is `limits` as [`GET /api/teams`](api.md) gave it, and is left out when it gave none. When the limits changed since then, the answer is 409: look again.
@@ -560,7 +560,20 @@ Post it to `/api/teams/<team>`. It replaces all limits of the team: one that is 
 - [`GET /api/teams`](api.md) tells whoever is in a team how many environments it has, and its limit.
 - A lower limit deletes and stops nothing. "Teams" shows how many each team has, of how many, and which team is above its limit.
 - `ploceus env create` of a cluster admin is outside the limit.
-- The limits are the entry `limits` of the ConfigMap `team-<name>`. When it can't be read, the team gets no new environment and none is given to it, and an admin of the team keeps none and sets no times; what exists stays as it is. `ploceus people` names it, and a global admin sets the limits anew.
+- The limits are the entry `limits` of the ConfigMap `team-<name>`. When it can't be read, the team gets no new environment and none is given to it, and an admin of the team keeps none and sets no times; what exists stays as it is, its memory included. `ploceus people` names it, and a global admin sets the limits anew.
+
+### Limit on memory
+
+`memoryGi`, set with the same [request](#the-number-of-environments), is the most memory of each environment of the team, from 4 to 1000 Gi. It counts the memory **limits** of all containers of all pods that haven't ended, so Kubernetes refuses a pod that asks little with a huge limit, and one that is too much together with what runs. There is no sum over the environments of a team.
+
+- **A container that names no limit counts as 4Gi**, the default of an environment. With 16Gi, four such containers fit. That includes those of infra, whose limits only the infra chart can set. Write limits in your manifests, or count 4Gi for each container.
+- **Leave room for your largest pod.** A rolling update starts the new pod before it stops the old one, so a full environment can't deploy. With one Deployment of a container that names no limit, 8Gi is the least that works; with 4Gi it starts, and its next rolling update is refused.
+- **A lower limit stops nothing that runs.** A new pod is refused until there is room, also after a wake, a deploy or a drained node. The page shows "Can't start" with "exceeded quota". "Teams" and the environment say who is above it. Sleeping frees all of it; volumes stay.
+- The server writes `limits.memory` into the quota `ceiling` of every environment of the team, open or closed, and puts a change by hand right: every 15 seconds, ten environments at a time. It marks what it wrote with the annotation `ploceus.dev/memory`. A value without that mark is a cluster admin's and stays, unless it is more than the limit of the team: then the limit replaces it.
+- Making an environment again, "Open" or `ploceus env create` leave the limit as it is.
+- When the limits can't be read, no quota changes.
+
+Way of working: set the limit, see who is above it, raise it where needed.
 
 ### Limits on time
 

@@ -197,6 +197,7 @@ func (s *Service) createHere(ctx context.Context, in inCreate) (Output, error) {
 		return Output{}, err
 	}
 	made, err := output(func(out io.Writer) error { return lifetime.CreateIn(out, k, n, policy) })
+	s.capMemory(k, n)
 	// The Namespace says whose it is from here, also when the rest didn't come.
 	_, _ = s.bind(after(ctx), rights.Touched{Namespaces: []string{in.NS}})
 	return made, err

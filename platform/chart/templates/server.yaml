@@ -134,6 +134,8 @@ rules:
   # who may change each environment, and the account developer of an older version, listed by name over all of them
   - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], resourceNames: [ploceus-people, developer], verbs: [list]}
   - {apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles], resourceNames: [admin, ploceus-server-environment], verbs: [bind]}
+  # the quota of each environment, which holds the memory limit of its team, listed by name over all of them
+  - {apiGroups: [""], resources: [resourcequotas], resourceNames: [ceiling], verbs: [list]}
   # announced deletions, asked by name
   - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity], verbs: [get, list]}
 ---

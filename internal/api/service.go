@@ -338,7 +338,7 @@ type Listed struct {
 	view.Summary
 	Team       string   `json:"team,omitempty" doc:"on the server"`
 	May        []string `json:"may,omitzero" doc:"on the server: of change, own and times what who asks may; empty: they may only look"`
-	AboveLimit string   `json:"aboveLimit,omitempty" doc:"on the server: why it has more time than the limit of its team allows"`
+	AboveLimit string   `json:"aboveLimit,omitempty" doc:"on the server: why it has more time or memory than the limit of its team allows"`
 	NoKeep     bool     `json:"noKeep,omitempty" doc:"on the server: who asks may decide whether it is kept, and the limit of its team doesn't let them keep it"`
 	Shared     []Sharer `json:"shared,omitempty" doc:"with whom it is shared, for who may delete it"`
 	Person     string   `json:"person,omitempty" doc:"the key of its owner, for who may delete it"`
@@ -374,6 +374,8 @@ func (s *Service) environments(ctx context.Context, _ None) ([]Listed, error) {
 		return list, err
 	})
 	list, unread := []Listed{}, false
+	// Only asked when one of them has a team.
+	heldTo := sync.OnceValues(func() (held, error) { return s.heldTo(ctx) })
 	for _, e := range all {
 		at := where{ns: e.Name, owner: e.Owner, Spot: people.SpotOf(e.PersonLabel, e.TeamLabel, e.SharedWith)}
 		if can(ctx, people.RightSee, at) != nil {
@@ -381,7 +383,7 @@ func (s *Service) environments(ctx context.Context, _ None) ([]Listed, error) {
 		}
 		listed := Listed{Summary: e}
 		if s.Laptop == nil {
-			if wrong := s.mayWith(ctx, &listed, at); wrong != nil {
+			if wrong := s.mayWith(ctx, &listed, at, heldTo); wrong != nil {
 				return nil, wrong
 			}
 		}
@@ -403,7 +405,7 @@ func told(ctx context.Context, err error, unread bool) error {
 }
 
 // mayWith says on the server what who asks may do with an environment that they see.
-func (s *Service) mayWith(ctx context.Context, e *Listed, at where) error {
+func (s *Service) mayWith(ctx context.Context, e *Listed, at where, heldTo func() (held, error)) error {
 	e.Team, e.May = at.Team, []string{}
 	for _, r := range []struct {
 		right people.Right
@@ -413,8 +415,12 @@ func (s *Service) mayWith(ctx context.Context, e *Listed, at where) error {
 			e.May = append(e.May, r.name)
 		}
 	}
-	if err := s.limitedBy(ctx, e, at); err != nil {
-		return err
+	if at.Team != "" {
+		h, err := heldTo()
+		if err != nil {
+			return err
+		}
+		h.limitedBy(ctx, e, at)
 	}
 	owns := can(ctx, people.RightOwn, at) == nil
 	if owns {

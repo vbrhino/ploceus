@@ -1127,8 +1127,8 @@ const counted = team => { const at = {}; adminPage.drawCount(at, team); return `
 assert.deepEqual([{ environments: 1 }, { environments: 5, limits: { environments: 5 } }, { environments: 7, limits: { environments: 5 } }, { limits: { environments: 5 } }, { environments: 2, limits: { unreadable: true } }].map(counted),
   ["soft: 1 environment, no limit.", "soft: 5 of 5 environments.", "why: 7 of 5 environments: above its limit.", "soft: Its environments can't be counted now, its limit is 5.",
     "why: 2 environments. Its limits can't be read: it gets nothing new until a global admin sets them anew."]);
-// Catches: limits on time that the panel of teams doesn't show or calls "no limit", the environments above them missing or
-// of another team, and ones that stay after the limit was raised while a name is being typed.
+// Catches: limits on time or memory that the panel of teams doesn't show or calls "no limit", the environments above them
+// missing or of another team, and ones that stay after the limit was raised while a name is being typed.
 vm.runInContext(piece("const spell", "function lifetime("), adminPage);
 assert.equal(counted({ environments: 2, limits: { sleepAfter: "8h" } }), "soft: 2 environments, no limit on their number.");
 const periods = limits => {
@@ -1141,6 +1141,9 @@ assert.equal(periods({ sleepAfter: "8h", deleteAfter: "14d" }), "At most: sleep 
 adminPage.state.envs = [];
 assert.equal(periods({ sleepAfter: "1h" }), "At most: sleep after 1 hour.");
 assert.equal(periods(), "");
+assert.equal(counted({ environments: 2, limits: { memoryGi: 16 } }), "soft: 2 environments, no limit on their number.");
+assert.equal(periods({ memoryGi: 16 }), "At most: 16Gi of memory for each environment.");
+assert.equal(periods({ memoryGi: 16, sleepAfter: "1h" }), "At most: 16Gi of memory for each environment, sleep after 1 hour.");
 teams_ = [{ name: "blue", members: [], limits: { sleepAfter: "8h" } }];
 nodes.drawer.dataset.panel = "teams";
 await adminPage.requests();

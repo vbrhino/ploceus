@@ -174,8 +174,10 @@ func TestTheLogSaysWhetherAWorkloadStarted(t *testing.T) {
 	}
 }
 
+// Catches: a unit that isn't read, so that an environment with the largest limits counts as using none.
 func TestQuantity(t *testing.T) {
-	for text, want := range map[string]float64{"512Mi": 512 << 20, "2Gi": 2 << 30, "250m": 0.25, "1500000000n": 1.5, "3": 3, "": 0} {
+	for text, want := range map[string]float64{"512Mi": 512 << 20, "2Gi": 2 << 30, "250m": 0.25, "1500000000n": 1.5, "3": 3, "": 0,
+		"1k": 1e3, "1M": 1e6, "1G": 1e9, "1T": 1e12, "1P": 1e15, "1E": 1e18, "1Ti": 1 << 40, "1Pi": 1 << 50, "1Ei": 1 << 60} {
 		if got := quantity(text); got != want {
 			t.Errorf("%q = %v, want %v", text, got, want)
 		}
@@ -253,6 +255,40 @@ func TestWhatIsUnsettled(t *testing.T) {
 	} {
 		if got := Unsettled(workloadOf(t, `{"metadata":{"annotations":{`+c.annotations+`}}}`)); got != c.want {
 			t.Errorf("%s: %t", name, got)
+		}
+	}
+}
+
+// Catches: a start that the quota refuses keeping a slot from the other environments, a slot given away while pods that
+// were made still start, or on a condition of before the wake or on another one, and services that start before an infra that is refused.
+func TestARefusedPodHoldsNoSlot(t *testing.T) {
+	const refused = `pods "a" is forbidden: exceeded quota: ceiling`
+	for name, c := range map[string]struct {
+		observed      int
+		type_, saying string
+		made, ready   int
+		starts        int
+	}{
+		"refused":                     {2, "ReplicaFailure", refused, 0, 0, 1},
+		"by a status of before":       {1, "ReplicaFailure", refused, 0, 0, 0},
+		"another failure":             {2, "ReplicaFailure", "admission webhook denied the request", 0, 0, 0},
+		"in part, pods still start":   {2, "ReplicaFailure", refused, 2, 1, 0},
+		"in part, the made are ready": {2, "ReplicaFailure", refused, 2, 2, 1},
+		"another condition":           {2, "Available", refused, 0, 0, 0},
+	} {
+		w := newCluster(2, 1).work
+		db, one := &w[0], 1
+		db.Spec.Replicas, db.Metadata.Generation, db.Status.ObservedGeneration = &one, 2, c.observed
+		db.Metadata.Annotations = map[string]string{kube.WakingKey: start.Format(time.RFC3339), "meta.helm.sh/release-name": kube.InfraRelease}
+		// Three wanted, so that two that are ready aren't the whole.
+		if c.made > 0 {
+			three := 3
+			db.Spec.Replicas, db.Status.Replicas, db.Status.ReadyReplicas = &three, c.made, c.ready
+		}
+		db.Status.Conditions = append(db.Status.Conditions, struct{ Type, Status, Message string }{c.type_, "True", c.saying})
+		p := planWake(w, []node{{name: "n", memTotal: 1 << 20}}, 1, start)
+		if len(p.release) != c.starts || c.starts == 1 && p.release[0].Metadata.Namespace != "env1" || !strings.HasPrefix(p.messages[w[1].ID()], "waits for db") {
+			t.Errorf("%s: %v %v", name, p.release, p.messages)
 		}
 	}
 }

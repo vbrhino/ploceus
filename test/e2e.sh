@@ -23,7 +23,7 @@ apps   mcp        31 beside
 apps   registry    9 beside
 apps   fetch       6 first
 people people     38 turn
-people teams      28 turn
+people teams      34 turn
 server operate    48 turn
 rights rights     13 turn
 rights leaving    12 turn
@@ -1023,6 +1023,57 @@ team_times() {
   kubectl wait --for=delete "namespace/$env" "namespace/$kept" "namespace/$fresh" --timeout=90s >/dev/null 2>&1 # "cleanup" counts them
 }
 
+# team_memory <session> <login>: the memory of each environment of a team; who is named is its admin. Part of the group
+# "teams".
+team_memory() {
+  local lead=$1 team=e2e-memory-$R a=mem-a-$R b=mem-b-$R
+  teamed "$token" "$team" make "$lead" "$2" >/dev/null
+  # mem_new <environment>, mem_limit <Gi> <the Gi that the list showed, empty: none>: the status.
+  mem_new() { as_of "$lead" "environments/$1" -d "{\"action\":\"create\",\"team\":\"$team\"}"; }
+  mem_limit() {
+    local shown=""
+    [ -z "${2-}" ] || shown=",\"shown\":{\"memoryGi\":$2}"
+    as_of "$token" "teams/$team" -d "{\"action\":\"limit\",\"memoryGi\":$1$shown}"
+  }
+  # mem_hard <field, spec or status>: the memory limit of both quotas. Kubernetes refuses by the one in the status.
+  mem_hard() {
+    local n said=""
+    for n in "$a" "$b"; do said="$said$(kubectl -n "$n" get resourcequota ceiling -o "jsonpath={.$1.hard.limits\.memory}") "; done
+    echo "$said"
+  }
+  # mem_pod <environment> <name> <limit>...: a pod that asks almost nothing, with a container per limit.
+  mem_pod() {
+    local ns=$1 name=$2; shift 2
+    jq -n --arg n "$name" '{apiVersion:"v1",kind:"Pod",metadata:{name:$n},spec:{terminationGracePeriodSeconds:0,containers:[$ARGS.positional|to_entries[]|{name:"c\(.key)",image:"busybox:1.37",command:["sleep","600"],resources:{requests:{memory:"1Mi"},limits:{memory:.value}}}]}}' --args "$@" |
+      kubectl -n "$ns" create -f - 2>&1
+  }
+  mem_above() { got "$base/api/environments" | jq -r ".[]|select(.name==\"$a\")|.aboveLimit//\"\"|test(\"memory limits of 6Gi\")"; }
+  mem_ran() { kubectl -n "$a" get pod big -o jsonpath='{.metadata.uid} {.status.phase} {.status.containerStatuses[0].restartCount}'; }
+  [ "$(mem_new "$a") $(mem_limit 8) $(mem_new "$b")" = "200 200 200" ] || bad "the environments of $team"
+  until_is "the memory limit of a team reaches an environment that was there and a new one" "mem_hard status" "8Gi 8Gi "
+  is "a pod that asks little with a limit that is huge is refused" "$(mem_pod "$b" huge 64Gi | grep -c 'exceeded quota.*limits.memory')" 1
+  mem_pod "$a" big 6Gi >/dev/null
+  kubectl -n "$a" wait --for=condition=Ready pod/big --timeout=120s >/dev/null || bad "the pod in $a"
+  local ran; ran=$(mem_ran)
+  [ "$(mem_limit 4 8)" = 200 ] || bad "the lower limit of $team"
+  until_is "" "mem_hard status" "4Gi 4Gi " >/dev/null
+  until_is "" mem_above true 20 >/dev/null
+  is "a lower limit stops nothing that runs, and shows who is above it" "$(mem_ran) $(mem_above)" "$ran true"
+  is "two containers that are too much together are refused" "$(mem_pod "$b" two 3Gi 3Gi | grep -c 'exceeded quota.*limits.memory=6Gi')" 1
+  kubectl -n "$a" create deployment next --image=busybox:1.37 -- sleep 600 >/dev/null
+  until_is "" "got $base/api/environments/$a | grep -c 'exceeded quota'" 1 >/dev/null
+  is "the next pod is refused, and the page says why" \
+    "$(mem_pod "$a" more 1Gi | grep -c 'exceeded quota.*limits.memory') $(got "$base/api/environments/$a" | grep -c 'exceeded quota')" "1 1"
+  close "$b"
+  local n
+  for n in "$a" "$b"; do
+    kubectl -n "$n" patch resourcequota ceiling --type=merge -p '{"spec":{"hard":{"limits.memory":"64Gi"}}}' >/dev/null || bad "a change by hand in $n"
+  done
+  until_is "a change by hand is put right, also in a closed environment" "mem_hard spec" "4Gi 4Gi "
+  kubectl delete namespace "$a" "$b" --wait=false >/dev/null
+  kubectl wait --for=delete "namespace/$a" "namespace/$b" --timeout=90s >/dev/null 2>&1 # "cleanup" counts them
+}
+
 # deploy, connect and run with nothing but "ploceus login": of an owner who is no global admin, without a file of the
 # environment. Part of the group "rights".
 signed_in_work() {
@@ -1088,7 +1139,7 @@ server_setup() {
   }
   # unteam <number>: the teams of this script with such a number.
   unteam() {
-    kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|red|jobs|limit|times)-$1\$" |
+    kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|red|jobs|limit|times|memory)-$1\$" |
       while read -r name; do kubectl -n ploceus-people delete "$name" >/dev/null; done
   }
   forget '^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia|plain|member|shared|owner|lead|other|waits|pat|sue|rex)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
@@ -1438,6 +1489,7 @@ teams() {
   $P env delete "$same" --yes >/dev/null; $P env delete "$race" --yes >/dev/null
   team_limits "$twins" "gus-$R"
   team_times "$twins" "gus-$R" "$again" "carol-$R"
+  team_memory "$twins" "gus-$R"
   forget "^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia)-$R\$"; unteam "$R"
   kubectl wait --for=delete "namespace/cap-c-$R" --timeout=90s >/dev/null 2>&1 # "cleanup" counts it
   server_teardown "$made"

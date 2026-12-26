@@ -90,6 +90,8 @@ func (s *Service) open(ctx context.Context, in inEnvironment) (Output, error) {
 	if made, err = output(func(out io.Writer) error { return lifetime.CreateIn(out, k, n, policy) }); err != nil {
 		return Output{}, err
 	}
+	// Before the label goes: nothing is made in it until then.
+	s.capMemory(k, n)
 	// The environment is made by now, so this finishes.
 	err = s.onEnvironment(ctx, after(ctx), in.NS, func(k kube.Cluster, n kube.Namespace, d people.Directory) error {
 		if !n.Closed() {

@@ -60,6 +60,20 @@ func isReady(w kube.Workload) bool {
 	return w.Replicas() == 0 || w.Status.ObservedGeneration >= w.Metadata.Generation && w.Status.ReadyReplicas >= w.Replicas()
 }
 
+// overQuota says whether the quota of its environment refuses its pods and none of those that were made is still
+// starting, by a status of the latest change. A StatefulSet says that only in events, which the waker can't read.
+func overQuota(w kube.Workload) bool {
+	if w.Status.ObservedGeneration < w.Metadata.Generation || w.Status.Replicas > w.Status.ReadyReplicas {
+		return false
+	}
+	for _, c := range w.Status.Conditions {
+		if c.Type == "ReplicaFailure" && c.Status == "True" && strings.Contains(c.Message, "exceeded quota") {
+			return true
+		}
+	}
+	return false
+}
+
 // needsOf returns the infra this workload waits for; nil is all of it. A list from another request doesn't count: an older
 // waker leaves it behind, and an older command line or lease.GiveBack queues without one.
 func needsOf(w kube.Workload) []string {
@@ -94,21 +108,7 @@ func memory(w kube.Workload) float64 {
 	return total * float64(count)
 }
 
-// quantity reads a Kubernetes quantity such as 512Mi, 2Gi, 250m or 1500000n.
-func quantity(s string) float64 {
-	units := []struct {
-		suffix string
-		factor float64
-	}{{"Ki", 1 << 10}, {"Mi", 1 << 20}, {"Gi", 1 << 30}, {"Ti", 1 << 40}, {"n", 1e-9}, {"u", 1e-6}, {"m", 1e-3}, {"k", 1e3}, {"M", 1e6}, {"G", 1e9}}
-	for _, u := range units {
-		if v, ok := strings.CutSuffix(s, u.suffix); ok {
-			n, _ := strconv.ParseFloat(v, 64)
-			return n * u.factor
-		}
-	}
-	n, _ := strconv.ParseFloat(s, 64)
-	return n
-}
+var quantity = kube.Quantity
 
 type wakePlan struct {
 	release  []kube.Workload
@@ -151,7 +151,8 @@ func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakeP
 			p.settled = append(p.settled, w)
 		case w.Waking():
 			started, _ := time.Parse(time.RFC3339, w.Metadata.Annotations[kube.WakingKey])
-			if now.Sub(started) < stuckAfter {
+			// What only waits for the quota starts nothing, and would keep a slot from every other environment.
+			if now.Sub(started) < stuckAfter && !overQuota(w) {
 				p.starting = true
 				slots--
 				reserve(w)
@@ -174,15 +175,7 @@ func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakeP
 	// Once the first in line has to wait for room (p.full), nobody overtakes.
 	for position, ns := range order {
 		waiting := queue[ns]
-		slices.SortStableFunc(waiting, func(a, b kube.Workload) int {
-			if a.Infra() != b.Infra() {
-				if a.Infra() {
-					return -1
-				}
-				return 1
-			}
-			return strings.Compare(a.Metadata.Name, b.Metadata.Name)
-		})
+		slices.SortStableFunc(waiting, infraFirst)
 		for _, w := range waiting {
 			if missing := missing(w, blockers[ns]); len(missing) > 0 {
 				p.messages[w.ID()] = "waits for " + strings.Join(missing, ", ")
@@ -213,6 +206,17 @@ func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakeP
 		}
 	}
 	return p
+}
+
+// infraFirst is the order in which the queued workloads of one environment start.
+func infraFirst(a, b kube.Workload) int {
+	if a.Infra() != b.Infra() {
+		if a.Infra() {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a.Metadata.Name, b.Metadata.Name)
 }
 
 // stopping says whether pods of before the sleep are still there. A StatefulSet counts those as ready, so after a start

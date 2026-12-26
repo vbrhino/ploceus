@@ -153,6 +153,7 @@ func TestALimitIsWrittenAndLogged(t *testing.T) {
 		"set": {`{"action":"limit","environments":5,"shown":{"environments":3}}`, "environments: 5", 200, `\"environments\":5`},
 		"times": {`{"action":"limit","environments":5,"sleepAfter":"8h","deleteAfter":"14d","shown":{"environments":3}}`,
 			"environments: 5, sleep after: 8h, delete after: 14d", 200, `\"deleteAfter\":\"14d\",\"environments\":5,\"sleepAfter\":\"8h\"`},
+		"memory":  {`{"action":"limit","environments":5,"memoryGi":16,"shown":{"environments":3}}`, "environments: 5, memory: 16Gi", 200, `\"memoryGi\":16`},
 		"none":    {`{"action":"limit","environments":0,"shown":{"environments":3}}`, "environments: 0", 200, `\"environments\":0`},
 		"removed": {`{"action":"limit","shown":{"environments":3}}`, "no limit", 200, `"limits":null`},
 		"stale":   {`{"action":"limit","environments":5}`, "environments: 5", 409, ""},
@@ -216,7 +217,7 @@ func TestNothingNewIsKeptInDoubt(t *testing.T) {
 
 // Catches: a null or an empty text taken for "left out", which takes a limit away without anybody having asked.
 func TestAnEmptyLimitTakesNothingAway(t *testing.T) {
-	for _, field := range []string{`"environments":null`, `"Environments":null`, `"sleepAfter":null`, `"deleteAfter":null`, `"sleepAfter":""`, `"deleteAfter":""`} {
+	for _, field := range []string{`"environments":null`, `"Environments":null`, `"memoryGi":null`, `"sleepAfter":null`, `"deleteAfter":null`, `"sleepAfter":""`, `"deleteAfter":""`} {
 		calls := cluster(t, `*"get -o json configmaps -l ploceus.dev/people"*) echo '`+limited("", `{"environments":3}`)+`';;`)
 		s := with(func(d *people.Directory) { d.Teams = map[string]people.Team{"blue": {Limits: limits(3, "", "")}} }, &notes{})
 		res := send(s, change{"/api/teams/blue", `{"action":"limit",` + field + `,"shown":{"environments":3}}`})

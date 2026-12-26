@@ -14,6 +14,8 @@ import (
 	"github.com/vbrhino/ploceus/internal/audit"
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/limits"
+	"github.com/vbrhino/ploceus/internal/people"
 	repair "github.com/vbrhino/ploceus/internal/rights"
 )
 
@@ -122,7 +124,10 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 				}
 				return "", errors.New("no provider here")
 			}}
-			go func() { ended <- serve(ctx, web, audit.New(os.Stderr), nil, writer, 10*time.Millisecond) }()
+			caps := make(peopleAsked, 1) // as does a round of the memory limits
+			go func() {
+				ended <- serve(ctx, web, audit.New(os.Stderr), nil, writer, &limits.Writer{People: caps}, 10*time.Millisecond)
+			}()
 			answers := false
 			// One that waits has said so and asked several times again, however slow the machine is.
 			asked := func() int {
@@ -160,7 +165,12 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 				case <-time.After(30 * time.Second):
 					t.Error("the repair isn't started")
 				}
-			} else if len(repairs) != 0 {
+				select {
+				case <-caps:
+				case <-time.After(30 * time.Second):
+					t.Error("the loop of the memory limits isn't started")
+				}
+			} else if len(repairs)+len(caps) != 0 {
 				t.Error("the repair works without the fence")
 			}
 			cancel()
@@ -199,4 +209,15 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 			}
 		})
 	}
+}
+
+// peopleAsked are people that nobody can read; it tells that it was asked.
+type peopleAsked chan struct{}
+
+func (p peopleAsked) Read() (people.Directory, error) {
+	select {
+	case p <- struct{}{}:
+	default:
+	}
+	return people.Directory{}, errors.New("no people here")
 }

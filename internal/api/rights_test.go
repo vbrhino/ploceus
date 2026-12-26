@@ -101,7 +101,7 @@ func storedAs(t *testing.T, d people.Directory) string {
 		switch limits := team.Limits; {
 		case limits.Unreadable:
 			entries["limits"] = "unreadable"
-		case limits.Environments != nil || limits.SleepAfter != "":
+		case limits.Environments != nil || limits.MemoryGi != nil || limits.SleepAfter != "":
 			raw, err := json.Marshal(limits)
 			if err != nil {
 				t.Fatal(err)

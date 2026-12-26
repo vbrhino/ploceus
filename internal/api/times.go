@@ -135,24 +135,42 @@ func mayTime(d people.Directory, key, issuer, team string, to lifetime.Policy) e
 	return nil
 }
 
-// limitedBy says of a listed environment how it stands to the limits of its team.
-func (s *Service) limitedBy(ctx context.Context, e *Listed, at where) error {
-	if at.Team == "" {
-		return nil
-	}
+// held is what a list of environments is compared with, read once for all of them.
+type held struct {
+	issuer string
+	d      people.Directory
+	// used is empty while no team has a limit on memory, and when it can't be listed.
+	used map[string]float64
+}
+
+// heldTo reads what listed environments are compared with.
+func (s *Service) heldTo(ctx context.Context) (held, error) {
+	var h held
 	settings, err := s.settings()
 	if err != nil {
-		return err
+		return h, err
 	}
-	d, err := s.directory()
-	if err != nil {
-		return err
+	h.issuer = settings.Issuer
+	if h.d, err = s.directory(); err != nil {
+		return h, err
 	}
+	for _, team := range h.d.Teams {
+		if team.Limits.MemoryGi != nil {
+			h.used = s.memoryUsed(ctx)
+			break
+		}
+	}
+	return h, nil
+}
+
+// limitedBy says of a listed environment how it stands to the limits of its team.
+func (h held) limitedBy(ctx context.Context, e *Listed, at where) {
 	// Empty when its own times can't be read: the list says that it can't expire.
 	sleep, _ := lifetime.ParsePeriod(e.SleepAfter)
 	asleep, _ := lifetime.ParsePeriod(e.DeleteAfter)
-	e.AboveLimit = d.Teams[at.Team].Limits.Above(sleep, asleep, e.Persistent)
+	limits := h.d.Teams[at.Team].Limits
+	why := []string{limits.Above(sleep, asleep, e.Persistent), limits.AboveMemory(h.used[e.Name])}
+	e.AboveLimit = strings.Join(slices.DeleteFunc(why, func(text string) bool { return text == "" }), "; ")
 	a, _ := ctx.Value(askedKey{}).(asked)
-	e.NoKeep = slices.Contains(e.May, "times") && mayKeep(d, a.who.Key, settings.Issuer, at.Team) != nil
-	return nil
+	e.NoKeep = slices.Contains(e.May, "times") && mayKeep(h.d, a.who.Key, h.issuer, at.Team) != nil
 }

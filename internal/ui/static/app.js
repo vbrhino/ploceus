@@ -375,7 +375,7 @@ function cantExpire({ name, cantExpire: why, noExtend, deleteAt }) {
     !noExtend && !deleteAt && may(name, "change") ? button("Extend", "", guarded(async () => { await act(name, { action: "extend" }); await refresh(); }), { "aria-label": "Extend " + name }) : ""];
 }
 
-// More time than the team is allowed: it keeps it until somebody who may changes it.
+// More memory or time than the team is allowed: it keeps it until somebody who may changes it.
 function aboveLimit({ aboveLimit: why }) {
   return [el("span", { className: "pill", textContent: "Above the limit" }), el("p", { className: "why", textContent: "Because " + why })];
 }
@@ -822,7 +822,7 @@ const panels = {
     const first = choice("First admin of the new team", approved);
     const make = guarded(async () => { const p = chosen(first); await changeTeam(name.value, { action: "make", person: p.key, login: p.name }); });
     state.counts = new Map(); // by team, to draw the numbers again without the panel
-    state.periods = new Map(); // and the limits on time
+    state.periods = new Map(); // and the limits on memory and time
     const teams = (state.teams || []).flatMap(t => {
       const count = el("p", {});
       state.counts.set(t.name, count);
@@ -958,14 +958,15 @@ function drawCount(at, { environments: has, limits = {} }) {
   const max = limits.environments, above = has > max;
   const have = has === undefined ? "Its environments can't be counted now" : max === undefined ? `${has} ${has === 1 ? "environment" : "environments"}` : `${has} of ${max} environments`;
   const limit = limits.unreadable ? ". Its limits can't be read: it gets nothing new until a global admin sets them anew."
-    : max === undefined ? limits.sleepAfter ? ", no limit on their number." : ", no limit." : has === undefined ? `, its limit is ${max}.` : above ? ": above its limit." : ".";
+    : max === undefined ? limits.sleepAfter || limits.memoryGi ? ", no limit on their number." : ", no limit." : has === undefined ? `, its limit is ${max}.` : above ? ": above its limit." : ".";
   at.textContent = have + limit;
   at.className = above || limits.unreadable ? "why" : "soft";
 }
-// The most time that a team is allowed, and which of its environments have more.
+// The most memory and time that a team is allowed, and which of its environments have more.
 function drawPeriods(at, { name, limits = {} }) {
-  const { sleepAfter, deleteAfter } = limits;
-  const most = sleepAfter && `At most: sleep after ${spell(sleepAfter)}${deleteAfter ? `, delete after ${spell(deleteAfter)}` : ""}.`;
+  const { memoryGi, sleepAfter, deleteAfter } = limits;
+  const allowed = [memoryGi && `${memoryGi}Gi of memory for each environment`, sleepAfter && `sleep after ${spell(sleepAfter)}`, deleteAfter && `delete after ${spell(deleteAfter)}`].filter(Boolean);
+  const most = allowed.length && `At most: ${allowed.join(", ")}.`;
   at.replaceChildren(...[most && el("p", { className: "soft", textContent: most }),
     ...state.envs.filter(e => e.team === name && e.aboveLimit).map(e => el("p", { className: "why", textContent: `${e.name} is above the limit: ${e.aboveLimit}.` }))].filter(Boolean));
 }
