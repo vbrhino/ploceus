@@ -261,13 +261,26 @@ func (f fake) kubectl(args []string) {
 	case strings.HasPrefix(line, "config view --raw"):
 		fmt.Print(`{"clusters":[{"cluster":{"server":"https://127.0.0.1:1","certificate-authority-data":"Q0E="}}]}`)
 	case strings.HasPrefix(line, "create configmap "):
+		if args[2] == kube.InfraLock && f.flagged("refuse-lock") {
+			fail("Error from server (Forbidden): denied by a webhook")
+		}
 		if _, ok := f.load(args[2]); ok {
 			fail(`Error from server (AlreadyExists): configmaps "` + args[2] + `" already exists`)
 		}
 		if f.flagged("forbidden") {
 			fail("Error from server (Forbidden)")
 		}
-		f.store(args[2], configMap{})
+		made := configMap{Data: map[string]string{}}
+		for _, a := range args[3:] {
+			if literal, ok := strings.CutPrefix(a, "--from-literal="); ok {
+				key, value, _ := strings.Cut(literal, "=")
+				made.Data[key] = value
+			}
+		}
+		f.store(args[2], made)
+		if args[2] == kube.InfraLock && f.flagged("lose-lock") {
+			fail("net/http: request canceled while awaiting headers")
+		}
 	case line == "get -o json secret ploceus-variables":
 		fmt.Print(f.read("secret"))
 	case strings.HasPrefix(line, "delete configmap "):

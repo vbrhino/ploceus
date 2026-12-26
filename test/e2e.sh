@@ -59,7 +59,10 @@ edit() { sed -i.bak "$@" && rm "${*: -1}.bak"; } # GNU and BSD sed
 ok()   { echo "PASS [$G] $1"; }
 bad()  { echo "FAIL [$G] $1"; }
 is()   { if [ $# -ne 3 ]; then bad "$1: broken check, $# arguments"; return; fi; if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got '$2', want '$3'"; fi; }
-until_is() { local got; for _ in $(seq "${4:-40}"); do got=$(eval "$2" 2>/dev/null); [ "$got" = "$3" ] && break; sleep 1; done; is "$1" "$got" "$3"; }
+until_is() {
+  local got; for _ in $(seq "${4:-40}"); do got=$(eval "$2" 2>/dev/null); [ "$got" = "$3" ] && break; sleep 1; done; is "$1" "$got" "$3"
+  [ "$got" = "$3" ] || ! declare -F explain >/dev/null || explain >&2 # a group that has one says more
+}
 replicas() { kubectl -n "$1" get deploy,sts -o jsonpath='{range .items[*]}{.metadata.name}={.spec.replicas} {end}'; }
 idle_since() { kubectl -n "$1" patch cm ploceus-activity --type=merge -p "{\"data\":{\"last\":\"$2\"}}" >/dev/null; }
 delete_at() { kubectl -n "$1" get cm ploceus-activity -o jsonpath='{.data.delete-at}'; }
@@ -2289,7 +2292,37 @@ Y
     for _ in $(seq 60); do curl -s -o /dev/null "$base/api/place" && break; sleep 1; done
   }
   post() { got -o "$d/reply" -w '%{http_code}' -H 'X-Ploceus: 1' -d "$1" "$base/api/environments/$ns"; }
-  start_of() { post "{\"action\":\"deploy\",\"repo\":\"$1\"}"; }
+  start_of() {
+    local code; code=$(post "{\"action\":\"deploy\",\"repo\":\"$1\"}"); echo "$code"
+    if [ "$code" = 200 ]; then rm -f "$d/refused"; return; fi
+    echo "the server refuses a start of $1: $code $(cat "$d/reply")" > "$d/refused" # for a retry that is silent
+    sed 's/^/  | /' "$d/refused" >&2
+  }
+  # What a wait that ran out leaves to go by. Names, states and reasons only: the output is public.
+  explain() {
+    {
+      [ ! -f "$d/refused" ] || cat "$d/refused"
+      echo "environment $ns at $(date -u +%FT%TZ), its Jobs:"
+      kubectl -n ploceus-builds get jobs -l "ploceus.dev/environment=$ns" -o json | jq -r '.items|sort_by(.metadata.creationTimestamp)[]|"\(.metadata.name) \(.metadata.annotations["ploceus.dev/kind"]) \(.metadata.annotations["ploceus.dev/repo"]) made \(.metadata.creationTimestamp) suspend=\(.spec.suspend) \([.status.conditions[]?|select(.status=="True")|"\(.type) \(.reason//"")"]|join(", "))"'
+      echo "entries of ploceus-deploys:"
+      kubectl -n "$ns" get cm ploceus-deploys -o json | jq -r '.data//{}|to_entries[]|.key as $r|.value|fromjson|"\($r) job=\(.job) started=\(.started) seen=\(.seen) ended=\(.ended) step=\(.step) reason=\(.reason)"'
+      echo "ploceus-infra-lock: $(kubectl -n "$ns" get cm ploceus-infra-lock --ignore-not-found -o jsonpath='by {.data.by} since {.data.since}')"
+      kubectl -n "$ns" get deploy,pods
+      local newest c
+      newest=$(kubectl -n ploceus-builds get jobs -l "ploceus.dev/environment=$ns" --sort-by=.metadata.creationTimestamp -o name | tail -1)
+      for c in fetch build deploy; do
+        [ -z "$newest" ] || { echo "$newest, $c:"; kubectl -n ploceus-builds logs "$newest" -c "$c" --tail=15; }
+      done
+    } 2>&1 | sed -E 's/eyJ[A-Za-z0-9._-]+/***/g; s/^/  | /'
+  }
+  # waited <seconds> <condition>: waits for it, and explains when it doesn't come.
+  waited() {
+    local n
+    for n in $(seq "$1"); do eval "$2" && return; sleep 1; done
+    echo "  | waited $n s for: $2" >&2; explain >&2
+  }
+  # How many Jobs of a repository still go on.
+  going() { kubectl -n ploceus-builds get jobs -l "ploceus.dev/environment=$ns" -o json | jq --arg r "$1" '[.items[]|select(.metadata.annotations["ploceus.dev/repo"]==$r and ([.status.conditions[]?|select((.type=="Complete" or .type=="Failed") and .status=="True")]|length)==0)]|length'; }
   # The entry of a repository: whether it ended, and why it failed.
   ended() { kubectl -n "$ns" get cm ploceus-deploys -o json | jq -r --arg r "$1" '.data[$r] // "{}" | fromjson | "\(.ended != null) \(.reason)"'; }
   uid_of() { kubectl get ns "$ns" -o jsonpath='{.metadata.uid}'; }
@@ -2335,7 +2368,7 @@ true null" 300
   post "{\"action\":\"destroy\",\"repo\":\"$shop\",\"confirm\":\"$shop\"}" >/dev/null
   until_is "destroy through the server removes it and the infra only it needed" "kubectl -n $ns get deploy hello redis --ignore-not-found -o name | wc -l | tr -d ' '; kubectl -n $ns get cm ploceus-repos -o json | jq -r '.data[\"$shop\"]'" "0
 null" 180
-  for _ in $(seq 120); do [[ $(ended "$half") = true* ]] && break; sleep 1; done
+  waited 120 '[[ $(ended "$half") = true* ]]'
   made=$(kubectl -n "$ns" get cm half-made --ignore-not-found -o name)
   post "{\"action\":\"destroy\",\"repo\":\"$half\",\"confirm\":\"$half\"}" >/dev/null
   until_is "destroy through the server removes what a failed deploy applied" \
@@ -2344,16 +2377,18 @@ null" 180
   # A clean-up after which whoever was there left a forged record and a Helm release that is cut off.
   local forged release stuck closed
   forged="sha256:$(printf '0%.0s' $(seq 64))"; closed="kubectl get ns $ns -o jsonpath='{.metadata.labels.ploceus\\.dev/closed}'"
+  # Its removal shows before its Job has ended, and until then a deploy of it is refused.
+  waited 120 '[ "$(going "$shop")" = 0 ]'
   start_of "$shop" >/dev/null
-  until_is "" "ended $shop; kubectl -n $ns get deploy hello redis --ignore-not-found -o name | wc -l | tr -d ' '" "true null
-2" 300 >/dev/null
+  until_is "the deploy of $shop after its removal ends" "ended $shop; kubectl -n $ns get deploy hello redis --ignore-not-found -o name | wc -l | tr -d ' '" "true null
+2" 300 | grep -v '^PASS'
   kubectl -n "$ns" patch cm ploceus-repos --type=merge -p "$(kubectl -n "$ns" get cm ploceus-repos -o json | jq -c --arg r "$shop" --arg d "$forged" '{data:{($r):(.data[$r]|fromjson|.builds.service.digest=$d|tojson)}}')" >/dev/null
   release=sh.helm.release.v1.infra.v$(revision "$ns")
   stuck=$(kubectl -n "$ns" get secret "$release" -o jsonpath='{.data.release}' | base64 -d | base64 -d | gunzip | jq -c '.info.status="pending-upgrade"' | gzip | base64 | tr -d '\n' | base64 | tr -d '\n')
   kubectl -n "$ns" patch secret "$release" --type=merge -p "{\"metadata\":{\"labels\":{\"status\":\"pending-upgrade\"}},\"data\":{\"release\":\"$stuck\"}}" >/dev/null || bad "the release of $ns is cut off"
   local sweep="{\"action\":\"clean\",\"confirm\":\"$ns\"}"
   [ "$(post "$sweep")" = 200 ] || bad "the clean-up of $ns: $(cat "$d/reply")"
-  until_is "" "$closed" clean 90 >/dev/null
+  until_is "the clean-up of $ns ends" "$closed" clean 90 | grep -v '^PASS'
   [ "$(post '{"action":"open"}')" = 200 ] || bad "$ns is opened: $(cat "$d/reply")"
   start_of "$shop" >/dev/null
   until_is "after a clean-up a deploy brings the infra back, also over a Helm release that was cut off" \
@@ -2366,7 +2401,7 @@ null" 180
   log_of() { got "$1/api/jobs/$2?from=0" | jq -r .text; }
   running() { got "$base/api/jobs" | jq -r --arg i "$1" '.[]|select(.id==$i).running'; }
   cancel() { got -o "$d/reply" -w '%{http_code}' -H 'X-Ploceus: 1' -d "{\"action\":\"cancel\",\"job\":\"$1\"}" "$base/api/environments/${2:-$ns}"; }
-  for _ in $(seq 180); do [ "$(deploying "$slow")" = 1 ] && break; start_of "$slow" >/dev/null; sleep 1; done
+  waited 180 '[ "$(deploying "$slow")" = 1 ] || { start_of "$slow" >/dev/null 2>&1; false; }'
   id=$(job_of "$slow"); first=$(log_of "$base" "$id" | head -1)
   kill $pid; wait $pid 2>/dev/null; serve_page
   is "after the connection was gone the page shows the same deploy, its log from the first line" \
@@ -2388,16 +2423,16 @@ null" 180
     "$(kubectl -n ploceus-builds get pods -l "job-name=$id" -o json | jq '[.items[].status.containerStatuses[]?|select(.state.running)]|length') $(kubectl -n "$ns" get cm ploceus-infra-lock --ignore-not-found -o name | wc -l | tr -d ' ') $(start_of "$slow")" "0 0 200"
   is "the cancel is in the audit log, with the name" "$($P audit -n "$ns" --since 1h | grep -c "alice  *[^(]*cancel.*$id.*done$")" 1
   id=$(jq -r .id "$d/reply"); cancel "$id" >/dev/null
-  for _ in $(seq 60); do [ "$(running "$id")" != true ] && break; sleep 1; done
+  waited 60 '[ "$(running "$id")" != true ]'
 
   # A deploy that sleeps goes on. Its environment is deleted and made again with the same name.
   # The first one may end meanwhile: start another when none runs the commands. It is refused while one still goes on.
   uid=$(uid_of)
   until_is "a deploy goes on when its environment is deleted" "[ \$(deploying $slow) = 1 ] || start_of $slow >/dev/null; deploying $slow" 1 180
   code=$(post "{\"action\":\"delete\",\"confirm\":\"$ns\"}") # apart: bash 3.2 splits it at the comma inside other quotes
-  for _ in $(seq 30); do [ "$(of "$uid")" = 0 ] && break; sleep 1; done
+  waited 30 '[ "$(of "$uid")" = 0 ]'
   is "deleting an environment through the server ends its Jobs and removes their account" "$code $(of "$uid")" "200 0"
-  for _ in $(seq 120); do [ -z "$(kubectl get ns "$ns" --ignore-not-found -o name)" ] && break; sleep 1; done
+  waited 120 '[ -z "$(kubectl get ns "$ns" --ignore-not-found -o name)" ]'
   post "{\"action\":\"create\",\"team\":\"e2e-jobs-$R\"}" >/dev/null; new=$(uid_of)
   start_of "$slow" >/dev/null
   until_is "the account of before may do nothing in the new one, that of a new deploy may" "echo \"\$(may $uid) \$(may $new)\"" "no yes"
@@ -2405,11 +2440,9 @@ null" 180
   until_is "what a laptop deletes, the server cleans up" "of $new" 0 60
 
   # Last, as they fill the queue of the server: no other group uses it.
-  for i in 1 2 3 4; do got -o /dev/null -H 'X-Ploceus: 1' -d "{\"action\":\"deploy\",\"repo\":\"wait$i-$R\"}" "$base/api/environments/$other"; done
-  for _ in $(seq 120); do
-    [ "$(kubectl -n ploceus-builds get jobs -l "ploceus.dev/environment=$other" -o json | jq '[.items[]|select(.status.active==1)]|length')" = 4 ] && break; sleep 1
-  done
-  got -o "$d/reply" -H 'X-Ploceus: 1' -d "{\"action\":\"deploy\",\"repo\":\"wait5-$R\"}" "$base/api/environments/$other"; id=$(jq -r .id "$d/reply")
+  for i in 1 2 3 4; do ns=$other start_of "wait$i-$R" >/dev/null; done
+  ns=$other waited 120 '[ "$(kubectl -n ploceus-builds get jobs -l "ploceus.dev/environment=$other" -o json | jq "[.items[]|select(.status.active==1)]|length")" = 4 ]'
+  ns=$other start_of "wait5-$R" >/dev/null; id=$(jq -r .id "$d/reply")
   second=$(got "$base/api/jobs" | jq -r --arg i "$id" '.[]|select(.id==$i).waiting')
   is "a deploy that waits says why, and a cancel removes it" \
     "$second $(cancel "$id" "$other") $(kubectl -n ploceus-builds get job "$id" --ignore-not-found -o name | wc -l | tr -d ' ')" "waits for 4 other deploys 200 0"
@@ -2682,6 +2715,7 @@ while read -r _ G expected _; do
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "$expected" ] || bad "ran $n checks, expected $expected" >> "$T/$G.out"
 done <<<"$rows"
 cat "${outs[@]}" | grep -E '^(PASS|FAIL)'
-grep -vhE '^(PASS|FAIL)' "${outs[@]}" | head -20
+grep -vhE '^(PASS|FAIL|  \| )' "${outs[@]}" | head -20
+! grep -q ^FAIL "${outs[@]}" || grep -h '^  | ' "${outs[@]}" | head -300
 echo "$(grep -h ^PASS "${outs[@]}" | wc -l | tr -d ' ') passed, $(grep -h ^FAIL "${outs[@]}" | wc -l | tr -d ' ') failed, $((SECONDS-start))s (run $R)"
 ! grep -q ^FAIL "${outs[@]}"

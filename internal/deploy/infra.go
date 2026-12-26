@@ -3,6 +3,7 @@ package deploy
 import (
 	"bytes"
 	"cmp"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -97,24 +98,33 @@ func (c chart) expand(consumers map[string]kube.Needs) ([]string, error) {
 
 // lock serialises infra changes in one environment; concurrent deploys wait for each other.
 func lock(k kube.Cluster, repo string) (func(), error) {
+	id := rand.Text() // tells our lock from another one
+	unlock := func() { _, _ = k.Run(nil, "delete", "configmap", kube.InfraLock, "--ignore-not-found") }
 	for attempt := 0; ; attempt++ {
 		if stopAsked() { // another deploy can hold it for half an hour
 			return nil, stop.ErrStopped
 		}
-		_, err := k.Run(nil, "create", "configmap", kube.InfraLock, "--from-literal=by="+repo, "--from-literal=since="+kube.Now())
+		_, err := k.Run(nil, "create", "configmap", kube.InfraLock, "--from-literal=by="+repo, "--from-literal=since="+kube.Now(), "--from-literal=id="+id)
 		if err == nil {
-			return func() { _, _ = k.Run(nil, "delete", "configmap", kube.InfraLock, "--ignore-not-found") }, nil
-		}
-		if !strings.Contains(err.Error(), "already exists") {
-			return nil, err
+			return unlock, nil
 		}
 		var held struct{ Data map[string]string }
-		if k.Get(&held, "configmap", kube.InfraLock) != nil {
+		unread := k.Get(&held, "configmap", kube.InfraLock)
+		switch {
+		case unread == nil && held.Data["id"] == id: // the create arrived, only its reply didn't
+			if stopAsked() { // Ctrl-C can be what cut the reply off
+				unlock()
+				return nil, stop.ErrStopped
+			}
+			return unlock, nil
+		case !strings.Contains(err.Error(), "already exists"):
+			return nil, err
+		case unread != nil:
 			continue // released in the meantime
 		}
 		since, _ := time.Parse(time.RFC3339, held.Data["since"])
 		if time.Since(since) > lockExpiry {
-			_, _ = k.Run(nil, "delete", "configmap", kube.InfraLock, "--ignore-not-found")
+			unlock()
 			continue
 		}
 		if attempt == 0 {

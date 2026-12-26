@@ -231,6 +231,49 @@ func TestACancelEndsTheWaitForTheLock(t *testing.T) {
 	}
 }
 
+// Catches: a lock that was made and whose answer got lost stays with nobody to release it, and keeps every deploy of infra
+// out until it expires; a stop goes on into Helm with it; and the lock of another deploy taken for ours.
+func TestAnInfraLockWhoseReplyGotLost(t *testing.T) {
+	for name, c := range map[string]struct {
+		flag          string
+		others, asked bool
+	}{
+		"it is ours":                      {flag: "lose-lock"},
+		"a stop releases it":              {flag: "lose-lock", asked: true},
+		"one of another deploy is theirs": {flag: "refuse-lock", others: true},
+	} {
+		f := fakeCluster(t)
+		stops(t)
+		f.flag(c.flag)
+		if c.others {
+			f.put(kube.InfraLock, "id", "another")
+		}
+		if c.asked { // the stop comes with the create, which the fake can't do: asked from the second look on
+			looks := 0
+			stopAsked = func() bool { looks++; return looks > 1 }
+		}
+		unlock, err := lock(f.k, "shop")
+		held, there := f.load(kube.InfraLock)
+		switch {
+		case c.others:
+			if err == nil || held.Data["id"] != "another" {
+				t.Errorf("%s: %v, %v", name, err, held.Data)
+			}
+		case c.asked:
+			if !errors.Is(err, stop.ErrStopped) || there {
+				t.Errorf("%s: %v, the lock is there: %v", name, err, there)
+			}
+		case err != nil || held.Data["by"] != "shop":
+			t.Errorf("%s: %v, %v", name, err, held.Data)
+		default:
+			unlock()
+			if _, there := f.load(kube.InfraLock); there {
+				t.Errorf("%s: it stays after its release", name)
+			}
+		}
+	}
+}
+
 // Catches: a deploy that begins although nobody can say whether another one runs.
 func TestNoDeployBeginsWithoutTheCluster(t *testing.T) {
 	f := fakeCluster(t)
