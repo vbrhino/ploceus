@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -70,6 +71,11 @@ func posted(t *testing.T, s *Service, role, path, body string) *httptest.Respons
 	}
 }
 
+// numberOf is that of the account that this key is made of.
+func numberOf(name string) string {
+	return strconv.Itoa(100 + slices.Index(append([]string{"eve"}, roles...), name))
+}
+
 // changed is everybody after a change.
 func changed(change func(people.Directory)) people.Directory {
 	d := everybody()
@@ -119,6 +125,8 @@ func TestEveryChangeOfARightWritesTheBindings(t *testing.T) {
 		"unshare": {alpha: open, alphaAfter: sharedWith(), had: all, role: "owner", path: environment, body: member("unshare", "shared"), want: []string{"admin", "global", "owner"}},
 		"approve": {before: state("member", people.Waiting), after: state("member", people.Approved), alpha: sharedWith("member"), had: []string{"admin", "global", "owner"}, role: "global",
 			path: person("member"), body: `{"action":"approve","login":"member"}`, want: []string{"admin", "global", "member", "owner"}},
+		"add": {before: state("member", people.Waiting), after: state("member", people.Approved), alpha: sharedWith("member"), had: []string{"admin", "global", "owner"}, role: "global",
+			path: "/api/people", body: `{"action":"add","login":"member","number":"` + numberOf("member") + `"}`, want: []string{"admin", "global", "member", "owner"}},
 		"unblock": {alpha: open, had: all[1:], role: "global", path: person("blocked"), body: `{"action":"unblock","login":"blocked"}`,
 			after: state("blocked", people.Approved), want: []string{"admin", "blocked", "global", "owner", "shared"}},
 		"appoint": {after: func(d people.Directory) { d.Admins[keys["member"]] = true }, alpha: open, had: all, role: "global", path: person("member"),

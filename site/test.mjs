@@ -603,7 +603,7 @@ assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(app), "tex
 assert.equal(app.match(/\bfetch\(/g).length, 1, "app.js must only fetch in api()");
 await ask("environments/sam-dev", { action: "deploy", repo: "shop", ref: "main" });
 const w = { kind: "Deployment", name: "shop-web" };
-const sample = { ns: "sam-dev", p: { key: "0123456789abcdef0123", name: "sam" }, w, node: { name: "shop", job: { id: 1 } }, item: { name: "shop" }, at: { ns: "sam-dev" }, from: 0, body: undefined, team: "blue", choice: { value: "blue" }, encodeURIComponent };
+const sample = { ns: "sam-dev", p: { key: "0123456789abcdef0123", name: "sam" }, w, node: { name: "shop", job: { id: 1 } }, item: { name: "shop" }, at: { ns: "sam-dev" }, from: 0, body: undefined, name: { value: "sam" }, who: { number: "1", login: "sam" }, team: "blue", choice: { value: "blue" }, encodeURIComponent };
 sample.nsPath = (name, rest = "") => "environments/" + name + rest;
 let calls = 0;
 for (const { index } of app.matchAll(/(?<!function )\bapi\(/g)) {
@@ -635,6 +635,10 @@ assert(calls > 5 && actions.size > 5, "found too few calls in app.js");
 for (const serverOnly of ["set", "times"]) assert(actions.delete(serverOnly), serverOnly);
 const last = ["destroy", "delete"];
 for (const action of [...actions].filter(a => !last.includes(a) && a !== "cancel").concat(last.filter(a => actions.has(a)))) {
+  if (action === "add") {
+    await ask("people", { action, number: "1001", login: "eve", team: "blue" });
+    continue;
+  }
   const person = ["approve", "refuse", "block", "unblock", "appoint", "dismiss"].includes(action), team = ["make", "admin", "member", "drop", "remove", "limit"].includes(action);
   await ask(person ? "people/0123456789abcdef0123" : team ? "teams/blue" : "environments/showcase", { action, owner: "sam", repo: "search", ref: "", workload: "search", confirm: action === "delete" ? "showcase" : "search" });
   await pass(90, async () => (await ask("jobs")).every(j => !j.running));
@@ -1146,6 +1150,80 @@ assert.equal(posted[0].join(" "), 'teams/gone {"action":"remove"}');
 teams_ = [blue, { name: "empty", members: [] }];
 listed_ = async path => path === "people" ? [{ ...waiter, team: "blue" }] : known;
 await adminPage.requests();
+// Catches: a button that lets in before the number and age of the account are on the page, one that stays after another
+// name is typed, an answer for an earlier name that counts, a name taken for markup, and a number by hand that isn't sent.
+const lookups_ = [], fetched = adminPage.api;
+adminPage.api = (path, body) => {
+  if (path.startsWith("people/account")) return new Promise((resolve, reject) => lookups_.push({ path, resolve, reject }));
+  if (!body) return fetched(path);
+  posted.push([path, JSON.stringify(body)]);
+  return Promise.resolve({ result: "let in", role: "member" });
+};
+teams_ = [blue];
+adminPage.state.said = null;
+nodes.drawer.dataset.panel = "waiting";
+listed_ = async path => path === "people" ? [] : known;
+await adminPage.requests();
+nodes.dialog = Object.assign(element("dialog"), { showModal() {}, close() {} });
+everything_(element("div", {}, ...vm.runInContext("panels.waiting()", adminPage))).find(e => e.textContent === "Let somebody in").onclick();
+const added_ = () => {
+  const all = everything_(nodes.dialog.children[0]), inputs = all.filter(e => e.tag === "input"), pick = all.find(e => e.tag === "select");
+  return { form: nodes.dialog.children[0], name: inputs[0], number: inputs[1], team: pick, submit: all.find(e => e.type === "submit"),
+    look: all.find(e => e.textContent === "Look up"), shown: () => texts(nodes.dialog.children[0]).join("|"), all: () => everything_(nodes.dialog.children[0]) };
+};
+let dialog_ = added_();
+const typed_ = (input, text) => { input.value = text; input.oninput?.(); };
+for (const input of [dialog_.number, dialog_.team]) input.value = "";
+assert(dialog_.submit.disabled, "before anything is typed");
+typed_(dialog_.name, "amos");
+assert(dialog_.submit.disabled, "a name alone");
+let looking = dialog_.look.onclick();
+assert(dialog_.submit.disabled, "while it is looked up");
+assert.equal(lookups_[0].path, "people/account?name=amos");
+lookups_[0].resolve({ name: "<b>amos</b>", number: "4242", made: "2011-01-25T18:44:36Z", profile: "https://github.com/amos" });
+await looking;
+assert(!dialog_.submit.disabled, "the account is there");
+assert.match(dialog_.shown(), /<b>amos<\/b>\|Account number 4242, made on 25 Jan 2011/);
+assert.equal(dialog_.all().find(e => e.tag === "a").href, "https://github.com/amos");
+typed_(dialog_.name, "amo");
+assert(dialog_.submit.disabled && !dialog_.shown().includes("4242"), "another name");
+looking = dialog_.look.onclick();
+typed_(dialog_.name, "bert");
+const later = dialog_.look.onclick();
+lookups_[2].resolve({ name: "bert", number: "7" });
+await later;
+lookups_[1].resolve({ name: "amo", number: "666" });
+await looking;
+assert(!dialog_.shown().includes("666") && dialog_.shown().includes("Account number 7, age unknown"), "a late answer");
+looking = dialog_.look.onclick();
+lookups_[3].reject(Object.assign(new Error("GitHub can't be asked"), { status: 502 }));
+await looking;
+assert(dialog_.submit.disabled && dialog_.shown().includes("GitHub can't be asked"));
+posted.length = 0;
+await dialog_.form.onsubmit({ preventDefault() {} });
+assert.equal(posted.length, 0, "sent without an account");
+typed_(dialog_.number, "77");
+assert(!dialog_.submit.disabled && dialog_.all().some(e => e.tag === "p" && e.hidden === false && e.textContent.startsWith("Nothing is looked up")));
+dialog_.team.value = "blue";
+await dialog_.form.onsubmit({ preventDefault() {} });
+assert.equal(posted[0][1], '{"action":"add","number":"77","login":"bert","team":"blue"}');
+assert(adminPage.state.said[0].includes("\u2068bert\u2069, number 77, is let in") && adminPage.state.said[0].endsWith("In team blue: member."), adminPage.state.said[0]);
+everything_(element("div", {}, ...vm.runInContext("panels.waiting()", adminPage))).find(e => e.textContent === "Let somebody in").onclick();
+dialog_ = added_();
+for (const input of [dialog_.number, dialog_.team]) input.value = "";
+typed_(dialog_.name, "amos");
+looking = dialog_.look.onclick();
+lookups_[4].resolve({ name: "Amos", number: "4242" });
+await looking;
+posted.length = 0;
+await dialog_.form.onsubmit({ preventDefault() {} });
+assert.equal(posted[0][1], '{"action":"add","number":"4242","login":"Amos","team":""}');
+// Catches: an answer that reads as if somebody was let in who was in already, or that leaves out the role.
+assert.deepEqual([["let in", ""], ["in already", ""], ["renamed", "admin"]].map(([result, role]) => adminPage.addedText({ result, role }, "x", "blue")),
+  ["x is let in, and can work at the first sign-in.", "x was in already.", "x was in already: the name is up to date now. In team blue: admin."]);
+adminPage.api = fetched;
+adminPage.state.said = null;
+
 // Catches: a wrong word on the number or the limit of a team, or a team above its limit that doesn't stand out.
 const counted = team => { const at = {}; adminPage.drawCount(at, team); return `${at.className}: ${at.textContent}`; };
 assert.deepEqual([{ environments: 1 }, { environments: 5, limits: { environments: 5 } }, { environments: 7, limits: { environments: 5 } }, { limits: { environments: 5 } }, { environments: 2, limits: { unreadable: true } }].map(counted),

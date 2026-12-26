@@ -81,6 +81,9 @@ func (s *Service) Routes() []Route {
 		route(open(SignedIn, signing("/api/me", "Pick the team that you ask for, while you wait")), s.pickTeam),
 		route(get(people.RightPeopleList, "/api/people", "Who waits to be let in, the longest first; a team admin gets who waits for their teams"), s.waiting),
 		route(get(people.RightPeopleList, "/api/people/decided", "Who doesn't wait: approved, refused and blocked, by name; a team admin gets who has a role in their teams"), s.others),
+		route(get(people.RightGlobal, "/api/people/account", "Which account a name is at the provider, before it is let in; nothing is looked up at an OpenID provider"), s.account),
+		route(Route{Method: http.MethodPost, Path: "/api/people", Action: "add", Changes: true, Right: people.RightGlobal,
+			About: "Let in by its number an account that need not have signed in, with a role in a team when one is named"}, s.letIn),
 		route(decision(people.RightPeople, "approve", "Let in who waits or was refused; a team admin only who waits for their team"), s.approve),
 		route(decision(people.RightPeople, "refuse", "Refuse who waits; they can ask again after 14 days; a team admin only who waits for their team"), s.refuse),
 		route(decision(people.RightGlobal, "block", "End the sessions of a person and let them in no more; confirm repeats their name"), s.block),
@@ -150,6 +153,8 @@ func (s *Service) Routes() []Route {
 			switch {
 			case rows[i].Laptop:
 				rows[i].read = elsewhere(rows[i].Action)
+			case rows[i].Action == "add":
+				rows[i] = s.keyInTheLog(rows[i])
 			case rows[i].Action == "create": // its environment need not exist yet
 				rows[i] = s.inItsOwnTime(s.ofANewOne(rows[i]))
 			case rows[i].Action == "open": // it makes the environment again, which takes as long

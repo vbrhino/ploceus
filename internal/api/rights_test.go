@@ -189,7 +189,7 @@ func bodyOf(r Route) string {
 		"cancel": `,"job":"` + jobID + `"`, "delete": `,"confirm":"alpha"`, "clean": `,"confirm":"alpha"`,
 		"give":    `,"person":"` + keys["member"] + `","login":"member","team":"blue","confirm":"alpha"`,
 		"approve": `,"login":"eve","team":"blue"`, "refuse": `,"login":"eve"`, "block": `,"login":"eve","confirm":"eve"`, "unblock": `,"login":"eve"`,
-		"appoint": `,"login":"eve","confirm":"eve"`, "dismiss": `,"login":"eve","confirm":"eve"`,
+		"add": `,"login":"eve","number":"1"`, "appoint": `,"login":"eve","confirm":"eve"`, "dismiss": `,"login":"eve","confirm":"eve"`,
 		"set": `,"sleepAfter":"8h","deleteAfter":"7d","warning":"3d","shown":{"sleepAfter":"8h","deleteAfter":"7d","warning":"3d"}`,
 	}[r.Action]
 	switch {
@@ -232,6 +232,7 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 		ns + "destroy": change, ns + "cancel": change,
 		ns + "give":   global,
 		ns + "delete": own, ns + "share": own, ns + "unshare": own, ns + "clean": own, ns + "open": own,
+		"GET /api/people/account": "403 403 403 403 403 403 403 400 403", "POST /api/people add": global,
 		"GET /api/people": listing, "GET /api/people/decided": listing, "GET /api/audit": listing,
 		"GET /api/policy": reading, "GET /api/policy/deletions": reading, "POST /api/policy set": global,
 		"POST /api/people/{key} approve": applicant, "POST /api/people/{key} refuse": applicant, "POST /api/people/{key} block": global,

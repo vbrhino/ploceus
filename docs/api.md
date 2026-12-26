@@ -22,6 +22,8 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/me` |  | body `team` | empty object | signed in | Pick the team that you ask for, while you wait |
 | `GET /api/people` |  |  | list of [Applicant](#applicant) | team admin | Who waits to be let in, the longest first; a team admin gets who waits for their teams |
 | `GET /api/people/decided` |  |  | list of [Applicant](#applicant) | team admin | Who doesn't wait: approved, refused and blocked, by name; a team admin gets who has a role in their teams |
+| `GET /api/people/account` |  | query `name` | [Account](#account) | global admin | Which account a name is at the provider, before it is let in; nothing is looked up at an OpenID provider |
+| `POST /api/people` | `add` | body `number`, `login`, `team` (may be left out) | [Added](#added) | changes, global admin | Let in by its number an account that need not have signed in, with a role in a team when one is named |
 | `POST /api/people/{key}` | `approve` | path `key`; body `login`, `team` (may be left out) | empty object | changes, team admin | Let in who waits or was refused; a team admin only who waits for their team |
 | `POST /api/people/{key}` | `refuse` | path `key`; body `login` | empty object | changes, team admin | Refuse who waits; they can ask again after 14 days; a team admin only who waits for their team |
 | `POST /api/people/{key}` | `block` | path `key`; body `login`, `confirm` | [Reach](#reach) | changes, global admin | End the sessions of a person and let them in no more; confirm repeats their name |
@@ -140,6 +142,24 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `profile` | string | may be left out; their page at GitHub |
 | `team` | string | may be left out; the team that they asked for; an approval is for this one |
 | `you` | boolean | may be left out; who asks |
+
+### Account
+
+| Field | Type | |
+|---|---|---|
+| `key` | string |  |
+| `name` | string | at the provider; it can be chosen to look like that of somebody else |
+| `number` | string | of the account at the provider; it never changes |
+| `made` | string | may be left out; when the account was made |
+| `profile` | string | may be left out; their page at GitHub |
+| `state` | string | may be left out; of who is on the list already |
+
+### Added
+
+| Field | Type | |
+|---|---|---|
+| `result` | string | let in, in already, or renamed: in already, and only the name changed |
+| `role` | string | may be left out; theirs in the team that was named |
 
 ### Reach
 

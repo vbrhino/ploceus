@@ -440,7 +440,7 @@ On the page of the server, global admins and team admins read it behind "Log", n
 
 | Entry | Team |
 |---|---|
-| making an environment, approving, a change of a team or of its limits | the one that the request names |
+| making an environment, approving, letting somebody in by name, a change of a team or of its limits | the one that the request names |
 | refusing or blocking who waits or was refused | the one they asked for |
 | setting the policy | none |
 | anything else about an environment | the one on its label |
@@ -500,7 +500,7 @@ Every key in such an environment belongs to a pod there, and nobody from outside
 
 ### Who is let in
 
-Who installs names a first global admin. Until there is one, nobody gets a session. Everybody else [asks](#asking-to-be-let-in), or is added with the command.
+Who installs names a first global admin. Until there is one, nobody gets a session. Everybody else [asks](#asking-to-be-let-in), is [let in by name](#let-somebody-in-by-name) by a global admin, or is added with the command.
 
 ```bash
 ploceus people add octocat --admin         # shows number, name and age of the account at GitHub
@@ -534,6 +534,20 @@ An approval opens no environment by itself: what somebody sees and changes goes 
 - A request is gone 14 days after asking; its owner can then ask again.
 - A decision is refused when the page shows an old name and when another admin was first: the message says what they did. Letting in is also refused when the account is still named in the ConfigMap `admins`: it would make them a global admin.
 - `ploceus people add` approves somebody who waits or was refused, too.
+
+### Let somebody in by name
+
+A global admin lets in somebody who never signed in. Under "Waiting", "Let somebody in":
+
+1. Type the name at GitHub and "Look up". The page shows the number, the date the account was made, a link to its page, and the state of who is on the list already. Check that it is the account you mean: a name can be chosen to look like another.
+2. Choose a team, or none, and "Let in". The button works only about the name that stands there.
+
+- With an [OpenID Connect provider](#another-provider-than-github), or when GitHub doesn't answer or was asked too often without a key, give the number (the `sub`) yourself: nothing is looked up. GitHub shows the number as `id` at `https://api.github.com/users/<name>`.
+- They can work at their first sign-in. A team that you choose gets them as a member; who has a role in it keeps it.
+- Somebody who was in already stays in, and only gets the new name and the team.
+- It makes nobody a global admin: "Make global admin" does. Somebody still named in the ConfigMap `admins` is refused until a cluster admin removes the entry.
+- A block stays: unblock first, under "Waiting".
+- The [audit log](#one-address-for-a-team) says who let whom in.
 
 ### Refusing and blocking
 
@@ -580,7 +594,7 @@ A global admin and an admin of a team see "Teams" at the top of the page: a glob
 | An admin of a team | Only a global admin |
 |---|---|
 | Approves and refuses who waits for the team | Approves who was refused or asks for no team |
-| Gives, changes and takes the roles of who is in the team | Adds somebody to a team |
+| Gives, changes and takes the roles of who is in the team | Adds somebody to a team, and [lets somebody in by name](#let-somebody-in-by-name) |
 | [Says when its environments sleep and are deleted](#other-times), within the limits, and keeps one where no limit on time is set | Sets the limits on [environments](#the-number-of-environments), [on memory](#limit-on-memory) and [on time](#limits-on-time), and [the policy](#other-times) |
 | Lists who waits for the team and who has a role in it | Blocks, unblocks, makes and removes teams |
 | | [Appoints and removes global admins](#global-admins) |

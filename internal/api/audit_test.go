@@ -134,6 +134,8 @@ func changes(t *testing.T) (map[string]change, func() string) {
 			body = `{"action":"cancel","job":"d0123456789-1"}`
 		case "approve":
 			body = `{"action":"approve","login":"eve","team":"blue"}`
+		case "add":
+			body = `{"action":"add","number":"66","login":"eve","team":"blue"}`
 		case "refuse", "unblock":
 			body = `{"action":"` + r.Action + `","login":"eve"}`
 		case "make", "admin", "member", "drop":
@@ -302,6 +304,9 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 			if action != people.Unblock && action != people.Appoint && action != people.Dismiss {
 				want.Team = "blue"
 			}
+		}
+		if action == "add" {
+			want.Env, want.Team, want.What, want.Detail = "", "blue", "eve", people.Key(issuer, "66")
 		}
 		if strings.HasPrefix(c.path, "/api/teams/") {
 			want.Env, want.Team, want.What, want.Detail = "", teamFor(action), "eve", eve

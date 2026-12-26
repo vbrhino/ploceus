@@ -83,6 +83,9 @@ func each(s *Service, call func(r Route, method, path, body string)) {
 			if strings.HasPrefix(r.Path, "/api/people/") {
 				body = `{"action":"` + r.Action + `","login":"eve"}`
 			}
+			if r.Action == "add" {
+				body = `{"action":"add","login":"eve","number":"1"}`
+			}
 			if r.Action == "block" {
 				body = `{"action":"block","login":"eve","confirm":"eve"}`
 			}
@@ -271,7 +274,8 @@ func readSettings(t *testing.T, provider string) func() (login.Settings, error) 
 func TestALaptopHasNoSignIn(t *testing.T) {
 	s := &Service{Laptop: &laptop{}}
 	for _, c := range [][3]string{{"POST", "/api/login", "{}"}, {"POST", "/api/session", `{"code":"c","state":"s","key":"k"}`}, {"POST", "/api/signout", "{}"},
-		{"GET", "/api/people", ""}, {"GET", "/api/people/decided", ""}, {"POST", "/api/people/" + bea, `{"action":"approve","login":"eve"}`},
+		{"GET", "/api/people", ""}, {"GET", "/api/people/decided", ""}, {"GET", "/api/people/account?name=eve", ""},
+		{"POST", "/api/people", `{"action":"add","login":"eve","number":"1"}`}, {"POST", "/api/people/" + bea, `{"action":"approve","login":"eve"}`},
 		{"POST", "/api/people/" + bea, `{"action":"refuse","login":"eve"}`}, {"POST", "/api/people/" + bea, `{"action":"unblock","login":"eve"}`},
 		{"POST", "/api/people/" + bea, `{"action":"block","login":"eve","confirm":"eve"}`},
 		{"GET", "/api/teams", ""}, {"POST", "/api/me", `{"team":"blue"}`},

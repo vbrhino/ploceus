@@ -148,6 +148,13 @@ func (c *Cache) Decide(ctx context.Context, d Decision, now time.Time) error {
 	return err
 }
 
+// LetIn is that of this package, after which the next read asks again.
+func (c *Cache) LetIn(ctx context.Context, a Account, team, by string, now time.Time) (Admitted, error) {
+	got, err := LetIn(ctx, c.K, a, team, by, now)
+	c.changed(err)
+	return got, err
+}
+
 // ChangeTeam is that of this package, after which the next read asks again.
 func (c *Cache) ChangeTeam(ctx context.Context, t TeamChange, now time.Time) error {
 	err := ChangeTeam(ctx, c.K, t, now)

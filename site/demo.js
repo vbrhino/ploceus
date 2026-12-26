@@ -272,7 +272,9 @@ function answer(path, query, body) {
     return actions[body.action](env, { ...body, ns: name }) || { output: "" };
   }
   if (root === "people") { // the demo is a laptop: nobody is on a list there
+    if (!body && name === "account") return { key: "0123456789abcdef0123", name: query.get("name"), number: "1001", made: "2019-03-04T09:00:00Z", profile: "https://github.com/" + encodeURIComponent(query.get("name")) };
     if (!body) return [];
+    if (body.action === "add") return { result: "let in", ...(body.team && { role: "member" }) };
     if (!["approve", "refuse", "block", "unblock", "appoint", "dismiss"].includes(body.action)) throw new Error("unknown action");
     return ["block", "dismiss"].includes(body.action) ? { left: ["Keys that an admin gave out as files keep working where nothing is cleaned up: ploceus server invite, ploceus env create",
       "What they started in environments of others goes on, and so do the keys of the pods there, which they may have copied: cleaning one up ends both"] } : {};

@@ -1,7 +1,10 @@
 package people
 
 import (
+	"context"
+	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -346,5 +349,136 @@ func TestAddingWhoWasRefusedEndsTheirSessions(t *testing.T) {
 	k, state, _ := fake(t, cluster{Objects: all})
 	if err := Add(io.Discard, k, alice, true, true); err != nil || len(sessionsOf(t, state(), "1001")) != 0 {
 		t.Error(err, state().Objects["person-"+Key(GitHub, "1001")].Data)
+	}
+}
+
+const letInAt = "2001-02-03T04:05:06Z"
+
+func letIn(t *testing.T, c cluster, team, by string) (Admitted, cluster, error) {
+	t.Helper()
+	k, state, _ := fake(t, c)
+	got, err := LetIn(context.Background(), k, alice, team, by, time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC))
+	return got, state(), err
+}
+
+// withBoss has a global admin, and team blue in which these have a role.
+func withBoss(roles map[string]string, more map[string]stored) map[string]stored {
+	name, boss := person(GitHub, "7", Approved)
+	entries := map[string]string{}
+	for subject, role := range roles {
+		entries[Key(GitHub, subject)] = `{"role":"` + role + `"}`
+	}
+	all := map[string]stored{name: boss, kindAdmins: admins("7"), "team-blue": {Kind: kindTeam, Version: 1, Data: entries}}
+	maps.Copy(all, more)
+	return all
+}
+
+var boss = Key(GitHub, "7")
+
+// Catches: who let in by the page written as the installation or made admin, and a role that the team doesn't get.
+func TestLetInOnThePage(t *testing.T) {
+	got, c, err := letIn(t, cluster{Objects: withBoss(nil, nil)}, "blue", boss)
+	key := Key(GitHub, "1001")
+	p := c.Objects["person-"+key].Data
+	if err != nil || got != (Admitted{LetNow, Member}) || p["state"] != Approved || p["by"] != boss || p["decided"] != letInAt ||
+		c.Objects[kindAdmins].Data[key] != "" || !strings.Contains(c.Objects["team-blue"].Data[key], `"role":"member"`) {
+		t.Errorf("%v %+v %+v", err, got, c.Objects)
+	}
+}
+
+// Catches: a role that is lowered or a write for nothing, and a role left behind for who wasn't approved that counts again.
+func TestLetInAndTheRoleThatIsThere(t *testing.T) {
+	name, approved := person(GitHub, "1001", Approved)
+	got, c, err := letIn(t, cluster{Objects: withBoss(map[string]string{"1001": TeamAdmin}, map[string]stored{name: approved})}, "blue", boss)
+	if err != nil || got != (Admitted{Renamed, TeamAdmin}) || c.Writes != 1 ||
+		!strings.Contains(c.Objects["team-blue"].Data[Key(GitHub, "1001")], `"role":"admin"`) {
+		t.Errorf("%v %+v %+v", err, got, c.Objects)
+	}
+	got, c, err = letIn(t, cluster{Objects: withBoss(map[string]string{"1001": TeamAdmin}, nil)}, "blue", boss)
+	if err != nil || got != (Admitted{LetNow, Member}) || !strings.Contains(c.Objects["team-blue"].Data[Key(GitHub, "1001")], `"role":"member"`) {
+		t.Errorf("%v %+v %+v", err, got, c.Objects)
+	}
+}
+
+// Catches: an answer that says somebody was let in who was in already, or that hides that only the name changed.
+func TestLetInSaysWhatWasThere(t *testing.T) {
+	for login, want := range map[string]string{"alice": WasIn, "alicia": Renamed} {
+		name, approved := person(GitHub, "1001", Approved)
+		approved.Data["login"] = login
+		got, c, err := letIn(t, cluster{Objects: withBoss(nil, map[string]stored{name: approved})}, "", boss)
+		if err != nil || got != (Admitted{Result: want}) || c.Objects[name].Data["login"] != "alice" {
+			t.Errorf("%s: %v %+v", login, err, got)
+		}
+	}
+}
+
+// Catches: a decision of who lost the right, or never had it, between the lookup and the write.
+func TestLetInByWhoIsNoGlobalAdmin(t *testing.T) {
+	name, member := person(GitHub, "7", Approved)
+	taken := admins()
+	taken.Version = 2
+	for what, c := range map[string]cluster{
+		"never one":      {Objects: map[string]stored{name: member, "team-blue": {Kind: kindTeam, Data: map[string]string{boss: `{"role":"admin"}`}}}},
+		"no more one":    {Objects: map[string]stored{name: member, kindAdmins: taken}},
+		"gone meanwhile": {Objects: withBoss(nil, nil), Meanwhile: map[int]map[string]stored{1: {kindAdmins: taken, "person-" + Key(GitHub, "1001"): {Kind: kindPerson, Version: 2, Data: map[string]string{"state": Waiting}}}}},
+	} {
+		_, got, err := letIn(t, c, "blue", boss)
+		var barred NoRight
+		if !errors.As(err, &barred) || got.Objects["person-"+Key(GitHub, "1001")].Data["state"] == Approved {
+			t.Errorf("%s: %v %+v", what, err, got.Objects)
+		}
+	}
+}
+
+// Catches: a team that isn't there made, or somebody let in although what was asked can't be done.
+func TestLetInToNoTeam(t *testing.T) {
+	_, c, err := letIn(t, cluster{Objects: withBoss(nil, nil)}, "red", boss)
+	var denied Denial
+	if !errors.As(err, &denied) || err.Error() != "there is no team red" || c.Writes != 0 {
+		t.Errorf("%v %+v", err, c.Objects)
+	}
+}
+
+// Catches: a block that the page lifts, a grant that was left behind revived, and words of the command on the page.
+func TestLetInRefuses(t *testing.T) {
+	name, blocked := person(GitHub, "1001", Blocked)
+	_, left := person(GitHub, "1001", "blokced")
+	for want, all := range map[string]map[string]stored{
+		"unblock first: a global admin does that on the page":                       {name: blocked},
+		"so letting them in would make them one: a cluster admin removes the entry": {kindAdmins: admins("7", "1001")},
+		"a cluster admin has to correct it first":                                   {name: left},
+	} {
+		_, c, err := letIn(t, cluster{Objects: withBoss(nil, all)}, "blue", boss)
+		var denied Denial
+		if !errors.As(err, &denied) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "--") || c.Writes != 0 {
+			t.Errorf("%s: %v %+v", want, err, c.Objects)
+		}
+	}
+}
+
+// Catches: a second try that leaves a role missing or refuses, when the first one stopped before the person was written.
+func TestLetInFinishesWhatWasBegun(t *testing.T) {
+	k, state, _ := fake(t, cluster{Objects: withBoss(nil, nil), Fail: map[int]string{2: "Unable to connect to the server"}})
+	if _, err := LetIn(context.Background(), k, alice, "blue", boss, time.Now()); err == nil || state().Objects["person-"+Key(GitHub, "1001")].Data != nil {
+		t.Fatalf("%v %+v", err, state().Objects)
+	}
+	if got, err := LetIn(context.Background(), k, alice, "blue", boss, time.Now()); err != nil || got != (Admitted{LetNow, Member}) ||
+		state().Objects["person-"+Key(GitHub, "1001")].Data["state"] != Approved {
+		t.Errorf("%v %+v %+v", err, got, state().Objects)
+	}
+}
+
+// Catches: a list that is kept from before, so that who was just let in is refused at the sign-in.
+func TestWhoIsLetInIsReadAtOnce(t *testing.T) {
+	k, _, _ := fake(t, cluster{Objects: withBoss(nil, nil)})
+	c := &Cache{K: k}
+	if _, err := c.Read(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.LetIn(context.Background(), alice, "", boss, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := c.Read(); err != nil || d.People[Key(GitHub, "1001")].State != Approved {
+		t.Errorf("%v %+v", err, d.People)
 	}
 }

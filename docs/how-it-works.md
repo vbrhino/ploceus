@@ -113,12 +113,14 @@ With GitHub the server exchanges the code, asks it for the number and the name o
 
 ```
 first sign-in ──► waiting ──► approved          (an admin, or "ploceus people add")
+not on the list ──────────► approved          (a global admin by name, or "ploceus people add")
                   may ask who they are,
                   pick a team and sign out
 ```
 
 | From | To | How |
 |---|---|---|
+| not on the list | approved | a global admin, by name |
 | waiting | approved, refused | a global admin, or an admin of the team asked for |
 | waiting | blocked | a global admin |
 | waiting | gone | 14 days after asking |
@@ -142,6 +144,8 @@ A decision is made on what is read right before the write: who decides still has
 The global admins are the entries of the ConfigMap `admins`, which count for who is approved and of the provider that signs in. The first is named by who installs, with `ploceus people add --admin`; after that they appoint and remove each other on the page. A removal is one write of that object with the version that was read, refused when no other one counts, so of two who remove each other one stays.
 
 A team is a ConfigMap `team-<name>` with an entry for each person, by their key, so "one admin remains" is one write. A role counts only for who is approved. A block of who isn't approved takes their entries away, so that no unblock makes them count. What somebody who waits asks for is a field of their ConfigMap; an approval is for the team that the admin saw, compared with that field. It writes the entry of the team first, then takes the entries in other teams away, then writes the person: stopped in between, they still wait, and approving again finishes it.
+
+Letting somebody in by name is two requests of a global admin. The first only reads: the server asks the provider of the settings, at its API and without a token or secret, for the number of a name, and gives up after 10 seconds or when who asked hangs up. An OpenID provider has no such question. The second names the number and the name that were shown, never a provider, and decides as `ploceus people add` does, by the same function, with the admin as who decided: the team first, then the entries in other teams of who wasn't approved, then the person.
 
 An environment that the server makes has the labels of its person and its team on the Namespace, which the server makes with `kubectl create`, so of two at once one gets it. Making it again never writes the Namespace. Making one that exists applies the rest, for the same key and team only. The Namespace is made, and a team is removed, under the lock of the changes of people, each on what was just read, so no environment lands in a team that has gone. Waiting for variables comes after the lock is let go. A team stays while any namespace has its label.
 

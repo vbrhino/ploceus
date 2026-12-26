@@ -50,6 +50,7 @@ func Handler(c Config) http.Handler {
 	mux.HandleFunc("GET /login/oauth/authorize", s.authorize)
 	mux.HandleFunc("POST /login/oauth/access_token", s.exchange)
 	mux.HandleFunc("GET /user", s.user)
+	mux.HandleFunc("GET /users/{name}", accountOf)
 	mux.HandleFunc("GET /.well-known/openid-configuration", s.discovery)
 	mux.HandleFunc("GET /oidc/authorize", s.openIDAuthorize)
 	mux.HandleFunc("POST /oidc/token", s.openIDToken)
@@ -156,6 +157,18 @@ func (s *standin) exchange(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": token, "token_type": "bearer"})
 	}
+}
+
+// accountOf answers for whoever never signed in: the stand-in knows nobody, so the number is what the name ends in.
+func accountOf(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	id, err := strconv.ParseInt(name[strings.LastIndex(name, "-")+1:], 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, "Not Found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "login": name, "created_at": "2011-01-25T18:44:36Z"})
 }
 
 func (s *standin) user(w http.ResponseWriter, r *http.Request) {

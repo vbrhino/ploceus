@@ -994,6 +994,7 @@ const panels = {
       : `You decide who asks for ${mine.length > 1 ? "teams" : "team"} ${mine.join(", ")}; a global admin decides about the rest.`;
     return [panelHead("Waiting"), el("p", { className: "soft", textContent: who + " A name can look like that of somebody else: check the number." }),
       all && state.said && toldBox(state.said),
+      all && el("div", { className: "buttons" }, button("Let somebody in", "", addDialog)),
       rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is waiting." }),
       others.length && el("h2", { textContent: "Everybody else" }), others.length && el("div", { className: "list" }, others)].filter(Boolean);
   },
@@ -1341,6 +1342,65 @@ function decisionDialog(label, p) {
     ...(confirms ? [closes?.(), el("label", {}, el("span", {}, "Type ", el("bdi", { textContent: p.name }), " to confirm"), typed)].filter(Boolean) : []));
 }
 const decisionButton = (label, p) => button(label, "", () => decisionDialog(label, p), { "aria-label": `${label} ${p.name}` });
+// Who never signed in, let in by name. The button works when the account stands there, or when its number was typed.
+function addDialog() {
+  const name = el("input", { autocomplete: "off", required: true }), number = el("input", { autocomplete: "off" });
+  const team = el("select", {}, el("option", { value: "", textContent: "no team" }), (state.teams || []).map(t => el("option", { value: t.name, textContent: t.name })));
+  const found = el("div", { role: "status" });
+  const byHand = el("p", { className: "soft", hidden: true, textContent: "Nothing is looked up with a number that you give: check that it is the account you mean." });
+  const submit = el("button", { type: "submit", className: "primary", textContent: "Let in", disabled: true });
+  let account, asked = 0; // only the answer about the name that stands there now counts
+  const ready = () => { submit.disabled = !name.value.trim() || !(number.value.trim() || account); byHand.hidden = !number.value.trim(); };
+  const say = (...all) => found.replaceChildren(...all);
+  const why = e => el("p", { className: "why", role: "alert", textContent: e.message });
+  const forget = () => { asked++; account = undefined; say(); ready(); };
+  name.oninput = forget;
+  number.oninput = forget;
+  const look = async () => {
+    number.value = "";
+    forget();
+    const mine = asked;
+    say(el("p", { className: "soft", textContent: "Looking it up..." }));
+    let answer;
+    try { answer = await api("people/account?name=" + encodeURIComponent(name.value.trim())); } catch (e) {
+      if (mine === asked) say(why(e));
+      return;
+    }
+    if (mine !== asked) return;
+    account = answer;
+    const made = Date.parse(account.made) ? "made on " + new Date(account.made).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "age unknown";
+    say(personRow(account, [`Account number ${account.number}`, made, account.state && `on the list already: ${account.state}`].filter(Boolean).join(", ")));
+    ready();
+  };
+  const send = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const who = number.value.trim() ? { number: number.value.trim(), login: name.value.trim() } : { number: account.number, login: account.name };
+    const at = team.value;
+    submit.disabled = true;
+    state.said = null;
+    try {
+      const answer = await api("people", { action: "add", number: who.number, login: who.login, team: at });
+      state.said = [addedText(answer, amid(who.login, who.number), at)];
+    } catch (e) {
+      say(why(e));
+      return ready();
+    }
+    $("dialog").close();
+    await requests().catch(fail);
+  };
+  $("dialog").replaceChildren(el("form", { onsubmit: send }, el("h2", { textContent: "Let somebody in" }),
+    el("p", { textContent: "Type the name at GitHub and look it up. With another provider, or when GitHub doesn't answer, give the number (sub) of the account yourself: nothing is looked up then." }),
+    el("label", {}, "Name", name), el("div", { className: "buttons" }, button("Look up", "", look)), found,
+    el("label", {}, "Number (sub), instead of looking up", number), byHand, el("label", {}, "Team", team),
+    el("div", { className: "foot" }, button("Cancel", "", () => $("dialog").close()), submit)));
+  $("dialog").showModal();
+}
+// What is true after letting somebody in.
+function addedText({ result, role }, who, team) {
+  const first = { "let in": `${who} is let in, and can work at the first sign-in.`, renamed: `${who} was in already: the name is up to date now.` }[result] || `${who} was in already.`;
+  return role ? `${first} In team ${team}: ${role}.` : first;
+}
 function emptyPage() {
   $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: "No environments yet" }),
     el("p", { textContent: "An environment is your own place to run repos together." }), button("New environment", "", newDialog, { className: "primary" }))));

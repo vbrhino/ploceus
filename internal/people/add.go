@@ -57,29 +57,57 @@ func Find(api, name, number, issuer string) (Account, error) {
 	return Account{Issuer: issuer, Subject: subject, Login: shown(name)}, nil
 }
 
-// subjectOf is what --id says of an account: at GitHub its number, at another provider the text that it calls sub.
-func subjectOf(issuer, id string) (string, error) {
-	if issuer == GitHub {
+// SubRule is what the text is that an OpenID provider calls sub.
+const SubRule = "at most 255 printable ASCII characters, without a space at either end"
+
+// Subject is an account as its sign-in keeps it: numbered for GitHub and what speaks like it, else the sub.
+func Subject(numbered bool, id string) (string, bool) {
+	if numbered {
 		// Base 10, and written again: 010 is account 10, not another person.
 		n, err := strconv.ParseInt(id, 10, 64)
-		if err != nil || n <= 0 {
-			return "", fmt.Errorf("--id is the number of the account, not %q", id)
-		}
-		return strconv.FormatInt(n, 10), nil
+		return strconv.FormatInt(n, 10), err == nil && n > 0
 	}
-	if len(id) > 255 || strings.TrimSpace(id) != id || strings.ContainsFunc(id, func(r rune) bool { return r < ' ' || r > '~' }) {
-		return "", fmt.Errorf("--id is the sub of the account, not %q: at most 255 printable ASCII characters, without a space at either end", id)
+	return id, len(id) <= 255 && strings.TrimSpace(id) == id && !strings.ContainsFunc(id, func(r rune) bool { return r < ' ' || r > '~' })
+}
+
+// subjectOf is what --id says of an account.
+func subjectOf(issuer, id string) (string, error) {
+	subject, ok := Subject(issuer == GitHub, id)
+	switch {
+	case ok:
+		return subject, nil
+	case issuer == GitHub:
+		return "", fmt.Errorf("--id is the number of the account, not %q", id)
 	}
-	return id, nil
+	return "", fmt.Errorf("--id is the sub of the account, not %q: %s", id, SubRule)
+}
+
+// NotLooked is a provider that didn't say which account a name is. Status is that of its answer, 0 without one.
+type NotLooked struct {
+	Name   string
+	Status int
+	why    any
+}
+
+func (e NotLooked) Error() string {
+	return fmt.Sprintf("can't look up %s; give the number with --id (%v)", e.Name, e.why)
+}
+
+// LookUp asks the provider at api, which speaks like GitHub, for the account of a name. It stops with ctx.
+func LookUp(ctx context.Context, api, issuer, name string) (Account, error) {
+	ctx, cancel := context.WithTimeout(ctx, lookupTime)
+	defer cancel()
+	a, err := lookup(ctx, http.DefaultClient, api, name)
+	a.Issuer = issuer
+	return a, err
 }
 
 func lookup(ctx context.Context, client *http.Client, api, name string) (Account, error) {
 	if !loginPattern.MatchString(name) { // it goes in an address
-		return Account{}, fmt.Errorf("%q is not a name at GitHub", name)
+		return Account{}, Denial(fmt.Sprintf("%q is not a name at GitHub", name))
 	}
-	failed := func(why any) error {
-		return fmt.Errorf("can't look up %s; give the number with --id (%v)", name, why)
-	}
+	status := 0
+	failed := func(why any) error { return NotLooked{name, status, why} }
 	req, err := http.NewRequestWithContext(ctx, "GET", api+"/users/"+name, nil)
 	if err != nil {
 		return Account{}, failed(err)
@@ -89,8 +117,9 @@ func lookup(ctx context.Context, client *http.Client, api, name string) (Account
 		return Account{}, failed(err)
 	}
 	defer res.Body.Close()
+	status = res.StatusCode
 	if res.StatusCode == http.StatusNotFound {
-		return Account{}, fmt.Errorf("GitHub has no account %s", name)
+		return Account{}, Denial("GitHub has no account " + name)
 	}
 	if res.StatusCode != http.StatusOK {
 		return Account{}, failed(res.Status)
@@ -128,7 +157,7 @@ func Add(out io.Writer, k kube.Cluster, a Account, admin, yes bool) error {
 	}
 	var done, isAdmin bool
 	err = Change(context.Background(), k, Itself, func(d Directory) ([]Write, error) {
-		writes, err := planAdd(d, a, admin, now.UTC().Format(time.RFC3339))
+		writes, err := planAdd(d, a, addition{by: installation, admin: admin}, now)
 		key := Key(a.Issuer, a.Subject)
 		isAdmin = admin || d.Admins[key]
 		done = d.People[key].State == Approved && (!admin || d.Admins[key])
@@ -148,46 +177,132 @@ func Add(out io.Writer, k kube.Cluster, a Account, admin, yes bool) error {
 	return nil
 }
 
-// planAdd writes the person first: stopped there, that is somebody who may come in and no admin.
-func planAdd(d Directory, a Account, admin bool, now string) ([]Write, error) {
-	key := Key(a.Issuer, a.Subject)
-	old, known := d.People[key]
-	person := Write{Name: "person-" + key, Kind: kindPerson, version: old.version,
-		Fields: map[string]string{"login": a.Login, "state": Approved, "decided": now, "by": installation}}
-	var writes []Write
-	if old.State != Approved { // a role that was left behind counts again with the approval
-		writes = d.leave(key, "")
+// Admitted is what letting somebody in by name came to. Role is theirs in the team that was named.
+type Admitted struct{ Result, Role string }
+
+// The results of LetIn.
+const (
+	LetNow  = "let in"
+	WasIn   = "in already"
+	Renamed = "renamed"
+)
+
+// LetIn lets the person of an account in, when who asks, by their key, is a global admin still. A team that is named
+// gets them as a member, unless they have a role in it.
+func LetIn(ctx context.Context, k kube.Cluster, a Account, team, by string, now time.Time) (Admitted, error) {
+	if err := check(a.Issuer, a.Subject); err != nil {
+		return Admitted{}, Denial(err.Error())
 	}
-	switch {
-	case !known:
-		person.Fields["issuer"], person.Fields["subject"] = a.Issuer, a.Subject
-		writes = append(writes, person)
-	case old.State == Waiting, old.State == Refused:
-		if old.State == Refused { // one that was set with kubectl can have kept its sessions
-			person.Null = []string{"sessions"}
+	var got Admitted
+	err := Change(ctx, k, For(by), func(d Directory) ([]Write, error) {
+		if !May(d.Actor(by, a.Issuer), RightGlobal, Spot{}) {
+			return nil, NoRight(OnlyAdmins)
 		}
-		writes = append(writes, person)
-	case old.State == Approved:
-		if old.Login != a.Login { // renamed at the provider: the number decides, the name is what is shown
-			person.Fields = map[string]string{"login": a.Login}
-			writes = append(writes, person)
+		key := Key(a.Issuer, a.Subject)
+		old := d.People[key]
+		got = Admitted{Result: LetNow}
+		if old.State == Approved {
+			got.Result = WasIn
+			if old.Login != a.Login {
+				got.Result = Renamed
+			}
 		}
-	case old.State == Blocked:
-		return nil, fmt.Errorf("%s is blocked since %s; unblock first: a global admin does that on the page, under \"Waiting\"", a.Login, cmp.Or(kube.OneLine(old.Decided, 40), "an unknown time"))
-	default: // a mistyped block
-		return nil, fmt.Errorf("%s has the state %q in configmap %s of %s, which means nothing; correct it first", a.Login, old.State, person.Name, Namespace)
+		if team != "" {
+			got.Role = cmp.Or(d.Teams[team].Roles[key], Member)
+		}
+		return planAdd(d, a, addition{by: by, team: team}, now)
+	})
+	return got, err
+}
+
+// addition is who lets in, by their key or installation, and what else they give.
+type addition struct {
+	by, team string
+	admin    bool
+}
+
+// planAdd are the rules of letting somebody in by name, of the command and of the page. The team comes first and the
+// right of a global admin last: stopped in between, nobody has more than was asked, and doing it again finishes it.
+func planAdd(d Directory, a Account, c addition, now time.Time) ([]Write, error) {
+	key := Key(a.Issuer, a.Subject)
+	old := d.People[key]
+	person, err := d.arrival(a, c.by, now.UTC().Format(time.RFC3339))
+	if err != nil {
+		return nil, err
 	}
 	_, is := d.grants[key]
-	if is && !admin && old.State != Approved { // an entry that was left behind counts again with the approval
-		return nil, fmt.Errorf("%s is still named a global admin in configmap %s of %s: add --admin if that is meant, or remove the entry %q there first",
-			a.Login, kindAdmins, Namespace, key)
+	if is && !c.admin && old.State != Approved { // an entry that was left behind counts again with the approval
+		return nil, leftNamed(a.Login, key, c.by)
 	}
-	if admin && !is {
-		grant, err := d.grant(key, installation, now)
+	writes, err := d.seat(key, c, now)
+	if err != nil {
+		return nil, err
+	}
+	if old.State != Approved { // a role that was left behind counts again with the approval
+		writes = append(writes, d.leave(key, c.team)...)
+	}
+	writes = append(writes, person...)
+	if c.admin && !is {
+		grant, err := d.grant(key, c.by, now.UTC().Format(time.RFC3339))
 		if err != nil {
 			return nil, err
 		}
 		writes = append(writes, grant)
 	}
 	return writes, nil
+}
+
+// seat makes them a member of the team that was named.
+func (d Directory) seat(key string, c addition, now time.Time) ([]Write, error) {
+	if c.team == "" {
+		return nil, nil
+	}
+	t, exists := d.Teams[c.team]
+	switch {
+	case !exists:
+		return nil, Denial("there is no team " + c.team)
+	case t.Roles[key] != "": // only who is approved has one
+		return nil, nil
+	}
+	w, err := give(c.team, t, key, Member, c.by, now)
+	return []Write{w}, err
+}
+
+// leftNamed refuses who would be a global admin again by being let in.
+func leftNamed(login, key, by string) error {
+	if by == installation {
+		return Denial(fmt.Sprintf("%s is still named a global admin in configmap %s of %s: add --admin if that is meant, or remove the entry %q there first",
+			login, kindAdmins, Namespace, key))
+	}
+	return Denial(fmt.Sprintf("%s is still named a global admin in configmap %s of %s, so letting them in would make them one: a cluster admin removes the entry %q there first",
+		login, kindAdmins, Namespace, key))
+}
+
+// arrival is the write of the person: none when nothing of them changes.
+func (d Directory) arrival(a Account, by, at string) ([]Write, error) {
+	key := Key(a.Issuer, a.Subject)
+	old, known := d.People[key]
+	person := Write{Name: "person-" + key, Kind: kindPerson, version: old.version,
+		Fields: map[string]string{"login": a.Login, "state": Approved, "decided": at, "by": by}}
+	switch {
+	case !known:
+		person.Fields["issuer"], person.Fields["subject"] = a.Issuer, a.Subject
+	case old.State == Waiting:
+	case old.State == Refused: // one that was set with kubectl can have kept its sessions
+		person.Null = []string{"sessions"}
+	case old.State == Approved:
+		if old.Login == a.Login {
+			return nil, nil
+		}
+		person.Fields = map[string]string{"login": a.Login} // renamed at the provider: the number decides
+	case old.State == Blocked:
+		return nil, Denial(fmt.Sprintf("%s is blocked since %s; unblock first: a global admin does that on the page, under \"Waiting\"", a.Login, cmp.Or(kube.OneLine(old.Decided, 40), "an unknown time")))
+	default: // a mistyped block
+		who := ""
+		if by != installation {
+			who = "a cluster admin has to "
+		}
+		return nil, Denial(fmt.Sprintf("%s has the state %q in configmap %s of %s, which means nothing; %scorrect it first", a.Login, old.State, person.Name, Namespace, who))
+	}
+	return []Write{person}, nil
 }

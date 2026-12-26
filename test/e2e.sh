@@ -22,7 +22,7 @@ apps   ui         35 beside
 apps   mcp        31 beside
 apps   registry    9 beside
 apps   fetch       6 first
-people people     38 turn
+people people     41 turn
 people teams      34 turn
 server operate    51 turn
 rights rights     17 turn
@@ -1222,7 +1222,7 @@ server_setup() {
   }
   # unteam <number>: the teams of this script with such a number.
   unteam() {
-    kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|red|jobs|limit|times|memory)-$1\$" |
+    kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|red|jobs|limit|times|memory|nia)-$1\$" |
       while read -r name; do kubectl -n ploceus-people delete "$name" >/dev/null; done
   }
   forget '^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia|plain|member|shared|owner|lead|other|waits|pat|sue|rex)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
@@ -1339,6 +1339,16 @@ people() {
  400"
   else bad "the only global admin can't be blocked: there is another one of the stand-in, so it isn't tried"; fi
   is "the audit log says who blocked" "$($P audit --since 1h | grep -c "alice  *block  .*carol-$R .*done\$")" 1
+  # A global admin lets in by name who never signed in, with a team. The stand-in takes the number from the name.
+  local nia=74$R found team=e2e-nia-$R
+  teamed "$token" "$team" make "$token" alice >/dev/null
+  teamed "$token" "$team" member "$bobs" "bob-$R" >/dev/null
+  found=$(got "$base/api/people/account?name=nia-$nia")
+  add_nia() { as_of "$1" people -d "{\"action\":\"add\",\"number\":\"$(jq -r .number <<<"$found")\",\"login\":\"nia-$R\",\"team\":\"$team\"}"; }
+  is "a member may not look up an account, nor let it in" "$(as_of "$bobs" "people/account?name=nia-$nia") $(add_nia "$bobs")" "403 403"
+  is "a global admin sees an account that never signed in, and lets it in with a team" "$(jq -r '.number, .state // "unknown"' <<<"$found" | tr '\n' ' ')$(add_nia "$token")" "$nia unknown 200"
+  local nias; nias=$(session "nia-$R" "$nia")
+  is "who was let in may work at the first sign-in, in that team" "$(as_of "$nias" environments) $(curl -s -H "Authorization: Bearer $nias" "$base/api/teams" | jq -r '.[].name')" "200 $team"
   # A command line signs in: curl plays the page, with the session of hal.
   local hal=73$R hals lport lpid lout=$T/login-$R.log address challenge secret="secret-$R-of-e2e" own tsession code other twice kkey account
   hals=$(session "hal-$R" "$hal"); decision approve "$hals" "hal-$R" >/dev/null; account=person-${hals%%.*}
@@ -1448,7 +1458,8 @@ people() {
   kubectl -n ploceus-people patch cm admins --type=merge -p "{\"data\":{\"$key\":null}}" >/dev/null
   kubectl -n ploceus-people delete cm "person-$key" >/dev/null
   server_teardown
-  forget "^(eve|bob|carol|dan|fay|gus|hal)-$R\$"
+  forget "^(eve|bob|carol|dan|fay|gus|hal|nia)-$R\$"
+  kubectl -n ploceus-people delete configmap "team-e2e-nia-$R" >/dev/null
 }
 
 # Teams and rights: who sees and changes what.
