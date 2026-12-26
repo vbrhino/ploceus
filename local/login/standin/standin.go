@@ -50,11 +50,13 @@ func Handler(c Config) http.Handler {
 	s := &standin{Config: c, codes: map[string]grant{}, tokens: map[string]account{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /login/oauth/authorize", s.authorize)
+	mux.HandleFunc("POST /login/oauth/authorize", s.authorize)
 	mux.HandleFunc("POST /login/oauth/access_token", s.exchange)
 	mux.HandleFunc("GET /user", s.user)
 	mux.HandleFunc("GET /users/{name}", accountOf)
 	mux.HandleFunc("GET /.well-known/openid-configuration", s.discovery)
 	mux.HandleFunc("GET /oidc/authorize", s.openIDAuthorize)
+	mux.HandleFunc("POST /oidc/authorize", s.openIDAuthorize)
 	mux.HandleFunc("POST /oidc/token", s.openIDToken)
 	return mux
 }
@@ -82,7 +84,7 @@ var page = template.Must(template.New("").Parse(`<!DOCTYPE html>
 <meta charset="utf-8"><meta name="color-scheme" content="dark"><title>Stand-in for GitHub</title>
 <h1>Stand-in for GitHub</h1>
 <p style="color:#ff6b9e"><strong>This checks nobody.</strong> Whoever reaches this page and has its word is who they say they are. For a local cluster only.</p>
-<form>
+<form method="post" action="?">
 {{range $name, $value := .}}<input type="hidden" name="{{$name}}" value="{{index $value 0}}">
 {{end}}<p><label>Word <input name="word" required type="password" autocomplete="off"></label> — it is in <code>.state/stand-in-word</code> of the checkout
 <p><label>Name <input name="name" required pattern="[A-Za-z0-9\-]{1,39}"></label>
@@ -90,9 +92,19 @@ var page = template.Must(template.New("").Parse(`<!DOCTYPE html>
 <p><button>Sign in</button>
 </form>`))
 
+// asked is what a request for a code says: the form posts it, so that the word is in no address; a link has it in its
+// query.
+func asked(r *http.Request) url.Values {
+	if r.Method != http.MethodPost {
+		return r.URL.Query()
+	}
+	_ = r.ParseForm() // what can't be read is missing
+	return r.PostForm
+}
+
 // authorize gives a code for the account that was typed, or that "as=name:number" names.
 func (s *standin) authorize(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	q := asked(r)
 	redirect := q.Get("redirect_uri")
 	switch {
 	case q.Get("client_id") != s.ClientID:
@@ -135,7 +147,11 @@ func (s *standin) authorize(w http.ResponseWriter, r *http.Request) {
 	back.Set("code", code)
 	back.Set("state", q.Get("state"))
 	to.RawQuery = back.Encode()
-	http.Redirect(w, r, to.String(), http.StatusFound)
+	status := http.StatusFound
+	if r.Method == http.MethodPost {
+		status = http.StatusSeeOther // the browser asks the callback without what it posted
+	}
+	http.Redirect(w, r, to.String(), status)
 }
 
 // redeem uses up the code of a request, and says whether it came with the verifier and the callback of that code.

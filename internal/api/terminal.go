@@ -97,7 +97,8 @@ func (s *Service) redeem(ctx context.Context, in inRedeem) (Terminal, error) {
 		if why := errors.Unwrap(err); why != nil {
 			s.repeating("a command line can't be told the cluster", why) // anybody can cause it
 		}
-		return Terminal{}, Problem{http.StatusServiceUnavailable, err.Error()}
+		// Not 503: waiting doesn't help, and the command line ends at this status.
+		return Terminal{}, Problem{http.StatusNotImplemented, err.Error()}
 	}
 	token, login, seconds, err := s.People.Redeem(ctx, settings.Issuer, in.Code, in.Secret, time.Now())
 	if err != nil {

@@ -107,6 +107,7 @@ When this happens is a policy in the ConfigMap `ploceus-policy`, which a cluster
 | Headers | 64 KiB |
 | Writing an answer | none: making an environment takes minutes |
 | Sign-ins at the provider | four at once; one that finds no turn waits up to 5 seconds, then gets 503 |
+| Changes in progress of one person that the audit log records | 20; one more gets 429 |
 
 Port 8081 answers `/healthz` for the readiness probe and nothing else, so that the server stays ready when port 8080 is full. Both listen only once the policies of the API server are seen to refuse, and either one that fails ends the server.
 
@@ -114,7 +115,7 @@ The server answers loopback hosts only, so a named address signs in nobody. Ever
 
 ## The audit log
 
-The server writes an entry before a change and writes it again with the outcome, and without the first write nothing changes. The entries are keys in a ring of sixteen ConfigMaps in `ploceus-system`, 500 in each, and the next one is emptied when the current one is full. A ConfigMap whose newest entry is older than 90 days is emptied too. Each entry also goes to the output of the server.
+The server writes an entry before a change and writes it again with the outcome, and without the first write nothing changes. One person has at most 20 such changes in progress: one more gets no entry and changes nothing, so that what one person asks at once can't move the ring on. The entries are keys in a ring of sixteen ConfigMaps in `ploceus-system`, 500 in each, and the next one is emptied when the current one is full. A ConfigMap whose newest entry is older than 90 days is emptied too. Each entry also goes to the output of the server.
 
 The page reads the ring in one call for everybody who asks at that moment. The server lets each entry through by the right of who asks, then filters and cuts, so an answer never tells how many entries it leaves out for want of a right.
 

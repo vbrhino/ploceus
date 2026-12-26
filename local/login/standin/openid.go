@@ -36,7 +36,7 @@ func (s *standin) discovery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *standin) openIDAuthorize(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	q := asked(r)
 	if q.Get("response_type") != "code" || !slices.Contains(strings.Fields(q.Get("scope")), "openid") || q.Get("nonce") == "" {
 		http.Error(w, "response_type code, the scope openid and a nonce are needed", http.StatusBadRequest)
 		return

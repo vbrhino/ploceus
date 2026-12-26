@@ -72,27 +72,29 @@ const notApproved = "you aren't approved for this installation; ask an admin"
 func noAdmin(issuer string) error {
 	command := "ploceus people add <name>"
 	if issuer != people.GitHub {
-		command += " --id <number> --issuer " + issuer
+		command += " --id <number or sub> --issuer " + quoted(issuer)
 	}
 	return Problem{http.StatusServiceUnavailable, "No admin has been named yet: " + command + " --admin"}
 }
 
-// firstAdmin says what who installs runs after a sign-in of their own. Name and sub are the provider's words and end up
-// in a shell, so they are quoted for one.
+// quoted is for a shell, where the words of a provider end up.
+func quoted(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// firstAdmin says what who installs runs after a sign-in of their own, with the name and the sub of the provider.
 func firstAdmin(who login.Identity, issuer string) error {
-	quoted := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 	return Problem{http.StatusServiceUnavailable, "No admin has been named yet: ploceus people add " + quoted(who.Login) +
 		" --id " + quoted(who.Subject) + " --issuer " + quoted(issuer) + " --admin"}
 }
 
-// Address is the address of the page as the settings have it now, and whether it is one of a name; without settings there
-// is none.
-func (s *Service) Address() (host string, named bool) {
+// Address is the address of the page as the settings have it now, and whether it is one of a name. Without settings it
+// isn't known which it is: the error is for who asks, and why is for the output.
+func (s *Service) Address() (host string, named bool, err error) {
 	settings, err := s.settings()
 	if err != nil {
-		return "", false
+		s.repeating("the page answers nobody", err) // anybody can cause it
+		return "", false, Problem{http.StatusServiceUnavailable, "sign-in is off; an admin looks at the output of the server"}
 	}
-	return settings.Host(), settings.Named()
+	return settings.Host(), settings.Named(), nil
 }
 
 // settings are those of sign-in; without them the server is closed.

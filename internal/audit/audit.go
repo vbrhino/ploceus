@@ -208,11 +208,12 @@ func moment(key string, otherwise time.Time) time.Time {
 }
 
 // Note tells the output only of what changes no environment, such as a sign-in: it takes no place in the ring, so that
-// strangers can't push anything out of it. What anybody can cause without a session is counted when there is much of it.
+// strangers can't push anything out of it. What can be caused over and over, such as without a session, is counted when
+// there is much of it.
 func (l *Log) Note(e Entry) {
 	e = clean(e, time.Now())
 	switch kind := e.Action + " " + e.Outcome; kind {
-	case "login asked", "session failed", "session refused":
+	case "login asked", "session failed", "session refused", "change refused":
 		l.noted.Do(kind, func() { l.print(e) }, func(more int) {
 			l.print(clean(Entry{Action: e.Action, Outcome: e.Outcome, Detail: fmt.Sprintf("%d more within the minute", more)}, time.Now()))
 		})

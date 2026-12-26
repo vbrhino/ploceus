@@ -29,6 +29,7 @@ type Route struct {
 	read         func(r *http.Request, body json.RawMessage) (call, error)
 	log          Log // of a change on the server; nil where nothing is written down
 	turnedAway   *lately
+	running      *running // the changes in progress of each person
 }
 
 // call is a route with its input read, ready to run.

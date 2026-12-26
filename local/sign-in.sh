@@ -29,12 +29,14 @@ github)
   cluster delete -f local/login.yaml --ignore-not-found >/dev/null
   rm -f "$S/stand-in-word"
   echo "The sign-in settings are GitHub's. Nobody signs in there yet: the server answers no named address."
-  if [ "$has" != other ]; then
+  if [ "$has" = other ]; then
+    echo "The cluster has a client secret already. It has to be the one of this app; if it isn't, replace it from a file that isn't in a repository:"
+  else
     echo "Now give the client secret of the app, from a file that isn't in a repository:"
-    [ "$has" = none ] || echo "  $kubectl delete secret ploceus-login"
-    echo "  $kubectl create secret generic ploceus-login --from-file=client-secret=<file>"
-    echo "  $kubectl delete pod server-0"
   fi
+  [ "$has" = none ] || remove_secret
+  echo "  $kubectl create secret generic ploceus-login --from-file=client-secret=<file>"
+  echo "  $kubectl delete pod server-0"
   ;;
 stand-in)
   [ $# = 1 ] || usage
@@ -43,7 +45,7 @@ stand-in)
   has=$(client_secret)
   if [ "$has" = other ] || { [ "$has" = old ] && [ "$points" != stand-in ]; }; then
     echo "there is a client secret that isn't the stand-in's, and it is never removed for you; if it may go, run
-  $kubectl delete secret ploceus-login
+$(remove_secret)
 and this again" >&2
     exit 1
   fi

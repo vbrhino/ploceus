@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/audit"
+	"github.com/vbrhino/ploceus/internal/kubetest"
 	"github.com/vbrhino/ploceus/internal/people"
 )
 
@@ -527,5 +528,108 @@ func TestARouteThatIsTurnedAwayKeepsOneEntry(t *testing.T) {
 	}
 	if len(log.entries) != 2 || log.entries[0].Outcome != "failed" || log.entries[1].Outcome != "failed" {
 		t.Errorf("%+v", log.entries)
+	}
+}
+
+// Catches: a count that begins only after the wait for a place that everybody shares, so that one person never reaches
+// the limit and fills the ring and the queue; one limit for everybody or one for each action; and a place that is never
+// given back, also after a change that ended with an error.
+func TestOnePersonHasOnlySoManyChangesInProgress(t *testing.T) {
+	bodies, _ := changes(t)
+	log := &notes{}
+	s := signed(&Service{Audit: log})
+	d, carls := directory(), carl+".t"
+	d.Admins[carl] = true
+	d.People[carl] = people.Person{Key: carl, Issuer: issuer, Login: "carl", State: people.Approved,
+		Sessions: []people.Session{{Hash: hashed(carls), Until: time.Now().Add(time.Hour)}}}
+	s.People = &people.Cache{Load: func() (people.Directory, error) { return d, nil }}
+	mux := Mux(s.Routes())
+	var waiting sync.WaitGroup
+	said := map[int]int{} // by status
+	var mu sync.Mutex
+	count := func(status int) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return said[status]
+	}
+	send := func(ctx context.Context, action, session string) *httptest.ResponseRecorder {
+		c, res := bodies[action], httptest.NewRecorder()
+		r := request("POST", c.path, strings.NewReader(c.body)).WithContext(ctx)
+		r.Header.Set("Authorization", "Bearer "+session)
+		mux.ServeHTTP(res, r)
+		return res
+	}
+	ask := func(ctx context.Context, action, session string) {
+		waiting.Go(func() {
+			status := send(ctx, action, session).Code
+			mu.Lock()
+			defer mu.Unlock()
+			said[status]++
+		})
+	}
+	// Where the environment is has been asked: that question waits for a shared place too.
+	s.recent.kept = time.Hour
+	if _, err := s.isEnvironment(t.Context(), "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	var places []func()
+	for range atOnce {
+		release, err := s.recent.slot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		places = append(places, sync.OnceFunc(release))
+	}
+	leave, gone := context.WithCancel(t.Context())
+	free := func() {
+		for _, release := range places {
+			release()
+		}
+	}
+	t.Cleanup(func() { gone(); free(); waiting.Wait() })
+	for i := range 3 * changesAtOnce {
+		ask(leave, []string{"wake", "sleep"}[i%2], token)
+	}
+	kubetest.Eventually(t, "the refusals", func() bool { return count(429) == 2*changesAtOnce })
+	res := send(t.Context(), "restart", token)
+	if res.Code != 429 || res.Body.String() != "you have 20 changes in progress, the most at once; try again when one has ended\n" {
+		t.Error("one more:", res.Code, res.Body)
+	}
+	log.mu.Lock()
+	if last := log.lines[len(log.lines)-1]; len(log.entries) != 0 || len(log.lines) != 2*changesAtOnce+1 ||
+		last.Action != "change" || last.Outcome != "refused" || last.Who != "bea" || last.What != "restart" {
+		t.Errorf("the ring %+v, the output %+v", log.entries, log.lines)
+	}
+	log.mu.Unlock()
+	ask(t.Context(), "wake", carls)
+	gone() // those of bea end with an error
+	kubetest.Eventually(t, "their end", func() bool {
+		s.running.mu.Lock()
+		defer s.running.mu.Unlock()
+		return s.running.of[bea] == 0 && s.running.of[carl] == 1
+	})
+	free()
+	waiting.Wait()
+	if count(200) != 1 || count(429) != 2*changesAtOnce {
+		t.Error("another person:", said)
+	}
+	if res := send(t.Context(), "wake", token); res.Code != 200 || len(s.running.of) != 0 {
+		t.Error("after they ended:", res.Code, res.Body, s.running.of)
+	}
+	log.broken = errors.New("MARK")
+	for range changesAtOnce + 1 {
+		if res := send(t.Context(), "wake", token); res.Code != 503 {
+			t.Fatal("without a log:", res.Code, res.Body)
+		}
+	}
+}
+
+// Catches: who has no key, as on a laptop, held to the limit of one person.
+func TestWhoHasNoKeyHasNoLimit(t *testing.T) {
+	var count running
+	for range changesAtOnce + 1 {
+		if _, ok := count.take(""); !ok {
+			t.Fatal("refused")
+		}
 	}
 }

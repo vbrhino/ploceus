@@ -70,7 +70,8 @@ func answered(t *testing.T) *answers {
 func (a *answers) send(at terminal, session, path, body string) {
 	a.wg.Go(func() {
 		status, said := at.post(session, path, body)
-		if status == http.StatusTooManyRequests && said != people.ErrBusy.Error() {
+		// Of one person only so many changes are in progress at all.
+		if status == http.StatusTooManyRequests && said != people.ErrBusy.Error() && !strings.HasPrefix(said, "you have 20 changes in progress") {
 			at.t.Error(path, said)
 		}
 		a.mu.Lock()

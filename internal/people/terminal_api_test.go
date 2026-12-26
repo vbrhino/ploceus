@@ -160,7 +160,7 @@ func TestACodeStaysGoodWithoutTheCluster(t *testing.T) {
 	at := bobAt(t)
 	_, _, code := at.grant(at.page)
 	at.missing = errors.New("MARK: no address")
-	if status, body, _ := at.redeem(code, secretOfTheCommand); status != 503 || body != "MARK: no address" || len(at.state().Accounts) != 0 {
+	if status, body, _ := at.redeem(code, secretOfTheCommand); status != 501 || body != "MARK: no address" || len(at.state().Accounts) != 0 {
 		t.Fatal(status, body)
 	}
 	at.missing = nil
@@ -175,7 +175,7 @@ func TestAStrangerCantFillTheOutputWithTheCluster(t *testing.T) {
 	at.missing = api.Untold{Said: "the server can't say", Why: errors.New("MARK: no file")}
 	printed := stderr(t, func() {
 		for range 15 {
-			if status, body, _ := at.redeem("made.up", secretOfTheCommand); status != 503 || body != "the server can't say" {
+			if status, body, _ := at.redeem("made.up", secretOfTheCommand); status != 501 || body != "the server can't say" {
 				t.Fatal(status, body)
 			}
 		}

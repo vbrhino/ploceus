@@ -424,7 +424,7 @@ func TestNobodyBeforeTheFirstAdmin(t *testing.T) {
 		delete(c.Objects, "admins")
 		return c
 	})
-	want := "No admin has been named yet: ploceus people add <name> --id <number> --issuer " + in.issuer + " --admin\n"
+	want := "No admin has been named yet: ploceus people add <name> --id <number or sub> --issuer '" + in.issuer + "' --admin\n"
 	if status, body := in.as("", "POST", here, "/api/login", "{}"); status != 503 || body != want {
 		t.Error(status, body)
 	}

@@ -258,7 +258,7 @@ func TestOnlyAFewChangesAtATime(t *testing.T) {
 	cluster(t, `*"get -o json deployments,statefulsets") echo start >> "$PLOCEUS_HOME/changes"; sleep 0.3; echo end >> "$PLOCEUS_HOME/changes"; echo '{"items":[]}';;`)
 	mux := Mux((served()).Routes())
 	var wg sync.WaitGroup
-	for range 3 * atOnce {
+	for range 2 * atOnce {
 		wg.Go(func() {
 			res := httptest.NewRecorder()
 			mux.ServeHTTP(res, request("POST", "/api/environments/alpha", strings.NewReader(`{"action":"sleep"}`)))
@@ -278,7 +278,7 @@ func TestOnlyAFewChangesAtATime(t *testing.T) {
 		}
 		most = max(most, now)
 	}
-	if most > atOnce || strings.Count(string(raw), "end") != 3*atOnce {
+	if most > atOnce || strings.Count(string(raw), "end") != 2*atOnce {
 		t.Errorf("%d at once", most)
 	}
 }

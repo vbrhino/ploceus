@@ -198,7 +198,8 @@ func TestAddrDoesNotGoWithAnAddress(t *testing.T) {
 // Catches: a kubeconfig that takes keys to another machine, or a sign-in that is kept without a cluster; and the answer
 // of the server, which can hold anything, in the error.
 func TestAClusterElsewhereIsRefused(t *testing.T) {
-	const elsewhere, none = "isn't at 127.0.0.1", "doesn't say where the cluster is"
+	const elsewhere = "isn't at 127.0.0.1, and only one on this machine can be used; an admin looks at cluster.address in the values of the chart"
+	const none = "doesn't say where the cluster is: it is older than this command; an admin updates it"
 	for name, c := range map[string]struct{ cluster, says string }{
 		"elsewhere":    {"https://10.0.0.1:6443/MARK", elsewhere},
 		"a name":       {"https://localhost.MARK:6443", elsewhere},

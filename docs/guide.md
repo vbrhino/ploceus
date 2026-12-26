@@ -452,9 +452,10 @@ On the page of the server, global admins and team admins read it behind "Log", n
 - It outlives the environment. It keeps at least the last 7500 entries, unless they are old: once a day, a part of the log whose newest entry is older than 90 days is emptied.
 - After 100 refused changes within an hour, one entry counts the rest.
 - A change that is refused for too many requests at once is `failed`, and takes one entry an hour for each person: further ones within the hour aren't kept.
+- One person has at most 20 changes in progress that the log records. One more reads "you have 20 changes in progress, the most at once; try again when one has ended": nothing is changed, the log gets no entry, and the output of the server gets a line, counted like those below. On your own machine there is no such limit.
 - A [clean-up that the server starts by itself](#cleaned-up-by-itself) and that fails is one entry, however often it is tried. Once the environment no longer has to be cleaned up, a later clean-up gets an entry of its own.
 - The output of the server has the same entries, as lines of JSON with `"log":"audit"`. Signing in and out, a sign-in that is refused and what somebody who waits tries are not in the log, so neither `ploceus audit` nor the page shows them; signing in and out, a refused sign-in and a picked team are in the output.
-- The output counts what anybody can cause instead of repeating it: of a sign-in that is asked for, of one that fails and of one that is refused, and of the messages that the people can't be read or that a session can't be written, ten of each are printed in a minute, then one line says how many more there were. What somebody with a session does is always printed.
+- The output counts what anybody can cause instead of repeating it: of a sign-in that is asked for, of one that fails and of one that is refused, of a change that is over the limit of a person, and of the messages that the people can't be read or that a session can't be written, ten of each are printed in a minute, then one line says how many more there were. What else somebody with a session does is always printed.
 
 An environment that was made without the server's rights in it says so on its page. An admin adds them:
 
@@ -767,8 +768,8 @@ read -rs secret && printf %s "$secret" | kubectl -n ploceus-system create secret
 - The server reads the settings each time it needs them. It takes a secret that starts with `stand-in-` only when the whole provider is over http, and any other one only when no address of the provider is: a real secret never goes to the stand-in, in whatever order the two are set.
 - A secret that `local/up.sh` or `local/sign-in.sh` made or saw is immutable. To replace it, delete it (`kubectl -n ploceus-system delete secret ploceus-login`), create it, and start the server again (`kubectl -n ploceus-system delete pod server-0`).
 - For `organisations`, the GitHub App needs to read the members of each organisation, and be installed there. An invitation that isn't accepted is no membership.
-- `authorize`, `token` and `api` name a provider that speaks like GitHub, and `insecure: true` allows one over http. The stand-in in `local/` uses them. It checks nobody: whoever reaches it and has its word is whoever they say.
-- A setting that the server doesn't know turns sign-in off, as it can be a restriction. The message names it: the chart is newer than the server.
+- `authorize`, `token` and `api` name a provider that speaks like GitHub, and `insecure: true` allows one over http. Over http only the client secret of the stand-in goes, so such a provider needs one that starts with `stand-in-`. The stand-in in `local/` uses all this. It checks nobody: whoever reaches it and has its word is whoever they say.
+- A setting that the server doesn't know turns sign-in off, as it can be a restriction. The message names it: the name is misspelt, or the chart is newer than the server.
 
 #### The settings of the local cluster
 
@@ -780,8 +781,9 @@ local/sign-in.sh stand-in                            # back
 ```
 
 - Nobody signs in with GitHub there yet: the server answers no named address.
-- `github` sets the settings. The client secret is yours to set then, with `--kubeconfig .state/admin.yaml` on the commands above; the script prints them.
+- `github` sets the settings. The client secret is yours to set then, with `--kubeconfig .state/admin.yaml` on the commands above; the script prints them. When the cluster has a secret that isn't the stand-in's already, it says that this has to be the one of this app, and how to replace it.
 - `stand-in` removes no secret. While there is one that isn't the stand-in's, it stops and says how to remove it.
+- With the settings of the stand-in and a client secret that isn't its own, `up.sh` says that sign-in is off and how to remove that secret, and goes on.
 - With other settings than the stand-in's, `up.sh` adds no `alice`; without a global admin it says which command makes the first one.
 - The word of the stand-in is in the cluster too. Each checkout takes it, the settings and the secret from there.
 - `local/up.sh` of an older checkout stops with `field is immutable when 'immutable' is set`, before it upgrades the chart. Update that checkout.
@@ -806,6 +808,7 @@ The command prints a short code, such as `K7QX-2MPA`, and the page asks you to t
   - The address is `https://<host>[:port]`, or `http://` for `127.0.0.1`, `localhost` and names on `.localhost`, which are reached at `127.0.0.1` without DNS. No path, query, user or `#`.
   - A session goes there and nowhere else: no proxy, no redirect, and the certificate is always checked.
   - The server says where the cluster is: `cluster.address` in the values of the [chart](#install-with-the-chart), and the authority of its pod. The command takes a cluster at `127.0.0.1` only.
+- When the server can't tell where the cluster is, `ploceus login` ends at once and says so: an admin sets `cluster.address`, or reads in the output of the server what is wrong.
 - `connect` and `run` never give a service the port of the environments' addresses, nor that of a kept address on this machine; with `run --replace`, give your program another one with `--port`.
 - The key may open a port-forward to the server and, like every account in the cluster, connect to the shared infra. In the environments that you may change it is [`admin`](#in-kubernetes), and [`deploy`, `connect` and `run`](#with-which-key) use it there.
 - `kubectl` gets a new key from `ploceus` by itself while the session lasts. After that it says to run `ploceus login` again.

@@ -47,6 +47,9 @@ client_secret() {
     if startswith("stand-in-") then "stand-in" elif test("^[0-9a-f]{48}$") then "old" else "other" end' <<<"$json"
 }
 
+# The command, as a person types it, that removes the client secret of the cluster: no script does that for them.
+remove_secret() { echo "  kubectl --kubeconfig .state/admin.yaml -n ploceus-system delete secret ploceus-login"; }
+
 # Only for settings that point at the stand-in. Made straight into the cluster, and with "create": one that somebody else
 # just made stays.
 stand_in_secret() {

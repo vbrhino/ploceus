@@ -297,6 +297,7 @@ kubectl -n ploceus-system create secret tls webhook-tls --cert="$S/tls.crt" --ke
 points=$(pointing)
 if [ "$points" = stand-in ]; then stand_in_secret; fi
 keep_secret
+has=$(client_secret) # read before anything more changes
 # Of an older up.sh, which kept the secret in a file.
 ! grep -qxE '[0-9a-f]{48}' "$S/login-secret" 2>/dev/null || rm -f "$S/login-secret"
 ./local/chart.sh upgrade >/dev/null
@@ -309,6 +310,11 @@ if [ "$points" = stand-in ]; then
     echo "going on: alice stays blocked" >&2
   fi
   stand_in
+  if [ "$has" = other ]; then
+    echo "sign-in is off: the settings are the stand-in's and the client secret of the cluster isn't, which is never removed for you; if it may go, run
+$(remove_secret)
+and local/up.sh again" >&2
+  fi
 else
   # The provider of the settings, as the list of people writes it, and the command that makes its first admin.
   setting() { sed -n "s/^  $1:[[:space:]]*//p" "$S/login-values.yaml" | tr -d "\"'" | sed 's|/*$||'; }

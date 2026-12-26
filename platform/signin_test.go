@@ -221,9 +221,9 @@ func TestSignInWithGitHub(t *testing.T) {
 		secret, said string
 		removeFirst  bool
 	}{
-		"the stand-in's secret": {"stand-in-0a", "create secret generic ploceus-login --from-file=client-secret=<file>", true},
-		"no secret":             {"", "create secret generic ploceus-login --from-file=client-secret=<file>", false},
-		"a secret of theirs":    {real, "", false},
+		"the stand-in's secret": {"stand-in-0a", "Now give the client secret of the app", true},
+		"no secret":             {"", "Now give the client secret of the app", false},
+		"a secret of theirs":    {real, "The cluster has a client secret already. It has to be the one of this app; if it isn't, replace it", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, calls := ready(t)
@@ -243,7 +243,8 @@ func TestSignInWithGitHub(t *testing.T) {
 				t.Errorf("immutable:\n%s", all)
 			}
 			if has(t, dir, "client-secret") != c.secret || has(t, dir, ".state/stand-in-word") != "" || !strings.Contains(out, "Nobody signs in there yet") ||
-				!strings.Contains(out, c.said) || c.said == "" && strings.Contains(out, "create secret") ||
+				!strings.Contains(out, c.said) || !strings.Contains(out, "create secret generic ploceus-login --from-file=client-secret=<file>") ||
+				strings.Contains(out, "already") != (c.secret == real) || !strings.Contains(out, "delete pod server-0") ||
 				strings.Contains(out, "delete secret ploceus-login") != c.removeFirst || strings.Contains(out+all, real) {
 				t.Errorf("%q\n%s\n%s", has(t, dir, "client-secret"), out, all)
 			}
@@ -314,5 +315,33 @@ func TestSignInTakesNamesOnly(t *testing.T) {
 		if out, err := run(dir, "local/sign-in.sh", args...); err == nil || calls() != "" {
 			t.Errorf("%q: %v %s\n%s", args, err, out, calls())
 		}
+	}
+}
+
+// Catches: a secret of an admin that up.sh removes because it takes it for one of an older up.sh, a run with it that says
+// nothing while sign-in is off, and that advice where the secret is the stand-in's.
+func TestUpSaysThatARealSecretLeavesTheStandInOff(t *testing.T) {
+	const said = "sign-in is off"
+	const remove = "kubectl --kubeconfig .state/admin.yaml -n ploceus-system delete secret ploceus-login\n"
+	for name, c := range map[string]struct {
+		settings, secret string
+		off              bool
+	}{
+		"the settings of the stand-in": {atStandIn, real, true},
+		"no settings":                  {"", real, true},
+		"the stand-in's secret":        {atStandIn, "stand-in-0a", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, calls := cluster(t)
+			if c.settings != "" {
+				write(t, filepath.Join(dir, "settings"), c.settings)
+			}
+			write(t, filepath.Join(dir, "client-secret"), c.secret)
+			out := up(t, dir)
+			if has(t, dir, "client-secret") != c.secret || strings.Contains(out, said) != c.off || strings.Contains(out, remove) != c.off ||
+				!strings.Contains(out, "Ploceus is up") || strings.Contains(out+calls(), c.secret) {
+				t.Errorf("%q\n%s\n%s", has(t, dir, "client-secret"), out, calls())
+			}
+		})
 	}
 }

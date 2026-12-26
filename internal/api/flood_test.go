@@ -52,7 +52,8 @@ func flooded(t *testing.T, s *Service) (f *floods, release func()) {
 func (f *floods) send(t *testing.T, request func() *httptest.ResponseRecorder) {
 	f.wg.Go(func() {
 		res := request()
-		if res.Code == http.StatusTooManyRequests && res.Body.String() != people.ErrBusy.Error()+"\n" {
+		// Of one person only so many are in progress at all.
+		if said := res.Body.String(); res.Code == http.StatusTooManyRequests && said != people.ErrBusy.Error()+"\n" && said != tooManyRunning.Text+"\n" {
 			t.Error(res.Body)
 		}
 		f.mu.Lock()

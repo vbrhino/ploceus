@@ -145,6 +145,17 @@ type unusable string
 
 func (u unusable) Error() string { return string(u) }
 
+// lasting is the refusal of a server that keeps the code because it can't tell the cluster, as one that ends the
+// command. That status, and no words, tells it apart from a fault that passes.
+func lasting(err error) error {
+	var no refused
+	if errors.As(err, &no) && no.status == http.StatusNotImplemented {
+		return unusable("the server can't tell where the cluster is: an admin sets cluster.address in the values of the chart; " +
+			"when it is set, the output of the server says what is wrong")
+	}
+	return err
+}
+
 // browserSignIn has a signed-in page say yes, takes the code that it brings to a listener of this command, and keeps
 // the session that the code and the secret give.
 func browserSignIn(ctx context.Context, out io.Writer, dir, server, addr string, noBrowser bool, now func() time.Time) error {
@@ -208,14 +219,15 @@ func browserSignIn(ctx context.Context, out io.Writer, dir, server, addr string,
 		}
 		asked := now()
 		if err := post(ctx, forward.address, "terminal/session", "", map[string]string{"code": code, "secret": secret}, &answer); err != nil {
-			return signedIn{}, err
+			return signedIn{}, lasting(err)
 		}
 		// Never with the answer in the error: whoever gave it can have put anything there.
 		switch {
 		case answer.Cluster == "" || answer.Authority == "":
-			return signedIn{}, unusable("the server doesn't say where the cluster is: it is older than this command")
+			return signedIn{}, unusable("the server doesn't say where the cluster is: it is older than this command; an admin updates it")
 		case !kube.Local(answer.Cluster):
-			return signedIn{}, unusable("the server names a cluster that isn't at 127.0.0.1, and only one on this machine can be used")
+			return signedIn{}, unusable("the server names a cluster that isn't at 127.0.0.1, and only one on this machine can be used; " +
+				"an admin looks at cluster.address in the values of the chart")
 		}
 		// The name is printed and kept: one line of it, and nothing that was sent.
 		login := kube.OneLine(veil(answer.Login, answer.Session, code, secret), 100)

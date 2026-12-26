@@ -51,7 +51,7 @@ func handler(addr string, service *api.Service) (http.Handler, error) {
 // the address is theirs to choose.
 //
 // With named on, and settings that give the page a named address, the server is reached through a proxy at that address
-// only, and by nothing in pods, the range of the pods.
+// only, and by nothing in pods, the range of the pods. With named on and settings that can't be read, it answers nobody.
 func ClusterHandler(service *api.Service, named bool, pods netip.Prefix) (http.Handler, error) {
 	pages, err := page(service)
 	if err != nil {
@@ -67,7 +67,11 @@ func ClusterHandler(service *api.Service, named bool, pods netip.Prefix) (http.H
 	proxy := &behindProxy{pods: pods, busy: map[string]int{}}
 	return guard(func(r *http.Request) (*http.Request, func(), error) {
 		if named {
-			if address, isName := service.Address(); isName {
+			address, isName, err := service.Address()
+			if err != nil {
+				return nil, nil, err
+			}
+			if isName {
 				return proxy.admit(r, address)
 			}
 		}

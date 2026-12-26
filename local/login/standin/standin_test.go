@@ -39,3 +39,35 @@ func TestNoCodeWithoutTheWord(t *testing.T) {
 		}
 	}
 }
+
+// Catches: a form that puts the word in the address, the history of the browser and an access log, and a POST that sends
+// the word on to the callback.
+func TestTheFormPostsTheWord(t *testing.T) {
+	const word = "0123456789abcdef0123456789abcdef"
+	handler := Handler(Config{ClientID: "app", Back: "http://ui.example/", Word: word})
+	query := url.Values{"client_id": {"app"}, "redirect_uri": {"http://ui.example/"}, "code_challenge": {"c"},
+		"code_challenge_method": {"S256"}, "response_type": {"code"}, "scope": {"openid"}, "nonce": {"n"}, "state": {"s"}}
+	for _, path := range []string{"/login/oauth/authorize", "/oidc/authorize"} {
+		page := httptest.NewRecorder()
+		handler.ServeHTTP(page, httptest.NewRequest("GET", path+"?"+query.Encode(), nil))
+		if !strings.Contains(page.Body.String(), `<form method="post" action="?">`) {
+			t.Error(path, page.Body)
+		}
+		// As the form sends it: the hidden fields and what was typed, to the path alone.
+		for typed, status := range map[string]int{word: http.StatusSeeOther, "wrong": http.StatusForbidden} {
+			form := url.Values{"name": {"alice"}, "id": {"1001"}, "word": {typed}}
+			for name, values := range query {
+				form[name] = values
+			}
+			req := httptest.NewRequest("POST", path+"?", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, req)
+			to := res.Header().Get("Location")
+			if res.Code != status || strings.Contains(to, word) || strings.Contains(to, "word=") ||
+				status == http.StatusSeeOther && (!strings.HasPrefix(to, "http://ui.example/?") || !strings.Contains(to, "code=") || !strings.Contains(to, "state=s")) {
+				t.Error(path, typed, res.Code, to)
+			}
+		}
+	}
+}

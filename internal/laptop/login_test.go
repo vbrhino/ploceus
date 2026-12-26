@@ -836,3 +836,23 @@ func TestAnAddressThatCantBeOpened(t *testing.T) {
 		t.Error(err, out.String(), noted("opened"))
 	}
 }
+
+// Catches: ten minutes of waiting for a server that can't tell the cluster, and a fault that passes that ends a sign-in.
+func TestAServerThatCantTellTheClusterEndsTheSignIn(t *testing.T) {
+	server, _, _ := loginWorld(t)
+	server.set(func() { server.status["terminal/session"] = http.StatusServiceUnavailable })
+	w := login(t, server, freeAddr(t), true)
+	visit(t, "http://"+w.listener+"/?code=good", "")
+	server.set(func() { delete(server.status, "terminal/session") })
+	visit(t, "http://"+w.listener+"/?code=good", "")
+	if err := ends(t, w); err != nil {
+		t.Fatal("after a fault that passed:", err)
+	}
+	server, _, _ = loginWorld(t)
+	server.set(func() { server.status["terminal/session"] = http.StatusNotImplemented })
+	w = login(t, server, freeAddr(t), true)
+	visit(t, "http://"+w.listener+"/?code=good", "")
+	if err := ends(t, w); err == nil || !strings.Contains(err.Error(), "an admin sets cluster.address in the values of the chart") || strings.Contains(err.Error(), "MARK") {
+		t.Error(err, w.out.String())
+	}
+}

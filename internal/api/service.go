@@ -49,6 +49,7 @@ type Service struct {
 	repeats audit.Repeats // of what strangers can cause in the output
 	// Who has an entry of the audit log for a change that got no turn.
 	turnedAway lately
+	running    running
 }
 
 // Routes is every path of the API.
@@ -155,7 +156,7 @@ func (s *Service) Routes() []Route {
 		}
 		for i := range rows {
 			if rows[i].Changes {
-				rows[i].log, rows[i].turnedAway = log, &s.turnedAway
+				rows[i].log, rows[i].turnedAway, rows[i].running = log, &s.turnedAway, &s.running
 			}
 			switch {
 			case rows[i].Laptop:

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -87,31 +88,81 @@ func TestANamedAddressIsOneExactHost(t *testing.T) {
 	}
 }
 
-// Catches: a pod that passes for a person, by a header of its own, another spelling of its address or another family.
+// Catches: a pod that passes for a person, by a header of its own, another spelling of its address or another family;
+// and a person who reads that they are a pod.
 func TestWhoCanNotBeToldFromAPodIsRefused(t *testing.T) {
 	pages := server(t, "https://ui.example", true)
+	const (
+		unsaid = "the ingress controller doesn't say where the request comes from; an admin looks at its settings\n"
+		untold = "the server can't tell this address from a pod; an admin looks at network.pods\n"
+		pod    = "pods can't use this address\n"
+	)
 	for name, c := range map[string]struct {
 		header http.Header
-		status int
+		said   string // empty: let in
 	}{
-		"a person":                {from("203.0.113.7"), 200},
-		"no header":               {nil, 403},
-		"no address":              {from("unknown"), 403},
-		"empty":                   {from(""), 403},
-		"a pod":                   {from("10.42.0.9"), 403},
-		"a pod as IPv6":           {from("::ffff:10.42.0.9"), 403},
-		"a person as IPv6":        {from("::ffff:203.0.113.7"), 200},
-		"another family":          {from("2001:db8::1"), 403},
-		"with a zone":             {from("::ffff:10.42.0.9%eth0"), 403},
-		"the last header counts":  {from("10.42.0.9", "203.0.113.7"), 200},
-		"the last header is read": {from("203.0.113.7", "10.42.0.9"), 403},
-		"a list, a pod first":     {from("10.42.0.9, 203.0.113.7"), 200},
-		"a list, a pod last":      {from("203.0.113.7, 10.42.0.9"), 403},
+		"a person":                {from("203.0.113.7"), ""},
+		"no header":               {nil, unsaid},
+		"no address":              {from("unknown"), unsaid},
+		"empty":                   {from(""), unsaid},
+		"a pod":                   {from("10.42.0.9"), pod},
+		"a pod as IPv6":           {from("::ffff:10.42.0.9"), pod},
+		"a person as IPv6":        {from("::ffff:203.0.113.7"), ""},
+		"another family":          {from("2001:db8::1"), untold},
+		"with a zone":             {from("::ffff:10.42.0.9%eth0"), unsaid},
+		"the last header counts":  {from("10.42.0.9", "203.0.113.7"), ""},
+		"the last header is read": {from("203.0.113.7", "10.42.0.9"), pod},
+		"a list, a pod first":     {from("10.42.0.9, 203.0.113.7"), ""},
+		"a list, a pod last":      {from("203.0.113.7, 10.42.0.9"), pod},
 	} {
 		res := send(pages, "GET", "/", "ui.example", c.header)
-		if res.Code != c.status || c.status == 403 && res.Body.String() != "pods can't use this address\n" {
+		if c.said == "" && res.Code != 200 || c.said != "" && (res.Code != 403 || res.Body.String() != c.said) {
 			t.Error(name, res.Code, res.Body)
 		}
+	}
+}
+
+// Catches: settings that can't be read taken as settings of a loopback address, which lets in whoever names that host,
+// without a look at who sent the request; the reason told to them, to nobody or once for every request; and a page
+// that stops telling an admin while the switch is off.
+func TestSettingsThatCantBeReadLetNobodyIn(t *testing.T) {
+	broken := func(named bool) http.Handler {
+		pages, err := ClusterHandler(&api.Service{People: &people.Cache{}, Login: func() (login.Settings, error) {
+			return login.Settings{}, errors.New("sign-in is off: MARK")
+		}}, named, pods)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pages
+	}
+	output, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := os.Stderr
+	os.Stderr = output
+	defer func() { os.Stderr = was }()
+	pages := broken(true)
+	for range 2 {
+		for _, host := range []string{"ui.example", "127.0.0.1:18091", "localhost"} {
+			for _, path := range []string{"/", "/api/place"} {
+				res := send(pages, "GET", path, host, from("203.0.113.7"))
+				if res.Code != 503 || res.Body.String() != "sign-in is off; an admin looks at the output of the server\n" {
+					t.Error(host, path, res.Code, res.Body)
+				}
+			}
+		}
+	}
+	printed, err := os.ReadFile(output.Name())
+	if err != nil || strings.Count(string(printed), "MARK") != 10 {
+		t.Errorf("twelve requests, in the output: %v %s", err, printed)
+	}
+	off := broken(false)
+	if res := send(off, "GET", "/", "127.0.0.1:5555", nil); res.Code != 200 {
+		t.Error("switched off, the page:", res.Code, res.Body)
+	}
+	if res := send(off, "POST", "/api/login", "localhost", nil); res.Code != 503 || !strings.Contains(res.Body.String(), "MARK") {
+		t.Error("switched off, signing in:", res.Code, res.Body)
 	}
 }
 
@@ -132,7 +183,7 @@ func TestWithoutARangeOrWithAZoneNobodyGetsIn(t *testing.T) {
 	}{"no range": {"", "2001:db8::1"}, "a zone": {"fd00:42::/56", "fd00:42::9%eth0"}} {
 		b := &behindProxy{}
 		b.pods, _ = netip.ParsePrefix(c.pods)
-		if place, ok := b.place(from(c.sender)); ok {
+		if place, err := b.place(from(c.sender)); err == nil {
 			t.Error(name, place)
 		}
 	}
@@ -143,8 +194,8 @@ func TestAnIPv6PlaceIsItsNetwork(t *testing.T) {
 	b := &behindProxy{pods: netip.MustParsePrefix("fd00:42::/56")}
 	a, _ := b.place(from("2001:db8:1:2::3"))
 	same, _ := b.place(from("2001:db8:1:2:ffff::4"))
-	other, ok := b.place(from("2001:db8:1:3::3"))
-	if !ok || a != same || a == other {
+	other, err := b.place(from("2001:db8:1:3::3"))
+	if err != nil || a != same || a == other {
 		t.Error(a, same, other)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -88,6 +89,12 @@ func enter(rows []Route, r *http.Request) (any, error) {
 	if err := ruling(who, refusal, row, at, wrong, entryOf(who, row, ns, c)); err != nil {
 		return nil, err
 	}
+	// Before the wait for a place that everybody shares, or no more of one person are ever counted than it has places.
+	done, err := inProgress(row, entryOf(who, row, ns, c))
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	if c.hold != nil {
 		release, err := c.hold(ctx)
 		if err != nil {
@@ -184,6 +191,53 @@ func logged(ctx context.Context, row Route, e audit.Entry, run func(context.Cont
 	}
 	row.log.End(key, e)
 	return v, err
+}
+
+// inProgress counts a change among those of its person until done. One too many goes to the output only: an entry in the
+// ring for each would let one person move it on.
+func inProgress(row Route, e audit.Entry) (done func(), err error) {
+	done, ok := row.running.take(e.ID)
+	if !ok {
+		row.log.Note(audit.Entry{Who: e.Who, ID: e.ID, Checked: e.Checked, Action: "change", Env: e.Env, Team: e.Team,
+			What: e.Action, Detail: "too many in progress", Outcome: "refused"})
+		return nil, tooManyRunning
+	}
+	return done, nil
+}
+
+// changesAtOnce is how many changes of one person are in progress at once, so that one can't move the log on.
+const changesAtOnce = 20
+
+var tooManyRunning = Problem{http.StatusTooManyRequests,
+	fmt.Sprintf("you have %d changes in progress, the most at once; try again when one has ended", changesAtOnce)}
+
+// running counts the changes in progress of each person, by their key. The zero value is ready; nil counts none.
+type running struct {
+	mu sync.Mutex
+	of map[string]int
+}
+
+// take gives a place to a change of who, when there is one left. done gives it back. Who has no key has no limit.
+func (p *running) take(who string) (done func(), ok bool) {
+	if p == nil || who == "" {
+		return func() {}, true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.of[who] >= changesAtOnce {
+		return nil, false
+	}
+	if p.of == nil {
+		p.of = map[string]int{}
+	}
+	p.of[who]++
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.of[who]--; p.of[who] == 0 {
+			delete(p.of, who)
+		}
+	}, true
 }
 
 // lately says who was counted within the last hour. The zero value is ready.

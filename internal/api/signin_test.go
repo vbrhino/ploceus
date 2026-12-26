@@ -463,7 +463,7 @@ func TestNoAdminSaysWhatToRun(t *testing.T) {
 	cluster(t)
 	for provider, want := range map[string]string{
 		people.GitHub: "No admin has been named yet: ploceus people add <name> --admin\n",
-		issuer:        "No admin has been named yet: ploceus people add <name> --id <number> --issuer " + issuer + " --admin\n",
+		issuer:        "No admin has been named yet: ploceus people add <name> --id <number or sub> --issuer '" + issuer + "' --admin\n",
 	} {
 		s := signed(&Service{})
 		s.Login = func() (login.Settings, error) {

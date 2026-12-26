@@ -438,13 +438,14 @@ func TestWhatStrangersCauseIsCountedInTheOutput(t *testing.T) {
 		note(20, "session", "refused")
 		note(20, "session", "done")
 		note(20, "signout", "done")
-		got := []int{lines("login", "asked"), lines("session", "failed"), lines("session", "refused"), lines("session", "done"), lines("signout", "done")}
-		if !slices.Equal(got, []int{10, 10, 10, 20, 20}) {
+		note(20, "change", "refused")
+		got := []int{lines("login", "asked"), lines("session", "failed"), lines("session", "refused"), lines("session", "done"), lines("signout", "done"), lines("change", "refused")}
+		if !slices.Equal(got, []int{10, 10, 10, 20, 20, 10}) {
 			t.Errorf("at once: %v", got)
 		}
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		if lines("login", "asked") != 11 || strings.Count(out.String(), `"detail":"10 more within the minute"`) != 3 {
+		if lines("login", "asked") != 11 || strings.Count(out.String(), `"detail":"10 more within the minute"`) != 4 {
 			t.Errorf("when the minute ends: %s", out.String())
 		}
 		out.Reset()

@@ -56,7 +56,7 @@ func Read(file, secretFile string) (Settings, error) {
 	if err := yaml.UnmarshalStrict(raw, &s); err != nil {
 		// Never passed over: a setting of a newer chart can be a restriction.
 		if field := unknownField.FindStringSubmatch(err.Error()); field != nil {
-			return Settings{}, off("this server doesn't know the setting %q: the chart is newer than the server, so update the server", field[1])
+			return Settings{}, off("this server doesn't know the setting %q: the name is misspelt, or the chart is newer than the server", field[1])
 		}
 		return Settings{}, off("the settings can't be read: %v", err)
 	}
