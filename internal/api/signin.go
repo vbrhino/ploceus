@@ -111,10 +111,18 @@ func (s *Service) settings() (login.Settings, error) {
 func (s *Service) directory() (people.Directory, error) {
 	d, err := s.People.Read()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "the people can't be read:", err)
+		s.repeating("the people can't be read", err)
 		return d, Problem{http.StatusServiceUnavailable, "who may sign in can't be read; try again"}
 	}
 	return d, nil
+}
+
+// repeating tells the output what strangers can cause over and over: the first ten in a minute, then how many more.
+func (s *Service) repeating(what string, err error) {
+	out := os.Stderr // the number comes a minute later, from a timer
+	s.repeats.Do(what, func() { fmt.Fprintln(out, what+":", err) }, func(more int) {
+		fmt.Fprintf(out, "%s: %d more times within the minute\n", what, more)
+	})
 }
 
 func (s *Service) note(action, outcome, name, key string) {
@@ -233,7 +241,7 @@ func (s *Service) newSession(ctx context.Context, in inSession) (Session, error)
 		return Session{}, Problem{http.StatusForbidden, noAccess(denied)}
 	case err != nil:
 		s.note("session", "failed", who.Login, key)
-		fmt.Fprintln(os.Stderr, "a session can't be written:", err)
+		s.repeating("a session can't be written", err)
 		return Session{}, Problem{http.StatusServiceUnavailable, "the sign-in can't be written down; try again"}
 	}
 	s.note("session", "done", who.Login, key)

@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -25,10 +27,13 @@ type Closer struct {
 	People *people.Cache
 	Issuer func() (string, error)
 	Log    Log
-	// The entries of closings that failed, by the UID of the Namespace: the next try writes the same one, or one that
-	// keeps failing would push everything else out of the log.
+	// The entries of closings that failed, by the name of the environment: while it has to close, the next try writes
+	// the same one, or one that keeps failing would push everything else out of the log.
 	begun sync.Map
 }
+
+// attempt is such an entry. The UID tells the environment from a later one of the same name.
+type attempt struct{ uid, key string }
 
 // Close decides about one environment on what is just read, and starts its clean-up when its owner left. closed says
 // that it is being cleaned up, or was, by itself. by is who it is for.
@@ -50,11 +55,13 @@ func (c *Closer) Close(k kube.Cluster, ns string, by people.Waiter) (closed bool
 			why := d.Closes(issuer, n)
 			if why == "" {
 				closed = Started(n) && n.Metadata.Annotations[kube.CleanByNote] == kube.ByItself
+				// A later closing is another event, and gets an entry of its own.
+				c.begun.Delete(ns)
 				return 0, nil
 			}
 			entry = audit.Entry{Who: "ploceus", Checked: true, Action: "clean", Env: ns, Team: n.Metadata.Labels[kube.TeamLabel], Detail: why}
 			var err error
-			if key, err = c.begin(n.Metadata.UID, entry); err != nil {
+			if key, err = c.begin(ns, n.Metadata.UID, entry); err != nil {
 				return 0, fmt.Errorf("the audit log can't be written, so it isn't cleaned up: %w", err)
 			}
 			err = Start(k, n, kube.ByItself)
@@ -65,7 +72,7 @@ func (c *Closer) Close(k kube.Cluster, ns string, by people.Waiter) (closed bool
 			entry.Outcome = "failed"
 			if err == nil && closed {
 				entry.Outcome = "done"
-				c.begun.Delete(n.Metadata.UID)
+				c.begun.Delete(ns)
 			}
 			c.Log.End(key, entry)
 		}
@@ -74,20 +81,40 @@ func (c *Closer) Close(k kube.Cluster, ns string, by people.Waiter) (closed bool
 	return closed, err
 }
 
-func (c *Closer) begin(uid string, e audit.Entry) (string, error) {
-	if key, again := c.begun.Load(uid); again {
-		return key.(string), nil
+func (c *Closer) begin(ns, uid string, e audit.Entry) (string, error) {
+	if last, again := c.begun.Load(ns); again && last.(attempt).uid == uid {
+		return last.(attempt).key, nil
 	}
 	key, err := c.Log.Begin(e)
 	if err == nil {
-		c.begun.Store(uid, key)
+		c.begun.Store(ns, attempt{uid, key})
 	}
 	return key, err
 }
 
 // sweep closes what the block or the leave didn't, such as after the server stopped right after it. The people as kept
-// are only asked about open environments of a person, and only what they name is read again and decided anew.
+// are only asked about open environments of a person, and only what they name is read again and decided anew. So is every
+// environment whose closing failed, as that may no longer have to close, or be gone.
 func (c *Closer) sweep(k kube.Cluster, envs []kube.Namespace) error {
+	due := map[string]bool{}
+	c.begun.Range(func(ns, _ any) bool {
+		due[ns.(string)] = true
+		return true
+	})
+	if err := c.left(envs, due); err != nil {
+		return err
+	}
+	var failed []error
+	for _, ns := range slices.Sorted(maps.Keys(due)) {
+		if _, err := c.Close(k, ns, people.Itself); err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", ns, err))
+		}
+	}
+	return errors.Join(failed...)
+}
+
+// left adds to due the open environments whose owner left, by the people as kept.
+func (c *Closer) left(envs []kube.Namespace, due map[string]bool) error {
 	var open []kube.Namespace
 	for _, n := range envs {
 		if !n.Closed() && n.Metadata.DeletionTimestamp == nil && n.Metadata.Labels[kube.PersonLabel] != "" {
@@ -105,14 +132,10 @@ func (c *Closer) sweep(k kube.Cluster, envs []kube.Namespace) error {
 	if err != nil {
 		return err
 	}
-	var failed []error
 	for _, n := range open {
-		if d.Closes(issuer, n) == "" {
-			continue
-		}
-		if _, err := c.Close(k, n.Metadata.Name, people.Itself); err != nil {
-			failed = append(failed, fmt.Errorf("%s: %w", n.Metadata.Name, err))
+		if d.Closes(issuer, n) != "" {
+			due[n.Metadata.Name] = true
 		}
 	}
-	return errors.Join(failed...)
+	return nil
 }

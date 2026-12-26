@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/audit"
@@ -487,5 +488,61 @@ func TestTheStrictestOfAPathAsks(t *testing.T) {
 	}
 	if want := []Access{Approved, Approved, SignedIn}; !slices.Equal(needs, want) {
 		t.Errorf("asked for %v", needs)
+	}
+}
+
+// Catches: made-up tokens or codes that fill the output of the server while the people can't be read.
+func TestStrangersDontFillTheOutputWhileThePeopleCantBeRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := signed(&Service{})
+		s.People = &people.Cache{Load: func() (people.Directory, error) { return people.Directory{}, errors.New("no list") }}
+		mux := Mux(s.Routes())
+		got := stderr(t, func() {
+			for range 10 {
+				for path, body := range map[string]string{"/api/terminal/session": terminalBodies["/api/terminal/session"], "/api/environments": ""} {
+					method := http.MethodGet
+					if body != "" {
+						method = http.MethodPost
+					}
+					r := httptest.NewRequest(method, path, strings.NewReader(body))
+					r.Header.Set("Authorization", "Bearer made-up")
+					mux.ServeHTTP(httptest.NewRecorder(), r)
+				}
+			}
+			time.Sleep(time.Minute)
+			synctest.Wait()
+		})
+		if strings.Count(got, "\n") != 11 || !strings.HasSuffix(got, "the people can't be read: 10 more times within the minute\n") {
+			t.Errorf("%q", got)
+		}
+	})
+}
+
+// Catches: somebody whom the provider lets through who fills the output while a session can't be written.
+func TestASessionThatCantBeWrittenIsCountedInTheOutput(t *testing.T) {
+	cluster(t, `*"get -o json configmaps -l ploceus.dev/people"*) exit 1;;`)
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/user") {
+			_, _ = w.Write([]byte(`{"id":1,"login":"bea"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"access_token":"a","token_type":"bearer"}`))
+	}))
+	defer hub.Close()
+	s := signed(&Service{})
+	s.Login = readSettings(t, hub.URL)
+	mux := Mux(s.Routes())
+	got := stderr(t, func() {
+		for range 12 {
+			res := httptest.NewRecorder()
+			mux.ServeHTTP(res, httptest.NewRequest("POST", "/api/session", strings.NewReader(`{"code":"c","state":"`+hashed("state:k")+`","key":"k"}`)))
+			if res.Code != 503 || res.Body.String() != "the sign-in can't be written down; try again\n" {
+				t.Fatal(res.Code, res.Body)
+			}
+		}
+	})
+	if strings.Count(got, "a session can't be written:") != 10 {
+		t.Errorf("%q", got)
 	}
 }

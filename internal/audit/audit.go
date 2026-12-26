@@ -85,6 +85,44 @@ type Log struct {
 	refused  int
 	rest     string // key of the entry that counts what is too much
 	restAt   int    // and the ConfigMap that holds it
+
+	noted Repeats
+}
+
+// So many lines of a kind that strangers cause are printed in a minute.
+const printed = 10
+
+// Repeats keeps what strangers can cause over and over from filling the output. The zero value is ready.
+type Repeats struct {
+	mu   sync.Mutex
+	seen map[string]int // by kind, since the first of a minute
+}
+
+// Do calls line for the first ten of a kind in a minute. The others are counted, and when the minute ends rest is called
+// with their number.
+func (r *Repeats) Do(kind string, line func(), rest func(more int)) {
+	r.mu.Lock()
+	if r.seen == nil {
+		r.seen = map[string]int{}
+	}
+	r.seen[kind]++
+	n := r.seen[kind]
+	if n == 1 {
+		// Not by the next one of the kind: after the last one none comes.
+		time.AfterFunc(time.Minute, func() {
+			r.mu.Lock()
+			more := r.seen[kind] - printed
+			delete(r.seen, kind)
+			r.mu.Unlock()
+			if more > 0 {
+				rest(more)
+			}
+		})
+	}
+	r.mu.Unlock()
+	if n <= printed {
+		line()
+	}
 }
 
 // New writes each entry to out too: a cluster that collects output keeps it where a taken-over server can't change it.
@@ -117,15 +155,10 @@ func (l *Log) Begin(e Entry) (string, error) {
 
 // End writes the same entry again, with its outcome. When that fails it stays on "asked".
 func (l *Log) End(begun string, e Entry) {
-	number, key, _ := strings.Cut(begun, "/")
-	at, _ := strconv.Atoi(number)
+	at, key := spot(begun)
 	k, now, err := l.open()
 	if err == nil {
-		// The key holds the moment of Begin.
-		if asked, bad := time.Parse(stamp, key[:min(len(key), len(stamp))]); bad == nil {
-			now = asked
-		}
-		e = clean(e, now)
+		e = clean(e, moment(key, now))
 		err = write(k, at, key, e)
 	}
 	l.print(e)
@@ -134,10 +167,58 @@ func (l *Log) End(begun string, e Entry) {
 	}
 }
 
+// Drop takes an entry out of the ring again; the output gets it all the same. When that fails the entry is as it was.
+func (l *Log) Drop(begun string, e Entry) error {
+	at, key := spot(begun)
+	k, now, err := l.open()
+	if err != nil {
+		return err
+	}
+	// In a merge patch null takes the key away, so this needs no other right than writing it did.
+	body, err := json.Marshal(map[string]any{"data": map[string]any{key: nil}})
+	if err != nil {
+		return err
+	}
+	if err := patch(k, at, string(body)); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	if l.current == at {
+		l.filled--
+	}
+	l.mu.Unlock()
+	l.print(clean(e, moment(key, now)))
+	return nil
+}
+
+// spot is what Begin gave: the ConfigMap and the key of an entry.
+func spot(begun string) (at int, key string) {
+	number, key, _ := strings.Cut(begun, "/")
+	at, _ = strconv.Atoi(number)
+	return at, key
+}
+
+// moment is that of Begin, which the key holds.
+func moment(key string, otherwise time.Time) time.Time {
+	at, err := time.Parse(stamp, key[:min(len(key), len(stamp))])
+	if err != nil {
+		return otherwise
+	}
+	return at
+}
+
 // Note tells the output only of what changes no environment, such as a sign-in: it takes no place in the ring, so that
-// strangers can't push anything out of it.
+// strangers can't push anything out of it. What anybody can cause without a session is counted when there is much of it.
 func (l *Log) Note(e Entry) {
-	l.print(clean(e, time.Now()))
+	e = clean(e, time.Now())
+	switch kind := e.Action + " " + e.Outcome; kind {
+	case "login asked", "session failed", "session refused":
+		l.noted.Do(kind, func() { l.print(e) }, func(more int) {
+			l.print(clean(Entry{Action: e.Action, Outcome: e.Outcome, Detail: fmt.Sprintf("%d more within the minute", more)}, time.Now()))
+		})
+	default:
+		l.print(e)
+	}
 }
 
 // Refused writes down a change that was not allowed. Who may do nothing can't push the rest out of the ring: after many

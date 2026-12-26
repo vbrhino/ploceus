@@ -470,7 +470,10 @@ On the page of the server, global admins and team admins read it behind "Log", n
 - When the log can't be written, the server changes nothing and says why. An entry that stays on `asked` is a change that the server didn't see the end of.
 - It outlives the environment. It keeps at least the last 7500 entries, unless they are old: once a day, a part of the log whose newest entry is older than 90 days is emptied.
 - After 100 refused changes within an hour, one entry counts the rest.
+- A change that is refused for too many requests at once is `failed`, and takes one entry an hour for each person: further ones within the hour aren't kept.
+- A [clean-up that the server starts by itself](#cleaned-up-by-itself) and that fails is one entry, however often it is tried. Once the environment no longer has to be cleaned up, a later clean-up gets an entry of its own.
 - The output of the server has the same entries, as lines of JSON with `"log":"audit"`. Signing in and out, a sign-in that is refused and what somebody who waits tries are not in the log, so neither `ploceus audit` nor the page shows them; signing in and out, a refused sign-in and a picked team are in the output.
+- The output counts what anybody can cause instead of repeating it: of a sign-in that is asked for, of one that fails and of one that is refused, and of the messages that the people can't be read or that a session can't be written, ten of each are printed in a minute, then one line says how many more there were. What somebody with a session does is always printed.
 
 An environment that was made without the server's rights in it says so on its page. An admin adds them:
 

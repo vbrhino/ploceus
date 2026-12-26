@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
@@ -95,8 +96,12 @@ func fakeKubectl(dir string, args []string) int {
 			o.Data = nil
 		}
 		for key, value := range p.Data {
-			if !validKey.MatchString(key) || value == nil {
+			if !validKey.MatchString(key) {
 				return fail("invalid key " + key)
+			}
+			if value == nil { // as a merge patch does with null
+				delete(o.Data, key)
+				continue
 			}
 			if o.Data == nil {
 				o.Data = map[string]string{}
@@ -411,5 +416,105 @@ func TestReadingSkipsWhatItCantRead(t *testing.T) {
 	got, unreadable, err := Read(admin(t))
 	if err != nil || unreadable != 1 || len(got) != 2 || got[0].Action != "new" || got[1].Action != "old" {
 		t.Errorf("%+v, %d, %v", got, unreadable, err)
+	}
+}
+
+// Catches: a stranger who fills the output with sign-ins, or a flood of which nobody learns how large it was, that hides
+// the lines of another kind, those of who has a session, or the next minute.
+func TestWhatStrangersCauseIsCountedInTheOutput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var out locked // the summaries of the kinds come at the same moment
+		l := New(&out)
+		note := func(n int, action, outcome string) {
+			for range n {
+				l.Note(Entry{Action: action, Outcome: outcome})
+			}
+		}
+		lines := func(action, outcome string) int {
+			return len(regexp.MustCompile(`"action":"`+action+`",.*"outcome":"`+outcome+`"`).FindAllString(out.String(), -1))
+		}
+		note(20, "login", "asked")
+		note(20, "session", "failed")
+		note(20, "session", "refused")
+		note(20, "session", "done")
+		note(20, "signout", "done")
+		got := []int{lines("login", "asked"), lines("session", "failed"), lines("session", "refused"), lines("session", "done"), lines("signout", "done")}
+		if !slices.Equal(got, []int{10, 10, 10, 20, 20}) {
+			t.Errorf("at once: %v", got)
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if lines("login", "asked") != 11 || strings.Count(out.String(), `"detail":"10 more within the minute"`) != 3 {
+			t.Errorf("when the minute ends: %s", out.String())
+		}
+		out.Reset()
+		note(1, "login", "asked")
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if lines("login", "asked") != 1 || strings.Count(out.String(), "\n") != 1 {
+			t.Errorf("the next minute: %s", out.String())
+		}
+	})
+}
+
+// locked is an output that several write at once.
+type locked struct {
+	mu sync.Mutex
+	strings.Builder
+}
+
+func (l *locked) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.Builder.Write(p)
+}
+
+func (l *locked) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.Builder.String()
+}
+
+func (l *locked) Reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.Builder.Reset()
+}
+
+// Catches: an entry that stays, or whose place isn't given back, so that the ring moves on and empties old entries for
+// nothing; or a place given back in another ConfigMap than the one that lost it.
+func TestAnEntryIsTakenOut(t *testing.T) {
+	r := installed(t)
+	r.fill(0, size-1, time.Hour)
+	var out strings.Builder
+	l := New(&out)
+	drop := func(key string) {
+		t.Helper()
+		if err := l.Drop(key, Entry{Action: "approve", Outcome: "failed"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drop(begin(t, l))
+	second := begin(t, l)
+	if r.entries(0) != size || r.entries(1) != 0 || !strings.Contains(out.String(), `"outcome":"failed"`) {
+		t.Errorf("%d and %d entries, output %q", r.entries(0), r.entries(1), out.String())
+	}
+	begin(t, l) // the ring moves on
+	drop(second)
+	if r.entries(0) != size-1 || r.entries(1) != 1 || l.filled != 1 {
+		t.Errorf("after the ring left: %d and %d entries, %d counted", r.entries(0), r.entries(1), l.filled)
+	}
+}
+
+// Catches: an entry that couldn't be taken out taken for gone, so that it stays on "asked" for ever.
+func TestAnEntryThatCantBeTakenOutSaysSo(t *testing.T) {
+	r := installed(t)
+	l := New(io.Discard)
+	key := begin(t, l)
+	if err := os.Remove(filepath.Join(r.dir, Name(0)+".json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Drop(key, Entry{Action: "approve"}); err == nil || l.filled != 1 {
+		t.Errorf("%v, %d counted", err, l.filled)
 	}
 }

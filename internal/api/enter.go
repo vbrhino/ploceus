@@ -4,9 +4,12 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/audit"
 	"github.com/vbrhino/ploceus/internal/clean"
@@ -43,6 +46,7 @@ func AtPlace(r *http.Request, place string) *http.Request {
 type Log interface {
 	Begin(audit.Entry) (key string, err error) // when this fails, nothing may change
 	End(key string, e audit.Entry)
+	Drop(key string, e audit.Entry) error // takes the entry of Begin out again
 	Refused(audit.Entry)
 	Note(audit.Entry) // of what changes no environment
 }
@@ -52,6 +56,7 @@ type noLog struct{}
 
 func (noLog) Begin(audit.Entry) (string, error) { return "", errors.New("the server has none") }
 func (noLog) End(string, audit.Entry)           {}
+func (noLog) Drop(string, audit.Entry) error    { return nil }
 func (noLog) Refused(audit.Entry)               {}
 func (noLog) Note(audit.Entry)                  {}
 
@@ -104,7 +109,7 @@ func enter(rows []Route, r *http.Request) (any, error) {
 	if row.log == nil {
 		return c.run(ctx)
 	}
-	return logged(ctx, row.log, entryOf(who, row, ns, c), c.run)
+	return logged(ctx, row, entryOf(who, row, ns, c), c.run)
 }
 
 // ruling says why a request goes no further. In this order: the refusal of the door, an error of the place, the right,
@@ -161,8 +166,8 @@ func entryOf(who Person, row Route, ns string, c call) audit.Entry {
 }
 
 // logged writes the change down before it happens, and how it ended. Never why: errors can hold secrets.
-func logged(ctx context.Context, log Log, e audit.Entry, run func(context.Context) (any, error)) (any, error) {
-	key, err := log.Begin(e)
+func logged(ctx context.Context, row Route, e audit.Entry, run func(context.Context) (any, error)) (any, error) {
+	key, err := row.log.Begin(e)
 	if err != nil {
 		return nil, Problem{http.StatusServiceUnavailable, "the audit log can't be written, so nothing was changed: " + err.Error()}
 	}
@@ -172,8 +177,35 @@ func logged(ctx context.Context, log Log, e audit.Entry, run func(context.Contex
 	if err != nil {
 		e.Outcome = "failed"
 	}
-	log.End(key, e)
+	// Who gets no turn changed nothing and can ask over and over: a later entry within the hour is taken out again, so
+	// that they can't push the rest out of the log. One that can't be taken out ends like every other.
+	if errors.Is(err, tooMany) && row.turnedAway.again(e.ID) && row.log.Drop(key, e) == nil {
+		return v, err
+	}
+	row.log.End(key, e)
 	return v, err
+}
+
+// lately says who was counted within the last hour. The zero value is ready.
+type lately struct {
+	mu sync.Mutex
+	at map[string]time.Time
+}
+
+// again says whether this person was counted within the hour; who wasn't is from now.
+func (l *lately) again(who string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	maps.DeleteFunc(l.at, func(_ string, at time.Time) bool { return now.Sub(at) >= time.Hour })
+	if _, counted := l.at[who]; counted {
+		return true
+	}
+	if l.at == nil {
+		l.at = map[string]time.Time{}
+	}
+	l.at[who] = now
+	return false
 }
 
 // where is the place of what a request is about.

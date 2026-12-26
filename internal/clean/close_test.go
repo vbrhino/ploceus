@@ -194,3 +194,54 @@ func TestNothingIsAskedWhereNothingCanClose(t *testing.T) {
 		t.Error(calls)
 	}
 }
+
+// Catches: a closing weeks later that writes over the entry of one that failed, as the environment no longer had to
+// close in between.
+func TestALaterClosingLeavesTheEarlierEntry(t *testing.T) {
+	s := bobs(folk(people.Blocked, true))
+	s.Broken = "patch namespace"
+	k, _, change := cluster(t, s)
+	closer, log := closerOf(k)
+	if err := round(k, closer); err == nil {
+		t.Fatal("no error")
+	}
+	first := log.entries[0]
+	for _, state := range []string{people.Approved, people.Blocked} {
+		change(func(s *fake) { s.People = folk(state, true) })
+		closer.People = &people.Cache{K: k} // or what is kept answers for two seconds
+		if err := round(k, closer); (err == nil) != (state == people.Approved) {
+			t.Fatal(state, err)
+		}
+	}
+	if len(log.entries) != 2 || log.entries[0] != first {
+		t.Errorf("%+v", log.entries)
+	}
+}
+
+// Catches: an environment that is gone remembered for ever; or a later one of its name that goes on in its entry.
+func TestAnEnvironmentThatIsGoneIsForgotten(t *testing.T) {
+	s := bobs(folk(people.Blocked, true))
+	s.Broken = "patch namespace"
+	k, _, change := cluster(t, s)
+	closer, log := closerOf(k)
+	remembered := func() (n int) {
+		closer.begun.Range(func(any, any) bool { n++; return true })
+		return n
+	}
+	fails := func() {
+		t.Helper()
+		if err := round(k, closer); err == nil {
+			t.Fatal("no error")
+		}
+	}
+	fails()
+	change(func(s *fake) { s.Namespace.Metadata.UID = "another" })
+	fails()
+	if len(log.entries) != 2 {
+		t.Errorf("another of its name: %+v", log.entries)
+	}
+	change(func(s *fake) { s.Namespace = thing{} })
+	if err := round(k, closer); err != nil || remembered() != 0 || len(log.entries) != 2 {
+		t.Errorf("gone: %v, %d remembered, %+v", err, remembered(), log.entries)
+	}
+}

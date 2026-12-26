@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,9 +11,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/audit"
@@ -25,7 +28,23 @@ type notes struct {
 	broken  error
 	marks   bool
 	entries []audit.Entry // as they stand in the log
+	begun   []string      // the keys that Begin gave, which hold its moment, by the place of their entry
 	lines   []audit.Entry // of what goes to the output only
+	stuck   bool          // no entry can be taken out
+}
+
+func (n *notes) Drop(key string, _ audit.Entry) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.stuck {
+		return errors.New("no patch")
+	}
+	i := slices.Index(n.begun, key)
+	if i < 0 {
+		return errors.New("no entry of " + key)
+	}
+	n.entries, n.begun = slices.Delete(n.entries, i, i+1), slices.Delete(n.begun, i, i+1)
+	return nil
 }
 
 func (n *notes) mark(text string) {
@@ -47,15 +66,20 @@ func (n *notes) Begin(e audit.Entry) (string, error) {
 	}
 	n.mark("BEGIN")
 	e.Outcome = "asked"
-	n.entries = append(n.entries, e)
-	return "key", nil
+	// A refusal has no key, so its place in begun stays empty.
+	for len(n.begun) < len(n.entries) {
+		n.begun = append(n.begun, "")
+	}
+	key := time.Now().UTC().Format(time.RFC3339Nano) + " " + strconv.Itoa(len(n.entries))
+	n.entries, n.begun = append(n.entries, e), append(n.begun, key)
+	return key, nil
 }
 
-func (n *notes) End(_ string, e audit.Entry) {
+func (n *notes) End(key string, e audit.Entry) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.mark("END")
-	n.entries[len(n.entries)-1] = e
+	n.entries[slices.Index(n.begun, key)] = e
 }
 
 func (n *notes) Note(e audit.Entry) {
@@ -431,5 +455,77 @@ func TestAnEntryHoldsOnlyWhatIsTagged(t *testing.T) {
 	}
 	if !slices.Contains(seen, "confirm") {
 		t.Errorf("no field that stays out: %v", seen)
+	}
+}
+
+// Catches: one person who pushes the log out by asking a lot, who is counted for another one, or a change after the
+// refusals, another error or an entry that can't be taken out that loses its entry; and a list of who is counted that
+// grows without end.
+func TestOnePersonIsTurnedAwayIntoOneEntryAnHour(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		log := &notes{}
+		row := Route{log: log, turnedAway: &lately{}}
+		ask := func(times int, who string, err error) {
+			for range times {
+				_, _ = logged(t.Context(), row, audit.Entry{ID: who}, func(context.Context) (any, error) { return nil, err })
+			}
+		}
+		entries := func(want int, when string) {
+			t.Helper()
+			if len(log.entries) != want {
+				t.Errorf("%s: %d entries, not %d", when, len(log.entries), want)
+			}
+		}
+		ask(20, "bea", tooMany)
+		entries(1, "twenty times")
+		ask(20, "carl", tooMany)
+		entries(2, "of another person")
+		first := log.entries[0]
+		time.Sleep(time.Second)
+		ask(1, "bea", nil)
+		entries(3, "a change after it")
+		if last := len(log.entries) - 1; log.entries[last].Outcome != "done" || log.begun[last] <= log.begun[0] || log.entries[0] != first {
+			t.Errorf("a change after it: %v %+v", log.begun, log.entries)
+		}
+		ask(2, "bea", noSuchPerson)
+		entries(5, "another error")
+		time.Sleep(time.Hour - 2*time.Second) // a second short of the hour of the first one
+		ask(1, "bea", tooMany)
+		entries(5, "within the hour")
+		time.Sleep(time.Second)
+		ask(2, "bea", tooMany)
+		entries(6, "an hour later")
+		if len(row.turnedAway.at) != 1 {
+			t.Error("still counted:", row.turnedAway.at)
+		}
+		log.stuck = true
+		ask(1, "bea", tooMany)
+		entries(7, "can't be taken out")
+		if len(log.entries) == 7 && log.entries[6].Outcome != "failed" {
+			t.Errorf("%+v", log.entries[6])
+		}
+	})
+}
+
+// Catches: a count that begins anew with every request or is one of each action, or a refusal of the lock that the route doesn't give as the one
+// that is counted.
+func TestARouteThatIsTurnedAwayKeepsOneEntry(t *testing.T) {
+	cluster(t)
+	s, log := populated()
+	log.broken = nil
+	gone, cancel := context.WithCancel(t.Context())
+	cancel() // who hung up gets no turn
+	for i, role := range []string{"global", "admin", "global", "admin", "global"} {
+		body := []string{`{"action":"approve","login":"eve","team":"blue"}`, `{"action":"refuse","login":"eve"}`}[i%2]
+		r := httptest.NewRequestWithContext(gone, "POST", "/api/people/"+keys["eve"], strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+keys[role]+".t")
+		res := httptest.NewRecorder()
+		Mux(s.Routes()).ServeHTTP(res, r)
+		if res.Code != 429 {
+			t.Fatal(res.Code, res.Body)
+		}
+	}
+	if len(log.entries) != 2 || log.entries[0].Outcome != "failed" || log.entries[1].Outcome != "failed" {
+		t.Errorf("%+v", log.entries)
 	}
 }

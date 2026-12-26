@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/vbrhino/ploceus/internal/audit"
 	"github.com/vbrhino/ploceus/internal/clean"
 	"github.com/vbrhino/ploceus/internal/jobs"
 	"github.com/vbrhino/ploceus/internal/kube"
@@ -42,6 +43,9 @@ type Service struct {
 	closer  *clean.Closer
 	writing sync.Once
 	writer  *rights.Writer
+	repeats audit.Repeats // of what strangers can cause in the output
+	// Who has an entry of the audit log for a change that got no turn.
+	turnedAway lately
 }
 
 // Routes is every path of the API.
@@ -148,7 +152,7 @@ func (s *Service) Routes() []Route {
 		}
 		for i := range rows {
 			if rows[i].Changes {
-				rows[i].log = log
+				rows[i].log, rows[i].turnedAway = log, &s.turnedAway
 			}
 			switch {
 			case rows[i].Laptop:

@@ -75,6 +75,10 @@ func (s *Service) redeem(ctx context.Context, in inRedeem) (Terminal, error) {
 	if err != nil {
 		return Terminal{}, err
 	}
+	// Anybody can send this, so people that can't be read are told the output as every made-up token is.
+	if _, err := s.directory(); err != nil {
+		return Terminal{}, err
+	}
 	token, login, seconds, err := s.People.Redeem(ctx, settings.Issuer, in.Code, in.Secret, time.Now())
 	if err != nil {
 		return Terminal{}, terminalProblem(settings.Issuer, "the sign-in can't be written down", err)
