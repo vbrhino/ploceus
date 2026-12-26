@@ -1,6 +1,7 @@
 package view
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -213,5 +214,40 @@ esac`
 	// The namespaces, the policy and the records.
 	if calls, _ := os.ReadFile(filepath.Join(dir, "calls")); strings.Count(string(calls), "\n") != 3 {
 		t.Errorf("%s", calls)
+	}
+}
+
+// Catches: a list or a map answered as null, on which the form to give an environment breaks: without any record, and
+// with records and workloads that lack them.
+func TestAnEnvironmentAnswersNoNull(t *testing.T) {
+	for name, c := range map[string]struct{ records, objects string }{
+		"empty": {},
+		"records and workloads without": {
+			`{"metadata":{"name":"` + kube.InfraState + `"},"data":{"` + kube.InfraKey + `":"{}"}},{"metadata":{"name":"` + kube.ReposState + `"},"data":{"shop":"{}"}}`,
+			`{"kind":"Deployment","metadata":{"name":"web"}}`,
+		},
+	} {
+		dir := t.TempDir()
+		script := `#!/bin/sh
+case "$*" in
+  *jsonpath=*server*) printf https://127.0.0.1:1;;
+  *"get -o json configmaps"*) echo '{"items":[` + c.records + `]}';;
+  *) echo '{"items":[` + c.objects + `]}';;
+esac`
+		for file, text := range map[string]string{"kubectl": script, "alpha.yaml": ""} {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		t.Setenv("PLOCEUS_HOME", dir)
+		t.Setenv("KUBERNETES_SERVICE_HOST", "")
+		got, err := read()
+		if err != nil || (c.objects != "") != (len(got.Workloads) == 1 && len(got.Repos) == 1) {
+			t.Fatalf("%s: %v %+v", name, err, got)
+		}
+		if raw, err := json.Marshal(got); err != nil || strings.Contains(string(raw), "null") {
+			t.Errorf("%s: %v %s", name, err, raw)
+		}
 	}
 }

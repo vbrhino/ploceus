@@ -217,6 +217,13 @@ func Read(k kube.Cluster) (Environment, error) {
 	for _, raw := range objects {
 		e.read(raw, urls)
 	}
+	// Whoever reads the answer counts on lists and maps, and a record may lack them or be absent.
+	if e.Infra.Components == nil {
+		e.Infra.Components = []string{}
+	}
+	if e.Infra.Workloads == nil {
+		e.Infra.Workloads = map[string][]string{}
+	}
 	e.Deploys = deploysOf(k, e.attempts)
 	for i := range e.Workloads {
 		w := &e.Workloads[i]
@@ -270,6 +277,9 @@ func (e *Environment) record(raw json.RawMessage) {
 		for repo, record := range o.Data {
 			var r kube.Repo
 			if json.Unmarshal([]byte(record), &r) == nil {
+				if r.Resources == nil {
+					r.Resources = []string{}
+				}
 				e.Repos[repo] = r
 			}
 		}
@@ -330,11 +340,15 @@ func workloadOf(o clusterObject, full kube.Workload) Workload {
 	if o.Spec.Replicas != nil {
 		wanted = *o.Spec.Replicas
 	}
+	wakes := full.Wakes()
+	if wakes == nil {
+		wakes = []kube.Took{}
+	}
 	laptop := ""
 	if by := o.Metadata.Annotations[kube.ReplacedKey]; by != "" {
 		laptop = lease.DescribeSession(by)
 	}
-	return Workload{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: o.Status.ReadyReplicas, Wanted: wanted, Memory: memory, Wakes: full.Wakes(),
+	return Workload{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: o.Status.ReadyReplicas, Wanted: wanted, Memory: memory, Wakes: wakes,
 		Queued: queuedReason(o.Metadata.Annotations), Waking: o.Metadata.Annotations[kube.WakingKey] != "",
 		Laptop: laptop, Asleep: o.Metadata.Annotations[kube.ReplicasKey] != "" && laptop == "", Infra: o.Metadata.Annotations["meta.helm.sh/release-name"] == kube.InfraRelease}
 }

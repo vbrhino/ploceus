@@ -878,10 +878,10 @@ function told(first, answer, you) {
   if (answer.moreCould) lines.push(`And ${answer.moreCould} more.`);
   return lines;
 }
-function toldBox(lines) {
+function toldBox(lines) { // lines.well: nothing in it went wrong or is left to do
   const row = ns => el("div", { className: "item" }, el("b", { textContent: ns }),
     may(ns, "own") && el("div", { className: "buttons" }, button("Clean up", "", () => cleanUpOf(ns), { "aria-label": "Clean up " + ns })));
-  return el("div", { className: "why", role: "status" }, lines.map(line => line.ns ? row(line.ns) : el("p", { textContent: line })));
+  return el("div", { className: lines.well ? "why ok" : "why", role: "status" }, lines.map(line => line.ns ? row(line.ns) : el("p", { textContent: line })));
 }
 // About oneself. "They" and "you" take the same verbs, so swapping the words is enough, also in what the server says.
 const yours = text => text.replace(/(?<![\w-])(they|their|theirs|them)(?![\w-])/gi, word => {
@@ -1381,7 +1381,7 @@ function addDialog() {
     state.said = null;
     try {
       const answer = await api("people", { action: "add", number: who.number, login: who.login, team: at });
-      state.said = [addedText(answer, amid(who.login, who.number), at)];
+      state.said = Object.assign([addedText(answer, amid(who.login, who.number), at)], { well: true });
     } catch (e) {
       say(why(e));
       return ready();

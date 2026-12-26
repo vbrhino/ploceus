@@ -904,6 +904,12 @@ unreadable = false;
 there.workloads = [{ name: "postgres", kind: "StatefulSet", infra: true }];
 await vm.runInContext('giveDialog("a")', rights);
 assert.match(questions[2].content.flatMap(texts).join("|"), /Besides infra, no Deployment, StatefulSet or Job is there now\.\|Anything else that runs there, such as a CronJob/);
+// Catches: a form that doesn't open, or names infra, for an environment that never had any and is empty.
+Object.assign(there, { repos: {}, infra: { components: [] }, workloads: [] });
+await vm.runInContext('giveDialog("a")', rights);
+const bare = questions[3].content.flatMap(texts).join("|");
+assert.match(bare, /Type a to confirm/);
+assert.doesNotMatch(bare, /installed again/);
 // Catches: the dialog that a question opens, such as the answer to a taken back share, closed by the one who opened it.
 const order = [], forms = [];
 const boxed = vm.createContext({ el: (tag, props) => (tag === "form" && forms.push(props), props), button: () => ({}), guarded: f => f, fail: () => {},
@@ -1207,6 +1213,8 @@ assert(!dialog_.submit.disabled && dialog_.all().some(e => e.tag === "p" && e.hi
 dialog_.team.value = "blue";
 await dialog_.form.onsubmit({ preventDefault() {} });
 assert.equal(posted[0][1], '{"action":"add","number":"77","login":"bert","team":"blue"}');
+// Catches: somebody let in told with the look of an error.
+assert.equal(everything_(element("div", {}, ...vm.runInContext("panels.waiting()", adminPage))).find(e => e.role === "status").className, "why ok");
 assert(adminPage.state.said[0].includes("\u2068bert\u2069, number 77, is let in") && adminPage.state.said[0].endsWith("In team blue: member."), adminPage.state.said[0]);
 everything_(element("div", {}, ...vm.runInContext("panels.waiting()", adminPage))).find(e => e.textContent === "Let somebody in").onclick();
 dialog_ = added_();
