@@ -35,6 +35,9 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/teams/{team}` | `drop` | path `team`; body `person`, `login` | [Reach](#reach) | changes, team admin | Take somebody out of a team; a team admin only who is in it |
 | `POST /api/teams/{team}` | `remove` | path `team` | empty object | changes, global admin | Remove a team that has no environments |
 | `POST /api/teams/{team}` | `limit` | path `team`; body `environments` (integer) (may be left out), `memoryGi` (integer) (may be left out), `sleepAfter` (may be left out), `deleteAfter` (may be left out), `shown` (object) (may be left out) | empty object | changes, global admin | Set the limits of a team, all of them at once: what is left out has none. 409 when they aren't those that the list showed |
+| `GET /api/policy` |  |  | [PolicyValues](#policyvalues) | global admin | The policy: when an environment without times of its own sleeps and is deleted |
+| `GET /api/policy/deletions` |  | query `sleepAfter`, `deleteAfter`, `warning` | [PolicyDeletions](#policydeletions) | global admin | The environments that would be deleted within 72 hours if these three values were the policy from now on |
+| `POST /api/policy` | `set` | body `sleepAfter`, `deleteAfter`, `warning`, `shown` (object) | empty object | changes, global admin | Set the policy, all three values. 409 when it isn't the one that was shown |
 | `GET /api/catalog` |  |  | list of [Item](#item) | each | Repositories that can be deployed |
 | `GET /api/branches` |  | query `repo` | list of string | laptop, each | Branches of a repository |
 | `GET /api/environments` |  |  | list of [Listed](#listed) | each | The environments that you may see |
@@ -45,7 +48,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/environments/{ns}` | `create` | path `ns`; body `owner` (may be left out), `team` (may be left out) | [Output](#output) | changes, member | Create the environment; on the server in a team, on your own machine for an owner |
 | `POST /api/environments/{ns}` | `persist` | path `ns` | [Output](#output) | changes, team admin | Never sleep or delete it |
 | `POST /api/environments/{ns}` | `unpersist` | path `ns` | [Output](#output) | changes, team admin | Let it sleep and be deleted again |
-| `POST /api/environments/{ns}` | `times` | path `ns`; body `sleepAfter` (may be left out), `deleteAfter` (may be left out) | [Output](#output) | changes, team admin | Say when it sleeps and is deleted, both at once: what is left out goes as the policy says. 409 above the limit of its team, for who isn't a global admin |
+| `POST /api/environments/{ns}` | `times` | path `ns`; body `sleepAfter` (may be left out), `deleteAfter` (may be left out), `shown` (object) (may be left out) | [Output](#output) | changes, team admin | Say when it sleeps and is deleted, both at once: what is left out goes as the policy says. 409 above the limit of its team, for who isn't a global admin, and when its own times aren't those in shown |
 | `POST /api/environments/{ns}` | `extend` | path `ns` | [Output](#output) | changes, shared with them | Call off an announced deletion |
 | `POST /api/environments/{ns}` | `sleep` | path `ns` | [Output](#output) | changes, shared with them | Stop everything; volumes stay |
 | `POST /api/environments/{ns}` | `wake` | path `ns`; body `repo` (may be left out) | [Output](#output) | changes, shared with them | Queue what sleeps to start |
@@ -159,6 +162,22 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `limits` | [Limits](#limits) | may be left out; left out: no limit |
 | `members` | list of [Teammate](#teammate) | those who are approved, and for who decides about the team those who are blocked, by name |
 
+### PolicyValues
+
+| Field | Type | |
+|---|---|---|
+| `sleepAfter` | string | may be left out; without use before an environment sleeps |
+| `deleteAfter` | string | may be left out; asleep before one is deleted |
+| `warning` | string | may be left out; how long before the end the deletion is announced, at most deleteAfter |
+| `unreadable` | string | may be left out; why it can't be read; the three values are left out then |
+
+### PolicyDeletions
+
+| Field | Type | |
+|---|---|---|
+| `deletions` | list of [Deletion](#deletion) | soonest first |
+| `unknown` | integer | may be left out; of how many environments it can't be told |
+
 ### Item
 
 | Field | Type | |
@@ -196,6 +215,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `may` | list of string | may be left out; on the server: of change, own and times what who asks may; empty: they may only look |
 | `aboveLimit` | string | may be left out; on the server: why it has more time or memory than the limit of its team allows |
 | `noKeep` | boolean | may be left out; on the server: who asks may decide whether it is kept, and the limit of its team doesn't let them keep it |
+| `times` | [Times](#times) | may be left out; on the server, for who may set them: its own times and those of the policy |
 | `shared` | list of [Sharer](#sharer) | may be left out; with whom it is shared, for who may delete it |
 | `person` | string | may be left out; the key of its owner, for who may delete it |
 | `takesOver` | string | may be left out; of a clean one: whose it becomes when it is opened, as its owner left |
@@ -279,6 +299,21 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `role` | string | one of member, admin |
 | `blocked` | boolean | may be left out |
 
+### Deletion
+
+| Field | Type | |
+|---|---|---|
+| `name` | string |  |
+| `at` | string |  |
+| `anyway` | boolean | by then the present policy deletes it too |
+
+### Times
+
+| Field | Type | |
+|---|---|---|
+| `own` | [OwnTimes](#owntimes) |  |
+| `policy` | [OwnTimes](#owntimes) |  |
+
 ### Sharer
 
 | Field | Type | |
@@ -359,6 +394,13 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `on` | boolean |  |
 | `here` | boolean |  |
 | `ports` | map of integer |  |
+
+### OwnTimes
+
+| Field | Type | |
+|---|---|---|
+| `sleepAfter` | string | may be left out; without use; left out: none of its own |
+| `deleteAfter` | string | may be left out; asleep; left out: none of its own |
 
 ### Trouble
 

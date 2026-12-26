@@ -14,7 +14,8 @@ import (
 	"github.com/vbrhino/ploceus/internal/kube"
 )
 
-// The policy holds for every environment without times of its own. Only a cluster admin can write to its namespace.
+// The policy holds for every environment without times of its own. Its ConfigMap is written by a cluster admin, and by
+// the server for a global admin.
 const (
 	platformNS = "ploceus-system"
 	policyName = "ploceus-policy"
@@ -76,7 +77,7 @@ func ParsePeriod(text string) (time.Duration, error) {
 	if days, ok := strings.CutSuffix(text, "d"); ok {
 		var n int
 		if n, err = strconv.Atoi(days); err == nil {
-			d = time.Duration(min(max(n, -1), 36500)) * 24 * time.Hour
+			d = time.Duration(min(max(n, -1), 36501)) * 24 * time.Hour
 		}
 	}
 	if err != nil || d > never {
@@ -102,22 +103,75 @@ func Period(d time.Duration) string {
 	return text
 }
 
-func policyData(k kube.Cluster) (map[string]string, error) {
-	var cm struct{ Data map[string]string }
+// StoredPolicy is the ConfigMap of the policy as it was read.
+type StoredPolicy struct {
+	// Missing means that there is none: the default holds, and only a cluster admin can make it.
+	Missing bool
+	data    map[string]string
+	version string
+}
+
+// FetchPolicy fails only when the cluster gives no answer: what the ConfigMap says is judged by Policy.
+func FetchPolicy(k kube.Cluster) (StoredPolicy, error) {
+	var cm struct {
+		Metadata struct{ ResourceVersion string }
+		Data     map[string]string
+	}
 	err := k.In(platformNS).Get(&cm, "configmap", policyName)
 	if err != nil && strings.Contains(err.Error(), "NotFound") {
-		return nil, nil
+		return StoredPolicy{Missing: true}, nil
 	}
-	return cm.Data, err
+	return StoredPolicy{data: cm.Data, version: cm.Metadata.ResourceVersion}, err
+}
+
+// Policy is what the ConfigMap says, and the default for what it leaves out.
+func (s StoredPolicy) Policy() (Policy, error) {
+	return DefaultPolicy.with(s.data)
+}
+
+// Set writes the three values of p on the ConfigMap as it was read; kube.ErrChanged when somebody else wrote since. A
+// setting that has no name goes, or the policy would stay unreadable.
+func (s StoredPolicy) Set(k kube.Cluster, values map[string]string) error {
+	data := map[string]any{}
+	for name := range s.data {
+		data[name] = nil
+	}
+	for name := range DefaultPolicy.Fields() {
+		data[name] = values[name]
+	}
+	raw, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": s.version}, "data": data})
+	if err != nil {
+		return err
+	}
+	_, err = k.In(platformNS).Run(nil, "patch", "configmap", policyName, "--type=merge", "-p", string(raw))
+	if err != nil && strings.Contains(err.Error(), "(Conflict)") {
+		return kube.ErrChanged
+	}
+	return err
+}
+
+// Values names the three settings as the command and the ConfigMap do.
+func Values(sleepAfter, deleteAfter, warning string) map[string]string {
+	return map[string]string{"sleep-after": sleepAfter, "delete-after": deleteAfter, "warning": warning}
+}
+
+// PolicyOf reads three values by the checks of the command: every one has to be given.
+func PolicyOf(sleepAfter, deleteAfter, warning string) (Policy, error) {
+	return DefaultPolicy.with(Values(sleepAfter, deleteAfter, warning))
+}
+
+// Texts are the three values as they are written.
+func (p Policy) Texts() (sleepAfter, deleteAfter, warning string) {
+	return Period(p.SleepAfter), Period(p.DeleteAfter), Period(p.warning)
 }
 
 // ReadPolicy fails on anything it can't read, so that a mistake never deletes an environment too early.
 func ReadPolicy(k kube.Cluster) (Policy, error) {
-	data, err := policyData(k)
+	stored, err := FetchPolicy(k)
 	if err != nil {
 		return Policy{}, err
 	}
-	p, err := DefaultPolicy.with(data)
+	p, err := stored.Policy()
 	if err != nil {
 		return p, fmt.Errorf("%s: %w; set it again with: ploceus policy set", policyName, err)
 	}
@@ -161,10 +215,11 @@ func SetPolicy(out io.Writer, changes map[string]string) error {
 	if err != nil {
 		return err
 	}
-	data, err := policyData(k)
+	stored, err := FetchPolicy(k)
 	if err != nil {
 		return err
 	}
+	data := stored.data
 	merged := map[string]string{}
 	for name := range DefaultPolicy.Fields() { // drops names that don't exist
 		if text, ok := changes[name]; ok {

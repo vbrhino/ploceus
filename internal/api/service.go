@@ -94,6 +94,10 @@ func (s *Service) Routes() []Route {
 		route(teamed(people.RightPeople, people.Drop, "Take somebody out of a team; a team admin only who is in it"), s.changeTeam(people.Drop)),
 		route(teamed(people.RightGlobal, people.Remove, "Remove a team that has no environments"), s.removeTeam),
 		limitsInput(route(teamed(people.RightGlobal, people.Limit, "Set the limits of a team, all of them at once: what is left out has none. 409 when they aren't those that the list showed"), s.limitTeam)),
+		route(get(people.RightGlobal, "/api/policy", "The policy: when an environment without times of its own sleeps and is deleted"), s.policy),
+		route(get(people.RightGlobal, "/api/policy/deletions", "The environments that would be deleted within 72 hours if these three values were the policy from now on"), s.policyDeletions),
+		policyInTheLog(route(Route{Method: http.MethodPost, Path: "/api/policy", Action: "set", Changes: true, Right: people.RightGlobal,
+			About: "Set the policy, all three values. 409 when it isn't the one that was shown"}, s.setPolicy)),
 		route(get(people.RightEach, "/api/catalog", "Repositories that can be deployed"), s.catalog),
 		route(onLaptop(get(people.RightEach, "/api/branches", "Branches of a repository")), s.branches),
 		route(get(people.RightEach, "/api/environments", "The environments that you may see"), s.environments),
@@ -104,7 +108,7 @@ func (s *Service) Routes() []Route {
 		route(post(people.RightCreate, "create", "Create the environment; on the server in a team, on your own machine for an owner"), s.create),
 		route(post(people.RightTimes, "persist", "Never sleep or delete it"), s.persist(true)),
 		route(post(people.RightTimes, "unpersist", "Let it sleep and be deleted again"), s.persist(false)),
-		timesInTheLog(route(post(people.RightTimes, "times", "Say when it sleeps and is deleted, both at once: what is left out goes as the policy says. 409 above the limit of its team, for who isn't a global admin"), s.times)),
+		timesInTheLog(route(post(people.RightTimes, "times", "Say when it sleeps and is deleted, both at once: what is left out goes as the policy says. 409 above the limit of its team, for who isn't a global admin, and when its own times aren't those in shown"), s.times)),
 		route(post(people.RightChange, "extend", "Call off an announced deletion"), s.extend),
 		route(needsOpen(post(people.RightChange, "sleep", "Stop everything; volumes stay")), s.sleep),
 		route(needsOpen(post(people.RightChange, "wake", "Queue what sleeps to start")), s.wake),
@@ -340,11 +344,24 @@ type Listed struct {
 	May        []string `json:"may,omitzero" doc:"on the server: of change, own and times what who asks may; empty: they may only look"`
 	AboveLimit string   `json:"aboveLimit,omitempty" doc:"on the server: why it has more time or memory than the limit of its team allows"`
 	NoKeep     bool     `json:"noKeep,omitempty" doc:"on the server: who asks may decide whether it is kept, and the limit of its team doesn't let them keep it"`
+	Times      *Times   `json:"times,omitempty" doc:"on the server, for who may set them: its own times and those of the policy"`
 	Shared     []Sharer `json:"shared,omitempty" doc:"with whom it is shared, for who may delete it"`
 	Person     string   `json:"person,omitempty" doc:"the key of its owner, for who may delete it"`
 	// Of a clean one, for who may delete it: what opening it does to its owner, or why who asks can't.
 	TakesOver string `json:"takesOver,omitempty" doc:"of a clean one: whose it becomes when it is opened, as its owner left"`
 	NotOpen   string `json:"notOpen,omitempty" doc:"of a clean one: why who asks can't open it"`
+}
+
+// Times are what an environment was given for itself, and what it follows where that is left out.
+type Times struct {
+	Own    OwnTimes `json:"own"`
+	Policy OwnTimes `json:"policy"`
+}
+
+// OwnTimes are two times as they are written.
+type OwnTimes struct {
+	SleepAfter  string `json:"sleepAfter,omitempty" doc:"without use; left out: none of its own"`
+	DeleteAfter string `json:"deleteAfter,omitempty" doc:"asleep; left out: none of its own"`
 }
 
 // Sharer is somebody whom an environment is shared with.
@@ -414,6 +431,9 @@ func (s *Service) mayWith(ctx context.Context, e *Listed, at where, heldTo func(
 		if can(ctx, r.right, at) == nil {
 			e.May = append(e.May, r.name)
 		}
+	}
+	if slices.Contains(e.May, "times") {
+		e.Times = &Times{Own: OwnTimes{e.OwnSleepAfter, e.OwnDeleteAfter}, Policy: OwnTimes{e.PolicySleepAfter, e.PolicyDeleteAfter}}
 	}
 	if at.Team != "" {
 		h, err := heldTo()

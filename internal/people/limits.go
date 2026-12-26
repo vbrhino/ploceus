@@ -78,12 +78,20 @@ func (l Limits) Above(sleep, asleep time.Duration, kept bool) string {
 	}
 	var above []string
 	if !kept && maxSleep > 0 && sleep > maxSleep {
-		above = append(above, fmt.Sprintf("it sleeps after %s, and its team allows %s at most", lifetime.Period(sleep), lifetime.Period(maxSleep)))
+		above = append(above, fmt.Sprintf("%s, and its team allows %s at most", after("it sleeps after %s", "it never sleeps by itself", sleep), lifetime.Period(maxSleep)))
 	}
 	if !kept && maxAsleep > 0 && asleep > maxAsleep {
-		above = append(above, fmt.Sprintf("it is deleted after %s asleep, and its team allows %s at most", lifetime.Period(asleep), lifetime.Period(maxAsleep)))
+		above = append(above, fmt.Sprintf("%s, and its team allows %s at most", after("it is deleted after %s asleep", "it is never deleted by itself", asleep), lifetime.Period(maxAsleep)))
 	}
 	return strings.Join(above, "; ")
+}
+
+// after says a time in a sentence that reads also when it is never.
+func after(sentence, never string, d time.Duration) string {
+	if text := lifetime.Period(d); text != "never" {
+		return fmt.Sprintf(sentence, text)
+	}
+	return never
 }
 
 // parseLimits reads the entry, and checks what is written. What it doesn't know is refused, as is null: a limit was

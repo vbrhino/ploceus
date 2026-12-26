@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -198,9 +199,86 @@ func outlook(p Policy, n kube.Namespace, record *activityMap, now time.Time) Out
 	return o
 }
 
-// Deletions returns the outlook of each environment that isn't being deleted. With an error about the clock it holds
-// what could be told without it.
-func Deletions(k kube.Cluster, p Policy, envs []kube.Namespace) (map[string]Outlook, error) {
+// whenDeleted tells when the janitor deletes an environment if p is the policy from now on, nobody uses it and nothing
+// else changes. Zero: it doesn't. An error: that can't be told. It follows next, step by step.
+func whenDeleted(p Policy, n kube.Namespace, record *activityMap, now time.Time) (time.Time, error) {
+	if n.Metadata.DeletionTimestamp != nil || n.Metadata.Labels[kube.KeepLabel] == "true" {
+		return time.Time{}, nil
+	}
+	if record == nil {
+		return time.Time{}, errors.New(missingWhy)
+	}
+	l, err := readLifetime(p, n, record.Data)
+	switch {
+	case err != nil:
+		return time.Time{}, err
+	case l.ahead(now):
+		return time.Time{}, errors.New(aheadWhy)
+	case record.Immutable && !l.announced(): // it can't be announced
+		return time.Time{}, nil
+	}
+	due := now.Sub(l.last) > l.announceAfter
+	switch {
+	// An announcement of an environment that isn't due is withdrawn, but not from a record that can't be changed.
+	case l.announced() && (due || record.Immutable):
+		if l.deleteAt.Before(now) {
+			return now, nil
+		}
+		return l.deleteAt, nil
+	case due:
+		return now.Add(l.warning), nil
+	}
+	return l.last.Add(l.announceAfter + l.warning), nil
+}
+
+// Soon is how far ahead WouldDelete looks.
+const Soon = 72 * time.Hour
+
+// Going is an environment that the janitor would delete soon.
+type Going struct {
+	Name   string
+	At     time.Time
+	Anyway bool // by then the present policy deletes it too
+}
+
+// wouldDelete gives what the janitor would delete within Soon if proposed were the policy from now on, soonest first, and
+// of how many that can't be told. A present policy that is nil can't be read: by that one nothing is deleted.
+func wouldDelete(present *Policy, proposed Policy, envs []kube.Namespace, records map[string]*activityMap, now time.Time) (going []Going, unknown int) {
+	for _, n := range envs {
+		name := n.Metadata.Name
+		at, err := whenDeleted(proposed, n, records[name], now)
+		switch {
+		case err != nil:
+			unknown++
+		case !at.IsZero() && !at.After(now.Add(Soon)):
+			g := Going{Name: name, At: at}
+			if present != nil {
+				before, err := whenDeleted(*present, n, records[name], now)
+				g.Anyway = err == nil && !before.IsZero() && !before.After(at)
+			}
+			going = append(going, g)
+		}
+	}
+	slices.SortFunc(going, func(a, b Going) int { return cmp.Or(a.At.Compare(b.At), strings.Compare(a.Name, b.Name)) })
+	return going, unknown
+}
+
+// WouldDelete is wouldDelete on the environments as their records say now.
+func WouldDelete(k kube.Cluster, present *Policy, proposed Policy, envs []kube.Namespace) ([]Going, int, error) {
+	records, err := activities(k)
+	if err != nil {
+		return nil, 0, err
+	}
+	now, err := k.Time()
+	if err != nil {
+		return nil, 0, err
+	}
+	going, unknown := wouldDelete(present, proposed, envs, records, now)
+	return going, unknown, nil
+}
+
+// activities are the records of use of all environments, by namespace.
+func activities(k kube.Cluster) (map[string]*activityMap, error) {
 	var all struct{ Items []activityMap }
 	if err := k.Get(&all, "configmaps", "--all-namespaces", "--field-selector", "metadata.name="+kube.Activity); err != nil {
 		return nil, err
@@ -208,6 +286,16 @@ func Deletions(k kube.Cluster, p Policy, envs []kube.Namespace) (map[string]Outl
 	records := map[string]*activityMap{}
 	for _, cm := range all.Items {
 		records[cm.Metadata.Namespace] = &cm
+	}
+	return records, nil
+}
+
+// Deletions returns the outlook of each environment that isn't being deleted. With an error about the clock it holds
+// what could be told without it.
+func Deletions(k kube.Cluster, p Policy, envs []kube.Namespace) (map[string]Outlook, error) {
+	records, err := activities(k)
+	if err != nil {
+		return nil, err
 	}
 	now, asked := time.Now(), false
 	var clock error

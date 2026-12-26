@@ -229,7 +229,7 @@ func everything(t *testing.T) (all []object) {
 func TestTheServerHasNoOtherRights(t *testing.T) {
 	// The last two are bound in each environment, and to the people.
 	bound, rules := rightsOf(t, "server", "ploceus-server-environment", "open-server")
-	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"RoleBinding", "ploceus-system", "catalog"}, {"RoleBinding", "ploceus-people", "people"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-probe", "probe"}, {"RoleBinding", "ploceus-probe-closed", "probe-closed"}, {"RoleBinding", "ploceus-builds", "server-jobs"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
+	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"RoleBinding", "ploceus-system", "catalog"}, {"RoleBinding", "ploceus-people", "people"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy-server"}, {"RoleBinding", "ploceus-probe", "probe"}, {"RoleBinding", "ploceus-probe-closed", "probe-closed"}, {"RoleBinding", "ploceus-builds", "server-jobs"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
 		t.Errorf("bindings %v", bound)
 	}
 	var ring []string
@@ -274,7 +274,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"ploceus-server-environment: rbac.authorization.k8s.io|rolebindings||list,delete",
 		"ploceus-server-environment: external-secrets.io|pushsecrets||list,delete",
 		"ploceus-server-environment: |configmaps|ploceus-activity,ploceus-repos,ploceus-deploys,ploceus-infra,ploceus-leftovers,ploceus-times,ploceus-infra-lock|delete",
-		"policy: |configmaps|ploceus-policy|get",
+		"policy-server: |configmaps|ploceus-policy|get,patch",
 		// In a namespace that holds nothing: what the server asks before it answers.
 		"probe: external-secrets.io|externalsecrets||create",
 		"probe: rbac.authorization.k8s.io|rolebindings|ploceus-server|delete",

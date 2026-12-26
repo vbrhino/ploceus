@@ -52,11 +52,14 @@ func TestEveryRowPassesAllowed(t *testing.T) {
 			}
 			body += "}"
 		}
+		if r.Path == "/api/policy" && r.Method == http.MethodPost {
+			body = bodyOf(r)
+		}
 		ns := ""
 		if strings.Contains(r.Path, "{ns}") {
 			ns = "alpha"
 		}
-		res := ask(s, r.Method, paths.Replace(r.Path), body)
+		res := ask(s, r.Method, paths.Replace(r.Path)+queries[r.Path], body)
 		if res.Code != http.StatusTeapot || !slices.Equal(about, []string{r.Method, r.Path, r.Action, ns}) {
 			t.Errorf("%s %s %s: %d %s, asked about %v", r.Method, r.Path, r.Action, res.Code, res.Body, about)
 		}

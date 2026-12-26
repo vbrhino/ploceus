@@ -11,7 +11,7 @@ table() {
   cat <<'T'
 apps   service    26 beside
 apps   lifecycle  20 beside
-apps   expiry     23 beside
+apps   expiry     28 beside
 apps   infra      15 beside
 apps   pins        8 beside
 apps   shared     13 beside
@@ -431,6 +431,40 @@ Y
   $P env delete "$ns" --yes >/dev/null
 }
 
+# A global admin sets the policy through the server, while it says "delete after 30d" and follows-$R is 10 days idle. A
+# server of this group alone: server_setup would take away the people of the groups that run in turn.
+policy_of_the_page() {
+  local home=$T/home-$G-$R person=alice-$G-$R polly=polly-$R team=e2e-policy-$R port base pid token start pollys key shown i
+  mkdir -p "$home"; $P server invite "$person" > "$home/server_key.yaml" || bad "server invite"
+  port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'); base=http://127.0.0.1:$port
+  PLOCEUS_HOME=$home $P ui --cluster --addr "127.0.0.1:$port" > "$T/server-$G-$R.log" 2>&1 & pid=$!
+  for i in $(seq 60); do [ "$(curl -s "$base/api/place" | jq -r .cluster)" = true ] && break; sleep 1; done
+  start=$(begin "$base"); token=$(redeem "$base" "$start" "$(approved "$start" alice:1001)" | jq -r .session)
+  start=$(begin "$base"); pollys=$(redeem "$base" "$start" "$(approved "$start" "$polly:91$R")" | jq -r .session); key=${pollys%%.*}
+  # sends <session> <path> <body>: the status. Functions: bash 3.2 would brace-expand the JSON inside $(...).
+  sends() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" -H 'X-Ploceus: 1' -d "$3" "$base/api/$2"; }
+  sets() { sends "$1" policy "{\"action\":\"set\",\"sleepAfter\":\"8h\",\"deleteAfter\":\"$2\",\"warning\":\"3d\",\"shown\":$shown}"; }
+  joins() {
+    sends "$token" "people/$key" "{\"action\":\"approve\",\"login\":\"$polly\"}"
+    sends "$token" "teams/$team" "{\"action\":\"make\",\"person\":\"$key\",\"login\":\"$polly\"}"
+  }
+  [ "$(joins)" = 200200 ] || bad "a team admin joins: $(tail -n 3 "$T/server-$G-$R.log")"
+  is "the server names what a shorter policy would delete, before it is saved" \
+    "$(got "$base/api/policy/deletions?sleepAfter=8h&deleteAfter=1h&warning=1h" | jq -r ".deletions[]|select(.name==\"follows-$R\")|.anyway")" false
+  shown=$(got "$base/api/policy")
+  is "a global admin sets the policy, and ploceus policy shows it" "$(sets "$token" 20d) $($P policy | grep -c 'delete after 20d asleep')" "200 1"
+  is "the second of two who save is refused" "$(sets "$token" 25d) $($P policy | grep -c 'delete after 20d asleep')" "409 1"
+  shown=$(got "$base/api/policy")
+  is "a team admin neither reads nor sets the policy" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $pollys" "$base/api/policy") $(sets "$pollys" 25d)" "403 403"
+  is "the server may patch the policy, and the janitor may not" \
+    "$(kubectl auth can-i patch configmaps/ploceus-policy -n ploceus-system --as=system:serviceaccount:ploceus-system:server 2>/dev/null)$(janitor_can patch configmaps/ploceus-policy ploceus-system)" yesno
+  removes() { sends "$token" "teams/$team" '{"action":"remove"}'; }
+  removes >/dev/null
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  kubectl -n ploceus-people delete configmap "person-$key" >/dev/null
+  kubectl -n ploceus-people delete serviceaccount "$person" "person-$key" --ignore-not-found >/dev/null
+}
+
 expiry() {
   G=expiry; local old=old-$R broken=broken-$R foreign=foreign-$R
   $P env create "$old" --owner alice >/dev/null; $P env create "$broken" --owner bob >/dev/null; kubectl create ns "$foreign" >/dev/null
@@ -441,13 +475,16 @@ expiry() {
   is "expired environment is announced, not deleted" "$(kubectl get ns "$old" -o jsonpath='{.status.phase}')$(delete_at "$old" | grep -c '^20')" Active1
   is "env list says how to keep it" "$($P env list | grep "^$old" | grep -c "will be deleted after .*ploceus env extend $old")" 1
   is "persistent environment is never announced" "$(delete_at "kept-$R")" ""
-  local before; before=$(kubectl -n ploceus-system get cm ploceus-policy -o json 2>/dev/null | jq '{apiVersion,kind,data,metadata:{name:.metadata.name,namespace:.metadata.namespace}}')
+  local before; before=$(kubectl -n ploceus-system get cm ploceus-policy -o json | jq -c '.data // {}')
   $P env create "follows-$R" --owner alice >/dev/null; $P env create "own-$R" --owner alice --delete-after 3d >/dev/null
   is "an admin sets when environments are deleted" "$($P policy set --delete-after 30d | grep -c 'delete after 30d asleep')" 1
   for n in follows own; do idle_since "$n-$R" "$(jq -nr 'now - 864000 | todate')"; done
   run_janitor "policy-$R" "own-$R"
   is "environments follow that at once, except with own times" "$(delete_at "follows-$R")$(delete_at "own-$R" | grep -c '^20')" 1
-  if [ -n "$before" ]; then kubectl apply -f - <<<"$before"; else kubectl -n ploceus-system delete cm ploceus-policy; fi >/dev/null
+  policy_of_the_page
+  # The object stays: the chart made it, and the server can't. A function: bash 3.2 would brace-expand the data.
+  restore_policy() { kubectl -n ploceus-system patch cm ploceus-policy --type=json -p "[{\"op\":\"add\",\"path\":\"/data\",\"value\":$before}]" >/dev/null; }
+  restore_policy
   $P env create "own-$R" --owner alice >/dev/null; is "own times go away again" "$(kubectl get ns "own-$R" -o jsonpath='{.metadata.annotations.ploceus\.dev/delete-after}')" ""
   is "a developer can't change the policy or their own times" "$(kubectl --kubeconfig ".state/own-$R.yaml" auth can-i patch cm/ploceus-policy -n ploceus-system 2>/dev/null)$(kubectl --kubeconfig ".state/own-$R.yaml" auth can-i patch "namespace/own-$R" 2>/dev/null)" nono
   $P env delete "follows-$R" --yes >/dev/null & $P env delete "own-$R" --yes >/dev/null & wait

@@ -51,9 +51,24 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata: {name: policy, namespace: ploceus-system}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: policy}
-subjects:
-  - {kind: ServiceAccount, name: janitor, namespace: ploceus-system}
-  - {kind: ServiceAccount, name: server, namespace: ploceus-system}
+subjects: [{kind: ServiceAccount, name: janitor, namespace: ploceus-system}]
+---
+# Made without data, which is the default policy, so that an upgrade leaves what a global or cluster admin set.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-policy, namespace: ploceus-system, annotations: {helm.sh/resource-policy: keep}}
+---
+# The server writes the policy for a global admin: by name, and it can't make one.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: policy-server, namespace: ploceus-system}
+rules: [{apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-policy], verbs: [get, patch]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: policy-server, namespace: ploceus-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: policy-server}
+subjects: [{kind: ServiceAccount, name: server, namespace: ploceus-system}]
 ---
 apiVersion: batch/v1
 kind: CronJob

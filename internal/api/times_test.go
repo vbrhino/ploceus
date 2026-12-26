@@ -71,15 +71,17 @@ func TestWhoGivesWhichTimes(t *testing.T) {
 		wrote string // in the patch of the Namespace
 		said  string
 	}{
-		"within":       {"admin", limitedBlue(most), times + `,"sleepAfter":"4h","deleteAfter":"7d"}`, 200, `"ploceus.dev/delete-after":"7d","ploceus.dev/sleep-after":"4h"`, "sleep after 4h"},
-		"at the most":  {"admin", limitedBlue(most), times + `,"sleepAfter":"8h","deleteAfter":"14d"}`, 200, `"ploceus.dev/sleep-after":"8h"`, ""},
-		"sleep above":  {"admin", limitedBlue(most), times + `,"sleepAfter":"9h"}`, 409, "", "allows sleep after 8h and delete after 14d at most"},
-		"delete above": {"admin", limitedBlue(most), times + `,"deleteAfter":"15d"}`, 409, "", "at most"},
-		"never":        {"admin", limitedBlue(most), times + `,"sleepAfter":"never"}`, 409, "", "at most"},
-		"never delete": {"admin", limitedBlue(limits(-1, "8h", "")), times + `,"deleteAfter":"never"}`, 200, `"ploceus.dev/delete-after":"never"`, ""},
+		"within":      {"admin", limitedBlue(most), times + `,"sleepAfter":"4h","deleteAfter":"7d"}`, 200, `"ploceus.dev/delete-after":"7d","ploceus.dev/sleep-after":"4h"`, "sleep after 4h"},
+		"at the most": {"admin", limitedBlue(most), times + `,"sleepAfter":"8h","deleteAfter":"14d"}`, 200, `"ploceus.dev/sleep-after":"8h"`, ""},
+		// A time that was typed isn't said to follow the policy.
+		"sleep above":    {"admin", limitedBlue(most), times + `,"sleepAfter":"9h"}`, 409, "", "allows sleep after 8h and delete after 14d at most; a global admin"},
+		"delete follows": {"admin", limitedBlue(limits(-1, "8h", "3d")), times + `,"sleepAfter":"1h"}`, 409, "", "delete after was left out, so it follows the policy, whose 7d is above"},
+		"delete above":   {"admin", limitedBlue(most), times + `,"deleteAfter":"15d"}`, 409, "", "at most"},
+		"never":          {"admin", limitedBlue(most), times + `,"sleepAfter":"never"}`, 409, "", "at most"},
+		"never delete":   {"admin", limitedBlue(limits(-1, "8h", "")), times + `,"deleteAfter":"never"}`, 200, `"ploceus.dev/delete-after":"never"`, ""},
 		// The policy of the cluster sleeps after 8h.
 		"follows":         {"admin", limitedBlue(most), times + `}`, 200, `"ploceus.dev/delete-after":null,"ploceus.dev/sleep-after":null`, ""},
-		"follows above":   {"admin", limitedBlue(limits(-1, "4h", "")), times + `}`, 409, "", "allows sleep after 4h at most"},
+		"follows above":   {"admin", limitedBlue(limits(-1, "4h", "")), times + `}`, 409, "", "allows sleep after 4h at most; sleep after was left out, so it follows the policy, whose 8h is above the limit"},
 		"keeps":           {"admin", limitedBlue(most), `{"action":"persist"}`, 409, "", "kept for ever"},
 		"lets go":         {"admin", limitedBlue(most), `{"action":"unpersist"}`, 200, `"` + kube.KeepLabel + `":null`, "persistent: false"},
 		"no limit":        {"admin", limitedBlue(people.Limits{}), times + `,"sleepAfter":"never"}`, 200, `"ploceus.dev/sleep-after":"never"`, ""},
@@ -102,6 +104,31 @@ func TestWhoGivesWhichTimes(t *testing.T) {
 		// Shorter times must count from now, or they delete at once.
 		if patched && strings.Index(made, "patch configmap ploceus-activity") > strings.Index(made, "patch namespace alpha") {
 			t.Errorf("%s: the times before the use: %s", name, made)
+		}
+	}
+}
+
+// Catches: a second save that overwrites the first, also one that came between reading and writing; times as they are
+// refused; and a script that shows none refused.
+func TestWhoSavesSecondIsTold(t *testing.T) {
+	own := strings.Replace(alphaNow(keys["owner"], "blue", ""), `"annotations":{`, `"annotations":{"`+kube.SleepAnnotation+`":"2h",`, 1)
+	for name, c := range map[string]struct {
+		shown, meanwhile string
+		code             int
+	}{
+		"as shown":       {`,"shown":{"sleepAfter":"2h"}`, "", 200},
+		"others now":     {`,"shown":{}`, "", 409},
+		"not compared":   {"", "", 200},
+		"came in within": {`,"shown":{"sleepAfter":"2h"}`, strings.Replace(own, `:"2h"`, `:"3h"`, 1), 409},
+	} {
+		s, calls := timed(t, everybody(), own)
+		if c.meanwhile != "" {
+			put(t, "meanwhile", c.meanwhile)
+		}
+		res := timesOf(s, "admin", `{"action":"times","sleepAfter":"4h"`+c.shown+`}`)
+		made := calls()
+		if res.Code != c.code || strings.Count(made, "patch namespace alpha") != map[bool]int{true: 1}[c.code == 200 || c.meanwhile != ""] {
+			t.Errorf("%s: %d %s, calls %s", name, res.Code, res.Body, made)
 		}
 	}
 }
@@ -165,6 +192,14 @@ func TestTheListShowsWhoIsAboveTheLimit(t *testing.T) {
 		}
 		above := map[string]string{}
 		for _, e := range got {
+			// Catches: a dialog of times filled with what is followed instead of what was given, or sent to who can't set them.
+			want := Times{Policy: OwnTimes{"8h", "7d"}}
+			if e.Name == "long" {
+				want.Own.DeleteAfter = "30d"
+			}
+			if (e.Times != nil) != (role != "member") || e.Times != nil && *e.Times != want {
+				t.Errorf("%s: %s: times %+v", role, e.Name, e.Times)
+			}
 			above[e.Name] = e.AboveLimit
 			if e.NoKeep != noKeep {
 				t.Errorf("%s: %s: noKeep %t", role, e.Name, e.NoKeep)

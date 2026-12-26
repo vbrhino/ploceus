@@ -309,6 +309,11 @@ model.api = answers;
 assert.equal(vm.runInContext('deployButton("sam-dev").disabled', model), true);
 const offered = () => { menu = null; model.toggleMenu("sam-dev"); return texts(menu).join("|"); };
 assert(/Keep forever\|Clean up\|New environment\|Delete environment/.test(offered()) && /Sleep|Wake/.test(offered()), offered());
+// Catches: times offered to who may not set them, or not to who may.
+assert(offered().includes("Times|Keep forever"), offered());
+state.envs[0].may = ["change", "own"];
+assert(!offered().includes("Times"), offered());
+state.envs[0].may = ["change", "own", "times"];
 Object.assign(state, { cluster: false, noDeploys: false });
 assert(!vm.runInContext('deployButton("sam-dev").disabled', model), "the laptop can deploy");
 // Catches: the server's page offers no new environment in the choice, doesn't say that it comes without credentials, or
@@ -605,7 +610,7 @@ for (const { index } of app.matchAll(/(?<!function )\bapi\(/g)) {
   let end = index + 4;
   for (let depth = 1; depth; end++) depth += { "(": 1, ")": -1 }[app[end]] || 0;
   const args = app.slice(index + 4, end - 1);
-  if (/^"(login|session|signout|terminal)"/.test(args)) continue; // the server's page only: the demo is the UI on a laptop
+  if (/^"(login|session|signout|terminal|policy)\b/.test(args)) continue; // the server's page only: the demo is the UI on a laptop
   let path;
   try { [path] = vm.runInNewContext(`[${args}]`, sample); } catch (e) { assert.fail(`can't check api(${args}): ${e.message}`); }
   await ask(path);
@@ -627,6 +632,7 @@ assert(waits.has("waits for opensearch") && waits.has("waits for postgres, redis
 const helpers = [...app.matchAll(/const (\w+) = action =>/g)].map(m => m[1] + "\\(");
 const actions = new Set([...app.matchAll(new RegExp(`(?:\\baction: |(?<!\\.)\\b(?:${helpers.join("|")}))"(\\w+)"`, "g"))].map(m => m[1]));
 assert(calls > 5 && actions.size > 5, "found too few calls in app.js");
+for (const serverOnly of ["set", "times"]) assert(actions.delete(serverOnly), serverOnly);
 const last = ["destroy", "delete"];
 for (const action of [...actions].filter(a => !last.includes(a) && a !== "cancel").concat(last.filter(a => actions.has(a)))) {
   const person = ["approve", "refuse", "block", "unblock", "appoint", "dismiss"].includes(action), team = ["make", "admin", "member", "drop", "remove", "limit"].includes(action);
@@ -1458,6 +1464,282 @@ for (const change of [p => p.decide(gil, { action: "approve", login: "gil" }), p
   assert.equal(lead.sent[1], "people", "read again");
 }
 
+{
+// The forms for settings, by app.js itself. "answers" is as above, and a POST is answered by "post".
+const settingsPage = (answers = {}, me = { admin: true }) => {
+  const sent = [], nodes = {};
+  const make = (tag, props = {}, ...children) => {
+    const e = element(tag, props, ...children);
+    e.prepend = (...all) => { e.children.unshift(...all); };
+    return e;
+  };
+  const page = vm.createContext({
+    state: { cluster: true, me, envs: [], teams: [] }, el: make, URLSearchParams, clearTimeout() {}, setTimeout: () => 0, guarded: f => f, sent,
+    button: (text, _, onclick, props = {}) => Object.assign(make("button", { textContent: text, ...props }), { onclick }),
+    panelHead: title => make("h1", { textContent: title }), closePanel: () => { delete nodes.drawer.dataset.panel; },
+    $: id => nodes[id] ||= Object.assign(make("div"), { dataset: {}, shut: 0, showModal() { this.shut = 0; }, close() { this.shut++; } }),
+    api: async (path, body) => {
+      sent.push(body ? `${path} ${JSON.stringify(body)}` : path);
+      const answer = answers[body ? "post " + path : path.split("?")[0]];
+      if (answer === undefined) return body ? {} : [];
+      return typeof answer === "function" ? answer(body) : answer;
+    },
+    refresh: async () => {},
+  });
+  vm.runInContext(`Date.now = () => ${now}`, page); // the clock of the checks
+  page.act = (ns, body) => page.api("environments/" + ns, body);
+  vm.runInContext(piece("const later =", "function ago(") + piece("const ending =", "function drawEnding(") + piece("let errorTimer", "/* Signing in") + saying +
+    piece("const panels = {", "  waiting() {") + "};" + piece("// Who waits, for a global admin", "const moment =") + piece("/* Values that somebody", "/* Small dialogs */"), page);
+  const all = e => !e || typeof e === "string" ? [] : [e, ...(e.children || []).flatMap(all)];
+  const panel = async () => {
+    nodes.drawer ||= page.$("drawer");
+    const shown = vm.runInContext("panels.settings()", page);
+    await new Promise(r => setTimeout(r, 0));
+    return shown[1];
+  };
+  const read = form => all(form).flatMap(e => [e.textContent, ...(e.children || []).filter(c => typeof c === "string")]).filter(Boolean).join("|");
+  const field = (form, name) => all(form).find(e => e.tag === "input" && e.name === name);
+  const type = (form, name, value) => { const input = field(form, name); input.value = value; input.oninput?.(); };
+  const save = form => all(form).find(e => e.tag === "form").onsubmit({ preventDefault() {} });
+  const press = (form, text) => all(form).find(e => e.tag === "button" && e.textContent === text)?.onclick();
+  return { page, sent, nodes, panel, read, field, type, save, press };
+};
+const conflict = () => { throw Object.assign(new Error("changed meanwhile"), { status: 409 }); };
+const policyNow = { sleepAfter: "8h", deleteAfter: "7d", warning: "3d" };
+const soon = { deletions: [{ name: "old-env", at: new Date(now + 36e5).toISOString(), anyway: false }, { name: "done-env", at: "2020-01-01T00:00:00Z", anyway: true }], unknown: 2 };
+
+// Catches: a policy that is saved before the names were shown, without them, or with other values than they were asked
+// for; a body without what was shown.
+let sp = settingsPage({ policy: { ...policyNow }, "policy/deletions": soon });
+let form = await sp.panel();
+assert.deepEqual(["sleepAfter", "deleteAfter", "warning"].map(n => sp.field(form, n).value), ["8h", "7d", "3d"]);
+sp.type(form, "deleteAfter", "1d");
+await sp.save(form);
+assert.deepEqual(sp.sent, ["policy", "policy/deletions?sleepAfter=8h&deleteAfter=1d&warning=3d"]);
+assert.match(sp.read(form), /deleted within three days:\|old-env, on [^|]+\|done-env, any moment now, as with the present policy\|Of 2 environments it isn't known\./);
+await sp.press(form, "Save this policy");
+assert.equal(sp.sent[2], 'policy {"action":"set","sleepAfter":"8h","deleteAfter":"1d","warning":"3d","shown":{"sleepAfter":"8h","deleteAfter":"7d","warning":"3d"}}');
+assert(sp.read(form).includes("Saved."));
+// Catches: a question that stays after the values changed, so that its answer saves what no names were asked for.
+await sp.save(form);
+sp.type(form, "warning", "2d");
+assert(!sp.read(form).includes("Save this policy"), sp.read(form));
+// Catches: nothing said when nothing would be deleted.
+sp = settingsPage({ policy: { ...policyNow }, "policy/deletions": { deletions: [] } });
+form = await sp.panel();
+await sp.save(form);
+assert(sp.read(form).includes("no environment is deleted within three days") && !sp.read(form).includes("isn't known"), sp.read(form));
+// Catches: a policy that is saved while what it would delete can't be had.
+sp = settingsPage({ policy: { ...policyNow }, "policy/deletions": () => { throw new Error("the cluster is away"); } });
+form = await sp.panel();
+await sp.save(form);
+assert(sp.read(form).includes("Not saved: what this would delete can't be worked out: the cluster is away") && !sp.read(form).includes("Save this policy"), sp.read(form));
+assert(!sp.sent.some(s => s.includes('"action"')), sp.sent.join());
+// Catches: a 409 that loses what was typed, doesn't say what holds now, or leaves every next save refused.
+const held = { policy: { ...policyNow }, "policy/deletions": { deletions: [] }, "post policy": conflict };
+sp = settingsPage(held);
+form = await sp.panel();
+sp.type(form, "sleepAfter", "2h");
+await sp.save(form);
+held.policy = { ...policyNow, sleepAfter: "4h" };
+await sp.press(form, "Save this policy");
+assert.equal(sp.field(form, "sleepAfter").value, "2h");
+assert.match(sp.read(form), /Now: 4h.*changed meanwhile/);
+held["post policy"] = {};
+await sp.save(form);
+assert(sp.read(form).includes("Now: 4h") && sp.read(form).includes("Save this policy"), sp.read(form)); // Catches: gone before the answer
+await sp.press(form, "Save this policy");
+assert(!sp.read(form).includes("Now: 4h"), sp.read(form));
+assert(sp.sent.at(-1).endsWith('"shown":{"sleepAfter":"4h","deleteAfter":"7d","warning":"3d"}}'), sp.sent.join("\n"));
+// Catches: a policy that can't be read shown as empty without a word, or one that can't be set anew.
+sp = settingsPage({ policy: { unreadable: 'delete-after: "soon" is no period' }, "policy/deletions": { deletions: [] } });
+form = await sp.panel();
+assert(sp.read(form).includes('delete-after: "soon" is no period. Saving replaces it.'), sp.read(form));
+sp.type(form, "sleepAfter", "8h");
+await sp.save(form);
+await sp.press(form, "Save this policy");
+assert(sp.sent.at(-1).includes('"shown":{"unreadable":'), sp.sent.join("\n"));
+// Catches: a save after a save that still says what was shown before it, so it is refused, or one that takes what
+// somebody else saved in between as shown, and writes over it; and a warning that stays.
+const repaired = { policy: { unreadable: "x" }, "policy/deletions": { deletions: [] }, "post policy": () => { repaired.policy = { ...policyNow, sleepAfter: "1h" }; return {}; } };
+sp = settingsPage(repaired);
+form = await sp.panel();
+const hidden = e => !e || typeof e === "string" ? [] : [...(e.hidden ? [e.textContent] : []), ...(e.children || []).flatMap(hidden)];
+assert(!hidden(form).some(t => t?.includes("can't be read")));
+for (const [name, value] of Object.entries(policyNow)) sp.type(form, name, value);
+await sp.save(form);
+await sp.press(form, "Save this policy");
+assert(hidden(form).some(t => t?.includes("can't be read")), sp.read(form));
+await sp.save(form);
+await sp.press(form, "Save this policy");
+assert(sp.sent.at(-1).endsWith('"shown":{"sleepAfter":"8h","deleteAfter":"7d","warning":"3d"}}'), sp.sent.join("\n"));
+// Catches: a question about values that were typed over while its names were asked for.
+let answer;
+sp = settingsPage({ policy: { ...policyNow }, "policy/deletions": () => new Promise(r => { answer = r; }) });
+form = await sp.panel();
+const asking = sp.save(form);
+sp.type(form, "sleepAfter", "2h");
+answer({ deletions: [] });
+await asking;
+assert(!sp.read(form).includes("Save this policy"), sp.read(form));
+// Catches: a form of empty fields for a policy that couldn't be asked, and a present policy that can't be read after a
+// 409 shown as no policy.
+sp = settingsPage({ policy: () => { throw new Error("no answer"); } });
+form = await sp.panel();
+assert(sp.read(form).includes("The policy can't be shown: no answer") && !sp.field(form, "warning"), sp.read(form));
+const gone = { policy: { ...policyNow }, "policy/deletions": { deletions: [] }, "post policy": conflict };
+sp = settingsPage(gone);
+form = await sp.panel();
+await sp.save(form);
+gone.policy = { unreadable: "x" };
+await sp.press(form, "Save this policy");
+assert(sp.read(form).includes("Now: can't be read"), sp.read(form));
+
+// Catches: limits sent as text, an empty field sent as 0 or "", what isn't a number dropped, a body without what the
+// dialog was filled with, and limits of before the dialog was opened.
+const teamNow = { name: "blue", limits: { environments: 3, sleepAfter: "8h" } };
+sp = settingsPage({ teams: [teamNow] });
+sp.page.state.teams = [teamNow];
+sp.page.requests = async () => {};
+sp.page.limitsDialog("blue");
+let dlg = sp.nodes.dialog;
+assert.deepEqual(["environments", "memoryGi", "sleepAfter", "deleteAfter"].map(n => sp.field(dlg, n).value), ["3", "", "8h", ""]);
+assert(sp.read(dlg).includes("Empty is no limit. A lower limit stops and deletes nothing."), sp.read(dlg));
+sp.type(dlg, "environments", "0");
+sp.type(dlg, "sleepAfter", "");
+sp.type(dlg, "memoryGi", "16");
+await sp.save(dlg);
+assert.deepEqual(sp.sent, ['teams/blue {"action":"limit","environments":0,"memoryGi":16,"shown":{"environments":3,"sleepAfter":"8h"}}']);
+assert.equal(dlg.shut, 1);
+sp.page.limitsDialog("blue");
+sp.type(dlg, "environments", "many");
+await sp.save(dlg);
+assert(sp.sent.at(-1).includes('"environments":"many"'), sp.sent.at(-1));
+// Catches: a refused value or a 409 that closes the dialog, loses what was typed or doesn't say what holds now.
+const refusing = { teams: [{ name: "blue", limits: { environments: 7 } }], "post teams/blue": () => { throw Object.assign(new Error('"x" is not a period'), { status: 400 }); } };
+sp = settingsPage(refusing);
+sp.page.state.teams = [teamNow];
+sp.page.limitsDialog("blue");
+dlg = sp.nodes.dialog;
+sp.type(dlg, "deleteAfter", "x");
+await sp.save(dlg);
+assert.deepEqual([dlg.shut, sp.field(dlg, "deleteAfter").value, sp.sent.length], [0, "x", 1]);
+assert(sp.read(dlg).includes('"x" is not a period') && !sp.read(dlg).includes("Now:"), sp.read(dlg));
+refusing["post teams/blue"] = conflict;
+await sp.save(dlg);
+assert.deepEqual([dlg.shut, sp.field(dlg, "deleteAfter").value], [0, "x"]);
+assert.match(sp.read(dlg), /Now: 7\|.*Now: no limit.*changed meanwhile/);
+await sp.save(dlg);
+assert(sp.sent.at(-2).includes('"shown":{"environments":7}'), sp.sent.join("\n"));
+// Catches: limits that can't be read shown as none without a word, and a dialog for a team that isn't there any more.
+sp = settingsPage();
+sp.page.state.teams = [{ name: "blue", limits: { unreadable: true } }];
+sp.page.limitsDialog("blue");
+assert(sp.read(sp.nodes.dialog).includes("The limits can't be read. Saving replaces all of them."), sp.read(sp.nodes.dialog));
+sp.page.limitsDialog("red");
+assert(sp.read(sp.nodes.error || sp.page.$("error")).includes("there is no team red"));
+
+// Catches: a times dialog that sends what was left empty, or not the own times that it showed; one without what the team
+// allows, that saving counts as use, or when it would sleep and be deleted at the earliest.
+const timed = own => ({ name: "a", team: "blue", may: ["times"], times: { own, policy: { sleepAfter: "8h", deleteAfter: "7d" } } });
+const times = { teams: [{ name: "blue", limits: { sleepAfter: "12h", deleteAfter: "14d" } }] };
+sp = settingsPage(times, { adminOf: ["blue"] });
+sp.page.state.envs = [timed({ sleepAfter: "4h" })];
+await vm.runInContext('timesDialog("a")', sp.page);
+dlg = sp.nodes.dialog;
+assert.deepEqual(["sleepAfter", "deleteAfter"].map(n => sp.field(dlg, n).value), ["4h", ""]);
+const at = hours => vm.runInContext("later", sp.page)(new Date(now + hours * 36e5).toISOString(), 0);
+let said = sp.read(dlg);
+assert(said.includes("sleep after 8h, delete after 7d") && said.includes("allows at most: sleep after 12h and delete after 14d.") && said.includes("Saving counts as use"), said);
+assert(said.includes(`it sleeps ${at(4)} at the earliest, and is deleted ${at(4 + 7 * 24)} at the earliest.`), said);
+sp.type(dlg, "sleepAfter", "");
+sp.type(dlg, "deleteAfter", "1d");
+assert(sp.read(dlg).includes(`it sleeps ${at(8)} at the earliest, and is deleted ${at(32)} at the earliest.`), sp.read(dlg));
+await sp.save(dlg);
+assert.equal(sp.sent.at(-1), 'environments/a {"action":"times","deleteAfter":"1d","shown":{"sleepAfter":"4h"}}');
+// Catches: a second save that isn't told what holds now, or keeps being refused.
+times["post environments/a"] = conflict;
+times.environments = [timed({ sleepAfter: "6h" })];
+await vm.runInContext('timesDialog("a")', sp.page);
+sp.type(dlg, "sleepAfter", "2h");
+await sp.save(dlg);
+assert.equal(sp.field(dlg, "sleepAfter").value, "2h");
+assert.match(sp.read(dlg), /Now: 6h\|.*Now: as the policy says.*changed meanwhile/);
+await sp.save(dlg);
+assert(sp.sent.at(-2).includes('"shown":{"sleepAfter":"6h"}'), sp.sent.join("\n"));
+// Catches: an environment that went, or whose times aren't theirs any more, answered with empty present values.
+times.environments = [];
+await vm.runInContext('timesDialog("a")', sp.page);
+await sp.save(dlg);
+assert(sp.read(dlg).includes("The present values can't be read: the times of a aren't yours to set any more"), sp.read(dlg));
+// Catches: a team without limits, or with limits that can't be had, told as another of the two; a global admin not told
+// that they may go above, and nothing said of an environment that is kept.
+for (const [teams, me, said] of [
+  [[{ name: "blue", limits: {} }], {}, "Team blue has no limit on time."],
+  [[{ name: "blue", limits: { unreadable: true } }], {}, "The limits of team blue can't be read."],
+  [() => { throw new Error("away"); }, {}, "What team blue allows can't be read: away"],
+  [[{ name: "blue", limits: { deleteAfter: "1d" } }], { admin: true }, "at most: delete after 1d. A global admin may go above that."],
+]) {
+  sp = settingsPage({ teams }, me);
+  sp.page.state.envs = [{ ...timed({}), persistent: true }];
+  await vm.runInContext('timesDialog("a")', sp.page);
+  assert(sp.read(sp.nodes.dialog).includes(said) && sp.read(sp.nodes.dialog).includes("It is kept, so these count once it isn't."), sp.read(sp.nodes.dialog));
+}
+// Catches: an earliest time worked out of what is no period, or of "never".
+sp.type(sp.nodes.dialog, "sleepAfter", "soon");
+assert(!sp.read(sp.nodes.dialog).includes("at the earliest"), sp.read(sp.nodes.dialog));
+sp.type(sp.nodes.dialog, "sleepAfter", "never");
+assert(sp.read(sp.nodes.dialog).includes("It never sleeps by itself, so it is never deleted by itself."));
+sp.type(sp.nodes.dialog, "sleepAfter", "1h30m");
+sp.type(sp.nodes.dialog, "deleteAfter", "never");
+assert(sp.read(sp.nodes.dialog).includes("at the earliest, and is never deleted by itself."), sp.read(sp.nodes.dialog));
+
+// Catches: "Settings" shown to who is no global admin, or a request for the policy that they cause; a button that stays,
+// or a panel that stays open, for who is a global admin no more; and a poll that draws over what is typed.
+for (const me of [{ adminOf: ["blue"] }, { teams: ["blue"] }]) {
+  sp = settingsPage({ teams: [], people: [], "people/decided": [] }, me);
+  sp.page.$("setting").hidden = true; // as index.html has it
+  await sp.page.requests();
+  assert.equal(sp.nodes.setting.hidden, true);
+  assert(!sp.sent.some(s => s.startsWith("policy")), sp.sent.join());
+}
+const rights = { teams: [teamNow], people: [], "people/decided": [], policy: { ...policyNow } };
+sp = settingsPage(rights);
+await sp.page.requests();
+assert.equal(sp.nodes.setting.hidden, false);
+form = await sp.panel();
+sp.nodes.drawer.dataset.panel = "settings";
+let drawn = 0;
+sp.nodes.drawer.replaceChildren = () => { drawn++; };
+sp.type(form, "sleepAfter", "3h");
+sp.page.limitsDialog("blue");
+dlg = sp.nodes.dialog;
+sp.type(dlg, "memoryGi", "8");
+rights.people = [{ ...waiter, name: "new" }];
+rights.teams = [{ ...teamNow, limits: {} }];
+await sp.page.requests();
+assert.deepEqual([drawn, sp.field(form, "sleepAfter").value, sp.field(dlg, "memoryGi").value], [0, "3h", "8"]);
+rights.people = () => { throw Object.assign(new Error("no"), { status: 403 }); };
+sp.page.state.me = { admin: true, adminOf: [] };
+await sp.page.requests();
+assert.deepEqual([sp.nodes.setting.hidden, sp.nodes.drawer.dataset.panel], [true, undefined]);
+// Catches: the same for who still leads a team.
+sp = settingsPage({ teams: [teamNow], people: [], "people/decided": [] }, { adminOf: ["blue"] });
+sp.page.state.notAdmin = true;
+sp.page.$("drawer").dataset.panel = "settings";
+sp.page.$("setting").hidden = false;
+await sp.page.requests();
+assert.deepEqual([sp.nodes.setting.hidden, sp.nodes.drawer.dataset.panel], [true, undefined]);
+
+// Catches: no button for the limits of a team, or one for who may not set them.
+for (const [admin, offered] of [[true, true], [false, false]]) {
+  const teamsPanel = waitingFor({ admin, adminOf: ["blue"] }, { teams: leading(), "people/decided": [{ ...me_, admin }] });
+  await teamsPanel.page.requests();
+  const labels = e => [e?.["aria-label"], ...(e?.children || []).flatMap(labels)];
+  assert.equal(vm.runInContext("panels.teams()", teamsPanel.page).flatMap(labels).includes("Limits of blue"), offered);
+}
+
+}
 // Catches: a name that is read as HTML, or that turns around the number or the buttons beside it, in any list of people.
 const odd = ["<b>x</b>", "\u202Eeve", "\u202E\u2066eve", "eve\u2069\u202E"], nodesOf = e => [e, ...e.children?.filter(Boolean).flatMap(nodesOf) || []];
 const isolated = (shown, name) => shown.flatMap(nodesOf).filter(e => e.dir === "auto" && texts(e).join("|") === name).length;
@@ -1493,5 +1775,6 @@ const html = read("../internal/ui/static/index.html");
 const named = [...html.matchAll(/data-panel="(\w+)"/g)].map(m => m[1]);
 assert.deepEqual(named.filter(n => typeof vm.runInContext("panels", model)[n] !== "function"), []);
 assert(named.includes("waiting") && /id="asking"[^>]*data-panel="waiting"/.test(html), html);
+assert(named.indexOf("settings") === named.indexOf("teams") + 1 && /id="setting"[^>]*data-panel="settings"[^>]*hidden/.test(html), html);
 assert(named.includes("teams") && /id="teaming"[^>]*data-panel="teams"[^>]*hidden/.test(html), html);
 console.log(`ok: ${calls} calls, ${actions.size} actions (${[...actions].join(", ")})`);

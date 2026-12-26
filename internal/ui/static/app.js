@@ -403,7 +403,7 @@ function toggleMenu(ns) {
   const info = state.envs.find(e => e.name === ns), asleep = state.view.workloads.some(w => w.asleep);
   const run = action => guarded(async () => { close(); await act(ns, { action }); await refresh(); });
   $("more").setAttribute("aria-expanded", "true");
-  const admin = () => [state.cluster && may(ns, "own") && button("Share", "", () => { close(); shareDialog(ns); }), may(ns, "times") && (info.persistent ? button("Stop keeping", "", run("unpersist")) : !info.noKeep && button("Keep forever", "", run("persist"))),
+  const admin = () => [state.cluster && may(ns, "own") && button("Share", "", () => { close(); shareDialog(ns); }), state.cluster && may(ns, "times") && button("Times", "", () => { close(); timesDialog(ns); }), may(ns, "times") && (info.persistent ? button("Stop keeping", "", run("unpersist")) : !info.noKeep && button("Keep forever", "", run("persist"))),
     givable(ns) && button("Give to somebody", "", () => { close(); giveDialog(ns); }, { className: "danger" }),
     state.cluster && may(ns, "own") && !info.cleanup && button("Clean up", "", () => { close(); cleanDialog(ns); }, { className: "danger" }),
     button("New environment", "", () => { close(); newDialog(); }), may(ns, "own") && button("Delete environment", "", () => { close(); deleteDialog(ns); }, { className: "danger" })];
@@ -616,6 +616,169 @@ function deploySheet(ns, preset, ref) {
   if (item) choose(item);
 }
 
+/* Values that somebody else can change meanwhile. A refusal leaves what was typed; after a 409 the present values stand
+   beside it, and the next save is about those. */
+function valueForm({ fields, shown, read, save, typing, about = [], below = [], buttons = [] }) {
+  const inputs = fields.map(f => el("input", { name: f.name, value: String(shown[f.name] ?? ""), autocomplete: "off" }));
+  const present = fields.map(() => el("span", { className: "soft" }));
+  const said = el("p", { className: "why", role: "alert", hidden: true });
+  const submit = el("button", { type: "submit", className: "primary", textContent: "Save" });
+  const typed = () => Object.fromEntries(fields.map((f, i) => [f.name, inputs[i].value.trim()]));
+  const say = text => { said.textContent = text; said.hidden = !text; };
+  const attempt = async action => {
+    say("");
+    try {
+      const written = await action(shown);
+      if (written) { // what holds now; an action that wrote nothing gives none
+        shown = written;
+        for (const beside of present) beside.textContent = "";
+      }
+    } catch (e) {
+      say(e.message);
+      if (e.status !== 409) return;
+      try { shown = await read(); } catch (again) { return say(`${e.message}\nThe present values can't be read: ${again.message}`); }
+      fields.forEach((f, i) => { present[i].textContent = shown.unreadable ? "Now: can't be read" : `Now: ${shown[f.name] ?? f.empty}`; });
+    }
+  };
+  for (const input of inputs) input.oninput = () => typing?.(typed());
+  const node = el("form", { className: "values", onsubmit: async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    await attempt(seen => save(typed(), seen));
+    submit.disabled = false;
+  } }, ...about, ...fields.map((f, i) => el("label", {}, f.label, inputs[i], present[i])), ...below, said, el("div", { className: "foot" }, ...buttons, submit));
+  return { node, attempt, typed };
+}
+// What was left empty isn't sent: the server says what that means.
+const filled = values => Object.fromEntries(Object.entries(values).filter(([, v]) => v !== ""));
+const periods = "Periods are typed as 8h, 3d or never.";
+const environments = n => `${n} ${n === 1 ? "environment" : "environments"}`;
+
+function formDialog(title, form) {
+  $("dialog").replaceChildren(form.node);
+  form.node.prepend(el("h2", { textContent: title }));
+  $("dialog").showModal();
+}
+const closeButton = () => button("Cancel", "", () => $("dialog").close());
+
+/* The policy, for a global admin. Before it is saved the page names what it would delete soon. */
+async function policySettings(box) {
+  let policy;
+  try { policy = await api("policy"); } catch (e) { return box.replaceChildren(el("p", { className: "why", role: "alert", textContent: `The policy can't be shown: ${e.message}` })); }
+  const question = el("div", {}), done = el("p", { className: "soft", role: "status" });
+  const clear = () => { question.replaceChildren(); done.textContent = ""; };
+  const broken = el("p", { className: "why", hidden: !policy.unreadable, textContent: `The policy can't be read, so nothing is deleted: ${policy.unreadable}. Saving replaces it.` });
+  const form = valueForm({ fields: [{ name: "sleepAfter", label: "Sleep after, without use", empty: "none" }, { name: "deleteAfter", label: "Delete after, asleep", empty: "none" }, { name: "warning", label: "Warn before deleting", empty: "none" }],
+    shown: policy, read: () => api("policy"), typing: clear, below: [question, done],
+    about: [el("p", { className: "soft", textContent: `For every environment without times of its own. ${periods} A warning longer than "delete after" counts as long as that.` }),
+      broken],
+    save: async values => {
+      clear();
+      let found;
+      try { found = await api("policy/deletions?" + new URLSearchParams(values)); } catch (e) {
+        throw new Error(`Not saved: what this would delete can't be worked out: ${e.message}`);
+      }
+      if (JSON.stringify(form.typed()) !== JSON.stringify(values)) return; // typed on meanwhile: no question about old values
+      const no = button("Don't save", "", clear);
+      const yes = button("Save this policy", "", async () => {
+        yes.disabled = true;
+        await form.attempt(async seen => {
+          question.replaceChildren();
+          await api("policy", { action: "set", sleepAfter: values.sleepAfter, deleteAfter: values.deleteAfter, warning: values.warning, shown: seen });
+          done.textContent = "Saved.";
+          broken.hidden = true;
+          return values; // not asked again: what somebody saves after this has to be refused next time
+        });
+      }, { className: "primary" });
+      const goes = found.deletions.map(d => el("li", { textContent: `${d.name}, ${ending({ deleteAt: d.at })}${d.anyway ? ", as with the present policy" : ""}` }));
+      question.replaceChildren(el("p", { textContent: goes.length ? "With this policy these are deleted within three days:" : "With this policy no environment is deleted within three days." }),
+        goes.length ? el("ul", {}, goes) : "", found.unknown ? el("p", { className: "why", textContent: `Of ${environments(found.unknown)} it isn't known.` }) : "",
+        el("div", { className: "foot" }, no, yes));
+    },
+  });
+  box.replaceChildren(form.node);
+}
+
+/* The limits of a team, for a global admin. They replace each other as a whole. */
+const limitFields = [{ name: "environments", label: "Environments, at most", empty: "no limit" }, { name: "memoryGi", label: "Memory of each environment, in Gi", empty: "no limit" },
+  { name: "sleepAfter", label: "Sleep after, at most", empty: "no limit" }, { name: "deleteAfter", label: "Delete after, at most", empty: "no limit" }];
+function limitsDialog(team) {
+  const limitsIn = teams => {
+    const found = teams?.find(t => t.name === team);
+    if (!found) throw new Error(`there is no team ${team}`);
+    return found.limits || {};
+  };
+  let limits;
+  try { limits = limitsIn(state.teams); } catch (e) { return fail(e); }
+  const form = valueForm({ fields: limitFields, shown: limits, buttons: [closeButton()],
+    read: async () => limitsIn(await api("teams")),
+    about: [el("p", { className: "soft", textContent: `Empty is no limit. A lower limit stops and deletes nothing. ${periods}` }),
+      limits.unreadable ? el("p", { className: "why", textContent: "The limits can't be read. Saving replaces all of them." }) : ""],
+    save: async (values, seen) => {
+      const to = filled(values);
+      // What isn't a number goes as it was typed, and the server refuses it.
+      for (const key of ["environments", "memoryGi"]) if (/^\d+$/.test(to[key])) to[key] = Number(to[key]);
+      const body = { action: "limit", ...to, shown: seen };
+      await api("teams/" + encodeURIComponent(team), body);
+      $("dialog").close();
+      await requests().catch(fail);
+    },
+  });
+  formDialog(`Limits of team ${team}`, form);
+}
+
+/* The times of one environment, within the limits of its team. */
+// Only to say when it would be: whether a text is a period, the server says.
+function seconds(text) {
+  if (text === "never") return Infinity;
+  const days = /^(\d+)d$/.exec(text);
+  if (days) return days[1] * 86400;
+  if (!/^(\d+[hms])+$/.test(text)) return NaN;
+  return [...text.matchAll(/(\d+)([hms])/g)].reduce((all, [, n, unit]) => all + n * { h: 3600, m: 60, s: 1 }[unit], 0);
+}
+function earliest(sleepAfter, deleteAfter) {
+  const sleep = seconds(sleepAfter), asleep = seconds(deleteAfter);
+  if (Number.isNaN(sleep + asleep)) return "";
+  const at = s => later(new Date(Date.now() + s * 1000).toISOString(), 0);
+  if (sleep === Infinity) return "It never sleeps by itself, so it is never deleted by itself.";
+  return `Saved now and not used, it sleeps ${at(sleep)} at the earliest, ` + (asleep === Infinity ? "and is never deleted by itself." : `and is deleted ${at(sleep + asleep)} at the earliest.`);
+}
+const timesDialog = guarded(async ns => {
+  const info = state.envs.find(e => e.name === ns);
+  if (!info?.times) return;
+  let policy = info.times.policy, most = "";
+  if (info.team) {
+    try {
+      const limits = (await api("teams")).find(t => t.name === info.team)?.limits || {};
+      const allows = [limits.sleepAfter && `sleep after ${limits.sleepAfter}`, limits.deleteAfter && `delete after ${limits.deleteAfter}`].filter(Boolean);
+      most = limits.unreadable ? `The limits of team ${info.team} can't be read.` : allows.length ? `Team ${info.team} allows at most: ${allows.join(" and ")}.${isAdmin() ? " A global admin may go above that." : ""}` : `Team ${info.team} has no limit on time.`;
+    } catch (e) { most = `What team ${info.team} allows can't be read: ${e.message}`; }
+  }
+  const then = el("p", { className: "soft", role: "status" });
+  const say = values => { then.textContent = earliest(values.sleepAfter || policy.sleepAfter || "", values.deleteAfter || policy.deleteAfter || ""); };
+  const follows = () => `Empty follows the policy: sleep after ${policy.sleepAfter}, delete after ${policy.deleteAfter}.`;
+  const followed = el("p", { className: "soft", textContent: follows() });
+  const form = valueForm({ fields: [{ name: "sleepAfter", label: "Sleep after, without use", empty: "as the policy says" }, { name: "deleteAfter", label: "Delete after, asleep", empty: "as the policy says" }],
+    shown: info.times.own, typing: say, buttons: [closeButton()], below: [then],
+    read: async () => {
+      const times = (await api("environments")).find(e => e.name === ns)?.times;
+      if (!times) throw new Error(`the times of ${ns} aren't yours to set any more`);
+      policy = times.policy;
+      followed.textContent = follows();
+      say(form.typed());
+      return times.own;
+    },
+    about: [followed, el("p", { className: "soft", textContent: `${most} ${periods} Saving counts as use: its idle time starts again.${info.persistent ? " It is kept, so these count once it isn't." : ""}`.trim() })],
+    save: async (values, seen) => {
+      await act(ns, { action: "times", ...filled(values), shown: seen });
+      $("dialog").close();
+      await refresh().catch(fail);
+    },
+  });
+  say(form.typed());
+  formDialog(`Times of ${ns}`, form);
+});
+
 /* Small dialogs */
 function dialog(title, submit, onsubmit, ...content) {
   $("dialog").replaceChildren(el("form", { onsubmit: guarded(async e => {
@@ -806,6 +969,11 @@ function showPanel(name) {
 }
 const panelHead = title => el("div", { className: "top" }, el("h1", { textContent: title }), button("", "close", closePanel, { className: "round", "aria-label": "Close" }));
 const panels = {
+  settings() {
+    const body = el("div", {}, el("p", { className: "soft", textContent: "Reading the policy..." }));
+    policySettings(body);
+    return [panelHead("Settings"), body];
+  },
   waiting() {
     const all = isAdmin(), mine = state.me?.adminOf || [];
     const rows = (state.requests || []).map(p => personRow(p, [`Account number ${p.number}`, p.team && `team ${p.team}`, `asked ${moment(p.since)}`].filter(Boolean).join(", "),
@@ -853,7 +1021,8 @@ const panels = {
         outside.length > 0 && el("div", { className: "buttons" }, added,
           button("Add as member", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "member", person: p.key, login: p.name }); }), { "aria-label": "Add a member to " + t.name }),
           button("Add as admin", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "admin", person: p.key, login: p.name }); }), { "aria-label": "Add an admin to " + t.name })),
-        all && el("div", { className: "buttons" }, button("Remove team", "", () => removalDialog(t.name), { className: "danger", "aria-label": "Remove team " + t.name }))];
+        all && el("div", { className: "buttons" }, button("Limits", "", () => limitsDialog(t.name), { "aria-label": "Limits of " + t.name }),
+          button("Remove team", "", () => removalDialog(t.name), { className: "danger", "aria-label": "Remove team " + t.name }))];
     });
     return [panelHead("Teams"), el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one: only that team sees it, and its owner, the team admins and who it is shared with change it." }),
       !all && el("p", { className: "soft", textContent: "A global admin adds people and makes teams." }),
@@ -956,6 +1125,8 @@ async function requests() {
     teams = teams.filter(t => state.me.adminOf.includes(t.name)); // also a member of others, which aren't theirs to change
   }
   $("asking").hidden = $("teaming").hidden = false;
+  $("setting").hidden = !admin;
+  if (!admin && $("drawer").dataset.panel === "settings") closePanel();
   $("asking").textContent = list.length ? `Waiting (${list.length})` : "Waiting";
   // The numbers are drawn in place and stay out of the stamps: a redraw would empty a name that is being typed.
   const still = teams.map(({ environments, limits, ...team }) => team);
@@ -987,8 +1158,8 @@ function drawPeriods(at, { name, limits = {} }) {
     ...state.envs.filter(e => e.team === name && e.aboveLimit).map(e => el("p", { className: "why", textContent: `${e.name} is above the limit: ${e.aboveLimit}.` }))].filter(Boolean));
 }
 function noRequests() {
-  $("asking").hidden = $("teaming").hidden = true;
-  if (["waiting", "teams"].includes($("drawer").dataset.panel)) closePanel();
+  $("asking").hidden = $("teaming").hidden = $("setting").hidden = true;
+  if (["waiting", "teams", "settings"].includes($("drawer").dataset.panel)) closePanel();
 }
 const moment = stamp => new Date(stamp).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const personRow = (p, about, ...buttons) => el("div", { className: "item" }, el("div", {},

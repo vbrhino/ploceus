@@ -179,10 +179,14 @@ func TestEveryActionOfThePageIsAccepted(t *testing.T) {
 	// What test/e2e.sh sends.
 	sent := []string{`{"action":"create","owner":"alice"}`, `{"action":"create","team":"blue"}`, `{"action":"restart","workload":"demo-api"}`, `{"action":"delete","confirm":"alpha"}`,
 		`{"action":"destroy","repo":"shop","confirm":"shop"}`, `{"action":"deploy","repo":"shop","ref":"main"}`,
-		`{"action":"deploy","repo":"shop","ref":""}`, `{"action":"deploy","repo":"shop"}`}
-	// What app.js sends, with the fields it names: an object such as { action: "x", repo, ref: y }, or run("x").
+		`{"action":"deploy","repo":"shop","ref":""}`, `{"action":"deploy","repo":"shop"}`,
+		// What the forms of the page send, with every field that they can fill in.
+		`{"action":"limit","environments":1,"memoryGi":4,"sleepAfter":"8h","deleteAfter":"1d","shown":{"unreadable":true}}`,
+		`{"action":"times","sleepAfter":"8h","deleteAfter":"1d","shown":{"sleepAfter":"1h","deleteAfter":"1d"}}`}
+	// What app.js sends, with the fields it names: an object such as { action: "x", repo, ref: y }, or run("x"). What is
+	// spread into one is in the list above.
 	app := page(t)
-	objects := regexp.MustCompile(`\{ action: "(\w+)"((?:, *\w+(?:: *[\w.]+)?)*) \}`).FindAllStringSubmatch(app, -1)
+	objects := regexp.MustCompile(`\{ action: "(\w+)"((?:, *(?:\.\.\.[\w.()]+|\w+(?:: *[\w.]+)?))*) \}`).FindAllStringSubmatch(app, -1)
 	if written := strings.Count(app, `action: "`); len(objects) != written {
 		t.Fatalf("app.js has %d objects with an action, this test reads %d", written, len(objects))
 	}
@@ -194,7 +198,13 @@ func TestEveryActionOfThePageIsAccepted(t *testing.T) {
 		body := `{"action":"` + m[1] + `"`
 		for _, field := range strings.Split(m[2], ",")[1:] {
 			name, _, _ := strings.Cut(field, ":")
-			body += `,"` + strings.TrimSpace(name) + `":"x"`
+			switch name = strings.TrimSpace(name); {
+			case strings.HasPrefix(name, "..."):
+			case name == "shown": // what a form was filled with is an object
+				body += `,"shown":{}`
+			default:
+				body += `,"` + name + `":"x"`
+			}
 		}
 		sent = append(sent, body+"}")
 	}

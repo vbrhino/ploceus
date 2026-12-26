@@ -22,6 +22,8 @@ type inTimes struct {
 	inEnvironment
 	SleepAfter  string `json:"sleepAfter,omitempty" doc:"without use, such as 8h or never; left out: as the policy says"`
 	DeleteAfter string `json:"deleteAfter,omitempty" doc:"asleep, such as 14d or never; left out: as the policy says"`
+	// Without it nothing is compared: a script that knows what it wants says only that.
+	Shown *OwnTimes `json:"shown,omitempty" doc:"the own times that the list showed; 409 when they are others now; left out: not compared"`
 }
 
 func (in inTimes) check() error {
@@ -62,6 +64,9 @@ func (s *Service) times(ctx context.Context, in inTimes) (Output, error) {
 	a, _ := ctx.Value(askedKey{}).(asked)
 	var said Output
 	err = s.onEnvironment(ctx, asks(ctx), in.NS, func(k kube.Cluster, n kube.Namespace, d people.Directory) error {
+		if sleep, asleep := lifetime.OwnTimes(n); in.Shown != nil && *in.Shown != (OwnTimes{sleep, asleep}) {
+			return Problem{http.StatusConflict, "the times of " + in.NS + " changed meanwhile; look at them again"}
+		}
 		policy, err := lifetime.ReadPolicy(k)
 		if err != nil {
 			return err
@@ -71,7 +76,7 @@ func (s *Service) times(ctx context.Context, in inTimes) (Output, error) {
 		if err != nil {
 			return err
 		}
-		if err := mayTime(d, a.who.Key, settings.Issuer, n.Metadata.Labels[kube.TeamLabel], to); err != nil {
+		if err := mayTime(d, a.who.Key, settings.Issuer, n.Metadata.Labels[kube.TeamLabel], to, in.SleepAfter == "", in.DeleteAfter == ""); err != nil {
 			return err
 		}
 		said = Output{fmt.Sprintf("%s: %s\n", in.NS, to)}
@@ -123,14 +128,27 @@ func mayKeep(d people.Directory, key, issuer, team string) error {
 	return nil
 }
 
-// mayTime says why who has this key gives no environment of team these times.
-func mayTime(d people.Directory, key, issuer, team string, to lifetime.Policy) error {
+// mayTime says why who has this key gives no environment of team these times. A time that was left out is the one of the
+// policy, and the refusal says so: who reads it didn't type it.
+func mayTime(d people.Directory, key, issuer, team string, to lifetime.Policy, leftSleep, leftDelete bool) error {
 	limits := limitsFor(d, key, issuer, team)
 	switch {
 	case limits.Unreadable:
 		return Problem{http.StatusConflict, "the limits of team " + team + " can't be read, so no times are set in it; a global admin sets them anew"}
 	case limits.Above(to.SleepAfter, to.DeleteAfter, false) != "":
-		return Problem{http.StatusConflict, "team " + team + " allows " + limits.Most() + " at most; a global admin can set longer times, or raises the limit"}
+		var follows []string
+		maxSleep, maxAsleep := limits.Times()
+		if leftSleep && maxSleep > 0 && to.SleepAfter > maxSleep {
+			follows = append(follows, "sleep after was left out, so it follows the policy, whose "+lifetime.Period(to.SleepAfter)+" is above the limit")
+		}
+		if leftDelete && maxAsleep > 0 && to.DeleteAfter > maxAsleep {
+			follows = append(follows, "delete after was left out, so it follows the policy, whose "+lifetime.Period(to.DeleteAfter)+" is above the limit")
+		}
+		why := "team " + team + " allows " + limits.Most() + " at most; "
+		if len(follows) > 0 {
+			why += strings.Join(follows, ", and ") + ": give it here; "
+		}
+		return Problem{http.StatusConflict, why + "a global admin can set longer times, or raises the limit"}
 	}
 	return nil
 }

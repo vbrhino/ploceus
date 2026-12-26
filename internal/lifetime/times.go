@@ -15,6 +15,11 @@ import (
 // timeKeys are the annotations of a Namespace that hold times of its own, by the name of the setting.
 var timeKeys = map[string]string{"sleep-after": kube.SleepAnnotation, "delete-after": kube.DeleteAnnotation}
 
+// OwnTimes are the times that an environment was given for itself, as written; empty: it follows the policy.
+func OwnTimes(n kube.Namespace) (sleepAfter, deleteAfter string) {
+	return n.Metadata.Annotations[kube.SleepAnnotation], n.Metadata.Annotations[kube.DeleteAnnotation]
+}
+
 // Own are the settings for times that somebody gave; an empty one is left out.
 func Own(sleepAfter, deleteAfter string) map[string]string {
 	own := map[string]string{"sleep-after": sleepAfter, "delete-after": deleteAfter}

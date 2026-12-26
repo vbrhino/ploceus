@@ -171,8 +171,11 @@ func rowName(r Route) string { return strings.TrimSpace(r.Method + " " + r.Path 
 // address and body are a request that a row takes.
 func address(r Route) string {
 	key := keys["eve"]
-	return strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", jobID, "{key}", key, "{team}", "blue").Replace(r.Path)
+	return strings.NewReplacer("{ns}", "alpha", "{name}", "web", "{kind}", "Deployment", "{repo}", "shop", "{id}", jobID, "{key}", key, "{team}", "blue").Replace(r.Path) + queries[r.Path]
 }
+
+// queries are those of the rows that check theirs before they ask who it is.
+var queries = map[string]string{"/api/policy/deletions": "?sleepAfter=8h&deleteAfter=7d&warning=3d"}
 
 func bodyOf(r Route) string {
 	if r.Method != http.MethodPost {
@@ -187,6 +190,7 @@ func bodyOf(r Route) string {
 		"give":    `,"person":"` + keys["member"] + `","login":"member","team":"blue","confirm":"alpha"`,
 		"approve": `,"login":"eve","team":"blue"`, "refuse": `,"login":"eve"`, "block": `,"login":"eve","confirm":"eve"`, "unblock": `,"login":"eve"`,
 		"appoint": `,"login":"eve","confirm":"eve"`, "dismiss": `,"login":"eve","confirm":"eve"`,
+		"set": `,"sleepAfter":"8h","deleteAfter":"7d","warning":"3d","shown":{"sleepAfter":"8h","deleteAfter":"7d","warning":"3d"}`,
 	}[r.Action]
 	switch {
 	case r.Action == "share" || r.Action == "unshare":
@@ -214,6 +218,7 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 		applicant = "403 403 403 403 403 503 404 503 403"
 		teammate  = "403 403 403 403 403 503 403 503 403"
 		listing   = "403 403 403 403 403 200 200 200 403"
+		reading   = "403 403 403 403 403 403 403 200 403" // of global admins only
 	)
 	const one, ns = "/api/environments/{ns}", "POST /api/environments/{ns} "
 	table := map[string]string{
@@ -228,6 +233,7 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 		ns + "give":   global,
 		ns + "delete": own, ns + "share": own, ns + "unshare": own, ns + "clean": own, ns + "open": own,
 		"GET /api/people": listing, "GET /api/people/decided": listing,
+		"GET /api/policy": reading, "GET /api/policy/deletions": reading, "POST /api/policy set": global,
 		"POST /api/people/{key} approve": applicant, "POST /api/people/{key} refuse": applicant, "POST /api/people/{key} block": global,
 		"POST /api/people/{key} unblock": global,
 		"POST /api/people/{key} appoint": global, "POST /api/people/{key} dismiss": global,

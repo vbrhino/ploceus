@@ -92,6 +92,7 @@ The registry is asked over TLS. For one with a certificate of an authority of it
 - `webhook-ca.pem` is the certificate of the authority that signed `webhook.pem`; for a self-signed one it is `webhook.pem` itself. `'not' failed` on `certificates.webhook.ca` or `registry.ca` means that the file doesn't start with `-----BEGIN CERTIFICATE-----`, or holds a private key.
 - Run `helm test` after the server is ready: one that isn't there looks as closed as one behind a policy.
 - The server answers only after the API server refused what each of its eight admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
+- When `ploceus policy set` made the ConfigMap `ploceus-policy` before the chart did, add `--take-ownership` (Helm 3.17 or later) to the upgrade: without it Helm refuses to touch the ConfigMap. Its settings stay.
 - Upgrade with the same command and the same file; environments go on meanwhile. Never uninstall to upgrade, and don't let Helm roll back or clean up after a failed run: both delete what people made.
 - After an upgrade from a version that didn't clean up by itself, the open environments of who is blocked or out of their team are cleaned up in the first round of the server. Unblock or put back before the upgrade whoever should keep theirs; afterwards an admin of the team [opens](#clean-up-an-environment) it.
 - An upgrade makes whoever may change an environment `admin` of its namespace [in Kubernetes](#in-kubernetes). A version without this keeps no binding right, while keys still work: after going back to one, delete the bindings with `kubectl get rolebindings -A --field-selector metadata.name=ploceus-people -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | xargs -I{} kubectl -n {} delete rolebinding ploceus-people`.
@@ -213,10 +214,10 @@ Beside it the UI says per service why it doesn't run:
 
 | It says | Look at |
 |---|---|
-| Can't start | the image name, a secret or ConfigMap that isn't there, or a quota or security rule that refuses the pod |
+| Can't start | the image name, a secret or ConfigMap that isn't there, or a quota or security rule that refuses the pod of a Deployment |
 | Crashing | the exit code, and the log of the service |
 | No node | why no node takes it, such as too little room for what the service asks |
-| Not ready | the last warning about it, such as a readiness probe that fails |
+| Not ready | the last warning about it, such as a readiness probe that fails, or a quota or security rule that refuses the pod of a StatefulSet |
 
 A repository or Infra says "Has a problem" when one of its parts can't start, crashes or is a failed job. How the last deploy ended comes first when that went wrong.
 
@@ -378,7 +379,7 @@ ploceus audit -n demo --since 7d     # one environment, the last week
 | In the log | Not in the log |
 |---|---|
 | when, the name, the action, the environment, the [team](#teams) | secrets, variables, output, why something failed |
-| the repository, workload or Job that the action is about, the person who asked or was decided about, the new limits of a team, or the new times of an environment | what can't happen on the server: wrong input, an environment that isn't there, what needs a laptop |
+| the repository, workload or Job that the action is about, the person who asked or was decided about, the new limits of a team, the new times of an environment, or the new policy | what can't happen on the server: wrong input, an environment that isn't there, what needs a laptop |
 | `asked`, `done`, `refused` or `failed` | what is done with a key of your own: `deploy`, `kubectl`, the other commands. The audit log of Kubernetes covers that |
 | | what the commands of a repository do in a deploy from the server |
 | | what the janitor and the waker do by themselves |
@@ -390,6 +391,7 @@ ploceus audit -n demo --since 7d     # one environment, the last week
 |---|---|
 | making an environment, approving, a change of a team or of its limits | the one that the request names |
 | refusing or blocking who waits or was refused | the one they asked for |
+| setting the policy | none |
 | anything else about an environment | the one on its label |
 | giving an environment to somebody | the one that it had, never the one that it goes to; the entry names the person and that team |
 
@@ -527,7 +529,7 @@ A global admin and an admin of a team see "Teams" at the top of the page: a glob
 |---|---|
 | Approves and refuses who waits for the team | Approves who was refused or asks for no team |
 | Gives, changes and takes the roles of who is in the team | Adds somebody to a team |
-| [Says when its environments sleep and are deleted](#other-times), within the limits, and keeps one where no limit on time is set | Sets the limits on [environments](#the-number-of-environments), [on memory](#limit-on-memory) and [on time](#limits-on-time) |
+| [Says when its environments sleep and are deleted](#other-times), within the limits, and keeps one where no limit on time is set | Sets the limits on [environments](#the-number-of-environments), [on memory](#limit-on-memory) and [on time](#limits-on-time), and [the policy](#other-times) |
 | Lists who waits for the team and who has a role in it | Blocks, unblocks, makes and removes teams |
 | | [Appoints and removes global admins](#global-admins) |
 
@@ -548,7 +550,9 @@ A global admin and an admin of a team see "Teams" at the top of the page: a glob
 
 ### The number of environments
 
-A global admin sets how many [environments](#environments-of-a-person-and-a-team) a team can have, [how much memory](#limit-on-memory) each can have and [how long they may live](#limits-on-time), through the [API](api.md): the page has no form for it. Environments from 0 to 1000; without a number there is no limit.
+A global admin sets how many [environments](#environments-of-a-person-and-a-team) a team can have, [how much memory](#limit-on-memory) each can have and [how long they may live](#limits-on-time): under "Teams", the button "Limits" of a team. Environments from 0 to 1000; without a number there is no limit. An empty field is no limit, and periods are typed as `8h`, `3d` or `never`. When somebody else saved meanwhile, the dialog keeps what you typed and shows what holds now; saving again writes over that. A team admin sees the limits and can't change them.
+
+The same goes through the [API](api.md):
 
 ```json
 {"action": "limit", "environments": 5, "memoryGi": 16, "sleepAfter": "8h", "deleteAfter": "14d", "shown": {"environments": 3}}
@@ -565,11 +569,11 @@ Post it to `/api/teams/<team>`. It replaces all limits of the team: one that is 
 
 ### Limit on memory
 
-`memoryGi`, set with the same [request](#the-number-of-environments), is the most memory of each environment of the team, from 4 to 1000 Gi. It counts the memory **limits** of all containers of all pods that haven't ended, so Kubernetes refuses a pod that asks little with a huge limit, and one that is too much together with what runs. There is no sum over the environments of a team.
+`memoryGi`, set in the same [dialog or request](#the-number-of-environments), is the most memory of each environment of the team, from 4 to 1000 Gi. It counts the memory **limits** of all containers of all pods that haven't ended, so Kubernetes refuses a pod that asks little with a huge limit, and one that is too much together with what runs. There is no sum over the environments of a team.
 
 - **A container that names no limit counts as 4Gi**, the default of an environment. With 16Gi, four such containers fit. That includes those of infra, whose limits only the infra chart can set. Write limits in your manifests, or count 4Gi for each container.
 - **Leave room for your largest pod.** A rolling update starts the new pod before it stops the old one, so a full environment can't deploy. With one Deployment of a container that names no limit, 8Gi is the least that works; with 4Gi it starts, and its next rolling update is refused.
-- **A lower limit stops nothing that runs.** A new pod is refused until there is room, also after a wake, a deploy or a drained node. The page shows "Can't start" with "exceeded quota". "Teams" and the environment say who is above it. Sleeping frees all of it; volumes stay.
+- **A lower limit stops nothing that runs.** A new pod is refused until there is room, also after a wake, a deploy or a drained node. A refused Deployment shows "Can't start" and a refused StatefulSet "Not ready", with "exceeded quota". "Teams" and the environment say who is above it. Sleeping frees all of it; volumes stay.
 - The server writes `limits.memory` into the quota `ceiling` of every environment of the team, open or closed, and puts a change by hand right: every 15 seconds, ten environments at a time. It marks what it wrote with the annotation `ploceus.dev/memory`. A value without that mark is a cluster admin's and stays, unless it is more than the limit of the team: then the limit replaces it.
 - Making an environment again, "Open" or `ploceus env create` leave the limit as it is.
 - When the limits can't be read, no quota changes.
@@ -578,7 +582,7 @@ Way of working: set the limit, see who is above it, raise it where needed.
 
 ### Limits on time
 
-A global admin also sets the longest times that environments of a team may have, with the same [request](#the-number-of-environments). The [policy](#other-times) stays the default, a limit is the most.
+A global admin also sets the longest times that environments of a team may have, in the same [dialog or request](#the-number-of-environments). The [policy](#other-times) stays the default, a limit is the most.
 
 | Limit | The most | Also |
 |---|---|---|
@@ -589,7 +593,7 @@ A global admin also sets the longest times that environments of a team may have,
 - A global admin may go above them, and keep.
 - A new environment gets the limit as its own times where the policy is longer.
 - **A lower limit deletes and stops nothing.** It is asked only when times are set, never by the janitor. Kept environments stay kept, longer times stay, and so do those of one that was [given](#give-an-environment-to-somebody) from another team. The page marks them "Above the limit" and says why, and "Teams" lists them.
-- When a cluster admin makes the policy longer than a limit, environments without times of their own follow it, and are shown as above the limit.
+- When the policy is longer than a limit, environments without times of their own follow it, and are shown as above the limit.
 - "Stop keeping" always works.
 - `ploceus env create` of a cluster admin is outside the limits.
 
@@ -942,24 +946,30 @@ Blocking somebody, taking them out of a team or [as global admin](#global-admins
 
 ### Other times
 
-A cluster admin changes the policy, and the times of any environment:
+The policy says when every environment without times of its own sleeps and is deleted. A global admin of the server sets it on the page, under "Settings", and a cluster admin with a command:
 
 ```bash
-ploceus policy                                                    # show them
+ploceus policy                                                    # show it
 ploceus policy set --sleep-after 8h --delete-after 14d --warning 3d
-ploceus env create demo --owner me --delete-after 30d             # for one environment
+ploceus env create demo --owner me --delete-after 30d             # times for one environment
 ```
 
 - The policy holds at once for every environment without times of its own.
-- On the server, an admin of the team or a global admin gives one environment other times, through the [API](api.md): the page has no form for it. Post it to `/api/environments/<name>`; both are set at once, and one that is left out follows the policy:
+- On the page, "Save" first names the environments that the new policy would delete within 72 hours, and whether the present one would too, and says of how many that isn't known. "Save this policy" then writes it. When that can't be worked out, nothing is saved.
+- When somebody else saved meanwhile, the form keeps what you typed and shows what holds now.
+- A policy that can't be read deletes nothing. "Settings" says why, and saving replaces it, also settings that have no name.
+- The page writes the ConfigMap `ploceus-policy`, which the chart makes without data: that is the default. A `helm upgrade` leaves it as it is.
+- On the server, an admin of the team or a global admin gives one environment other times: "Times" in the menu of the environment. An empty field follows the policy. The dialog says what the team allows, and when the environment would then sleep and be deleted at the earliest.
+- Saving times counts as use: its idle time starts again, so shorter times delete nothing at once. An admin of the team stays within [the limits](#limits-on-time).
+- The same through the [API](api.md): post it to `/api/environments/<name>`. Both times are set at once, and one that is left out follows the policy:
 
   ```json
-  {"action": "times", "sleepAfter": "4h", "deleteAfter": "3d"}
+  {"action": "times", "sleepAfter": "4h", "deleteAfter": "3d", "shown": {}}
   ```
 
-  Its idle time starts again, so shorter times delete nothing at once. An admin of the team stays within [the limits](#limits-on-time).
-- `never` is allowed for sleeping and deleting.
-- The announcement comes `--warning` before the end.
+  `shown` is the environment's own times as `times.own` of [`GET /api/environments`](api.md) gave them; when they changed since, the answer is 409. Without `shown` nothing is compared.
+- Periods are typed as `8h`, `3d` or `never`.
+- The announcement comes `--warning` before the end, at most as long before it as `--delete-after`.
 - After a shorter `--delete-after`, every environment still gets its full warning first.
 - `env create` on an environment that exists makes it follow the policy again for each time that isn't given, also one that was set on the server. Making it again on the server keeps its times.
 

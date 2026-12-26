@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/lifetime"
 )
 
 // Catches: doubt read as "no limit", and limits that can't be read stopping the clean-up of who is blocked or the roles.
@@ -99,5 +100,15 @@ func TestSettingTheLimitsOfATeam(t *testing.T) {
 		if d, err := Read(k); err != nil || !d.Teams["blue"].Limits.same(c.set) || !strings.Contains(got, `"by":"`+alice+`"`) {
 			t.Errorf("%s: read back %+v from %s", name, d.Teams["blue"].Limits, got)
 		}
+	}
+}
+
+// Catches: "it sleeps after never", which doesn't read.
+func TestAboveSaysNeverInWords(t *testing.T) {
+	l := Limits{SleepAfter: "8h", DeleteAfter: "14d"}
+	endless, _ := lifetime.ParsePeriod("never")
+	got := l.Above(endless, endless, false)
+	if want := "it never sleeps by itself, and its team allows 8h at most; it is never deleted by itself, and its team allows 14d at most"; got != want {
+		t.Error(got)
 	}
 }

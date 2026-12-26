@@ -40,7 +40,12 @@ type Summary struct {
 	PersonLabel string `json:"-"`
 	TeamLabel   string `json:"-"`
 	SharedWith  string `json:"-"`
-	Unread      bool   `json:"-"` // whether its deletion is announced, or its volumes, couldn't be read
+	// Its times as written, and those of the policy: the server sends them to who decides about them.
+	OwnSleepAfter     string `json:"-"`
+	OwnDeleteAfter    string `json:"-"`
+	PolicySleepAfter  string `json:"-"`
+	PolicyDeleteAfter string `json:"-"`
+	Unread            bool   `json:"-"` // whether its deletion is announced, or its volumes, couldn't be read
 }
 
 // Environments lists what the admin can see, without what is being deleted.
@@ -63,6 +68,8 @@ func Environments(k kube.Cluster) ([]Summary, error) {
 		e := Summary{Unread: none, Closed: n.Closed(), Name: n.Metadata.Name, Owner: n.Metadata.Labels[kube.OwnerLabel], Persistent: n.Metadata.Labels[kube.KeepLabel] == "true",
 			PersonLabel: n.Metadata.Labels[kube.PersonLabel], TeamLabel: n.Metadata.Labels[kube.TeamLabel], SharedWith: n.Metadata.Annotations[kube.SharedAnnotation]}
 		e.cleanUp(n)
+		e.OwnSleepAfter, e.OwnDeleteAfter = lifetime.OwnTimes(n)
+		e.PolicySleepAfter, e.PolicyDeleteAfter, _ = p.Texts()
 		if times, wrong := p.Of(n); wrong == nil {
 			e.SleepAfter, e.DeleteAfter = lifetime.Period(times.SleepAfter), lifetime.Period(times.DeleteAfter)
 		}

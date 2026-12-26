@@ -358,8 +358,8 @@ func TestAnUpgradeKeepsWhatPeopleMade(t *testing.T) {
 	for key, o := range render(t) {
 		kind, rest, _ := strings.Cut(key, " ")
 		_, name, _ := strings.Cut(rest, "/")
-		filled := name == "ploceus-catalog" || strings.HasPrefix(name, "ploceus-audit-")
-		if kind == "Secret" || kind == "ConfigMap" && (name == "ploceus-policy" || name == "ploceus-shared") {
+		filled := name == "ploceus-catalog" || name == "ploceus-policy" || strings.HasPrefix(name, "ploceus-audit-")
+		if kind == "Secret" || kind == "ConfigMap" && name == "ploceus-shared" {
 			t.Errorf("the chart holds %s", key)
 		}
 		if filled && (o["data"] != nil || o["binaryData"] != nil) {
@@ -372,7 +372,7 @@ func TestAnUpgradeKeepsWhatPeopleMade(t *testing.T) {
 			}
 		}
 	}
-	if len(kept) != 5+1+1+16 { // namespaces, class, catalog, audit
+	if len(kept) != 5+1+2+16 { // namespaces, class, catalog and policy, audit
 		t.Errorf("%v", slices.Sorted(slices.Values(kept)))
 	}
 }

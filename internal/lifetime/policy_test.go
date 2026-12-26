@@ -25,6 +25,10 @@ func TestPeriods(t *testing.T) {
 			t.Errorf("%q was read as %s", text, got)
 		}
 	}
+	// Catches: more days than "never" has read as never, which changes what was typed without a word.
+	if got, err := ParsePeriod("36501d"); err == nil {
+		t.Errorf("36501d was read as %s", got)
+	}
 	for d, want := range map[time.Duration]string{8 * time.Hour: "8h", 3 * kubetest.Day: "3d", 90 * time.Minute: "1h30m", 10 * time.Minute: "10m", never: "never"} {
 		if got := Period(d); got != want {
 			t.Errorf("%s is written as %s", d, got)

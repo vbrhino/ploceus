@@ -120,6 +120,8 @@ func changes(t *testing.T) (map[string]change, func() string) {
 			body = `{"action":"limit","environments":2}`
 		case "times":
 			body = `{"action":"times","sleepAfter":"4h"}`
+		case "set":
+			body = `{"action":"set","sleepAfter":"4h","deleteAfter":"9d","warning":"2d","shown":{"sleepAfter":"8h","deleteAfter":"7d","warning":"3d"}}`
 		case "restart":
 			body = `{"action":"restart","workload":"web"}`
 		case "delete", "clean":
@@ -310,6 +312,9 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 				want.What, want.Detail = "environments: 2", ""
 			}
 		}
+		if c.path == "/api/policy" {
+			want.Env, want.What = "", "sleep after: 4h, delete after: 9d, warning: 2d"
+		}
 		if len(log.entries) != 1 || log.entries[0] != want {
 			t.Errorf("%s: %+v", action, log.entries)
 		}
@@ -390,7 +395,7 @@ func TestAnEntryHoldsOnlyWhatIsTagged(t *testing.T) {
 			rows = append(rows, r)
 		}
 	}
-	chosen := []string{"owner", "repo", "workload", "ref", "job", "login", "team", "person", "sleepAfter", "deleteAfter"}
+	chosen := []string{"owner", "repo", "workload", "ref", "job", "login", "team", "person", "sleepAfter", "deleteAfter", "warning"}
 	var seen []string
 	for _, r := range rows {
 		body := `{"action":"` + r.Action + `"`
@@ -398,6 +403,9 @@ func TestAnEntryHoldsOnlyWhatIsTagged(t *testing.T) {
 			if name != "environments" && name != "memoryGi" && name != "shown" { // no text
 				body += `,"` + name + `":"mark-` + name + `"`
 			}
+		}
+		if r.Path == "/api/policy" { // it can't be left out
+			body += `,"shown":{}`
 		}
 		same := slices.DeleteFunc(slices.Clone(rows), func(other Route) bool { return other.Path != r.Path })
 		_, c, err := read(same, request("POST", "/api/environments/alpha", strings.NewReader(body+"}")))
