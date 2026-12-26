@@ -64,6 +64,7 @@ domain: dev.example
 storage: {class: ploceus, provisioner: rancher.io/local-path}   # leave provisioner out for a class that exists
 registry: {address: "registry.example:443", login: registry-login}   # no login for a registry without one
 network: {pods: 10.244.0.0/16}
+cluster: {address: "https://127.0.0.1:6443"}   # the API server as laptops reach it; without it no command line signs in
 certificates:
   builder: {fingerprint: "<openssl x509 -noout -fingerprint -sha256 -in cert.pem | cut -d= -f2>"}   # another one restarts the builder
 environments:
@@ -790,23 +791,30 @@ For `kubectl` with a key that lasts an hour, sign in once a day:
 
 ```bash
 ploceus login                       # opens the browser; --no-browser prints the address only
+ploceus login https://<host>[:port] # to the server at that address, without any file of the cluster
 export KUBECONFIG=<path>            # the line that login prints
 kubectl auth whoami                 # system:serviceaccount:ploceus-people:person-<key>
 ploceus logout
 ```
 
-The page shows a short code, such as `K7QX-2MPA`, and asks whether your terminal shows the same one. Saying yes gives that terminal your rights for 12 hours: it can do what you can. **Say no when the codes differ, or when you didn't just run `ploceus login` yourself.** The name of the machine on that page is what the link says; nobody checks it.
+The command prints a short code, such as `K7QX-2MPA`, and the page asks you to type it; case, spaces and the dash don't matter, and the page never shows it. That gives that terminal your rights for 12 hours: it can do what you can. **Say no when you didn't just run `ploceus login` yourself**, also when somebody gives you a code to type. The name of the machine on that page is what the link says; nobody checks it.
 
 - The browser has to be on the machine of the terminal, so this doesn't work over ssh.
-- The page is that of the server, at `http://127.0.0.1:18091` (`--addr`). When something else listens there, it has to be `ploceus ui --cluster`; the command then talks to the server through a port of its own.
+- Without an address the command reaches the server by a port-forward, with the file of `ploceus server invite` or the key of a cluster admin. The page is then at `http://127.0.0.1:18091` (`--addr`). When something else listens there, it has to be `ploceus ui --cluster`; the command then talks to the server through a port of its own.
+- With an address the command opens no port-forward and reads no file of the cluster, also later: keys, `deploy` and `logout` go to the address that it keeps. `ploceus login` without an argument signs in there again; `ploceus logout` forgets it. `--addr` doesn't go with it.
+  - The address is `https://<host>[:port]`, or `http://` for `127.0.0.1`, `localhost` and names on `.localhost`, which are reached at `127.0.0.1` without DNS. No path, query, user or `#`.
+  - A session goes there and nowhere else: no proxy, no redirect, and the certificate is always checked.
+  - The server says where the cluster is: `cluster.address` in the values of the [chart](#install-with-the-chart), and the authority of its pod. The command takes a cluster at `127.0.0.1` only.
+- `connect` and `run` never give a service the port of the environments' addresses, nor that of a kept address on this machine; with `run --replace`, give your program another one with `--port`.
 - The key may open a port-forward to the server and, like every account in the cluster, connect to the shared infra. In the environments that you may change it is [`admin`](#in-kubernetes), and [`deploy`, `connect` and `run`](#with-which-key) use it there.
 - `kubectl` gets a new key from `ploceus` by itself while the session lasts. After that it says to run `ploceus login` again.
 - Until the server has an address, the way to it is still the file of `ploceus server invite`, and it has to be good at each renewal: it lasts 30 days.
 - The server writes about people one change at a time, and lets only a few requests of one person wait for that: enough for two terminals and a page at once. More are answered with "too many of your requests are being worked on; try again in a moment", which `ploceus` does by itself a few times.
 - You have one account, `person-<key>`, for all your machines. A logout on one ends the keys of all of them within about ten seconds; run `ploceus login` on the others, which needs no browser while their session lasts.
-- Without a network, `ploceus logout` removes the session from your machine, and the server ends it by itself at the time that it prints.
+- Without a network, `ploceus logout` removes the session from your machine, and the server ends it by itself at the time that it prints. A logout that was stopped before it ended is run again: meanwhile nothing counts as signed in.
+- When the server says that the session was over already, a key that you had can still work; `logout` says until when.
 - A connection that is open, such as `kubectl logs -f` or a port-forward, goes on until it ends, also after a logout or a block.
-- What is kept is in the folder of the credentials: `login.json`, with the session and the key, and `login_key.yaml`, which holds no secret. While a deploy runs there is also its folder `deploy-key-…`, with [the key for its commands](#with-which-key).
+- What is kept is in the folder of the credentials: `login.json`, with the session, the key, the cluster and the address of the server, and `login_key.yaml`, which holds no secret. While a deploy runs there is also its folder `deploy-key-…`, with [the key for its commands](#with-which-key).
 
 #### Another provider than GitHub
 

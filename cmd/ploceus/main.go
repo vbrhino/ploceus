@@ -54,7 +54,7 @@ const usage = `ploceus <command> [args] [flags]
   ui [--addr 127.0.0.1:18090]           catalog and environments in the browser
       [--cluster]                       those of the server in the cluster, as far as it can do them; at 18091
   server invite <name>                  for cluster admins: a kubeconfig that opens the server, for 30 days
-  login [--no-browser]                  sign in to the server through the browser; kubectl then gets keys of an hour
+  login [<address>] [--no-browser]      sign in to the server through the browser; kubectl then gets keys of an hour
       [--addr 127.0.0.1:18091]          where the browser reaches the page
   logout                                end that session, and the keys of all your machines
   credentials                           kubectl runs this, for a key
@@ -260,7 +260,7 @@ func dispatch(args []string, out io.Writer) error {
 	case "server":
 		return server.Run()
 	case "login":
-		return laptop.Login(out, uiAddr(*addr, true), *noBrowser, time.Now)
+		return laptop.Login(out, arg(1), *addr, *noBrowser, time.Now)
 	case "logout":
 		return laptop.Logout(out)
 	case "server invite":

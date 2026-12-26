@@ -37,17 +37,35 @@ func TestTheServerSaysWhoIsAGlobalAdmin(t *testing.T) {
 			if c.status != 0 {
 				server.status["me"] = c.status
 			}
-			keep(t, dir, signedIn{Session: "SESSION-MARK", Login: "bea", Until: now.Add(c.over)})
-			login, admin, err := Account(context.Background(), func() time.Time { return now })
+			keep(t, dir, signedIn{Session: "SESSION-MARK", Login: "bea", Until: now.Add(c.over), Key: "KEPT", Asked: now, Renew: now.Add(time.Minute)})
+			who, err := Account(context.Background(), func() time.Time { return now })
+			login, admin := who.Name, who.GlobalAdmin
 			switch {
 			case c.says != "":
 				if err == nil || !strings.Contains(err.Error(), c.says) || strings.Contains(err.Error(), "SESSION-MARK") {
 					t.Errorf("%s %v %v", login, admin, err)
 				}
-			case err != nil || login != "bea" || admin != c.admin || server.got() != "me Bearer SESSION-MARK":
+			case err != nil || login != "bea" || admin != c.admin || who.Key != "KEPT" || !who.Ends.Equal(now.Add(time.Minute+keyMargin)) || server.got() != "me Bearer SESSION-MARK":
 				t.Errorf("%s %v %v, asked %s", login, admin, err, server.got())
 			}
 		})
+	}
+}
+
+// Catches: a key of who signed in meanwhile, handed out as that of who was asked about.
+func TestASignInThatChangesBetweenWhoAndKey(t *testing.T) {
+	server, dir, _ := loginWorld(t)
+	now := time.Now()
+	in := signedIn{Session: "SESSION-MARK", Login: "bea", Until: now.Add(time.Hour), Key: "KEPT", Asked: now, Renew: now.Add(time.Minute)}
+	keep(t, dir, in)
+	server.me = `{"login":"bea"}`
+	server.during = func() {
+		in.Session, in.Key = "SESSION-OTHER", "OTHER"
+		keep(t, dir, in)
+	}
+	who, err := Account(context.Background(), func() time.Time { return now })
+	if err == nil || !strings.Contains(err.Error(), "try again") || who.Key != "" {
+		t.Errorf("%+v %v", who, err)
 	}
 }
 

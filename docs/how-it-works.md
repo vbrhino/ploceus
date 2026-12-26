@@ -179,15 +179,18 @@ A command line signs in through a page that is signed in. A session has a purpos
  secret, listens on 127.0.0.1
  challenge = base32(sha256(secret))
  shows its first 8 ──opens──► #/terminal/<challenge>/<port>/<machine>
-                              yes ── POST /api/terminal ───────────────► a code: one minute, tied to the challenge
+                              person types them ── POST /api/terminal ──► a code: one minute, tied to the challenge
  ◄── http://127.0.0.1:<port>/?code=…
  POST /api/terminal/session {code, secret} ───────────────────────────► the code becomes a session of 12 hours
+ ◄── session, address and authority of the cluster
  kubectl ─► ploceus credentials ─► the kept key, or POST /api/key ────► a token of person-<key>, one hour
 ```
 
+The command reaches the server at the address that it was given, or by a port-forward, and keeps which in `login.json`: a session is never sent the other way. The kubeconfig is made from what the server says of the cluster.
+
 The code goes to this machine only, and is useless without the secret, which never leaves the command. Anybody can send a code, so a wrong one is refused from what is kept of the people, without a lock or a write. A key is a token of the ServiceAccount `person-<key>` in `ploceus-people`, made under the lock of the changes of people and on what was just read. A block, and the logout of a terminal, remove that account right before they write the person, in the same lock: its tokens end with it, and stopped in between, the person is still in and the same is done again. `ploceus credentials` keeps the key and asks for a new one five minutes before it ends, one program at a time.
 
-A command takes the file `<namespace>.yaml` when there is one, else `login_key.yaml` with that namespace. A deploy without a file asks the server, `GET /api/me`, whether who signed in is a global admin, and writes a kubeconfig with the key and the address for the toolbox into a folder of its own. The container gets the folder, as a file that is mounted alone stays the old one. While it runs, the deploy replaces the file once the key has less than five minutes left, and asks again who is signed in. `kubectl` reads the file at each call, so the next command has the new key.
+A command takes the file `<namespace>.yaml` when there is one, else `login_key.yaml` with that namespace. A deploy without a file asks the server, `GET /api/me`, whether who signed in is a global admin, and writes a kubeconfig with the key and the address for the toolbox into a folder of its own. The container gets the folder, as a file that is mounted alone stays the old one. While it runs, the deploy replaces the file once the key has less than five minutes left, and a new key comes together with who it is of, from one reading of the sign-in. `kubectl` reads the file at each call, so the next command has the new key.
 
 The bindings are written right after a change of a role, a team or a share, by the request that made it. A loop in the server repairs them: every five seconds it lists the namespaces and the bindings of that name once, takes the people from what it keeps of them, and writes where they differ, at most ten at a time under the lock of the changes of people, on what was just read. What takes a right away goes first. In doubt about the people as a whole it writes and deletes nothing; a person or a team that can't be read gets what `May` says. A clean-up removes the binding and it is written again after opening. A loss that couldn't be written fails no change: the answer names the environment. Once a minute the loop removes the accounts of who isn't approved.
 

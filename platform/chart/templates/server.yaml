@@ -322,6 +322,7 @@ spec:
             - {name: PLOCEUS_REGISTRY, value: "{{ .Values.registry.address }}"}
             - {name: PLOCEUS_PLAIN_HTTP, value: "{{ .Values.registry.insecure }}"}
             - {name: PLOCEUS_PODS, value: "{{ .Values.network.pods }}"} # who is in it isn't answered at a named address
+            - {name: PLOCEUS_CLUSTER_ADDRESS, value: "{{ (.Values.cluster | default dict).address }}"} # told to a command line that signs in
           # What else its deploys need, which differs per installation. Without it the server starts none.
           envFrom: [{configMapRef: {name: server-deploys, optional: true}}]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}

@@ -463,20 +463,37 @@ const asking = hash => {
   const find = label => { const all = e => [e, ...e.children?.flatMap(all) || []]; return shown_().flatMap(all).find(e => e.textContent === label); };
   return { page, location, went, sent, nodes, texts: texts_, find };
 };
-// Catches: a code that doesn't come from the challenge that is sent, a question without the warning, a poll that takes
-// a button away or changes the address, and a change of the address in an open tab that shows the old question.
+// Catches: a page that shows the code, a question without the warning, a poll that empties the field or changes the
+// address, and a change of the address in an open tab that shows the old question.
 let q = asking("#/terminal/" + "ABCDEFGH".padEnd(52, "2") + "/4711/sam%27s%20laptop");
 await q.page.refresh();
-assert(q.texts().includes("ABCD-EFGH|Does your terminal show this code? Only then give it your rights: it can do what you can for 12 hours. It says that it runs on sam's laptop, which isn't checked."), q.texts());
-const yes = q.find("Yes, it shows this code");
+assert(q.texts().includes("Type the code of your terminal|Only then does that terminal get your rights: it can do what you can for 12 hours. It says that it runs on sam's laptop, which isn't checked. If you didn't just run ploceus login yourself, say no."), q.texts());
+assert(!/ABCD-?EFGH/i.test(q.texts()), q.texts());
+const asked_inside = e => [e, ...e.children?.flatMap(asked_inside) || []];
+const asked_field = () => q.nodes.app.children.flatMap(asked_inside).find(e => "autocomplete" in e);
+const asked_form = () => q.nodes.app.children.flatMap(asked_inside).find(e => e.onsubmit);
+const asked_warning = () => q.nodes.app.children.flatMap(asked_inside).find(e => e.role === "alert");
+const asked_input = asked_field();
+asked_input.value = "abcd";
 await q.page.refresh();
-assert.deepEqual([q.find("Yes, it shows this code") === yes, q.sent], [true, []]);
-// Catches: a code that goes anywhere but to this machine, or is sent before the yes.
-await yes.onclick();
-assert.deepEqual([q.sent, q.went], [[`terminal {"challenge":"${"ABCDEFGH".padEnd(52, "2")}"}`], ["http://127.0.0.1:4711/?code=key.a%20b"]]);
+assert.deepEqual([asked_field() === asked_input, asked_input.value, q.sent, asked_warning().hidden], [true, "abcd", [], true]);
+// Catches: a yes without the code of this terminal, one that sends something, or a warning that shows the code.
+for (const typed of ["", "abcd", "ABCD-EFGX", "ABCD-EFGH2", "MNOPQRST"]) {
+  asked_input.value = typed;
+  await asked_form().onsubmit();
+  assert.deepEqual([q.sent, q.went, asked_warning().hidden], [[], [], false], typed);
+  assert(!/ABCD-?EFGH/i.test(q.texts()), q.texts());
+}
+// Catches: a code that is refused for its case, spaces or dash, or goes anywhere but to this machine.
+asked_input.value = " abcd - efgh ";
+await asked_form().onsubmit();
+assert.deepEqual([q.sent, q.went, asked_warning().hidden], [[`terminal {"challenge":"${"ABCDEFGH".padEnd(52, "2")}"}`], ["http://127.0.0.1:4711/?code=key.a%20b"], true]);
 q.location.hash = "#/terminal/" + "MNOPQRST".padEnd(52, "2") + "/4712/x";
 await q.page.refresh();
-assert(q.texts().includes("MNOP-QRST"), q.texts());
+assert(!/MNOP-?QRST/.test(q.texts()) && asked_field() !== asked_input, q.texts());
+asked_field().value = "mnopqrst";
+await asked_form().onsubmit();
+assert.equal(q.went.at(-1), "http://127.0.0.1:4712/?code=key.a%20b");
 // Catches: "No" that sends something, or a question that doesn't come back after it.
 q.sent.length = 0;
 q.find("No").onclick();

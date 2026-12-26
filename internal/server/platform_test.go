@@ -1082,8 +1082,34 @@ func TestTheServerIsGivenItsSignIn(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "test")
 	t.Setenv(kube.PodKubeconfig, "")
 	s, err := service(nil)
-	if err != nil || s.Laptop != nil || s.People == nil || s.Login == nil || !s.People.K.OwnClock || !s.People.K.Steady {
+	if err != nil || s.Laptop != nil || s.People == nil || s.Login == nil || s.Cluster == nil || !s.People.K.OwnClock || !s.People.K.Steady {
 		t.Errorf("%v %+v", err, s)
+	}
+}
+
+// Catches: a command line that gets a session without a cluster, or with what is no certificate as its authority, and a
+// refusal that doesn't say what to set.
+func TestWhatACommandLineIsToldOfTheCluster(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "ca.crt")
+	const pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+	says := func(address, want string) {
+		t.Helper()
+		// The file is for the output of the server, not for who asks.
+		if server, authority, err := cluster(address, file); server != "" || authority != "" || err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), file) {
+			t.Error(server, authority, err)
+		}
+	}
+	says("", "cluster.address in the values of the chart")
+	says("https://127.0.0.1:16443", "can't read the authority")
+	if err := os.WriteFile(file, []byte("MARK"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	says("https://127.0.0.1:16443", "can't read the authority")
+	if err := os.WriteFile(file, []byte(pem), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if server, authority, err := cluster("https://127.0.0.1:16443", file); server != "https://127.0.0.1:16443" || authority != pem || err != nil {
+		t.Error(server, authority, err)
 	}
 }
 

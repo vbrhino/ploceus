@@ -24,10 +24,18 @@ import (
 
 // Signer is what gives a deploy the key of a sign-in.
 type Signer struct {
-	// Account asks the server who is signed in, and whether as a global admin.
-	Account func(context.Context) (name string, globalAdmin bool, err error)
+	// Account asks the server who is signed in, and gives the key of that same sign-in.
+	Account func(context.Context) (Account, error)
 	// Key gives a key that is good for five minutes more at least, and when it ends.
 	Key func(context.Context) (key string, ends time.Time, err error)
+}
+
+// Account is a key with who it is of.
+type Account struct {
+	Name        string
+	GlobalAdmin bool
+	Key         string
+	Ends        time.Time
 }
 
 // SignedIn is set by the program: signing in is not this package's.
@@ -61,15 +69,16 @@ func refusedAdmin(name string) error {
 	return fmt.Errorf(`%s is a global admin, whose key opens every environment, so the commands of a repository never get it: use "Deploy repo" on the page of the server (ploceus ui --cluster)`, name)
 }
 
-func askAccount() (string, error) {
-	name, admin, err := SignedIn.Account(context.Background())
+// askAccount gives the key for the commands of a repository, which is never that of a global admin.
+func askAccount() (Account, error) {
+	a, err := SignedIn.Account(context.Background())
 	if err != nil {
-		return "", fmt.Errorf("can't ask the server whether you are a global admin, so no command gets your key: %w", err)
+		return Account{}, fmt.Errorf("can't ask the server whether you are a global admin, so no command gets your key: %w", err)
 	}
-	if admin {
-		return "", refusedAdmin(name)
+	if a.GlobalAdmin {
+		return Account{}, refusedAdmin(a.Name)
 	}
-	return name, nil
+	return a, nil
 }
 
 // withToolboxKey gives k the key for the toolbox when it is the one of a sign-in, and nil else. source is the folder of
@@ -86,11 +95,6 @@ func withToolboxKey(k kube.Cluster, source string) (kube.Cluster, *toolboxKey, e
 		if holds(source, config.Home()) {
 			return k, nil, fmt.Errorf("%s holds the folder of your credentials, so the commands would get your session: move that folder with PLOCEUS_HOME", source)
 		}
-		name, err := askAccount()
-		if err != nil {
-			return k, nil, err
-		}
-		t.name = name
 	}
 	cluster, err := kube.OwnCluster(k)
 	if err != nil {
@@ -155,20 +159,32 @@ func (t *toolboxKey) watch() {
 	}
 }
 
+// next is the key of now. For the commands of a repository a new one comes with who it is of, from one reading of the
+// sign-in: somebody can have signed in as somebody else since the first.
+func (t *toolboxKey) next() (string, time.Time, error) {
+	if !t.ofRepository {
+		return SignedIn.Key(context.Background())
+	}
+	if t.key != "" {
+		if key, ends, err := SignedIn.Key(context.Background()); err != nil || key == t.key {
+			return key, ends, err
+		}
+	}
+	a, err := askAccount()
+	if t.name == "" { // the one that is announced
+		t.name = a.Name
+	}
+	return a.Key, a.Ends, err
+}
+
 // renew writes the key of now, when it isn't the one in the folder.
 func (t *toolboxKey) renew() (err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	defer func() { t.failed = err }()
-	key, ends, err := SignedIn.Key(context.Background())
+	key, ends, err := t.next()
 	if err != nil || key == t.key {
 		return err
-	}
-	// Somebody can have signed in as somebody else since the first.
-	if t.ofRepository && t.key != "" {
-		if _, err := askAccount(); err != nil {
-			return err
-		}
 	}
 	raw, err := json.Marshal(map[string]any{
 		"apiVersion": "v1", "kind": "Config", "current-context": "ploceus",

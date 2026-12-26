@@ -109,6 +109,8 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `session` | string |  |
 | `login` | string |  |
 | `seconds` | integer | how long the session lasts |
+| `cluster` | string | the address of the API server, as a laptop reaches it |
+| `authority` | string | the certificate of the authority of the API server, PEM |
 
 ### Key
 

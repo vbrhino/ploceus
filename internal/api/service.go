@@ -31,8 +31,11 @@ type Service struct {
 	Laptop Laptop // nil where there is no machine of a person: the server in the cluster
 	Audit  Log    // of the server; without one it changes nothing. A laptop writes none
 	// Of the server, which answers nobody without both: who may sign in, and how that is proved.
-	People  *people.Cache
-	Login   func() (login.Settings, error)
+	People *people.Cache
+	Login  func() (login.Settings, error)
+	// Cluster gives the address of the API server for laptops and the certificate of its authority, for a command line
+	// that signs in.
+	Cluster func() (address, authority string, err error)
 	signIns signIns
 	picks   atomic.Int32
 	picking sync.Map // the keys of who picks a team right now

@@ -75,6 +75,11 @@
       "additionalProperties": false,
       "properties": {"maxNodes": {"type": "integer", "minimum": 0}}
     },
+    "cluster": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"address": {"type": "string", "pattern": "^(https://[^/@?# ]+)?$"}}
+    },
     "network": {
       "type": "object",
       "additionalProperties": false,

@@ -1412,14 +1412,19 @@ function terminalQuestion() {
   if (asked?.at === location.hash && $("app").children[0] === asked.node) return; // a poll mustn't take a button away
   const { ns: challenge, key } = route(), [port, ...machine] = key.split("/");
   const valid = /^[A-Z2-7]{52}$/.test(challenge) && /^\d+$/.test(port) && port >= 1024 && port <= 65535;
+  // The person types the code of their own terminal: who sent them a link to another one can't be told it here.
+  const typed = el("input", { autocomplete: "off", spellcheck: false, "aria-label": "The code that your terminal shows" });
+  const wrong = el("p", { className: "why", role: "alert", hidden: true, textContent: "That isn't the code of this sign-in. Look at your terminal again; if you didn't just run ploceus login yourself, say no." });
   const yes = guarded(async () => {
+    wrong.hidden = typed.value.toUpperCase().replace(/[\s-]/g, "") === challenge.slice(0, 8);
+    if (!wrong.hidden) return;
     const { code } = await api("terminal", { challenge });
     // Only ever this machine, and never an address from the link: who made it would get the code.
     location.replace(`http://127.0.0.1:${Number(port)}/?code=${encodeURIComponent(code)}`);
   });
-  const question = () => [el("h2", { className: "shortcode", textContent: challenge.slice(0, 4) + "-" + challenge.slice(4, 8) }),
-    el("p", { textContent: `Does your terminal show this code? Only then give it your rights: it can do what you can for 12 hours. It says that it runs on ${machine.join("/")}, which isn't checked. If you didn't just run ploceus login yourself, say no.` }),
-    button("Yes, it shows this code", "", yes, { className: "primary" }), button("No", "", () => { location.hash = "#/"; })];
+  const question = () => [el("h2", { textContent: "Type the code of your terminal" }),
+    el("p", { textContent: `Only then does that terminal get your rights: it can do what you can for 12 hours. It says that it runs on ${machine.join("/")}, which isn't checked. If you didn't just run ploceus login yourself, say no.` }),
+    el("form", { onsubmit: yes }, typed, wrong, el("button", { type: "submit", className: "primary", textContent: "Yes, give it my rights" }), button("No", "", () => { location.hash = "#/"; }))];
   const node = el("main", { className: "page" }, el("div", { className: "empty" },
     valid ? question() : el("p", { textContent: "This isn't an address of ploceus login." })));
   for (const id of ["nshead", "actions"]) { $(id).replaceChildren(); delete $(id).dataset.stamp; }

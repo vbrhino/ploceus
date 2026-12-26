@@ -46,6 +46,7 @@ func signed(s *Service) *Service {
 	s.Login = func() (login.Settings, error) {
 		return login.Settings{Issuer: issuer, Address: "http://example.com"}, nil // the host of a request of httptest
 	}
+	s.Cluster = func() (string, string, error) { return "https://127.0.0.1:1", "CA", nil }
 	return s
 }
 

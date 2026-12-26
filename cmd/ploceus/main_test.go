@@ -82,7 +82,7 @@ func TestVersionNeedsNoConfig(t *testing.T) {
 func TestCredentialsAnswersKubectl(t *testing.T) {
 	dir := t.TempDir()
 	asked := time.Now().UTC().Add(-time.Minute)
-	sign := `{"session":"s","login":"bea","until":"` + asked.Add(time.Hour).Format(time.RFC3339) + `","key":"a-key","asked":"` + asked.Format(time.RFC3339) +
+	sign := `{"session":"s","login":"bea","cluster":"https://127.0.0.1:1","until":"` + asked.Add(time.Hour).Format(time.RFC3339) + `","key":"a-key","asked":"` + asked.Format(time.RFC3339) +
 		`","renew":"` + asked.Add(time.Hour).Format(time.RFC3339) + `"}`
 	for name, text := range map[string]string{"login.json": sign, "config.yaml": "repos: ["} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {

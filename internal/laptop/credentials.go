@@ -10,16 +10,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/people"
 )
 
 const (
@@ -42,7 +48,15 @@ type signedIn struct {
 	Key     string    `json:"key,omitempty"`
 	Asked   time.Time `json:"asked,omitzero"` // before the question for the key
 	Renew   time.Time `json:"renew,omitzero"`
+	// Server is the address that the session was made at; empty for a port-forward.
+	Server    string                     `json:"server,omitempty"`
+	Cluster   string                     `json:"cluster,omitempty"`   // the address of the API server
+	Authority string                     `json:"authority,omitempty"` // of the API server, PEM
+	Leaving   string                     `json:"leaving,omitempty"`   // the session while a logout asks the server to end it
+	more      map[string]json.RawMessage // the fields of a newer version, which stay at a change
 }
+
+var keptFields = []string{"session", "login", "until", "key", "asked", "renew", "server", "cluster", "authority", "leaving"}
 
 // good tells whether the key can be used. A clock that was put back makes it old, not one that is dead.
 func (s signedIn) good(now time.Time) bool {
@@ -94,8 +108,8 @@ func locked(dir string, do func() error) error {
 	return do()
 }
 
-// readLogin gives errNotSignedIn when there is no sign-in to read.
-func readLogin(dir string) (signedIn, error) {
+// readKept is what is in the file, whether it is a sign-in or not: without one it gives errNotSignedIn.
+func readKept(dir string) (signedIn, error) {
 	var s signedIn
 	raw, err := os.ReadFile(filepath.Join(dir, loginFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -104,25 +118,90 @@ func readLogin(dir string) (signedIn, error) {
 	if err != nil {
 		return s, err
 	}
-	if json.Unmarshal(raw, &s) != nil || s.Session == "" {
+	if json.Unmarshal(raw, &s) != nil || json.Unmarshal(raw, &s.more) != nil {
 		return signedIn{}, errNotSignedIn // nothing to use, and signing in writes it anew
+	}
+	for _, known := range keptFields {
+		delete(s.more, known)
 	}
 	return s, nil
 }
 
+// readLogin gives errNotSignedIn when there is no sign-in to use.
+func readLogin(dir string) (signedIn, error) {
+	s, err := readKept(dir)
+	if err == nil && (s.Session == "" || s.Cluster == "") {
+		return signedIn{}, errNotSignedIn
+	}
+	return s, err
+}
+
 func writeLogin(dir string, s signedIn) error {
 	raw, err := json.Marshal(s)
+	if err == nil && len(s.more) > 0 {
+		all := maps.Clone(s.more)
+		if err = json.Unmarshal(raw, &all); err == nil {
+			raw, err = json.Marshal(all)
+		}
+	}
 	if err != nil {
 		return err
 	}
 	return writeFile(dir, loginFile, raw)
 }
 
-// serverTunnel is a port-forward to the server, made by a kubectl of our own: only its port gets a secret.
+// parseServer is the one form of the address of the server that a person gives.
+func parseServer(address string) (string, error) {
+	// Without the address in it: it can hold a password.
+	refused := errors.New("the address of the server is https://host or https://host:port, or http:// for 127.0.0.1, localhost and names on .localhost; without a path, query, user or fragment")
+	normal, err := people.Issuer(address)
+	if err != nil || strings.Contains(address, "#") || strings.HasSuffix(strings.TrimRight(address, "/"), ":") {
+		return "", refused
+	}
+	u, err := url.Parse(normal)
+	if err != nil || u.Path != "" || u.Scheme == "http" && u.Hostname() != "127.0.0.1" && !localName(u.Hostname()) {
+		return "", refused
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "", refused
+		}
+	}
+	return normal, nil
+}
+
+func localName(host string) bool {
+	host = strings.ToLower(host)
+	return host == "localhost" || strings.HasSuffix(host, ".localhost")
+}
+
+// dialHere connects to localhost and the names under it without asking DNS, which could name another machine.
+func dialHere(ctx context.Context, network, address string) (net.Conn, error) {
+	if host, port, err := net.SplitHostPort(address); err == nil && localName(host) {
+		address = net.JoinHostPort("127.0.0.1", port)
+	}
+	return (&net.Dialer{}).DialContext(ctx, network, address)
+}
+
+// serverTunnel is the way to the server: its address, or a port-forward made by a kubectl of our own, whose port alone
+// gets a secret.
 type serverTunnel struct {
 	address string
 	ended   chan struct{}
 	close   func()
+}
+
+// reachServer goes to the address of a sign-in, and without one forwards a port: the two never stand in for each other.
+func reachServer(ctx context.Context, server, port string) (*serverTunnel, error) {
+	if server != "" {
+		return &serverTunnel{address: server, close: func() {}}, nil
+	}
+	forward, err := openTunnel(ctx, port)
+	if err != nil {
+		return nil, err
+	}
+	forward.address = "http://" + forward.address
+	return forward, nil
 }
 
 // openTunnel forwards a port of 127.0.0.1, any free one when port is empty. It ends with ctx, and with this program.
@@ -193,14 +272,15 @@ type refused struct {
 
 func (r refused) Error() string { return r.said }
 
-// toServer takes no proxy and follows no redirect: a secret goes to the port that was forwarded and nowhere else.
+// toServer takes no proxy and follows no redirect: a secret goes to the address that was asked and nowhere else. A
+// certificate is always checked.
 var toServer = &http.Client{
 	Timeout:       keyWait,
-	Transport:     &http.Transport{},
+	Transport:     &http.Transport{DialContext: dialHere},
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-// post asks the server at a forwarded address, and reads its answer into.
+// post asks the server, and reads its answer into.
 func post(ctx context.Context, address, path, session string, body, into any) error {
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -236,7 +316,7 @@ func ask(ctx context.Context, method, address, path, session string, raw []byte,
 var busyWaits = []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
 
 func askOnce(ctx context.Context, method, address, path, session string, raw []byte, into any) error {
-	req, err := http.NewRequestWithContext(ctx, method, "http://"+address+"/api/"+path, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, method, address+"/api/"+path, bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
@@ -244,14 +324,21 @@ func askOnce(ctx context.Context, method, address, path, session string, raw []b
 	if session != "" {
 		req.Header.Set("Authorization", "Bearer "+session)
 	}
+	// What was sent is not for the output, also when whoever answers sends it back.
+	sent := map[string]string{}
+	_ = json.Unmarshal(raw, &sent)
+	secrets := append(slices.Collect(maps.Values(sent)), session)
 	res, err := toServer.Do(req)
 	if err != nil {
+		if veil(err.Error(), secrets...) != err.Error() {
+			err = errors.New(veil(err.Error(), secrets...))
+		}
 		return fmt.Errorf("can't reach the server: %w", err)
 	}
 	defer res.Body.Close()
 	answer, err := io.ReadAll(io.LimitReader(res.Body, 1<<16))
 	if res.StatusCode != http.StatusOK {
-		return refused{res.StatusCode, kube.OneLine(strings.TrimSpace(string(answer)), 300)}
+		return refused{res.StatusCode, kube.OneLine(veil(strings.TrimSpace(string(answer)), secrets...), 300)}
 	}
 	if err == nil {
 		err = json.Unmarshal(answer, into)
@@ -260,6 +347,24 @@ func askOnce(ctx context.Context, method, address, path, session string, raw []b
 		return errors.New("the answer of the server can't be read") // never with the answer: it holds a secret
 	}
 	return nil
+}
+
+// veil gives nothing of words that hold one of these secrets.
+func veil(said string, secrets ...string) string {
+	for _, secret := range secrets {
+		if len(secret) >= 8 && strings.Contains(said, secret) {
+			return "an answer that isn't shown, as it holds what was sent"
+		}
+	}
+	return said
+}
+
+// forgetSession drops a session that is over. An address stays, to sign in at again.
+func forgetSession(dir string, s signedIn) error {
+	if s.Server == "" {
+		return os.Remove(filepath.Join(dir, loginFile))
+	}
+	return writeLogin(dir, signedIn{Login: s.Login, Server: s.Server, more: s.more})
 }
 
 // currentKey is the sign-in with a key that is good. The kept one is used as long as it is; with renew, or once it
@@ -276,7 +381,7 @@ func currentKey(ctx context.Context, dir string, renew bool, now func() time.Tim
 		}
 		ctx, cancel := context.WithTimeout(ctx, keyWait)
 		defer cancel()
-		forward, err := openTunnel(ctx, "")
+		forward, err := reachServer(ctx, s.Server, "")
 		if err != nil {
 			return err
 		}
@@ -289,7 +394,7 @@ func currentKey(ctx context.Context, dir string, renew bool, now func() time.Tim
 		err = post(ctx, forward.address, "key", s.Session, struct{}{}, &answer)
 		var no refused
 		if errors.As(err, &no) && no.status == http.StatusUnauthorized {
-			if err := os.Remove(filepath.Join(dir, loginFile)); err != nil {
+			if err := forgetSession(dir, s); err != nil {
 				return err
 			}
 			return errSessionOver
@@ -316,24 +421,35 @@ func Key(ctx context.Context, now func() time.Time) (string, time.Time, error) {
 	return s.Key, s.Renew.Add(keyMargin), nil
 }
 
-// Account asks the server who is signed in, and whether as a global admin.
-func Account(ctx context.Context, now func() time.Time) (name string, globalAdmin bool, err error) {
+// Who is the key of the sign-in and who it is of.
+type Who struct {
+	Name        string
+	GlobalAdmin bool
+	Key         string
+	Ends        time.Time
+}
+
+// Account asks the server who is signed in, and whether as a global admin, and gives the key of that same sign-in.
+func Account(ctx context.Context, now func() time.Time) (Who, error) {
 	dir, err := filepath.Abs(config.Home())
 	if err != nil {
-		return "", false, err
+		return Who{}, err
 	}
 	s, err := readLogin(dir)
 	if err != nil {
-		return "", false, err
+		return Who{}, err
 	}
 	if !now().Before(s.Until) {
-		return "", false, errSessionOver
+		return Who{}, errSessionOver
+	}
+	if s, err = currentKey(ctx, dir, false, now); err != nil {
+		return Who{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, keyWait)
 	defer cancel()
-	forward, err := openTunnel(ctx, "")
+	forward, err := reachServer(ctx, s.Server, "")
 	if err != nil {
-		return "", false, err
+		return Who{}, err
 	}
 	defer forward.close()
 	var answer struct {
@@ -344,14 +460,18 @@ func Account(ctx context.Context, now func() time.Time) (name string, globalAdmi
 	var no refused
 	switch {
 	case errors.As(err, &no) && no.status == http.StatusUnauthorized:
-		return "", false, errSessionOver
+		return Who{}, errSessionOver
 	case err != nil:
-		return "", false, err
+		return Who{}, err
 	// "admin" is left out of who is none, so an answer that says nothing would read as no.
 	case answer.Login == "" || answer.State != "":
-		return "", false, errors.New("the server doesn't say that you are let in")
+		return Who{}, errors.New("the server doesn't say that you are let in")
 	}
-	return answer.Login, answer.Admin, nil
+	// Who was asked about has to be whose key this is.
+	if again, err := readLogin(dir); err != nil || again.Session != s.Session {
+		return Who{}, errors.New("your sign-in changed meanwhile; try again")
+	}
+	return Who{answer.Login, answer.Admin, s.Key, s.Renew.Add(keyMargin)}, nil
 }
 
 // Credentials is what kubectl runs for a key: an ExecCredential on out, and nothing else there.

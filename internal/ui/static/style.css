@@ -59,7 +59,7 @@ input::placeholder{color:var(--soft)}
 .run.bad summary::before{background:var(--bad);color:#2B0903}.run.wait summary::before{background:var(--wait);color:#071A38}
 .run summary b{font-weight:500;min-width:0;overflow-wrap:anywhere}.run summary time{margin-left:auto;color:var(--soft);font-size:13px;white-space:nowrap}
 .run pre{margin:0 0 10px;padding:10px 14px;background:var(--ground);border-radius:9px;font:13px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:#DDD5C6}
-.empty{margin:auto;padding:40px 24px;text-align:center;color:var(--soft);display:grid;gap:14px;justify-items:center;max-width:46ch}.empty h2{color:var(--text)}.empty .shortcode{font:700 2.4rem/1.2 monospace;letter-spacing:.12em}
+.empty{margin:auto;padding:40px 24px;text-align:center;color:var(--soft);display:grid;gap:14px;justify-items:center;max-width:46ch}.empty h2{color:var(--text)}.empty form{display:grid;gap:14px;justify-items:center}.empty form input{width:14ch;font:700 1.6rem/1.6 monospace;letter-spacing:.12em;text-align:center;text-transform:uppercase}
 /* panels that slide over the environment */
 #app{grid-area:2/1;min-width:0;min-height:0}
 #scrim{grid-area:2/1;z-index:3;background:rgba(8,6,3,.6);opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s}.panel #scrim{opacity:1;visibility:visible}

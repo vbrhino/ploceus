@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
 	"github.com/vbrhino/ploceus/internal/lease"
@@ -803,18 +804,22 @@ func TestReplaceRefusesBeforeItChangesAnything(t *testing.T) {
 	defer taken.Close()
 	f.add("Deployment", "worker", `{"metadata":{"generation":1},"spec":{"replicas":0},"status":{}}`)
 	sh := []string{"sh"}
+	page := freePort(t)
+	keep(t, config.Home(), signedIn{Session: "s", Server: "http://127.0.0.1:" + strconv.Itoa(page)})
 	for name, c := range map[string]struct {
 		workload string
 		command  []string // none: an IDE starts the program
 		ports    map[int]int
 		says     string
 	}{
-		"infra":             {"db", sh, nil, "is infra"},
-		"unknown":           {"nope", sh, nil, "choose one of"},
-		"a long name":       {strings.Repeat("a", 60), sh, nil, "too long"},
-		"no such command":   {"shop", []string{"no-such-command"}, nil, "not found"},
-		"a port in use":     {"shop", sh, map[int]int{8080: taken.Addr().(*net.TCPAddr).Port}, "in use"},
-		"a port it has not": {"shop", sh, map[int]int{8080: freePort(t), 9999: 1}, "no port 9999"},
+		"infra":           {"db", sh, nil, "is infra"},
+		"unknown":         {"nope", sh, nil, "choose one of"},
+		"a long name":     {strings.Repeat("a", 60), sh, nil, "too long"},
+		"no such command": {"shop", []string{"no-such-command"}, nil, "not found"},
+		// Catches: a program in the place of a service on the port of the page, which reads the session from the browser.
+		"the port of the page": {"shop", sh, map[int]int{8080: page}, "the port of the address of the server"},
+		"a port in use":        {"shop", sh, map[int]int{8080: taken.Addr().(*net.TCPAddr).Port}, "in use"},
+		"a port it has not":    {"shop", sh, map[int]int{8080: freePort(t), 9999: 1}, "no port 9999"},
 		// Catches: a session whose connection belongs to another process, so it can't be cut.
 		"already connected": {"shop", nil, nil, "is connected by process"},
 		// Catches: a session that can never see its program end.

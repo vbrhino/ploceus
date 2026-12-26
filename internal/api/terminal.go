@@ -38,12 +38,24 @@ type inRedeem struct {
 	Secret string `json:"secret" doc:"of the command that asked"`
 }
 
-// Terminal is the session of a command line.
+// Terminal is the session of a command line, and the cluster where its keys count.
 type Terminal struct {
-	Session string `json:"session"`
-	Login   string `json:"login"`
-	Seconds int    `json:"seconds" doc:"how long the session lasts"`
+	Session   string `json:"session"`
+	Login     string `json:"login"`
+	Seconds   int    `json:"seconds" doc:"how long the session lasts"`
+	Cluster   string `json:"cluster" doc:"the address of the API server, as a laptop reaches it"`
+	Authority string `json:"authority" doc:"the certificate of the authority of the API server, PEM"`
 }
+
+// Untold is why a command line can't be told the cluster: a sentence for who asks, and what is for the output.
+type Untold struct {
+	Said string
+	Why  error
+}
+
+func (u Untold) Error() string { return u.Said }
+
+func (u Untold) Unwrap() error { return u.Why }
 
 // Key is for Kubernetes.
 type Key struct {
@@ -79,13 +91,21 @@ func (s *Service) redeem(ctx context.Context, in inRedeem) (Terminal, error) {
 	if _, err := s.directory(); err != nil {
 		return Terminal{}, err
 	}
+	// Before the code is used: without them the session is of no use, and the code stays good.
+	cluster, authority, err := s.Cluster()
+	if err != nil {
+		if why := errors.Unwrap(err); why != nil {
+			s.repeating("a command line can't be told the cluster", why) // anybody can cause it
+		}
+		return Terminal{}, Problem{http.StatusServiceUnavailable, err.Error()}
+	}
 	token, login, seconds, err := s.People.Redeem(ctx, settings.Issuer, in.Code, in.Secret, time.Now())
 	if err != nil {
 		return Terminal{}, terminalProblem(settings.Issuer, "the sign-in can't be written down", err)
 	}
 	key, _, _ := strings.Cut(token, ".")
 	s.note("terminal", "done", login, key)
-	return Terminal{token, login, seconds}, nil
+	return Terminal{token, login, seconds, cluster, authority}, nil
 }
 
 // issueKey writes no line per key: kubectl asks for one every hour.

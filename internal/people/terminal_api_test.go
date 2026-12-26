@@ -4,12 +4,14 @@ package people_test
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/vbrhino/ploceus/internal/api"
 	"github.com/vbrhino/ploceus/internal/people"
 )
 
@@ -118,7 +120,7 @@ func TestACommandLineSignsIn(t *testing.T) {
 		}
 		status, body, got := at.redeem(code, secretOfTheCommand)
 		session = got
-		if status != 200 || body != `{"session":"`+session+`","login":"bob","seconds":43200}` {
+		if status != 200 || body != `{"session":"`+session+`","login":"bob","seconds":43200,"cluster":"https://127.0.0.1:16443","authority":"CA"}` {
 			t.Fatal(status, body)
 		}
 		if status, body, _ := at.grant(session); status != 403 || body != "say yes on the page, in a browser" {
@@ -150,6 +152,36 @@ func TestACommandLineSignsIn(t *testing.T) {
 		if strings.Contains(log+printed, mark[:min(len(mark), 30)]) { // the log cuts long values
 			t.Error("in the log:", mark, log, printed)
 		}
+	}
+}
+
+// Catches: a code that is used up by a server that can't say where the cluster is, so that the person has to start anew.
+func TestACodeStaysGoodWithoutTheCluster(t *testing.T) {
+	at := bobAt(t)
+	_, _, code := at.grant(at.page)
+	at.missing = errors.New("MARK: no address")
+	if status, body, _ := at.redeem(code, secretOfTheCommand); status != 503 || body != "MARK: no address" || len(at.state().Accounts) != 0 {
+		t.Fatal(status, body)
+	}
+	at.missing = nil
+	if status, body, session := at.redeem(code, secretOfTheCommand); status != 200 || session == "" {
+		t.Error("the code is gone", status, body)
+	}
+}
+
+// Catches: a stranger who fills the output of a server that can't read its authority.
+func TestAStrangerCantFillTheOutputWithTheCluster(t *testing.T) {
+	at := bobAt(t)
+	at.missing = api.Untold{Said: "the server can't say", Why: errors.New("MARK: no file")}
+	printed := stderr(t, func() {
+		for range 15 {
+			if status, body, _ := at.redeem("made.up", secretOfTheCommand); status != 503 || body != "the server can't say" {
+				t.Fatal(status, body)
+			}
+		}
+	})
+	if n := strings.Count(printed, "MARK: no file"); n != 10 {
+		t.Error(n, printed)
 	}
 }
 

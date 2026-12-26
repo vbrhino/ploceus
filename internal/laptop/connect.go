@@ -1,6 +1,7 @@
 package laptop
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/base64"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -197,6 +199,27 @@ func isFree(port int) bool {
 	return true
 }
 
+// pagePorts are those of the address of the page of the server, that of the settings and a kept one on this machine: a
+// service of an environment there could read the session from the browser.
+func pagePorts() map[int]bool {
+	ports := map[int]bool{}
+	add := func(port string) {
+		if n, err := strconv.Atoi(port); err == nil {
+			ports[n] = true
+		}
+	}
+	add(cmp.Or(strings.TrimPrefix(config.HTTPPort, ":"), "80"))
+	kept, err := readKept(config.Home())
+	if err != nil || kept.Server == "" {
+		return ports
+	}
+	if u, err := url.Parse(kept.Server); err == nil && (localName(u.Hostname()) || net.ParseIP(u.Hostname()).IsLoopback()) {
+		fallback := map[string]string{"http": "80", "https": "443"}[u.Scheme]
+		add(cmp.Or(u.Port(), fallback))
+	}
+	return ports
+}
+
 // assign gives every service port a port on localhost, keeping earlier choices that are still possible.
 func assign(all []endpoint, before map[string]int, free func(int) bool) map[string]int {
 	ports, taken := map[string]int{}, map[int]bool{localPort: true, uiPort: true, clusterUIPort: true}
@@ -235,6 +258,7 @@ type forwarder struct {
 	here  map[string]int // like ports, for services that a command on this machine answers itself
 	log   io.Writer
 	on    map[string]*tunnel
+	page  map[int]bool // never a port of a service
 }
 
 type tunnel struct {
@@ -337,7 +361,7 @@ func (f *forwarder) refresh(ctx context.Context, all *[]endpoint, c *Connection)
 		for _, port := range f.ports {
 			mine[port] = true
 		}
-		f.ports = assign(latest, f.ports, func(p int) bool { return !uses(f.here, p) && (mine[p] || isFree(p)) })
+		f.ports = assign(latest, f.ports, func(p int) bool { return !f.page[p] && !uses(f.here, p) && (mine[p] || isFree(p)) })
 		if err := (Connection{PID: c.PID, Ports: f.ports}).write(f.NS); err != nil {
 			return err
 		}
@@ -383,13 +407,14 @@ func Open(k kube.Cluster, ctx context.Context, out io.Writer, here map[string]in
 		return Connection{}, nil, err
 	}
 	all = elsewhere(all, here)
-	free := func(p int) bool { return !uses(here, p) && isFree(p) }
+	page := pagePorts()
+	free := func(p int) bool { return !page[p] && !uses(here, p) && isFree(p) }
 	c := Connection{PID: os.Getpid(), Ports: assign(all, ReadConnection(k.NS).Ports, free)}
 	// Closing has to take the connection away at once, so cancel ends every port-forward and every call that runs.
 	ctx, cancel := context.WithCancel(ctx)
 	following := k
 	following.Context = ctx
-	f := &forwarder{Cluster: following, ports: c.Ports, here: here, log: out, on: map[string]*tunnel{}}
+	f := &forwarder{Cluster: following, ports: c.Ports, here: here, log: out, on: map[string]*tunnel{}, page: page}
 	for i := range all {
 		all[i].Context = ctx
 	}

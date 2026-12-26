@@ -66,6 +66,8 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 14. **A key of a repository is a file in one container.** The server never reads it, and the container that mounts it ends before anything of the repository runs.
 15. **One lock for the people, and one way to it.** `people.Change` and `people.Hold` take it, each told who it is for: `people.For` a person who has written nothing yet, `people.Begun` one who has, `people.Itself` a loop of the server. Only the first can be refused, so a request never passes itself off as the others, and what takes something away adds `First`. A test reads the code for another way to the lock. [How it works](how-it-works.md) says who waits for whom.
 
+16. **What Ploceus keeps outlives an upgrade.** A new setting is a new field with a default, and an absent one means what was so before the field. A field never changes its meaning or name. A field that this version doesn't know breaks no reading and stays at a change; when it is about who may do what, the safe side counts and the page says why. Flat and readable with `kubectl get -o yaml`, no JSON in new JSON. One object, one owner; what can be derived isn't kept. A file that a person writes may stay strict about typing errors.
+
 ## Tests
 
 | | Proves |

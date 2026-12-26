@@ -70,7 +70,7 @@ func installedOpenID(t *testing.T, subject, tenant string) *openIDInstallation {
 	log := &ringed{Log: audit.New(in.out)}
 	in.ring = log
 	in.service = func() *api.Service {
-		return &api.Service{Audit: log, People: &people.Cache{K: k}, Login: func() (login.Settings, error) {
+		return &api.Service{Audit: log, People: &people.Cache{K: k}, Cluster: ownCluster, Login: func() (login.Settings, error) {
 			return login.Read(filepath.Join(dir, "login.yaml"), filepath.Join(dir, "client-secret"))
 		}}
 	}

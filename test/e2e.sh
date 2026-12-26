@@ -22,7 +22,7 @@ apps   ui         35 beside
 apps   mcp        31 beside
 apps   registry    9 beside
 apps   fetch       6 first
-people people     44 turn
+people people     46 turn
 people teams      34 turn
 server operate    51 turn
 rights rights     20 turn
@@ -1457,8 +1457,8 @@ people() {
   local hal=73$R hals lport lpid lout=$T/login-$R.log address challenge secret="secret-$R-of-e2e" own tsession code other twice kkey account
   hals=$(session "hal-$R" "$hal"); decision approve "$hals" "hal-$R" >/dev/null; account=person-${hals%%.*}
   signin; local ended=$?
-  is "login shows the code of its address, and after yes of the page it names who signed in" \
-    "$ended $(grep -c "shows the code ${challenge:0:4}-${challenge:4:4}:" "$lout") $(grep -c "^signed in as hal-$R until " "$lout")" "0 1 1"
+  is "login prints the code of its address, and after yes of the page it names who signed in" \
+    "$ended $(grep -c "^Type this code in the browser: ${challenge:0:4}-${challenge:4:4}\$" "$lout") $(grep -c "^signed in as hal-$R until " "$lout")" "0 1 1"
   challenge=$(python3 -c 'import base64,hashlib,sys;print(base64.b32encode(hashlib.sha256(sys.argv[1].encode()).digest()).decode().rstrip("="))' "$secret")
   code=$(grant "$challenge")
   other=$(trade "$code" "another-$secret"); tsession=$(trade "$code" "$secret"); twice=$(trade "$code" "$secret")
@@ -1492,6 +1492,19 @@ people() {
   local last before; last=$(jq -r .session "$home/login.json"); kkey=$(keyed); before="$(as_of "$last" me) $(ended_key "$kkey")"
   PLOCEUS_HOME=$home $P logout > "$lout" 2>&1 || bad "logout: $(cat "$lout")"
   until_is "after a logout its session is over and its key ends" "echo \"$before \$(as_of $last me) \$(ended_key $kkey)\"" "200 0 401 1" 60
+  # With only the address, and a folder without anything: alice, who may change every environment.
+  local alone=$T/alone-$R; rm -rf "$alone"; mkdir -p "$alone"
+  PLOCEUS_HOME=$alone $P login --no-browser "$base" > "$lout" 2>&1 & lpid=$!
+  until_is "" "grep -c '^http://' $lout" 1 60 >/dev/null
+  address=$(grep '^http://' "$lout"); challenge=$(cut -d/ -f6 <<<"$address")
+  curl -s -o /dev/null "http://127.0.0.1:$(cut -d/ -f7 <<<"$address")/?code=$(hals=$token grant "$challenge")"
+  wait $lpid; ended=$?
+  until_is "" "kubectl --kubeconfig $alone/login_key.yaml -n $ns get pods >/dev/null 2>&1 && echo read" read 60 >/dev/null
+  is "login with only the address signs in, and kubectl with its file reads an environment" \
+    "$ended $(kubectl --kubeconfig "$alone/login_key.yaml" -n "$ns" get pods >/dev/null 2>&1 && echo read)" "0 read"
+  last=$(jq -r .session "$alone/login.json"); before=$(as_of "$last" me)
+  PLOCEUS_HOME=$alone $P logout > "$lout" 2>&1 || bad "logout: $(cat "$lout")"
+  is "and logout ends it" "$before $(as_of "$last" me) $([ -e "$alone/login.json" ] || echo gone)" "200 401 gone"
   signin || bad "the second login"
   last=$(jq -r .session "$home/login.json"); kkey=$(keyed)
   before=$(ended_key "$kkey")

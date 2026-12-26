@@ -147,6 +147,7 @@ type replacement struct {
 	local   map[int]int    // port in the cluster -> port here
 	here    map[string]int // "shop:80" -> port here
 	byHand  bool           // somebody else starts the program, so ploceus can't stop it
+	page    map[int]bool   // the program doesn't listen there
 
 	mu      sync.Mutex
 	renewed renewal // when the last successful renewal was sent
@@ -241,6 +242,7 @@ func prepareReplace(k kube.Cluster, out io.Writer, name string, command []string
 	if r.byHand && len(r.listen) == 0 {
 		return nil, fmt.Errorf("%s has no TCP port; ploceus can't see when your program ends. Use -- <command>", name)
 	}
+	r.page = pagePorts()
 	return r, r.assignPorts(services.Items, moved, isFree)
 }
 
@@ -251,6 +253,9 @@ func (r *replacement) assignPorts(services []service, moved map[int]int, free fu
 		to := cmp.Or(moved[p.ContainerPort], p.ContainerPort)
 		if taken[to] {
 			return fmt.Errorf("two ports of %s lead to localhost:%d; use --port to separate them", r.Name, to)
+		}
+		if r.page[to] {
+			return fmt.Errorf("your program can't listen on localhost:%d, the port of the address of the server; use --port %d:<another port>", to, p.ContainerPort)
 		}
 		if !free(to) {
 			return fmt.Errorf("your program has to listen on localhost:%d, but that is in use or not allowed; end what uses it (ploceus connect?) or use --port %d:<another port>", to, p.ContainerPort)

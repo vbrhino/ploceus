@@ -3,6 +3,7 @@ package laptop
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,6 +47,9 @@ func playForLogin() {
 		if len(os.Args) > 1 && os.Args[1] == "credentials" {
 			exit(Credentials(os.Stdout, time.Now))
 		}
+		if len(os.Args) > 1 && os.Args[1] == "logout" {
+			exit(Logout(os.Stdout))
+		}
 		return
 	}
 	args := strings.Join(os.Args[1:], " ")
@@ -79,6 +83,9 @@ func playForLogin() {
 	os.Exit(0)
 }
 
+// theCluster is not the one that the fake kubectl names, so a kubeconfig says where it got it from.
+const theCluster = "https://127.0.0.1:2"
+
 // stubServer is what the command line asks of the server.
 type stubServer struct {
 	mu        sync.Mutex
@@ -94,13 +101,26 @@ type stubServer struct {
 	held      chan struct{}
 	busy      int    // so many questions are answered with 429 first
 	me        string // what it says of who asks
+	cluster   string // of a sign-in, when not the usual one
+	echo      bool   // refuse with what was sent
+	hosts     []string
+	during    func() // while it is asked who asks
+	bare      bool   // a sign-in without the authority
+	name      string // of a sign-in, when not the usual one
 }
 
 func (s *stubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	path := strings.TrimPrefix(r.URL.Path, "/api/")
 	s.asked = append(s.asked, strings.TrimSpace(path+" "+r.Header.Get("Authorization")))
-	status, hold := s.status[path], s.hold
+	status, hold, redirect := s.status[path], s.hold, s.redirect
+	s.hosts = append(s.hosts, r.Host)
+	if s.echo {
+		body, _ := io.ReadAll(r.Body)
+		s.mu.Unlock()
+		http.Error(w, "you sent "+r.Header.Get("Authorization")+" "+string(body), http.StatusForbidden)
+		return
+	}
 	if s.busy > 0 {
 		s.busy, status = s.busy-1, http.StatusTooManyRequests
 	}
@@ -113,8 +133,8 @@ func (s *stubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing header", http.StatusForbidden)
 		return
 	}
-	if s.redirect != "" {
-		http.Redirect(w, r, s.redirect, http.StatusTemporaryRedirect)
+	if redirect != "" {
+		http.Redirect(w, r, redirect, http.StatusTemporaryRedirect)
 		return
 	}
 	if status != 0 {
@@ -127,6 +147,9 @@ func (s *stubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	switch path {
 	case "me":
+		if s.during != nil {
+			s.during()
+		}
 		fmt.Fprint(w, s.me)
 	case "terminal/session":
 		if hold := s.holdCode; hold != nil {
@@ -139,7 +162,15 @@ func (s *stubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "this code is no longer good", http.StatusForbidden)
 			return
 		}
-		fmt.Fprint(w, `{"session":"SESSION-MARK","login":"bea","seconds":43200}`)
+		cluster := cmp.Or(s.cluster, theCluster)
+		if cluster == "-" {
+			cluster = ""
+		}
+		authority := "CA"
+		if s.bare {
+			authority = ""
+		}
+		fmt.Fprintf(w, `{"session":"SESSION-MARK","login":%q,"seconds":43200,"cluster":%q,"authority":%q}`, cmp.Or(s.name, "bea"), cluster, authority)
 	case "key":
 		s.keys++
 		if hold != nil {
@@ -164,6 +195,13 @@ func (s *stubServer) got() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return strings.Join(s.asked, ",")
+}
+
+// set changes the server while it can be asked.
+func (s *stubServer) set(change func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	change()
 }
 
 // lines is output that is read while it is written.
@@ -228,6 +266,7 @@ func freeAddr(t *testing.T) string {
 // keep writes a sign-in as `ploceus login` leaves it.
 func keep(t *testing.T, dir string, s signedIn) {
 	t.Helper()
+	s.Cluster, s.Authority = cmp.Or(s.Cluster, theCluster), cmp.Or(s.Authority, "CA")
 	if err := writeLogin(dir, s); err != nil {
 		t.Fatal(err)
 	}
@@ -253,8 +292,13 @@ type waiting struct {
 
 func login(t *testing.T, server *stubServer, addr string, noBrowser bool) waiting {
 	t.Helper()
+	return loginAt(t, server, "", addr, noBrowser)
+}
+
+func loginAt(t *testing.T, server *stubServer, address, addr string, noBrowser bool) waiting {
+	t.Helper()
 	w := waiting{out: &lines{}, ended: make(chan error, 1)}
-	go func() { w.ended <- Login(w.out, addr, noBrowser, time.Now) }()
+	go func() { w.ended <- Login(w.out, address, addr, noBrowser, time.Now) }()
 	for end := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		said := w.out.String()
 		if i := strings.Index(said, "http://"); i >= 0 && strings.Contains(said[i:], "\n") {
@@ -324,7 +368,7 @@ func TestTheTerminalWaitsForItsOwnCode(t *testing.T) {
 	server, dir, noted := loginWorld(t)
 	addr := freeAddr(t)
 	w := login(t, server, addr, false)
-	if w.page.Host != addr || !strings.Contains(w.out.String(), "shows the code "+w.code+":") {
+	if w.page.Host != addr || !strings.Contains(w.out.String(), "Type this code in the browser: "+w.code+"\n") {
 		t.Error(w.out.String())
 	}
 	for name, c := range map[string]struct{ url, host string }{
@@ -381,7 +425,7 @@ func TestTheTerminalWaitsForItsOwnCode(t *testing.T) {
 	self, _ := os.Executable()
 	run := k.Users[0].User.Exec
 	if run.APIVersion != "client.authentication.k8s.io/v1" || run.Command != self || fmt.Sprint(run.Args, run.Env) != "[credentials] [{PLOCEUS_HOME "+dir+"}]" ||
-		run.InteractiveMode != "Never" || k.Users[0].User.Token != "" || k.Clusters[0].Cluster["certificate-authority-data"] != "Q0E=" || strings.Contains(string(raw), "MARK") {
+		run.InteractiveMode != "Never" || k.Users[0].User.Token != "" || k.Clusters[0].Cluster["certificate-authority-data"] != "Q0E=" || k.Clusters[0].Cluster["server"] != theCluster || strings.Contains(string(raw), "MARK") {
 		t.Error(string(raw))
 	}
 	if s := kept(t, dir); s.Session != "SESSION-MARK" || s.Key != "KEY-1" || s.Renew.Sub(s.Asked) != 55*time.Minute || strings.Contains(w.out.String(), "MARK") {
@@ -396,12 +440,12 @@ func TestTheTerminalWaitsForItsOwnCode(t *testing.T) {
 
 	// A session that still works gives a new key, without a browser.
 	out := &lines{}
-	if err := Login(out, addr, true, time.Now); err != nil || !strings.Contains(out.String(), "signed in as bea until ") || kept(t, dir).Key != "KEY-2" {
+	if err := Login(out, "", addr, true, time.Now); err != nil || !strings.Contains(out.String(), "signed in as bea until ") || kept(t, dir).Key != "KEY-2" {
 		t.Error(err, out.String())
 	}
 	// Not one that the server can't be asked about: that is no reason to sign in again.
 	server.status["key"] = 503
-	if err := Login(out, addr, true, time.Now); err == nil || err.Error() != "MARK said no" || kept(t, dir).Session != "SESSION-MARK" {
+	if err := Login(out, "", addr, true, time.Now); err == nil || err.Error() != "MARK said no" || kept(t, dir).Session != "SESSION-MARK" {
 		t.Error(err, out.String())
 	}
 }
@@ -420,7 +464,7 @@ func TestTheExportLineIsQuoted(t *testing.T) {
 	keep(t, odd, signedIn{Session: "s", Login: "bea", Until: time.Now().Add(time.Hour)})
 	out := &lines{}
 	want := "export KUBECONFIG='" + dir + `/my state'\''s/login_key.yaml'` + "\n"
-	if err := Login(out, freeAddr(t), true, time.Now); err != nil || !strings.HasSuffix(out.String(), want) {
+	if err := Login(out, "", freeAddr(t), true, time.Now); err != nil || !strings.HasSuffix(out.String(), want) {
 		t.Error(err, out.String())
 	}
 }
@@ -551,7 +595,7 @@ func TestCredentialsWithoutASession(t *testing.T) {
 	}
 	says("can't reach the server: MARK is down")
 	login := &lines{}
-	if err := Login(login, freeAddr(t), true, time.Now); err == nil || err.Error() != "can't reach the server: MARK is down" || login.String() != "" {
+	if err := Login(login, "", freeAddr(t), true, time.Now); err == nil || err.Error() != "can't reach the server: MARK is down" || login.String() != "" {
 		t.Error("login", err, login.String())
 	}
 	if err := os.Remove(forward); err != nil {
@@ -656,8 +700,8 @@ func TestALogoutDuringARenewal(t *testing.T) {
 	}
 	<-server.held
 	lockedByAnother("the logout")
-	if _, err := os.Stat(filepath.Join(dir, loginFile)); !os.IsNotExist(err) {
-		t.Error("the sign-in is there while the server is asked", err)
+	if _, err := readLogin(dir); !errors.Is(err, errNotSignedIn) {
+		t.Error("the sign-in counts while the server is asked", err)
 	}
 	close(server.holdEnd)
 	if err := <-out; err != nil {
@@ -697,7 +741,7 @@ func TestNobodySaysYes(t *testing.T) {
 	was := loginWait
 	t.Cleanup(func() { loginWait = was })
 	loginWait = time.Millisecond
-	if err := Login(&lines{}, freeAddr(t), true, time.Now); err == nil || err.Error() != "nobody said yes in the browser; run ploceus login again" {
+	if err := Login(&lines{}, "", freeAddr(t), true, time.Now); err == nil || err.Error() != "nobody said yes in the browser; run ploceus login again" {
 		t.Error(err)
 	}
 }
@@ -749,7 +793,7 @@ func TestThePageIsOnThisMachine(t *testing.T) {
 	loginWait = time.Second // what isn't refused at once ends too
 	for _, addr := range []string{"10.0.0.1:18091", "localhost:18091", "127.0.0.1"} {
 		out := &lines{}
-		if err := Login(out, addr, false, time.Now); err == nil || !strings.Contains(err.Error(), "127.0.0.1") || out.String() != "" {
+		if err := Login(out, "", addr, false, time.Now); err == nil || !strings.Contains(err.Error(), "127.0.0.1") || out.String() != "" {
 			t.Error(addr, err, out.String())
 		}
 	}
@@ -788,7 +832,7 @@ func TestAnAddressThatCantBeOpened(t *testing.T) {
 	t.Cleanup(func() { loginWait = was })
 	loginWait = time.Second // what isn't refused at once ends too
 	out := &lines{}
-	if err := Login(out, "127.0.0.1:180910", false, time.Now); err == nil || !strings.Contains(err.Error(), "invalid port") || out.String() != "" || noted("opened") != "" {
+	if err := Login(out, "", "127.0.0.1:180910", false, time.Now); err == nil || !strings.Contains(err.Error(), "invalid port") || out.String() != "" || noted("opened") != "" {
 		t.Error(err, out.String(), noted("opened"))
 	}
 }

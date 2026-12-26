@@ -190,6 +190,7 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"an unknown setting of the network":    {[]string{"--set", "network.services=x"}, `network\b.*\bservices\b`},
 		"an infra chart that isn't oci":        {[]string{"--set", "environments.infraChart=registry.local:5000/demo/demo-infra"}, `environments[./]infraChart`},
 		"a client secret as a value":           {[]string{"--set", "login.clientSecret=x"}, `clientSecret`},
+		"a cluster over plain http":            {[]string{"--set", "cluster.address=http://127.0.0.1:6443"}, `cluster[./]address`},
 		"an address with a path":               {[]string{"--set", "login.address=https://a.example/page"}, `login[./]address`},
 		"an organisation with a path":          {[]string{"--set", "login.organisations[0]=a/b"}, `login[./]organisations`},
 	} {
@@ -228,6 +229,7 @@ certificates:
   builder: {secret: builder-cert, fingerprint: "AB:CD"}
 builder: {nodePort: 32000}
 network: {pods: 198.51.100.0/24}
+cluster: {address: "https://k8s.example:6443"}
 wake: {maxNodes: 1000000}
 environments:
   secretStore: vault
@@ -262,7 +264,7 @@ login:
 		{"server", server, []string{`"image":` + newImage, `{"name":"PLOCEUS_JOB_IMAGE","value":` + newImage + `}`,
 			`{"name":"PLOCEUS_DOMAIN","value":"apps.example"}`, `{"name":"PLOCEUS_HTTP_PORT","value":""}`,
 			`{"name":"PLOCEUS_REGISTRY","value":"images.example:443"}`, `{"name":"PLOCEUS_PLAIN_HTTP","value":"false"}`,
-			`{"name":"PLOCEUS_PODS","value":"198.51.100.0/24"}`, `"readinessProbe":{"httpGet":{"path":"/healthz","port":8081}`}},
+			`{"name":"PLOCEUS_PODS","value":"198.51.100.0/24"}`, `{"name":"PLOCEUS_CLUSTER_ADDRESS","value":"https://k8s.example:6443"}`, `"readinessProbe":{"httpGet":{"path":"/healthz","port":8081}`}},
 		{"webhook", webhook, []string{`"image":` + newImage, `{"name":"PLOCEUS_DOMAIN","value":"apps.example"}`,
 			`{"name":"PLOCEUS_STORAGE_CLASS","value":"fast"}`, `"secretName":"hook-cert"`}},
 		{"waker", all["Deployment ploceus-system/waker"], []string{`"image":` + newImage, `{"name":"PLOCEUS_MAX_NODES","value":"1000000"}`}},
@@ -344,10 +346,12 @@ func TestTheServerHasTheSettingsOfTheInstallation(t *testing.T) {
 		"Service ploceus-system/buildkit":     `"nodePort":31234`,
 		// The registry of local/up.sh speaks TLS, with the authority that chart.sh adds.
 		"StatefulSet ploceus-system/server": `{"name":"PLOCEUS_PLAIN_HTTP","value":"false"}`,
+		// Where local/up.sh publishes the API server.
+		"StatefulSet ploceus-system/server//cluster": `{"name":"PLOCEUS_CLUSTER_ADDRESS","value":"https://127.0.0.1:16443"}`,
 		// The Secret that local/up.sh makes.
 		"ConfigMap ploceus-system/server-deploys": `"PLOCEUS_REGISTRY_LOGIN_SECRET":"registry-login"`,
 	} {
-		if got := text(t, all[key]); !strings.Contains(got, want) {
+		if got := text(t, all[strings.TrimSuffix(key, "//cluster")]); !strings.Contains(got, want) {
 			t.Errorf("%s: no %s in %s", key, want, got)
 		}
 	}

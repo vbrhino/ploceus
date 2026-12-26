@@ -146,11 +146,16 @@ func open(identity, ns string) (Cluster, error) {
 	if err != nil {
 		return k, err
 	}
-	u, err := url.Parse(server)
-	if err != nil || u.Hostname() != "127.0.0.1" {
+	if !Local(server) {
 		return k, fmt.Errorf("refusing non-local API server %q", server)
 	}
 	return k, nil
+}
+
+// Local tells whether the address of an API server is one on this machine.
+func Local(server string) bool {
+	u, err := url.Parse(server)
+	return err == nil && u.Hostname() == "127.0.0.1"
 }
 
 // Forbidden tells whether the API server refused a call for want of a right.

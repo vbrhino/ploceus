@@ -38,6 +38,7 @@ type installation struct {
 	state   func() people.FakeCluster
 	out     *bytes.Buffer
 	ring    *ringed
+	missing error // why the server can't say where the cluster is
 
 	mu sync.Mutex
 	// What went over the line to the provider: the address of each exchange, and every token it gave.
@@ -116,7 +117,12 @@ func installed(t *testing.T, c func(issuer string) people.FakeCluster) *installa
 	log := &ringed{Log: audit.New(&locked{w: in.out})}
 	in.ring = log
 	in.service = func() *api.Service {
-		return &api.Service{Audit: log, People: &people.Cache{K: k}, Login: func() (login.Settings, error) {
+		return &api.Service{Audit: log, People: &people.Cache{K: k}, Cluster: func() (string, string, error) {
+			if in.missing != nil {
+				return "", "", in.missing
+			}
+			return ownCluster()
+		}, Login: func() (login.Settings, error) {
 			return login.Read(filepath.Join(dir, "login.yaml"), filepath.Join(dir, "client-secret"))
 		}}
 	}
@@ -645,3 +651,6 @@ func TestAnAskThatCantBeWritten(t *testing.T) {
 		t.Errorf("%d %s %+v", status, body, in.ring.entries)
 	}
 }
+
+// ownCluster is what the server tells a command line of its cluster.
+func ownCluster() (string, string, error) { return "https://127.0.0.1:16443", "CA", nil }

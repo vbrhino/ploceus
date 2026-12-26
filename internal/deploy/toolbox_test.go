@@ -46,11 +46,11 @@ func signedIn(t *testing.T, f fake) (*signer, string) {
 	was := SignedIn
 	t.Cleanup(func() { SignedIn = was })
 	SignedIn = Signer{
-		Account: func(context.Context) (string, bool, error) {
+		Account: func(context.Context) (Account, error) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.asked++
-			return "bea", s.admin, s.noAnswer
+			return Account{"bea", s.admin, s.key, s.ends}, s.noAnswer
 		},
 		Key: func(context.Context) (string, time.Time, error) {
 			s.mu.Lock()
@@ -125,6 +125,20 @@ func TestADeployGivesTheCommandsTheKeyOfTheSignIn(t *testing.T) {
 	}
 	if all := readable(f, nil) + strings.Join(calls, "\n"); strings.Contains(all, firstKey) || !strings.Contains(said, "***") {
 		t.Errorf("the key can be read:\n%s", all)
+	}
+}
+
+// Catches: the commands given the key of a sign-in that isn't the one of which the server said who it is.
+func TestTheCommandsGetTheKeyThatCameWithTheName(t *testing.T) {
+	f := fakeCluster(t)
+	_, dir := signedIn(t, f)
+	SignedIn.Key = func(context.Context) (string, time.Time, error) { return nextKey, time.Now().Add(time.Hour), nil }
+	was := keyEvery
+	keyEvery = time.Hour
+	t.Cleanup(func() { keyEvery = was })
+	deployed(t, f, dir, Source{})
+	if got := f.read("got"); !strings.Contains(got, firstKey) || strings.Contains(got, nextKey) {
+		t.Error(got)
 	}
 }
 

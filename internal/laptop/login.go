@@ -3,6 +3,7 @@ package laptop
 // Signing in to the server on the command line: the browser says yes, and this command gets a session of its own.
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -31,21 +32,34 @@ import (
 // loginWait is how long the answer of the browser is waited for.
 var loginWait = 10 * time.Minute
 
-// Login signs in with the page of the server, which the browser reaches at addr, and writes the kubeconfig that asks
-// for keys. With a session that still works no browser is needed.
-func Login(out io.Writer, addr string, noBrowser bool, now func() time.Time) error {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil || host != "127.0.0.1" {
-		return fmt.Errorf("the page is at 127.0.0.1, not %q", addr)
-	}
+// pageAddr is where the page of the server is, through a port-forward.
+const pageAddr = "127.0.0.1:18091"
+
+// Login signs in with the page of the server and writes the kubeconfig that asks for keys. address is that of the
+// server; without one it is the kept one, and without that the server is reached by a port-forward, its page at addr.
+// With a session that still works there no browser is needed.
+func Login(out io.Writer, address, addr string, noBrowser bool, now func() time.Time) error {
 	dir, err := stateDir()
 	if err != nil {
 		return err
 	}
+	server, err := serverOf(dir, address)
+	if err != nil {
+		return err
+	}
+	switch {
+	case server != "" && addr != "":
+		return errors.New("--addr goes with a port-forward to the server, not with an address, also not a kept one, which ploceus logout forgets")
+	case server == "":
+		addr = cmp.Or(addr, pageAddr)
+		if host, _, err := net.SplitHostPort(addr); err != nil || host != "127.0.0.1" {
+			return fmt.Errorf("the page is at 127.0.0.1, not %q", addr)
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	s, err := readLogin(dir)
-	if err == nil && now().Before(s.Until) {
+	if err == nil && s.Server == server && now().Before(s.Until) {
 		var renewed signedIn
 		if renewed, err = currentKey(ctx, dir, true, now); err == nil {
 			return signed(out, dir, renewed)
@@ -55,7 +69,7 @@ func Login(out io.Writer, addr string, noBrowser bool, now func() time.Time) err
 	if err != nil && !errors.Is(err, errNotSignedIn) && !errors.Is(err, errSessionOver) {
 		return err
 	}
-	if err = browserSignIn(ctx, out, dir, addr, port, noBrowser, now); err != nil {
+	if err = browserSignIn(ctx, out, dir, server, addr, noBrowser, now); err != nil {
 		return err
 	}
 	// The session is kept by now. The kubeconfig comes before the key: with it, kubectl asks again for one that can't be
@@ -72,9 +86,21 @@ func Login(out io.Writer, addr string, noBrowser bool, now func() time.Time) err
 	return nil
 }
 
+// serverOf is the address that is given, or else the one that is kept.
+func serverOf(dir, address string) (string, error) {
+	if address != "" {
+		return parseServer(address)
+	}
+	kept, err := readKept(dir)
+	if errors.Is(err, errNotSignedIn) {
+		err = nil
+	}
+	return kept.Server, err
+}
+
 // signed writes the kubeconfig and says who is signed in, and how to use it.
 func signed(out io.Writer, dir string, s signedIn) error {
-	path, err := writeKubeconfig(dir)
+	path, err := writeKubeconfig(dir, s)
 	if err != nil {
 		return err
 	}
@@ -91,15 +117,7 @@ func clock(t time.Time) string { return t.Local().Format("2 Jan 15:04") }
 
 // writeKubeconfig names the cluster and this command, and no secret. It stays after a logout: without it kubectl would
 // pass over KUBECONFIG and ask localhost:8080, and nobody would read what to do.
-func writeKubeconfig(dir string) (string, error) {
-	k, err := kube.Invited()
-	if err != nil {
-		return "", err
-	}
-	cluster, err := kube.OwnCluster(k)
-	if err != nil {
-		return "", err
-	}
+func writeKubeconfig(dir string, s signedIn) (string, error) {
 	program, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -107,7 +125,7 @@ func writeKubeconfig(dir string) (string, error) {
 	const name = "ploceus"
 	raw, err := json.Marshal(map[string]any{
 		"apiVersion": "v1", "kind": "Config", "current-context": name,
-		"clusters": []any{map[string]any{"name": name, "cluster": cluster}},
+		"clusters": []any{map[string]any{"name": name, "cluster": map[string]any{"server": s.Cluster, "certificate-authority-data": []byte(s.Authority)}}},
 		"users": []any{map[string]any{"name": name, "user": map[string]any{"exec": map[string]any{
 			"apiVersion": "client.authentication.k8s.io/v1", "command": program, "args": []string{"credentials"},
 			"env": []any{map[string]string{"name": "PLOCEUS_HOME", "value": dir}}, "interactiveMode": "Never", "provideClusterInfo": false}}}},
@@ -119,12 +137,17 @@ func writeKubeconfig(dir string) (string, error) {
 	return filepath.Join(dir, loginKubeconfig), writeFile(dir, loginKubeconfig, raw)
 }
 
-// shortCode is what the terminal and the page both show, cut from the challenge that the page sends.
+// shortCode is what the terminal shows and the person types on the page, cut from the challenge that the page sends.
 func shortCode(challenge string) string { return challenge[:4] + "-" + challenge[4:8] }
+
+// unusable is an answer that another try with the same server can't better.
+type unusable string
+
+func (u unusable) Error() string { return string(u) }
 
 // browserSignIn has a signed-in page say yes, takes the code that it brings to a listener of this command, and keeps
 // the session that the code and the secret give.
-func browserSignIn(ctx context.Context, out io.Writer, dir, addr, port string, noBrowser bool, now func() time.Time) error {
+func browserSignIn(ctx context.Context, out io.Writer, dir, server, addr string, noBrowser bool, now func() time.Time) error {
 	var random [32]byte
 	_, _ = rand.Read(random[:]) // it never fails
 	secret := base64.RawURLEncoding.EncodeToString(random[:])
@@ -136,24 +159,28 @@ func browserSignIn(ctx context.Context, out io.Writer, dir, addr, port string, n
 	}
 	defer listener.Close()
 
-	// The page is reached at addr. When that port is taken, it has to be the one of "ploceus ui --cluster" there, and
-	// this command talks through a port of its own: the secret never goes to a port that something else listens on.
-	taken := false
-	if free, err := net.Listen("tcp", addr); errors.Is(err, syscall.EADDRINUSE) {
-		taken, port = true, ""
-	} else if err != nil {
-		return err
-	} else if err := free.Close(); err != nil {
-		return err
+	// Through a port-forward the page is reached at addr. When that port is taken, it has to be the one of "ploceus ui
+	// --cluster" there, and this command talks through a port of its own: the secret never goes to a port that something
+	// else listens on.
+	port, taken := "", false
+	if server == "" {
+		_, port, _ = net.SplitHostPort(addr)
+		if free, err := net.Listen("tcp", addr); errors.Is(err, syscall.EADDRINUSE) {
+			taken, port = true, ""
+		} else if err != nil {
+			return err
+		} else if err := free.Close(); err != nil {
+			return err
+		}
 	}
-	forward, err := openTunnel(ctx, port)
+	forward, err := reachServer(ctx, server, port)
 	if err != nil {
 		return err
 	}
 	defer func() { forward.close() }()
 	page := forward.address
 	if taken {
-		page = addr
+		page = "http://" + addr
 		fmt.Fprintf(out, "%s is taken: the page there has to be the one of ploceus ui --cluster\n", addr)
 	}
 
@@ -161,12 +188,13 @@ func browserSignIn(ctx context.Context, out io.Writer, dir, addr, port string, n
 		one  sync.Mutex // one code at a time
 		over bool
 		done = make(chan struct{})
+		bad  = make(chan error, 1)
 	)
 	own := listener.Addr().String()
 	redeem := func(ctx context.Context, code string) (signedIn, error) {
 		select {
 		case <-forward.ended: // it can have broken while the browser was waited for
-			again, err := openTunnel(context.WithoutCancel(ctx), "")
+			again, err := reachServer(context.WithoutCancel(ctx), server, "")
 			if err != nil {
 				return signedIn{}, err
 			}
@@ -174,17 +202,28 @@ func browserSignIn(ctx context.Context, out io.Writer, dir, addr, port string, n
 		default:
 		}
 		var answer struct {
-			Session, Login string
-			Seconds        int
+			Session, Login     string
+			Seconds            int
+			Cluster, Authority string
 		}
 		asked := now()
 		if err := post(ctx, forward.address, "terminal/session", "", map[string]string{"code": code, "secret": secret}, &answer); err != nil {
 			return signedIn{}, err
 		}
-		s := signedIn{Session: answer.Session, Login: answer.Login, Until: asked.Add(time.Duration(answer.Seconds) * time.Second)}
+		// Never with the answer in the error: whoever gave it can have put anything there.
+		switch {
+		case answer.Cluster == "" || answer.Authority == "":
+			return signedIn{}, unusable("the server doesn't say where the cluster is: it is older than this command")
+		case !kube.Local(answer.Cluster):
+			return signedIn{}, unusable("the server names a cluster that isn't at 127.0.0.1, and only one on this machine can be used")
+		}
+		// The name is printed and kept: one line of it, and nothing that was sent.
+		login := kube.OneLine(veil(answer.Login, answer.Session, code, secret), 100)
+		s := signedIn{Session: answer.Session, Login: login, Until: asked.Add(time.Duration(answer.Seconds) * time.Second),
+			Server: server, Cluster: answer.Cluster, Authority: answer.Authority}
 		return s, locked(dir, func() error { return writeLogin(dir, s) })
 	}
-	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	answers := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		code := r.URL.Query().Get("code")
 		one.Lock()
 		defer one.Unlock()
@@ -197,8 +236,13 @@ func browserSignIn(ctx context.Context, out io.Writer, dir, addr, port string, n
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		s, err := redeem(r.Context(), code)
 		if err != nil {
-			fmt.Fprintln(out, "not signed in:", err)
 			http.Error(w, err.Error(), http.StatusForbidden)
+			if errors.As(err, new(unusable)) {
+				over = true
+				bad <- err
+				return
+			}
+			fmt.Fprintln(out, "not signed in:", err)
 			return
 		}
 		over = true
@@ -207,13 +251,13 @@ func browserSignIn(ctx context.Context, out io.Writer, dir, addr, port string, n
 		close(done)
 	})}
 	failed := make(chan error, 1)
-	go func() { failed <- server.Serve(listener) }()
+	go func() { failed <- answers.Serve(listener) }()
 	// The browser gets its answer before the listener goes.
 	defer func() {
 		end, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = server.Shutdown(end)
-		_ = server.Close()
+		_ = answers.Shutdown(end)
+		_ = answers.Close()
 	}()
 
 	machine, err := os.Hostname()
@@ -221,8 +265,8 @@ func browserSignIn(ctx context.Context, out io.Writer, dir, addr, port string, n
 		machine = "an unknown machine"
 	}
 	_, ownPort, _ := net.SplitHostPort(own)
-	address := "http://" + page + "/#/terminal/" + challenge + "/" + ownPort + "/" + url.PathEscape(machine)
-	fmt.Fprintf(out, "Say yes in the browser, if it shows the code %s:\n%s\n", shortCode(challenge), address)
+	address := page + "/#/terminal/" + challenge + "/" + ownPort + "/" + url.PathEscape(machine)
+	fmt.Fprintf(out, "Type this code in the browser: %s\n%s\n", shortCode(challenge), address)
 	if !noBrowser {
 		openBrowser(address)
 	}
@@ -230,6 +274,8 @@ func browserSignIn(ctx context.Context, out io.Writer, dir, addr, port string, n
 	case <-done:
 		return nil
 	case err := <-failed:
+		return err
+	case err := <-bad:
 		return err
 	case <-ctx.Done():
 		return errors.New("stopped before the browser said yes")
@@ -250,38 +296,54 @@ func openBrowser(address string) {
 	}
 }
 
-// Logout ends the session, here first: what is kept goes also when the server can't be reached.
+// Logout ends the session, here first: what is kept says that it is leaving before the server is asked, and goes also
+// when the server can't be reached.
 func Logout(out io.Writer) error {
 	dir, err := filepath.Abs(config.Home())
 	if err != nil {
 		return err
 	}
-	if _, err := readLogin(dir); errors.Is(err, errNotSignedIn) {
-		_, err = fmt.Fprintln(out, "not signed in")
+	file := filepath.Join(dir, loginFile)
+	notSignedIn := func() error {
+		_, err := fmt.Fprintln(out, "not signed in")
 		return err
 	}
+	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
+		return notSignedIn()
+	}
 	return locked(dir, func() error {
-		s, err := readLogin(dir)
-		if errors.Is(err, errNotSignedIn) { // signed out meanwhile
-			_, err = fmt.Fprintln(out, "not signed in")
+		s, err := readKept(dir)
+		if err != nil && !errors.Is(err, errNotSignedIn) {
 			return err
 		}
-		if err != nil {
-			return err
+		session := cmp.Or(s.Session, s.Leaving) // the second of a logout that was cut off
+		if session == "" || s.Cluster == "" {
+			if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return notSignedIn()
 		}
-		if err := os.Remove(filepath.Join(dir, loginFile)); err != nil {
+		leaving := s
+		leaving.Session, leaving.Key, leaving.Leaving = "", "", session
+		if err := writeLogin(dir, leaving); err != nil {
 			return err
 		}
 		var answer struct{ Left []string }
 		ctx, cancel := context.WithTimeout(context.Background(), keyWait)
 		defer cancel()
-		forward, err := openTunnel(ctx, "")
+		forward, err := reachServer(ctx, s.Server, "")
 		if err == nil {
 			defer forward.close()
-			err = post(ctx, forward.address, "signout", s.Session, struct{}{}, &answer)
+			err = post(ctx, forward.address, "signout", session, struct{}{}, &answer)
 		}
+		if err := os.Remove(file); err != nil {
+			return err
+		}
+		ends := s.Renew.Add(keyMargin) // of the last key that was had
 		var no refused
 		switch {
+		case errors.As(err, &no) && no.status == http.StatusUnauthorized && !s.Renew.IsZero() && time.Now().Before(ends):
+			return fmt.Errorf("signed out here; the session was over already, so your key for Kubernetes isn't ended: it can work until %s", clock(ends))
 		case errors.As(err, &no) && no.status == http.StatusUnauthorized: // over already
 		case errors.As(err, &no):
 			return fmt.Errorf("signed out here; the server said %q, so the session ends there by itself at %s", no.said, clock(s.Until))
@@ -290,7 +352,7 @@ func Logout(out io.Writer) error {
 		}
 		if len(answer.Left) > 0 {
 			for _, line := range answer.Left {
-				fmt.Fprintln(out, line)
+				fmt.Fprintln(out, veil(line, session))
 			}
 			return errors.New("signed out, but your key for Kubernetes isn't ended")
 		}

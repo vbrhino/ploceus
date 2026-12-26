@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -70,7 +71,28 @@ func service(log *audit.Log) (*api.Service, error) {
 	k, err := kube.Admin()
 	// The server has no right to the trial create by which the cluster tells its time.
 	k.Steady, k.OwnClock = true, true
-	return &api.Service{Audit: log, Login: login.Mounted, People: &people.Cache{K: k}}, err
+	return &api.Service{Audit: log, Login: login.Mounted, People: &people.Cache{K: k}, Cluster: func() (string, string, error) {
+		return cluster(os.Getenv("PLOCEUS_CLUSTER_ADDRESS"), authorityFile)
+	}}, err
+}
+
+// authorityFile is where a pod has the certificate of the authority of its API server.
+const authorityFile = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+
+// cluster is what a command line is told of the cluster: the address is a setting, the authority the pod has.
+func cluster(address, file string) (string, string, error) {
+	if address == "" {
+		return "", "", errors.New("no command line can sign in here yet: an admin sets cluster.address in the values of the chart")
+	}
+	authority, err := os.ReadFile(file)
+	if err == nil && !strings.Contains(string(authority), "-----BEGIN CERTIFICATE-----") {
+		err = errors.New("no certificate in it")
+	}
+	if err != nil {
+		return "", "", api.Untold{Said: "the server can't read the authority of its cluster; an admin looks at the account of its pod",
+			Why: fmt.Errorf("the authority of the cluster, %s: %w", file, err)}
+	}
+	return address, string(authority), nil
 }
 
 // serve works and listens once the fence stands, and until ctx ends.

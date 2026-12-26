@@ -30,6 +30,9 @@ builder:
 wake:
   maxNodes: 0 # with a node autoscaler: a full cluster asks for nodes up to this many; 0: it asks for none
 
+cluster:
+  address: "" # of the API server as laptops reach it, such as https://127.0.0.1:16443; without it no command line can sign in
+
 network:
   pods: "" # the address range of the pods, such as 10.244.0.0/16: deploy commands may not reach it, nor the page at a named address
 

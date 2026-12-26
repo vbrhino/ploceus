@@ -39,7 +39,7 @@ func TestABusyServerIsAskedAgain(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	var no refused
-	if err := post(ctx, strings.TrimPrefix(busy.URL, "http://"), "key", "s", struct{}{}, nil); !errors.As(err, &no) || no.status != http.StatusTooManyRequests {
+	if err := post(ctx, busy.URL, "key", "s", struct{}{}, nil); !errors.As(err, &no) || no.status != http.StatusTooManyRequests {
 		t.Error(err)
 	}
 
@@ -60,7 +60,7 @@ func TestABusyServerIsAskedAgain(t *testing.T) {
 	busyWaits = []time.Duration{time.Millisecond}
 	ctx, cancel = context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
-	if err := post(ctx, strings.TrimPrefix(slow.URL, "http://"), "key", "s", struct{}{}, nil); err == nil || err.Error() != "busy" {
+	if err := post(ctx, slow.URL, "key", "s", struct{}{}, nil); err == nil || err.Error() != "busy" {
 		t.Error(err)
 	}
 }
