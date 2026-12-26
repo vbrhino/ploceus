@@ -23,7 +23,7 @@ apps   mcp        31 beside
 apps   registry    9 beside
 apps   fetch       6 first
 people people     38 turn
-people teams      24 turn
+people teams      28 turn
 server operate    48 turn
 rights rights     13 turn
 rights leaving    12 turn
@@ -992,6 +992,37 @@ team_limits() {
   kubectl delete namespace "$next" --wait=false >/dev/null
 }
 
+# team_times <session> <login> <session> <login>: when the environments of a team sleep and are deleted. The first who is
+# named is its admin and no global one, the second a member. Part of the group "teams".
+team_times() {
+  local lead=$1 member=$3 team=e2e-times-$R env=time-a-$R kept=time-k-$R fresh=time-n-$R
+  teamed "$token" "$team" make "$lead" "$2" >/dev/null
+  teamed "$token" "$team" member "$member" "$4" >/dev/null
+  # new <environment>, does <session> <environment> <action>, set_times <session> <the rest of the body>: the status.
+  new() { as_of "$lead" "environments/$1" -d "{\"action\":\"create\",\"team\":\"$team\"}"; }
+  does() { as_of "$1" "environments/$2" -d "{\"action\":\"$3\"}"; }
+  set_times() { as_of "$1" "environments/$env" -d "{\"action\":\"times\"$2}"; }
+  own() { kubectl get ns "$1" -o json | jq -r '.metadata.annotations|"\(."ploceus.dev/sleep-after") \(."ploceus.dev/delete-after")"'; }
+  above() { curl -s -H "Authorization: Bearer $lead" "$base/api/environments" | jq -r ".[]|select(.name==\"$1\")|.aboveLimit!=null"; }
+  [ "$(new "$env") $(new "$kept") $(does "$lead" "$kept" persist)" = "200 200 200" ] || bad "the environments of $team"
+  [ "$(as_of "$token" "teams/$team" -d '{"action":"limit","sleepAfter":"1h","deleteAfter":"2h"}')" = 200 ] || bad "the limit of $team"
+  # The policy, of 8h, is above the limit: following it is refused too.
+  is "a team admin sets times within the limit of the team and not above it, can't keep one, and a member can't" \
+    "$(set_times "$lead" ',"sleepAfter":"2h"') $(set_times "$lead" ',"sleepAfter":"1m","deleteAfter":"1h"') $(does "$lead" "$env" persist) $(set_times "$member" ',"sleepAfter":"1m"') $(set_times "$lead" '') $(own "$env")" \
+    "409 200 409 403 409 1m 1h"
+  # A day without use: by the policy nothing is announced that early.
+  janitors_ended
+  local yesterday; yesterday=$(jq -nr 'now - 86400 | todate')
+  idle_since "$env" "$yesterday"; idle_since "$kept" "$yesterday"
+  run_janitor "times-$R" "$env"
+  is "the janitor announces the deletion by the times that a team admin set" "$(delete_at "$env" | grep -c .)" 1
+  is "one that was kept stays kept, is not announced and is shown as above the limit" \
+    "$(kubectl get ns "$kept" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}') $(delete_at "$kept" | grep -c .) $(above "$kept")" "true 0 true"
+  is "a new one gets the limit as its own times where the policy is longer" "$(new "$fresh") $(own "$fresh") $(above "$fresh")" "200 1h 2h false"
+  kubectl delete namespace "$env" "$kept" "$fresh" --wait=false >/dev/null
+  kubectl wait --for=delete "namespace/$env" "namespace/$kept" "namespace/$fresh" --timeout=90s >/dev/null 2>&1 # "cleanup" counts them
+}
+
 # deploy, connect and run with nothing but "ploceus login": of an owner who is no global admin, without a file of the
 # environment. Part of the group "rights".
 signed_in_work() {
@@ -1057,7 +1088,7 @@ server_setup() {
   }
   # unteam <number>: the teams of this script with such a number.
   unteam() {
-    kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|red|jobs|limit)-$1\$" |
+    kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|red|jobs|limit|times)-$1\$" |
       while read -r name; do kubectl -n ploceus-people delete "$name" >/dev/null; done
   }
   forget '^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia|plain|member|shared|owner|lead|other|waits|pat|sue|rex)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
@@ -1406,6 +1437,7 @@ teams() {
     "$(removal "$blue") $(removal "$green") $(kubectl -n ploceus-people get configmaps "team-$blue" "team-$green" --ignore-not-found -o name)" "400 200 configmap/team-$blue"
   $P env delete "$same" --yes >/dev/null; $P env delete "$race" --yes >/dev/null
   team_limits "$twins" "gus-$R"
+  team_times "$twins" "gus-$R" "$again" "carol-$R"
   forget "^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia)-$R\$"; unteam "$R"
   kubectl wait --for=delete "namespace/cap-c-$R" --timeout=90s >/dev/null 2>&1 # "cleanup" counts it
   server_teardown "$made"

@@ -3,8 +3,10 @@ package api
 // The limits of a team, and the count of its environments that the server holds everybody to.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -18,40 +20,82 @@ import (
 type inLimit struct {
 	inTeamName
 	Environments *int          `json:"environments,omitempty" doc:"the most environments that the team can have, 0 to 1000; left out: no limit"`
+	SleepAfter   *string       `json:"sleepAfter,omitempty" doc:"the longest without use before one sleeps, such as 8h or 3d; left out: no limit"`
+	DeleteAfter  *string       `json:"deleteAfter,omitempty" doc:"the longest asleep before one is deleted, only with sleepAfter; left out: no limit"`
 	Shown        people.Limits `json:"shown,omitzero" doc:"the limits that the list showed; left out: none"`
+}
+
+func (in inLimit) limits() people.Limits {
+	l := people.Limits{Environments: in.Environments}
+	if in.SleepAfter != nil {
+		l.SleepAfter = *in.SleepAfter
+	}
+	if in.DeleteAfter != nil {
+		l.DeleteAfter = *in.DeleteAfter
+	}
+	return l
 }
 
 func (in inLimit) check() error {
 	if err := in.inTeamName.check(); err != nil {
 		return err
 	}
-	if err := (people.Limits{Environments: in.Environments}).Check(); err != nil {
+	// It would read as left out, and take the limit away.
+	for _, text := range []*string{in.SleepAfter, in.DeleteAfter} {
+		if text != nil && *text == "" {
+			return Problem{http.StatusBadRequest, "a limit is a period such as 8h; leave it out to have none"}
+		}
+	}
+	if err := in.limits().Check(); err != nil {
 		return Problem{http.StatusBadRequest, err.Error()}
 	}
 	return nil
 }
 
-// limitsInTheLog writes down what the limits become: the log takes only text from a tagged field.
-func limitsInTheLog(r Route) Route {
+// limitsInput refuses a null, which would read as left out and take that limit away, and writes down what the limits
+// become: the log takes only text from a tagged field.
+func limitsInput(r Route) Route {
 	read := r.read
 	r.read = func(req *http.Request, body json.RawMessage) (call, error) {
 		c, err := read(req, body)
-		var to struct{ Environments *int }
-		if err == nil && json.Unmarshal(body, &to) == nil {
-			c.what = "no limit"
-			if to.Environments != nil {
-				c.what = fmt.Sprintf("environments: %d", *to.Environments)
+		if err != nil {
+			return c, err
+		}
+		// Matched as the input is, whatever the case of the names.
+		var given struct{ Environments, SleepAfter, DeleteAfter json.RawMessage }
+		var to inLimit
+		if err := errors.Join(json.Unmarshal(body, &given), json.Unmarshal(body, &to)); err != nil {
+			return c, err
+		}
+		for _, value := range []json.RawMessage{given.Environments, given.SleepAfter, given.DeleteAfter} {
+			if string(value) == "null" {
+				return c, Problem{http.StatusBadRequest, "a limit can't be null; leave it out to have none"}
 			}
 		}
-		return c, err
+		c.what = inWords(to.limits())
+		return c, nil
 	}
 	return r
+}
+
+func inWords(l people.Limits) string {
+	var set []string
+	if l.Environments != nil {
+		set = append(set, fmt.Sprintf("environments: %d", *l.Environments))
+	}
+	if l.SleepAfter != "" {
+		set = append(set, "sleep after: "+l.SleepAfter)
+	}
+	if l.DeleteAfter != "" {
+		set = append(set, "delete after: "+l.DeleteAfter)
+	}
+	return cmp.Or(strings.Join(set, ", "), "no limit")
 }
 
 func (s *Service) limitTeam(ctx context.Context, in inLimit) (Empty, error) {
 	return Empty{}, s.asAdmin(ctx, "change of the team", func(by, issuer string) error {
 		return s.People.ChangeTeam(ctx, people.TeamChange{Action: people.Limit, Team: in.Team, By: by, Issuer: issuer,
-			Limits: people.Limits{Environments: in.Environments}, Shown: in.Shown}, time.Now())
+			Limits: in.limits(), Shown: in.Shown}, time.Now())
 	})
 }
 
@@ -129,23 +173,4 @@ func (s *Service) inUse(ctx context.Context) map[string]int {
 		return nil
 	}
 	return counts
-}
-
-// mayKeep says why who asks, no global admin, keeps nothing in a team whose limits can't be read.
-func (s *Service) mayKeep(ctx context.Context, ns string) error {
-	if can(ctx, people.RightGlobal, where{}) == nil {
-		return nil
-	}
-	team, err := s.teamOf(context.WithoutCancel(ctx), ns)
-	if err != nil {
-		return err
-	}
-	d, err := s.directory()
-	if err != nil {
-		return err
-	}
-	if d.Teams[team].Limits.Unreadable {
-		return Problem{http.StatusConflict, "the limits of team " + team + " can't be read, so nothing new is kept in it; a global admin sets them anew"}
-	}
-	return nil
 }

@@ -747,6 +747,19 @@ const onLaptop = stillOffered.filter(b => !["Share", "Clean up"].includes(b));
 assert.deepEqual(offers(false, undefined, true), onLaptop, "closed, on a laptop");
 assert(["Sleep", "Cancel, back to sleep"].every(b => offers(false, undefined, false, false).includes(b)), "open, what sleeps and what waits");
 assert.deepEqual(offers(false, undefined, true, false), onLaptop, "closed while it waits");
+// Catches: "Keep forever" offered to who the server refuses it, "Stop keeping" gone with it, and an environment with more
+// than its team may have that looks like any other.
+const limited = more => {
+  Object.assign(rights.state, { cluster: true, envs: [{ name: "a", may: ["times"], noKeep: true, ...more }], view: { workloads: [] } });
+  delete spot.nshead.dataset.stamp;
+  spot.more = shown_();
+  rights.drawHead("a");
+  rights.toggleMenu("a");
+  return [...texts(spot.nshead), ...texts(spot.more.menu)];
+};
+assert(!limited().includes("Keep forever") && !limited().includes("Above the limit"), "refused keeping: " + limited());
+const above = limited({ persistent: true, aboveLimit: "it is kept for ever" });
+assert(["Stop keeping", "Above the limit", "Because it is kept for ever"].every(t => above.includes(t)), "above: " + above);
 // Catches: an environment that can't expire looks like any other, or has no way out; "Extend" for who may not change it,
 // where it doesn't help, or twice next to the one of the band; and a period that it promises and never keeps.
 const stuckEnv = more => {
@@ -1114,6 +1127,29 @@ const counted = team => { const at = {}; adminPage.drawCount(at, team); return `
 assert.deepEqual([{ environments: 1 }, { environments: 5, limits: { environments: 5 } }, { environments: 7, limits: { environments: 5 } }, { limits: { environments: 5 } }, { environments: 2, limits: { unreadable: true } }].map(counted),
   ["soft: 1 environment, no limit.", "soft: 5 of 5 environments.", "why: 7 of 5 environments: above its limit.", "soft: Its environments can't be counted now, its limit is 5.",
     "why: 2 environments. Its limits can't be read: it gets nothing new until a global admin sets them anew."]);
+// Catches: limits on time that the panel of teams doesn't show or calls "no limit", the environments above them missing or
+// of another team, and ones that stay after the limit was raised while a name is being typed.
+vm.runInContext(piece("const spell", "function lifetime("), adminPage);
+assert.equal(counted({ environments: 2, limits: { sleepAfter: "8h" } }), "soft: 2 environments, no limit on their number.");
+const periods = limits => {
+  const at = element("div");
+  adminPage.drawPeriods(at, { name: "blue", limits });
+  return texts(at).join("|");
+};
+adminPage.state.envs = [{ name: "amys", team: "blue", aboveLimit: "it sleeps after 1d" }, { name: "gils", team: "blue" }, { name: "gil-red", team: "red", aboveLimit: "it is kept" }];
+assert.equal(periods({ sleepAfter: "8h", deleteAfter: "14d" }), "At most: sleep after 8 hours, delete after 14 days.|amys is above the limit: it sleeps after 1d.");
+adminPage.state.envs = [];
+assert.equal(periods({ sleepAfter: "1h" }), "At most: sleep after 1 hour.");
+assert.equal(periods(), "");
+teams_ = [{ name: "blue", members: [], limits: { sleepAfter: "8h" } }];
+nodes.drawer.dataset.panel = "teams";
+await adminPage.requests();
+drawer = vm.runInContext("panels.teams()", adminPage);
+const periodsOfBlue = adminPage.state.periods.get("blue");
+teams_ = [{ name: "blue", members: [], limits: { sleepAfter: "2d" } }];
+await adminPage.requests();
+assert.deepEqual(texts(periodsOfBlue), ["At most: sleep after 2 days."]);
+adminPage.state.envs = envsOf;
 // Catches: a new number that redraws the panel, which empties a name that is being typed, or one that stays the old one.
 const numbered = n => { teams_ = [{ name: "blue", members: [], environments: n, limits: { environments: 5 } }]; return adminPage.requests(); };
 nodes.drawer.dataset.panel = "teams";

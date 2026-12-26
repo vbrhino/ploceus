@@ -133,8 +133,10 @@ func TestExtendMakesTheRecordAnew(t *testing.T) {
 		says                 string
 		made, dropped        bool
 	}{
-		"missing":      {made: true},
-		"unchangeable": {record: fixed, made: true, dropped: true},
+		"missing": {made: true},
+		// A second use within a second writes what is there already, which passes on a record that can't be changed.
+		"unchangeable, used this second": {record: fixed, made: true, dropped: true},
+		"unchangeable":                   {record: fixed, made: true, dropped: true},
 		"made meanwhile": {create: `echo 'error: failed to create configmap: configmaps "ploceus-activity" already exists' >&2; : > writable; exit 1`,
 			made: true},
 		"held": {record: fixed, drop: `echo '{"kind":"ConfigMap","metadata":{"finalizers":["x/y"]}}'`,
@@ -155,7 +157,11 @@ case "$*" in
   *"delete --raw"*) ` + c.drop + `;;
   *"create configmap"*) ` + c.create + `;;
 esac`
-			for file, text := range map[string]string{"kubectl": script, "record": c.record} {
+			files := map[string]string{"kubectl": script, "record": c.record}
+			if strings.HasSuffix(name, "this second") {
+				files["writable"] = ""
+			}
+			for file, text := range files {
 				if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
 					t.Fatal(err)
 				}

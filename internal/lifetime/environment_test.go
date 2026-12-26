@@ -172,6 +172,7 @@ case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1;;
   *"patch configmap ploceus-activity"*) echo "$KUBECONFIG $*" >> "` + dir + `/calls"
     case "$KUBECONFIG" in *alpha.yaml) cat "` + dir + `/refusal" >&2; exit 1;; esac;;
+  *"get -o json configmap ploceus-activity"*) echo '{}';;
 esac`
 			for file, text := range map[string]string{"kubectl": script, "refusal": c.refusal} {
 				if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
@@ -191,5 +192,17 @@ esac`
 				t.Errorf("calls %s", made)
 			}
 		})
+	}
+}
+
+// Catches: an "env create" without times that leaves those which the server wrote, as an apply does, or that takes away
+// the one which it gives.
+func TestEnvCreateTakesOldTimesOff(t *testing.T) {
+	calls := kubetest.Kubectl(t, `echo '{"metadata":{"name":"alpha","labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice","ploceus.dev/person":"k1"},"annotations":{"`+kube.SleepAnnotation+`":"never","`+kube.DeleteAnnotation+`":"never"}}}'`)
+	if err := Create(io.Discard, "alpha", "alice", map[string]string{"delete-after": "30d"}); err != nil {
+		t.Fatal(err)
+	}
+	if made := calls(); !strings.Contains(made, "annotate namespace alpha "+kube.SleepAnnotation+"-\n") {
+		t.Errorf("calls %s", made)
 	}
 }

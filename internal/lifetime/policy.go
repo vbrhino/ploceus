@@ -132,7 +132,7 @@ func (p Policy) Of(n kube.Namespace) (Policy, error) {
 // ownTimes are the times that an environment was given for itself.
 func ownTimes(n kube.Namespace) map[string]string {
 	own := map[string]string{}
-	for name, key := range map[string]string{"sleep-after": kube.SleepAnnotation, "delete-after": kube.DeleteAnnotation} {
+	for name, key := range timeKeys {
 		if text, ok := n.Metadata.Annotations[key]; ok {
 			own[name] = text
 		}

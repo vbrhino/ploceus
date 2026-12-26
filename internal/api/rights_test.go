@@ -101,8 +101,12 @@ func storedAs(t *testing.T, d people.Directory) string {
 		switch limits := team.Limits; {
 		case limits.Unreadable:
 			entries["limits"] = "unreadable"
-		case limits.Environments != nil:
-			entries["limits"] = `{"environments":` + strconv.Itoa(*limits.Environments) + `}`
+		case limits.Environments != nil || limits.SleepAfter != "":
+			raw, err := json.Marshal(limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries["limits"] = string(raw)
 		}
 		items = append(items, object("team-"+name, "team", entries))
 	}
@@ -218,7 +222,7 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 		"GET /api/jobs/{id}": see, "GET " + one: see, "GET " + one + "/logs/{name}": see, "GET " + one + "/yaml/{kind}/{name}": see,
 		"GET " + one + "/deploylog/{repo}": see,
 		ns + "create":                      "403 503 503 503 403 503 403 503 403",
-		ns + "persist":                     times, ns + "unpersist": times,
+		ns + "persist":                     times, ns + "unpersist": times, ns + "times": times,
 		ns + "extend": change, ns + "sleep": change, ns + "wake": change, ns + "restart": change, ns + "deploy": change,
 		ns + "destroy": change, ns + "cancel": change,
 		ns + "give":   global,
@@ -347,7 +351,7 @@ func TestARefusalSaysWhomToAsk(t *testing.T) {
 	for _, c := range []struct{ role, action, said string }{
 		{"member", `"sleep"`, "environment alpha is of olga: ask them to share it with you, or an admin of team blue"},
 		{"member", `"delete","confirm":"alpha"`, "only the owner of environment alpha and the admins of team blue may do that"},
-		{"owner", `"persist"`, "only an admin of team blue decides whether environment alpha is kept"},
+		{"owner", `"persist"`, "only an admin of team blue decides when environment alpha sleeps and is deleted, and whether it is kept"},
 	} {
 		if res := as(s, c.role, "POST", "/api/environments/alpha", `{"action":`+c.action+`}`); res.Code != 403 || res.Body.String() != c.said+"\n" {
 			t.Errorf("%s: %d %s", c.action, res.Code, res.Body)

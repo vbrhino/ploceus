@@ -143,6 +143,8 @@ An environment that the server makes has the labels of its person and its team o
 
 The limits of a team are the entry `limits` of its ConfigMap, which one function checks where it is written and where it is read. The server counts the namespaces with the label of the team, asked anew, under that same lock: right before it makes the Namespace of a new environment, and before it gives one to another team. So of two who take the last place, the second counts the first. A limit that can't be read, or a list that fails, gives nothing new and takes nothing away.
 
+The limits on time are asked where times are written, and nowhere else: when the server makes an environment, and for `times` and `persist`. Those two run under the same lock, on the Namespace and the people as just read, record a use first, as `extend` does, and patch the Namespace with its `resourceVersion`. The times are the annotations `ploceus.dev/sleep-after` and `ploceus.dev/delete-after` that the janitor reads, which nobody in the environment can write. So the janitor knows no limit, and a lower one stops and deletes nothing.
+
 A person in the state `blocked` or `refused`, or in one that means nothing, gets no session. Who waits or is approved gets a session: random, and kept as its SHA-256 hash in the ConfigMap of the person in `ploceus-people`. The server reads that list at most every two seconds, and after a change of its own it reads again: an answer to a question from before the change is thrown away.
 
 A command line signs in through a page that is signed in. A session has a purpose: that of a page, a code, or a terminal. Only a page makes a code, only a terminal gets a key.

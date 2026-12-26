@@ -164,10 +164,10 @@ sign in with GitHub ──► waiting ──► approved ──► member of a t
 | Step | What | Needs | Now |
 |:---|:---|:---|:---|
 | 3.2.1 | Teams, with one or more admins each; an environment belongs to a person and a team | 3.1.1 | ✓ |
-| 3.2.2 | The table above, checked in one place in the server | 3.2.1, 3.1.3 | ◐ All but shared infra, and times within the global limits |
+| 3.2.2 | The table above, checked in one place in the server | 3.2.1, 3.1.3 | ◐ All but shared infra |
 | 3.2.3 | The same rights in Kubernetes itself, so that nobody gets around the server | 3.2.2, 3.1.5 | ✓ |
 | 3.2.4 | Global admins add and remove each other; one always remains | 3.2.2 | ✓ |
-| 3.2.5 | Limits per team: memory, environments, sleep and deletion | 3.2.2 | ◐ The number of environments, through the API |
+| 3.2.5 | Limits per team: memory, environments, sleep and deletion | 3.2.2 | ◐ The number of environments, sleep and deletion, through the API; not memory |
 | 3.2.6 | What happens with environments when somebody leaves | 3.2.2 | ✓ An admin gives them to somebody else, or they expire |
 
 **3.3 Admin interface** · [#13](https://github.com/vbrhino/ploceus/issues/13)

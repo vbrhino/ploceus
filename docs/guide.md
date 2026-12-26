@@ -378,7 +378,7 @@ ploceus audit -n demo --since 7d     # one environment, the last week
 | In the log | Not in the log |
 |---|---|
 | when, the name, the action, the environment, the [team](#teams) | secrets, variables, output, why something failed |
-| the repository, workload or Job that the action is about, the person who asked or was decided about, or the new limit of a team | what can't happen on the server: wrong input, an environment that isn't there, what needs a laptop |
+| the repository, workload or Job that the action is about, the person who asked or was decided about, the new limits of a team, or the new times of an environment | what can't happen on the server: wrong input, an environment that isn't there, what needs a laptop |
 | `asked`, `done`, `refused` or `failed` | what is done with a key of your own: `deploy`, `kubectl`, the other commands. The audit log of Kubernetes covers that |
 | | what the commands of a repository do in a deploy from the server |
 | | what the janitor and the waker do by themselves |
@@ -527,7 +527,7 @@ An admin of a team approves and refuses who waits for it on the page, [under "Wa
 |---|---|
 | Approves and refuses who waits for the team | Approves who was refused or asks for no team |
 | Gives, changes and takes the roles of who is in the team | Adds somebody to a team |
-| | Sets [the limit on environments](#the-number-of-environments) |
+| [Says when its environments sleep and are deleted](#other-times), within the limits, and keeps one where no limit on time is set | Sets the limits on [environments](#the-number-of-environments) and [on time](#limits-on-time) |
 | Lists who waits for the team and who has a role in it | Blocks, unblocks, makes and removes teams |
 | | [Appoints and removes global admins](#global-admins) |
 
@@ -547,20 +547,37 @@ An admin of a team approves and refuses who waits for it on the page, [under "Wa
 
 ### The number of environments
 
-A global admin sets how many [environments](#environments-of-a-person-and-a-team) a team can have, through the [API](api.md): the page has no form for it. From 0 to 1000; without a number there is no limit.
+A global admin sets how many [environments](#environments-of-a-person-and-a-team) a team can have, and [how long they may live](#limits-on-time), through the [API](api.md): the page has no form for it. From 0 to 1000; without a number there is no limit.
 
 ```json
-{"action": "limit", "environments": 5, "shown": {"environments": 3}}
+{"action": "limit", "environments": 5, "sleepAfter": "8h", "deleteAfter": "14d", "shown": {"environments": 3}}
 ```
 
-Post it to `/api/teams/<team>`. `shown` is `limits` as [`GET /api/teams`](api.md) gave it, and is left out when it gave none. When the limits changed since then, the answer is 409: look again. Without `environments` the team has no limit.
+Post it to `/api/teams/<team>`. It replaces all limits of the team: one that is left out is no limit, and `null` or an empty text is refused. `shown` is `limits` as [`GET /api/teams`](api.md) gave it, and is left out when it gave none. When the limits changed since then, the answer is 409: look again.
 
 - Every environment of the team counts: asleep, kept, closed, being cleaned up, one that can't expire, and one that is being deleted until it is gone. Environments without a team count nowhere.
 - At the limit nobody makes a new one in the team or [gives](#give-an-environment-to-somebody) it one, a global admin included. Making one that exists still finishes it.
 - [`GET /api/teams`](api.md) tells whoever is in a team how many environments it has, and its limit.
 - A lower limit deletes and stops nothing. "Teams" shows how many each team has, of how many, and which team is above its limit.
 - `ploceus env create` of a cluster admin is outside the limit.
-- The limits are the entry `limits` of the ConfigMap `team-<name>`. When it can't be read, the team gets no new environment and none is given to it, and an admin of the team keeps none; what exists stays as it is. `ploceus people` names it, and a global admin sets the limits anew.
+- The limits are the entry `limits` of the ConfigMap `team-<name>`. When it can't be read, the team gets no new environment and none is given to it, and an admin of the team keeps none and sets no times; what exists stays as it is. `ploceus people` names it, and a global admin sets the limits anew.
+
+### Limits on time
+
+A global admin also sets the longest times that environments of a team may have, with the same [request](#the-number-of-environments). The [policy](#other-times) stays the default, a limit is the most.
+
+| Limit | The most | Also |
+|---|---|---|
+| `sleepAfter` | without use before one sleeps, at least `1m` | `never` is refused: leave it out |
+| `deleteAfter` | asleep before one is deleted, at least `1h` | only together with `sleepAfter`, as deletion counts from the sleep |
+
+- A team admin [sets times](#other-times) within them. While a limit on time is set they keep nothing for ever.
+- A global admin may go above them, and keep.
+- A new environment gets the limit as its own times where the policy is longer.
+- **A lower limit deletes and stops nothing.** It is asked only when times are set, never by the janitor. Kept environments stay kept, longer times stay, and so do those of one that was [given](#give-an-environment-to-somebody) from another team. The page marks them "Above the limit" and says why, and "Teams" lists them.
+- When a cluster admin makes the policy longer than a limit, environments without times of their own follow it, and are shown as above the limit.
+- "Stop keeping" always works.
+- `ploceus env create` of a cluster admin is outside the limits.
 
 ### Who may do what
 
@@ -573,14 +590,14 @@ On the server, in an environment of a person and a team:
 | Sleep, wake, restart, deploy, remove, cancel, call off a deletion | no | yes | yes | yes | the same people, as `admin` of the namespace |
 | Delete it, or [share](#environments-of-a-person-and-a-team) it | no | no | yes | yes | nobody |
 | [Clean it up](#clean-up-an-environment) and open it | no | no | yes | yes | nobody |
-| Never sleep or delete it, and undo that | no | no | no | yes | nobody |
+| Never sleep or delete it, undo that, and say when it sleeps and is deleted | no | no | no | yes, within [the limits](#limits-on-time) | nobody |
 | [Give it](#give-an-environment-to-somebody) to somebody | no | no | no | no | nobody |
 
 - The owner is the person on its label, and only while they have a role in its team.
 - Somebody without a role in the team sees nothing of it: the page and the API answer as for one that isn't there.
 - Only a global admin gives an environment to somebody.
 - A global admin may do all of this in every environment, but for opening one after a clean-up whose owner is blocked or out of the team: that takes an admin of the team. An environment without a person or a team is for global admins only.
-- A member who owns an environment can't keep it for ever: ask an admin of the team.
+- A member who owns an environment can't keep it for ever or change its times: ask an admin of the team.
 - [`GET /api/teams`](api.md) answers with the teams that you are in, and tells who is blocked there to admins of that team and to global admins. The page shows "Teams" to global admins only.
 - The page shows only the buttons that you may use. Lists leave out what you may not see.
 - A right that ends counts from the next request, also for a change that waits its turn. In an environment of somebody else, nothing that began ends when a right goes: a deploy that runs, or a Job that waits, goes on. See [who may have left something](#who-may-have-left-something).
@@ -824,7 +841,7 @@ When nobody can tell how long an environment has been unused, it is never delete
 | it has no record of its last use (the ConfigMap `ploceus-activity`), or that record or the date of its deletion can't be read | "Extend", or `ploceus env extend demo` |
 | its last use is more than an hour ahead of the clock | the same; the next use ends it too, and so does time catching up |
 | its record of use can't be changed (`immutable`), and no deletion is announced | the same: the record is made anew |
-| its own times can't be read | a cluster admin corrects or removes the annotations `ploceus.dev/sleep-after` and `ploceus.dev/delete-after` of the Namespace |
+| its own times can't be read | on the server, [setting its times](#other-times) replaces them; else a cluster admin corrects or removes the annotations `ploceus.dev/sleep-after` and `ploceus.dev/delete-after` of the Namespace |
 
 "Extend" is for who may change the environment. From a laptop it does what the credentials there allow, and says so when that isn't enough. Who sets the clock of a machine more than an hour ahead sees its environments as can't expire until the next use.
 
@@ -840,7 +857,7 @@ kubectl label namespace demo ploceus.dev/closed-        # open
 | Refused | Goes on |
 |---|---|
 | making and changing anything, by the developer account, by what runs there and by a deploy Job | looking: services, their logs, YAML, how a deploy ended, a port-forward |
-| deploy, remove, sleep, wake and restart, on the page and through the API, which say that it is closed | deleting the environment, keeping it, calling off a deletion, sharing, stopping a deploy |
+| deploy, remove, sleep, wake and restart, on the page and through the API, which say that it is closed | deleting the environment, keeping it, setting its times, calling off a deletion, sharing, stopping a deploy |
 | `ploceus deploy`, `sleep`, `wake`, `restart` and `run --replace`, with the refusal of the API server; `connect` and `run`, and "Connect" on the page, when something sleeps that isn't queued to wake | deleting single objects in it, with `kubectl` |
 | `ploceus env create` and `destroy`, which say that it is closed | the controllers of the cluster, External Secrets, the janitor, which sleeps and deletes as elsewhere, and the waker, which wakes what was queued before the closing, and cluster admins |
 
@@ -911,7 +928,7 @@ Blocking somebody, taking them out of a team or [as global admin](#global-admins
 
 ### Other times
 
-Only a cluster admin can change them:
+A cluster admin changes the policy, and the times of any environment:
 
 ```bash
 ploceus policy                                                    # show them
@@ -920,10 +937,17 @@ ploceus env create demo --owner me --delete-after 30d             # for one envi
 ```
 
 - The policy holds at once for every environment without times of its own.
+- On the server, an admin of the team or a global admin gives one environment other times, through the [API](api.md): the page has no form for it. Post it to `/api/environments/<name>`; both are set at once, and one that is left out follows the policy:
+
+  ```json
+  {"action": "times", "sleepAfter": "4h", "deleteAfter": "3d"}
+  ```
+
+  Its idle time starts again, so shorter times delete nothing at once. An admin of the team stays within [the limits](#limits-on-time).
 - `never` is allowed for sleeping and deleting.
 - The announcement comes `--warning` before the end.
 - After a shorter `--delete-after`, every environment still gets its full warning first.
-- `env create` on an environment that exists, without times, makes it follow the policy again. Making it again on the server keeps its times.
+- `env create` on an environment that exists makes it follow the policy again for each time that isn't given, also one that was set on the server. Making it again on the server keeps its times.
 
 ### With a node autoscaler
 

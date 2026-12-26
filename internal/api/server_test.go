@@ -39,7 +39,7 @@ func TestEveryRowPassesAllowed(t *testing.T) {
 			for name := range fields(r.in) { // input that passes: it is checked before the right
 				value := "x"
 				switch {
-				case name == "environments" || name == "shown": // no text, and either may be left out
+				case name == "environments" || name == "shown" || name == "sleepAfter" || name == "deleteAfter": // no text or a period, and each may be left out
 					continue
 				case name == "person":
 					value = bea
@@ -285,9 +285,10 @@ func TestAChangeGoesOnAndItsCallsEndInTime(t *testing.T) {
 	const workloads = `{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1}}]}`
 	for action, change := range map[string]string{"sleep": "patch Deployment web", "wake": "patch configmap " + kube.Activity,
 		"restart": "rollout restart deployment/web", "extend": "patch configmap " + kube.Activity,
-		"persist": "label namespace alpha", "delete": "delete namespace alpha"} {
+		"persist": "patch namespace alpha", "delete": "delete namespace alpha"} {
 		calls := cluster(t, `*"get -o json deployments,statefulsets") : > "$PLOCEUS_HOME/began"; sleep 0.3; echo '`+workloads+`';;`,
-			`*"patch configmap"*) : > "$PLOCEUS_HOME/began"; sleep 0.3;;`, `*"delete namespace"*) : > "$PLOCEUS_HOME/began"; sleep 0.3;;`)
+			`*"patch configmap"*) : > "$PLOCEUS_HOME/began"; sleep 0.3;;`, `*"delete namespace"*) : > "$PLOCEUS_HOME/began"; sleep 0.3;;`,
+			`*"get -o json configmaps -l ploceus.dev/people"*) echo '`+blueList("bea", "approved", "")+`';;`)
 		body := `{"action":"` + action + `"}`
 		if action == "delete" {
 			body = `{"action":"delete","confirm":"alpha"}`
@@ -299,7 +300,9 @@ func TestAChangeGoesOnAndItsCallsEndInTime(t *testing.T) {
 		res, done := httptest.NewRecorder(), make(chan struct{})
 		go func() {
 			defer close(done)
-			Mux((served()).Routes()).ServeHTTP(res, request("POST", "/api/environments/alpha", strings.NewReader(body)).WithContext(ctx))
+			s := served()
+			s.People.K.Steady = true // as the server reads them under the lock
+			Mux(s.Routes()).ServeHTTP(res, request("POST", "/api/environments/alpha", strings.NewReader(body)).WithContext(ctx))
 		}()
 		kubetest.Eventually(t, "start of "+action, func() bool {
 			_, err := os.Stat(filepath.Join(os.Getenv("PLOCEUS_HOME"), "began"))

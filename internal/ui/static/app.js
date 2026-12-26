@@ -365,7 +365,7 @@ function drawHead(ns) {
     info?.left ? el("p", { className: "why", textContent: "Not clean yet: " + info.left }) : "",
     info?.notOpen ? el("p", { className: "why", textContent: "You can't open it: " + info.notOpen }) : "",
     asleep ? badge(["", "Sleeping"]) : "", !info?.persistent ? "" : el("span", { className: "pill", textContent: "Kept", title: "Never sleeps and is never deleted automatically" }),
-    ...(info?.cantExpire ? cantExpire(info) : []));
+    ...(info?.cantExpire ? cantExpire(info) : []), ...(info?.aboveLimit ? aboveLimit(info) : []));
 }
 
 // Why an environment is never deleted although nobody decided that, and the way out, for who may change it. With a date
@@ -373,6 +373,11 @@ function drawHead(ns) {
 function cantExpire({ name, cantExpire: why, noExtend, deleteAt }) {
   return [el("span", { className: "pill", textContent: "Can't expire" }), el("p", { className: "why", textContent: "Because " + why }),
     !noExtend && !deleteAt && may(name, "change") ? button("Extend", "", guarded(async () => { await act(name, { action: "extend" }); await refresh(); }), { "aria-label": "Extend " + name }) : ""];
+}
+
+// More time than the team is allowed: it keeps it until somebody who may changes it.
+function aboveLimit({ aboveLimit: why }) {
+  return [el("span", { className: "pill", textContent: "Above the limit" }), el("p", { className: "why", textContent: "Because " + why })];
 }
 
 function drawTree(ns) {
@@ -398,7 +403,7 @@ function toggleMenu(ns) {
   const info = state.envs.find(e => e.name === ns), asleep = state.view.workloads.some(w => w.asleep);
   const run = action => guarded(async () => { close(); await act(ns, { action }); await refresh(); });
   $("more").setAttribute("aria-expanded", "true");
-  const admin = () => [state.cluster && may(ns, "own") && button("Share", "", () => { close(); shareDialog(ns); }), may(ns, "times") && (info.persistent ? button("Stop keeping", "", run("unpersist")) : button("Keep forever", "", run("persist"))),
+  const admin = () => [state.cluster && may(ns, "own") && button("Share", "", () => { close(); shareDialog(ns); }), may(ns, "times") && (info.persistent ? button("Stop keeping", "", run("unpersist")) : !info.noKeep && button("Keep forever", "", run("persist"))),
     givable(ns) && button("Give to somebody", "", () => { close(); giveDialog(ns); }, { className: "danger" }),
     state.cluster && may(ns, "own") && !info.cleanup && button("Clean up", "", () => { close(); cleanDialog(ns); }, { className: "danger" }),
     button("New environment", "", () => { close(); newDialog(); }), may(ns, "own") && button("Delete environment", "", () => { close(); deleteDialog(ns); }, { className: "danger" })];
@@ -817,10 +822,14 @@ const panels = {
     const first = choice("First admin of the new team", approved);
     const make = guarded(async () => { const p = chosen(first); await changeTeam(name.value, { action: "make", person: p.key, login: p.name }); });
     state.counts = new Map(); // by team, to draw the numbers again without the panel
+    state.periods = new Map(); // and the limits on time
     const teams = (state.teams || []).flatMap(t => {
       const count = el("p", {});
       state.counts.set(t.name, count);
       drawCount(count, t);
+      const periods = el("div", {});
+      state.periods.set(t.name, periods);
+      drawPeriods(periods, t);
       const rows = t.members.map(m => el("div", { className: "item" }, el("div", {}, el("b", { dir: "auto", textContent: m.name }), el("span", { textContent: m.blocked ? "blocked, " + m.role : m.role })), el("div", { className: "buttons" },
         m.blocked ? "" : m.role === "admin" ? button("Make member", "", guarded(async () => { await changeTeam(t.name, { action: "member", person: m.key, login: m.name }); }), { "aria-label": `Make ${m.name} a member of ${t.name}` })
           : button("Make admin", "", guarded(async () => { await changeTeam(t.name, { action: "admin", person: m.key, login: m.name }); }), { "aria-label": `Make ${m.name} an admin of ${t.name}` }),
@@ -830,7 +839,7 @@ const panels = {
       return [el("h2", { textContent: t.name }),
         !t.members.some(m => m.role === "admin" && !m.blocked) && el("p", { className: "soft", textContent: "No admin: make somebody one." }),
         rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is in it." }),
-        count,
+        count, periods,
         ...state.envs.filter(e => e.team === t.name && e.cantExpire).map(e => el("p", { className: "why", textContent: `${e.name} can't expire: ${e.cantExpire}.` })),
         outside.length && el("div", { className: "buttons" }, added,
           button("Add as member", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "member", person: p.key, login: p.name }); }), { "aria-label": "Add a member to " + t.name }),
@@ -935,7 +944,7 @@ async function requests() {
   // The numbers are drawn in place and stay out of the stamps: a redraw would empty a name that is being typed.
   const still = teams.map(({ environments, limits, ...team }) => team);
   state.teams = teams;
-  for (const t of teams) if (state.counts?.has(t.name)) drawCount(state.counts.get(t.name), t);
+  for (const t of teams) if (state.counts?.has(t.name)) { drawCount(state.counts.get(t.name), t); drawPeriods(state.periods.get(t.name), t); }
   const stamp = JSON.stringify([list, others, still, state.said, admin, state.me.adminOf]);
   if (stamp === state.requestsStamp) return;
   Object.assign(state, { requests: list, others, requestsStamp: stamp });
@@ -949,9 +958,16 @@ function drawCount(at, { environments: has, limits = {} }) {
   const max = limits.environments, above = has > max;
   const have = has === undefined ? "Its environments can't be counted now" : max === undefined ? `${has} ${has === 1 ? "environment" : "environments"}` : `${has} of ${max} environments`;
   const limit = limits.unreadable ? ". Its limits can't be read: it gets nothing new until a global admin sets them anew."
-    : max === undefined ? ", no limit." : has === undefined ? `, its limit is ${max}.` : above ? ": above its limit." : ".";
+    : max === undefined ? limits.sleepAfter ? ", no limit on their number." : ", no limit." : has === undefined ? `, its limit is ${max}.` : above ? ": above its limit." : ".";
   at.textContent = have + limit;
   at.className = above || limits.unreadable ? "why" : "soft";
+}
+// The most time that a team is allowed, and which of its environments have more.
+function drawPeriods(at, { name, limits = {} }) {
+  const { sleepAfter, deleteAfter } = limits;
+  const most = sleepAfter && `At most: sleep after ${spell(sleepAfter)}${deleteAfter ? `, delete after ${spell(deleteAfter)}` : ""}.`;
+  at.replaceChildren(...[most && el("p", { className: "soft", textContent: most }),
+    ...state.envs.filter(e => e.team === name && e.aboveLimit).map(e => el("p", { className: "why", textContent: `${e.name} is above the limit: ${e.aboveLimit}.` }))].filter(Boolean));
 }
 function noRequests() {
   $("asking").hidden = $("teaming").hidden = true;

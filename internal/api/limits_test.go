@@ -4,6 +4,7 @@ package api
 
 import (
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -149,7 +150,9 @@ func TestALimitIsWrittenAndLogged(t *testing.T) {
 		code       int
 		patch      string
 	}{
-		"set":     {`{"action":"limit","environments":5,"shown":{"environments":3}}`, "environments: 5", 200, `\"environments\":5`},
+		"set": {`{"action":"limit","environments":5,"shown":{"environments":3}}`, "environments: 5", 200, `\"environments\":5`},
+		"times": {`{"action":"limit","environments":5,"sleepAfter":"8h","deleteAfter":"14d","shown":{"environments":3}}`,
+			"environments: 5, sleep after: 8h, delete after: 14d", 200, `\"deleteAfter\":\"14d\",\"environments\":5,\"sleepAfter\":\"8h\"`},
 		"none":    {`{"action":"limit","environments":0,"shown":{"environments":3}}`, "environments: 0", 200, `\"environments\":0`},
 		"removed": {`{"action":"limit","shown":{"environments":3}}`, "no limit", 200, `"limits":null`},
 		"stale":   {`{"action":"limit","environments":5}`, "environments: 5", 409, ""},
@@ -164,6 +167,12 @@ func TestALimitIsWrittenAndLogged(t *testing.T) {
 			outcome = "failed"
 		}
 		want := audit.Entry{Who: "bea", ID: bea, Checked: true, Action: "limit", Team: "blue", What: c.what, Outcome: outcome}
+		// A lower limit stops and deletes nothing: no environment is written to.
+		if slices.ContainsFunc(strings.Split(made, "\n"), func(call string) bool {
+			return changing.MatchString(call) && !strings.Contains(call, "-n ploceus-people")
+		}) {
+			t.Errorf("%s: calls %s", name, made)
+		}
 		if res.Code != c.code || len(log.entries) != 1 || log.entries[0] != want || strings.Contains(made, "patch configmap team-blue") != (c.patch != "") || !strings.Contains(made, c.patch) {
 			t.Errorf("%s: %d %s %+v, calls %s", name, res.Code, res.Body, log.entries, made)
 		}
@@ -192,19 +201,27 @@ func TestNothingNewIsKeptInDoubt(t *testing.T) {
 		"a global admin":  {"global", "persist", people.Limits{Unreadable: true}, 200},
 		"no more keeping": {"admin", "unpersist", people.Limits{Unreadable: true}, 200},
 	} {
-		calls := world(t)
-		put(t, "alpha", env("alpha", "1234abcd-0000", keys["owner"], "blue", ""))
 		d := everybody()
 		team := d.Teams["blue"]
 		team.Limits = c.limits
 		d.Teams["blue"] = team
-		s, _ := populated()
-		s.Audit = &notes{}
-		s.People = &people.Cache{Load: func() (people.Directory, error) { return d, nil }}
+		s, calls := timed(t, d, alphaNow(keys["owner"], "blue", ""))
 		res := as(s, c.role, "POST", "/api/environments/alpha", `{"action":"`+c.action+`"}`)
 		made := calls()
-		if res.Code != c.code || strings.Contains(made, "label namespace alpha") != (c.code == 200) {
+		if res.Code != c.code || strings.Contains(made, "patch namespace alpha") != (c.code == 200) {
 			t.Errorf("%s: %d %s, calls %s", name, res.Code, res.Body, made)
+		}
+	}
+}
+
+// Catches: a null or an empty text taken for "left out", which takes a limit away without anybody having asked.
+func TestAnEmptyLimitTakesNothingAway(t *testing.T) {
+	for _, field := range []string{`"environments":null`, `"Environments":null`, `"sleepAfter":null`, `"deleteAfter":null`, `"sleepAfter":""`, `"deleteAfter":""`} {
+		calls := cluster(t, `*"get -o json configmaps -l ploceus.dev/people"*) echo '`+limited("", `{"environments":3}`)+`';;`)
+		s := with(func(d *people.Directory) { d.Teams = map[string]people.Team{"blue": {Limits: limits(3, "", "")}} }, &notes{})
+		res := send(s, change{"/api/teams/blue", `{"action":"limit",` + field + `,"shown":{"environments":3}}`})
+		if made := calls(); res.Code != 400 || strings.Contains(made, "apply") || strings.Contains(made, "patch") {
+			t.Errorf("%s: %d %s, calls %s", field, res.Code, res.Body, made)
 		}
 	}
 }

@@ -3,7 +3,6 @@ package lifetime
 // Whom an environment of the server is shared with, on its Namespace.
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/vbrhino/ploceus/internal/kube"
@@ -33,14 +32,5 @@ func shareOnce(k kube.Cluster, ns string, choose func(kube.Namespace) ([]string,
 	if list != "" {
 		value = list
 	}
-	raw, err := json.Marshal(map[string]any{"metadata": map[string]any{
-		"resourceVersion": n.Metadata.ResourceVersion, "annotations": map[string]any{kube.SharedAnnotation: value}}})
-	if err != nil {
-		return err
-	}
-	_, err = k.Run(nil, "patch", "namespace", ns, "--type=merge", "-p", string(raw))
-	if err != nil && strings.Contains(err.Error(), "(Conflict)") {
-		return kube.ErrChanged
-	}
-	return err
+	return writeRead(k, n, "annotations", map[string]any{kube.SharedAnnotation: value})
 }

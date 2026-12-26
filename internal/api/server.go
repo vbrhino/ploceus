@@ -180,7 +180,8 @@ func (s *Service) createHere(ctx context.Context, in inCreate) (Output, error) {
 		if err := mayMake(d, a.who.Key, in.Team, settings.Issuer); err != nil {
 			return err
 		}
-		n, err = lifetime.Claim(k, in.NS, lifetime.Holder{Person: a.who.Key, Team: in.Team, Owner: ownerName(d.People[a.who.Key].Login, a.who.Key)},
+		n, err = lifetime.Claim(k, in.NS, lifetime.Holder{Person: a.who.Key, Team: in.Team, Owner: ownerName(d.People[a.who.Key].Login, a.who.Key),
+			Own: policy.Capped(d.Teams[in.Team].Limits.Times())},
 			func() error { return room(k, d, in.Team) })
 		// Of a name that is taken, only who may see what has it is told why.
 		if err != nil && n.Metadata.Name != "" {

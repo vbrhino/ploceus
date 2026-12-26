@@ -1,6 +1,7 @@
 package lifetime
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -267,13 +268,17 @@ func ExtendIn(out io.Writer, k kube.Cluster) error {
 // none, which deletes nothing, and the next time makes it.
 func renew(k kube.Cluster) error {
 	err := k.Touch()
-	if err == nil || kube.RefusedAsClosed(err) {
+	if kube.RefusedAsClosed(err) {
 		return err
 	}
+	// Read also after a write that passed: one that changes nothing, as of a second use within the same second, passes on
+	// a record that can't be changed.
 	var cm activityMap
 	switch wrong := k.Get(&cm, "configmap", kube.Activity); {
 	case wrong != nil && strings.Contains(wrong.Error(), "NotFound"):
-	case wrong != nil || !cm.Immutable:
+	case wrong != nil:
+		return cmp.Or(err, wrong)
+	case !cm.Immutable:
 		return err
 	default:
 		if err := k.Drop(kube.Activity); err != nil {

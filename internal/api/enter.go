@@ -217,7 +217,7 @@ func whyNot(right people.Right, at where) string {
 	case people.RightOwn:
 		return "only the owner of environment " + at.ns + " and the admins of team " + at.Team + " may do that"
 	case people.RightTimes:
-		return "only an admin of team " + at.Team + " decides whether environment " + at.ns + " is kept"
+		return "only an admin of team " + at.Team + " decides when environment " + at.ns + " sleeps and is deleted, and whether it is kept"
 	case people.RightPeople:
 		return people.OnlyAdminsOrTeam
 	case people.RightPeopleList:

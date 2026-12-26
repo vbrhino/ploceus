@@ -56,6 +56,9 @@ func Create(out io.Writer, ns, owner string, own map[string]string) error {
 	if p, err = p.with(own); err != nil {
 		return err
 	}
+	if err := followPolicy(k, existing, own); err != nil {
+		return err
+	}
 	_, person := existing.Metadata.Labels[kube.PersonLabel]
 	namespace, rest, err := render(values{NS: ns, Owner: owner, Own: own, Developer: !person})
 	if err != nil {
@@ -66,6 +69,23 @@ func Create(out io.Writer, ns, owner string, own map[string]string) error {
 		keys = nil
 	}
 	return settle(out, k, append(namespace, rest...), ns, owner, p, keys)
+}
+
+// followPolicy takes away the times of an environment that aren't given again: an apply leaves what the server wrote.
+func followPolicy(k kube.Cluster, n kube.Namespace, own map[string]string) error {
+	var off []string
+	for name, key := range timeKeys {
+		_, given := own[name]
+		if _, has := n.Metadata.Annotations[key]; has && !given {
+			off = append(off, key+"-")
+		}
+	}
+	if len(off) == 0 {
+		return nil
+	}
+	slices.Sort(off)
+	_, err := k.Run(nil, append([]string{"annotate", "namespace", n.Metadata.Name}, off...)...)
+	return err
 }
 
 func foreign(ns string) error {
@@ -80,18 +100,20 @@ func beingDeleted(ns string) error {
 type Holder struct {
 	Person, Team string
 	Owner        string // the name to show, made to fit a label
+	// Own are the times that a new one starts with; one that exists keeps its own.
+	Own map[string]string
 }
 
 // Claim makes the Namespace of an environment of the server, or finds the one that this holder may finish. The server
-// writes it once, with kubectl create: of two at once one gets it. The times never change
-// after; person and team only when a global admin gives it away. room says why the team of h gets no new one; finishing
+// writes it once, with kubectl create: of two at once one gets it. Finishing one changes none of its times; person and
+// team change only when a global admin gives it away. room says why the team of h gets no new one; finishing
 // one that exists doesn't ask it.
 func Claim(k kube.Cluster, ns string, h Holder, room func() error) (kube.Namespace, error) {
 	var n kube.Namespace
 	if !kube.EnvironmentName(ns) || h.Person == "" || h.Team == "" {
 		return n, errors.New("an environment needs a valid name, a person and a team")
 	}
-	doc, _, err := render(values{NS: ns, Owner: h.Owner, Person: h.Person, Team: h.Team})
+	doc, _, err := render(values{NS: ns, Owner: h.Owner, Person: h.Person, Team: h.Team, Own: h.Own})
 	if err != nil {
 		return n, err
 	}
@@ -109,6 +131,10 @@ func Claim(k kube.Cluster, ns string, h Holder, room func() error) (kube.Namespa
 		if err == nil {
 			n.Metadata.Name = ns
 			n.Metadata.Labels = map[string]string{kube.EnvLabel: "true", kube.OwnerLabel: h.Owner, kube.PersonLabel: h.Person, kube.TeamLabel: h.Team}
+			n.Metadata.Annotations = map[string]string{}
+			for name, text := range h.Own {
+				n.Metadata.Annotations[timeKeys[name]] = text
+			}
 			return n, nil
 		}
 		if again || !strings.Contains(err.Error(), "(AlreadyExists)") {
@@ -274,11 +300,6 @@ func Persist(out io.Writer, ns string, on bool) error {
 	if err != nil {
 		return err
 	}
-	return PersistIn(out, k, ns, on)
-}
-
-// PersistIn is Persist with a cluster that the caller opened.
-func PersistIn(out io.Writer, k kube.Cluster, ns string, on bool) error {
 	var n kube.Namespace
 	if err := k.Get(&n, "namespace", ns); err != nil {
 		return err
@@ -290,10 +311,10 @@ func PersistIn(out io.Writer, k kube.Cluster, ns string, on bool) error {
 	if !on {
 		change = kube.KeepLabel + "-"
 	}
-	if err := k.In(ns).Touch(); err != nil { // idle time starts now, not when it was made persistent
+	if err := renew(k.In(ns)); err != nil { // idle time starts now, not when it was made persistent
 		return err
 	}
-	_, err := k.Run(nil, "label", "namespace", ns, "--overwrite", change)
+	_, err = k.Run(nil, "label", "namespace", ns, "--overwrite", change)
 	fmt.Fprintf(out, "%s persistent: %t\n", ns, on)
 	return err
 }

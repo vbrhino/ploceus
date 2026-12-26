@@ -118,6 +118,8 @@ func changes(t *testing.T) (map[string]change, func() string) {
 			body = `{"action":"create","team":"blue"}`
 		case "limit":
 			body = `{"action":"limit","environments":2}`
+		case "times":
+			body = `{"action":"times","sleepAfter":"4h"}`
 		case "restart":
 			body = `{"action":"restart","workload":"web"}`
 		case "delete", "clean":
@@ -290,7 +292,8 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 		if action == "give" {
 			want.Detail, want.What = eve+" to team blue", "eve"
 		}
-		want.What = cmp.Or(want.What, map[string]string{"restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1", "share": "eve", "unshare": "eve"}[action])
+		want.What = cmp.Or(want.What, map[string]string{"restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1", "share": "eve", "unshare": "eve",
+			"times": "sleep after: 4h"}[action])
 		if strings.HasPrefix(c.path, "/api/people/") {
 			want.Env, want.What, want.Detail = "", "eve", eve
 			// Of who is approved no team was asked for any more.
@@ -387,7 +390,7 @@ func TestAnEntryHoldsOnlyWhatIsTagged(t *testing.T) {
 			rows = append(rows, r)
 		}
 	}
-	chosen := []string{"owner", "repo", "workload", "ref", "job", "login", "team", "person"}
+	chosen := []string{"owner", "repo", "workload", "ref", "job", "login", "team", "person", "sleepAfter", "deleteAfter"}
 	var seen []string
 	for _, r := range rows {
 		body := `{"action":"` + r.Action + `"`

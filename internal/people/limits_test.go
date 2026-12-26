@@ -15,7 +15,10 @@ func TestLimitsThatCantBeRead(t *testing.T) {
 	closed.Metadata.Labels = map[string]string{kube.EnvLabel: "true", kube.PersonLabel: bob, kube.TeamLabel: "blue"}
 	for raw, readable := range map[string]bool{
 		`{"environments":0,"by":"x","at":"y"}`: true, `{"environments":1000}`: true, `{}`: true,
-		``: false, `no limit`: false, `null`: false, `[]`: false, `{"environments":null}`: false, `{"environments":-1}`: false,
+		``: false, `no limit`: false, `null`: false, `[]`: false, `{"environments":null}`: false, `{"sleepAfter":null}`: false, `{"sleepAfter":""}`: false, `{"sleepAfter":8}`: false,
+		`{"sleepAfter":"soon"}`: false, `{"sleepAfter":"1s"}`: false, `{"sleepAfter":"never"}`: false, `{"sleepAfter":"36500d"}`: false,
+		`{"sleepAfter":"8h","deleteAfter":"never"}`: false, `{"sleepAfter":"8h","deleteAfter":"1m"}`: false,
+		`{"sleepAfter":"1m","deleteAfter":"1h"}`: true, `{"environments":-1}`: false,
 		`{"environments":1001}`: false, `{"environments":1.5}`: false, `{"environments":"5"}`: false, `{"environments":5} {}`: false,
 		`{"environments":5,"memoryGi":16}`: false, `{"deleteAfter":"14d"}`: false, `{"Environments":5}`: false,
 	} {
@@ -61,9 +64,13 @@ func TestSettingTheLimitsOfATeam(t *testing.T) {
 		"over a broken one": {`x`, alice, n(5), broken, "", `{"at":`, 1},
 		"take a broken one": {`x`, alice, Limits{}, broken, "", "", 1},
 		"take away":         {`{"environments":3}`, alice, Limits{}, n(3), "", "", 1},
-		"nothing to take":   {"", alice, Limits{}, Limits{}, "", "", 0},
-		"too many":          {"", alice, n(1001), Limits{}, "a team can have 0 to 1000 environments", "", 0},
-		"fewer than none":   {"", alice, n(-1), Limits{}, "a team can have 0 to 1000 environments", "", 0},
+		"times only":        {"", alice, Limits{SleepAfter: "8h", DeleteAfter: "14d"}, Limits{}, "", `{"at":`, 1},
+		// Each of the two is compared with what the list showed.
+		"sleep set meanwhile":  {`{"sleepAfter":"2h"}`, alice, n(5), Limits{SleepAfter: "1h"}, "changed meanwhile", `{"sleepAfter":"2h"}`, 0},
+		"delete set meanwhile": {`{"sleepAfter":"2h","deleteAfter":"2d"}`, alice, n(5), Limits{SleepAfter: "2h"}, "changed meanwhile", `{"sleepAfter":"2h","deleteAfter":"2d"}`, 0},
+		"nothing to take":      {"", alice, Limits{}, Limits{}, "", "", 0},
+		"too many":             {"", alice, n(1001), Limits{}, "a team can have 0 to 1000 environments", "", 0},
+		"fewer than none":      {"", alice, n(-1), Limits{}, "a team can have 0 to 1000 environments", "", 0},
 	} {
 		in := teams(Approved, map[string]string{"2": TeamAdmin})
 		if c.was != "" {

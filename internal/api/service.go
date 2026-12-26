@@ -93,7 +93,7 @@ func (s *Service) Routes() []Route {
 		route(teamed(people.RightPeople, people.MakeMember, "Make somebody a member of a team; a team admin only who is in it"), s.changeTeam(people.MakeMember)),
 		route(teamed(people.RightPeople, people.Drop, "Take somebody out of a team; a team admin only who is in it"), s.changeTeam(people.Drop)),
 		route(teamed(people.RightGlobal, people.Remove, "Remove a team that has no environments"), s.removeTeam),
-		limitsInTheLog(route(teamed(people.RightGlobal, people.Limit, "Set the limits of a team, all of them at once: what is left out has none. 409 when they aren't those that the list showed"), s.limitTeam)),
+		limitsInput(route(teamed(people.RightGlobal, people.Limit, "Set the limits of a team, all of them at once: what is left out has none. 409 when they aren't those that the list showed"), s.limitTeam)),
 		route(get(people.RightEach, "/api/catalog", "Repositories that can be deployed"), s.catalog),
 		route(onLaptop(get(people.RightEach, "/api/branches", "Branches of a repository")), s.branches),
 		route(get(people.RightEach, "/api/environments", "The environments that you may see"), s.environments),
@@ -104,6 +104,7 @@ func (s *Service) Routes() []Route {
 		route(post(people.RightCreate, "create", "Create the environment; on the server in a team, on your own machine for an owner"), s.create),
 		route(post(people.RightTimes, "persist", "Never sleep or delete it"), s.persist(true)),
 		route(post(people.RightTimes, "unpersist", "Let it sleep and be deleted again"), s.persist(false)),
+		timesInTheLog(route(post(people.RightTimes, "times", "Say when it sleeps and is deleted, both at once: what is left out goes as the policy says. 409 above the limit of its team, for who isn't a global admin"), s.times)),
 		route(post(people.RightChange, "extend", "Call off an announced deletion"), s.extend),
 		route(needsOpen(post(people.RightChange, "sleep", "Stop everything; volumes stay")), s.sleep),
 		route(needsOpen(post(people.RightChange, "wake", "Queue what sleeps to start")), s.wake),
@@ -335,10 +336,12 @@ func (s *Service) branches(_ context.Context, in inRepo) ([]string, error) {
 // Listed is an environment in the list, with what who asks may do with it. On a laptop that is everything, and left out.
 type Listed struct {
 	view.Summary
-	Team   string   `json:"team,omitempty" doc:"on the server"`
-	May    []string `json:"may,omitzero" doc:"on the server: of change, own and times what who asks may; empty: they may only look"`
-	Shared []Sharer `json:"shared,omitempty" doc:"with whom it is shared, for who may delete it"`
-	Person string   `json:"person,omitempty" doc:"the key of its owner, for who may delete it"`
+	Team       string   `json:"team,omitempty" doc:"on the server"`
+	May        []string `json:"may,omitzero" doc:"on the server: of change, own and times what who asks may; empty: they may only look"`
+	AboveLimit string   `json:"aboveLimit,omitempty" doc:"on the server: why it has more time than the limit of its team allows"`
+	NoKeep     bool     `json:"noKeep,omitempty" doc:"on the server: who asks may decide whether it is kept, and the limit of its team doesn't let them keep it"`
+	Shared     []Sharer `json:"shared,omitempty" doc:"with whom it is shared, for who may delete it"`
+	Person     string   `json:"person,omitempty" doc:"the key of its owner, for who may delete it"`
 	// Of a clean one, for who may delete it: what opening it does to its owner, or why who asks can't.
 	TakesOver string `json:"takesOver,omitempty" doc:"of a clean one: whose it becomes when it is opened, as its owner left"`
 	NotOpen   string `json:"notOpen,omitempty" doc:"of a clean one: why who asks can't open it"`
@@ -409,6 +412,9 @@ func (s *Service) mayWith(ctx context.Context, e *Listed, at where) error {
 		if can(ctx, r.right, at) == nil {
 			e.May = append(e.May, r.name)
 		}
+	}
+	if err := s.limitedBy(ctx, e, at); err != nil {
+		return err
 	}
 	owns := can(ctx, people.RightOwn, at) == nil
 	if owns {
@@ -533,21 +539,10 @@ func (s *Service) create(ctx context.Context, in inCreate) (Output, error) {
 
 func (s *Service) persist(on bool) func(context.Context, inEnvironment) (Output, error) {
 	return func(ctx context.Context, in inEnvironment) (Output, error) {
-		if on && s.Laptop == nil {
-			if err := s.mayKeep(ctx, in.NS); err != nil {
-				return Output{}, err
-			}
+		if s.Laptop == nil {
+			return s.keep(ctx, in.NS, on)
 		}
-		return output(func(out io.Writer) error {
-			if s.Laptop != nil {
-				return lifetime.Persist(out, in.NS, on)
-			}
-			k, err := s.keeper()
-			if err != nil {
-				return err
-			}
-			return lifetime.PersistIn(out, k, in.NS, on)
-		})
+		return output(func(out io.Writer) error { return lifetime.Persist(out, in.NS, on) })
 	}
 }
 
