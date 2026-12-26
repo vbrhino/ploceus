@@ -16,13 +16,14 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | signing in to the server, and the keys that `kubectl` asks for (login, logout, credentials) | `internal/laptop` |
 | | people: who may use this installation, named by `ploceus people` or approved after asking, kept with their sessions, and their teams | `internal/people` |
 | | what is in the way of an address of the server, only read, for cluster admins (`server check`) | `internal/address` |
-| | signing in: the settings and the provider | `internal/login`; a stand-in for the local cluster: `local/login`, which nothing else imports. `local/sign-in.sh` switches that cluster between it and GitHub; what the scripts ask the cluster about sign-in is in `local/cluster.sh` |
+| | signing in: the settings and the provider | `internal/login`; a stand-in for the local cluster: `local/login`, which nothing else imports. `local/sign-in.sh` switches that cluster between it and GitHub; what the scripts ask the cluster about sign-in and `network.machine` is in `local/cluster.sh` |
 | In the cluster | server | `internal/server`: the web UI and its API, opened with `internal/laptop` by `ui --cluster`. Its catalog of repositories: `internal/catalog` |
 | | waker | `internal/wake` (queue, measured memory, asking for a node), `internal/lease` (who runs a replaced service) |
 | | audit log of the server | `internal/audit` |
 | | janitor | `internal/lifetime` (environments, policy, sleeping, deleting) |
 | | clean-up of an environment, in the server | `internal/clean` |
 | | the limit on memory of a team, in the quota of every environment, written by the server and repaired | `internal/limits` |
+| | the policy of every environment that closes the way to the page by the machine of the cluster, written by the server and repaired | `internal/machine` |
 | | the same rights in Kubernetes: the binding of the people of every environment, written by the server and repaired | `internal/rights` |
 | | webhook | `internal/webhook` |
 | | fetch, the first container of a pod that builds: one commit of one repository | `internal/fetch` |
@@ -53,7 +54,7 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 
 1. **State lives in the cluster**, as annotations on the workload or in a ConfigMap of the environment. No database, and nothing on a laptop that somebody else needs.
 2. **Everything can be repeated.** A command that was interrupted is run again and finishes the work.
-3. **Read, decide, write.** A decision is a function without side effects: `planWake`, `planLeases`, `lifetime.next`, `lifetime.wouldDelete`, `clean.plan`, `rights.decide`, `limits.decide`, `mutate`. It gets the time as an argument, so a test can cover every case.
+3. **Read, decide, write.** A decision is a function without side effects: `planWake`, `planLeases`, `lifetime.next`, `lifetime.wouldDelete`, `clean.plan`, `rights.decide`, `limits.decide`, `machine.plan`, `mutate`. It gets the time as an argument, so a test can cover every case.
 4. **Never overwrite somebody else's change.** A write carries the `resourceVersion` that the decision was based on. On a conflict, read and decide again.
 5. **When in doubt, do nothing.** What can't be read never leads to sleeping or deleting. One exception: a request for access whose time can't be read counts as gone, or a broken one would fill the list for ever.
 6. **An order that someone can see halfway is part of the design.** The waker may look between any two writes.

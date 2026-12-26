@@ -28,6 +28,7 @@ server operate    51 turn
 rights rights     20 turn
 rights leaving    12 turn
 server giving     3  turn
+server machine    6  beside
 jobs   jobs       32 turn
 jobs   openid      5 alone
 jobs   switching   5 alone
@@ -2694,6 +2695,51 @@ Y
   is "what k3s and the local cluster bring is not in the way, and everything could be read" \
     "$($P server check 2>&1 | grep -cE "(kube-system|ploceus-login|ploceus-system)/|^couldn't read|^ClusterRole admin")" 0
   kubectl delete namespace "$ahead" "$old" >/dev/null # the last group counts what is left
+}
+
+# No pod reaches the page by way of the machine the cluster runs on. With Docker Desktop that way is the address of
+# host.docker.internal, and the machine's other ports stay open; without it, the gateway of the network of the cluster
+# answers nothing. Read only, but for the policy of an environment of its own.
+machine() {
+  G=machine; local ns=way-$R d=$T/way-$R set at want system image
+  mkdir -p "$d"
+  set=$(kubectl -n ploceus-system get configmap server-deploys -o jsonpath='{.data.PLOCEUS_MACHINE}')
+  system=$(docker info --format '{{.OperatingSystem}}')
+  case $system in *'Docker Desktop'*) want='set' ;; *) want=none ;; esac
+  is "the cluster has the rule where there is a way by the machine" "$([ -n "$set" ] && echo set || echo none)" "$want"
+  if [ -n "$set" ]; then at=${set%:*} want="closed reached"; else
+    at=$(docker exec ploceus-k3s ip route | awk '/^default/ {print $3; exit}') want="closed closed"
+  fi
+  # Both over plain http, so that any answer of the two ports counts: 000 is none.
+  local ask='for p in 18088 16443; do [ "$(curl -s -m 5 -o /dev/null -w "%{http_code}" http://'$at':$p/)" = 000 ] && printf "closed " || printf "reached "; done'
+  image=$(kubectl -n ploceus-system get sts server -o jsonpath='{.spec.template.spec.containers[0].image}')
+  # pod <namespace>: what a pod there gets from both ports.
+  pod() {
+    jq -n --arg name "way-$R" --arg image "$image" --arg ask "sleep 5; $ask" '{apiVersion: "v1", kind: "Pod", metadata: {name: $name},
+      spec: {restartPolicy: "Never", securityContext: {runAsNonRoot: true, runAsUser: 65534, seccompProfile: {type: "RuntimeDefault"}},
+        containers: [{name: "c", image: $image, command: ["sh", "-c", $ask],
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}}]}}' | kubectl -n "$1" create -f - >/dev/null
+    for _ in $(seq 90); do case $(kubectl -n "$1" get pod "way-$R" -o jsonpath='{.status.phase}') in Succeeded | Failed) break ;; esac; sleep 1; done
+    kubectl -n "$1" logs "way-$R" | sed 's/ $//'
+  }
+  trap 'kubectl -n ploceus-builds delete pod "way-$R" --ignore-not-found --wait=false >/dev/null' EXIT
+  $P env create "$ns" --owner alice >/dev/null || bad "env create"
+  # One that the command line made gets the rule at the next round of the server, as one of before does.
+  rule() { kubectl -n "$ns" get networkpolicy ploceus-machine --ignore-not-found -o name; }
+  local there=''
+  [ -z "$set" ] || there=networkpolicy.networking.k8s.io/ploceus-machine
+  for _ in $(seq 60); do [ "$(rule)" = "$there" ] && break; sleep 1; done
+  is "a pod of an environment doesn't reach the page by the machine" "$(rule) $(pod "$ns")" "$there $want"
+  is "a pod of the deploys doesn't either" "$(pod ploceus-builds)" "$want"
+  printf 'FROM %s\nCOPY mark /\nRUN echo "way=$(%s)"\n' "$image" "$ask" > "$d/Dockerfile"
+  echo "$R" > "$d/mark"
+  printf 'name: way\nbuild: {app: .}\ndeploy:\n  - "true"\n' > "$d/ploceus.yaml"
+  $P deploy "$d" -n "$ns" > "$T/way-$R.log" 2>&1
+  is "nor does a step of a build" "$(grep -E '^#[0-9]+ [0-9.]+ way=' "$T/way-$R.log" | sed 's/^.*way=//; s/ $//')" "$want"
+  [ -z "$set" ] || kubectl -n "$ns" delete networkpolicy ploceus-machine >/dev/null
+  until_is "the rule that was taken away comes back" rule "$there" 60
+  is "Traefik passes on who asks" "$(kubectl -n kube-system get service traefik -o jsonpath='{.spec.externalTrafficPolicy}')" Local
+  $P env delete "$ns" --yes >/dev/null
 }
 
 # A full cluster asks for a node. No autoscaler runs here, so the request stays a pod that no node takes. The first in

@@ -542,7 +542,7 @@ func checkout(t *testing.T, programs map[string]string) (dir string, calls func(
 			t.Fatal(err)
 		}
 	}
-	for _, file := range []string{"up.sh", "chart.sh", "cluster.sh", "sign-in.sh", "values.yaml", "stand-in.yaml", "vault.yaml"} {
+	for _, file := range []string{"up.sh", "chart.sh", "cluster.sh", "sign-in.sh", "values.yaml", "stand-in.yaml", "vault.yaml", "traefik.yaml"} {
 		write(t, filepath.Join(dir, "local", file), read(t, "../local/"+file))
 	}
 	write(t, filepath.Join(dir, "local/publish-infra.sh"), "#!/bin/sh\n")
@@ -771,7 +771,7 @@ func TestUpInstallsWithTheChart(t *testing.T) {
 				"go":      "",
 				"helm":    "",
 				"sleep":   "",
-				"docker": `case "$*" in
+				"docker": fakeLooks + `case "$*" in
 *'cat /etc/rancher/k3s/k3s.yaml'*) echo 'server: https://127.0.0.1:6443';;
 *--metadata-file*) for a in "$@"; do [ "$last" = --metadata-file ] && echo '{"containerimage.digest":"` + digest + `"}' > "$a"; last=$a; done;;
 *' template ploceus '*) echo builder-part;;
@@ -779,7 +779,7 @@ func TestUpInstallsWithTheChart(t *testing.T) {
 *' -i '*) cat >/dev/null;; # a fake that ends before up.sh has written stops it
 'cp '*/registry.login.yml' '*) touch "$0.locked";;
 esac`,
-				"kubectl": `case "$*" in
+				"kubectl": fakeTraefik + `case "$*" in
 *'get secret ploceus-login'*) ;;
 *'get secret'*' -o json') echo '{}';;
 *'apply -f -'|*'create -f -') cat >/dev/null;;

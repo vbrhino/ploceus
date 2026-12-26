@@ -15,6 +15,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/machine"
 )
 
 //go:embed env.yaml.tmpl
@@ -215,9 +216,23 @@ func CreateIn(out io.Writer, k kube.Cluster, n kube.Namespace, p Policy) error {
 	if err != nil {
 		return err
 	}
+	doc, err := fenced(without(rest), ns)
+	if err != nil {
+		return err
+	}
 	// The records are made apart, and only when they aren't there: an apply over one that was made otherwise changes it,
 	// which the server has no right to.
-	return settle(out, k, without(rest), ns, owner, p, nil, records...)
+	return settle(out, k, doc, ns, owner, p, nil, records...)
+}
+
+// fenced adds the policy that closes the way by the machine, so that it stands before the first pod.
+func fenced(doc []byte, ns string) ([]byte, error) {
+	at, err := machine.Address()
+	if err != nil || !at.IsValid() {
+		return doc, err
+	}
+	policy, err := machine.Object(ns, at)
+	return slices.Concat(doc, []byte("\n---\n"), policy), err
 }
 
 // records are the ConfigMaps of the template that deploys write.

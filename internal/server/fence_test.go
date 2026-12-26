@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,7 +126,7 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 			}}
 			caps := make(peopleAsked, 1) // as does a round of the memory limits
 			go func() {
-				ended <- serve(ctx, at, audit.New(os.Stderr), nil, writer, &limits.Writer{People: caps}, 10*time.Millisecond)
+				ended <- serve(ctx, at, audit.New(os.Stderr), nil, writer, &limits.Writer{People: caps}, netip.AddrPort{}, 10*time.Millisecond)
 			}()
 			ports := map[string]bool{} // that answered
 			// One that waits has said so and asked several times again, however slow the machine is.

@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# What the cluster has of sign-in, for up.sh, chart.sh and sign-in.sh: sourced from the root of the checkout, with S set
+# What the cluster has of sign-in and of network.machine, for up.sh, chart.sh and sign-in.sh: sourced from the root of the checkout, with S set
 # to its .state. Nothing here prints a secret or the word of the stand-in.
 # Errexit doesn't reach into "$(...)": call these as a command or as x=$(...), never inside "if" or "||".
 cluster() { KUBECONFIG=$S/admin.yaml kubectl "$@"; }
@@ -35,6 +35,14 @@ pointing() {
     echo "the sign-in settings of the cluster point only partly at the stand-in: set every address of the provider to it, or none, with kubectl -n ploceus-system edit configmap ploceus-login; nothing is changed" >&2
     return 1
   fi
+}
+
+# machine_address says what network.machine the cluster has, which every upgrade keeps: empty for none.
+machine_address() {
+  local json
+  json=$(cluster -n ploceus-system get configmap server-deploys --ignore-not-found -o json) ||
+    { echo "can't read the ConfigMap server-deploys of the cluster; nothing is changed" >&2; return 1; }
+  [ -z "$json" ] || jq -r '.data.PLOCEUS_MACHINE // ""' <<<"$json"
 }
 
 # client_secret says which the cluster has: none, stand-in, old (as an older local/up.sh made it) or other.

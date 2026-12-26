@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # chart.sh template|upgrade|test [flags]   Helm on the chart of Ploceus, with the settings of the local cluster.
 # upgrade keeps the sign-in settings that the cluster has; "upgrade --login <values file>" sets others.
+# It keeps network.machine of the cluster too; PLOCEUS_MACHINE, also when empty, sets it instead.
 # Never --atomic or uninstall: they delete what the chart took over.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,8 +28,11 @@ if [ "$verb" = upgrade ] && [ -z "$login" ]; then
   [ "$points" = stand-in ] || login=.state/login-values.yaml
 fi
 login=${login:-local/stand-in.yaml}
+machine=${PLOCEUS_MACHINE-}
+if [ "$verb" = upgrade ] && [ -z "${PLOCEUS_MACHINE+given}" ]; then machine=$(machine_address); fi
 settings=(-f /values.yaml -f /login.yaml --set-file certificates.webhook.ca=/webhook.pem --set-string "certificates.builder.fingerprint=$fingerprint"
   --set-string "image=registry.local:5000/ploceus/ploceus@$digest" --set-file registry.ca=/registry-ca.pem)
+[ -z "$machine" ] || settings+=(--set-string "network.machine=$machine")
 case $verb in
   template) set -- template ploceus /chart --no-hooks "${settings[@]}" "$@" ;;
   upgrade) set -- upgrade --install ploceus /chart --take-ownership --history-max 3 "${settings[@]}" "$@" ;;

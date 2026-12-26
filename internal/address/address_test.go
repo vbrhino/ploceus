@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/vbrhino/ploceus/internal/kubetest"
+	"github.com/vbrhino/ploceus/internal/machine"
 )
 
 const (
@@ -54,6 +55,7 @@ func clean() map[string]string {
 		return `{"metadata":{"name":"` + p + `"},"spec":{"policyName":"` + p + `","validationActions":["Deny"]}}`
 	}
 	return map[string]string{
+		"-n ploceus-system get -o json configmap server-deploys":                     `{"data":{}}`,
 		"-n ploceus-system get -o json statefulset server":                           server(`,"value":":18088"`),
 		"-n ploceus-system get -o json configmap ploceus-login":                      `{"data":{"login.yaml":"address: http://127.0.0.1:18091"}}`,
 		"get -o json validatingadmissionpolicies.admissionregistration.k8s.io":       items(`{"metadata":{"name":"ploceus-services"}}`, `{"metadata":{"name":"ploceus-pods"}}`),
@@ -504,4 +506,71 @@ func TestItIsForClusterAdmins(t *testing.T) {
 	if err := Check(&strings.Builder{}, there, policies); err == nil || !strings.Contains(err.Error(), "is for cluster admins") {
 		t.Error(err)
 	}
+}
+
+// Catches: an environment that reaches the page by way of the machine and isn't named, a right one that is, and a
+// Traefik that doesn't say who asks.
+func TestTheWayByTheMachine(t *testing.T) {
+	const (
+		settings = "-n ploceus-system get -o json configmap server-deploys"
+		policies = "get -o json networkpolicies --all-namespaces --field-selector metadata.name=ploceus-machine"
+		services = "get -o json services --all-namespaces"
+	)
+	at, err := machine.Parse("192.168.65.254:18088")
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := func(ns string) string {
+		raw, err := machine.Object(ns, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	traefikService := func(how string) string {
+		return items(`{"metadata":{"namespace":"kube-system","name":"traefik","labels":{"app.kubernetes.io/name":"traefik"}},"spec":{"type":"LoadBalancer","externalTrafficPolicy":"` + how + `"}}`)
+	}
+	cluster := clean()
+	cluster["get -o json namespaces -l ploceus.dev/env"] = items(`{"metadata":{"name":"right"}}`, `{"metadata":{"name":"without"}}`,
+		`{"metadata":{"name":"changed"}}`, `{"metadata":{"name":"going","deletionTimestamp":"2030-01-01T00:00:00Z"}}`)
+	cluster[settings] = `{"data":{"PLOCEUS_MACHINE":"192.168.65.254:18088"}}`
+	cluster[policies] = items(policy("right"), strings.Replace(policy("changed"), `"podSelector":{}`, `"podSelector":{"matchLabels":{"a":"b"}}`, 1))
+	cluster[services] = traefikService("Cluster")
+	lines, _, err := check(t, "", cluster)
+	if err == nil {
+		t.Error("it passes")
+	}
+	expect(t, lines, "Namespace changed", "Namespace without", "Service kube-system/traefik")
+
+	cluster[services] = traefikService("Local")
+	cluster[policies] = items(policy("right"), policy("without"), policy("changed"))
+	if lines, _, err := check(t, "", cluster); err != nil {
+		t.Errorf("all is right: %v %q", err, lines)
+	}
+	// A cluster without such a way has no use for the policy.
+	cluster[settings], cluster[policies] = `{"data":{}}`, items()
+	if lines, calls, err := check(t, "", cluster); err != nil || strings.Contains(calls, "networkpolicies") {
+		t.Errorf("without the value: %v %q", err, lines)
+	}
+	// What can't be read isn't taken to be right.
+	cluster[settings] = `{"data":{"PLOCEUS_MACHINE":"nonsense"}}`
+	if _, _, err := check(t, "", cluster); err == nil {
+		t.Error("a value that isn't an address passes")
+	}
+	cluster[settings] = `{"data":{"PLOCEUS_MACHINE":"192.168.65.254:18088"}}`
+	delete(cluster, policies)
+	if lines, _, err := check(t, "", cluster); err == nil || !strings.Contains(strings.Join(lines, "\n"), "couldn't read the NetworkPolicies ploceus-machine") ||
+		strings.Contains(strings.Join(lines, "\n"), "Namespace ") {
+		t.Errorf("policies that can't be read: %v %q", err, lines)
+	}
+}
+
+// Catches: a path that only an environment is told of, although Traefik reads one of any namespace as a rule of its own.
+func TestAPathWithOtherCharactersIsInTheWay(t *testing.T) {
+	cluster := clean()
+	cluster["get -o json ingresses.networking.k8s.io --all-namespaces"] = items(
+		object("Ingress", "tools", "odd", ingressSpec("tools.invalid", "/a)||Host(`ui.dev.example`", "web")),
+		object("Ingress", "tools", "plain", ingressSpec("tools.invalid", "/a/b.c", "web")))
+	lines, _, _ := check(t, "", cluster)
+	expect(t, lines, "Ingress tools/odd")
 }

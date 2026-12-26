@@ -32,7 +32,7 @@ func (l *look) ingresses() {
 			continue
 		}
 		why := l.takenBy(i)
-		todo := "delete it, or give each rule a host of its own that isn't the address, above it or below it, and no defaultBackend"
+		todo := "delete it, or give each rule a host of its own that isn't the address, above it or below it, plain paths and no defaultBackend"
 		if ns := i.Metadata.Namespace; l.environments[ns] && l.domain != "" {
 			why = append(why, refused(i, "-"+ns+"."+l.domain)...)
 			todo = "delete it, or make it one that the API server takes, with hosts <name>-" + ns + "." + l.domain + ": see \"Which hosts an Ingress takes\" in the guide"
@@ -64,6 +64,13 @@ func (l *look) takenBy(i ingress) (why []string) {
 		why = append(why, "has a defaultBackend, which answers for every host")
 	}
 	for _, r := range i.Spec.Rules {
+		if r.HTTP != nil {
+			for _, p := range r.HTTP.Paths {
+				if p.Path != nil && !plainPath.MatchString(*p.Path) {
+					why = add(why, "has a path with other characters than letters, digits and . _ ~ / -")
+				}
+			}
+		}
 		h := host(r.Host)
 		rest, wildcard := strings.CutPrefix(h, "*.")
 		label, under := strings.CutSuffix(l.host, "."+rest)
@@ -99,8 +106,8 @@ var (
 	}
 )
 
-// refused is what ploceus-ingresses would say now of an Ingress of an environment, beside a defaultBackend and a rule
-// without a host, which are named for every namespace.
+// refused is what ploceus-ingresses would say now of an Ingress of an environment, beside a defaultBackend, a rule
+// without a host and a path, which are named for every namespace.
 func refused(i ingress, ending string) (why []string) {
 	own := func(h string) bool {
 		name, ok := strings.CutSuffix(h, ending)
@@ -109,14 +116,6 @@ func refused(i ingress, ending string) (why []string) {
 	for _, r := range i.Spec.Rules {
 		if r.Host != "" && !own(r.Host) {
 			why = add(why, fmt.Sprintf("has the host %s, which is none of its environment", r.Host))
-		}
-		if r.HTTP == nil {
-			continue
-		}
-		for _, p := range r.HTTP.Paths {
-			if p.Path != nil && !plainPath.MatchString(*p.Path) {
-				why = add(why, "has a path with other characters than letters, digits and . _ ~ / -")
-			}
 		}
 	}
 	for _, t := range i.Spec.TLS {
@@ -141,16 +140,23 @@ func refused(i ingress, ending string) (why []string) {
 	return why
 }
 
-// services names those of environments that the policy ploceus-services would refuse now.
+// services names those of environments that the policy ploceus-services would refuse now, and a Traefik that doesn't
+// pass on who asks.
 func (l *look) services() {
 	type service struct {
 		Metadata meta
 		Spec     struct {
-			Type        string
-			ExternalIPs []string
+			Type                  string
+			ExternalIPs           []string
+			ExternalTrafficPolicy string
 		}
 	}
 	for _, s := range list[service](l, l.k, "the Services", "services", "--all-namespaces") {
+		if traefik := s.Metadata.Namespace == proxy && s.Metadata.Labels["app.kubernetes.io/name"] == "traefik"; traefik &&
+			(s.Spec.Type == "LoadBalancer" || s.Spec.Type == "NodePort") && s.Spec.ExternalTrafficPolicy != "Local" {
+			l.name("Service", s.Metadata, []string{"doesn't have externalTrafficPolicy Local, so the address can't tell who asks"},
+				"set it, on k3s in the HelmChartConfig traefik")
+		}
 		if !l.environments[s.Metadata.Namespace] {
 			continue
 		}

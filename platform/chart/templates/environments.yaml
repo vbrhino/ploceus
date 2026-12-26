@@ -105,6 +105,7 @@ spec:
         "/limitranges/defaults", "/resourcequotas/ceiling", "rbac.authorization.k8s.io/rolebindings/ploceus-server",
         "rbac.authorization.k8s.io/rolebindings/developer",
         "rbac.authorization.k8s.io/rolebindings/ploceus-people", "networking.k8s.io/networkpolicies/ploceus-environment",
+        "networking.k8s.io/networkpolicies/ploceus-machine",
         "external-secrets.io/externalsecrets/ploceus-variables"])
       message: the environment is closed; its owner or an admin of the team has to open it
     - expression: >-

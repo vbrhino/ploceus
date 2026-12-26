@@ -80,3 +80,16 @@ spec:
   {{- end }}
   selector: {app: buildkit}
   ports: [{port: 1234{{ with .Values.builder.nodePort }}, nodePort: {{ . }}{{ end }}}]
+{{- if .Values.network.machine }}
+---
+# A RUN step goes out with the address of this pod: everything but the port of network.machine there.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: buildkit-machine, namespace: ploceus-system}
+spec:
+  podSelector: {matchLabels: {app: buildkit}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{ipBlock: {cidr: 0.0.0.0/0, except: [{{ include "ploceus.machine.block" . }}]}}]
+    {{- include "ploceus.machine.ports" . | nindent 4 }}
+{{- end }}

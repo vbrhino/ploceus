@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/login"
+	"github.com/vbrhino/ploceus/internal/machine"
 )
 
 const (
@@ -26,7 +28,8 @@ type look struct {
 	k            kube.Cluster
 	host, domain string
 	environments map[string]bool
-	web          map[int]bool // the ports of Traefik's web and websecure; nil when they aren't known
+	going        map[string]bool // environments that are being deleted
+	web          map[int]bool    // the ports of Traefik's web and websecure; nil when they aren't known
 	found        []string
 	unread       []string
 }
@@ -62,6 +65,7 @@ func Check(out io.Writer, address string, policies []string) error {
 	l.pods()
 	l.routes()
 	l.admin()
+	l.machine()
 	for _, line := range append(slices.Clone(l.found), l.unread...) {
 		fmt.Fprintln(out, line)
 	}
@@ -218,8 +222,43 @@ func (l *look) fences(policies []string) {
 
 // readEnvironments takes every namespace with the label, whatever its value: so do the policies.
 func (l *look) readEnvironments() {
-	l.environments = map[string]bool{}
+	l.environments, l.going = map[string]bool{}, map[string]bool{}
 	for _, n := range list[kube.Namespace](l, l.k, "the environments", "namespaces", "-l", kube.EnvLabel) {
 		l.environments[n.Metadata.Name] = true
+		l.going[n.Metadata.Name] = n.Metadata.DeletionTimestamp != nil
+	}
+}
+
+// machine names the environments that reach the page by way of the machine of the cluster, when the settings of the
+// server say that there is such a way.
+func (l *look) machine() {
+	const what = "network.machine of the chart, in ConfigMap " + system + "/server-deploys"
+	var settings struct{ Data map[string]string }
+	err := l.k.In(system).Get(&settings, "configmap", "server-deploys")
+	at, bad := machine.Parse(settings.Data[machine.Setting])
+	if err = cmp.Or(err, bad); err != nil {
+		l.missed(what, err)
+		return
+	}
+	if !at.IsValid() {
+		return
+	}
+	policies := list[machine.Policy](l, l.k, "the NetworkPolicies "+machine.Name, machine.ListArgs()...)
+	if policies == nil {
+		return
+	}
+	by := map[string]machine.Policy{}
+	for _, p := range policies {
+		by[p.Metadata.Namespace] = p
+	}
+	for _, ns := range slices.Sorted(maps.Keys(l.environments)) {
+		if p, has := by[ns]; !l.going[ns] && (!has || p.Differs(at)) {
+			why := "has no NetworkPolicy " + machine.Name
+			if has {
+				why = "has a NetworkPolicy " + machine.Name + " that isn't the one of the server"
+			}
+			l.name("Namespace", meta{Name: ns}, []string{why + ", so its pods may reach the page at " + at.String()},
+				"the server writes it within a minute; if it doesn't, its log says why")
+		}
 	}
 }

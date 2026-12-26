@@ -1,0 +1,12 @@
+{{- if .Values.network.machine }}
+# The deploys reach the machine of the cluster on every port but that of network.machine: templates/builds.yaml leaves
+# the address out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: builds-machine, namespace: ploceus-builds}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    {{- include "ploceus.machine.ports" . | nindent 4 }}
+{{- end }}

@@ -35,6 +35,10 @@ cluster:
 
 network:
   pods: "" # the address range of the pods, such as 10.244.0.0/16: deploy commands may not reach it, nor the page at a named address
+  # Where pods reach that page around the ingress controller, by way of the machine the cluster runs on, such as
+  # 192.168.65.254:18088: no environment, deploy or build step reaches that port there. For network policies that count
+  # pods as addresses, as those of k3s. Empty: there is no such way
+  machine: ""
 
 # The settings of new environments and of deploys, as in ~/.config/ploceus/config.yaml: secretStore, variables,
 # infraChart. Without infraChart it is oci://registry.local:5000/demo/demo-infra.

@@ -83,7 +83,10 @@
     "network": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {"pods": {"type": "string", "pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$"}}
+      "properties": {
+        "pods": {"type": "string", "pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$"},
+        "machine": {"type": "string", "pattern": "^(([0-9]{1,3}\\.){3}[0-9]{1,3}:[0-9]{1,5})?$"}
+      }
     },
     "login": {
       "type": "object",

@@ -28,6 +28,25 @@ func folders(t *testing.T, dir, sub string) string {
 	return all
 }
 
+// What local/up.sh asks of the node about the machine, before the rest of a fake docker. Beside its folder bin: "looked"
+// is what the node says of the name of the machine, "gatewayed" what it says of the gateway, "system" the system of
+// Docker. Without them it is a cluster without Docker Desktop, with no way round.
+const fakeLooks = `f=${0%/*}/..
+case "$*" in
+*'nslookup host.docker.internal'*) cat $f/looked 2>/dev/null || printf '** server cannot find host.docker.internal: NXDOMAIN\nstatus 1\n'; exit 0;;
+*'ip route'*) cat $f/gatewayed 2>/dev/null || printf 'gateway 172.30.77.1\nwget: cannot connect to remote host: Connection refused\nstatus 1\n'; exit 0;;
+'info --format '*) cat $f/system 2>/dev/null || echo 'Debian GNU/Linux'; exit 0;;
+esac
+`
+
+// The Service of Traefik: "policy" is its externalTrafficPolicy, and with "stubborn" a patch changes nothing.
+const fakeTraefik = `f=${0%/*}/..
+case "$*" in
+*'get service traefik'*) cat $f/policy 2>/dev/null || echo Local; exit 0;;
+*'patch service traefik'*) [ -e $f/stubborn ] || echo Local > $f/policy; exit 0;;
+esac
+`
+
 // The registry of the fake. Its config.yml counts from a restart on, which makes running.yml of it.
 const fakeDocker = `r=$d/registry
 served() { echo "$r$(awk '$1 == "certificate:" {sub("/etc/docker/registry", "", $2); sub("/[^/]*$", "", $2); print $2}' $r/running.yml)/ca.pem"; }
@@ -191,9 +210,9 @@ func cluster(t *testing.T) (dir string, calls func() string) {
 		write(t, filepath.Join(dir, file), "#!/bin/bash\nd='"+dir+"'\n"+body+"\n")
 	}
 	fake := func(name, body string) { script("bin/"+name, "echo \""+name+" $*\" >> $d/calls\n"+body) }
-	fake("docker", strings.Replace(fakeDocker, "DIGEST", digest, 1))
+	fake("docker", fakeLooks+strings.Replace(fakeDocker, "DIGEST", digest, 1))
 	fake("openssl", fakeOpenssl)
-	fake("kubectl", fakeSignIn+`case "$*" in
+	fake("kubectl", fakeTraefik+fakeSignIn+`case "$*" in
 *'get secret registry-login'*) [ ! -f $d/secret ] || cat $d/secret;;
 *'get secret'*' -o json') echo '{}';;
 *'apply -f -') cat >/dev/null;;

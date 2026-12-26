@@ -136,6 +136,8 @@ rules:
   - {apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles], resourceNames: [admin, ploceus-server-environment], verbs: [bind]}
   # the quota of each environment, which holds the memory limit of its team, listed by name over all of them
   - {apiGroups: [""], resources: [resourcequotas], resourceNames: [ceiling], verbs: [list]}
+  # the policy of each environment that closes the way by the machine, listed by name over all of them
+  - {apiGroups: [networking.k8s.io], resources: [networkpolicies], resourceNames: [ploceus-machine], verbs: [list]}
   # announced deletions, asked by name
   - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity], verbs: [get, list]}
 ---

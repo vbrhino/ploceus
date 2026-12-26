@@ -248,6 +248,9 @@ func everything(t *testing.T) (all []object) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if filepath.Dir(file) == filepath.Clean(templates) {
+			raw = withoutEgress(raw, filepath.Base(file))
+		}
 		if found := grants.Find(raw); found != nil {
 			t.Errorf("%s holds %q: it belongs in one of %v, which these tests read", file, found, withRights)
 		}
@@ -256,6 +259,79 @@ func everything(t *testing.T) (all []object) {
 		all = append(all, objects(t, file)...)
 	}
 	return all
+}
+
+// egressOnly are the templates beside those with rights that hold a NetworkPolicy, with the one that each may hold: it
+// only keeps pods from going somewhere, and is there with network.machine alone.
+var egressOnly = map[string]string{"builder.yaml": "ploceus-system/buildkit-machine", "machine.yaml": "ploceus-builds/builds-machine"}
+
+// withoutEgress takes that policy out of a template, when it is one of Egress only.
+func withoutEgress(raw []byte, file string) []byte {
+	want, is := egressOnly[file]
+	if !is {
+		return raw
+	}
+	docs := strings.Split(string(raw), "\n---\n")
+	for i, doc := range docs {
+		var o struct {
+			Kind     string
+			Metadata struct{ Name, Namespace string }
+			Spec     map[string]any
+		}
+		var yml []string
+		for _, line := range strings.Split(doc, "\n") {
+			if !strings.HasPrefix(strings.TrimSpace(line), "{{") {
+				yml = append(yml, line)
+			}
+		}
+		// The addresses come from Helm: what stands inside them is no part of the shape.
+		plain := regexp.MustCompile(`\{\{[^{}]*\}\}`).ReplaceAllString(strings.Join(yml, "\n"), "x")
+		if yaml.Unmarshal([]byte(plain), &o) != nil || o.Kind != "NetworkPolicy" || o.Metadata.Namespace+"/"+o.Metadata.Name != want {
+			continue
+		}
+		if types, _ := o.Spec["policyTypes"].([]any); len(types) == 1 && types[0] == "Egress" && o.Spec["ingress"] == nil {
+			docs[i] = ""
+		}
+	}
+	return []byte(strings.Join(docs, "\n---\n"))
+}
+
+// Catches: a way in, or a right, that hides behind the policies of egress which everything() leaves out.
+func TestOnlyEgressIsLeftOut(t *testing.T) {
+	const policy = "apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: buildkit-machine, namespace: ploceus-system}\nspec: {podSelector: {}, policyTypes: [Egress]}"
+	if found := grants.Find(withoutEgress([]byte(policy), "builder.yaml")); found != nil {
+		t.Errorf("the policy itself: %q", found)
+	}
+	for name, text := range map[string]string{
+		"one that lets in":   strings.Replace(policy, "[Egress]}", "[Ingress], ingress: [{}]}", 1),
+		"one with both":      strings.Replace(policy, "[Egress]}", "[Egress], ingress: [{}]}", 1),
+		"another name":       strings.Replace(policy, "buildkit-machine", "other", 1),
+		"a binding after it": policy + "\n---\nkind: RoleBinding\napiVersion: rbac.authorization.k8s.io/v1",
+	} {
+		if grants.Find(withoutEgress([]byte(text), "builder.yaml")) == nil {
+			t.Errorf("%s passes", name)
+		}
+	}
+	if grants.Find(withoutEgress([]byte(policy), "storage.yaml")) == nil {
+		t.Error("another file holds it unseen")
+	}
+}
+
+// Catches: a file of the local cluster that brings more than the setting of Traefik, inside a text that no check reads.
+func TestTheSettingsOfTraefikAreOnlyThat(t *testing.T) {
+	raw, err := os.ReadFile("../../local/traefik.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var o map[string]any
+	if err := yaml.UnmarshalStrict(raw, &o); err != nil || strings.Contains(string(raw), "\n---") {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(o)
+	const want = `{"apiVersion":"helm.cattle.io/v1","kind":"HelmChartConfig","metadata":{"name":"traefik","namespace":"kube-system"},"spec":{"valuesContent":"service: {spec: {externalTrafficPolicy: Local}}"}}`
+	if err != nil || string(got) != want {
+		t.Errorf("%v %s", err, got)
+	}
 }
 
 // Catches: a binding in any file that gives the server more, directly or through a group that every account is in, or a
@@ -289,6 +365,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"ploceus-server: |configmaps|ploceus-activity|get,list",
 		"ploceus-server: |namespaces||get,list,create,patch,delete",
 		"ploceus-server: |resourcequotas|ceiling|list",
+		"ploceus-server: networking.k8s.io|networkpolicies|ploceus-machine|list",
 		// Both kept to environments by a policy of the API server.
 		"ploceus-server: rbac.authorization.k8s.io|rolebindings||get,create,patch",
 		"ploceus-server: rbac.authorization.k8s.io|rolebindings|ploceus-people,developer|list",
@@ -921,7 +998,7 @@ func TestTheRulesOfAClosedEnvironment(t *testing.T) {
 	want := []string{
 		`may = ` + asked + `request.operation == "CREATE" ? "create" : "update").allowed()`,
 		`patches = request.operation == "UPDATE" && ` + asked + `"patch").allowed()`,
-		`request.userInfo.username != ` + server + ` || (request.?subResource.orValue("") == "" && request.resource.group + "/" + request.resource.resource + "/" + request.?name.orValue("") in [ "/configmaps/ploceus-activity", "/configmaps/ploceus-infra", "/configmaps/ploceus-repos", "/serviceaccounts/developer", "/limitranges/defaults", "/resourcequotas/ceiling", "rbac.authorization.k8s.io/rolebindings/ploceus-server", "rbac.authorization.k8s.io/rolebindings/developer", "rbac.authorization.k8s.io/rolebindings/ploceus-people", "networking.k8s.io/networkpolicies/ploceus-environment", "external-secrets.io/externalsecrets/ploceus-variables"])`,
+		`request.userInfo.username != ` + server + ` || (request.?subResource.orValue("") == "" && request.resource.group + "/" + request.resource.resource + "/" + request.?name.orValue("") in [ "/configmaps/ploceus-activity", "/configmaps/ploceus-infra", "/configmaps/ploceus-repos", "/serviceaccounts/developer", "/limitranges/defaults", "/resourcequotas/ceiling", "rbac.authorization.k8s.io/rolebindings/ploceus-server", "rbac.authorization.k8s.io/rolebindings/developer", "rbac.authorization.k8s.io/rolebindings/ploceus-people", "networking.k8s.io/networkpolicies/ploceus-environment", "networking.k8s.io/networkpolicies/ploceus-machine", "external-secrets.io/externalsecrets/ploceus-variables"])`,
 		`request.userInfo.username == ` + server + ` || "system:nodes" in request.userInfo.groups || variables.may || variables.patches`,
 	}
 	if !slices.Equal(got, want) {
@@ -1017,7 +1094,7 @@ func TestThePodsThatBuildAreFencedIn(t *testing.T) {
 	}
 	want := `{"egress":[{"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],"to":[{"namespaceSelector":{},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},` +
 		`{"to":[{"namespaceSelector":{"matchLabels":{"ploceus.dev/git":"true"}}}]},` +
-		`{"ports":[{"port":1234,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-system"}},"podSelector":{"matchLabels":{"app":"buildkit"}}}]},{"to":[{"ipBlock":{"cidr":"0.0.0.0/0","except":["{{ .Values.network.pods }}","169.254.0.0/16"]}}]}],` +
+		`{"ports":[{"port":1234,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-system"}},"podSelector":{"matchLabels":{"app":"buildkit"}}}]},{"to":[{"ipBlock":{"cidr":"0.0.0.0/0","except":["{{ .Values.network.pods }}{{ include ` + "`ploceus.machine.except`" + ` . }}","169.254.0.0/16"]}}]}],` +
 		`"podSelector":{},"policyTypes":["Ingress","Egress"]}`
 	if string(raw) != want || all["NetworkPolicy builds"].Metadata.Namespace != "ploceus-builds" {
 		t.Errorf("%s", raw)

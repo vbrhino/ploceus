@@ -370,3 +370,23 @@ esac`
 		}
 	}
 }
+
+// Catches: a new environment of the server that reaches the page until the next round of the loop, and one that gets a
+// policy of an address that nobody set.
+func TestANewEnvironmentIsClosedToTheMachineBeforeItsFirstPod(t *testing.T) {
+	for given, want := range map[string]bool{"192.168.65.254:18088": true, "": false} {
+		t.Setenv("PLOCEUS_MACHINE", given)
+		_, applied, _ := server(t, absent, "0", "")
+		if err := CreateIn(io.Discard, kube.Cluster{}, made(), DefaultPolicy); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(applied(), `{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"ploceus-machine","namespace":"alpha"}`); got != want {
+			t.Errorf("%q: %s", given, applied())
+		}
+	}
+	t.Setenv("PLOCEUS_MACHINE", "nonsense")
+	calls, _, _ := server(t, absent, "0", "")
+	if err := CreateIn(io.Discard, kube.Cluster{}, made(), DefaultPolicy); err == nil || strings.Contains(calls(), "apply") {
+		t.Error("made without it:", err, calls())
+	}
+}

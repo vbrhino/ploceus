@@ -27,6 +27,67 @@ kubectl get nodes
 pointing >/dev/null
 client_secret >/dev/null
 
+# A pod reaches what this machine publishes, the page included, by the name that Docker Desktop has for it, and then
+# looks like a browser. PLOCEUS_MACHINE is network.machine of the chart, which closes that. Looked up in the node, as
+# pods would. What a command says there is told from a command that couldn't be run by the line "status".
+looked() { docker exec ploceus-k3s sh -c "$1"' 2>&1; echo "status $?"'; }
+unknown() { # <what was said>
+  echo "$1" >&2
+  echo "can't tell whether pods reach this machine; nothing is changed; run local/up.sh again" >&2
+  exit 1
+}
+answer=$(looked 'nslookup host.docker.internal') || unknown "${answer:-docker could not run a command in the node}"
+# The first Address lines are those of the DNS server; those of the name follow its Name line.
+at=$(awk '/^Name:/ {named = 1} named && /^Address/ {for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {print $i; exit}}' <<<"$answer")
+# Without an address: no nslookup, or no DNS server that answers, says nothing about the name.
+if [ -z "$at" ] && grep -qE 'status 12[67]$|timed out|no servers|SERVFAIL|REFUSED' <<<"$answer"; then unknown "$answer"; fi
+PLOCEUS_MACHINE=
+if [ -n "$at" ]; then
+  PLOCEUS_MACHINE=$at:18088
+else
+  system=$(docker info --format '{{.OperatingSystem}}') || unknown "docker info failed"
+  case $system in *'Docker Desktop'*) unknown "$answer
+Docker Desktop has a name for this machine, and the node got no address for it" ;; esac
+  # Without it the only way is the gateway of the network ploceus, which the node goes out by.
+  answer=$(looked 'gw=$(ip route | awk "/^default/ {print \$3; exit}"); [ -n "$gw" ] || exit; echo "gateway $gw"; wget -T 5 -O /dev/null "http://$gw:18088/"') ||
+    unknown "${answer:-docker could not run a command in the node}"
+  # Without a gateway, or without wget, nothing was asked.
+  if ! grep -q '^status ' <<<"$answer" || grep -qE 'status 12[67]$' <<<"$answer"; then unknown "$answer"; fi
+  if grep -qE '^status 0$|server returned error' <<<"$answer"; then
+    echo "pods of this cluster may reach port 18088 of this machine at $(sed -n 's/^gateway //p' <<<"$answer"), and nothing keeps them from it"
+  fi
+fi
+export PLOCEUS_MACHINE
+
+# Traefik passes on who really asks only with externalTrafficPolicy Local on its Service. local/traefik.yaml sets it
+# for k3s, which makes that Service; one that was set otherwise by hand isn't undone by that, so it is patched.
+traefik_policy() { kubectl -n kube-system get service traefik --ignore-not-found -o 'jsonpath={.spec.externalTrafficPolicy}'; }
+traefik_is_local() {
+  local policy='' _
+  # A new cluster installs Traefik a while after it starts.
+  for _ in $(seq 180); do policy=$(traefik_policy); [ -z "$policy" ] || break; sleep 1; done
+  [ -n "$policy" ] || { echo "there is no Service traefik in kube-system" >&2; return 1; }
+  for _ in $(seq 30); do [ "$policy" = Local ] && return; sleep 1; policy=$(traefik_policy); done
+  kubectl -n kube-system patch service traefik -p '{"spec":{"externalTrafficPolicy":"Local"}}' >/dev/null
+  [ "$(traefik_policy)" = Local ] || { echo "the Service traefik of kube-system doesn't keep externalTrafficPolicy Local" >&2; return 1; }
+}
+traefik_settings() {
+  local has='' wanted read='' _
+  wanted=$(sed -n 's/^  valuesContent: "\(.*\)"$/\1/p' local/traefik.yaml)
+  # A new cluster learns this kind a while after it starts.
+  for _ in $(seq 120); do
+    # Not its warnings: with them it would look like another one.
+    if has=$(kubectl -n kube-system get helmchartconfigs.helm.cattle.io traefik --ignore-not-found -o json 2>/dev/null); then read=1; break; fi
+    sleep 1
+  done
+  [ -n "$read" ] || { echo "can't read the HelmChartConfig traefik of kube-system; run local/up.sh again" >&2; return 1; }
+  if [ -n "$has" ] && ! jq -e --arg values "$wanted" '.spec == {valuesContent: $values}' >/dev/null 2>&1 <<<"$has"; then
+    echo "the HelmChartConfig traefik of kube-system is another one than local/traefik.yaml, and is left as it is"
+  else
+    kubectl apply -f local/traefik.yaml >/dev/null
+  fi
+}
+
 # The builder answers only who has a certificate of its authority. A checkout takes the ones that the cluster has, so that
 # all can build. Others are made when there are none, or a month before they end: the authority ends first.
 B=$S/builder
@@ -288,6 +349,9 @@ DOCKER_AUTH_CONFIG=$(cat "$L") docker buildx --builder ploceus-tls build platfor
 DOCKER_AUTH_CONFIG=$(cat "$L") docker buildx --builder ploceus-tls build "$S/login" -f local/login/Dockerfile --provenance=false \
   --output type=image,push=true,name=registry.local:5000/ploceus/login:dev --progress=quiet
 
+traefik_settings
+traefik_is_local
+
 # Killed halfway, Helm refuses every next run. This removes only its note, no object.
 kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)' >/dev/null
 # With the caBundle, not before the build: a run that stops there leaves the webhook as it is.
@@ -377,4 +441,7 @@ if ! said=$(docker exec ploceus-k3s crictl pull registry.local:5000/ploceus/ploc
 fi
 trap - EXIT
 ./local/publish-infra.sh demo 1.4.0 # pushes with the login
+traefik_is_local
 echo "Ploceus is up: http://<name>-<namespace>.ploceus.localhost:18088"
+echo "What keeps an address of the server off for now, which stops nothing here (ploceus server check):"
+PLOCEUS_HOME=$S ./ploceus server check 2>&1 || true

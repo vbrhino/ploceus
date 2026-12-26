@@ -40,6 +40,12 @@ chmod +x ploceus-linux-amd64
 
 `platform/chart` holds everything that Ploceus runs in a cluster. `local/up.sh` installs it for you, with [local/values.yaml](../local/values.yaml) and the [sign-in settings of that cluster](#the-settings-of-the-local-cluster). A cluster admin installs it from a checkout; it is not published. The command line works with a local cluster only.
 
+On the local cluster `local/up.sh` also:
+
+- looks for a way from a pod to the page by way of the machine, the name `host.docker.internal` in the node, and gives the address to the chart as [`network.machine`](#closed-for-other-environments). `local/chart.sh upgrade` keeps it. When it can't look, or Docker Desktop has no address for the name, it stops before it changes anything. Elsewhere without the name, it says so in one line when the gateway of the network `ploceus` answers, and nothing closes that;
+- sets `externalTrafficPolicy: Local` on the Service of Traefik with `local/traefik.yaml`, a `HelmChartConfig` of k3s, so that Traefik passes on who really asks. Another one of that name is left as it is, and it says so; the Service is patched then. It stops when the Service doesn't keep it;
+- ends with what [`ploceus server check`](#what-is-in-the-way-of-an-address) names. That stops nothing.
+
 The cluster needs Kubernetes 1.30 to 1.37, tested at every change (take one that still gets fixes), an ingress controller, network policies and a registry that the nodes can read, with a login of their own when it asks for one: the chart gives the nodes none. The chart takes a released image by its digest, `ghcr.io/vbrhino/ploceus@sha256:<digest>`. Or build the image from a checkout and push it to your registry:
 
 ```bash
@@ -63,7 +69,7 @@ image: registry.example:443/ploceus@sha256:<digest>
 domain: dev.example
 storage: {class: ploceus, provisioner: rancher.io/local-path}   # leave provisioner out for a class that exists
 registry: {address: "registry.example:443", login: registry-login}   # no login for a registry without one
-network: {pods: 10.244.0.0/16}
+network: {pods: 10.244.0.0/16}   # machine: only for a cluster that reaches its own page around the ingress controller
 cluster: {address: "https://127.0.0.1:6443"}   # the API server as laptops reach it; without it no command line signs in
 certificates:
   builder: {fingerprint: "<openssl x509 -noout -fingerprint -sha256 -in cert.pem | cut -d= -f2>"}   # another one restarts the builder
@@ -118,6 +124,7 @@ The registry is asked over TLS. For one with a certificate of an authority of it
   kubectl get namespaces -l ploceus.dev/env -o json |
     jq -r '[.items[].metadata.name] as $all | $all[] as $a | $all[] as $b | select($b | endswith("-" + $a)) | "\($a) \($b)"'
   ```
+- `network.machine` is an IPv4 address with a port, such as `192.168.65.254:18088`, by which pods reach the page of the server around the ingress controller, as on Docker Desktop. No pod of an environment or of `ploceus-builds` and no `RUN` step then reaches that port of it. It takes network policies that count a pod as an address, as those of k3s. Without it, nothing of this is installed.
 - `storage.class` can't change after the installation.
 - Without `environments.infraChart` the chart is `oci://registry.local:5000/demo/demo-infra`, that of the local registry.
 - A server whose image didn't start stays stuck, also after a good upgrade: `kubectl -n ploceus-system delete pod server-0`.
@@ -141,6 +148,10 @@ Without an address it takes `login.address` when that has a name for a host, els
 | the ClusterRole `admin`, which people have in their environments | it may write Endpoints, EndpointSlices or one of those routes |
 | Traefik | the arguments of its container have `allowExternalNameServices`: an `ExternalName` Service of an environment can then be the backend of a route |
 | an admission policy of Ploceus, or its binding | it isn't there or doesn't deny |
+| an environment | the settings have `network.machine` and it has no NetworkPolicy [`ploceus-machine`](#closed-for-other-environments), or one that isn't the server's |
+| the Service of Traefik in `kube-system` | its `externalTrafficPolicy` isn't `Local`, so the server can't tell who asks |
+
+An Ingress in any namespace with a path of other characters than letters, digits and `. _ ~ / -` is in the way too. A policy of your own that opens the way by the machine again isn't named.
 
 ## Describe a repository
 
@@ -181,7 +192,7 @@ The local registry speaks TLS, with an authority of its own that the nodes, the 
 - `local/up.sh` of a version for plain http stops with `login.yaml.new: Is a directory`, before it changes anything. Use the `up.sh` of this version.
 - `PLOCEUS_PLAIN_HTTP=true` is about your own registry only, that of `PLOCEUS_REGISTRY`: an infra chart from another one isn't asked over plain http. With a login or an authority it is refused.
 
-All environments build on one builder in the cluster. It answers only who has its certificate, so no pod and no build step can use it. A `RUN` step has a network of its own, not that of the builder's pod: it doesn't see the traffic of other pods, and connects through the builder to what the builder's pod reaches, the internet included. `RUN --network=host` is refused. The steps that run at the same moment share that network, those of other builds too, so they can disturb each other. `local/up.sh` makes the certificates with `openssl`, keeps the one for builds in `.state/builder/` and restarts the builder when they change. They last a year; `local/up.sh` makes them again when it runs in the last month.
+All environments build on one builder in the cluster. It answers only who has its certificate, so no pod and no build step can use it. A `RUN` step has a network of its own, not that of the builder's pod: it doesn't see the traffic of other pods, and connects through the builder to what the builder's pod reaches, the internet included, and not the port of [`network.machine`](#closed-for-other-environments). `RUN --network=host` is refused. The steps that run at the same moment share that network, those of other builds too, so they can disturb each other. `local/up.sh` makes the certificates with `openssl`, keeps the one for builds in `.state/builder/` and restarts the builder when they change. They last a year; `local/up.sh` makes them again when it runs in the last month.
 
 - All checkouts on a cluster share the certificates: `local/up.sh` takes the ones that the cluster has. After new ones are made, run it in the other checkouts too.
 - `RUN --mount=type=cache` folders are kept per environment.
@@ -275,6 +286,8 @@ A service that wakes waits for the infra its own repository lists under `needs`.
 ## Closed for other environments
 
 A pod can't reach a pod or service of another environment. An Ingress address stays open to all who reach the ingress controller, and shared infra to every environment. Other pods don't get in, so shared infra can't call into an environment.
+
+On Docker Desktop a pod also reaches what the machine publishes, the page of the local cluster included, and looks like a browser there. The NetworkPolicy `ploceus-machine` closes that port, and only that: the machine's other ports, the internet and the cluster stay as reachable as before. Every environment has it where the chart has `network.machine`; the server writes it, and puts it back within a minute when somebody takes it away or changes it. A new environment of the server has it before its first pod, one of `ploceus env create` at the next round. The deploys in `ploceus-builds` and the `RUN` steps of the builder don't reach that port either. Policies only add up, so `ploceus-machine` lets everything else go out, also where a policy of your own in an environment would restrict it.
 
 An environment without the NetworkPolicy `ploceus-environment` is open. A cluster admin adds it by making the environment again:
 
@@ -906,7 +919,7 @@ A server that wants a certain user name with it gets a second file, `--from-lite
 | Files | as `git checkout` writes them: `export-ignore` in `.gitattributes` leaves nothing out, unlike a deploy of a branch from your machine |
 | No connection | tried up to 5 times, with about 15 seconds of waiting in between, each said in the log. A try that took 5 seconds or more is a time-out and is the last. An unknown host name, a refused key or a missing branch is not tried again |
 | A moved repository | is refused with the new address, so that the key doesn't go there |
-| Network of `ploceus-builds` | nothing comes in. Out: DNS, the builder, what is outside the cluster (not `169.254.0.0/16`, not IPv6), and a Git server inside the cluster whose namespace has the label `ploceus.dev/git: "true"`. The cluster has to enforce network policies |
+| Network of `ploceus-builds` | nothing comes in. Out: DNS, the builder, what is outside the cluster (not `169.254.0.0/16`, not IPv6, not the port of `network.machine`), and a Git server inside the cluster whose namespace has the label `ploceus.dev/git: "true"`. The cluster has to enforce network policies |
 
 ## Deploy from the server
 

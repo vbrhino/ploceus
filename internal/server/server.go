@@ -20,6 +20,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/limits"
 	"github.com/vbrhino/ploceus/internal/login"
+	"github.com/vbrhino/ploceus/internal/machine"
 	"github.com/vbrhino/ploceus/internal/people"
 	"github.com/vbrhino/ploceus/internal/rights"
 	"github.com/vbrhino/ploceus/internal/ui"
@@ -34,6 +35,10 @@ func Run() error {
 	if err != nil {
 		return err
 	}
+	around, err := machine.Address()
+	if err != nil {
+		return err
+	}
 	log := audit.New(os.Stdout)
 	service, err := service(log)
 	if err != nil {
@@ -45,7 +50,7 @@ func Run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return serve(ctx, doorsOf(pages), log, service.Closer(), service.Rights(), &limits.Writer{People: service.People}, 2*time.Second)
+	return serve(ctx, doorsOf(pages), log, service.Closer(), service.Rights(), &limits.Writer{People: service.People}, around, 2*time.Second)
 }
 
 // podRange is that of the cluster, as the chart gives it; none without it.
@@ -96,7 +101,7 @@ func cluster(address, file string) (string, string, error) {
 }
 
 // serve works and listens once the fence stands, and until ctx ends.
-func serve(ctx context.Context, at doors, log *audit.Log, closer *clean.Closer, writer *rights.Writer, memory *limits.Writer, every time.Duration) error {
+func serve(ctx context.Context, at doors, log *audit.Log, closer *clean.Closer, writer *rights.Writer, memory *limits.Writer, around netip.AddrPort, every time.Duration) error {
 	k, err := kube.Admin()
 	if err != nil {
 		return err
@@ -109,5 +114,6 @@ func serve(ctx context.Context, at doors, log *audit.Log, closer *clean.Closer, 
 	go clean.Tend(ctx, os.Stderr, closer)
 	go rights.Tend(ctx, os.Stderr, writer) // a loop of its own: a pass of a clean-up can make many deletions
 	go limits.Tend(ctx, os.Stderr, memory)
+	go machine.Tend(ctx, os.Stderr, around)
 	return at.answer(ctx)
 }
