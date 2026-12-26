@@ -453,7 +453,7 @@ assert.equal(v.steps.filter(s => s.startsWith("address")).length, 1, v.steps.joi
 // What `ploceus login` asks, by app.js itself.
 const asking = hash => {
   const nodes = {}, went = [], sent = [], location = { hash, replace: url => went.push(url) };
-  const page = vm.createContext({ state: { cluster: true }, location, el: element, requests: async () => {}, guarded: f => f, document: {}, fail: () => {},
+  const page = vm.createContext({ state: { cluster: true }, location, el: element, requests: async () => {}, drawEnvironments: () => {}, guarded: f => f, document: {}, fail: () => {},
     button: (text, _, onclick) => Object.assign(element("button", { textContent: text }), { onclick }),
     $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {} }), history: { replaceState: (_, __, url) => sent.push("address " + url) },
     api: async (path, body) => { sent.push(path + (body ? " " + JSON.stringify(body) : "")); return path === "terminal" ? { code: "key.a b" } : []; },
@@ -508,7 +508,7 @@ const boot = async (search, key) => {
   const nodes = v.page.$, settle = () => new Promise(r => setTimeout(r, 5));
   let lists = 0;
   Object.assign(v.page, { document: { hidden: false, querySelector: () => v.nav }, $: id => id === "menu" ? null : Object.assign(nodes(id), { childNodes: [] }),
-    route: () => ({ page: "" }), last: () => undefined, requests: async () => { lists++; }, emptyPage: () => drawn++, namespacePage() {}, history: { replaceState() {} }, window: {}, drawTree() {}, detail() {},
+    route: () => ({ page: "" }), last: () => undefined, requests: async () => { lists++; }, emptyPage: () => drawn++, namespacePage() {}, history: { replaceState() {} }, window: {}, drawTree() {}, detail() {}, drawEnvironments() {},
     setInterval: f => { tick = f; } });
   vm.runInContext(piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar') + piece("window.onhashchange", "async function start()") + app.slice(app.indexOf("async function start()")), v.page);
   await settle();
@@ -743,6 +743,11 @@ assert.deepEqual(offers(true, undefined), ["New environment"], "no may on the se
 assert.deepEqual(offers(true, ["change"]), ["Deploy repo", "Extend", "Wake", "New environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"]);
 assert.deepEqual(offers(true, ["own"]), ["Share", "Clean up", "New environment", "Delete environment"]);
 assert.deepEqual(offers(true, ["times"]), ["Keep forever", "New environment"]);
+// Catches: "Times" offered on a laptop, where the server's action isn't there.
+for (const [cluster, offered] of [[false, false], [true, true]]) {
+  offers(cluster, ["times"]);
+  assert.equal(texts(spot.more.menu).includes("Times"), offered);
+}
 // Catches: a closed environment without its badge, or a button for what is refused there, also on a page that was open
 // when it was closed; and one that stays without its buttons after it was opened.
 const stillOffered = ["Closed", "Extend", "Share", "Keep forever", "Clean up", "New environment", "Delete environment", "Cancel"];
@@ -787,6 +792,13 @@ assert.equal(count(drawnStuck, "Extend"), 1, drawnStuck);
 // Catches: a date that the policy doesn't give reads like any other.
 assert(drawnStuck.includes("later than the policy gives") && !stuckEnv({ deleteAt: "2099-01-01T00:00:00Z", volumes: 0 }).includes("later than"), drawnStuck);
 assert(!stuckEnv({ cantExpire: undefined }).includes("Can't expire"));
+// Catches: a demo without the age, the last use or the date of deletion, or with a date for what is never deleted.
+await ask("environments/kept-one", { action: "create", owner: "sam" });
+await ask("environments/kept-one", { action: "persist" });
+const told_times = Object.fromEntries((await ask("environments")).map(e => [e.name, [!!e.created, !!e.lastUse, !!e.goes]]));
+assert.deepEqual([told_times["sam-dev"], told_times["sam-test"], told_times["sam-spike"], told_times["kept-one"]],
+  [[true, true, true], [true, true, true], [true, false, false], [true, true, false]]);
+await ask("environments/kept-one", { action: "delete", confirm: "kept-one" });
 // Catches: a demo that shows no environment that can't expire, or where "Extend" leaves it so.
 const spiked = async () => (await ask("environments")).filter(e => e.cantExpire).map(e => e.name);
 assert.deepEqual(await spiked(), ["sam-spike"]);
@@ -1005,7 +1017,7 @@ let teams_ = [];
 const envsOf = [{ name: "amys", person: "1".repeat(20), team: "blue" }, { name: "amy-red", person: waiter.key, team: "red" },
   { name: "gils", person: "2".repeat(20), team: "blue" }, { name: "gil-shut", person: "2".repeat(20), team: "blue", closed: true }, { name: "gil-red", person: "2".repeat(20), team: "red" }];
 const adminPage = vm.createContext({
-  state: { cluster: true, me: { admin: true }, envs: envsOf }, may: ns => ns !== "not-mine", cleanUpOf: ns => posted.push(["clean", ns]), rule: {}, el: element, closePanel: () => closed.push("closed"), button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
+  state: { cluster: true, me: { admin: true }, envs: envsOf }, may: ns => ns !== "not-mine", opens: () => false, givable: () => false, cleanUpOf: ns => posted.push(["clean", ns]), rule: {}, el: element, closePanel: () => closed.push("closed"), button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
   panelHead: title => element("h1", { textContent: title }), guarded: f => f, fail: () => {},
   $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {}, replaceChildren: (...all) => { drawer = all; } }),
   dialog: (title, submit, onsubmit, ...content) => { asked_to = { title, submit: onsubmit, said: content.flatMap(texts).join("|"), typed: content.at(-1).children.at(-1) }; },
@@ -1123,7 +1135,7 @@ teams_ = [{ name: "gone", members: [{ key: "3".repeat(20), name: "cy", role: "ad
 listed_ = async path => path === "people" ? [] : known;
 await adminPage.requests();
 const stopped_ = vm.runInContext("panels.teams()", adminPage).flatMap(texts).join("|");
-assert.match(stopped_, /gone\|No admin: make somebody one\.\|cy\|blocked, admin\|Remove\|.*Remove team/);
+assert.match(stopped_, /gone\|No admin: make somebody one\.\|\u2068cy\u2069[^|]*\|blocked, admin\|Remove\|.*Remove team/);
 assert(!/Nobody is in it|Make member/.test(stopped_), stopped_);
 posted.length = 0;
 asked_to = null;
@@ -1179,7 +1191,7 @@ await adminPage.requests();
 // Catches: a panel of teams without its members or a word on a team without an admin, and a button that changes another
 // team, another person or gives another role.
 const panel = () => vm.runInContext("panels.teams()", adminPage);
-assert.match(panel().flatMap(texts).join("|"), /blue\|amy\|admin\|Make member\|Remove\|gil\|member\|Make admin\|Remove\|.*empty\|No admin: make somebody one.\|Nobody is in it/);
+assert.match(panel().flatMap(texts).join("|"), /blue\|\u2068amy\u2069[^|]*\|admin\|Make member\|Remove\|\u2068gil\u2069[^|]*\|member\|Make admin\|Remove\|.*empty\|No admin: make somebody one.\|Nobody is in it/);
 const all = e => [e, ...e.children?.flatMap(all) || []];
 const pressed = async label => {
   posted.length = 0;
@@ -1251,7 +1263,7 @@ const waitingFor = (me, answers) => {
   const nodes = {}, sent = [], closed = [];
   let drawer = [];
   const page = vm.createContext({
-    state: { cluster: true, me, envs: [] }, rule: {}, el: element, clearTimeout() {}, setTimeout: () => 0,
+    state: { cluster: true, me, envs: [] }, rule: {}, el: element, clearTimeout() {}, setTimeout: () => 0, may: () => false, opens: () => false, givable: () => false,
     button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
     panelHead: title => element("h1", { textContent: title }), closePanel: () => { closed.push("closed"); delete nodes.drawer.dataset.panel; },
     $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {}, close() {}, replaceChildren: (...all) => { drawer = all; } }),
@@ -1365,7 +1377,7 @@ const leads = async (answers = {}, adminOf = ["blue"]) => {
 // Catches: a team admin shown a team where they are only a member, or offered what only a global admin may do.
 let lead = await leads();
 const theirs_ = lead.teams().flatMap(texts).join("|");
-assert.match(theirs_, /A global admin adds people and makes teams\..*\|blue\|me\|admin\|Make member\|Remove\|gil\|member\|Make admin\|Remove\|boss\|.*\|bea\|blocked, member\|Remove\|/);
+assert.match(theirs_, /A global admin adds people and makes teams\..*\|blue\|\u2068me\u2069, number 9\|admin\|Make member\|Remove\|\u2068gil\u2069, number 22\|member\|Make admin\|Remove\|\u2068boss\u2069, number 44\|.*\|\u2068bea\u2069\|blocked, member\|Remove\|/);
 assert(!/\|red\||rex|Make team|Remove team|Add as/.test(theirs_), theirs_);
 // Catches: who leads two teams offered the people of one for the other.
 lead = await leads({ teams: [...leading(), { name: "green", members: [{ key: meKey, name: "me", role: "admin" }] }] }, ["blue", "green"]);
@@ -1449,6 +1461,8 @@ assert.match(box_.said, /You are a global admin, so nothing of yours is cleaned 
 await (await box_.submit())();
 assert.match(box_.said, /these of your own run on.*\|kept\|You could change these.*\|other/);
 assert.deepEqual([lead.nodes.teaming.hidden, lead.nodes.drawer.dataset.panel], [false, "teams"]);
+// Catches: the answer about oneself, read in its dialog, left standing in the panel as well.
+assert(!lead.drawn().includes("You could change these"), lead.drawn());
 // Catches: the question about oneself that speaks of somebody else.
 let self_;
 lead.page.dialog = (title, submit, onsubmit, ...content) => { self_ = content.flatMap(texts).join("|"); };
@@ -1573,6 +1587,53 @@ assert(hidden(form).some(t => t?.includes("can't be read")), sp.read(form));
 await sp.save(form);
 await sp.press(form, "Save this policy");
 assert(sp.sent.at(-1).endsWith('"shown":{"sleepAfter":"8h","deleteAfter":"7d","warning":"3d"}}'), sp.sent.join("\n"));
+// Catches: a second request for a double click on "Save" or "Save this policy". A disabled button takes no click.
+const slow = [];
+sp = settingsPage({ policy: { ...policyNow }, "policy/deletions": () => new Promise(r => slow.push(() => r({ deletions: [] }))), "post policy": () => new Promise(r => slow.push(() => r({}))) });
+form = await sp.panel();
+const click = (form, text) => {
+  const find = e => e?.tag === "button" && e.textContent === text ? e : (e?.children || []).map(find).find(Boolean);
+  const b = find(form); // one that is gone takes no click either
+  return b && !b.disabled && (b.onclick ? b.onclick() : sp.save(form));
+};
+const asks = what => sp.sent.filter(s => s.startsWith(what)).length;
+let first_ = click(form, "Save"), second_ = click(form, "Save");
+slow.splice(0).forEach(go => go());
+await Promise.all([first_, second_]);
+assert.equal(asks("policy/deletions"), 1);
+first_ = click(form, "Save this policy");
+second_ = click(form, "Save this policy");
+slow.splice(0).forEach(go => go());
+await Promise.all([first_, second_]);
+assert.equal(asks("policy {"), 1);
+// Catches: a wrong period told as if the names couldn't be found, which sends the admin after the cluster.
+sp = settingsPage({ policy: { ...policyNow }, "policy/deletions": () => { throw Object.assign(new Error('"x" is not a period'), { status: 400 }); } });
+form = await sp.panel();
+await sp.save(form);
+assert(sp.read(form).includes('"x" is not a period') && !sp.read(form).includes("worked out"), sp.read(form));
+// Catches: "Now:" beside fields that are as they were shown, after a 409 about something else.
+sp = settingsPage({ policy: { ...policyNow }, "policy/deletions": { deletions: [] }, "post policy": () => { throw Object.assign(new Error("changed meanwhile"), { status: 409 }); } });
+form = await sp.panel();
+await sp.save(form);
+await sp.press(form, "Save this policy");
+assert(sp.read(form).includes("changed meanwhile") && !sp.read(form).includes("Now:"), sp.read(form));
+// Catches: the next dialog of limits or times filled with what was there before the save.
+const saved = { people: [], "people/decided": [], teams: [{ name: "blue", limits: { environments: 3 } }], "post teams/blue": () => { saved.teams = [{ name: "blue", limits: { environments: 5 } }]; return {}; } };
+sp = settingsPage(saved);
+await sp.page.requests();
+sp.page.limitsDialog("blue");
+await sp.save(sp.nodes.dialog);
+sp.page.limitsDialog("blue");
+assert.equal(sp.field(sp.nodes.dialog, "environments").value, "5");
+const owning = own => ({ name: "a", may: ["times"], times: { own, policy: { sleepAfter: "8h", deleteAfter: "7d" } } });
+const kept_ = { environments: [owning({ sleepAfter: "4h" })], "post environments/a": () => { kept_.environments = [owning({ sleepAfter: "2h" })]; return {}; } };
+sp = settingsPage(kept_);
+sp.page.state.envs = kept_.environments;
+sp.page.refresh = async () => { sp.page.state.envs = await sp.page.api("environments"); };
+await vm.runInContext('timesDialog("a")', sp.page);
+await sp.save(sp.nodes.dialog);
+await vm.runInContext('timesDialog("a")', sp.page);
+assert.equal(sp.field(sp.nodes.dialog, "sleepAfter").value, "2h");
 // Catches: a question about values that were typed over while its names were asked for.
 let answer;
 sp = settingsPage({ policy: { ...policyNow }, "policy/deletions": () => new Promise(r => { answer = r; }) });
@@ -1629,6 +1690,7 @@ refusing["post teams/blue"] = conflict;
 await sp.save(dlg);
 assert.deepEqual([dlg.shut, sp.field(dlg, "deleteAfter").value], [0, "x"]);
 assert.match(sp.read(dlg), /Now: 7\|.*Now: no limit.*changed meanwhile/);
+assert.equal(sp.read(dlg).match(/Now:/g).length, 2, sp.read(dlg)); // Catches: "Now:" beside what is as it was shown
 await sp.save(dlg);
 assert(sp.sent.at(-2).includes('"shown":{"environments":7}'), sp.sent.join("\n"));
 // Catches: limits that can't be read shown as none without a word, and a dialog for a team that isn't there any more.
@@ -1664,7 +1726,8 @@ await vm.runInContext('timesDialog("a")', sp.page);
 sp.type(dlg, "sleepAfter", "2h");
 await sp.save(dlg);
 assert.equal(sp.field(dlg, "sleepAfter").value, "2h");
-assert.match(sp.read(dlg), /Now: 6h\|.*Now: as the policy says.*changed meanwhile/);
+assert.match(sp.read(dlg), /Now: 6h\|.*changed meanwhile/);
+assert(!sp.read(dlg).includes("Now: as the policy says"), sp.read(dlg)); // that field is as it was shown
 await sp.save(dlg);
 assert(sp.sent.at(-2).includes('"shown":{"sleepAfter":"6h"}'), sp.sent.join("\n"));
 // Catches: an environment that went, or whose times aren't theirs any more, answered with empty present values.
@@ -1684,7 +1747,12 @@ for (const [teams, me, said] of [
   sp.page.state.envs = [{ ...timed({}), persistent: true }];
   await vm.runInContext('timesDialog("a")', sp.page);
   assert(sp.read(sp.nodes.dialog).includes(said) && sp.read(sp.nodes.dialog).includes("It is kept, so these count once it isn't."), sp.read(sp.nodes.dialog));
+  // Catches: a time at which a kept one would sleep and be deleted.
+  assert(!sp.read(sp.nodes.dialog).includes("at the earliest"), sp.read(sp.nodes.dialog));
 }
+sp = settingsPage({ teams: [] });
+sp.page.state.envs = [timed({})];
+await vm.runInContext('timesDialog("a")', sp.page);
 // Catches: an earliest time worked out of what is no period, or of "never".
 sp.type(sp.nodes.dialog, "sleepAfter", "soon");
 assert(!sp.read(sp.nodes.dialog).includes("at the earliest"), sp.read(sp.nodes.dialog));
@@ -1746,15 +1814,17 @@ const isolated = (shown, name) => shown.flatMap(nodesOf).filter(e => e.dir === "
 assert.match(read("../internal/ui/static/style.css"), /\.item b\{unicode-bidi:isolate\}/);
 for (const name of odd) {
   const person = { ...asker, name };
-  wp = waitingFor({ admin: true }, { people: [person], "people/decided": [{ ...person, state: "approved", profile: "" }], teams: [{ name: "blue", members: [{ key: "2", name, role: "admin" }] }] });
+  wp = waitingFor({ admin: true }, { people: [person], "people/decided": [{ ...person, state: "approved", profile: "" }], teams: [{ name: "blue", members: [{ key: person.key, name, role: "admin" }] }] });
   await wp.page.requests();
   assert.equal(isolated(wp.panel(), name), 2, "who waits and everybody else");
   assert(wp.said().includes(`${name}|Account number 666, team blue`), wp.said());
   wp.page.state.envs = [{ name: "old", team: "blue", cantExpire: "it has no record" }, { name: "fine", team: "blue" }, { name: "other", team: "red", cantExpire: "it has no record" }];
   const teams = vm.runInContext("panels.teams()", wp.page);
   // Catches: a panel of the teams that says nothing of one that can't expire, or names it under another team.
-  assert.equal(teams.flatMap(texts).filter(t => / can't expire: /.test(t)).join("|"), "old can't expire: it has no record.");
-  assert.equal(isolated(teams, name), 1, "a member of a team");
+  const drawnRows = [...wp.page.state.rows].map(([team, at]) => `${team}: ${texts(at).join("|")}`).join();
+  assert.equal(drawnRows.match(/can't expire: it has no record/g).length, 1, drawnRows); // there is no team red
+  assert.match(drawnRows, /\|old\|[^|]*can't expire: it has no record/);
+  assert.equal(isolated(teams, `\u2068${name.replace(/[\u2066-\u2069]/g, "")}\u2069, number 666`), 1, "a member of a team");
   assert(teams.flatMap(texts).includes(`\u2068${name.replace(/[\u2066\u2069]/g, "")}\u2069, number 666`), "in a choice");
   // Catches: a question that shows the name without its number, or lets it turn that around.
   let shown;
@@ -1810,7 +1880,7 @@ answer = { entries: [entry], more: true, unreadable: 2 };
 filters.onsubmit({ preventDefault() {} });
 await new Promise(r => setTimeout(r, 0));
 assert.equal(logAsked().at(-1), "audit?environment=alpha&person=a%20%26b&since=7d");
-assert.match(shownLog(), /Only the newest 1 are shown: choose a shorter period or a person\.\|2 entries can't be read\./);
+assert.match(shownLog(), /Only the newest 1 are shown: choose a person or an environment\.\|2 entries can't be read\./);
 answer = { entries: [] };
 filters.onsubmit({ preventDefault() {} });
 await new Promise(r => setTimeout(r, 0));
@@ -1819,17 +1889,148 @@ assert.equal(shownLog(), "Nothing in the log fits.");
 let late;
 answer = new Promise(r => { late = r; });
 filters.onsubmit({ preventDefault() {} });
-answer = Promise.reject(new Error("since is a period"));
+answer = Promise.reject(new Error("period is such as 8h"));
 answer.catch(() => {});
 filters.onsubmit({ preventDefault() {} });
 await new Promise(r => setTimeout(r, 0));
 late({ entries: [entry] });
 await new Promise(r => setTimeout(r, 0));
-assert.equal(shownLog(), "The log can't be shown: since is a period");
+assert.equal(shownLog(), "The log can't be shown: period is such as 8h");
+// Catches: the log of everything left open by who is only an admin of a team now, or closed by every poll of a team admin.
+for (const [first, then_, open] of [[{ admin: true, adminOf: ["blue"] }, { adminOf: ["blue"] }, undefined], [{ adminOf: ["blue"] }, { adminOf: ["blue"] }, "log"]]) {
+  const p = await logPage(first);
+  p.nodes.drawer = { dataset: { panel: "log" } };
+  Object.assign(p.page.state, { me: then_, notAdmin: !then_.admin });
+  await p.page.requests();
+  assert.equal(p.nodes.drawer.dataset.panel, open);
+}
 wp.nodes.drawer = { dataset: { panel: "log" } };
 Object.assign(wp.page.state, { me: { teams: ["blue"] }, notAdmin: false });
 await wp.page.requests();
 assert.deepEqual([wp.nodes.logging.hidden, wp.nodes.drawer.dataset.panel], [true, undefined]);
+
+// The environments under each team in "Teams", by app.js itself.
+const inTeams = (me, envs, limits = {}) => {
+  const nodes = {}, opened = [], sent = [];
+  const answers = { people: [], "people/decided": [{ key: "me", name: "me", number: "1", state: "approved", you: true, ...(me.admin && { admin: true }) }],
+    teams: [{ name: "blue", members: [{ key: "me", name: "me", role: "admin" }], limits }, { name: "red", members: [] }], environments: envs, jobs: [] };
+  const page = vm.createContext({
+    state: { cluster: true, me, envs }, rule: {}, el: element, document: {}, history: { replaceState() {} }, location: { hash: "" }, localStorage: { getItem: () => null }, fail: () => {}, guarded: f => f,
+    button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
+    panelHead: title => element("h1", { textContent: title }), closePanel: () => {}, emptyPage: () => {}, last: () => undefined,
+    openDialog: ns => opened.push("open " + ns), giveDialog: ns => opened.push("give " + ns),
+    $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {}, childNodes: [], focus: () => opened.push("focus " + id) }),
+    api: async path => (sent.push(path), answers[path]),
+  });
+  vm.runInContext(piece("const later =", "function route(") + piece("function route(", "const go =") + piece("const ending =", "function drawEnding(") +
+    piece("/* Model", "/* Namespace page */") + saying + piece("const environments =", "function formDialog(") + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar'), page);
+  vm.runInContext(`Date.now = () => ${now}`, page); // the clock of the checks
+  const panel = () => vm.runInContext("panels.teams()", page);
+  const at = team => page.state.rows.get(team);
+  const all = e => [e, ...e.children?.filter(c => c && typeof c === "object").flatMap(all) || []];
+  const names = team => all(at(team)).filter(e => e.tag === "b").map(e => e.textContent);
+  const buttons = team => all(at(team)).filter(e => e.tag === "button").map(e => e["aria-label"]);
+  const row = (team, name) => texts(all(at(team)).find(e => e.className === "item" && texts(e).includes(name))).join("|");
+  const read = team => texts(at(team)).join("|");
+  return { page, nodes, opened, sent, answers, panel, at, names, buttons, row, read, all };
+};
+const inDays = n => new Date(now + n * 864e5).toISOString();
+const environment_ = (name, more) => ({ name, owner: "olga", team: "blue", person: "p", may: ["own"], created: inDays(-10), lastUse: inDays(-2), ...more });
+const theList = [
+  environment_("later", { goes: inDays(5), memoryGi: 3.5 }), environment_("undated", {}), environment_("soon-b", { goes: inDays(1) }),
+  environment_("soon-a", { goes: inDays(1) }), environment_("left", { cleanup: "clean", closed: true, ownerLeft: true, takesOver: "ada", goes: inDays(9), memoryGi: 0.1 }),
+  environment_("nobodys", { person: undefined, goes: inDays(8), memoryGi: 0.2 }), environment_("refused", { cleanup: "clean", closed: true, ownerLeft: true, notOpen: "no", goes: inDays(30) }),
+  environment_("unseen", { person: undefined, may: [] , goes: inDays(2)}), environment_("teamless", { team: undefined, person: undefined, goes: inDays(3) }),
+  environment_("reds", { team: "red" }), environment_("shut", { team: "red", closed: true }),
+];
+let t = inTeams({ admin: true }, theList, { memoryGi: 16 });
+await t.page.requests();
+t.panel();
+// Catches: who nobody owns behind the others, another order than the soonest date and then the name, one without a date
+// first, one of another team or of none under a team, and no heading over those of nobody.
+assert.deepEqual(t.names("blue"), ["nobodys", "left", "refused", "soon-a", "soon-b", "unseen", "later", "undated"]);
+assert.deepEqual([t.names(""), t.names("red")], [["teamless"], ["reds", "shut"]]);
+assert(t.read("").startsWith("|Belongs to nobody|") || t.read("").includes("Belongs to nobody"), t.read(""));
+const panelText = t.panel();
+assert(panelText.indexOf(t.at("")) < panelText.findIndex(e => e.textContent === "blue"), "those of nobody stand above the teams");
+// Catches: "Take over" for what isn't clean or who looks can't open, "Give to somebody" missing for a global admin, and a
+// button that is of another environment.
+assert.deepEqual(t.buttons("blue").filter(b => b.startsWith("Take")), ["Take over left"]);
+assert.equal(t.buttons("blue").filter(b => b.startsWith("Give")).length, 8);
+assert.deepEqual(t.buttons("red"), ["Give reds to somebody"], "not of one that a cluster admin closed");
+const press_ = label => t.all(t.at("blue")).find(e => e["aria-label"] === label).onclick();
+press_("Take over left");
+press_("Give later to somebody");
+assert.deepEqual(t.opened, ["open left", "give later"]);
+// Catches: the owner, the age, the last use or the date left out, a kept one with a date or without a reason, memory
+// without the limit beside it, unknown memory read as none, and a sum that reads like a limit or counts what isn't known.
+assert.match(t.row("blue", "later"), /owner \u2068olga\u2069, memory 3\.5Gi of 16Gi, made 10 days ago, used 2 days ago, deleted on [A-Z]\w\w.* if nobody uses it/);
+assert.match(t.row("blue", "undated"), /memory not known.*when it is deleted can't be told/);
+assert(t.read("blue").includes("Memory of all together: 3.8Gi, a sum that has no limit. Of 5 environments it isn't known."), t.read("blue"));
+assert(!t.read("red").includes("Memory of all together"), "no limit there");
+// Catches: a sum of nothing that is known read as no memory, as when the list of memory fails.
+const none = inTeams({ admin: true }, [environment_("e", {}), environment_("f", {})], { memoryGi: 16 });
+await none.page.requests();
+none.panel();
+assert(none.read("blue").includes("Memory of all together: not known, a sum that has no limit.|"), none.read("blue"));
+// Catches: a reason for no date that is another one, or an owner read as markup or as none.
+for (const [more, said] of [[{ persistent: true }, "kept, so never deleted"], [{ cantExpire: "it has no record" }, "can't expire: it has no record"],
+  [{ deleteAfter: "never" }, "never deleted by itself"], [{ sleepAfter: "never" }, "never deleted by itself"], [{ cleanup: "cleaning" }, "being cleaned up"],
+  [{ goes: inDays(-1) }, "deleted any moment now if nobody uses it"], [{ owner: "<img src=x>" }, "owner \u2068<img src=x>\u2069"], [{ owner: undefined }, "no owner"], [{ lastUse: undefined }, "last use not known"]]) {
+  const one = inTeams({ admin: true }, [environment_("e", more)]);
+  await one.page.requests();
+  one.panel();
+  assert(one.row("blue", "e").includes(said), said + ": " + one.row("blue", "e"));
+  // Catches: memory told where the team has no limit on it.
+  assert(!/memory/i.test(one.read("blue")), one.read("blue"));
+}
+// Catches: a team admin given what only a global admin may, or shown what is of no team or of a team that they don't lead.
+t = inTeams({ adminOf: ["blue"] }, theList);
+await t.page.requests();
+t.panel();
+assert.deepEqual([...t.page.state.rows.keys()], ["blue"]);
+assert.deepEqual(t.buttons("blue"), ["Take over left"]);
+// Catches: a member who sees the environments of the team in "Teams".
+t = inTeams({ teams: ["blue"] }, theList);
+await t.page.requests();
+assert.deepEqual([t.nodes.teaming.hidden, t.sent], [true, []]);
+// Catches: the list that stays as it was after "Take over" or "Give", as the numbers are read before the environments;
+// a poll that draws the panel over a name that is being typed, or rows that are drawn anew although they read the same;
+// and a button that loses the focus, or is left without it when its environment went.
+t = inTeams({ admin: true }, [environment_("e", { goes: inDays(3) })]);
+await t.page.requests();
+const shown_first = t.panel(), field_ = shown_first.find(e => e.onsubmit).children[0];
+field_.value = "half a na";
+const at_ = t.at("blue");
+t.nodes.drawer = { dataset: { panel: "teams" }, focus: () => t.opened.push("focus drawer"), replaceChildren: () => assert.fail("a poll draws the panel over what is typed") };
+const before_rows = at_.children;
+t.answers.environments = [environment_("e", { goes: inDays(3), lastUse: inDays(-2) })];
+await t.page.refresh();
+assert.equal(at_.children, before_rows);
+const focused = [];
+at_.contains = () => true;
+at_.querySelectorAll = () => t.all(at_).filter(e => e.tag === "button").map(b => Object.assign(b, { focus: () => focused.push(b["aria-label"]), getAttribute: () => b["aria-label"] }));
+t.page.document.activeElement = { getAttribute: () => "Give e to somebody" };
+t.answers.environments = [environment_("e", { goes: inDays(4) }), environment_("new", {})];
+await t.page.refresh();
+assert.deepEqual([t.names("blue"), field_.value, focused], [["e", "new"], "half a na", ["Give e to somebody"]]);
+t.answers.environments = [environment_("new", {})];
+await t.page.refresh();
+assert.deepEqual([t.names("blue"), t.opened], [["new"], ["focus drawer"]]);
+// Catches: a head or an empty environment drawn anew by every poll, as times change all the time, so that an open choice
+// of environments closes by itself.
+const moving = lastUse => ({ name: "a", may: ["own"], lastUse, goes: lastUse, memoryGi: lastUse.length });
+Object.assign(rights.state, { cluster: true, jobs: [], items: [], envs: [moving("x")], view: { workloads: [], repos: {}, deploys: {}, times: {}, infra: { version: "", components: [] } } });
+rights.route = () => ({ key: "" });
+delete spot.nshead.dataset.stamp;
+rights.detail.shown = "";
+rights.drawHead("a");
+rights.detail("a");
+const head_ = spot.nshead.children, empty_ = spot.detail.children;
+rights.state.envs = [moving("xy")];
+rights.drawHead("a");
+rights.detail("a");
+assert.deepEqual([spot.nshead.children === head_, spot.detail.children === empty_], [true, true]);
 
 // Catches: a button of the bar without its panel, or the one for who waits gone.
 const html = read("../internal/ui/static/index.html");

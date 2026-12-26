@@ -190,6 +190,8 @@ const deployButton = ns => works(ns) ? button("Deploy repo", "", () => deployShe
 const last = () => { const n = localStorage.getItem("ns"); return state.envs.some(e => e.name === n) ? n : state.envs[0]?.name; };
 
 /* Model: the tree on the left */
+// The list without what changes by itself, for what is drawn anew only when something else did: an open choice closes.
+const steady = envs => envs.map(({ lastUse, goes, memoryGi, ...e }) => e);
 const kinds = { PersistentVolumeClaim: "Volume" };
 // Whether who looks may do this there: "change", "own" or "times". On a laptop everything; on the server only what "may" names.
 const may = (ns, what) => !state.cluster || !!state.envs.find(e => e.name === ns)?.may?.includes(what);
@@ -354,7 +356,7 @@ function drawHead(ns) {
   const info = state.envs.find(e => e.name === ns), scaled = state.view.workloads.filter(w => w.wanted || w.asleep);
   const asleep = scaled.some(w => w.asleep);
   const unowned = state.cluster && isAdmin() && !!info && !(info.person && info.team);
-  const stamp = JSON.stringify([state.envs, asleep, unowned, givable(ns)]);
+  const stamp = JSON.stringify([steady(state.envs), asleep, unowned, givable(ns)]);
   if ($("nshead").dataset.stamp === stamp) return;
   $("nshead").dataset.stamp = stamp;
   $("nshead").replaceChildren(envSelect(ns),
@@ -418,7 +420,7 @@ let token = 0;
 function detail(ns) {
   const nodes = tree(ns), node = find(nodes, route().key) || nodes[0], box = $("detail");
   const change = may(ns, "change"), work = works(ns);
-  const stamp = JSON.stringify([ns, node ? { ...node, children: node.children?.map(c => [c.key, c.w.url, c.w.trouble.reason, c.status]) } : [state.view.last, state.envs.find(e => e.name === ns)], state.tab, change, work]);
+  const stamp = JSON.stringify([ns, node ? { ...node, children: node.children?.map(c => [c.key, c.w.url, c.w.trouble.reason, c.status]) } : [state.view.last, steady(state.envs.filter(e => e.name === ns))], state.tab, change, work]);
   if (stamp === detail.shown) return;
   const same = detail.key === ns + "/" + node?.key + "/" + state.tab + "/" + (node?.job?.id || "") + "/" + (node?.record?.at || "") + "/" + (node?.deploy?.ended || "");
   detail.shown = stamp;
@@ -625,19 +627,23 @@ function valueForm({ fields, shown, read, save, typing, about = [], below = [], 
   const submit = el("button", { type: "submit", className: "primary", textContent: "Save" });
   const typed = () => Object.fromEntries(fields.map((f, i) => [f.name, inputs[i].value.trim()]));
   const say = text => { said.textContent = text; said.hidden = !text; };
+  let own = shown; // what the fields were filled with, or what was last saved from them
   const attempt = async action => {
     say("");
     try {
       const written = await action(shown);
       if (written) { // what holds now; an action that wrote nothing gives none
-        shown = written;
+        shown = own = written;
         for (const beside of present) beside.textContent = "";
       }
     } catch (e) {
       say(e.message);
       if (e.status !== 409) return;
       try { shown = await read(); } catch (again) { return say(`${e.message}\nThe present values can't be read: ${again.message}`); }
-      fields.forEach((f, i) => { present[i].textContent = shown.unreadable ? "Now: can't be read" : `Now: ${shown[f.name] ?? f.empty}`; });
+      fields.forEach((f, i) => {
+        const differs = String(shown[f.name] ?? "") !== String(own[f.name] ?? "");
+        present[i].textContent = shown.unreadable ? "Now: can't be read" : differs ? `Now: ${shown[f.name] ?? f.empty}` : "";
+      });
     }
   };
   for (const input of inputs) input.oninput = () => typing?.(typed());
@@ -676,6 +682,7 @@ async function policySettings(box) {
       clear();
       let found;
       try { found = await api("policy/deletions?" + new URLSearchParams(values)); } catch (e) {
+        if (e.status === 400) throw e; // it says what is wrong with a period
         throw new Error(`Not saved: what this would delete can't be worked out: ${e.message}`);
       }
       if (JSON.stringify(form.typed()) !== JSON.stringify(values)) return; // typed on meanwhile: no question about old values
@@ -755,7 +762,7 @@ const timesDialog = guarded(async ns => {
     } catch (e) { most = `What team ${info.team} allows can't be read: ${e.message}`; }
   }
   const then = el("p", { className: "soft", role: "status" });
-  const say = values => { then.textContent = earliest(values.sleepAfter || policy.sleepAfter || "", values.deleteAfter || policy.deleteAfter || ""); };
+  const say = values => { then.textContent = info.persistent ? "" : earliest(values.sleepAfter || policy.sleepAfter || "", values.deleteAfter || policy.deleteAfter || ""); };
   const follows = () => `Empty follows the policy: sleep after ${policy.sleepAfter}, delete after ${policy.deleteAfter}.`;
   const followed = el("p", { className: "soft", textContent: follows() });
   const form = valueForm({ fields: [{ name: "sleepAfter", label: "Sleep after, without use", empty: "as the policy says" }, { name: "deleteAfter", label: "Delete after, asleep", empty: "as the policy says" }],
@@ -1000,6 +1007,9 @@ const panels = {
     const make = guarded(async () => { const p = chosen(first); await changeTeam(name.value, { action: "make", person: p.key, login: p.name }); });
     state.counts = new Map(); // by team, to draw the numbers again without the panel
     state.periods = new Map(); // and the limits on memory and time
+    state.rows = new Map(); // and the environments; under "", those of no team
+    const environmentsOf = team => { const at = el("div", {}); state.rows.set(team, at); return at; };
+    const nobody = all && environmentsOf("");
     const teams = (state.teams || []).flatMap(t => {
       const count = el("p", {});
       state.counts.set(t.name, count);
@@ -1007,7 +1017,7 @@ const panels = {
       const periods = el("div", {});
       state.periods.set(t.name, periods);
       drawPeriods(periods, t);
-      const rows = t.members.map(m => el("div", { className: "item" }, el("div", {}, el("b", { dir: "auto", textContent: m.name }), el("span", { textContent: m.blocked ? "blocked, " + m.role : m.role })), el("div", { className: "buttons" },
+      const rows = t.members.map(m => el("div", { className: "item" }, el("div", {}, el("b", { dir: "auto", textContent: named(m.name, state.others?.find(p => p.key === m.key)?.number) }), el("span", { textContent: m.blocked ? "blocked, " + m.role : m.role })), el("div", { className: "buttons" },
         m.blocked ? "" : m.role === "admin" ? button("Make member", "", change(t.name, { action: "member", person: m.key, login: m.name }), { "aria-label": `Make ${m.name} a member of ${t.name}` })
           : button("Make admin", "", change(t.name, { action: "admin", person: m.key, login: m.name }), { "aria-label": `Make ${m.name} an admin of ${t.name}` }),
         button("Remove", "", () => dropDialog(t.name, m), { "aria-label": `Remove ${m.name} from ${t.name}` }))));
@@ -1016,19 +1026,19 @@ const panels = {
       return [el("h2", { textContent: t.name }),
         !t.members.some(m => m.role === "admin" && !m.blocked) && el("p", { className: "soft", textContent: "No admin: make somebody one." }),
         rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is in it." }),
-        count, periods,
-        ...state.envs.filter(e => e.team === t.name && e.cantExpire).map(e => el("p", { className: "why", textContent: `${e.name} can't expire: ${e.cantExpire}.` })),
+        count, periods, environmentsOf(t.name),
         outside.length > 0 && el("div", { className: "buttons" }, added,
           button("Add as member", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "member", person: p.key, login: p.name }); }), { "aria-label": "Add a member to " + t.name }),
           button("Add as admin", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "admin", person: p.key, login: p.name }); }), { "aria-label": "Add an admin to " + t.name })),
         all && el("div", { className: "buttons" }, button("Limits", "", () => limitsDialog(t.name), { "aria-label": "Limits of " + t.name }),
           button("Remove team", "", () => removalDialog(t.name), { className: "danger", "aria-label": "Remove team " + t.name }))];
     });
+    drawEnvironments();
     return [panelHead("Teams"), el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one: only that team sees it, and its owner, the team admins and who it is shared with change it." }),
       !all && el("p", { className: "soft", textContent: "A global admin adds people and makes teams." }),
       state.said && toldBox(state.said),
       all && el("form", { className: "buttons", onsubmit: make }, name, first, el("button", { type: "submit", className: "primary", textContent: "Make team" })),
-      ...teams].filter(Boolean);
+      nobody, ...teams].filter(Boolean);
   },
   log() {
     const field = (name, placeholder) => el("input", { name, placeholder, "aria-label": placeholder, autocomplete: "off" });
@@ -1136,11 +1146,15 @@ async function requests() {
   $("asking").hidden = $("teaming").hidden = $("logging").hidden = false;
   $("setting").hidden = !admin;
   if (!admin && $("drawer").dataset.panel === "settings") closePanel();
+  // The log that is open is that of everything: who is admin of a team now opens theirs.
+  if (!admin && state.ledAll && $("drawer").dataset.panel === "log") closePanel();
+  state.ledAll = admin;
   $("asking").textContent = list.length ? `Waiting (${list.length})` : "Waiting";
   // The numbers are drawn in place and stay out of the stamps: a redraw would empty a name that is being typed.
   const still = teams.map(({ environments, limits, ...team }) => team);
   state.teams = teams;
   for (const t of teams) if (state.counts?.has(t.name)) { drawCount(state.counts.get(t.name), t); drawPeriods(state.periods.get(t.name), t); }
+  drawEnvironments();
   const stamp = JSON.stringify([list, others, still, state.said, admin, state.me.adminOf]);
   if (stamp === state.requestsStamp) return;
   Object.assign(state, { requests: list, others, requestsStamp: stamp });
@@ -1166,6 +1180,49 @@ function drawPeriods(at, { name, limits = {} }) {
   at.replaceChildren(...[most && el("p", { className: "soft", textContent: most }),
     ...state.envs.filter(e => e.team === name && e.aboveLimit).map(e => el("p", { className: "why", textContent: `${e.name} is above the limit: ${e.aboveLimit}.` }))].filter(Boolean));
 }
+// Nobody owns one without a person or a team, or a clean one whose owner left. Only who may delete it gets the person.
+const unowned = e => !e.team || may(e.name, "own") && !e.person || e.cleanup === "clean" && !!e.ownerLeft;
+// When it goes if nobody uses it, or why it doesn't.
+function fate(e) {
+  if (e.goes) return `deleted ${ending({ deleteAt: e.goes })} if nobody uses it`;
+  if (e.persistent) return "kept, so never deleted";
+  if (e.cantExpire) return `can't expire: ${e.cantExpire}`;
+  if (e.sleepAfter === "never" || e.deleteAfter === "never") return "never deleted by itself";
+  return e.cleanup && e.cleanup !== "clean" ? "being cleaned up" : "when it is deleted can't be told";
+}
+function environmentRow(e, most) {
+  const facts = [e.owner ? "owner " + named(e.owner) : "no owner",
+    most && (e.memoryGi === undefined ? "memory not known" : `memory ${e.memoryGi}Gi of ${most}Gi`),
+    e.created && "made " + ago(e.created), e.lastUse ? "used " + ago(e.lastUse) : "last use not known", fate(e)];
+  return el("div", { className: "item" }, el("div", {}, el("b", { textContent: e.name }), el("span", { textContent: facts.filter(Boolean).join(", ") })),
+    el("div", { className: "buttons" }, e.takesOver && opens(e.name) ? button("Take over", "", () => openDialog(e.name), { "aria-label": "Take over " + e.name }) : "",
+      givable(e.name) ? button("Give to somebody", "", () => giveDialog(e.name), { "aria-label": `Give ${e.name} to somebody` }) : ""));
+}
+// The environments of one team, or under "" of none, which have a heading only when there are any.
+function environmentList(team) {
+  const soonest = e => Date.parse(e.goes) || Infinity;
+  const list = state.envs.filter(e => (e.team || "") === team)
+    .sort((a, b) => unowned(b) - unowned(a) || (soonest(a) > soonest(b)) - (soonest(a) < soonest(b)) || a.name.localeCompare(b.name));
+  if (!list.length) return [];
+  const most = state.teams?.find(t => t.name === team)?.limits?.memoryGi;
+  const known = list.filter(e => e.memoryGi !== undefined), unknown = list.length - known.length;
+  const sum = Math.round(known.reduce((all, e) => all + e.memoryGi, 0) * 10) / 10;
+  return [team ? "" : el("h2", { textContent: "Belongs to nobody" }),
+    most ? el("p", { className: "soft", textContent: `Memory of all together: ${known.length ? sum + "Gi" : "not known"}, a sum that has no limit.${known.length && unknown ? ` Of ${environments(unknown)} it isn't known.` : ""}` }) : "",
+    el("div", { className: "list" }, list.map(e => environmentRow(e, most)))].filter(Boolean);
+}
+// In place, as the numbers: a name that is being typed stays. Only what reads otherwise is drawn anew.
+function drawEnvironments() {
+  state.rows?.forEach((at, team) => {
+    const parts = environmentList(team), reads = node => [node.textContent, node["aria-label"], ...Array.from(node.children || [], reads)];
+    const stamp = JSON.stringify(parts.map(reads));
+    if (at.drawn === stamp) return;
+    at.drawn = stamp;
+    const focus = at.contains?.(document.activeElement) && document.activeElement.getAttribute("aria-label");
+    at.replaceChildren(...parts);
+    if (focus) ([...at.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === focus) || $("drawer")).focus();
+  });
+}
 function noRequests() {
   $("asking").hidden = $("teaming").hidden = $("setting").hidden = $("logging").hidden = true;
   if (["waiting", "teams", "settings", "log"].includes($("drawer").dataset.panel)) closePanel();
@@ -1180,7 +1237,7 @@ function auditReader(found, fields) {
     show(el("p", { className: "soft", textContent: "Reading the log..." }));
     try {
       const { entries, more, unreadable } = await api("audit?" + query);
-      show(more && el("p", { className: "why", textContent: `Only the newest ${entries.length} are shown: choose a shorter period or a person.` }),
+      show(more && el("p", { className: "why", textContent: `Only the newest ${entries.length} are shown: choose a person or an environment.` }),
         unreadable > 0 && el("p", { className: "why", textContent: unreadable === 1 ? "1 entry can't be read." : `${unreadable} entries can't be read.` }),
         entries.length ? el("div", { className: "list" }, entries.map(auditRow)) : el("p", { textContent: "Nothing in the log fits." }));
     } catch (e) { show(el("p", { className: "why", role: "alert", textContent: `The log can't be shown: ${e.message}` })); }
@@ -1324,6 +1381,7 @@ async function refresh() {
   const [envs, jobs] = await Promise.all([api("environments"), api("jobs")]);
   if (mine !== turn) return;
   Object.assign(state, { envs, jobs });
+  drawEnvironments();
   if (page !== "ns" || !envs.some(e => e.name === ns)) {
     if (last()) { history.replaceState(null, "", "#/ns/" + encodeURIComponent(last())); return refresh(); }
     history.replaceState(null, "", "#/");

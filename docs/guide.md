@@ -388,7 +388,7 @@ On the page of the server, global admins and team admins read it behind "Log", n
 - An entry without a team is for global admins only.
 - A team admin sees the older entries of their team too, from before they became its admin, also those of a team with the same name that was removed.
 - The person is the whole name as the log shows it, in any case of letters; the environment is the whole name. A period is such as `8h` or `7d`.
-- The page shows at most the 500 newest entries that fit, and says when there are others: choose a shorter period or a person.
+- The page shows at most the 500 newest entries that fit, and says when there are others: choose a person or an environment. A shorter period gives the same newest 500.
 - The page asks when "Log" opens and on "Show". It doesn't follow the log by itself.
 
 | In the log | Not in the log |
@@ -556,6 +556,15 @@ A global admin and an admin of a team see "Teams" at the top of the page: a glob
 | Take somebody out | a global admin or an admin of the team: "Remove", which asks first. Their environments in that team are [cleaned up](#cleaned-up-by-itself) |
 | Remove the team | a global admin: "Remove team". Refused while it has environments, also one that is being deleted |
 
+Each person in a team is listed with the number of their account, so two names that look alike can be told apart.
+
+Under each team stand its environments, each with its owner, age, last use, and "deleted on … if nobody uses it": the date by the present [policy](#other-times), before it is announced too. Where there is no date it says why: kept, [can't expire](#cant-expire), never deleted by itself, being cleaned up, or it can't be told.
+
+- Those that nobody owns stand first: without a person or a team, or clean with an owner who left. Then the soonest date, then the name.
+- Environments without a team stand above the teams as "Belongs to nobody", for global admins.
+- "Take over" opens a clean environment whose owner left, for who may [open it](#clean-up-an-environment). "Give to somebody" [gives it](#give-an-environment-to-somebody), for global admins.
+- Where the team has a [limit on memory](#limit-on-memory), each environment has its memory limits beside the limit, and their sum stands above the list, or "not known" when none of them is. The sum has no limit.
+
 - A name has lowercase letters, digits and hyphens, at most 40. No new team can be called `all`: in [the catalog](#repositories-for-the-server) that means every team.
 - Only who is approved gets a role. A role with another name, written with `kubectl`, gives nothing.
 - Who changes their own role or takes themselves out reads the answer in a dialog, and the page shows what they may still do.
@@ -565,7 +574,7 @@ A global admin and an admin of a team see "Teams" at the top of the page: a glob
 
 ### The number of environments
 
-A global admin sets how many [environments](#environments-of-a-person-and-a-team) a team can have, [how much memory](#limit-on-memory) each can have and [how long they may live](#limits-on-time): under "Teams", the button "Limits" of a team. Environments from 0 to 1000; without a number there is no limit. An empty field is no limit, and periods are typed as `8h`, `3d` or `never`. When somebody else saved meanwhile, the dialog keeps what you typed and shows what holds now; saving again writes over that. A team admin sees the limits and can't change them.
+A global admin sets how many [environments](#environments-of-a-person-and-a-team) a team can have, [how much memory](#limit-on-memory) each can have and [how long they may live](#limits-on-time): under "Teams", the button "Limits" of a team. Environments from 0 to 1000; without a number there is no limit. An empty field is no limit, and periods are typed as `8h`, `3d` or `never`. When somebody else saved meanwhile, the dialog keeps what you typed and shows what holds now beside each field that changed; saving again writes over that. A team admin sees the limits and can't change them.
 
 The same goes through the [API](api.md):
 
@@ -584,7 +593,7 @@ Post it to `/api/teams/<team>`. It replaces all limits of the team: one that is 
 
 ### Limit on memory
 
-`memoryGi`, set in the same [dialog or request](#the-number-of-environments), is the most memory of each environment of the team, from 4 to 1000 Gi. It counts the memory **limits** of all containers of all pods that haven't ended, so Kubernetes refuses a pod that asks little with a huge limit, and one that is too much together with what runs. There is no sum over the environments of a team.
+`memoryGi`, set in the same [dialog or request](#the-number-of-environments), is the most memory of each environment of the team, from 4 to 1000 Gi. It counts the memory **limits** of all containers of all pods that haven't ended, so Kubernetes refuses a pod that asks little with a huge limit, and one that is too much together with what runs. There is no limit on the sum over the environments of a team; "Teams" [shows that sum](#teams).
 
 - **A container that names no limit counts as 4Gi**, the default of an environment. With 16Gi, four such containers fit. That includes those of infra, whose limits only the infra chart can set. Write limits in your manifests, or count 4Gi for each container.
 - **Leave room for your largest pod.** A rolling update starts the new pod before it stops the old one, so a full environment can't deploy. With one Deployment of a container that names no limit, 8Gi is the least that works; with 4Gi it starts, and its next rolling update is refused.
@@ -972,10 +981,10 @@ ploceus env create demo --owner me --delete-after 30d             # times for on
 
 - The policy holds at once for every environment without times of its own.
 - On the page, "Save" first names the environments that the new policy would delete within 72 hours, and whether the present one would too, and says of how many that isn't known. "Save this policy" then writes it. When that can't be worked out, nothing is saved.
-- When somebody else saved meanwhile, the form keeps what you typed and shows what holds now.
+- When somebody else saved meanwhile, the form keeps what you typed and shows what holds now beside each field that changed.
 - A policy that can't be read deletes nothing. "Settings" says why, and saving replaces it, also settings that have no name.
 - The page writes the ConfigMap `ploceus-policy`, which the chart makes without data: that is the default. A `helm upgrade` leaves it as it is.
-- On the server, an admin of the team or a global admin gives one environment other times: "Times" in the menu of the environment. An empty field follows the policy. The dialog says what the team allows, and when the environment would then sleep and be deleted at the earliest.
+- On the server, an admin of the team or a global admin gives one environment other times: "Times" in the menu of the environment. An empty field follows the policy. The dialog says what the team allows, and, unless it is kept, when the environment would then sleep and be deleted at the earliest.
 - Saving times counts as use: its idle time starts again, so shorter times delete nothing at once. An admin of the team stays within [the limits](#limits-on-time).
 - The same through the [API](api.md): post it to `/api/environments/<name>`. Both times are set at once, and one that is left out follows the policy:
 

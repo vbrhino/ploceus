@@ -21,6 +21,9 @@ import (
 type Summary struct {
 	Name        string `json:"name"`
 	Owner       string `json:"owner"`
+	Created     string `json:"created,omitempty"`
+	LastUse     string `json:"lastUse,omitempty" doc:"left out when it can't be told"`
+	Goes        string `json:"goes,omitempty" doc:"when it is deleted if nobody uses it from now on, announced or not; left out when that can't be told or never happens"`
 	SleepAfter  string `json:"sleepAfter"`
 	DeleteAfter string `json:"deleteAfter"`
 	Persistent  bool   `json:"persistent"`
@@ -74,9 +77,10 @@ func Environments(k kube.Cluster) ([]Summary, error) {
 			e.SleepAfter, e.DeleteAfter = lifetime.Period(times.SleepAfter), lifetime.Period(times.DeleteAfter)
 		}
 		end := ends[e.Name]
+		e.Created, e.LastUse, e.Goes = created(n), stamp(end.LastUse), stamp(end.Goes)
 		e.CantExpire, e.NoExtend, e.Later = end.Stays, end.NoExtend, end.Later
 		if !end.At.IsZero() {
-			e.DeleteAt = end.At.UTC().Format(time.RFC3339)
+			e.DeleteAt = stamp(end.At)
 			var claims struct{ Items []struct{} }
 			// The server may not look into an environment that lacks its RoleBinding; that one says so when it is opened.
 			if wrong := k.In(e.Name).Get(&claims, "persistentvolumeclaims"); !kube.Forbidden(wrong) {
@@ -87,6 +91,19 @@ func Environments(k kube.Cluster) ([]Summary, error) {
 		list = append(list, e)
 	}
 	return list, err
+}
+
+// stamp is a time as the list says it; empty for none.
+func stamp(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func created(n kube.Namespace) string {
+	t, _ := time.Parse(time.RFC3339, n.Metadata.CreationTimestamp)
+	return stamp(t)
 }
 
 // cleanUp takes what a clean-up notes on the Namespace.

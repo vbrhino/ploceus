@@ -153,18 +153,24 @@ func TestTheListSaysWhatOpeningDoes(t *testing.T) {
 		left          bool
 		role, takes   string
 		refused, told bool
+		unknown       bool
 	}{
-		"the owner":            {false, "owner", "", false, false},
-		"an admin, owner gone": {true, "admin", "admin", false, true},
-		"a global admin":       {true, "global", "", true, false},
+		"the owner":            {false, "owner", "", false, false, false},
+		"an admin, owner gone": {true, "admin", "admin", false, true, false},
+		"a global admin":       {true, "global", "", true, false, false},
+		// Refused too, but nothing says that they left.
+		"nothing kept of them": {false, "admin", "", false, false, true},
 	} {
 		d := everybody()
 		if c.left {
 			delete(d.Teams["blue"].Roles, keys["owner"])
 		}
+		if c.unknown {
+			delete(d.People, keys["owner"])
+		}
 		s, _ := cleaning(t, d, closedAs("clean", keys["owner"]))
 		body := as(s, c.role, "GET", "/api/environments", "").Body.String()
-		if strings.Contains(body, `"notOpen":"the owner of environment alpha is out of team blue`) != c.refused ||
+		if strings.Contains(body, `"ownerLeft":true`) != c.left || strings.Contains(body, `"notOpen":"the owner of environment alpha is out of team blue`) != c.refused ||
 			strings.Contains(body, `"takesOver":"`+c.takes+`"`) != c.told {
 			t.Errorf("%s: %s", name, body)
 		}

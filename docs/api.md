@@ -159,7 +159,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | Field | Type | |
 |---|---|---|
 | `entries` | list of [AuditEntry](#auditentry) | newest first, at most 500 |
-| `more` | boolean | may be left out; there are others that fit; a shorter period or a person narrows them |
+| `more` | boolean | may be left out; there are others that fit; a person or an environment narrows them |
 | `unreadable` | integer | may be left out; for global admins: how many entries of the log can't be read |
 
 ### Team
@@ -207,6 +207,9 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 |---|---|---|
 | `name` | string |  |
 | `owner` | string |  |
+| `created` | string | may be left out |
+| `lastUse` | string | may be left out; left out when it can't be told |
+| `goes` | string | may be left out; when it is deleted if nobody uses it from now on, announced or not; left out when that can't be told or never happens |
 | `sleepAfter` | string |  |
 | `deleteAfter` | string |  |
 | `persistent` | boolean |  |
@@ -227,6 +230,8 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `times` | [Times](#times) | may be left out; on the server, for who may set them: its own times and those of the policy |
 | `shared` | list of [Sharer](#sharer) | may be left out; with whom it is shared, for who may delete it |
 | `person` | string | may be left out; the key of its owner, for who may delete it |
+| `memoryGi` | number | may be left out; on the server, where its team has a limit on memory: the memory limits of its containers together, rounded up; left out when that isn't known |
+| `ownerLeft` | boolean | may be left out; of a clean one: its owner left, also when who asks can't open it |
 | `takesOver` | string | may be left out; of a clean one: whose it becomes when it is opened, as its owner left |
 | `notOpen` | string | may be left out; of a clean one: why who asks can't open it |
 

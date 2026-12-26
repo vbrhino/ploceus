@@ -348,7 +348,9 @@ type Listed struct {
 	Times      *Times   `json:"times,omitempty" doc:"on the server, for who may set them: its own times and those of the policy"`
 	Shared     []Sharer `json:"shared,omitempty" doc:"with whom it is shared, for who may delete it"`
 	Person     string   `json:"person,omitempty" doc:"the key of its owner, for who may delete it"`
-	// Of a clean one, for who may delete it: what opening it does to its owner, or why who asks can't.
+	MemoryGi   *float64 `json:"memoryGi,omitempty" doc:"on the server, where its team has a limit on memory: the memory limits of its containers together, rounded up; left out when that isn't known"`
+	// Of a clean one, for who may delete it: whether its owner left, what opening it does to them, or why who asks can't.
+	OwnerLeft bool   `json:"ownerLeft,omitempty" doc:"of a clean one: its owner left, also when who asks can't open it"`
 	TakesOver string `json:"takesOver,omitempty" doc:"of a clean one: whose it becomes when it is opened, as its owner left"`
 	NotOpen   string `json:"notOpen,omitempty" doc:"of a clean one: why who asks can't open it"`
 }
@@ -465,6 +467,11 @@ func (s *Service) mayWith(ctx context.Context, e *Listed, at where, heldTo func(
 
 // opens says of a clean environment what opening it would do, by the same rule as opening it.
 func (s *Service) opens(ctx context.Context, d people.Directory, e *Listed, at where) error {
+	settings, err := s.settings()
+	if err != nil {
+		return err
+	}
+	e.OwnerLeft = d.Standing(at.Person, settings.Issuer, at.Spot) == people.Left
 	takes, err := s.takesOver(ctx, d, at)
 	var refused Problem
 	switch {

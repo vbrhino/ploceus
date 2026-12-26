@@ -40,7 +40,7 @@ const waiting = w => w.ready < w.wanted;
 const names = list => list.map(w => w.name).join(", ");
 
 function newEnv(name, owner, at = Date.now()) {
-  return envs[name] = { name, owner, last: at, persistent: false, deleteAt: 0, cantExpire: "", repos: {}, deploys: {}, logs: {}, times: {}, workloads: [], components: [], shared: [], linked: false };
+  return envs[name] = { name, owner, created: at, last: at, persistent: false, deleteAt: 0, cantExpire: "", repos: {}, deploys: {}, logs: {}, times: {}, workloads: [], components: [], shared: [], linked: false };
 }
 const seconds = ms => (ms / 1000).toFixed(1) + " s";
 const rounded = (ms, to) => Math.round(ms / to) * to;
@@ -223,7 +223,9 @@ const yaml = (env, kind, w) => kind === "PersistentVolumeClaim"
   ? `apiVersion: v1\nkind: ${kind}\nmetadata:\n  name: ${w.name}\n  namespace: ${env.name}\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 1Gi\nstatus:\n  phase: Bound\n`
   : `apiVersion: apps/v1\nkind: ${kind}\nmetadata:\n  name: ${w.name}\n  namespace: ${env.name}\nspec:\n  replicas: ${w.wanted}\n  selector:\n    matchLabels:\n      app: ${w.name}\n  template:\n    metadata:\n      labels:\n        app: ${w.name}\n    spec:\n      containers:\n      - name: ${w.name}\n        ports:\n        - containerPort: ${w.port}\n        resources:\n          requests:\n            memory: ${w.size}Mi\nstatus:\n  readyReplicas: ${w.ready}\n`;
 
-const summary = e => ({ name: e.name, owner: e.owner, sleepAfter: "8h", deleteAfter: "7d", persistent: e.persistent, closed: false,
+// As internal/lifetime tells it, with the policy of the demo: 8h without use, 7d asleep, 3d of warning.
+const goes = e => e.persistent || e.cantExpire ? 0 : Math.max(e.deleteAt || e.last + 7 * day + 8 * hour, Date.now() + (e.deleteAt ? 0 : 3 * day));
+const summary = e => ({ name: e.name, owner: e.owner, created: iso(e.created), ...(!e.cantExpire && { lastUse: iso(e.last) }), ...(goes(e) && { goes: iso(goes(e)) }), sleepAfter: "8h", deleteAfter: "7d", persistent: e.persistent, closed: false,
   ...(e.cantExpire && { cantExpire: e.cantExpire }), deleteAt: e.deleteAt ? iso(e.deleteAt) : "", volumes: e.deleteAt ? e.workloads.filter(w => w.kind === "PersistentVolumeClaim").length : 0 });
 const shown = w => ({ name: w.name, kind: w.kind, ready: w.ready || 0, wanted: w.wanted ?? 1, asleep: !!w.asleep, infra: !!w.infra, url: w.url || "", repo: w.repo || "", phase: w.phase,
   queued: w.queued || "", waking: !!w.waking, wakes: w.wakes || [], laptop: w.laptop || "", restarts: w.ready && w.restarts || "", noProbe: w.name === "orders-worker" ? w.name : "", trouble: w.trouble && !w.asleep ? { state: "Crashing", reason: `${w.name}-7d9f6c5b8-${w.pod} ${w.trouble}` } : { state: "", reason: "" }, created: iso(w.created), updated: iso(w.updated),
@@ -305,6 +307,7 @@ globalThis.fetch = async (target, init) => {
 /* What the visitor finds */
 function seed(name, age, idle, deployed) {
   const now = Date.now(), env = newEnv(name, "sam", now - idle);
+  env.created = now - age;
   for (const [n, ref, ago] of deployed) {
     const r = repos.find(x => x.name === n), at = now - ago;
     putParts(env, r.needs, now - age, 0);

@@ -1,6 +1,7 @@
 package lifetime
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -109,6 +110,67 @@ esac`
 	}
 	if got, err := Deletions(kube.Cluster{}, DefaultPolicy, envs); err == nil || len(got) != 0 {
 		t.Errorf("a failed list: %+v, %v", got, err)
+	}
+}
+
+// Catches: a date of deletion that is told only once it is announced, or for what is never deleted or can't be told; a
+// last use that goes missing over an announcement that can't be read, or a forged one that is told as a time.
+func TestEveryEnvironmentTellsItsLastUseAndWhenItGoes(t *testing.T) {
+	const day = kubetest.Day
+	now := time.Now().UTC().Truncate(time.Second)
+	stamp := func(in time.Duration) string { return kubetest.Stamp(now.Add(in)) }
+	cases := map[string]struct {
+		metadata, data string
+		used, goes     time.Duration // from now; 0: left out
+	}{
+		"announced":     {data: `"last":"` + stamp(-10*day) + `","delete-at":"` + stamp(2*day) + `"`, used: -10 * day, goes: 2 * day},
+		"not-announced": {data: `"last":"` + stamp(-day) + `"`, used: -day, goes: 6*day + 8*time.Hour},
+		"kept":          {metadata: `"labels":{"ploceus.dev/persistent":"true"}`, data: `"last":"` + stamp(-day) + `"`, used: -day},
+		"never":         {metadata: `"annotations":{"ploceus.dev/delete-after":"never"}`, data: `"last":"` + stamp(-day) + `"`, used: -day},
+		"no-record":     {},
+		"ahead":         {data: `"last":"` + stamp(3*time.Hour) + `"`, used: 3 * time.Hour},
+		"bad-date":      {data: `"last":"` + stamp(-day) + `","delete-at":"soon"`, used: -day},
+		"bad-use":       {data: `"last":"soon"`},
+	}
+	var envs []kube.Namespace
+	var records []string
+	for name, c := range cases {
+		var n kube.Namespace
+		if err := json.Unmarshal([]byte(`{"metadata":{`+c.metadata+`}}`), &n); err != nil {
+			t.Fatal(err)
+		}
+		n.Metadata.Name = name
+		envs = append(envs, n)
+		if c.data != "" {
+			records = append(records, `{"metadata":{"namespace":"`+name+`"},"data":{`+c.data+`}}`)
+		}
+	}
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+  *ploceus-clock*) printf ` + stamp(0) + `;;
+  *) cat "` + dir + `/configmaps";;
+esac`
+	for file, text := range map[string]string{"kubectl": script, "configmaps": `{"items":[` + strings.Join(records, ",") + `]}`} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	got, err := Deletions(kube.Cluster{}, DefaultPolicy, envs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := func(in time.Duration) time.Time {
+		if in == 0 {
+			return time.Time{}
+		}
+		return now.Add(in)
+	}
+	for name, c := range cases {
+		if o := got[name]; !o.LastUse.Equal(from(c.used)) || !o.Goes.Equal(from(c.goes)) {
+			t.Errorf("%s: used %s, goes %s", name, o.LastUse, o.Goes)
+		}
 	}
 }
 

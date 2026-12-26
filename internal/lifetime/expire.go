@@ -163,6 +163,11 @@ type Outlook struct {
 	Later    bool      // At is later than the policy gives
 	Stays    string    // why it can't expire; empty when it can, or when somebody decided that it stays
 	NoExtend bool      // extending doesn't end that
+
+	LastUse time.Time // zero when it can't be read
+	// Goes is when the janitor deletes it if nobody uses it from now on, announced or not; zero when it can't be told or
+	// never happens.
+	Goes time.Time
 }
 
 // outlook judges one environment by the same reading as next. A nil record is one that isn't there.
@@ -215,6 +220,9 @@ func whenDeleted(p Policy, n kube.Namespace, record *activityMap, now time.Time)
 	case l.ahead(now):
 		return time.Time{}, errors.New(aheadWhy)
 	case record.Immutable && !l.announced(): // it can't be announced
+		return time.Time{}, nil
+	}
+	if times, _ := p.Of(n); times.SleepAfter == never || times.DeleteAfter == never { // read above without an error
 		return time.Time{}, nil
 	}
 	due := now.Sub(l.last) > l.announceAfter
@@ -321,6 +329,11 @@ func Deletions(k kube.Cluster, p Policy, envs []kube.Namespace) (map[string]Outl
 				o.Stays = ""
 			}
 		}
+		if record := records[name]; record != nil {
+			// What can't be read is zero, and left out.
+			o.LastUse, _ = time.Parse(time.RFC3339, record.Data["last"])
+		}
+		o.Goes, _ = whenDeleted(p, n, records[name], now)
 		found[name] = o
 	}
 	return found, clock

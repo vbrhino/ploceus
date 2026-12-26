@@ -114,7 +114,7 @@ func TestTheAuditLogIsNarrowed(t *testing.T) {
 			t.Errorf("%s: %d %s", query, status, body)
 		}
 	}
-	const period, name = "since is a period such as 8h or 7d", "environment is the name of one"
+	const period, name = "period is such as 8h or 7d", "environment is the name of one"
 	for query, want := range map[string]string{
 		"?since=soon": period, "?since=never": period, "?since=0h": period, "?since=-1h": period, "?environment=Alpha": name,
 		"?person=a%0Ab": "person is a name as the log shows it", "?person=" + strings.Repeat("n", 101): "person is a name as the log shows it",
@@ -143,6 +143,22 @@ func TestALongAuditLogIsCutAfterFiltering(t *testing.T) {
 	}{"global": {500, true}, "elsewhere": {500, true}, "admin": {500, false}} {
 		if status, answer, _ := readLog(t, s, role, ""); status != 200 || len(answer.Entries) != want.entries || answer.More != want.more {
 			t.Errorf("%s: %d entries, more %t", role, len(answer.Entries), answer.More)
+		}
+	}
+}
+
+// Catches: a log that is cut before it is filtered by environment or person, so that an older entry that fits is missing.
+func TestALongAuditLogIsCutAfterItIsNarrowed(t *testing.T) {
+	entries := func(n int, env, who string) []audit.Entry {
+		return slices.Repeat([]audit.Entry{entry(env, "blue", env, who, time.Hour)}, n)
+	}
+	s, _ := logOf(t, append(entries(600, "beta", "carl"), entries(400, "alpha", "bea")...)...)
+	for query, want := range map[string]struct {
+		entries int
+		more    bool
+	}{"?environment=alpha": {400, false}, "?person=bea": {400, false}, "?person=carl": {500, true}} {
+		if status, answer, _ := readLog(t, s, "global", query); status != 200 || len(answer.Entries) != want.entries || answer.More != want.more {
+			t.Errorf("%s: %d entries, more %t", query, len(answer.Entries), answer.More)
 		}
 	}
 }

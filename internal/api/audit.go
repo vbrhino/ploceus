@@ -33,7 +33,7 @@ func (in inAudit) check() error {
 	}
 	// "never" and what isn't above zero are periods too, of no use here.
 	if d, err := lifetime.ParsePeriod(in.Since); err != nil || d <= 0 || in.Since == "never" {
-		return Problem{http.StatusBadRequest, "since is a period such as 8h or 7d"}
+		return Problem{http.StatusBadRequest, "period is such as 8h or 7d"}
 	}
 	return nil
 }
@@ -41,7 +41,7 @@ func (in inAudit) check() error {
 // AuditLog is what who asks may read of the log.
 type AuditLog struct {
 	Entries    []AuditEntry `json:"entries" doc:"newest first, at most 500"`
-	More       bool         `json:"more,omitempty" doc:"there are others that fit; a shorter period or a person narrows them"`
+	More       bool         `json:"more,omitempty" doc:"there are others that fit; a person or an environment narrows them"`
 	Unreadable int          `json:"unreadable,omitempty" doc:"for global admins: how many entries of the log can't be read"`
 }
 

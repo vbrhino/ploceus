@@ -95,6 +95,42 @@ func TestTheListShowsWhoIsAboveTheMemory(t *testing.T) {
 	}
 }
 
+// Catches: memory told where the team of an environment has no limit on it, what isn't known told as none or none as
+// unknown, rounding down to the limit, and a list of memory that fails taking the list of environments with it.
+func TestTheListTellsTheMemoryOfATeamWithALimit(t *testing.T) {
+	used := func(beta string) string {
+		return `*"get -o json resourcequotas --all-namespaces"*) echo '{"items":[{"metadata":{"namespace":"alpha"},"status":{"used":{"limits.memory":"16385Mi"}}},{"metadata":{"namespace":"beta"},"status":{"used":{` + beta + `}}}]}';;`
+	}
+	for name, c := range map[string]struct {
+		d         people.Directory
+		list      string
+		team      string // of beta
+		told      []string
+		memoryGis int
+	}{
+		"both":              {memoryBlue(16, ""), used(`"limits.memory":"0"`), "blue", []string{`"memoryGi":16.1`, `"memoryGi":0`}, 2},
+		"one unknown":       {memoryBlue(16, ""), used(""), "blue", []string{`"memoryGi":16.1`}, 1},
+		"one without":       {memoryBlue(16, ""), used(`"limits.memory":"1Gi"`), "green", []string{`"memoryGi":16.1`}, 1},
+		"no limit":          {limitedBlue(people.Limits{}), used(`"limits.memory":"1Gi"`), "blue", nil, 0},
+		"a list that fails": {memoryBlue(16, ""), `*"get -o json resourcequotas"*) exit 1;;`, "blue", nil, 0},
+	} {
+		world(t, c.list)
+		put(t, "alpha", alphaNow(keys["owner"], "blue", ""))
+		put(t, "beta", env("beta", "5678abcd-0000", keys["member"], c.team, ""))
+		s, _ := populated()
+		res := as(keeping(s, c.d), "global", "GET", "/api/environments", "")
+		body := res.Body.String()
+		if res.Code != 200 || !strings.Contains(body, `"name":"alpha"`) || !strings.Contains(body, `"name":"beta"`) || strings.Count(body, `"memoryGi"`) != c.memoryGis {
+			t.Errorf("%s: %d %s", name, res.Code, body)
+		}
+		for _, want := range c.told {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s: no %s in %s", name, want, body)
+			}
+		}
+	}
+}
+
 // Catches: the settings and the people read again for every environment of a list.
 func TestAListReadsWhatItComparesWithOnce(t *testing.T) {
 	asked := func(beta string) (times int) {

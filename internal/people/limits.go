@@ -45,9 +45,11 @@ func (l Limits) AboveMemory(used float64) string {
 	if l.MemoryGi == nil || used <= float64(*l.MemoryGi)*(1<<30) {
 		return ""
 	}
-	// Rounded up: a little more than the limit must not read as the limit.
-	return fmt.Sprintf("its containers have memory limits of %gGi together, and its team allows %dGi at most", math.Ceil(used/(1<<30)*10)/10, *l.MemoryGi)
+	return fmt.Sprintf("its containers have memory limits of %gGi together, and its team allows %dGi at most", Gi(used), *l.MemoryGi)
 }
+
+// Gi is an amount of bytes as it is shown, rounded up: a little more than a limit must not read as the limit.
+func Gi(bytes float64) float64 { return math.Ceil(bytes/(1<<30)*10) / 10 }
 
 // Times are the longest times that the limits allow; zero where there is no limit.
 func (l Limits) Times() (sleep, asleep time.Duration) {

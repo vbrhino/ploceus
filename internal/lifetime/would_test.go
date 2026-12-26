@@ -104,7 +104,7 @@ func TestWhatIsToldIsWhatTheJanitorDoes(t *testing.T) {
 	const day, step = kubetest.Day, 10 * time.Minute
 	now := time.Date(2030, 5, 1, 12, 0, 0, 0, time.UTC)
 	var n kube.Namespace
-	for _, p := range []Policy{policyOf(t, "8h", "7d", "3d"), policyOf(t, "8h", "1d", "1h"), policyOf(t, "1m", "1h", "3d"), policyOf(t, "8h", "7d", "1h"), policyOf(t, "8h", "30d", "3d")} {
+	for _, p := range []Policy{policyOf(t, "8h", "7d", "3d"), policyOf(t, "8h", "1d", "1h"), policyOf(t, "1m", "1h", "3d"), policyOf(t, "8h", "7d", "1h"), policyOf(t, "8h", "30d", "3d"), policyOf(t, "never", "1d", "1h"), policyOf(t, "8h", "never", "1h")} {
 		for _, since := range []time.Duration{0, day, 5 * day, 6 * day, 8 * day, 40 * day} {
 			for _, announced := range [][]time.Duration{nil, {3 * day}, {day}, {-time.Hour}} {
 				record := idle(now, since, announced...)
@@ -127,7 +127,7 @@ func TestWhatIsToldIsWhatTheJanitorDoes(t *testing.T) {
 						record.Data[kube.DeleteAtKey] = kubetest.Stamp(v.announce)
 					}
 				}
-				if gone.IsZero() || gone.Before(told) || gone.After(told.Add(2*step)) {
+				if gone.IsZero() != told.IsZero() || gone.Before(told) || gone.After(told.Add(2*step)) {
 					t.Errorf("%s, unused for %s, announced %v: told %s, deleted %s", p, since, announced, told, gone)
 				}
 			}

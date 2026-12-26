@@ -24,7 +24,7 @@ apps   registry    9 beside
 apps   fetch       6 first
 people people     38 turn
 people teams      34 turn
-server operate    50 turn
+server operate    51 turn
 rights rights     13 turn
 rights leaving    12 turn
 server giving     3  turn
@@ -1545,6 +1545,7 @@ Y
   kubectl -n "$ns" rollout status deploy/web --timeout=60s >/dev/null
   until_is "logs through the server" "got $base/api/environments/$ns/logs/web | jq -r .output | grep -c ' up\$'" 1
   is "restart through the server" "$(post '{"action":"restart","workload":"web"}')" 200
+  is "the list tells age, last use and when it goes unused" "$(got "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\")|(.created|fromdate) <= (now + 60) and (.lastUse|fromdate) <= (now + 60) and (.goes|fromdate) > now")" true
   is "YAML without the values of variables" "$(got "$base/api/environments/$ns/yaml/Deployment/web" | jq -r .output | grep -c 'name: TOKEN')$(got "$base/api/environments/$ns/yaml/Deployment/web" | grep -c not-for-the-page)" 10
   post '{"action":"sleep"}' >/dev/null
   until_is "sleep through the server" "kubectl -n $ns get deploy web -o jsonpath={.spec.replicas}" 0

@@ -187,6 +187,10 @@ func (h held) limitedBy(ctx context.Context, e *Listed, at where) {
 	sleep, _ := lifetime.ParsePeriod(e.SleepAfter)
 	asleep, _ := lifetime.ParsePeriod(e.DeleteAfter)
 	limits := h.d.Teams[at.Team].Limits
+	if used, known := h.used[e.Name]; known && limits.MemoryGi != nil {
+		gi := people.Gi(used)
+		e.MemoryGi = &gi
+	}
 	why := []string{limits.Above(sleep, asleep, e.Persistent), limits.AboveMemory(h.used[e.Name])}
 	e.AboveLimit = strings.Join(slices.DeleteFunc(why, func(text string) bool { return text == "" }), "; ")
 	a, _ := ctx.Value(askedKey{}).(asked)

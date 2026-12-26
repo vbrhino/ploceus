@@ -48,6 +48,7 @@ type Namespace struct {
 		Name              string
 		UID               string
 		ResourceVersion   string
+		CreationTimestamp string
 		Labels            map[string]string
 		Annotations       map[string]string
 		DeletionTimestamp *string

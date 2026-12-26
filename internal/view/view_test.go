@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
@@ -166,5 +167,51 @@ esac`
 		if err != nil || got.Deploys["shop"].State != c.want || got.Deploys["shop"].Reason != "no luck" || got.Workloads[0].Restarts != c.restarts {
 			t.Errorf("%s: %v %+v", name, err, got)
 		}
+	}
+}
+
+// Catches: a call more for every environment of a list, age, last use or the date of deletion left out, and text of a
+// record or a namespace that isn't a time passed on as one.
+func TestAListAsksNoMoreForFiftyEnvironments(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	last := kubetest.Stamp(now.Add(-time.Hour))
+	var namespaces, records []string
+	for i := range 50 {
+		name, created, used := fmt.Sprintf("e%02d", i), "2030-01-02T03:04:05Z", last
+		if i == 1 {
+			created, used = "<b>", "<b>"
+		}
+		namespaces = append(namespaces, `{"metadata":{"name":"`+name+`","creationTimestamp":"`+created+`"}}`)
+		records = append(records, `{"metadata":{"namespace":"`+name+`"},"data":{"last":"`+used+`"}}`)
+	}
+	dir := t.TempDir()
+	script := `#!/bin/sh
+cd "` + dir + `"; echo "$*" >> calls
+case "$*" in
+  *"json namespaces "*) cat namespaces;;
+  *"json configmap ploceus-policy"*) echo 'Error from server (NotFound)' >&2; exit 1;;
+  *"json configmaps "*) cat records;;
+  *) echo unexpected >&2; exit 1;;
+esac`
+	for file, text := range map[string]string{"kubectl": script, "namespaces": `{"items":[` + strings.Join(namespaces, ",") + `]}`, "records": `{"items":[` + strings.Join(records, ",") + `]}`} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	list, err := Environments(kube.Cluster{})
+	if err != nil || len(list) != 50 {
+		t.Fatal(err, len(list))
+	}
+	goes := kubetest.Stamp(now.Add(-time.Hour + 7*kubetest.Day + 8*time.Hour))
+	if e := list[0]; e.Created != "2030-01-02T03:04:05Z" || e.LastUse != last || e.Goes != goes {
+		t.Errorf("%+v", e)
+	}
+	if e := list[1]; e.Created != "" || e.LastUse != "" || e.Goes != "" {
+		t.Errorf("not a time: %+v", e)
+	}
+	// The namespaces, the policy and the records.
+	if calls, _ := os.ReadFile(filepath.Join(dir, "calls")); strings.Count(string(calls), "\n") != 3 {
+		t.Errorf("%s", calls)
 	}
 }
