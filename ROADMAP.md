@@ -178,7 +178,7 @@ sign in with GitHub ──► waiting ──► approved ──► member of a t
 | 3.3.2 | People, teams and roles | 3.3.1 | ✓ Letting in somebody who never signed in is on the command line |
 | 3.3.3 | Environments per team: use, age, date of deletion | 3.2.2 | ◐ How many each team has |
 | 3.3.4 | Settings for sleep, deletion and limits | 3.2.5 | ✓ |
-| 3.3.5 | The audit log | 2.1.4 | – |
+| 3.3.5 | The audit log | 2.1.4 | ✓ |
 
 ### 4. Every day
 

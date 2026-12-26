@@ -374,7 +374,22 @@ The server writes down every change that somebody asks for, before it makes it, 
 ```bash
 ploceus audit                        # everything
 ploceus audit -n demo --since 7d     # one environment, the last week
+ploceus audit --person alice         # what one person asked for
 ```
+
+On the page of the server, global admins and team admins read it behind "Log", newest first, by environment, person and period. A page on your own machine has no "Log".
+
+| Who | Reads on the page |
+|---|---|
+| Global admin | every entry, and how many can't be read |
+| Team admin | the entries of their teams |
+| Member | nothing |
+
+- An entry without a team is for global admins only.
+- A team admin sees the older entries of their team too, from before they became its admin, also those of a team with the same name that was removed.
+- The person is the whole name as the log shows it, in any case of letters; the environment is the whole name. A period is such as `8h` or `7d`.
+- The page shows at most the 500 newest entries that fit, and says when there are others: choose a shorter period or a person.
+- The page asks when "Log" opens and on "Show". It doesn't follow the log by itself.
 
 | In the log | Not in the log |
 |---|---|
@@ -396,11 +411,11 @@ ploceus audit -n demo --since 7d     # one environment, the last week
 | giving an environment to somebody | the one that it had, never the one that it goes to; the entry names the person and that team |
 
 - An entry has no team when there is none: about an environment from before, a first request, somebody who picked no team, somebody who is approved, who can be in several, and the entry that counts refusals.
-- The name is the one somebody signed in with. An entry that says `(not checked)` holds a name that nobody checked.
+- The name is the one somebody signed in with. An entry that says `(not checked)` holds a name that nobody checked, on the page too.
 - When the log can't be written, the server changes nothing and says why. An entry that stays on `asked` is a change that the server didn't see the end of.
 - It outlives the environment. It keeps at least the last 7500 entries, unless they are old: once a day, a part of the log whose newest entry is older than 90 days is emptied.
 - After 100 refused changes within an hour, one entry counts the rest.
-- The output of the server has the same entries, as lines of JSON with `"log":"audit"`. Signing in and out, a sign-in that is refused and what somebody who waits tries are not in the log, so `ploceus audit` doesn't show them; signing in and out, a refused sign-in and a picked team are in the output.
+- The output of the server has the same entries, as lines of JSON with `"log":"audit"`. Signing in and out, a sign-in that is refused and what somebody who waits tries are not in the log, so neither `ploceus audit` nor the page shows them; signing in and out, a refused sign-in and a picked team are in the output.
 
 An environment that was made without the server's rights in it says so on its page. An admin adds them:
 
@@ -618,6 +633,7 @@ On the server, in an environment of a person and a team:
 - A member who owns an environment can't keep it for ever or change its times: ask an admin of the team.
 - [`GET /api/teams`](api.md) answers with the teams that you are in, and tells who is blocked there to admins of that team and to global admins. The page shows "Teams" to global admins and to admins of a team.
 - The page shows only the buttons that you may use. Lists leave out what you may not see.
+- The [audit log](#one-address-for-a-team) on the page is for global admins and team admins, the latter of their teams only.
 - A right that ends counts from the next request, also for a change that waits its turn. In an environment of somebody else, nothing that began ends when a right goes: a deploy that runs, or a Job that waits, goes on. See [who may have left something](#who-may-have-left-something).
 - Which repositories can be deployed into an environment goes by its team, as [the catalog](#repositories-for-the-server) names them.
 - On your own machine there are no rights: the page does what your credentials can.

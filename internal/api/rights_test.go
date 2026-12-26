@@ -232,7 +232,7 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 		ns + "destroy": change, ns + "cancel": change,
 		ns + "give":   global,
 		ns + "delete": own, ns + "share": own, ns + "unshare": own, ns + "clean": own, ns + "open": own,
-		"GET /api/people": listing, "GET /api/people/decided": listing,
+		"GET /api/people": listing, "GET /api/people/decided": listing, "GET /api/audit": listing,
 		"GET /api/policy": reading, "GET /api/policy/deletions": reading, "POST /api/policy set": global,
 		"POST /api/people/{key} approve": applicant, "POST /api/people/{key} refuse": applicant, "POST /api/people/{key} block": global,
 		"POST /api/people/{key} unblock": global,
@@ -255,7 +255,8 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 	}
 
 	world(t, `*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`,
-		`*"create token person-"*) echo '{"spec":{"expirationSeconds":3600},"status":{"token":"a-key"}}';;`)
+		`*"create token person-"*) echo '{"spec":{"expirationSeconds":3600},"status":{"token":"a-key"}}';;`,
+		`*"configmap ploceus-audit-0"*) echo '{"items":[{"metadata":{"name":"ploceus-audit-0"}}]}';;`)
 	put(t, "people", stored(t))
 	s, _ := populated()
 	rows := s.Routes()

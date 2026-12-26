@@ -13,12 +13,12 @@ import (
 )
 
 // showAudit prints the log of the server, newest first. ns only narrows it: the log outlives the environment.
-func showAudit(out, problems io.Writer, ns, since string) error {
+func showAudit(out, problems io.Writer, ns, person, since string) error {
 	k, err := kube.Admin()
 	if err != nil {
 		return fmt.Errorf("the audit log is for cluster admins: %w", err)
 	}
-	var from time.Time
+	filter := audit.Filter{Env: ns, Person: person}
 	if since != "" {
 		d, err := lifetime.ParsePeriod(since)
 		if err != nil {
@@ -28,7 +28,7 @@ func showAudit(out, problems io.Writer, ns, since string) error {
 		if err != nil {
 			return err
 		}
-		from = now.Add(-d)
+		filter.From = now.Add(-d)
 	}
 	entries, unreadable, err := audit.Read(k)
 	if err != nil {
@@ -36,12 +36,12 @@ func showAudit(out, problems io.Writer, ns, since string) error {
 	}
 	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	for _, e := range entries {
-		at, err := time.Parse(time.RFC3339, e.At)
-		if ns != "" && e.Env != ns || err == nil && at.Before(from) {
+		if !filter.Keeps(e) {
 			continue
 		}
-		// What is in the cluster can have been written by hand: no second line, no colour.
-		show := func(text string) string { return cmp.Or(kube.OneLine(text, 100), "-") }
+		e = e.Shown()
+		at, _ := time.Parse(time.RFC3339, e.At) // one that can't be read shows as the year 1
+		show := func(text string) string { return cmp.Or(text, "-") }
 		who := show(e.Who)
 		if !e.Checked && e.Who != "" {
 			who += " (not checked)"

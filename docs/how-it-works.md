@@ -99,6 +99,8 @@ When this happens is a policy in the ConfigMap `ploceus-policy`, which a cluster
 
 The server writes an entry before a change and writes it again with the outcome, and without the first write nothing changes. The entries are keys in a ring of sixteen ConfigMaps in `ploceus-system`, 500 in each, and the next one is emptied when the current one is full. A ConfigMap whose newest entry is older than 90 days is emptied too. Each entry also goes to the output of the server.
 
+The page reads the ring in one call for everybody who asks at that moment. The server lets each entry through by the right of who asks, then filters and cuts, so an answer never tells how many entries it leaves out for want of a right.
+
 ## Signing in
 
 The page asks the server to start. The server makes a key, gives it to the page, and gives the address of the provider with a `state` and a PKCE challenge that both follow from the key. So it keeps nothing: the code that the provider sends back counts only together with the key of the tab that started, and a link that somebody else made signs nobody in. The provider sends the code to the address of the settings, whatever the request says.

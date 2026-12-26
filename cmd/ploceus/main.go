@@ -58,7 +58,8 @@ const usage = `ploceus <command> [args] [flags]
       [--addr 127.0.0.1:18091]          where the browser reaches the page
   logout                                end that session, and the keys of all your machines
   credentials                           kubectl runs this, for a key
-  audit [-n ns] [--since 7d]            for cluster admins: who asked the server for which change, newest first
+  audit [-n ns] [--person name] [--since 7d]
+                                        for cluster admins: who asked the server for which change, newest first
   people                                for cluster admins: who may use this installation
   people add <github name> [--admin] [--yes]
       [--id id --issuer address]        let somebody in, as global admin with --admin; writes only with --yes.
@@ -127,6 +128,7 @@ func dispatch(args []string, out io.Writer) error {
 	yes := fs.Bool("yes", false, "")
 	ref := fs.String("ref", "", "")
 	since := fs.String("since", "", "")
+	person := fs.String("person", "", "")
 	build := fs.Bool("build", false, "")
 	untilEOF := fs.Bool("until-eof", false, "")
 	readOnly := fs.Bool("read-only", false, "")
@@ -230,7 +232,7 @@ func dispatch(args []string, out io.Writer) error {
 		}
 		return laptop.Run(out, *ns, arg(1), *envFile, command, *replace, ports)
 	case "audit":
-		return showAudit(out, os.Stderr, *ns, *since)
+		return showAudit(out, os.Stderr, *ns, *person, *since)
 	case "people":
 		return showPeople(out, os.Stderr)
 	case "people add":

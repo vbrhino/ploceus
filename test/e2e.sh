@@ -24,7 +24,7 @@ apps   registry    9 beside
 apps   fetch       6 first
 people people     38 turn
 people teams      34 turn
-server operate    48 turn
+server operate    50 turn
 rights rights     13 turn
 rights leaving    12 turn
 server giving     3  turn
@@ -1576,6 +1576,21 @@ Y
   $P env create "$made" --owner alice --delete-after 30d >/dev/null || bad "env create"
   is "and makes it again, with the times an admin gave it" "$(post "$create" "$made") $(labels "$made") $(kubectl get ns "$made" -o jsonpath='{.metadata.annotations.ploceus\.dev/delete-after}')" "200 alice ${token%%.*} $blue 30d"
   is "a change is in the audit log, with the name that signed in and the team" "$(audited | grep -c 'alice  *[^(]*sleep.*done') $($P audit -n "$made" --since 1h | grep -c "alice  *create  *$made  *$blue  .*done\$")" "1 2"
+
+  # A team admin and a member of the team, and another team, which the log then has an entry of.
+  local lead plain
+  lead=$(session "hal-$R" "81$R"); plain=$(session "ida-$R" "82$R")
+  decision approve "$lead" "hal-$R" >/dev/null; decision approve "$plain" "ida-$R" >/dev/null
+  teamed "$token" "$blue" member "$lead" "hal-$R" >/dev/null; teamed "$token" "$blue" admin "$lead" "hal-$R" >/dev/null
+  teamed "$token" "$blue" member "$plain" "ida-$R" >/dev/null
+  [ "$(teamed "$token" "$green" make "$token" alice)" = 200 ] || bad "team $green is made"
+  # audit_of <session> <team>: of the log on the page whether it has entries of that team, how many of others, and whether one without a team.
+  audit_of() { curl -s -H "Authorization: Bearer $1" "$base/api/audit?since=1h" | jq -r --arg t "$2" '"\(any(.entries[]; .team==$t)) \([.entries[]|select(.team!=$t)]|length) \(any(.entries[]; .team==null))"'; }
+  until_is "on the page a team admin reads what is of their team only, and a global admin also what is of another and of none" \
+    "echo \"\$(audit_of $lead $blue)|\$(audit_of $token $green | cut -d' ' -f1,3)\"" "true 0 false|true true"
+  is "and a member, who is let in, is refused the log" "$(as_of "$plain" teams) $(as_of "$plain" audit)" "200 403"
+  forget "^(hal|ida)-$R\$"
+
   is "one from before is nobody's to make again, and sleeps and wakes as before" \
     "$(post "$create") $(grep -c 'has no person' "$T/server-$R.reply") $(post '{"action":"sleep"}') $(post '{"action":"wake"}')" "502 1 200 200"
   is "the server keeps an environment and lets it go" "$(post '{"action":"persist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')$(post '{"action":"unpersist"}' "$made")$(kubectl get ns "$made" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')" 200true200

@@ -28,6 +28,8 @@ const (
 	// manyRefusals within an hour are written down one by one; what follows is only counted.
 	manyRefusals = 100
 	stamp        = "20060102T150405.000Z"
+	// nameSize is that of a name, a key, an environment and a team in an entry.
+	nameSize = 40
 )
 
 // Name is that of one ConfigMap of the ring. platform/chart/templates/server.yaml makes them.
@@ -45,6 +47,28 @@ type Entry struct {
 	What    string `json:"what,omitempty"`
 	Detail  string `json:"detail,omitempty"`
 	Outcome string `json:"outcome"` // asked, done, refused or failed
+}
+
+// Shown is the entry as it is shown: one can have been written by hand, so one line each, and cut.
+func (e Entry) Shown() Entry {
+	for _, field := range []*string{&e.At, &e.Who, &e.Action, &e.Env, &e.Team, &e.What, &e.Detail, &e.Outcome} {
+		*field = kube.OneLine(*field, 100)
+	}
+	return e
+}
+
+// Filter narrows what is read; what is left empty lets everything through.
+type Filter struct {
+	Env, Person string
+	From        time.Time
+}
+
+// Keeps says whether an entry passes. One whose time can't be read is never too old.
+func (f Filter) Keeps(e Entry) bool {
+	at, err := time.Parse(time.RFC3339, e.At)
+	// The log holds a long name cut.
+	person := f.Person == "" || strings.EqualFold(e.Who, f.Person) || strings.EqualFold(e.Who, kube.OneLine(f.Person, nameSize))
+	return person && (f.Env == "" || e.Env == f.Env) && (err != nil || !at.Before(f.From))
 }
 
 // Log writes the ring. Only one process does: the server, of which there is one.
@@ -373,7 +397,7 @@ func newKey(now time.Time) string {
 // clean stamps the entry, and keeps a name from making a second line or a colour in a terminal.
 func clean(e Entry, now time.Time) Entry {
 	e.At = now.UTC().Format("2006-01-02T15:04:05.000Z")
-	e.Who, e.ID, e.Env, e.Team = kube.OneLine(e.Who, 40), kube.OneLine(e.ID, 40), kube.OneLine(e.Env, 40), kube.OneLine(e.Team, 40)
+	e.Who, e.ID, e.Env, e.Team = kube.OneLine(e.Who, nameSize), kube.OneLine(e.ID, nameSize), kube.OneLine(e.Env, nameSize), kube.OneLine(e.Team, nameSize)
 	e.What, e.Detail = kube.OneLine(e.What, 60), kube.OneLine(e.Detail, 100)
 	return e
 }

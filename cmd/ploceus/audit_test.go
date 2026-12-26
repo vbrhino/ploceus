@@ -10,7 +10,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/kubetest"
 )
 
-// Catches: -n or --since without effect, a name shown as if somebody had checked it, text of the cluster that colours or
+// Catches: -n, --person or --since without effect, a name shown as if somebody had checked it, text of the cluster that colours or
 // splits a line in the terminal of an admin, damaged entries left out without a word, or the team of an entry not shown.
 func TestAuditShowsWhatWasAskedFor(t *testing.T) {
 	kubetest.Kubectl(t, kubetest.Environment("alice"))
@@ -42,5 +42,10 @@ func TestAuditShowsWhatWasAskedFor(t *testing.T) {
 	if err != nil || len(lines) != 1 || !strings.Contains(lines[0], "bea[31m root (not checked)") || strings.Contains(lines[0], "\x1b") ||
 		!strings.HasSuffix(lines[0], "done") || !strings.Contains(lines[0], "alpha  team-alpha  ") || string(said) != "1 entry can't be read\n" {
 		t.Errorf("err %v, out %q, problems %q", err, out.String(), said)
+	}
+	out.Reset()
+	err = dispatch([]string{"audit", "--person", "CARL"}, &out)
+	if err != nil || strings.Count(out.String(), "\n") != 1 || !strings.Contains(out.String(), "carl") {
+		t.Errorf("err %v, out %q", err, out.String())
 	}
 }

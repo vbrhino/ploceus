@@ -610,7 +610,7 @@ for (const { index } of app.matchAll(/(?<!function )\bapi\(/g)) {
   let end = index + 4;
   for (let depth = 1; depth; end++) depth += { "(": 1, ")": -1 }[app[end]] || 0;
   const args = app.slice(index + 4, end - 1);
-  if (/^"(login|session|signout|terminal|policy)\b/.test(args)) continue; // the server's page only: the demo is the UI on a laptop
+  if (/^"(login|session|signout|terminal|policy|audit)\b/.test(args)) continue; // the server's page only: the demo is the UI on a laptop
   let path;
   try { [path] = vm.runInNewContext(`[${args}]`, sample); } catch (e) { assert.fail(`can't check api(${args}): ${e.message}`); }
   await ask(path);
@@ -1282,7 +1282,7 @@ assert(wp.said().includes("teams blue, red;"), wp.said());
 for (const me of [{ teams: ["blue"] }, { adminOf: [] }]) {
   wp = waitingFor(me, { people: [asker] });
   await wp.page.requests();
-  assert.deepEqual([wp.sent, wp.nodes.asking.hidden], [[], true]);
+  assert.deepEqual([wp.sent, wp.nodes.asking.hidden, wp.nodes.logging.hidden], [[], true, true]);
 }
 // Catches: a button and a panel that stay after a 403, or a page that goes on asking.
 wp = waitingFor({ adminOf: ["blue"] }, { people: forbidden });
@@ -1770,6 +1770,67 @@ for (const name of odd) {
   assert.equal(isolated(opened.content, name), 1, "who it is shared with");
 }
 
+// Catches: no "Log" for one kind of admin, a button or a panel that stays for who is none any more, or a poll that asks
+// for the log or draws over what is typed.
+const entry = { at: "2026-01-02T03:04:05Z", who: "<b>x</b>", checked: true, action: "sleep", env: "alpha", team: "blue", what: "web", outcome: "done" };
+let answer = { entries: [entry, { ...entry, who: "old\u202E", checked: false, at: "once" }, { ...entry, who: "", checked: false }] };
+const logAsked = () => wp.sent.filter(s => s.startsWith("audit"));
+const logPage = async me => {
+  const p = waitingFor(me, { teams: leading(), "people/decided": [{ ...me_, admin: !!me.admin }], "audit?": () => answer,
+    "audit?environment=alpha&person=a%20%26b&since=7d": () => answer });
+  await p.page.requests();
+  return p;
+};
+const opened_ = async () => { const panel = vm.runInContext("panels.log()", wp.page); await new Promise(r => setTimeout(r, 0)); return panel; };
+for (const me of [{ admin: true }, { adminOf: ["blue"] }]) {
+  wp = await logPage(me);
+  assert.deepEqual([wp.nodes.logging.hidden, logAsked()], [false, []]);
+}
+let panel_ = await opened_();
+const [, , filters, found] = panel_, shownLog = () => found.children.flatMap(texts).join("|");
+wp.nodes.drawer = { dataset: { panel: "log" }, replaceChildren: () => assert.fail("a poll draws over the log") };
+wp.page.state.requestsStamp = "";
+await wp.page.requests();
+assert.deepEqual(logAsked(), ["audit?"]);
+// Catches: a name read as markup or one that turns the rest around, "(not checked)" at a name that was checked, at none,
+// or missing at one that wasn't, and a time that can't be read shown as "Invalid Date".
+const rows_ = found.children[0].children.map(row => row.children[0]);
+assert.deepEqual(rows_.map(r => [r.children[0].dir, r.children[0].textContent, r.children.includes(" (not checked)")]),
+  [["auto", "<b>x</b>", false], ["auto", "old\u202E", true], ["auto", "-", false]]);
+const iso = text => `\u2068${text}\u2069`;
+assert.match(texts(rows_[0]).at(-1), new RegExp(`^2 Jan.*, ${iso("sleep")}, environment ${iso("alpha")}, team ${iso("blue")}, ${iso("web")}, ${iso("done")}$`));
+assert(texts(rows_[1]).at(-1).startsWith(iso("once") + ", "), shownLog());
+// Catches: a filter that isn't in the request, or is sent as typed into the address, and an answer that is incomplete or
+// with damaged entries without a word about it.
+const [env_, person_, since_] = filters.children;
+Object.assign(env_, { value: " alpha " });
+Object.assign(person_, { value: "a &b" });
+Object.assign(since_, { value: "7d" });
+answer = { entries: [entry], more: true, unreadable: 2 };
+filters.onsubmit({ preventDefault() {} });
+await new Promise(r => setTimeout(r, 0));
+assert.equal(logAsked().at(-1), "audit?environment=alpha&person=a%20%26b&since=7d");
+assert.match(shownLog(), /Only the newest 1 are shown: choose a shorter period or a person\.\|2 entries can't be read\./);
+answer = { entries: [] };
+filters.onsubmit({ preventDefault() {} });
+await new Promise(r => setTimeout(r, 0));
+assert.equal(shownLog(), "Nothing in the log fits.");
+// Catches: a late answer standing under newer filters, and a refusal that leaves the entries of the filters before.
+let late;
+answer = new Promise(r => { late = r; });
+filters.onsubmit({ preventDefault() {} });
+answer = Promise.reject(new Error("since is a period"));
+answer.catch(() => {});
+filters.onsubmit({ preventDefault() {} });
+await new Promise(r => setTimeout(r, 0));
+late({ entries: [entry] });
+await new Promise(r => setTimeout(r, 0));
+assert.equal(shownLog(), "The log can't be shown: since is a period");
+wp.nodes.drawer = { dataset: { panel: "log" } };
+Object.assign(wp.page.state, { me: { teams: ["blue"] }, notAdmin: false });
+await wp.page.requests();
+assert.deepEqual([wp.nodes.logging.hidden, wp.nodes.drawer.dataset.panel], [true, undefined]);
+
 // Catches: a button of the bar without its panel, or the one for who waits gone.
 const html = read("../internal/ui/static/index.html");
 const named = [...html.matchAll(/data-panel="(\w+)"/g)].map(m => m[1]);
@@ -1777,4 +1838,5 @@ assert.deepEqual(named.filter(n => typeof vm.runInContext("panels", model)[n] !=
 assert(named.includes("waiting") && /id="asking"[^>]*data-panel="waiting"/.test(html), html);
 assert(named.indexOf("settings") === named.indexOf("teams") + 1 && /id="setting"[^>]*data-panel="settings"[^>]*hidden/.test(html), html);
 assert(named.includes("teams") && /id="teaming"[^>]*data-panel="teams"[^>]*hidden/.test(html), html);
+assert(named.includes("log") && /id="logging"[^>]*data-panel="log"[^>]*hidden/.test(html), html);
 console.log(`ok: ${calls} calls, ${actions.size} actions (${[...actions].join(", ")})`);

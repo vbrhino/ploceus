@@ -1030,6 +1030,15 @@ const panels = {
       all && el("form", { className: "buttons", onsubmit: make }, name, first, el("button", { type: "submit", className: "primary", textContent: "Make team" })),
       ...teams].filter(Boolean);
   },
+  log() {
+    const field = (name, placeholder) => el("input", { name, placeholder, "aria-label": placeholder, autocomplete: "off" });
+    const fields = [field("environment", "environment"), field("person", "name of a person"), field("since", "period, such as 7d")];
+    const found = el("div", {}), read = auditReader(found, fields);
+    read();
+    return [panelHead("Log"), el("p", { className: "soft", textContent: isAdmin() ? "Who asked the server for which change, newest first."
+      : "Who asked the server for which change in your teams, newest first." }),
+      el("form", { className: "buttons", onsubmit: e => { e.preventDefault(); read(); } }, fields, el("button", { type: "submit", textContent: "Show" })), found];
+  },
   catalog() {
     const list = el("div", { className: "list" }), count = el("p", { className: "soft" });
     const draw = q => {
@@ -1124,7 +1133,7 @@ async function requests() {
     if (!leadsATeam()) return noRequests();
     teams = teams.filter(t => state.me.adminOf.includes(t.name)); // also a member of others, which aren't theirs to change
   }
-  $("asking").hidden = $("teaming").hidden = false;
+  $("asking").hidden = $("teaming").hidden = $("logging").hidden = false;
   $("setting").hidden = !admin;
   if (!admin && $("drawer").dataset.panel === "settings") closePanel();
   $("asking").textContent = list.length ? `Waiting (${list.length})` : "Waiting";
@@ -1158,8 +1167,31 @@ function drawPeriods(at, { name, limits = {} }) {
     ...state.envs.filter(e => e.team === name && e.aboveLimit).map(e => el("p", { className: "why", textContent: `${e.name} is above the limit: ${e.aboveLimit}.` }))].filter(Boolean));
 }
 function noRequests() {
-  $("asking").hidden = $("teaming").hidden = $("setting").hidden = true;
-  if (["waiting", "teams", "settings"].includes($("drawer").dataset.panel)) closePanel();
+  $("asking").hidden = $("teaming").hidden = $("setting").hidden = $("logging").hidden = true;
+  if (["waiting", "teams", "settings", "log"].includes($("drawer").dataset.panel)) closePanel();
+}
+// Reads the log into found, by what the filters say now. Only the answer to the last question is shown.
+function auditReader(found, fields) {
+  let asked = 0;
+  return async () => {
+    const mine = ++asked;
+    const query = fields.filter(f => f.value?.trim()).map(f => f.name + "=" + encodeURIComponent(f.value.trim())).join("&");
+    const show = (...all) => { if (mine === asked) found.replaceChildren(...all.filter(Boolean)); };
+    show(el("p", { className: "soft", textContent: "Reading the log..." }));
+    try {
+      const { entries, more, unreadable } = await api("audit?" + query);
+      show(more && el("p", { className: "why", textContent: `Only the newest ${entries.length} are shown: choose a shorter period or a person.` }),
+        unreadable > 0 && el("p", { className: "why", textContent: unreadable === 1 ? "1 entry can't be read." : `${unreadable} entries can't be read.` }),
+        entries.length ? el("div", { className: "list" }, entries.map(auditRow)) : el("p", { textContent: "Nothing in the log fits." }));
+    } catch (e) { show(el("p", { className: "why", role: "alert", textContent: `The log can't be shown: ${e.message}` })); }
+  };
+}
+// Everything in an entry is text of the cluster, and each part is kept from turning the others around.
+function auditRow(e) {
+  const part = (text, label = "") => text && label + named(text);
+  const about = [Date.parse(e.at) ? moment(e.at) : part(e.at), part(e.action), part(e.env, "environment "), part(e.team, "team "), part(e.what), part(e.detail), part(e.outcome)];
+  return el("div", { className: "item" }, el("div", {}, el("b", { dir: "auto", textContent: e.who || "-" }), e.who && !e.checked && " (not checked)",
+    el("span", { textContent: about.filter(Boolean).join(", ") })));
 }
 const moment = stamp => new Date(stamp).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const personRow = (p, about, ...buttons) => el("div", { className: "item" }, el("div", {},

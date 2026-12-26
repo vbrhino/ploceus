@@ -28,6 +28,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/people/{key}` | `unblock` | path `key`; body `login` | empty object | changes, global admin | Let in who was blocked |
 | `POST /api/people/{key}` | `appoint` | path `key`; body `login`, `confirm` | empty object | changes, global admin | Make somebody who is approved a global admin; confirm repeats their name |
 | `POST /api/people/{key}` | `dismiss` | path `key`; body `login`, `confirm` | [Reach](#reach) | changes, global admin | Take the right of a global admin away, one always remains; confirm repeats their name |
+| `GET /api/audit` |  | query `environment`, `person`, `since` | [AuditLog](#auditlog) | team admin | The audit log of the server, newest first: who asked for which change; a team admin gets what is of their teams. A filter that is empty lets everything through |
 | `GET /api/teams` |  |  | list of [Team](#team) | each | The teams that you are in, with who is in them; a global admin gets every team |
 | `POST /api/teams/{team}` | `make` | path `team`; body `person`, `login` | [Reach](#reach) | changes, global admin | Make a team, with its first admin |
 | `POST /api/teams/{team}` | `admin` | path `team`; body `person`, `login` | [Reach](#reach) | changes, team admin | Make somebody an admin of a team; a team admin only who is in it |
@@ -152,6 +153,14 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `moreCould` | integer | may be left out; others that aren't named |
 | `notClosed` | list of string | may be left out; their own environments, which run on as their owner or team can't be told for sure |
 | `moreNotClosed` | integer | may be left out; such ones that aren't named |
+
+### AuditLog
+
+| Field | Type | |
+|---|---|---|
+| `entries` | list of [AuditEntry](#auditentry) | newest first, at most 500 |
+| `more` | boolean | may be left out; there are others that fit; a shorter period or a person narrows them |
+| `unreadable` | integer | may be left out; for global admins: how many entries of the log can't be read |
 
 ### Team
 
@@ -279,6 +288,20 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `failed` | boolean |  |
 | `next` | integer | give this as from |
 | `text` | string |  |
+
+### AuditEntry
+
+| Field | Type | |
+|---|---|---|
+| `at` | string |  |
+| `who` | string |  |
+| `checked` | boolean | false: nobody checked the name |
+| `action` | string |  |
+| `env` | string | may be left out |
+| `team` | string | may be left out |
+| `what` | string | may be left out |
+| `detail` | string | may be left out |
+| `outcome` | string | asked, done, refused or failed |
 
 ### Limits
 
