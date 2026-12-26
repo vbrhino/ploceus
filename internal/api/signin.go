@@ -27,9 +27,6 @@ const (
 	Anybody
 )
 
-// signInsAtOnce is how many sign-ins ask the provider at the same time.
-const signInsAtOnce = 4
-
 // picksAtOnce is how many of those who wait write their choice of a team at once.
 const picksAtOnce = 4
 
@@ -86,6 +83,16 @@ func firstAdmin(who login.Identity, issuer string) error {
 	quoted := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 	return Problem{http.StatusServiceUnavailable, "No admin has been named yet: ploceus people add " + quoted(who.Login) +
 		" --id " + quoted(who.Subject) + " --issuer " + issuer + " --admin"}
+}
+
+// Address is the address of the page as the settings have it now, and whether it is one of a name; without settings there
+// is none.
+func (s *Service) Address() (host string, named bool) {
+	settings, err := s.settings()
+	if err != nil {
+		return "", false
+	}
+	return settings.Host(), settings.Named()
 }
 
 // settings are those of sign-in; without them the server is closed.
@@ -195,7 +202,8 @@ func (s *Service) newSession(ctx context.Context, in inSession) (Session, error)
 	if err != nil {
 		return Session{}, err
 	}
-	who, err := s.identify(ctx, provider, in)
+	a, _ := ctx.Value(askedKey{}).(asked)
+	who, err := s.signIns.identify(ctx, a.place, provider, in)
 	if errors.As(err, new(Problem)) {
 		return Session{}, err
 	}
@@ -230,16 +238,6 @@ func (s *Service) newSession(ctx context.Context, in inSession) (Session, error)
 	}
 	s.note("session", "done", who.Login, key)
 	return Session{token}, nil
-}
-
-// identify asks the provider who signed in, a few at a time. The place is given back before anything else is waited for:
-// who waits for the lock of the people mustn't keep others from the provider.
-func (s *Service) identify(ctx context.Context, provider login.Provider, in inSession) (login.Identity, error) {
-	defer s.signIns.Add(-1)
-	if s.signIns.Add(1) > signInsAtOnce {
-		return login.Identity{}, Problem{http.StatusServiceUnavailable, "many are signing in at once; try again"}
-	}
-	return provider.Identify(ctx, in.Code, in.State, in.Key)
 }
 
 // openSession writes a session. A first one is a request to be let in, which is written down like every change: before it

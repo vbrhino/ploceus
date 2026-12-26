@@ -182,6 +182,9 @@ func (s *Settings) page() error {
 	if noIP != nil && !hostName.MatchString(host) {
 		return off("%q is not the name or address of a host", host)
 	}
+	if u.Scheme == "http" && !local(host, ip, noIP) {
+		return off("%q has no https; over http the page is only at a loopback address or a name that ends on .localhost", s.Address)
+	}
 	real := false
 	for _, provider := range []string{s.Authorize, s.Token, s.API, s.OpenID} {
 		real = real || strings.HasPrefix(strings.ToLower(provider), "https:")
@@ -191,6 +194,25 @@ func (s *Settings) page() error {
 	}
 	s.Address = address
 	return nil
+}
+
+// local says whether the page may be asked over plain http at a host: only what never leaves this machine. Stricter than
+// loopback, which also takes spellings that a browser could read as another address.
+func local(host string, ip netip.Addr, noIP error) bool {
+	if noIP == nil {
+		return ip.Unmap().IsLoopback()
+	}
+	return host == "localhost" || strings.HasSuffix(host, ".localhost")
+}
+
+// Named says whether the page has an address other than one of this machine.
+func (s Settings) Named() bool {
+	u, err := url.Parse(s.Address)
+	if err != nil {
+		return false
+	}
+	ip, noIP := netip.ParseAddr(u.Hostname())
+	return !loopback(u.Hostname(), ip, noIP)
 }
 
 // loopback says whether a host is this machine. A name that ends in a number is read by a browser as an address, in more

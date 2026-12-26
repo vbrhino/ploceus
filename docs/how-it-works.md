@@ -97,6 +97,21 @@ The list of environments reads the namespaces, the policy and all `ploceus-activ
 
 When this happens is a policy in the ConfigMap `ploceus-policy`, which a cluster admin writes with `ploceus policy set`, and the server for a global admin, on the `resourceVersion` that it read. The server can't make it: the chart does, without data, which is the default. When the janitor can't read it, it does nothing. It reads the policy and the activity again right before it deletes.
 
+## The limits of the server
+
+| Limit | Value |
+|---|---|
+| Connections on port 8080 | 512 at once; the next one waits |
+| Reading a request, body included | 15 seconds; 5 for its headers |
+| A connection without a request | closed after 60 seconds |
+| Headers | 64 KiB |
+| Writing an answer | none: making an environment takes minutes |
+| Sign-ins at the provider | four at once; one that finds no turn waits up to 5 seconds, then gets 503 |
+
+Port 8081 answers `/healthz` for the readiness probe and nothing else, so that the server stays ready when port 8080 is full. Both listen only once the policies of the API server are seen to refuse, and either one that fails ends the server.
+
+The server answers loopback hosts only, so a named address signs in nobody. Everybody who reaches it shares one place, and `X-Forwarded-For` isn't read.
+
 ## The audit log
 
 The server writes an entry before a change and writes it again with the outcome, and without the first write nothing changes. The entries are keys in a ring of sixteen ConfigMaps in `ploceus-system`, 500 in each, and the next one is emptied when the current one is full. A ConfigMap whose newest entry is older than 90 days is emptied too. Each entry also goes to the output of the server.

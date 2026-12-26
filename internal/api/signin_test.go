@@ -247,7 +247,7 @@ func TestOnlyAFewSignInsAtATime(t *testing.T) {
 	for range signInsAtOnce {
 		wg.Go(func() { start() })
 	}
-	kubetest.Eventually(t, "four who sign in", func() bool { return s.signIns.Load() == signInsAtOnce })
+	kubetest.Eventually(t, "four who sign in", func() bool { return s.signIns.asking() == signInsAtOnce })
 	if res := start(); res.Code != 503 || res.Body.String() != "many are signing in at once; try again\n" {
 		t.Errorf("the fifth: %d %s", res.Code, res.Body)
 	}
@@ -258,11 +258,17 @@ func TestOnlyAFewSignInsAtATime(t *testing.T) {
 	}
 }
 
+// asking is how many ask the provider.
+func (s *signIns) asking() int {
+	s.join(noPlaceName)
+	return len(s.all)
+}
+
 // readSettings are settings of a provider at that address.
 func readSettings(t *testing.T, provider string) func() (login.Settings, error) {
 	dir := t.TempDir()
 	file, secret := filepath.Join(dir, "login.yaml"), filepath.Join(dir, "client-secret")
-	for name, text := range map[string]string{file: "clientID: app\ninsecure: true\naddress: http://example.com\nauthorize: " + provider + "\ntoken: " + provider + "\napi: " + provider + "\n", secret: "s"} {
+	for name, text := range map[string]string{file: "clientID: app\ninsecure: true\naddress: https://example.com\nauthorize: " + provider + "\ntoken: " + provider + "\napi: " + provider + "\n", secret: "s"} {
 		if err := os.WriteFile(name, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}

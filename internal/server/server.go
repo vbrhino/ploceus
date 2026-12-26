@@ -4,7 +4,9 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
@@ -27,19 +29,40 @@ func Run() error {
 	if !kube.InCluster() { // it listens to everybody: only in the cluster, where a network policy keeps every pod out
 		return errors.New("server runs inside the cluster; on your machine: ploceus ui")
 	}
+	pods, err := podRange()
+	if err != nil {
+		return err
+	}
 	log := audit.New(os.Stdout)
 	service, err := service(log)
 	if err != nil {
 		return err
 	}
-	pages, err := ui.ClusterHandler(service)
+	pages, err := handler(service, pods)
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	web := &http.Server{Addr: ":8080", Handler: pages, ReadHeaderTimeout: 5 * time.Second}
-	return serve(ctx, web, log, service.Closer(), service.Rights(), &limits.Writer{People: service.People}, 2*time.Second)
+	return serve(ctx, doorsOf(pages), log, service.Closer(), service.Rights(), &limits.Writer{People: service.People}, 2*time.Second)
+}
+
+// podRange is that of the cluster, as the chart gives it; none without it.
+func podRange() (netip.Prefix, error) {
+	given := os.Getenv("PLOCEUS_PODS")
+	if given == "" {
+		return netip.Prefix{}, nil
+	}
+	pods, err := netip.ParsePrefix(given)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("PLOCEUS_PODS, the setting network.pods of the chart, is %q and no range such as 10.244.0.0/16", given)
+	}
+	return pods, nil
+}
+
+// handler answers at a loopback address only: the parts that a named address needs as well aren't all there.
+func handler(service *api.Service, pods netip.Prefix) (http.Handler, error) {
+	return ui.ClusterHandler(service, false, pods)
 }
 
 // service is what the server answers with: it lets in who signed in, as the settings and the people say.
@@ -51,7 +74,7 @@ func service(log *audit.Log) (*api.Service, error) {
 }
 
 // serve works and listens once the fence stands, and until ctx ends.
-func serve(ctx context.Context, web *http.Server, log *audit.Log, closer *clean.Closer, writer *rights.Writer, memory *limits.Writer, every time.Duration) error {
+func serve(ctx context.Context, at doors, log *audit.Log, closer *clean.Closer, writer *rights.Writer, memory *limits.Writer, every time.Duration) error {
 	k, err := kube.Admin()
 	if err != nil {
 		return err
@@ -64,14 +87,5 @@ func serve(ctx context.Context, web *http.Server, log *audit.Log, closer *clean.
 	go clean.Tend(ctx, os.Stderr, closer)
 	go rights.Tend(ctx, os.Stderr, writer) // a loop of its own: a pass of a clean-up can make many deletions
 	go limits.Tend(ctx, os.Stderr, memory)
-	failed := make(chan error, 1)
-	go func() { failed <- web.ListenAndServe() }()
-	select {
-	case err := <-failed:
-		return err
-	case <-ctx.Done():
-	}
-	end, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	return web.Shutdown(end)
+	return at.answer(ctx)
 }

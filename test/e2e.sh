@@ -22,7 +22,7 @@ apps   ui         35 beside
 apps   mcp        31 beside
 apps   registry    9 beside
 apps   fetch       6 first
-people people     41 turn
+people people     44 turn
 people teams      34 turn
 server operate    51 turn
 rights rights     20 turn
@@ -94,6 +94,26 @@ approved() { curl -s -o /dev/null -w '%{redirect_url}' "$(jq -r .url <<<"$1")&as
 # redeem <base> <answer of begin> <that address>: what the server answers.
 redeem() {
   curl -s -H 'X-Ploceus: 1' -d "$(jq -c --arg u "$3" '($u|split("?")[1]|split("&")|map(split("=")|{(.[0]):.[1]})|add) as $q | {code:$q.code,state:$q.state,key}' <<<"$2")" "$1/api/session"
+}
+# unended <port>: sends a body that never ends; "cut" when the server closes it between 10 and 25 seconds.
+unended() {
+  python3 - "$1" <<'PY'
+import socket, sys, time
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), 5)
+s.sendall(b"POST /api/login HTTP/1.1\r\nHost: 127.0.0.1:18091\r\nX-Ploceus: 1\r\nContent-Length: 2\r\n\r\n{")
+s.settimeout(30)
+start = time.time()
+try:
+    while s.recv(4096):
+        pass
+except ConnectionResetError:
+    pass
+except socket.timeout:
+    print("still open")
+    sys.exit()
+took = time.time() - start
+print("cut" if 10 <= took <= 25 else "after %.0f s" % took)
+PY
 }
 # got <curl arguments>: asks with the session of the group.
 got() { curl -s -H "Authorization: Bearer $token" "$@"; }
@@ -1388,6 +1408,10 @@ people() {
   is "a call with a time limit in the pod reaches the API server" "$(kubectl -n ploceus-system exec server-0 -- sh -c 'KUBECONFIG=$PLOCEUS_KUBECONFIG kubectl --request-timeout=8s get namespace ploceus-system -o name')" namespace/ploceus-system
   is "an invited person can't read who is approved" "$(as "$home/server_key.yaml" get configmaps -n ploceus-people)" no
   is "without a session the server says nothing" "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/environments")" 401
+  # Catches: a stranger who holds a connection with a body that never ends.
+  is "a request whose body never ends is cut off" "$(unended "$port")" cut
+  is "the probe is not on the port of the page" "$(curl -s -o /dev/null -w '%{http_code}' "$base/healthz" | grep -cE '^(403|404)$')" 1
+  is "and the server is ready" "$(kubectl -n ploceus-system get pod server-0 -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" True
   # New accounts with numbers of this run: they are removed again, so that the list of who waits never fills up.
   local eve=66$R bob=67$R eves bobs
   start=$(begin "$base"); eves=$(redeem "$base" "$start" "$(approved "$start" "eve-$R:$eve")" | jq -r .session)

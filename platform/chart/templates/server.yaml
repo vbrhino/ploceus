@@ -321,10 +321,11 @@ spec:
             - {name: PLOCEUS_HTTP_PORT, value: "{{ .Values.port }}"}
             - {name: PLOCEUS_REGISTRY, value: "{{ .Values.registry.address }}"}
             - {name: PLOCEUS_PLAIN_HTTP, value: "{{ .Values.registry.insecure }}"}
+            - {name: PLOCEUS_PODS, value: "{{ .Values.network.pods }}"} # who is in it isn't answered at a named address
           # What else its deploys need, which differs per installation. Without it the server starts none.
           envFrom: [{configMapRef: {name: server-deploys, optional: true}}]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-          readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 2}
+          readinessProbe: {httpGet: {path: /healthz, port: 8081}, periodSeconds: 2}
           resources: {requests: {memory: 128Mi}, limits: {memory: 768Mi}}
           volumeMounts: [{name: tmp, mountPath: /tmp}, {name: kubeconfig, mountPath: /etc/ploceus, readOnly: true}, {name: config, mountPath: /etc/ploceus-config, readOnly: true}, {name: login, mountPath: /etc/ploceus-login, readOnly: true}, {name: login-secret, mountPath: /etc/ploceus-login-secret, readOnly: true}]
       volumes: [{name: tmp, emptyDir: {}}, {name: kubeconfig, configMap: {name: server-kubeconfig}}, {name: config, configMap: {name: ploceus-config}}, {name: login, configMap: {name: ploceus-login, optional: true}}, {name: login-secret, secret: {secretName: ploceus-login, optional: true}}]

@@ -32,7 +32,7 @@ type Service struct {
 	// Of the server, which answers nobody without both: who may sign in, and how that is proved.
 	People  *people.Cache
 	Login   func() (login.Settings, error)
-	signIns atomic.Int32
+	signIns signIns
 	picks   atomic.Int32
 	picking sync.Map // the keys of who picks a team right now
 	recent  recent

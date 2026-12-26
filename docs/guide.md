@@ -741,8 +741,11 @@ When the people, the settings or the environments can't be read, or there is no 
 
 The server asks every question for a session, apart from where it runs and the two steps of signing in. The provider, GitHub or an [OpenID Connect one](#another-provider-than-github), says who somebody is; [the list](#who-is-let-in) says what they may. Who waits or is approved gets a session. Without the settings, without a global admin of that provider, or when the list can't be read, the server answers nothing else.
 
-> **The server has no address of its own yet, so only the stand-in of the local cluster signs in.** GitHub sends a code to any port of `127.0.0.1`, so a program on the machine of whoever signs in could receive it. Sign-in with a real provider needs an address with a name, never `127.0.0.1` or `localhost`, and Ploceus refuses those with a provider over https.
+> **The server has no address of its own yet, so only the stand-in of the local cluster signs in.** A named address in the settings signs in nobody: the server answers loopback hosts only. GitHub sends a code to any port of `127.0.0.1`, so a program on the machine of whoever signs in could receive it. Sign-in with a real provider needs an address with a name, never `127.0.0.1` or `localhost`, and Ploceus refuses those with a provider over https.
 
+- Four sign-ins ask the provider at once. One that finds no turn free waits up to 5 seconds, then reads "many are signing in at once; try again".
+- Where the server tells apart where requests come from, one such place has two of the four turns and 64 requests in progress, over which it reads "too many requests from this place at once; try again". After 20 refused sign-ins in a minute it reads "too many sign-ins from this place failed; try again in a minute" until that minute is over, and goes on with everything else. On a loopback address everybody is one place, and none of this counts.
+- A request has 5 seconds for its headers and 15 to arrive in full; the answer may take longer. A connection without a request is closed after 60 seconds, and the server holds 512 at once.
 - A session lasts 12 hours. It goes on when the server restarts and ends with "Sign out", that of a terminal with `ploceus logout`. A person has at most ten, those of [terminals](#signing-in-on-the-command-line) among them.
 - The page keeps the session in the browser and sends it in the `Authorization` header. There are no cookies.
 - A decision on the page counts at the next request. A change with `kubectl`, a removal from the list too, counts within two seconds for the page and [later in Kubernetes](#in-kubernetes).
@@ -757,6 +760,10 @@ login:
 ```
 
 No environment may be able to take the page's address: its host isn't the `domain` or a parent of it, and below the `domain` it has no dash, such as `ui.<domain>`. The chart refuses the rest.
+
+- An address other than `127.0.0.1`, `localhost` or `[::1]` needs `network.pods`, the address range of the pods, such as `10.244.0.0/16`.
+- Over plain http the address is a loopback one or a name that ends on `.localhost`, and `insecure: true` is set. Anything else is https.
+- A host has no empty part between dots, such as `localhost..`.
 
 **On the local cluster** `local/up.sh` has set all this up with the stand-in. Run `ploceus ui --cluster`, open the page, and sign in as `alice`, number `1001`: the first global admin. Others sign in under a number of their own and wait, or are added with the number and the provider, as the stand-in is not asked for them:
 

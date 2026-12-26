@@ -261,7 +261,8 @@ login:
 	}{
 		{"server", server, []string{`"image":` + newImage, `{"name":"PLOCEUS_JOB_IMAGE","value":` + newImage + `}`,
 			`{"name":"PLOCEUS_DOMAIN","value":"apps.example"}`, `{"name":"PLOCEUS_HTTP_PORT","value":""}`,
-			`{"name":"PLOCEUS_REGISTRY","value":"images.example:443"}`, `{"name":"PLOCEUS_PLAIN_HTTP","value":"false"}`}},
+			`{"name":"PLOCEUS_REGISTRY","value":"images.example:443"}`, `{"name":"PLOCEUS_PLAIN_HTTP","value":"false"}`,
+			`{"name":"PLOCEUS_PODS","value":"198.51.100.0/24"}`, `"readinessProbe":{"httpGet":{"path":"/healthz","port":8081}`}},
 		{"webhook", webhook, []string{`"image":` + newImage, `{"name":"PLOCEUS_DOMAIN","value":"apps.example"}`,
 			`{"name":"PLOCEUS_STORAGE_CLASS","value":"fast"}`, `"secretName":"hook-cert"`}},
 		{"waker", all["Deployment ploceus-system/waker"], []string{`"image":` + newImage, `{"name":"PLOCEUS_MAX_NODES","value":"1000000"}`}},

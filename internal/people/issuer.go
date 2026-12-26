@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -17,6 +18,10 @@ func Issuer(address string) (string, error) {
 	host, port := strings.TrimSuffix(strings.ToLower(u.Hostname()), "."), u.Port()
 	if u.Scheme == "https" && port == "443" || u.Scheme == "http" && port == "80" {
 		port = ""
+	}
+	// An empty label, as in "localhost..", is read by some as a name of its own and by others as the host without it.
+	if slices.Contains(strings.Split(host, "."), "") {
+		return "", fmt.Errorf("%q has a host with an empty part between dots: give it as https://host", address)
 	}
 	if port != "" {
 		host = net.JoinHostPort(host, port)

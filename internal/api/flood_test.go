@@ -241,7 +241,7 @@ func TestAPickThatWaitsTakesNoPlaceOfASignIn(t *testing.T) {
 		return bare(s, "POST", "/api/me", `{"team":"blue"}`, "Bearer "+token)
 	})
 	kubetest.Eventually(t, "the pick on its way", func() bool { return s.picks.Load() == 1 })
-	if n := s.signIns.Load(); n != 0 {
+	if n := s.signIns.asking(); n != 0 {
 		t.Error("places of the sign-ins taken:", n)
 	}
 	release()

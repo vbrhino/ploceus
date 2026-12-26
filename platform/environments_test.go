@@ -111,6 +111,18 @@ func TestTheAddressOfThePageIsNoHostOfAnEnvironment(t *testing.T) {
 			t.Errorf("%s with %s: %v %.400s", c.address, c.domain, err, out)
 		}
 	}
+	// A named address is told apart from pods by their range.
+	for address, named := range map[string]bool{
+		"https://ploceus.example": true, "http://ui.ploceus.localhost:18088": true,
+		"http://127.0.0.1:18091": false, "http://LocalHost.:18091": false, "http://[::1]:18091": false,
+	} {
+		// A domain that localhost isn't above.
+		out, err := helm(t, "--set", "network.pods=null", "--set", "domain=dev.example", "--set", "login.address="+address)
+		said := err != nil && strings.Contains(out, "needs network.pods") && strings.Contains(out, "such as 10.244.0.0/16")
+		if named != (err != nil) || named && !said {
+			t.Errorf("%s without the range of the pods: %v %.400s", address, err, out)
+		}
+	}
 	// Without sign-in there is nothing to check.
 	if out, err := helm(t, "--set", "login=null"); err != nil {
 		t.Errorf("%v %.400s", err, out)

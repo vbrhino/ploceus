@@ -184,9 +184,12 @@ func TestPickingATeam(t *testing.T) {
 	} {
 		s := waits(c.state)
 		s.picks.Store(c.others)
-		s.signIns.Store(signInsAtOnce) // who signs in takes no place from who picks
+		all, _ := s.signIns.join(noPlaceName)
+		for range signInsAtOnce {
+			all <- struct{}{} // who signs in takes no place from who picks
+		}
 		res := bare(s, "POST", "/api/me", `{"team":"blue"}`, "Bearer "+token)
-		if res.Code != c.status || res.Body.String() != c.said || s.picks.Load() != c.others || s.signIns.Load() != signInsAtOnce {
+		if res.Code != c.status || res.Body.String() != c.said || s.picks.Load() != c.others || s.signIns.asking() != signInsAtOnce {
 			t.Errorf("%s: %d %s", name, res.Code, res.Body)
 		}
 	}

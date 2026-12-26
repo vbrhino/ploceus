@@ -31,14 +31,14 @@ wake:
   maxNodes: 0 # with a node autoscaler: a full cluster asks for nodes up to this many; 0: it asks for none
 
 network:
-  pods: "" # the address range of the pods, such as 10.244.0.0/16: deploy commands may not reach it
+  pods: "" # the address range of the pods, such as 10.244.0.0/16: deploy commands may not reach it, nor the page at a named address
 
 # The settings of new environments and of deploys, as in ~/.config/ploceus/config.yaml: secretStore, variables,
 # infraChart. Without infraChart it is oci://registry.local:5000/demo/demo-infra.
 environments: {}
 
 # How people sign in; without it the server answers nobody. clientID of a GitHub App, address of the page as the browser
-# has it, whose host is not the domain or a parent of it and below the domain has no dash (ui.<domain>), organisations to restrict it to; authorize, token and api for something else than github.com; insecure
+# has it, whose host is not the domain or a parent of it and below the domain has no dash (ui.<domain>), over http only a loopback host or a name on .localhost, organisations to restrict it to; authorize, token and api for something else than github.com; insecure
 # allows http, for a cluster of your own. issuer is the address of an OpenID Connect provider instead of GitHub, as it
 # writes it: then clientID and address, without authorize, token, api and organisations. The client secret is no value: make the Secret ploceus-login in
 # ploceus-system, with the key client-secret.

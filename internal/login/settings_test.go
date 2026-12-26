@@ -34,6 +34,31 @@ func TestNoLoopbackAddressForARealProvider(t *testing.T) {
 	}
 }
 
+// Catches: a session over plain http on a network, also with insecure: true, or a page of this machine that loses it.
+func TestPlainHTTPOnlyStaysOnThisMachine(t *testing.T) {
+	const settings = "clientID: app\ninsecure: true\nauthorize: http://p.example/a\ntoken: http://p.example/t\napi: http://p.example\n"
+	for _, address := range []string{"http://127.0.0.1:18091", "http://127.0.0.2", "http://[::1]:18091", "http://localhost", "http://ui.ploceus.localhost:18088"} {
+		read(t, settings+"address: '"+address+"'\n", "s")
+	}
+	for _, address := range []string{"http://ploceus.example", "http://192.0.2.7", "http://127.1", "http://3232235777", "http://0.0.0.0", "http://localhost.example", "http://xlocalhost", "http://localhost.."} {
+		if _, err := Read(files(t, settings+"address: '"+address+"'\n", "s")); err == nil || !strings.HasPrefix(err.Error(), "sign-in is off: ") || address != "http://localhost.." && !strings.Contains(err.Error(), "ends on .localhost") {
+			t.Errorf("%s: %v", address, err)
+		}
+	}
+}
+
+// Catches: an address of this machine taken for a name, which only a proxy could serve, or the reverse.
+func TestWhichAddressIsNamed(t *testing.T) {
+	for address, named := range map[string]bool{
+		"http://127.0.0.1:18091": false, "http://localhost": false, "http://[::1]:18091": false,
+		"https://ploceus.example": true, "http://ui.ploceus.localhost:18088": true, "https://192.0.2.7": true,
+	} {
+		if (Settings{Address: address}).Named() != named {
+			t.Error(address)
+		}
+	}
+}
+
 // Catches: settings that are wrong and open sign-in all the same, or one that takes a stranger for a person of github.com.
 func TestWrongSettingsKeepSignInOff(t *testing.T) {
 	const good = "clientID: app\naddress: https://ploceus.example\n"

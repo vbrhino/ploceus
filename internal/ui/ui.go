@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/api"
@@ -39,52 +40,85 @@ func Serve(ctx context.Context, addr string, service *api.Service) error {
 // handler is what the UI on a laptop serves: only at its own address.
 func handler(addr string, service *api.Service) (http.Handler, error) {
 	_, port, _ := net.SplitHostPort(addr)
-	return guarded(service, func(host string) bool { return host == addr || host == "localhost:"+port })
+	pages, err := page(service)
+	if err != nil {
+		return nil, err
+	}
+	return guard(known(func(host string) bool { return host == addr || host == "localhost:"+port }), pages), nil
 }
 
 // ClusterHandler is what the server in the cluster serves. A person reaches it through a port-forward, so the port of
 // the address is theirs to choose.
-func ClusterHandler(service *api.Service) (http.Handler, error) {
-	pages, err := guarded(service, func(host string) bool {
+//
+// With named on, and settings that give the page a named address, the server is reached through a proxy at that address
+// only, and by nothing in pods, the range of the pods.
+func ClusterHandler(service *api.Service, named bool, pods netip.Prefix) (http.Handler, error) {
+	pages, err := page(service)
+	if err != nil {
+		return nil, err
+	}
+	local := known(func(host string) bool {
 		name, _, err := net.SplitHostPort(host)
 		if err != nil {
 			name = host
 		}
 		return name == "127.0.0.1" || name == "localhost"
 	})
-	if err != nil {
-		return nil, err
-	}
-	mux := http.NewServeMux()
-	// The kubelet asks by the address of the pod, so this answers before the guard, and tells nothing.
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "ok") })
-	mux.Handle("/", pages)
-	return mux, nil
+	proxy := &behindProxy{pods: pods, busy: map[string]int{}}
+	return guard(func(r *http.Request) (*http.Request, func(), error) {
+		if named {
+			if address, isName := service.Address(); isName {
+				return proxy.admit(r, address)
+			}
+		}
+		return local(r)
+	}, pages), nil
 }
 
-// guarded is the page and the API behind the guard.
-func guarded(service *api.Service, known func(host string) bool) (http.Handler, error) {
+// page is the page and the API.
+func page(service *api.Service) (http.Handler, error) {
 	static, err := fs.Sub(uiFiles, "static")
 	if err != nil {
 		return nil, err
 	}
 	mux := api.Mux(service.Routes())
 	mux.Handle("GET /", http.FileServerFS(static))
-	return guard(known, mux), nil
+	return mux, nil
+}
+
+// admission says whether a request gets in. done is called when it is over.
+type admission func(r *http.Request) (let *http.Request, done func(), err error)
+
+// known admits the hosts of this machine.
+func known(host func(string) bool) admission {
+	return func(r *http.Request) (*http.Request, func(), error) {
+		if !host(r.Host) {
+			return nil, nil, api.Problem{Status: http.StatusForbidden, Text: "unknown host"}
+		}
+		return r, func() {}, nil
+	}
 }
 
 // guard keeps other websites out: a known Host stops DNS rebinding, the custom header stops cross-site posts.
-func guard(known func(host string) bool, next http.Handler) http.Handler {
+func guard(admit admission, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !known(r.Host) {
-			http.Error(w, "unknown host", http.StatusForbidden)
+		r, done, err := admit(r)
+		if err != nil {
+			status := http.StatusForbidden
+			var p api.Problem
+			if errors.As(err, &p) {
+				status = p.Status
+			}
+			http.Error(w, err.Error(), status)
 			return
 		}
+		defer done()
 		if r.Method != http.MethodGet && r.Header.Get("X-Ploceus") != "1" {
 			http.Error(w, "missing header", http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer") // a sign-in comes back with its code in the address
 		next.ServeHTTP(w, r)

@@ -103,14 +103,7 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 			t.Setenv("KUBERNETES_SERVICE_HOST", "here")
 			t.Setenv(kube.PodKubeconfig, "")
-			free, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			addr := free.Addr().String()
-			if err := free.Close(); err != nil {
-				t.Fatal(err)
-			}
+			addr, probe := freeAddr(t), freeAddr(t)
 			said, err := os.Create(filepath.Join(dir, "said"))
 			if err != nil {
 				t.Fatal(err)
@@ -120,7 +113,8 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 			t.Cleanup(func() { os.Stderr = before })
 			ctx, cancel := context.WithCancel(context.Background())
 			ended := make(chan error, 1)
-			web := &http.Server{Addr: addr, Handler: http.NotFoundHandler(), ReadHeaderTimeout: time.Second}
+			at := doorsOf(http.NotFoundHandler())
+			at.web.Addr, at.probe.Addr = addr, probe
 			repairs := make(chan struct{}, 1) // a round of the repair asks for the provider first
 			writer := &repair.Writer{Issuer: func() (string, error) {
 				select {
@@ -131,9 +125,9 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 			}}
 			caps := make(peopleAsked, 1) // as does a round of the memory limits
 			go func() {
-				ended <- serve(ctx, web, audit.New(os.Stderr), nil, writer, &limits.Writer{People: caps}, 10*time.Millisecond)
+				ended <- serve(ctx, at, audit.New(os.Stderr), nil, writer, &limits.Writer{People: caps}, 10*time.Millisecond)
 			}()
-			answers := false
+			ports := map[string]bool{} // that answered
 			// One that waits has said so and asked several times again, however slow the machine is.
 			asked := func() int {
 				raw, _ := os.ReadFile(filepath.Join(dir, "asked"))
@@ -143,16 +137,19 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 			// No time limit: a busy machine takes long to start a shell for every policy. One that hangs, "go test" ends.
 			var over error
 			stopped := false
-			for !answers && !stopped {
+			for !stopped && (!serves && len(ports) == 0 || serves && len(ports) < 2) {
 				select {
 				case over = <-ended:
 					stopped = true
 					continue
 				case <-time.After(10 * time.Millisecond):
 				}
-				if conn, err := net.Dial("tcp", addr); err == nil {
-					answers = true
-					_ = conn.Close()
+				// Both answer a server at work, and neither before: the probe would say ready.
+				for _, port := range []string{addr, probe} {
+					if conn, err := net.Dial("tcp", port); err == nil {
+						ports[port] = true
+						_ = conn.Close()
+					}
 				}
 				if serves {
 					continue
@@ -185,8 +182,8 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 			if over != nil {
 				t.Error(over)
 			}
-			if answers != serves {
-				t.Errorf("answers %v, want %v", answers, serves)
+			if answers := len(ports) > 0; answers != serves {
+				t.Errorf("answers %v, want %v", ports, serves)
 			}
 			log, err := os.ReadFile(said.Name())
 			if err != nil {
@@ -214,6 +211,19 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := free.Addr().String()
+	if err := free.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return addr
 }
 
 // peopleAsked are people that nobody can read; it tells that it was asked.

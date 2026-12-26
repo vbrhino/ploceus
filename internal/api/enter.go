@@ -26,9 +26,18 @@ type asked struct {
 	who         Person
 	route       Route // to ask allowed again, for each thing of a list
 	host, token string
+	place       string // where the request comes from, empty when everybody shares one
 }
 
-type askedKey struct{}
+type (
+	askedKey struct{}
+	placeKey struct{}
+)
+
+// AtPlace says where a request comes from. What one place may ask at once doesn't count against another.
+func AtPlace(r *http.Request, place string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), placeKey{}, place))
+}
 
 // Log is where the server writes down the changes that are asked for.
 type Log interface {
@@ -65,7 +74,8 @@ func enter(rows []Route, r *http.Request) (any, error) {
 	}
 	ns := r.PathValue("ns")
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	ctx := context.WithValue(r.Context(), askedKey{}, asked{who, row, r.Host, token})
+	place, _ := r.Context().Value(placeKey{}).(string)
+	ctx := context.WithValue(r.Context(), askedKey{}, asked{who, row, r.Host, token, place})
 	at, wrong := where{ns: ns}, error(nil)
 	if refusal == nil || row.log != nil { // for who is refused anyway the place is only asked to write it down
 		at, wrong = c.possible(ctx, ns)
@@ -89,7 +99,7 @@ func enter(rows []Route, r *http.Request) (any, error) {
 			return nil, err
 		}
 		who = now
-		ctx = context.WithValue(ctx, askedKey{}, asked{who, row, r.Host, token})
+		ctx = context.WithValue(ctx, askedKey{}, asked{who, row, r.Host, token, place})
 	}
 	if row.log == nil {
 		return c.run(ctx)

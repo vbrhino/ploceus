@@ -2,6 +2,7 @@ package ui
 
 import (
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"regexp"
 	"strings"
@@ -36,7 +37,8 @@ func TestOnlyThisPageIsServed(t *testing.T) {
 			t.Errorf("%s %s of %s: %d %s", c.method, c.path, c.host, res.Code, res.Body)
 		}
 		// A sign-in comes back with its code in the address: no other site may learn it.
-		if res.Code != 403 && res.Header().Get("Referrer-Policy") != "no-referrer" {
+		// Nor may a window that another site opened reach it.
+		if res.Code != 403 && (res.Header().Get("Referrer-Policy") != "no-referrer" || res.Header().Get("Cross-Origin-Opener-Policy") != "same-origin") {
 			t.Errorf("%s %s: %v", c.method, c.path, res.Header())
 		}
 	}
@@ -44,7 +46,7 @@ func TestOnlyThisPageIsServed(t *testing.T) {
 
 // Catches: a website that reaches the server through a port-forward, or a person who can't, on another port than 18090.
 func TestTheServerIsOnlyOpenedFromThisMachine(t *testing.T) {
-	pages, err := ClusterHandler(&api.Service{})
+	pages, err := ClusterHandler(&api.Service{}, false, netip.Prefix{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +58,7 @@ func TestTheServerIsOnlyOpenedFromThisMachine(t *testing.T) {
 		{"GET", "/api/jobs", "localhost", "", 503},
 		{"GET", "/api/jobs", "evil.example:18090", "", 403},
 		{"GET", "/api/jobs", "127.0.0.1.evil.example", "", 403},
-		{"GET", "/healthz", "10.42.0.9:8080", "", 200},
+		{"GET", "/healthz", "10.42.0.9:8080", "", 403}, // the probe has a port of its own
 		{"POST", "/api/environments/alpha", "127.0.0.1:5555", "", 403},
 	} {
 		req := httptest.NewRequest(c.method, c.path, strings.NewReader("{}"))

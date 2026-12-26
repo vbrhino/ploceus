@@ -1,0 +1,241 @@
+package ui
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vbrhino/ploceus/internal/api"
+	"github.com/vbrhino/ploceus/internal/login"
+	"github.com/vbrhino/ploceus/internal/people"
+)
+
+const issuer = "http://login.test"
+
+var pods = netip.MustParsePrefix("10.42.0.0/16")
+
+// server has the page at an address, and bea signed in with bea.Key + ".t".
+func server(t *testing.T, address string, named bool) http.Handler {
+	t.Helper()
+	bea := people.Key(issuer, "1")
+	sum := sha256.Sum256([]byte(bea + ".t"))
+	directory := people.Directory{Admins: map[string]bool{bea: true}, People: map[string]people.Person{bea: {Key: bea, Issuer: issuer, Login: "bea",
+		State: people.Approved, Sessions: []people.Session{{Hash: base64.RawURLEncoding.EncodeToString(sum[:]), Until: time.Now().Add(time.Hour)}}}}}
+	pages, err := ClusterHandler(&api.Service{
+		People: &people.Cache{Load: func() (people.Directory, error) { return directory, nil }},
+		Login: func() (login.Settings, error) {
+			return login.Settings{Issuer: issuer, Address: address}, nil
+		},
+	}, named, pods)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pages
+}
+
+func send(pages http.Handler, method, path, host string, header http.Header) *httptest.ResponseRecorder {
+	body := "{}"
+	if path == "/api/session" {
+		body = `{"code":"c","state":"s","key":"k"}`
+	}
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if method == "GET" {
+		req = httptest.NewRequest(method, path, nil)
+	}
+	req.Host = host
+	for name, values := range header {
+		req.Header[name] = values
+	}
+	req.Header.Set("X-Ploceus", "1")
+	res := httptest.NewRecorder()
+	pages.ServeHTTP(res, req)
+	return res
+}
+
+func from(lines ...string) http.Header { return http.Header{"X-Forwarded-For": lines} }
+
+// Catches: a named address that answers before the switch is on, or a port-forward that stops working with such settings.
+func TestANamedAddressAnswersNobodyWhileSwitchedOff(t *testing.T) {
+	pages := server(t, "https://ui.example:8443", false)
+	if res := send(pages, "GET", "/", "ui.example:8443", from("203.0.113.7")); res.Code != 403 {
+		t.Error("the named host:", res.Code)
+	}
+	if res := send(pages, "GET", "/", "127.0.0.1:5555", nil); res.Code != 200 {
+		t.Error("loopback:", res.Code, res.Body)
+	}
+	if res := send(pages, "POST", "/api/login", "localhost:5555", nil); res.Code != 409 {
+		t.Error("signing in:", res.Code, res.Body)
+	}
+}
+
+// Catches: a name that DNS rebinding can use, for the page's files as well.
+func TestANamedAddressIsOneExactHost(t *testing.T) {
+	pages := server(t, "https://ui.example:8443", true)
+	for host, status := range map[string]int{
+		"ui.example:8443": 200, "UI.Example:8443": 200, "ui.example": 403, "ui.example:443": 403, "a.ui.example:8443": 403,
+		"127.0.0.1:8443": 403, "localhost": 403,
+	} {
+		if res := send(pages, "GET", "/", host, from("203.0.113.7")); res.Code != status {
+			t.Error(host, res.Code, res.Body)
+		}
+	}
+}
+
+// Catches: a pod that passes for a person, by a header of its own, another spelling of its address or another family.
+func TestWhoCanNotBeToldFromAPodIsRefused(t *testing.T) {
+	pages := server(t, "https://ui.example", true)
+	for name, c := range map[string]struct {
+		header http.Header
+		status int
+	}{
+		"a person":                {from("203.0.113.7"), 200},
+		"no header":               {nil, 403},
+		"no address":              {from("unknown"), 403},
+		"empty":                   {from(""), 403},
+		"a pod":                   {from("10.42.0.9"), 403},
+		"a pod as IPv6":           {from("::ffff:10.42.0.9"), 403},
+		"a person as IPv6":        {from("::ffff:203.0.113.7"), 200},
+		"another family":          {from("2001:db8::1"), 403},
+		"with a zone":             {from("::ffff:10.42.0.9%eth0"), 403},
+		"the last header counts":  {from("10.42.0.9", "203.0.113.7"), 200},
+		"the last header is read": {from("203.0.113.7", "10.42.0.9"), 403},
+		"a list, a pod first":     {from("10.42.0.9, 203.0.113.7"), 200},
+		"a list, a pod last":      {from("203.0.113.7, 10.42.0.9"), 403},
+	} {
+		res := send(pages, "GET", "/", "ui.example", c.header)
+		if res.Code != c.status || c.status == 403 && res.Body.String() != "pods can't use this address\n" {
+			t.Error(name, res.Code, res.Body)
+		}
+	}
+}
+
+// Catches: a proxy header that changes something for who reaches the server by a port-forward.
+func TestOnALoopbackAddressTheHeaderIsNotRead(t *testing.T) {
+	pages := server(t, "http://127.0.0.1:18091", true)
+	for _, header := range []http.Header{nil, from("10.42.0.9"), from("nonsense")} {
+		if res := send(pages, "GET", "/", "127.0.0.1:5555", header); res.Code != 200 {
+			t.Error(header, res.Code, res.Body)
+		}
+	}
+}
+
+// Catches: a range that isn't known, or an address that no range holds, taken as "no pod".
+func TestWithoutARangeOrWithAZoneNobodyGetsIn(t *testing.T) {
+	for name, c := range map[string]struct {
+		pods, sender string
+	}{"no range": {"", "2001:db8::1"}, "a zone": {"fd00:42::/56", "fd00:42::9%eth0"}} {
+		b := &behindProxy{}
+		b.pods, _ = netip.ParsePrefix(c.pods)
+		if place, ok := b.place(from(c.sender)); ok {
+			t.Error(name, place)
+		}
+	}
+}
+
+// Catches: the addresses of one machine taken for many places.
+func TestAnIPv6PlaceIsItsNetwork(t *testing.T) {
+	b := &behindProxy{pods: netip.MustParsePrefix("fd00:42::/56")}
+	a, _ := b.place(from("2001:db8:1:2::3"))
+	same, _ := b.place(from("2001:db8:1:2:ffff::4"))
+	other, ok := b.place(from("2001:db8:1:3::3"))
+	if !ok || a != same || a == other {
+		t.Error(a, same, other)
+	}
+}
+
+// Catches: one place that holds every connection, a count that never comes down, or that another place pays for.
+func TestOnePlaceHasOnlySoManyRequestsInProgress(t *testing.T) {
+	b := &behindProxy{pods: pods, busy: map[string]int{}}
+	ask := func(sender string) (func(), error) {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header = from(sender)
+		_, done, err := b.admit(r, r.Host)
+		return done, err
+	}
+	var all []func()
+	for range 64 {
+		done, err := ask("203.0.113.7")
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, done)
+	}
+	_, err := ask("203.0.113.7")
+	var p api.Problem
+	if !errors.As(err, &p) || p.Status != 429 || p.Text != "too many requests from this place at once; try again" {
+		t.Error("one more:", err)
+	}
+	if done, err := ask("203.0.113.8"); err != nil {
+		t.Error("another place:", err)
+	} else {
+		done()
+	}
+	all[0]()
+	done, err := ask("203.0.113.7")
+	if err != nil {
+		t.Fatal("after one ended:", err)
+	}
+	for _, d := range append(all[1:], done) {
+		d()
+	}
+	if len(b.busy) != 0 {
+		t.Error("kept", b.busy)
+	}
+}
+
+// Catches: requests that are counted and never given back.
+func TestARequestThatEndedIsNotCounted(t *testing.T) {
+	pages := server(t, "https://ui.example", true)
+	for range requestsOfPlace + 1 {
+		if res := send(pages, "GET", "/", "ui.example", from("203.0.113.7")); res.Code != 200 {
+			t.Fatal(res.Code, res.Body)
+		}
+	}
+}
+
+// Catches: a place that is lost on the way to the sign-in, so that the bad ones of one shut out everybody or nobody.
+func TestBadSignInsShutOutTheirPlaceOnly(t *testing.T) {
+	pages := server(t, "https://ui.example", true)
+	var said string
+	signIn := func(sender string) int {
+		res := send(pages, "POST", "/api/session", "ui.example", from(sender)) // a way back that nobody started
+		said = res.Body.String()
+		return res.Code
+	}
+	for range 20 {
+		if status := signIn("203.0.113.7"); status != 403 {
+			t.Fatal(status)
+		}
+	}
+	if a := signIn("203.0.113.7"); a != 429 || said != "too many sign-ins from this place failed; try again in a minute\n" {
+		t.Error(a, said)
+	}
+	if b := signIn("203.0.113.8"); b != 403 {
+		t.Error("another place:", b, said)
+	}
+}
+
+// Catches: a session taken from a cookie, which a browser sends along with what another site asks, or one that is set.
+func TestACookieNeverCounts(t *testing.T) {
+	pages := server(t, "http://127.0.0.1:18091", false)
+	token := people.Key(issuer, "1") + ".t"
+	if res := send(pages, "GET", "/api/me", "localhost", http.Header{"Authorization": {"Bearer " + token}}); res.Code != 200 {
+		t.Fatal("the token itself:", res.Code, res.Body)
+	}
+	cookie := http.Header{"Cookie": {"session=" + token + "; token=" + token + "; Authorization=Bearer " + token}}
+	for _, path := range []string{"/", "/api/me", "/api/place", "/api/environments"} {
+		res := send(pages, "GET", path, "localhost", cookie)
+		if (path == "/api/me" || path == "/api/environments") && res.Code != 401 {
+			t.Error(path, res.Code, res.Body)
+		}
+		if set := res.Header().Values("Set-Cookie"); set != nil {
+			t.Error(path, set)
+		}
+	}
+}
