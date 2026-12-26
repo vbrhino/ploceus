@@ -138,8 +138,13 @@ webhooks:
     sideEffects: None
     failurePolicy: Fail
     timeoutSeconds: 5
+    # Asked again when a webhook after it adds to the object, such as a container.
+    reinvocationPolicy: IfNeeded
     namespaceSelector: {matchLabels: {ploceus.dev/env: "true"}}
     clientConfig: {service: {name: webhook, namespace: ploceus-system, path: /mutate}, caBundle: "{{ .Values.certificates.webhook.ca | b64enc }}"}
     rules:
       - {apiGroups: [networking.k8s.io], apiVersions: [v1], resources: [ingresses], operations: [CREATE, UPDATE]}
       - {apiGroups: [""], apiVersions: [v1], resources: [persistentvolumeclaims], operations: [CREATE]}
+      # Two rules: in one, it would also be asked about every change of a pod, whose containers can't be changed.
+      - {apiGroups: [""], apiVersions: [v1], resources: [pods], operations: [CREATE]}
+      - {apiGroups: [""], apiVersions: [v1], resources: [pods/ephemeralcontainers], operations: [UPDATE]}

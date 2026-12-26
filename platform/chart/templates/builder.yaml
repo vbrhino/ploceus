@@ -1,5 +1,7 @@
 {{- /* The one place for the version of BuildKit: also .github/release.sh names it. */ -}}
 {{- define "ploceus.buildkit" -}}moby/buildkit:v0.27.0{{- end -}}
+{{- /* A RUN step gets a network of its own, not that of the pod of the builder: it keeps NET_RAW. */ -}}
+{{- define "ploceus.network" -}}--oci-worker-net=bridge{{- end -}}
 {{- define "ploceus.buildkitd" -}}
 {{- if and .Values.registry.insecure .Values.registry.ca -}}
 {{- fail "registry.insecure is plain http, which checks no certificate: leave out registry.insecure or registry.ca" -}}
@@ -44,7 +46,7 @@ spec:
       # It reads its settings and the authority of the registry when it starts: other ones make a new pod.
       annotations:
         ploceus.dev/certificate: "{{ .Values.certificates.builder.fingerprint }}"
-        ploceus.dev/settings: "{{ printf "%s%s" (include "ploceus.buildkitd" .) .Values.registry.ca | sha256sum }}"
+        ploceus.dev/settings: "{{ printf "%s%s" (include "ploceus.buildkitd" .) (printf "%s%s" .Values.registry.ca (include "ploceus.network" .)) | sha256sum }}"
     spec:
       {{- with .Values.registry.hostAliases }}
       hostAliases: {{ toJson . }}
@@ -54,7 +56,7 @@ spec:
           image: {{ include "ploceus.buildkit" . }}
           # TLS is for the port only; the readiness probe uses the socket.
           args: [--addr, "tcp://0.0.0.0:1234", --addr, "unix:///run/buildkit/buildkitd.sock",
-            --tlscacert, /certs/ca.pem, --tlscert, /certs/cert.pem, --tlskey, /certs/key.pem]
+            --tlscacert, /certs/ca.pem, --tlscert, /certs/cert.pem, --tlskey, /certs/key.pem, {{ include "ploceus.network" . }}]
           securityContext: {privileged: true}
           readinessProbe: {exec: {command: [buildctl, debug, workers]}, periodSeconds: 3}
           resources: {requests: {memory: 128Mi}, limits: {memory: 1Gi}}

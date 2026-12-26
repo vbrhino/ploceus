@@ -229,7 +229,7 @@ func everything(t *testing.T) (all []object) {
 func TestTheServerHasNoOtherRights(t *testing.T) {
 	// The last two are bound in each environment, and to the people.
 	bound, rules := rightsOf(t, "server", "ploceus-server-environment", "open-server")
-	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"RoleBinding", "ploceus-system", "catalog"}, {"RoleBinding", "ploceus-people", "people"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy-server"}, {"RoleBinding", "ploceus-probe", "probe"}, {"RoleBinding", "ploceus-probe-closed", "probe-closed"}, {"RoleBinding", "ploceus-builds", "server-jobs"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
+	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"RoleBinding", "ploceus-system", "catalog"}, {"RoleBinding", "ploceus-people", "people"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy-server"}, {"RoleBinding", "ploceus-probe", "probe"}, {"RoleBinding", "ploceus-probe-closed", "probe-closed"}, {"RoleBinding", "ploceus-probe-pods", "probe-pods"}, {"RoleBinding", "ploceus-builds", "server-jobs"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
 		t.Errorf("bindings %v", bound)
 	}
 	var ring []string
@@ -282,6 +282,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"probe: |services||create",
 		"probe: networking.k8s.io|ingresses||create",
 		"probe-closed: |configmaps||create",
+		"probe-pods: |pods||create",
 		"server-jobs: batch|jobs||get,list,create,patch,delete",
 		"server-jobs: |pods||get,list",
 		"server-jobs: |pods/exec||get,create",
@@ -588,6 +589,13 @@ func TestThePolicyFencesTheServer(t *testing.T) {
 				`"policyName":"ploceus-ingresses","validationActions":["Deny"]}`,
 			"ploceus-ingresses-probe": `{"matchResources":{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-probe"}}},` +
 				`"policyName":"ploceus-ingresses","validationActions":["Deny"]}`,
+		}},
+		"ploceus-pods": {"environments.yaml", `[{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE"],"resources":["pods"]},` +
+			`{"apiGroups":[""],"apiVersions":["v1"],"operations":["UPDATE"],"resources":["pods/ephemeralcontainers"]}]`, "null", nil, map[string]string{
+			"ploceus-pods": `{"matchResources":{"namespaceSelector":{"matchExpressions":[{"key":"ploceus.dev/env","operator":"Exists"}]}},` +
+				`"policyName":"ploceus-pods","validationActions":["Deny"]}`,
+			"ploceus-pods-probe": `{"matchResources":{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-probe-pods"}}},` +
+				`"policyName":"ploceus-pods","validationActions":["Deny"]}`,
 		}},
 	}
 	var awaited, installed, named []string
@@ -910,6 +918,55 @@ func TestTheCatalogIsInstalledEmpty(t *testing.T) {
 	o, there := platform(t, "server.yaml")["ConfigMap "+catalog.Name]
 	if !there || o.Metadata.Namespace != "ploceus-system" || o.Data != nil {
 		t.Errorf("%+v", o)
+	}
+}
+
+// Catches: a pod policy that lets a container keep or add NET_RAW, in any of the three lists or spelled otherwise, or
+// that judges a debug container from before, which blocks every new one.
+func TestTheRulesOfPods(t *testing.T) {
+	var spec struct {
+		Variables, Validations []struct{ Name, Expression, Message string }
+	}
+	all := platform(t, "environments.yaml")
+	raw, _ := json.Marshal(all["ValidatingAdmissionPolicy ploceus-pods"].Spec)
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, v := range spec.Variables {
+		got = append(got, v.Name+" = "+v.Expression)
+	}
+	for _, v := range spec.Validations {
+		got = append(got, v.Expression+" | "+v.Message)
+	}
+	const (
+		drops = `c.?securityContext.?capabilities.?drop.orValue([])`
+		keeps = `("NET_RAW" in ` + drops + ` || "ALL" in ` + drops + `) && c.?securityContext.?capabilities.?add.orValue([]).all(a, !(a.upperAscii() in ["NET_RAW", "CAP_NET_RAW", "ALL"]))`
+		says  = ` | a container in an environment has no NET_RAW: set securityContext.capabilities.drop: [NET_RAW] on every container, and add neither NET_RAW nor ALL`
+	)
+	want := []string{
+		`there = request.operation == "UPDATE" ? oldObject.spec.?ephemeralContainers.orValue([]).map(c, c.name) : []`,
+		`request.operation != "CREATE" || object.spec.containers.all(c, ` + keeps + `)` + says,
+		`request.operation != "CREATE" || object.spec.?initContainers.orValue([]).all(c, ` + keeps + `)` + says,
+		`object.spec.?ephemeralContainers.orValue([]).all(c, request.operation == "UPDATE" && c.name in variables.there || ` + keeps + `)` + says,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%s", strings.Join(got, "\n"))
+	}
+	// The probe: Pod Security lets it keep NET_RAW, it is no environment, and no pod can be made there.
+	probe := all["Namespace ploceus-probe-pods"]
+	if want := map[string]string{"pod-security.kubernetes.io/enforce": "baseline"}; !maps.Equal(probe.Metadata.Labels, want) {
+		t.Errorf("labels of the probe %v", probe.Metadata.Labels)
+	}
+	// The quota stands before the right: applied in this order, the server never may make a pod that stays.
+	var order []string
+	for _, o := range objects(t, "environments.yaml") {
+		if o.Metadata.Namespace == "ploceus-probe-pods" {
+			order = append(order, o.Kind)
+		}
+	}
+	if quota, _ := json.Marshal(all["ResourceQuota none"].Spec); string(quota) != `{"hard":{"pods":"0"}}` || !slices.Equal(order, []string{"ResourceQuota", "Role", "RoleBinding"}) {
+		t.Errorf("quota %s, in order %v", quota, order)
 	}
 }
 

@@ -91,7 +91,9 @@ The registry is asked over TLS. For one with a certificate of an authority of it
 
 - `webhook-ca.pem` is the certificate of the authority that signed `webhook.pem`; for a self-signed one it is `webhook.pem` itself. `'not' failed` on `certificates.webhook.ca` or `registry.ca` means that the file doesn't start with `-----BEGIN CERTIFICATE-----`, or holds a private key.
 - Run `helm test` after the server is ready: one that isn't there looks as closed as one behind a policy.
-- The server answers only after the API server refused what each of its nine admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
+- The server answers only after the API server refused what each of its ten admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
+- An upgrade that changes the settings of the builder starts it again, which ends the builds of that moment.
+- A pod that is made in an environment in the first seconds of an installation or upgrade can be [refused](#what-a-pod-may-not-do), until the webhook that serves it is there. Its controller tries again.
 - When `ploceus policy set` made the ConfigMap `ploceus-policy` before the chart did, add `--take-ownership` (Helm 3.17 or later) to the upgrade: without it Helm refuses to touch the ConfigMap. Its settings stay.
 - Upgrade with the same command and the same file; environments go on meanwhile. Never uninstall to upgrade, and don't let Helm roll back or clean up after a failed run: both delete what people made.
 - After an upgrade from a version that didn't clean up by itself, the open environments of who is blocked or out of their team are cleaned up in the first round of the server. Unblock or put back before the upgrade whoever should keep theirs; afterwards an admin of the team [opens](#clean-up-an-environment) it.
@@ -117,6 +119,19 @@ The registry is asked over TLS. For one with a certificate of an authority of it
       | select((.spec.externalIPs // [] | length) > 0 or (IN(.spec.type; "ClusterIP", "ExternalName") | not))
       | "\(.metadata.namespace) \(.metadata.name) \(.spec.type) \(.spec.externalIPs // [] | join(","))"'
   ```
+- A pod that is already in an environment keeps [`NET_RAW`](#what-a-pod-may-not-do) until it starts again; Ploceus restarts none. As a cluster admin, this lists them:
+
+  ```bash
+  kubectl get pods -A -o json |
+    jq -r --argjson ns "$(kubectl get namespaces -l ploceus.dev/env -o json | jq -c '[.items[].metadata.name]')" '.items[]
+      | select(IN(.metadata.namespace; $ns[]))
+      | select(IN(.status.phase; "Succeeded", "Failed") | not)
+      | select(any(.spec | .containers[], .initContainers[]?, .ephemeralContainers[]?;
+          (.securityContext.capabilities.drop // []) | any(. == "NET_RAW" or . == "ALL") | not))
+      | "\(.metadata.namespace) \(.metadata.name) \(.metadata.ownerReferences[0].kind // "-")"'
+  ```
+
+  The last column says what made the pod. One of a Deployment (`ReplicaSet`), StatefulSet or DaemonSet starts again with `kubectl -n <environment> rollout restart deployment/<name>`, or with its kind and name; a Job makes a new pod at its next run. One with `-` has no controller: delete it and make it again. Sleeping and waking an environment also gives its Deployments and StatefulSets new pods.
 - An Ingress that is already in an environment and that [the rule on hosts](#which-hosts-an-ingress-takes) would refuse stays as it is. As a cluster admin, with your `domain` for `dev.example`, this lists them:
 
   ```bash
@@ -185,7 +200,7 @@ The local registry speaks TLS, with an authority of its own that the nodes, the 
 - `local/up.sh` of a version for plain http stops with `login.yaml.new: Is a directory`, before it changes anything. Use the `up.sh` of this version.
 - `PLOCEUS_PLAIN_HTTP=true` is about your own registry only, that of `PLOCEUS_REGISTRY`: an infra chart from another one isn't asked over plain http. With a login or an authority it is refused.
 
-All environments build on one builder in the cluster. It answers only who has its certificate, so no pod and no build step can use it. `local/up.sh` makes the certificates with `openssl`, keeps the one for builds in `.state/builder/` and restarts the builder when they change. They last a year; `local/up.sh` makes them again when it runs in the last month.
+All environments build on one builder in the cluster. It answers only who has its certificate, so no pod and no build step can use it. A `RUN` step has a network of its own, not that of the builder's pod: it doesn't see the traffic of other pods, and connects through the builder to what the builder's pod reaches, the internet included. `RUN --network=host` is refused. The steps that run at the same moment share that network, those of other builds too, so they can disturb each other. `local/up.sh` makes the certificates with `openssl`, keeps the one for builds in `.state/builder/` and restarts the builder when they change. They last a year; `local/up.sh` makes them again when it runs in the last month.
 
 - All checkouts on a cluster share the certificates: `local/up.sh` takes the ones that the cluster has. After new ones are made, run it in the other checkouts too.
 - `RUN --mount=type=cache` folders are kept per environment.
@@ -304,6 +319,10 @@ An Ingress in an environment names only hosts of that environment: `<name>-<envi
 - a path starts with `/` and holds only letters, digits and `. _ ~ / -`.
 
 One that was there before stays. It can be deleted, and changed where the `spec` and the annotations of Traefik stay as they are; another change has to meet all of this.
+
+## What a pod may not do
+
+No pod of an environment has `NET_RAW`, the capability for raw packets, with which one pod can read and redirect the plain http of others. Every new pod gets it added to `securityContext.capabilities.drop` of each container, init container and debug container (`kubectl debug`), whoever makes it, with or without a person. A pod that asks for it is refused, to cluster admins too. Tools that send or read raw packets, such as `tcpdump` or `arping`, don't work; `ping` can fail, depending on the image. A pod that was there before [keeps it until it starts again](#install-with-the-chart).
 
 ## Work on your own machine
 

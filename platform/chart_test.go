@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -372,7 +373,7 @@ func TestAnUpgradeKeepsWhatPeopleMade(t *testing.T) {
 			}
 		}
 	}
-	if len(kept) != 5+1+2+16 { // namespaces, class, catalog and policy, audit
+	if len(kept) != 6+1+2+16 { // namespaces, class, catalog and policy, audit
 		t.Errorf("%v", slices.Sorted(slices.Values(kept)))
 	}
 }
@@ -913,5 +914,50 @@ func TestTheUpgradeTestRefuses(t *testing.T) {
 				t.Errorf("checks out:\n%s", calls())
 			}
 		})
+	}
+}
+
+// Catches: a webhook that isn't asked about new pods or debug containers, that is asked about every change of a pod, or
+// that doesn't see the containers that a webhook after it adds.
+func TestTheWebhookIsAskedAboutPods(t *testing.T) {
+	webhook := at(render(t)["MutatingWebhookConfiguration /ploceus"], "webhooks", 0)
+	rules, _ := at(webhook, "rules").([]any)
+	var pods []string
+	for _, rule := range rules {
+		if strings.Contains(text(t, at(rule, "resources")), "pods") {
+			pods = append(pods, text(t, rule))
+		}
+	}
+	want := []string{
+		`{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE"],"resources":["pods"]}`,
+		`{"apiGroups":[""],"apiVersions":["v1"],"operations":["UPDATE"],"resources":["pods/ephemeralcontainers"]}`,
+	}
+	if !slices.Equal(pods, want) || at(webhook, "reinvocationPolicy") != "IfNeeded" {
+		t.Errorf("%v %v", pods, at(webhook, "reinvocationPolicy"))
+	}
+}
+
+// Catches: a RUN step on the network of the pod of the builder, also by asking for it; and a builder that changes while
+// its annotation stays the same, which the upgrade test takes for a mistake.
+func TestARunStepHasANetworkOfItsOwn(t *testing.T) {
+	const own = "--oci-worker-net=bridge"
+	all := render(t)
+	builder := at(all["StatefulSet ploceus-system/buildkit"], "spec", "template")
+	args := text(t, at(builder, "spec", "containers", 0, "args"))
+	config, _ := at(all["ConfigMap ploceus-system/buildkit"], "data", "buildkitd.toml").(string)
+	if !strings.Contains(args, `"`+own+`"`) || strings.Count(args, "-net") != 1 {
+		t.Errorf("args %s", args)
+	}
+	// Without an entitlement BuildKit refuses RUN --network=host.
+	if said := args + config; strings.Contains(said, "entitlement") || strings.Contains(said, "network.host") {
+		t.Errorf("%s", said)
+	}
+	authority, _ := at(all["ConfigMap ploceus-system/buildkit"], "data", "registry-ca.pem").(string)
+	sum := func(network string) string {
+		// The file of the settings ends with a newline that its hash doesn't have.
+		return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSuffix(config, "\n")+authority+network)))
+	}
+	if got := at(builder, "metadata", "annotations", "ploceus.dev/settings"); got != sum(own) || got == sum("") {
+		t.Errorf("annotation %v, want %s", got, sum(own))
 	}
 }

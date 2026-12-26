@@ -9,15 +9,15 @@ cd "$(dirname "$0")/.." || exit
 # may still run; "alone" after all of them. "all" is in every part.
 table() {
   cat <<'T'
-apps   service    26 beside
-apps   lifecycle  20 beside
+apps   service    28 beside
+apps   lifecycle  21 beside
 apps   expiry     28 beside
 apps   infra      15 beside
 apps   pins        8 beside
 apps   shared     13 beside
-apps   wake       12 beside
+apps   wake       13 beside
 apps   laptop      8 beside
-apps   replace    21 beside
+apps   replace    22 beside
 apps   ui         35 beside
 apps   mcp        31 beside
 apps   registry    9 beside
@@ -25,7 +25,7 @@ apps   fetch       6 first
 people people     41 turn
 people teams      34 turn
 server operate    51 turn
-rights rights     17 turn
+rights rights     20 turn
 rights leaving    12 turn
 server giving     3  turn
 jobs   jobs       32 turn
@@ -65,6 +65,9 @@ idle_since() { kubectl -n "$1" patch cm ploceus-activity --type=merge -p "{\"dat
 delete_at() { kubectl -n "$1" get cm ploceus-activity -o jsonpath='{.data.delete-at}'; }
 announced() { kubectl -n "$1" patch cm ploceus-activity --type=merge -p "{\"data\":{\"last\":\"$2\",\"delete-at\":\"$3\"}}" >/dev/null; }
 janitor_can() { kubectl auth can-i "$1" "$2" -n "$3" --as=system:serviceaccount:ploceus-system:janitor 2>/dev/null; }
+# 1 when the /proc/self/status on stdin may still get NET_RAW, bit 13 of its bounding set, else 0; nothing without one.
+# Not CapEff, which is 0 for who isn't root anyway.
+net_raw() { local set; set=$(awk '$1=="CapBnd:" {print $2}'); [ -z "$set" ] || echo $((16#$set >> 13 & 1)); }
 job_ended() { for _ in $(seq 30); do [ -n "$(kubectl -n ploceus-system get job "$1" -o jsonpath='{.status.succeeded}{.status.failed}')" ] && break; sleep 1; done; }
 # A janitor that runs already can have read the namespaces before the last change to one.
 janitors_ended() {
@@ -105,6 +108,27 @@ service() {
 
   $P deploy "$src" -n "$ns" > "$T/deploy1-$R.log" 2>&1; is "first deploy" $? 0
   until_is "generated hostname serves v1, vault secret arrives" "curl -s -m 2 $url" "v1 dummy-token-from-mock-vault"
+  kubectl -n "$ns" apply -f - >/dev/null <<'Y'
+apiVersion: v1
+kind: Pod
+metadata: {name: caps}
+spec:
+  terminationGracePeriodSeconds: 0
+  initContainers: [{name: i, image: "busybox:1.37", command: [grep, CapBnd, /proc/self/status]}]
+  containers: [{name: c, image: "busybox:1.37", command: [sh, -c, "grep CapBnd /proc/self/status; exec sleep 99999"]}]
+Y
+  kubectl -n "$ns" wait --for=condition=Ready pod/caps --timeout=90s >/dev/null
+  # Not the default profile, which can add what Pod Security refuses.
+  kubectl -n "$ns" debug pod/caps --profile=baseline --image=busybox:1.37 -c d -- grep CapBnd /proc/self/status >/dev/null
+  # Catches: a kind of container that keeps NET_RAW.
+  until_is "no container, init container or debug container of a new pod has NET_RAW" \
+    'for c in c i d; do kubectl -n '"$ns"' logs caps -c $c | net_raw; done | tr "\n" " "' "0 0 0 "
+  # Catches: a pod that is let through, or made without what it asks for and without a word.
+  is "a pod that asks for NET_RAW is refused" "$(kubectl -n "$ns" create -f - --dry-run=server 2>&1 <<'Y' | grep -cE 'violates PodSecurity|ploceus-pods'
+{"apiVersion":"v1","kind":"Pod","metadata":{"name":"raw"},"spec":{"containers":[{"name":"c","image":"busybox:1.37","securityContext":{"capabilities":{"add":["NET_RAW"]}}}]}}
+Y
+)" 1
+  kubectl -n "$ns" delete pod caps >/dev/null
   is "deploy left the source untouched" "$(diff -r -x version test/fixture "$src" && echo same)" same
   echo v2 > "$src/version"
   $P deploy "$src" -n "$ns" > "$T/deploy2-$R.log" 2>&1
@@ -267,8 +291,21 @@ Y
   local step=$T/step-$R cache=$T/cache-$R
   mkdir -p "$step" "$cache"; cp .state/builder/ca.pem "$step/"; echo "$R" > "$step/mark"
   printf 'name: step\nbuild: {step: .}\ndeploy: [echo]\n' > "$step/ploceus.yaml"
-  printf 'FROM %s\nCOPY ca.pem mark /\nRUN echo "port=$(nc -z -w 3 127.0.0.1 1234 && echo open || echo closed) call=$(timeout 20 buildctl --addr tcp://127.0.0.1:1234 --tlscacert /ca.pem debug workers >/dev/null 2>&1 && echo answered || echo refused)"\n' "$bk" > "$step/Dockerfile"
-  is "a build can't use the builder" "$($P deploy "$step" -n "$ns" 2>&1 | grep -E '^#[0-9]+ [0-9.]+ port=' | cut -d' ' -f3-)" "port=open call=refused"
+  # From its own network a step reaches the pod of the builder at its gateway, which the certificate of the builder
+  # doesn't name: without the name, the step would refuse the builder itself. Then: the first two numbers of every
+  # address that it has, and a name on the internet.
+  cat > "$step/Dockerfile" <<'Y'
+FROM BUILDKIT_IMAGE
+COPY ca.pem mark /
+RUN gw=$(ip route | awk '$1=="default" {print $3}'); echo "port=$(nc -z -w 3 $gw 1234 && echo open || echo closed) call=$(timeout 20 buildctl --addr tcp://$gw:1234 --tlsservername buildkit.ploceus-system --tlscacert /ca.pem debug workers >/dev/null 2>&1 && echo answered || echo refused)"
+RUN echo "net=$(ip -4 -o addr | awk '$2!="lo" {split($4,a,"."); print a[1] "." a[2]}' | tr '\n' ' ')name=$(nc -z -w 20 github.com 443 && echo reached || echo missed)"
+Y
+  edit "s#BUILDKIT_IMAGE#$bk#" "$step/Dockerfile"
+  $P deploy "$step" -n "$ns" > "$step.log" 2>&1
+  is "a build can't use the builder" "$(grep -E '^#[0-9]+ [0-9.]+ port=' "$step.log" | cut -d' ' -f3-)" "port=open call=refused"
+  # Catches: a step with the interface of the builder's pod, on which it reads what other pods send; or one that reaches
+  # nothing.
+  is "a build step has a network of its own, and reaches the internet" "$(grep -E '^#[0-9]+ [0-9.]+ net=' "$step.log" | cut -d' ' -f3-)" "net=10.10 name=reached"
   printf 'name: cache\nbuild: {cache: .}\ndeploy: [echo]\n' > "$cache/ploceus.yaml"
   # In CI also with a frontend that is fetched; elsewhere the checks fetch nothing new.
   # RUN in the environment: the id of a cache folder is no part of the build cache, so a step of an earlier run would do.
@@ -624,6 +661,8 @@ wake() {
   given=$(kubectl -n "$ns" get deploy demo-api -o json | jq -r '.metadata.annotations["ploceus.dev/given-requests"] // "{}" | fromjson | .service')
   is "it started with a measured request, the rest of the container is untouched" "$(kubectl -n "$ns" get deploy demo-api -o json | jq -c ".spec.template.spec.containers[] | .resources.requests.memory, $spec" | tr '\n' ' ')" "\"$given\" $before "
   until_is "all infra wakes, the other repo sleeps on" "replicas $ns" "demo-api=1 demo-web=0 postgres=1 rabbitmq=1 redis=1 "
+  # Catches: a pod that is made by waking and passes the webhook by.
+  is "a woken pod has no NET_RAW" "$(kubectl -n "$ns" exec deploy/demo-api -- cat /proc/self/status | net_raw)" 0
   is "the app started after the infra it needs was ready" "$(kubectl -n "$ns" get pods -o json | jq -r '([.items[]|select(.metadata.name|test("postgres|redis")).status.conditions[]|select(.type=="Ready").lastTransitionTime]|max) <= (.items[]|select(.metadata.name|startswith("demo-api")).metadata.creationTimestamp)')" true
   is "the wait was explained" "$(grep -c 'demo-api (waits for' "$T/wake-$R.log" | sed 's/[1-9][0-9]*/yes/')" yes
   is "wake says who waited and who started" "$(grep -cE '^  demo-api +queued [0-9]+ s, started in [0-9]+ s$' "$T/wake-$R.log")" 1
@@ -793,6 +832,8 @@ Y
   $P run demo-api --replace --port "8080:$port" -n "$ns" -- python3 "$T/local-$R.py" "$port" > "$log" 2>&1 & pid=$!
   until_is "traffic for the service arrives on the laptop" "curl -s -m 2 $url" "from the laptop" 90
   is "the original doesn't run" "$(kubectl -n "$ns" get pods -l 'app=demo-api,!ploceus.dev/dev' -o name)" ""
+  # Catches: a relay that the webhook or the policy refuses, or one with NET_RAW.
+  is "the relay has no NET_RAW" "$(kubectl -n "$ns" exec deploy/dev-demo-api -- cat /proc/self/status | net_raw)" 0
   is "status says where it runs" "$($P status -n "$ns" | grep -c 'demo-api 0/0 on laptop')" 1
   is "a second session and a deploy are refused" "$($P run demo-api --replace -n "$ns" -- true 2>&1 | grep -c 'demo-api runs on laptop')$($P deploy local/demo/demo-api -n "$ns" 2>&1 | grep -c 'error: demo-api runs on laptop')" 11
   kubectl -n "$ns" delete pod -l ploceus.dev/dev=demo-api --wait=true >/dev/null 2>&1
@@ -942,7 +983,29 @@ rights_in_kubernetes() {
   kubectl -n "$old" patch service probe --type=merge -p '{"metadata":{"finalizers":["e2e.invalid/hold"]}}' >/dev/null
   probe_ingress "" "$(to older.invalid)" | kubectl -n "$old" create -f - >/dev/null
   kubectl -n "$old" patch ingress probe --type=merge -p '{"metadata":{"finalizers":["e2e.invalid/hold"]}}' >/dev/null
+  kubectl -n "$old" apply -f - >/dev/null <<'Y'
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: named, annotations: {ploceus.dev/generate-host: "true"}, finalizers: [e2e.invalid/hold]}
+spec:
+  rules: [{host: older.invalid}]
+  tls: [{hosts: [older.invalid]}]
+Y
+  # The account default of a new namespace comes a moment after it.
+  for _ in $(seq 30); do kubectl -n "$old" get serviceaccount default >/dev/null 2>&1 && break; sleep 1; done
+  kubectl -n "$old" run held --image=busybox:1.37 --overrides='{"spec":{"terminationGracePeriodSeconds":0}}' -- sleep 99999 >/dev/null
+  kubectl -n "$old" wait --for=condition=Ready pod/held --timeout=90s >/dev/null
+  local held; held=$(kubectl -n "$old" get pod held -o jsonpath='{.metadata.uid}')
   kubectl label namespace "$old" ploceus.dev/env=true >/dev/null
+  # The label counts a moment later, and a debug container that is added before keeps NET_RAW for good.
+  for _ in $(seq 30); do
+    kubectl -n "$old" run asked --image=busybox:1.37 --dry-run=server -o json | jq -e '.spec.containers[0].securityContext.capabilities.drop | index("NET_RAW")' >/dev/null 2>&1 && break
+    sleep 1
+  done
+  kubectl -n "$old" debug pod/held --profile=baseline --image=busybox:1.37 -c d -- grep CapBnd /proc/self/status >/dev/null
+  # Catches: a pod of before that is made again, or one that no debug container can be added to.
+  until_is "an older pod stays, and a debug container in it has no NET_RAW" \
+    "echo \$(kubectl -n $old get pod held -o jsonpath='{.metadata.uid}') \$(kubectl -n $old logs held -c d | net_raw)" "$held 0"
   second() { fenced "" ploceus-ingresses -n "$old" patch ingress probe --type=json -p '[{"op":"add","path":"/spec/rules/-","value":{"host":"login.ploceus.localhost"}}]' --dry-run=server; }
   older_ingress() {
     local _
@@ -955,6 +1018,20 @@ rights_in_kubernetes() {
   }
   # Catches: a rule that keeps an older Ingress from being deleted, or that lets one take more than it has.
   is "an older Ingress takes no second foreign host, is changed otherwise and deleted" "$(older_ingress)" "no yes yes "
+  # Catches: a host that is filled in again while it is deleted, which the policy then refuses for the host in tls.
+  kubectl -n "$old" delete ingress named --wait=false >/dev/null
+  is "an older Ingress with a generated host and another domain can be deleted" \
+    "$(fenced "" ploceus-ingresses -n "$old" patch ingress named --type=merge -p '{"metadata":{"finalizers":null}}')$(kubectl -n "$old" get ingress named --ignore-not-found -o name)" "yes "
+  # A namespace that the policy matches and the webhook doesn't: the policy alone.
+  local bare=bare-$R dropped=',"securityContext":{"capabilities":{"drop":["NET_RAW"]}}'
+  kubectl create namespace "$bare" >/dev/null
+  kubectl label namespace "$bare" ploceus.dev/env=probe >/dev/null
+  # plain [more of its container]
+  plain() { echo "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"plain\"},\"spec\":{\"containers\":[{\"name\":\"c\",\"image\":\"busybox:1.37\"${1-}}]}}" | fenced "" ploceus-pods -n "$bare" create -f - --dry-run=server; }
+  for _ in $(seq 30); do [ "$(plain)$(plain "$dropped")" = "no yes " ] && break; sleep 1; done
+  # Catches: a policy that doesn't compile as it should, or that refuses what drops NET_RAW.
+  is "without the webhook the policy refuses a pod that keeps NET_RAW, not one that drops it" "$(plain)$(plain "$dropped")" "no yes "
+  kubectl delete namespace "$bare" --wait=false >/dev/null
   wider() { fenced "" ploceus-services -n "$old" patch service probe --type=merge -p '{"spec":{"externalIPs":["192.0.2.1","192.0.2.2"]}}' --dry-run=server; }
   older() {
     local _

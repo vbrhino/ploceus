@@ -20,7 +20,7 @@ import (
 )
 
 // Catches: a server at work without its limits: it listens while a policy lets through, while the refusal is one for
-// lack of rights or can't be read, or while only one of nine policies is missing; one that never answers in a cluster
+// lack of rights or can't be read, or while only one of ten policies is missing; one that never answers in a cluster
 // without External Secrets, or answers there although the settings name a store; a token that reaches the log; and a
 // server that never repairs the rights in Kubernetes, or does before its fence stands.
 func TestTheServerWaitsForItsFence(t *testing.T) {
@@ -38,10 +38,11 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 		closed     = "ploceus-closed"
 		services   = "ploceus-services"
 		ingresses  = "ploceus-ingresses"
+		pods       = "ploceus-pods"
 		lets       = "echo MARK-TOKEN; exit 0"
 		noOperator = `cat >/dev/null; echo 'error: resource mapping not found: no matches for kind "ExternalSecret"' >&2; exit 1`
 	)
-	all := []string{namespaces, bindings, accounts, keys, own, from, closed, services, ingresses}
+	all := []string{namespaces, bindings, accounts, keys, own, from, closed, services, ingresses, pods}
 	type row struct {
 		replies map[string]string // of the policies that don't refuse, what is said instead
 		store   string
@@ -93,7 +94,9 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 				"*'-n ploceus-probe create service loadbalancer ploceus-fence --tcp=80 --dry-run=server') " + reply(services) + ";;\n" +
 				"*'-n ploceus-probe create ingress ploceus-fence --rule=ploceus-fence.invalid/=ploceus-fence:80 --dry-run=server') " + reply(ingresses) + ";;\n" +
 				// Only with a whole ExternalSecret on its input, one that names no store of the whole cluster.
-				"*'-n ploceus-probe create -f - --dry-run=server') doc=$(cat); case $doc in *'kind: ExternalSecret'*'kind: SecretStore'*) " + reply(from) + ";; esac;;\nesac\n"
+				"*'-n ploceus-probe create -f - --dry-run=server') doc=$(cat); case $doc in *'kind: ExternalSecret'*'kind: SecretStore'*) " + reply(from) + ";; esac;;\n" +
+				// Only with a pod that asks for nothing and drops nothing, or the refusal proves nothing.
+				"*'-n ploceus-probe-pods create -f - --dry-run=server') doc=$(cat); case $doc in *securityContext*) ;; *'kind: Pod'*'automountServiceAccountToken: false'*) " + reply(pods) + ";; esac;;\nesac\n"
 			if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}

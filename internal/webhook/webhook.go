@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
@@ -21,7 +22,9 @@ type review struct {
 type request struct {
 	UID       string         `json:"uid"`
 	Namespace string         `json:"namespace"`
+	Operation string         `json:"operation"`
 	Object    map[string]any `json:"object"`
+	OldObject map[string]any `json:"oldObject"`
 }
 
 type response struct {
@@ -40,14 +43,63 @@ type operation struct {
 func fields(v any) map[string]any { o, _ := v.(map[string]any); return o }
 func items(v any) []any           { l, _ := v.([]any); return l }
 
-// mutate fills in the ingress host and the volume storage class.
-func mutate(ns string, obj map[string]any, storageClass string) (ops []operation) {
+// The capability that raw packets take, which read and redirect what the neighbours of a pod send.
+const netRaw = "NET_RAW"
+
+// dropNetRaw adds NET_RAW to what every container drops: of a new pod all of them, of an update of the ephemeral
+// containers only the new ones, as the API server refuses any change of one that is there.
+func dropNetRaw(op string, spec, old map[string]any) (ops []operation) {
+	lists := []string{"containers", "initContainers", "ephemeralContainers"}
+	there := map[any]bool{}
+	if op == "UPDATE" {
+		lists = []string{"ephemeralContainers"}
+		for _, c := range items(old["ephemeralContainers"]) {
+			there[fields(c)["name"]] = true
+		}
+	}
+	for _, list := range lists {
+		for i, c := range items(spec[list]) {
+			if !there[fields(c)["name"]] {
+				ops = append(ops, drop(fmt.Sprintf("/spec/%s/%d", list, i), fields(c))...)
+			}
+		}
+	}
+	return ops
+}
+
+// drop makes what is absent or null on the way to the list of dropped capabilities, and changes nothing else.
+func drop(path string, container map[string]any) []operation {
+	security := fields(container["securityContext"])
+	capabilities := fields(security["capabilities"])
+	dropped := items(capabilities["drop"])
+	value := []any{netRaw}
+	switch {
+	case slices.Contains(dropped, any(netRaw)) || slices.Contains(dropped, any("ALL")):
+		return nil
+	case security == nil:
+		return []operation{{"add", path + "/securityContext", map[string]any{"capabilities": map[string]any{"drop": value}}}}
+	case capabilities == nil:
+		return []operation{{"add", path + "/securityContext/capabilities", map[string]any{"drop": value}}}
+	case dropped == nil:
+		return []operation{{"add", path + "/securityContext/capabilities/drop", value}}
+	}
+	return []operation{{"add", path + "/securityContext/capabilities/drop/-", netRaw}}
+}
+
+// mutate fills in the ingress host and the volume storage class, and takes NET_RAW from a pod. A request for the
+// ephemeral containers of a pod is one for a Pod too.
+func mutate(in request, storageClass string) (ops []operation) {
+	ns, obj := in.Namespace, in.Object
 	meta := fields(obj["metadata"])
 	spec := fields(obj["spec"])
 	switch obj["kind"] {
+	case "Pod":
+		return dropNetRaw(in.Operation, spec, fields(in.OldObject["spec"]))
 	case "Ingress":
 		prefix, _ := fields(meta["annotations"])[generateHost].(string)
-		if prefix == "" || prefix == "false" {
+		// One that is being deleted keeps its host: with another domain since, a new one changes the spec, which the
+		// policy then judges as a whole, and its finalizer could never be taken off.
+		if prefix == "" || prefix == "false" || meta["deletionTimestamp"] != nil {
 			return nil
 		}
 		if prefix == "true" {
@@ -75,7 +127,7 @@ func Serve() error {
 			return
 		}
 		res := &response{UID: in.Request.UID, Allowed: true}
-		if ops := mutate(in.Request.Namespace, in.Request.Object, storageClass); len(ops) > 0 {
+		if ops := mutate(*in.Request, storageClass); len(ops) > 0 {
 			patch, err := json.Marshal(ops)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)

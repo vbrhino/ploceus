@@ -1,6 +1,7 @@
 # What may be made in an environment with a person: every key there belongs to a pod, nobody from outside gets rights in
-# it, and the secret store gives only what the settings name. A closed environment stays as it is, and a Service or an
-# Ingress of any environment reaches no further than its environment. The API server itself refuses the rest.
+# it, and the secret store gives only what the settings name. A closed environment stays as it is, a Service or an
+# Ingress of any environment reaches no further than its environment, and no pod of one has NET_RAW. The API server
+# itself refuses the rest.
 
 # Holds nothing. The server asks here for what the policies refuse, before there is any environment to ask it in.
 apiVersion: v1
@@ -45,6 +46,32 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata: {name: ploceus-server, namespace: ploceus-probe-closed}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: probe-closed}
+subjects: [{kind: ServiceAccount, name: server, namespace: ploceus-system}]
+---
+# A third probe, for the policy on pods: here Pod Security lets a pod keep NET_RAW, so that the policy is the one to
+# refuse it. It is no environment, and nothing runs here: the quota, asked after the policy, lets no pod be made.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ploceus-probe-pods
+  annotations: {helm.sh/resource-policy: keep}
+  labels: {pod-security.kubernetes.io/enforce: baseline}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: none, namespace: ploceus-probe-pods}
+spec: {hard: {pods: "0"}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: probe-pods, namespace: ploceus-probe-pods}
+rules:
+  - {apiGroups: [""], resources: [pods], verbs: [create]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: ploceus-server, namespace: ploceus-probe-pods}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: probe-pods}
 subjects: [{kind: ServiceAccount, name: server, namespace: ploceus-system}]
 ---
 # A closed environment stays as it is: nothing is made or changed there, by whoever has rights from inside it. Deleting
@@ -294,3 +321,53 @@ spec:
   matchResources:
     namespaceSelector:
       matchLabels: {kubernetes.io/metadata.name: ploceus-probe}
+---
+# Raw packets, which NET_RAW gives, read and redirect the plain http of the pods beside one. Pod Security "baseline"
+# refuses who adds it, but lets every container keep it. The webhook writes the drop; this refuses a pod without it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: ploceus-pods}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [""], apiVersions: [v1], resources: [pods], operations: [CREATE]}
+      - {apiGroups: [""], apiVersions: [v1], resources: [pods/ephemeralcontainers], operations: [UPDATE]}
+  # A debug container that is there can't be changed, so one from before the rule must not stand in the way of the next.
+  variables:
+    - name: there
+      expression: >-
+        request.operation == "UPDATE" ? oldObject.spec.?ephemeralContainers.orValue([]).map(c, c.name) : []
+  validations:
+    - expression: >-
+        request.operation != "CREATE" || object.spec.containers.all(c, ("NET_RAW" in c.?securityContext.?capabilities.?drop.orValue([]) || "ALL" in c.?securityContext.?capabilities.?drop.orValue([]))
+        && c.?securityContext.?capabilities.?add.orValue([]).all(a, !(a.upperAscii() in ["NET_RAW", "CAP_NET_RAW", "ALL"])))
+      message: "a container in an environment has no NET_RAW: set securityContext.capabilities.drop: [NET_RAW] on every container, and add neither NET_RAW nor ALL"
+    - expression: >-
+        request.operation != "CREATE" || object.spec.?initContainers.orValue([]).all(c, ("NET_RAW" in c.?securityContext.?capabilities.?drop.orValue([]) || "ALL" in c.?securityContext.?capabilities.?drop.orValue([]))
+        && c.?securityContext.?capabilities.?add.orValue([]).all(a, !(a.upperAscii() in ["NET_RAW", "CAP_NET_RAW", "ALL"])))
+      message: "a container in an environment has no NET_RAW: set securityContext.capabilities.drop: [NET_RAW] on every container, and add neither NET_RAW nor ALL"
+    - expression: >-
+        object.spec.?ephemeralContainers.orValue([]).all(c, request.operation == "UPDATE" && c.name in variables.there || ("NET_RAW" in c.?securityContext.?capabilities.?drop.orValue([]) || "ALL" in c.?securityContext.?capabilities.?drop.orValue([]))
+        && c.?securityContext.?capabilities.?add.orValue([]).all(a, !(a.upperAscii() in ["NET_RAW", "CAP_NET_RAW", "ALL"])))
+      message: "a container in an environment has no NET_RAW: set securityContext.capabilities.drop: [NET_RAW] on every container, and add neither NET_RAW nor ALL"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-pods}
+spec:
+  policyName: ploceus-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions: [{key: ploceus.dev/env, operator: Exists}]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-pods-probe}
+spec:
+  policyName: ploceus-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: ploceus-probe-pods}
