@@ -111,47 +111,7 @@ The registry is asked over TLS. For one with a certificate of an authority of it
 
   Opening a cleaned environment during the upgrade can fail once: ask again.
 - An upgrade that was killed leaves a note that stops the next one. Delete it, which removes no object, and upgrade again: `kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)'`.
-- A Service that is already in an environment and reaches [further than it may](#how-far-a-service-reaches) stays as it is. As a cluster admin, this lists them:
-
-  ```bash
-  kubectl get services -A -o json |
-    jq -r --argjson ns "$(kubectl get namespaces -l ploceus.dev/env -o json | jq -c '[.items[].metadata.name]')" '.items[]
-      | select(IN(.metadata.namespace; $ns[]))
-      | select((.spec.externalIPs // [] | length) > 0 or (IN(.spec.type; "ClusterIP", "ExternalName") | not))
-      | "\(.metadata.namespace) \(.metadata.name) \(.spec.type) \(.spec.externalIPs // [] | join(","))"'
-  ```
-- A pod that is already in an environment keeps [`NET_RAW`](#what-a-pod-may-not-do) until it starts again; Ploceus restarts none. As a cluster admin, this lists them:
-
-  ```bash
-  kubectl get pods -A -o json |
-    jq -r --argjson ns "$(kubectl get namespaces -l ploceus.dev/env -o json | jq -c '[.items[].metadata.name]')" '.items[]
-      | select(IN(.metadata.namespace; $ns[]))
-      | select(IN(.status.phase; "Succeeded", "Failed") | not)
-      | select(any(.spec | .containers[], .initContainers[]?, .ephemeralContainers[]?;
-          (.securityContext.capabilities.drop // []) | any(. == "NET_RAW" or . == "ALL") | not))
-      | "\(.metadata.namespace) \(.metadata.name) \(.metadata.ownerReferences[0].kind // "-")"'
-  ```
-
-  The last column says what made the pod. One of a Deployment (`ReplicaSet`), StatefulSet or DaemonSet starts again with `kubectl -n <environment> rollout restart deployment/<name>`, or with its kind and name; a Job makes a new pod at its next run. One with `-` has no controller: delete it and make it again. Sleeping and waking an environment also gives its Deployments and StatefulSets new pods.
-- An Ingress that is already in an environment and that [the rule on hosts](#which-hosts-an-ingress-takes) would refuse stays as it is. As a cluster admin, with your `domain` for `dev.example`, this lists them:
-
-  ```bash
-  kubectl get ingresses -A -o json |
-    jq -r --arg d dev.example --argjson ns "$(kubectl get namespaces -l ploceus.dev/env -o json | jq -c '[.items[].metadata.name]')" '
-      def t: "traefik.ingress.kubernetes.io/";
-      .items[]
-      | select(IN(.metadata.namespace; $ns[]))
-      | "-\(.metadata.namespace).\($d)" as $end
-      | def own: . != null and endswith($end) and (rtrimstr($end) | test("^[a-z0-9-]+$"));
-        select(.spec.defaultBackend != null
-          or any(.spec.rules[]?; .host | own | not)
-          or any(.spec.tls[]?; (.hosts // [] | length) == 0 or any(.hosts[]?; own | not))
-          or any(.metadata.annotations // {} | to_entries[] | select(.key | startswith(t));
-            (.key == t + "router.entrypoints" and IN(.value; "web", "websecure", "web,websecure", "websecure,web")
-              or .key == t + "router.tls" and IN(.value; "true", "false")) | not)
-          or any(.spec.rules[]?.http.paths[]?; .path // "/" | test("^/[A-Za-z0-9._~/-]*$") | not))
-        | "\(.metadata.namespace) \(.metadata.name)"'
-  ```
+- What is already in an environment and that a rule would refuse now stays: a Service, an Ingress, a pod with `NET_RAW`. [`ploceus server check`](#what-is-in-the-way-of-an-address) names it.
 - Environments whose names can't be [told apart in addresses](#environments-of-a-person-and-a-team), one name ending on a dash and the other one, stay too, and each of such a pair can take addresses of the other. Deleting one of them solves it. This lists the pairs, the shorter name first:
 
   ```bash
@@ -161,6 +121,26 @@ The registry is asked over TLS. For one with a certificate of an authority of it
 - `storage.class` can't change after the installation.
 - Without `environments.infraChart` the chart is `oci://registry.local:5000/demo/demo-infra`, that of the local registry.
 - A server whose image didn't start stays stuck, also after a good upgrade: `kubectl -n ploceus-system delete pod server-0`.
+
+### What is in the way of an address
+
+A rule on what an environment may make leaves what was there before, and the rules say nothing about other namespaces. As a cluster admin, this names everything that keeps an address of the server from being safe:
+
+```bash
+ploceus server check                        # or: ploceus server check http://ui.dev.example
+```
+
+Without an address it takes `login.address` when that has a name for a host, else `http://ui.<domain><port>` of the server. The first line says which. Each further line is one object: its kind, namespace and name, why, and what to do. With anything named, or anything that couldn't be read, it ends with 1. It only reads: it restarts and deletes nothing.
+
+| It names | When |
+|---|---|
+| an Ingress, in any namespace | it has the host of the address, a name below it, a wildcard that covers it, a rule without a host or a `defaultBackend`. The one of the server, in `ploceus-system` to the Service `server`, is not named |
+| an Ingress or a Service of an environment | the rule on [hosts](#which-hosts-an-ingress-takes) or on [Services](#how-far-a-service-reaches) would refuse it now |
+| a pod of an environment | it has [`NET_RAW`](#what-a-pod-may-not-do). The line says how it starts again; sleeping and waking an environment also gives its Deployments and StatefulSets new pods |
+| a route of Traefik (`IngressRoute`, `IngressRouteTCP`) or of Gateway | in an environment every one. Elsewhere one that is on `web` or `websecure`, or doesn't say where, and isn't plainly for other hosts only |
+| the ClusterRole `admin`, which people have in their environments | it may write Endpoints, EndpointSlices or one of those routes |
+| Traefik | the arguments of its container have `allowExternalNameServices`: an `ExternalName` Service of an environment can then be the backend of a route |
+| an admission policy of Ploceus, or its binding | it isn't there or doesn't deny |
 
 ## Describe a repository
 
@@ -323,7 +303,7 @@ One that was there before stays. It can be deleted, and changed where the `spec`
 
 ## What a pod may not do
 
-No pod of an environment has `NET_RAW`, the capability for raw packets, with which one pod can read and redirect the plain http of others. Every new pod gets it added to `securityContext.capabilities.drop` of each container, init container and debug container (`kubectl debug`), whoever makes it, with or without a person. A pod that asks for it is refused, to cluster admins too. Tools that send or read raw packets, such as `tcpdump` or `arping`, don't work; `ping` can fail, depending on the image. A pod that was there before [keeps it until it starts again](#install-with-the-chart).
+No pod of an environment has `NET_RAW`, the capability for raw packets, with which one pod can read and redirect the plain http of others. Every new pod gets it added to `securityContext.capabilities.drop` of each container, init container and debug container (`kubectl debug`), whoever makes it, with or without a person. A pod that asks for it is refused, to cluster admins too. Tools that send or read raw packets, such as `tcpdump` or `arping`, don't work; `ping` can fail, depending on the image. A pod that was there before [keeps it until it starts again](#what-is-in-the-way-of-an-address).
 
 ## Work on your own machine
 

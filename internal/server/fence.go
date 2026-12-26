@@ -49,6 +49,15 @@ spec:
 `},
 }
 
+// Policies are the names of the admission policies that the server relies on.
+func Policies() []string {
+	names := make([]string, len(fences))
+	for i, f := range fences {
+		names[i] = f.policy
+	}
+	return names
+}
+
 // sources is the policy on External Secrets, which a cluster need not have.
 const sources = "ploceus-person-sources"
 

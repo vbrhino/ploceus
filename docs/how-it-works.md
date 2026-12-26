@@ -230,6 +230,8 @@ The ninth, `ploceus-ingresses`, holds where that one does, with two bindings of 
 
 The tenth, `ploceus-pods`, holds in every namespace with the label `ploceus.dev/env` too: a new pod, and a debug container that is added to one, [drops `NET_RAW`](guide.md#what-a-pod-may-not-do) or `ALL`, and adds neither. The webhook writes that drop first, for every container, init container and new debug container; the policy refuses what didn't pass it. Debug containers that are there are left alone, as the API server refuses any change of one. As the webhook fails closed, no pod of an environment is made while it is away; what runs goes on. The server asks for this one in `ploceus-probe-pods`, a namespace with Pod Security `baseline`, as `restricted` would refuse the pod first. Its quota of no pods is asked after the policy, so nothing can run there.
 
+`ploceus server check` reads, with the key of a cluster admin, whether these policies are there and deny, and what an address of the server can't live with: [what it names](guide.md#what-is-in-the-way-of-an-address). It says the rules of `ploceus-ingresses`, `ploceus-services` and `ploceus-pods` once more, in `internal/address`: a change of one of them goes there too.
+
 The webhook writes no host on an Ingress that is being deleted: after a change of the domain that would change its `spec`, which the policy would then judge as a whole, and its finalizer could never be taken off.
 
 A clean-up is the label `ploceus.dev/closed` with a value that the server writes and takes further, every five seconds: `cleaning`, then `settling`, then `clean`. Each step can be repeated, so a restart or a failed call changes nothing. The order:

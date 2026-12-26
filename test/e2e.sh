@@ -33,6 +33,7 @@ jobs   openid      5 alone
 jobs   switching   5 alone
 apps   room        5 alone
 server chart       4 alone
+server address     4 alone
 all    cleanup     2 last
 T
 }
@@ -2645,6 +2646,54 @@ chart() {
   # Entries first: an empty log would stay the same too.
   is "installing again keeps the log" "$([ "$log" != '[]' ] && [ "$(entries)" = "$log" ] && echo kept)" kept
   is "the check on network policies passes here" "$(./local/chart.sh test 2>&1 | grep -c '^closed')" 1
+}
+
+# What "server check" names: one of each, in namespaces of its own. Alone, as a route without a host would take the
+# requests of other groups. Leftovers of other groups can be named too, so only its own lines count.
+address() {
+  G=address
+  ahead=ahead-$R old=before-$R # not local: the trap reads them after the function
+  mine() { $P server check 2>/dev/null | grep -E " ($ahead|$old)/|^ClusterRole admin:" | sed 's/:.*//' | LC_ALL=C sort | tr '\n' ' '; }
+  trap 'kubectl delete clusterrole "e2e-endpoints-$R" --ignore-not-found >/dev/null; kubectl delete namespace "$ahead" "$old" --ignore-not-found --wait=false >/dev/null' EXIT
+  kubectl create namespace "$ahead" >/dev/null; kubectl create namespace "$old" >/dev/null
+  local backend='{"service":{"name":"web","port":{"number":80}}}' name host
+  # made <namespace> <name> <spec>
+  made() { echo "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"Ingress\",\"metadata\":{\"name\":\"$2\"},\"spec\":$3}" | kubectl -n "$1" create -f - >/dev/null; }
+  to() { echo "{\"rules\":[{${1:+\"host\":\"$1\",}\"http\":{\"paths\":[{\"path\":\"/\",\"pathType\":\"Prefix\",\"backend\":$backend}]}}]}"; }
+  for name in same=ui.ploceus.localhost 'wide=*.ploceus.localhost' below=a.ui.ploceus.localhost nohost= other=tools.invalid; do
+    host=${name#*=}; made "$ahead" "${name%%=*}" "$(to "$host")"
+  done
+  made "$ahead" fallback "{\"defaultBackend\":$backend}"
+  kubectl -n "$ahead" apply -f - >/dev/null <<'Y'
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata: {name: route}
+spec: {entryPoints: [web], routes: [{kind: Rule, match: "Host(`ui.ploceus.localhost`)", services: [{name: web, port: 80}]}]}
+Y
+  # From before the namespace is an environment: the policies let what is there stay.
+  made "$old" foreign "$(to older.invalid)"
+  kubectl -n "$old" create service nodeport open --tcp=80 >/dev/null
+  for _ in $(seq 30); do kubectl -n "$old" get serviceaccount default >/dev/null 2>&1 && break; sleep 1; done
+  kubectl -n "$old" run held --image=busybox:1.37 --overrides='{"spec":{"terminationGracePeriodSeconds":0}}' -- sleep 99999 >/dev/null
+  kubectl label namespace "$old" ploceus.dev/env=true >/dev/null
+  kubectl apply -f - >/dev/null <<Y
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: e2e-endpoints-$R, labels: {rbac.authorization.k8s.io/aggregate-to-admin: "true"}}
+rules: [{apiGroups: [""], resources: [endpoints], verbs: [create]}]
+Y
+  local want="ClusterRole admin Ingress $ahead/below Ingress $ahead/fallback Ingress $ahead/nohost Ingress $ahead/same Ingress $ahead/wide Ingress $old/foreign IngressRoute $ahead/route Pod $old/held Service $old/open "
+  # Catches: a kind that is read under another name, or a filter that the objects of a real cluster don't match.
+  until_is "each thing in the way is named" mine "$want"
+  $P server check >/dev/null 2>&1; is "and the check fails" $? 1
+  kubectl delete clusterrole "e2e-endpoints-$R" >/dev/null
+  kubectl -n "$ahead" delete ingress --all >/dev/null; kubectl -n "$ahead" delete ingressroutes.traefik.io route >/dev/null
+  kubectl -n "$old" delete ingress/foreign service/open pod/held >/dev/null
+  until_is "taken away, none of them is named" mine ""
+  # Catches: the dashboard of Traefik or the sign-in of the local cluster taken to be in the way.
+  is "what k3s and the local cluster bring is not in the way, and everything could be read" \
+    "$($P server check 2>&1 | grep -cE "(kube-system|ploceus-login|ploceus-system)/|^couldn't read|^ClusterRole admin")" 0
+  kubectl delete namespace "$ahead" "$old" >/dev/null # the last group counts what is left
 }
 
 # A full cluster asks for a node. No autoscaler runs here, so the request stays a pod that no node takes. The first in

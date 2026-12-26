@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/vbrhino/ploceus/internal/address"
 	"github.com/vbrhino/ploceus/internal/checkout"
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/deploy"
@@ -54,6 +55,7 @@ const usage = `ploceus <command> [args] [flags]
   ui [--addr 127.0.0.1:18090]           catalog and environments in the browser
       [--cluster]                       those of the server in the cluster, as far as it can do them; at 18091
   server invite <name>                  for cluster admins: a kubeconfig that opens the server, for 30 days
+  server check [address]                for cluster admins: what keeps an address of the server from coming on; only reads
   login [<address>] [--no-browser]      sign in to the server through the browser; kubectl then gets keys of an hour
       [--addr 127.0.0.1:18091]          where the browser reaches the page
   logout                                end that session, and the keys of all your machines
@@ -265,6 +267,8 @@ func dispatch(args []string, out io.Writer) error {
 		return laptop.Logout(out)
 	case "server invite":
 		return lifetime.Invite(out, arg(2))
+	case "server check":
+		return address.Check(out, arg(2), server.Policies())
 	case "mcp":
 		protocol := os.Stdout
 		os.Stdout = os.Stderr // a stray print must not break the protocol
