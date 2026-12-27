@@ -10,6 +10,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
+	"github.com/vbrhino/ploceus/internal/lease"
 )
 
 // cluster simulates nodes on which every started workload really uses memory, whatever it requested.
@@ -131,6 +132,49 @@ func TestWakeIsFairAndCareful(t *testing.T) {
 	}
 	if p := planWake(c.work, c.nodes, 1, start.Add(stuckAfter)); len(p.release) != 1 || p.release[0].Metadata.Namespace != "env1" {
 		t.Errorf("a stuck start must not block other environments: %+v", p.release)
+	}
+}
+
+// Catches: a round without a measurement taken for "nobody waits for room", which takes a standing request for a node
+// back and starts the minute of waiting again.
+func TestARoundWithoutMeasurementsIsBlind(t *testing.T) {
+	c := newCluster(1, 1)
+	if p := planWake(c.work, nil, 4, start); !p.blind {
+		t.Errorf("something queued and nothing measured: %+v", p)
+	}
+	if p := planWake(nil, nil, 4, start); p.blind {
+		t.Error("nothing queued:", p)
+	}
+	starts := newCluster(1, 0).work // only a workload that is already starting
+	starts[0].Metadata.Annotations = map[string]string{kube.WakingKey: start.Format(time.RFC3339), "meta.helm.sh/release-name": kube.InfraRelease}
+	if p := planWake(starts, nil, 4, start); p.blind {
+		t.Error("only a workload that already starts:", p)
+	}
+	// Every node is cordoned: that was measured, and it says there is no room.
+	if p := planWake(c.work, []node{{name: "none available", memTotal: 1, memUsed: 1, cpuTotal: 1, cpuUsed: 1}}, 4, start); p.blind || p.need == 0 {
+		t.Errorf("no node available: %+v", p)
+	}
+}
+
+// Catches: a round that ends in an error and starts nothing, and a standing request for a node taken back, because the
+// metrics API answers nothing or something that isn't JSON.
+func TestARoundWithoutMeasurementsStillStarts(t *testing.T) {
+	// A second queued workload of the same environment, so one of the two has to wait for its turn.
+	const api = `{"kind":"Deployment","metadata":{"name":"api","namespace":"env0","resourceVersion":"2","annotations":{"ploceus.dev/replicas":"1","ploceus.dev/wake-requested":"2030-01-01T09:00:00Z"}},
+		"spec":{"replicas":0,"template":{"spec":{"containers":[{"name":"c","resources":{"requests":{"memory":"600Mi"}}}]}}}}`
+	for name, c := range map[string]struct {
+		metrics, placeholder string // what the metrics call answers; the request for a node, idle or already asked for
+	}{
+		"the call fails":         {"echo metrics-server is starting >&2; exit 1", idle},
+		"not JSON":               {"echo metrics-server is starting", idle},
+		"not JSON, a node asked": {"echo metrics-server is starting", up},
+	} {
+		patches := fakeMetrics(t, c.metrics, "", queuedDB, api, c.placeholder)
+		err := Round(kube.Cluster{}, 4, start, lease.Sightings{}, waited(3, start))
+		got := strings.Join(patches(), "\n")
+		if err != nil || strings.Count(got, kube.WakingKey) != 1 || strings.Contains(got, "Deployment node-request") {
+			t.Errorf("%s: err %v, started %d, patched %q", name, err, strings.Count(got, kube.WakingKey), got)
+		}
 	}
 }
 

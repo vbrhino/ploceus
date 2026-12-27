@@ -67,11 +67,11 @@ A node autoscaler acts on a pod that can't be scheduled, and goes by requests. T
 - It asks after a minute without room, and only while nothing is starting.
 - The pod may not go to any node that exists, by their hostname labels, so only a new node can take it.
 - It requests what the first workload that waits needs, plus 1 GiB for what a fresh node already uses, divided by the 85% that the queue fills.
-- One request at a time, and it doesn't change while it stands. The waker takes it back when nobody waits for room, when a new node is measured, or when the cluster has `wake.maxNodes` nodes, ready or not, before it starts anything.
+- One request at a time, and it doesn't change while it stands. The waker takes it back when a measurement says nobody waits for room, when a new node is measured, or when the cluster has `wake.maxNodes` nodes, ready or not, before it starts anything.
 
 Its limits:
 
-- Without the metrics API it does nothing.
+- Without a measurement it asks for no node; a request that stands stays while something is queued.
 - A node that uses more than 1 GiB when it is new can be too small; then the waker asks for the next one.
 - The scheduler picks the node of a workload by requests, so it can still land on an old node.
 - Every node takes a minute of waiting, the time the autoscaler needs and the first measurement; several can take longer than the 15 minutes that `wake` waits.

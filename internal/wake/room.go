@@ -50,6 +50,11 @@ func maxNodes() (int, error) {
 func planRoom(now request, p wakePlan, waited time.Duration, hosts []string, measured []node, most int) request {
 	joined := func(n node) bool { return n.host != "" && !slices.Contains(now.excluded, n.host) }
 	switch {
+	case p.blind: // a round that measured nothing knows no room: it asks for none and keeps what stands, unless the cluster is full
+		if now.up && len(hosts) >= most {
+			return request{}
+		}
+		return now
 	case p.need == 0:
 		return request{}
 	case now.up && (slices.ContainsFunc(measured, joined) || len(hosts) >= most):
@@ -65,6 +70,7 @@ func planRoom(now request, p wakePlan, waited time.Duration, hosts []string, mea
 // next is planRoom with the time that has passed.
 func (r *NodeRequest) next(now request, p wakePlan, at time.Time, hosts []string, measured []node) request {
 	switch {
+	case p.blind: // a round without a measurement neither starts the minute of waiting nor forgets it
 	case p.need == 0:
 		r.since = time.Time{}
 		return planRoom(now, p, 0, hosts, measured, r.Max)

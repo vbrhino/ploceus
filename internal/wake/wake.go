@@ -117,6 +117,7 @@ type wakePlan struct {
 	full     string            // the message of those that wait for room
 	need     float64           // MiB that the first of them needs; 0 when nobody waits for room
 	starting bool              // a start still goes on, and may free memory when it ends
+	blind    bool              // nothing was measured, so nobody knows whether a node has room
 }
 
 // planWake decides what may start now. Environments are served in the order they asked; without measurements only one
@@ -170,6 +171,8 @@ func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakeP
 			}
 		}
 	}
+	// With nothing queued there is no reason to ask for a node at all, measured or not.
+	p.blind = len(nodes) == 0 && len(queue) > 0
 	order := slices.Sorted(maps.Keys(queue))
 	slices.SortStableFunc(order, func(a, b string) int { return strings.Compare(since[a], since[b]) })
 	// Once the first in line has to wait for room (p.full), nobody overtakes.
@@ -226,8 +229,8 @@ func stopping(w kube.Workload, now time.Time) bool {
 	return w.Replicas() == 0 && !lease.Empty(w) && now.Sub(queued).Abs() < stuckAfter
 }
 
-// readNodes returns measured use per schedulable node, or nothing when the cluster has no metrics, and the hostname of
-// every node, whatever its state.
+// readNodes returns measured use per schedulable node, or nothing when the cluster has no metrics or answers something
+// else, and the hostname of every node, whatever its state.
 func readNodes(k kube.Cluster) ([]node, []string, error) {
 	var l struct {
 		Items []struct {
@@ -262,7 +265,7 @@ func readNodes(k kube.Cluster) ([]node, []string, error) {
 		}
 	}
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return nil, nil, err
+		return nil, hosts, nil //nolint:nilerr // metrics that answer something unreadable are no metrics: then one workload starts at a time
 	}
 	usage := map[string]map[string]string{}
 	for _, i := range m.Items {

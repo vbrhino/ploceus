@@ -17,7 +17,8 @@ import (
 )
 
 // Catches: a node asked for while something starts, before a minute or beyond the maximum; a request dropped before the
-// new node is measured or because no node is available, and one kept after it, or when nobody waits.
+// new node is measured or because no node is available, and one kept after it, or when nobody waits; and a round that
+// measured nothing, which takes a standing request back or makes a new one.
 func TestPlanRoom(t *testing.T) {
 	full := wakePlan{need: 600}
 	hosts := []string{"a", "b"}
@@ -44,6 +45,10 @@ func TestPlanRoom(t *testing.T) {
 		"no node is available":              {standing, full, roomWait, hosts, []node{{name: "none available"}}, 3, standing},
 		"the new node is measured":          {standing, full, roomWait, []string{"a", "b", "c"}, []node{{name: "c", host: "c"}}, 3, off},
 		"the maximum is lowered to what is": {standing, full, roomWait, hosts, old, 2, off},
+		"blind, it stands":                  {standing, wakePlan{blind: true}, 0, hosts, nil, 3, standing},
+		"blind, at the maximum":             {standing, wakePlan{blind: true}, 0, hosts, nil, 2, off},
+		"blind, none stands":                {off, wakePlan{blind: true}, roomWait, hosts, nil, 3, off},
+		"blind, nothing queued":             {standing, wakePlan{}, roomWait, hosts, nil, 3, off},
 	} {
 		if got := planRoom(c.now, c.p, c.waited, c.hosts, c.seen, c.most); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %+v", name, got)
@@ -67,6 +72,48 @@ func TestTheMinuteStartsAgain(t *testing.T) {
 	up(request{}, full, 122)
 	if r.next(asked, full, at(130), []string{"a", "b"}, []node{{host: "b"}}).up || up(request{}, full, 131).up {
 		t.Error("asked at once after a request was taken back")
+	}
+}
+
+// Catches: a minute of waiting that a round without a measurement starts, or forgets, so that with a metrics API that
+// comes and goes no node is ever asked for; and a minute that outlives a request taken back.
+func TestBlindRoundsNeitherStartNorForgetTheMinute(t *testing.T) {
+	at := func(s int) time.Time { return start.Add(time.Duration(s) * time.Second) }
+	hosts, full, blind, stands := []string{"a"}, wakePlan{need: 600}, wakePlan{blind: true}, request{up: true, mib: 1911, excluded: []string{"a"}}
+	// The very first round measures nothing: no node is asked for, and the minute of waiting doesn't start.
+	r := &NodeRequest{Max: 5}
+	if got := r.next(request{}, blind, at(0), hosts, nil); got.up || !r.since.IsZero() {
+		t.Errorf("a blind first round: %+v, since %v", got, r.since)
+	}
+	// A blind round in the middle of a minute without room: the minute goes on.
+	r = &NodeRequest{Max: 5}
+	r.next(request{}, full, at(0), hosts, nil)
+	if r.next(request{}, blind, at(30), hosts, nil).up {
+		t.Error("a node asked for in a blind round")
+	}
+	if !r.next(request{}, full, at(60), hosts, nil).up {
+		t.Error("not asked at 60 s, although a blind round came in between")
+	}
+	// A blind round once the minute of waiting has passed: it asks for nothing, and remembers the minute.
+	r = &NodeRequest{Max: 5}
+	r.next(request{}, full, at(0), hosts, nil)
+	if r.next(request{}, blind, at(60), hosts, nil).up {
+		t.Error("a node asked for by a blind round")
+	}
+	if !r.next(request{}, full, at(61), hosts, nil).up {
+		t.Error("not asked at 61 s, after a blind round at 60 s")
+	}
+	// What a measured round of "nobody waits for room" took back isn't undone by a blind round.
+	r = &NodeRequest{Max: 5}
+	r.next(request{}, full, at(0), hosts, nil)
+	r.next(request{}, wakePlan{}, at(30), hosts, nil)
+	if r.next(request{}, full, at(60), hosts, nil).up {
+		t.Error("asked at 60 s, after nobody waited for room at 30 s")
+	}
+	// A blind round that takes a standing request back starts the minute again.
+	r = &NodeRequest{Max: 1, since: at(-120)}
+	if got := r.next(stands, blind, at(0), hosts, nil); got.up || !r.since.IsZero() {
+		t.Errorf("blind with the maximum of nodes there: %+v, since %v", got, r.since)
 	}
 }
 
@@ -143,6 +190,13 @@ const (
 // isn't ready. patched does what the fake answers to a patch; patches gives what was asked, in order.
 func fake(t *testing.T, used int, patched string, workloads ...string) (patches func() []string) {
 	t.Helper()
+	metrics := fmt.Sprintf(`{"items":[{"metadata":{"name":"b"},"usage":{"memory":"%dMi","cpu":"1"}}]}`, used)
+	return fakeMetrics(t, "echo '"+metrics+"'", patched, workloads...)
+}
+
+// fakeMetrics is that cluster, but its metrics call runs the shell code answer instead of answering measured use.
+func fakeMetrics(t *testing.T, answer, patched string, workloads ...string) (patches func() []string) {
+	t.Helper()
 	dir := t.TempDir()
 	write := func(name, content string) {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
@@ -154,8 +208,7 @@ func fake(t *testing.T, used int, patched string, workloads ...string) (patches 
 	write("nodes", `{"items":[
 		{"metadata":{"name":"b","labels":{"kubernetes.io/hostname":"host-b"}},"status":{"allocatable":{"memory":"1000Mi","cpu":"4"},"conditions":[{"type":"Ready","status":"True"}]}},
 		{"metadata":{"name":"a"},"status":{"allocatable":{"memory":"1000Mi","cpu":"4"},"conditions":[{"type":"Ready","status":"False"}]}}]}`)
-	write("metrics", fmt.Sprintf(`{"items":[{"metadata":{"name":"b"},"usage":{"memory":"%dMi","cpu":"1"}}]}`, used))
-	write("kubectl", "#!/bin/sh\nd='"+dir+"'\ncase \"$*\" in\n*' namespaces '*) cat $d/environments;;\n*deployments,statefulsets*) cat $d/workloads;;\n*'--raw '*) cat $d/metrics;;\n*' nodes') cat $d/nodes;;\n*' patch '*) echo \"$*\" >> $d/patches; "+patched+";;\n*) echo unknown call >&2; exit 1;;\nesac\n")
+	write("kubectl", "#!/bin/sh\nd='"+dir+"'\ncase \"$*\" in\n*' namespaces '*) cat $d/environments;;\n*deployments,statefulsets*) cat $d/workloads;;\n*'--raw '*) "+answer+";;\n*' nodes') cat $d/nodes;;\n*' patch '*) echo \"$*\" >> $d/patches; "+patched+";;\n*) echo unknown call >&2; exit 1;;\nesac\n")
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	return func() []string {
 		raw, _ := os.ReadFile(filepath.Join(dir, "patches"))
