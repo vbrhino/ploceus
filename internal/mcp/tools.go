@@ -52,10 +52,12 @@ type repository struct {
 type checkAnswer struct {
 	Valid  bool      `json:"valid"`
 	Issues []outside `json:"issues"`
+	More   int       `json:"more" doc:"problems left out; ploceus check shows all of them"`
 }
 
 type environmentsAnswer struct {
 	Environments []environment `json:"environments"`
+	More         int           `json:"more" doc:"environments left out; ploceus env list shows all of them"`
 }
 
 type environment struct {
@@ -70,6 +72,7 @@ type statusAnswer struct {
 	Infra        infra      `json:"infra"`
 	Repositories []deployed `json:"repositories"`
 	Workloads    []workload `json:"workloads"`
+	More         int        `json:"more" doc:"entries of the two lists left out; ploceus status shows all but the jobs, kubectl get jobs -n <namespace> shows those, with KUBECONFIG set to the file of ploceus env create or the one ploceus login prints"`
 }
 
 type infra struct {
@@ -156,8 +159,8 @@ func (s *server) allTools() []tool {
 		define("deploy", "Build a checkout and roll it out. Answers at once with an id; use follow. Runs the commands in its ploceus.yaml on this machine", renewed, s.deploy),
 		defineWaiting("follow", "Wait for a deploy: answers when it ends, or after wait seconds with the new output", reads, s.follow),
 		define("cancel", "End a deploy after the step it is in. What it already applied stays", stops, s.cancel),
-		define("restart", "Restart a workload", renewed, restart),
-		define("wake", "Queue what sleeps in an environment to start; status shows the progress", adds, wakeUp),
+		define("restart", "Restart a workload. This counts as use: idle time starts again and an announced deletion is called off", renewed, restart),
+		define("wake", "Queue what sleeps in an environment to start; status shows the progress. This counts as use: idle time starts again and an announced deletion is called off", adds, wakeUp),
 		define("sleep", "Stop everything in an environment. Volumes stay; wake brings it back", stops, sleep),
 	}
 }
@@ -206,6 +209,7 @@ func check(in inDir) (checkAnswer, error) {
 	for _, i := range issues {
 		a.Issues = append(a.Issues, short(i))
 	}
+	a.Issues, a.More = first(a.Issues)
 	return a, err
 }
 
@@ -223,6 +227,7 @@ func environments(nothing) (environmentsAnswer, error) {
 	for _, e := range all {
 		a.Environments = append(a.Environments, environment{e.Name, e.Owner, e.Persistent, e.DeleteAt, e.CantExpire})
 	}
+	a.Environments, a.More = first(a.Environments)
 	return a, err
 }
 
@@ -246,6 +251,11 @@ func status(in inEnvironment) (statusAnswer, error) {
 			a.Workloads = append(a.Workloads, workload{w.Name, w.Kind, state, w.Ready, w.Wanted, w.Repo, w.URL, short(detail)})
 		}
 	}
+	// Each list is cut on its own, after the sort, so that the same entries come in every answer; view.Read has the
+	// workloads in name order.
+	repos, moreRepos := first(a.Repositories)
+	works, moreWorks := first(a.Workloads)
+	a.Repositories, a.Workloads, a.More = repos, works, moreRepos+moreWorks
 	return a, nil
 }
 

@@ -402,7 +402,7 @@ Leave out the command and name a file:
 
 ## One address for a team
 
-The same UI also runs in the cluster, as the server. It shows the environments that you [may see](#who-may-do-what), their services, logs and YAML, and can put to sleep, wake, restart and call off a deletion. It makes, keeps and deletes environments too (what it makes belongs to [a person and a team](#environments-of-a-person-and-a-team)), and [deploys and removes repositories](#deploy-from-the-server) of its catalog.
+The same UI also runs in the cluster, as the server. It shows the environments that you [may see](#who-may-do-what), their services, logs and YAML, and can put to sleep, wake, restart and call off a deletion. It makes, keeps and deletes environments too (what it makes belongs to [a person and a team](#environments-of-a-person-and-a-team)), and [deploys and removes repositories](#deploy-from-the-server) of its catalog. The page asks the server again every three seconds. When no good answer comes, it keeps what it drew and says in the bar how old that is. When the server doesn't answer as the page opens, it says so and has a button "Try again".
 
 > **Who may do what goes by [teams](#who-may-do-what).** Whoever may change an environment can run there what the catalog [gives its team](#repositories-for-the-server), is admin of what it runs and can read its source: approve only people you trust with that.
 
@@ -1226,6 +1226,10 @@ wake: {maxNodes: 5}   # all nodes count, those of the control plane and those th
 | `deploy` | the files of a checkout as they are now, or a branch or commit with `ref`; `HEAD` is the last commit |
 | `follow`, `cancel` | `deploy` answers at once with an id; `follow` gives what is new and how it ended, `cancel` stops it after the step it is in |
 | `restart`, `wake`, `sleep` | what the commands do |
+
+- A list of `status`, `environments` or `check` holds at most 50 entries, and `more` says how many are left out. `ploceus status`, `ploceus env list` and `ploceus check` show the rest.
+- `ploceus status` leaves out jobs: `kubectl get jobs -n <namespace>` shows those, with `KUBECONFIG` set to the [key of the environment](#with-which-key).
+- `wake` and `restart` count as use: the idle time of the environment starts again and an announced deletion is called off.
 
 With `"args": ["mcp", "--read-only"]` an agent can look and change nothing: `deploy`, `follow`, `cancel`, `restart`, `wake` and `sleep` aren't offered, and are refused when it calls them. Each tool also says whether it only reads, so a client can ask you before it calls one that changes something. The limit holds for this server only: an agent with a shell can still run `ploceus` or `kubectl`.
 

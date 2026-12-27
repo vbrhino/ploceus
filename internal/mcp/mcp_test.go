@@ -166,7 +166,7 @@ type reply struct {
 	ID     any
 	Result struct {
 		Tools []struct {
-			Name                      string
+			Name, Description         string
 			InputSchema, OutputSchema map[string]any
 			Annotations               map[string]bool
 		}
@@ -752,6 +752,31 @@ func TestAChangeReachesTheCluster(t *testing.T) {
 	}
 }
 
+// Catches: wake or restart that no longer counts as use, and a description that stops saying what an agent would
+// otherwise have to guess: that the environment stays awake longer and its announced deletion is off.
+func TestTheToolsThatUseAnEnvironmentSaySo(t *testing.T) {
+	calls := cluster(t)
+	c := connect(t, false)
+	c.send(`{"jsonrpc":"2.0","id":"l","method":"tools/list"}`)
+	says := map[string]string{}
+	for _, tool := range c.read().Result.Tools {
+		says[tool.Name] = tool.Description
+	}
+	for _, name := range []string{"wake", "restart"} {
+		before := strings.Count(calls(), "patch configmap ploceus-activity")
+		arguments := examples()[name][0]
+		if r := c.call(name, arguments); r.Result.IsError {
+			t.Fatalf("%s %s: %+v", name, arguments, r)
+		}
+		if strings.Count(calls(), "patch configmap ploceus-activity") == before {
+			t.Errorf("%s left the record of use alone: %s", name, calls())
+		}
+		if !strings.Contains(says[name], "counts as use") || !strings.Contains(says[name], "deletion") {
+			t.Errorf("%s says: %q", name, says[name])
+		}
+	}
+}
+
 // Catches: events of other workloads in the answer, and the oldest first.
 func TestEventsOfAWorkloadComeNewestFirst(t *testing.T) {
 	cluster(t)
@@ -834,6 +859,76 @@ func TestALongAnswerIsCut(t *testing.T) {
 	if len(a.Repositories) != maxItems || a.More != 1 || len(a.Repositories[0].Description) > 303 || !strings.HasSuffix(string(a.Repositories[0].Description), "é...") {
 		t.Errorf("%d repositories, %d more, %q", len(a.Repositories), a.More, a.Repositories[0].Description)
 	}
+}
+
+// Catches: a list that is cut but answers as though it were whole, and a cut that keeps whatever came first this time
+// instead of the same entries.
+func TestEveryListSaysHowManyItLeavesOut(t *testing.T) {
+	cluster(t)
+	c := connect(t, false)
+	// 57 of everything. The workloads arrive in another order than the one they are kept in; the environments keep the
+	// order the cluster gave them.
+	var workloads, repos, namespaces, problems []string
+	for n := 56; n >= 0; n-- {
+		name := fmt.Sprintf("w%02d", n)
+		workloads = append(workloads, `{"kind":"Deployment","metadata":{"name":`+mustJSON(name)+`,"annotations":{}},"spec":{"replicas":1},"status":{}}`)
+		repos = append(repos, `"`+name+`":`+mustJSON(`{"commit":"c1","ref":"main","resources":["deployment.apps/`+name+`"]}`))
+		namespaces = append(namespaces, `{"metadata":{"name":`+mustJSON(fmt.Sprintf("e%02d", n))+`,"labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice"}}}`)
+	}
+	for n := 1; n <= maxItems+7; n++ {
+		problems = append(problems, fmt.Sprint(n))
+	}
+	put(t, "all", `{"items":[`+strings.Join(workloads, ",")+`,
+		{"kind":"ConfigMap","metadata":{"name":"ploceus-repos"},"data":{`+strings.Join(repos, ",")+`}}]}`)
+	put(t, "namespaces", `{"items":[`+strings.Join(namespaces, ",")+`]}`)
+	// What is wrong with a ploceus.yaml comes sorted, so no file can be right in its first 50 problems and wrong only
+	// after them: 57 of them stay 57 reasons not to deploy, and 50 of them come in the answer.
+	put(t, "many/ploceus.yaml", "name: many\ndeploy: ["+strings.Join(problems, ", ")+"]\n")
+
+	if a := data[statusAnswer](c, "status", `{"namespace":"alpha"}`); len(a.Workloads) != maxItems || len(a.Repositories) != maxItems || a.More != 14 {
+		t.Errorf("status: %d workloads, %d repositories, %d more", len(a.Workloads), len(a.Repositories), a.More)
+	} else if got := a.Workloads[0].Name + " " + a.Workloads[maxItems-1].Name + " " + a.Repositories[0].Name + " " + a.Repositories[maxItems-1].Name; got != "w00 w49 w00 w49" {
+		t.Errorf("status kept %s", got)
+	}
+	if a := data[environmentsAnswer](c, "environments", `{}`); len(a.Environments) != maxItems || a.More != 7 {
+		t.Errorf("environments: %d kept, %d more", len(a.Environments), a.More)
+	} else if got := a.Environments[0].Name + " " + a.Environments[maxItems-1].Name; got != "e56 e07" {
+		t.Errorf("environments kept %s", got)
+	}
+	// Every problem stays a reason not to deploy, also one that isn't shown.
+	if a := data[checkAnswer](c, "check", `{"dir":"`+os.Getenv("PLOCEUS_HOME")+`/many"}`); a.Valid || len(a.Issues) != maxItems || a.More != 7 {
+		t.Errorf("check: valid %v, %d problems, %d more", a.Valid, len(a.Issues), a.More)
+	}
+	put(t, "one/ploceus.yaml", "name: one\ndeploy: [1]\n")
+	if a := data[checkAnswer](c, "check", `{"dir":"`+os.Getenv("PLOCEUS_HOME")+`/one"}`); a.Valid || len(a.Issues) != 1 || a.More != 0 {
+		t.Errorf("check of one problem: valid %v, %d problems, %d more", a.Valid, len(a.Issues), a.More)
+	}
+}
+
+// Catches: a failed job beyond the cut, and an agent sent to a command that lists no jobs.
+func TestACutStatusSaysWhatShowsTheJobs(t *testing.T) {
+	cluster(t)
+	var items []string
+	for n := range maxItems {
+		items = append(items, `{"kind":"Deployment","metadata":{"name":`+mustJSON(fmt.Sprintf("a%02d", n))+`},"spec":{"replicas":1},"status":{}}`)
+	}
+	items = append(items, `{"kind":"Job","metadata":{"name":"z-migrate"},"status":{"conditions":[{"type":"Failed","status":"True"}]}}`)
+	put(t, "all", `{"items":[`+strings.Join(items, ",")+`]}`)
+	c := connect(t, false)
+	if a := data[statusAnswer](c, "status", `{"namespace":"alpha"}`); len(a.Workloads) != maxItems || a.More != 1 {
+		t.Errorf("status: %d workloads, %d more", len(a.Workloads), a.More)
+	}
+	c.send(`{"jsonrpc":"2.0","id":"l","method":"tools/list"}`)
+	for _, tool := range c.read().Result.Tools {
+		if tool.Name != "status" {
+			continue
+		}
+		if says := mustJSON(tool.OutputSchema); !strings.Contains(says, "all but the jobs") || !strings.Contains(says, "kubectl get jobs -n") {
+			t.Errorf("status says: %s", says)
+		}
+		return
+	}
+	t.Error("no status tool")
 }
 
 // Catches: a replaced service told as asleep, or what sleeps or waits told as starting or running.

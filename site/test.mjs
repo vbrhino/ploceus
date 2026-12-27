@@ -561,25 +561,32 @@ assert.deepEqual([q.sent[0], !!q.find("No")], ["environments", false]);
 
 // Catches: a poll that asks without a session while the sign-in is still on its way, and puts the page back to signing
 // in, or one that goes on asking once the page asks to sign in.
-const boot = async (search, key) => {
+const boot = async (search, key, answers = {}) => {
   let release, tick, drawn = 0;
   const held = new Promise(r => { release = r; });
-  const v = await visit(search, { key, held });
+  const v = await visit(search, { key, held, answer: answers });
   const nodes = v.page.$, settle = () => new Promise(r => setTimeout(r, 5));
-  let lists = 0;
-  Object.assign(v.page, { document: { hidden: false, querySelector: () => v.nav }, $: id => id === "menu" ? null : Object.assign(nodes(id), { childNodes: [] }),
-    route: () => ({ page: "" }), last: () => undefined, requests: async () => { lists++; }, emptyPage: () => drawn++, namespacePage() {}, history: { replaceState() {} }, window: {}, drawTree() {}, detail() {}, drawEnvironments() {},
+  let lists = 0, at = Date.now(); // the page's own clock, so that a check can say how old what it drew is
+  const clock = class extends Date {
+    constructor(...once) { super(...(once.length ? once : [at])); }
+    static now() { return at; }
+  };
+  Object.assign(v.page, { Date: clock, document: { hidden: false, querySelector: () => v.nav }, $: id => id === "menu" ? null : Object.defineProperty(nodes(id), "childNodes", { get() { return this.children; }, configurable: true }),
+    route: () => ({ page: "" }), last: () => undefined, requests: async () => { lists++; }, emptyPage: () => { drawn++; nodes("app").replaceChildren("the page of environments"); }, namespacePage() {}, history: { replaceState() {} }, window: {}, drawTree() {}, detail() {}, drawEnvironments() {},
     setInterval: f => { tick = f; } });
-  vm.runInContext(piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar') + piece("window.onhashchange", "async function start()") + app.slice(app.indexOf("async function start()")), v.page);
+  vm.runInContext(piece("function ago(", "function route(") + piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar') + piece("window.onhashchange", "function noServer(") + app.slice(app.indexOf("function noServer(")), v.page);
   await settle();
-  return { v, release: async () => { release(); await settle(); }, tick: async () => { tick(); await settle(); }, drawn: () => drawn, lists: () => lists };
+  const line = () => v.nodes.stale;
+  return { v, answers, release: async () => { release(); await settle(); }, tick: async () => { tick(); await settle(); }, drawn: () => drawn, lists: () => lists, later: ms => { at += ms; },
+    line: () => line(), shown: () => !!line() && !line().hidden };
 };
 let b = await boot("?code=c&state=s", "k");
 await b.tick();
 await b.release();
 assert.deepEqual([!!b.v.page.state.signedOut, b.drawn(), b.v.local.get("session")], [false, 1, "new"]);
+const asksOn = b.v.sent.length;
 await b.tick();
-assert.equal(b.drawn(), 1 + 1, "the page doesn't go on asking"); // or the check above proves nothing
+assert(b.v.sent.length > asksOn, "the page doesn't go on asking"); // or the check above proves nothing
 // Catches: a page that never asks who waits, so no admin sees a request.
 assert.equal(b.lists(), 2, "who waits isn't asked");
 // Catches: the poll or a change of the address asking for environments while the page waits for approval.
@@ -593,6 +600,88 @@ b = await boot("", undefined);
 const asked_ = b.v.sent.length;
 await b.tick();
 assert.equal(b.v.sent.length, asked_, "asks while nobody is signed in");
+// Catches: a page that stays empty when the server doesn't answer, and a poll that then draws the page of a laptop.
+b = await boot("?code=c&state=s", "k", { place: new Error("no answer from http://ui.ploceus.localhost:18088") });
+assert.deepEqual(b.v.sent.map(s => s[0]), ["/api/place"], "the page asked more than place");
+assert(b.v.said().includes("The server doesn't answer|no answer from http://ui.ploceus.localhost:18088|Try again"), b.v.said());
+const askedWithNoServer = b.v.sent.length;
+await b.tick();
+assert.deepEqual([b.v.sent.length, b.drawn()], [askedWithNoServer, 0], "a poll goes on while the server doesn't answer");
+// Catches: "Try again" that asks nothing, and a page that stacks up while the server still doesn't answer.
+const again = b.v.nodes.app.children[0].children[0].children.at(-1);
+assert.equal(again.textContent, "Try again");
+again.onclick();
+await b.tick();
+assert.deepEqual(b.v.sent.map(s => s[0]), ["/api/place", "/api/place"], b.v.sent.map(s => s[0]).join());
+assert.equal(b.v.nodes.app.children.length, 1, "the page is drawn over the old one");
+// Catches: a page that still says the server doesn't answer once it does: the sign-in goes on, and the polls with it.
+delete b.answers.place; // the server answers
+again.onclick(); // the sign-in is on its way: what it asks next waits for the provider
+await b.tick();
+assert.deepEqual(b.v.sent.map(s => s[0]), ["/api/place", "/api/place", "/api/place", "/api/session"], b.v.sent.map(s => s[0]).join());
+await b.release();
+assert.deepEqual([b.drawn(), b.v.local.get("session")], [1, "new"], "the page doesn't go on signing in");
+// Catches: a first visit that keeps saying the server doesn't answer, as there is no environment to draw over it.
+assert(b.v.said().includes("the page of environments") && !b.v.said().includes("answer"), b.v.said());
+const askedAgain = b.v.sent.length;
+await b.tick();
+assert(b.v.sent.length > askedAgain, "no poll goes on once the server answered");
+// Catches: a line in the bar that a screen reader never hears, or one that stands there before the page has a word from the server.
+const inBar = read("../internal/ui/static/index.html").match(/<p id="stale"[^>]*>/)?.[0] || "";
+assert(inBar.includes('role="status"') && inBar.includes("hidden"), `the line in the bar: ${inBar}`);
+// Catches: old statuses that look new when the server stops answering, and a bar that still says so once it answers.
+b = await boot("?code=c&state=s", "k");
+await b.tick();
+await b.release();
+assert.equal(b.drawn(), 1);
+b.later(5 * 60e3); // five minutes of polls that are answered
+await b.tick();
+assert.equal(b.shown(), false, "the bar speaks after a poll that was answered");
+b.later(5 * 60e3); // and then the server stops answering
+b.answers.environments = new Error("no answer");
+await b.tick();
+assert.equal(b.shown(), true, "the bar says nothing when the server gives no answer");
+assert.equal(b.line().textContent, "No answer from the server: this is from 5 minutes ago.");
+assert(b.v.said().includes("the page of environments"), "a poll that gets no answer takes the page away");
+b.later(5 * 60e3);
+await b.tick();
+assert.equal(b.line().textContent, "No answer from the server: this is from 10 minutes ago.", "the bar stops at one poll that gets no answer");
+delete b.answers.environments;
+await b.tick();
+assert.equal(b.shown(), false, "the bar says it is stale after the server answered again");
+b.answers.environments = [403, "the people can't be read"]; // an answer: the server is there and said no
+await b.tick();
+assert.equal(b.shown(), false, "the bar speaks of an answer that came with a status");
+// Catches: a server that is away behind what answers for it, whose old statuses then look new.
+for (const status of [500, 502, 503]) {
+  delete b.answers.environments;
+  await b.tick();
+  b.later(5 * 60e3);
+  b.answers.environments = [status, "no pod"];
+  await b.tick();
+  assert.equal(b.shown(), true, `the bar says nothing on a ${status}`);
+  b.answers.environments = [403, "no"]; // nothing new is drawn by it
+  b.later(5 * 60e3);
+  await b.tick();
+  assert.equal(b.shown(), true, `a 403 after a ${status} takes the line away`);
+  b.answers.environments = new Error("no answer");
+  await b.tick();
+  assert.equal(b.line().textContent, "No answer from the server: this is from 10 minutes ago.", `after a ${status}`);
+}
+// Catches: the bar talking over the page of who waits, or of who is signed out.
+b.answers.environments = new Error("no answer");
+await b.tick();
+assert.equal(b.shown(), true, "the bar goes quiet while the server gives no answer");
+b.v.page.waitingPage();
+assert.equal(b.shown(), false, "the bar speaks on the page of who waits");
+b.v.page.state.waiting = false;
+await b.tick();
+assert.equal(b.shown(), true, "the bar stops speaking for good");
+const onItsWay = b.tick(); // a poll that fails only after the page asks to sign in
+b.v.page.signedOut("");
+assert.equal(b.shown(), false, "the bar speaks on the page of who is signed out");
+await onItsWay;
+assert.equal(b.shown(), false, "a poll that was on its way speaks on the page of who is signed out");
 
 // Catches: one 503 leaving the page without the name and "Sign out", a page that doesn't say that it waits, one that asks
 // anything else meanwhile, and one that needs a new sign-in or keeps the waiting text after the approval. The three zones

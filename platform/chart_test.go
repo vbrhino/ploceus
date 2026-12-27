@@ -162,7 +162,23 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"a login that is no name":              {[]string{"--set", "registry.login=a/b"}, `registry[./]login`},
 		"domain with scheme":                   {[]string{"--set", "domain=https://ploceus.localhost"}, `\bdomain\b`},
 		"port without colon":                   {[]string{"--set-string", "port=80"}, `\bport\b`},
+		"a port of nothing":                    {[]string{"--set-string", "port=:0"}, `\bport\b`},
+		"a port above the last":                {[]string{"--set-string", "port=:65536"}, `\bport\b`},
 		"no storage class":                     {[]string{"--set", "storage.class="}, `storage[./]class`},
+		"a provisioner with an underscore":     {[]string{"--set", "storage.provisioner=local_path"}, `storage[./]provisioner`},
+		"a provisioner with too many names":    {[]string{"--set", "storage.provisioner=a/b/c"}, `storage[./]provisioner`},
+		"a Secret name that is no name":        {[]string{"--set", "certificates.webhook.secret=Webhook_TLS"}, `certificates[./]webhook[./]secret`},
+		"a Secret name with a path":            {[]string{"--set", "certificates.builder.secret=a/b"}, `certificates[./]builder[./]secret`},
+		"a Secret name that is too long":       {[]string{"--set-string", "certificates.webhook.secret=" + strings.Repeat("a", 254)}, `certificates[./]webhook[./]secret`},
+		"a provisioner with an empty label":    {[]string{"--set", "storage.provisioner=a..b/c"}, `storage[./]provisioner`},
+		"a label that begins with a dash":      {[]string{"--set", "storage.provisioner=a.-b/c"}, `storage[./]provisioner`},
+		"a provisioner name too long":          {[]string{"--set-string", "storage.provisioner=" + strings.Repeat("a", 64)}, `storage[./]provisioner`},
+		"a name too long after a domain":       {[]string{"--set", "storage.provisioner=rancher.io/" + strings.Repeat("a", 64)}, `storage[./]provisioner`},
+		"a Secret label that ends with a dash": {[]string{"--set", "certificates.webhook.secret=webhook-.tls"}, `certificates[./]webhook[./]secret`},
+		"a Secret name with an empty label":    {[]string{"--set", "certificates.webhook.secret=a..b"}, `certificates[./]webhook[./]secret`},
+		"a builder label that begins with -":   {[]string{"--set", "certificates.builder.secret=a.-b"}, `certificates[./]builder[./]secret`},
+		"a builder name with an empty label":   {[]string{"--set", "certificates.builder.secret=a..b"}, `certificates[./]builder[./]secret`},
+		"a builder Secret name too long":       {[]string{"--set-string", "certificates.builder.secret=" + strings.Repeat("a", 254)}, `certificates[./]builder[./]secret`},
 		"no registry":                          {[]string{"--set", "registry.address="}, `registry[./]address`},
 		"registry with scheme":                 {[]string{"--set", "registry.address=http://registry.local:5000"}, `registry[./]address`},
 		"no pod network":                       {[]string{"--set", "network.pods="}, `network[./]pods`},
@@ -235,6 +251,31 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 	without := values(t, strings.Replace(read(t, local), "  secretStore: demo-vault\n", "", 1))
 	if out, err := helmFrom(t, without); err == nil || !strings.Contains(out, "secretStore") {
 		t.Errorf("variables without a store: %v: %.600s", err, out)
+	}
+}
+
+// Catches: a rule of the schema that is too tight and refuses what a cluster takes: a port, a provisioner or a Secret
+// name that work there.
+func TestWhatWorksIsLetThrough(t *testing.T) {
+	for name, flags := range map[string][]string{
+		"no port":                           {"--set-string", "port="},
+		"the first port":                    {"--set-string", "port=:1"},
+		"the port of the ingress":           {"--set-string", "port=:80"},
+		"the last port":                     {"--set-string", "port=:65535"},
+		"a class that exists":               {"--set", "storage.provisioner="},
+		"a provisioner of one word":         {"--set", "storage.provisioner=local-path"},
+		"a provisioner with a domain":       {"--set", "storage.provisioner=rancher.io/local-path"},
+		"a provisioner of two short names":  {"--set", "storage.provisioner=a/b"},
+		"a provisioner with digits":         {"--set", "storage.provisioner=fast-2.example/csi-9"},
+		"a provisioner name at its longest": {"--set-string", "storage.provisioner=" + strings.Repeat("a", 63)},
+		"the longest name after a domain":   {"--set", "storage.provisioner=rancher.io/" + strings.Repeat("a", 63)},
+		"the Secrets of the chart":          {"--set", "certificates.webhook.secret=webhook-tls,certificates.builder.secret=buildkit-tls"},
+		"a Secret name with dots":           {"--set", "certificates.webhook.secret=a.b9,certificates.builder.secret=9-c.d"},
+		"a Secret name at its longest":      {"--set-string", "certificates.builder.secret=" + strings.Repeat("a", 253)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			render(t, flags...)
+		})
 	}
 }
 

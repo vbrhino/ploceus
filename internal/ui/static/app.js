@@ -69,6 +69,7 @@ function signedOut(why) {
   $("menu")?.remove();
   for (const id of ["nshead", "actions", "who"]) $(id).replaceChildren();
   delete $("nshead").dataset.stamp;
+  $("stale").hidden = true; // nothing on this page came from a poll
   document.querySelector("#bar nav").hidden = true;
   const said = el("p", { textContent: why, role: "status" });
   const signIn = async () => {
@@ -158,6 +159,7 @@ function waitingPage() {
     };
   }
   state.waiting = true;
+  $("stale").hidden = true; // nothing on this page came from a poll
   document.querySelector("#bar nav").hidden = true;
   $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: standing === "waiting" ? "Waiting for approval" : "Not approved" }), el("p", { textContent: text, role: "status" }),
     choice && el("label", {}, "The team you ask for", choice))));
@@ -1551,7 +1553,7 @@ function terminalQuestion() {
 /* Routing and polling */
 let turn = 0, drawnPage = "";
 async function refresh() {
-  if (state.signedOut || state.waiting) return;
+  if (state.signedOut || state.waiting || state.nowhere) return;
   requests().catch(fail);
   const mine = ++turn, { page, ns } = route();
   if (page === "terminal" && state.cluster) {
@@ -1587,13 +1589,36 @@ for (const b of document.querySelectorAll("#bar [data-panel]")) b.onclick = () =
 $("scrim").onclick = closePanel;
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("dialog").open && !$("sheet").open) closePanel(); });
 window.onhashchange = () => { if (route().page === "ns" && state.view && $("ns")?.dataset.ns === route().ns) { drawTree(route().ns); detail(route().ns); } refresh().catch(fail); };
+// Without an answer to "place" the page knows nothing: not where it runs, nor who is signed in. It says so and asks again.
+function noServer(why) {
+  state.nowhere = true;
+  $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" },
+    el("h2", { textContent: "The server doesn't answer" }), el("p", { textContent: why, role: "status" }),
+    button("Try again", "", guarded(() => start()), { className: "primary" }))));
+}
+// A poll that fails leaves the page as it was; the bar says how old what stands there is.
+let heard = new Date().toISOString(); // when the page last heard from the server
+function fresh() { heard = new Date().toISOString(); $("stale").hidden = true; }
+function stale() {
+  if (state.signedOut || state.waiting) return; // a poll that was on its way when that page came
+  const line = $("stale");
+  line.textContent = `No answer from the server: this is from ${ago(heard)}.`;
+  line.hidden = false;
+}
+// Below 500 the server is there and said no, such as 403. From 500 on it can be what stands in front of a server that is away.
+const poll = () => refresh().then(fresh, e => { fail(e); if (!e.status || e.status >= 500) stale(); });
 async function start() {
   state.starting = true; // signing in takes a while: a poll meanwhile would ask without a session
-  const place = await api("place");
-  Object.assign(state, { cluster: place.cluster, noDeploys: !place.deploys });
-  if (state.cluster && !await signedIn()) return;
-  state.items = await api("catalog").catch(e => { fail(e); return []; }); // the environments show without it
-  await refresh();
+  try {
+    let place;
+    try { place = await api("place"); } catch (e) { noServer(e.message); return; }
+    if (state.nowhere) $("app").replaceChildren(); // or "The server doesn't answer" stays where nothing is drawn over it
+    state.nowhere = false;
+    Object.assign(state, { cluster: place.cluster, noDeploys: !place.deploys });
+    if (state.cluster && !await signedIn()) return;
+    state.items = await api("catalog").catch(e => { fail(e); return []; }); // the environments show without it
+    await refresh();
+  } finally { state.starting = false; } // "Try again" runs this again: a poll must go on either way
 }
-guarded(start)().finally(() => { state.starting = false; });
-setInterval(() => { if (!state.starting && !document.hidden && !$("dialog").open && !$("sheet").open && !$("menu")) refresh().catch(fail); }, 3000);
+guarded(start)();
+setInterval(() => { if (!state.starting && !document.hidden && !$("dialog").open && !$("sheet").open && !$("menu")) poll(); }, 3000);
