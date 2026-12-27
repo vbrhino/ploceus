@@ -242,7 +242,7 @@ func TestSignInWithGitHub(t *testing.T) {
 			if strings.Contains(all, `patch secret ploceus-login --type=merge -p {"immutable":true}`) != (c.secret != "") {
 				t.Errorf("immutable:\n%s", all)
 			}
-			if has(t, dir, "client-secret") != c.secret || has(t, dir, ".state/stand-in-word") != "" || !strings.Contains(out, "Nobody signs in there yet") ||
+			if has(t, dir, "client-secret") != c.secret || has(t, dir, ".state/stand-in-word") != "" || !strings.Contains(out, "The address http://ui.ploceus.localhost:18088 is closed") ||
 				!strings.Contains(out, c.said) || !strings.Contains(out, "create secret generic ploceus-login --from-file=client-secret=<file>") ||
 				strings.Contains(out, "already") != (c.secret == real) || !strings.Contains(out, "delete pod server-0") ||
 				strings.Contains(out, "delete secret ploceus-login") != c.removeFirst || strings.Contains(out+all, real) {

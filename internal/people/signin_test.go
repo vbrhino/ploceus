@@ -550,7 +550,7 @@ func TestABlockWorksAtTheNextRequest(t *testing.T) {
 	if status, body := in.me(bob); status != 200 {
 		t.Fatal(status, body)
 	}
-	const reach = `{"left":["Keys that an admin gave out as files keep working where nothing is cleaned up: ploceus server invite, ploceus env create",` +
+	const reach = `{"left":["Keys that an admin gave out as files keep working where nothing is cleaned up: ploceus env create",` +
 		`"What they started in environments of others goes on, and so do the keys of the pods there, which they may have copied: cleaning one up ends both"]}` + "\n"
 	if status, body := in.decide(alice, "block", "2", "bob"); status != 200 || body != reach {
 		t.Fatal(status, body)

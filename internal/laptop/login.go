@@ -32,12 +32,9 @@ import (
 // loginWait is how long the answer of the browser is waited for.
 var loginWait = 10 * time.Minute
 
-// pageAddr is where the page of the server is, through a port-forward.
-const pageAddr = "127.0.0.1:18091"
-
 // Login signs in with the page of the server and writes the kubeconfig that asks for keys. address is that of the
-// server; without one it is the kept one, and without that the server is reached by a port-forward, its page at addr.
-// With a session that still works there no browser is needed.
+// server; without one it is the kept one, and without that that of the local cluster. With addr, and only then, the
+// server is reached by a port-forward, its page at addr. With a session that still works there no browser is needed.
 func Login(out io.Writer, address, addr string, noBrowser bool, now func() time.Time) error {
 	dir, err := stateDir()
 	if err != nil {
@@ -50,14 +47,22 @@ func Login(out io.Writer, address, addr string, noBrowser bool, now func() time.
 	switch {
 	case server != "" && addr != "":
 		return errors.New("--addr goes with a port-forward to the server, not with an address, also not a kept one, which ploceus logout forgets")
-	case server == "":
-		addr = cmp.Or(addr, pageAddr)
+	case addr != "":
 		if host, _, err := net.SplitHostPort(addr); err != nil || host != "127.0.0.1" {
 			return fmt.Errorf("the page is at 127.0.0.1, not %q", addr)
+		}
+	case server == "":
+		if server, err = parseServer(defaultAddress()); err != nil {
+			return err
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
+	if server != "" {
+		if err := answers(ctx, server); err != nil {
+			return err
+		}
+	}
 	s, err := readLogin(dir)
 	if err == nil && s.Server == server && now().Before(s.Until) {
 		var renewed signedIn
@@ -84,6 +89,24 @@ func Login(out io.Writer, address, addr string, noBrowser bool, now func() time.
 		return fmt.Errorf("signed in, but there is no key yet: %w", err)
 	}
 	return nil
+}
+
+// answers looks whether the server is there, before somebody is sent to it: the browser would only show an error, and
+// this command would wait for it.
+func answers(ctx context.Context, server string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/", nil)
+	if err != nil {
+		return err
+	}
+	res, err := toServer.Do(req)
+	if err == nil {
+		res.Body.Close()
+		if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusTooManyRequests {
+			return nil
+		}
+		err = fmt.Errorf("status %d", res.StatusCode)
+	}
+	return fmt.Errorf("the server doesn't answer at %s: look whether local/up.sh opened that address (%w)", server, err)
 }
 
 // serverOf is the address that is given, or else the one that is kept.

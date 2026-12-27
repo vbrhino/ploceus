@@ -13,6 +13,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +23,7 @@ import (
 type Config struct {
 	ClientID string
 	Secret   string // empty: any is taken
-	Back     string // the callback
+	Back     string // the callbacks, apart by spaces
 	Issuer   string // of OpenID Connect; empty: from the request
 	Browser  string // where the browser reaches it for OpenID Connect; empty: at the issuer
 	Word     string // asked for before a code is given; empty: none is asked, which is for tests
@@ -65,6 +66,11 @@ func random() string {
 	var b [32]byte
 	_, _ = rand.Read(b[:]) // it never fails
 	return base64.RawURLEncoding.EncodeToString(b[:])
+}
+
+// callback says whether this is one of the callbacks of the app.
+func (s *standin) callback(asked string) bool {
+	return slices.ContainsFunc(strings.Fields(s.Back), func(back string) bool { return same(asked, back) })
 }
 
 // same compares two callbacks as GitHub does: on 127.0.0.1 the port doesn't count.
@@ -110,7 +116,7 @@ func (s *standin) authorize(w http.ResponseWriter, r *http.Request) {
 	case q.Get("client_id") != s.ClientID:
 		http.Error(w, "unknown client", http.StatusNotFound)
 		return
-	case !same(redirect, s.Back):
+	case !s.callback(redirect):
 		http.Error(w, "The redirect_uri is not associated with this application.", http.StatusBadRequest)
 		return
 	case q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "":

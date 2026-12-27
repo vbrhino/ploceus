@@ -138,3 +138,11 @@ func TestThePageOfTheServerIsWhereItSignsIn(t *testing.T) {
 		t.Errorf("the server's page is at %s", uiAddr("", true))
 	}
 }
+
+// Catches: a command that is gone taken for "server", which would start one.
+func TestInvitingIsUnknown(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	if err := dispatch([]string{"server", "invite", "bea"}, io.Discard); err == nil || !strings.HasPrefix(err.Error(), "unknown command") {
+		t.Error(err)
+	}
+}

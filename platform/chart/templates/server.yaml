@@ -1,7 +1,7 @@
-# The web UI as a server in the cluster. It answers who signed in and is approved; nobody may connect to it, and only
-# invited people may make a port-forward to it.
+# The web UI as a server in the cluster. It answers who signed in and is approved; the chart lets nobody connect to it.
+# A port-forward to it is for cluster admins; local/address.yaml opens an address on the local cluster.
 
-# One account per invited person, and nothing runs here.
+# One account per person who signed in, and nothing runs here.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -101,7 +101,7 @@ kind: ValidatingAdmissionPolicyBinding
 metadata: {name: ploceus-server-rolebindings}
 spec: {policyName: ploceus-server-rolebindings, validationActions: [Deny]}
 ---
-# The server makes accounts and keys for who signed in, and for nobody who was invited.
+# The server makes accounts and keys for who signed in, and for no other account of that namespace.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata: {name: ploceus-server-accounts}
@@ -343,16 +343,3 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: server, namespace: ploceus-system}
 spec: {podSelector: {matchLabels: {app: server}}, policyTypes: [Ingress]}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata: {name: open-server, namespace: ploceus-system}
-rules:
-  - {apiGroups: [""], resources: [pods], resourceNames: [server-0], verbs: [get]}
-  - {apiGroups: [""], resources: [pods/portforward], resourceNames: [server-0], verbs: [get, create]}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata: {name: open-server, namespace: ploceus-system}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: open-server}
-subjects: [{apiGroup: rbac.authorization.k8s.io, kind: Group, name: "system:serviceaccounts:ploceus-people"}]

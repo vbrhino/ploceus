@@ -86,7 +86,7 @@ func TestTheKeyOfADeployLastsFiveMinutesMore(t *testing.T) {
 
 // Catches: connect and run that want a file of an environment that has none, and an ended session without what to do.
 func TestConnectAndRunUseTheSignIn(t *testing.T) {
-	calls := invitedTo(t, `case "$*" in
+	calls := forwardsTo(t, `case "$*" in
   *) echo "error: your session is over: run ploceus login" >&2; exit 1;;
 esac`, "login_key.yaml")
 	for name, start := range map[string]func() error{
@@ -105,7 +105,7 @@ esac`, "login_key.yaml")
 // Catches: a connection that outlives its session and says the same every other second for ever.
 func TestAConnectionSaysOnceWhyItCantFollow(t *testing.T) {
 	over := filepath.Join(t.TempDir(), "over")
-	calls := invitedTo(t, `case "$*" in
+	calls := forwardsTo(t, `case "$*" in
   *"get -o json services"*) if [ -e "`+over+`" ]; then echo "error: your session is over: run ploceus login" >&2; exit 1; fi; echo '{"items":[]}';;
   *) cat >/dev/null;;
 esac`, "login_key.yaml")

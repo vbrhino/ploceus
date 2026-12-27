@@ -297,11 +297,16 @@ func settle(out io.Writer, k kube.Cluster, doc []byte, ns, owner string, p Polic
 var variablesWait = 170 * time.Second
 
 // apply repeats what is refused for want of a right: the server gets its rights in a new environment from the template
-// itself, and they arrive a moment later.
+// itself, and they arrive a moment later. It also repeats when the loop of the server made the policy of the machine
+// between the look and the write of kubectl.
 func apply(k kube.Cluster, doc []byte) error {
 	_, err := k.Run(doc, "apply", "-f", "-")
 	// A policy that refuses doesn't change its mind, whatever its refusal is called.
-	for try := 1; try < 10 && kube.Forbidden(err) && !strings.Contains(err.Error(), "ValidatingAdmissionPolicy"); try++ {
+	passes := func() bool {
+		return kube.Forbidden(err) && !strings.Contains(err.Error(), "ValidatingAdmissionPolicy") ||
+			err != nil && strings.Contains(err.Error(), `"`+machine.Name+`" already exists`)
+	}
+	for try := 1; try < 10 && passes(); try++ {
 		time.Sleep(time.Second)
 		_, err = k.Run(doc, "apply", "-f", "-")
 	}

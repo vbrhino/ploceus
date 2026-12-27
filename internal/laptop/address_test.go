@@ -26,11 +26,11 @@ import (
 	"github.com/vbrhino/ploceus/internal/lease"
 )
 
-// atAnAddress is a machine without an invitation, whose server is at an address with a name that no DNS knows.
+// atAnAddress is a machine without the key of a cluster admin, whose server is at an address with a name that no DNS knows.
 func atAnAddress(t *testing.T) (server *stubServer, dir, address string, noted func(string) string) {
 	t.Helper()
 	server, dir, noted = loginWorld(t)
-	if err := os.Remove(filepath.Join(dir, "server_key.yaml")); err != nil {
+	if err := os.Remove(filepath.Join(dir, "admin.yaml")); err != nil {
 		t.Fatal(err)
 	}
 	_, port, _ := net.SplitHostPort(strings.TrimPrefix(os.Getenv("FAKE_SERVER"), "http://"))
@@ -451,7 +451,7 @@ func TestNoServiceGetsThePortOfThePage(t *testing.T) {
 		return `{"metadata":{"name":"` + name + `"},"spec":{"selector":{"a":"b"},"ports":[{"port":` + strconv.Itoa(port) + `}]}}`
 	}
 	first := svc("web", settings)
-	invitedTo(t, `case "$*" in
+	forwardsTo(t, `case "$*" in
   *"get -o json services"*) if [ -e "`+later+`" ]; then echo '{"items":[`+first+`,`+svc("api", keptAt)+`]}'; else echo '{"items":[`+first+`]}'; fi;;
   *"get -o json pods"*) echo '{"items":[]}';;
   *) cat >/dev/null;;
@@ -499,4 +499,69 @@ func portNumber(t *testing.T) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// Catches: a session sent to the wrong place: the address of the local cluster not taken without one, or taken over one
+// that is kept; a port-forward without --addr, or one of the two standing in for the other.
+func TestTheDefaultAddressAndThePortForward(t *testing.T) {
+	server, dir, address, noted := atAnAddress(t)
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(os.Getenv("FAKE_SERVER"), "http://"))
+	was := config.HTTPPort
+	config.HTTPPort = ":" + port
+	t.Cleanup(func() { config.HTTPPort = was })
+	const nobody = "http://ui.ploceus.localhost:"
+
+	w := loginAt(t, server, "", "", true)
+	if w.page.Host != "ui.ploceus.localhost:"+port {
+		t.Error("the page is at", w.page.Host)
+	}
+	if err := yes(t, w); err != nil || kept(t, dir).Server != nobody+port {
+		t.Error(err, kept(t, dir).Server)
+	}
+	// A kept one goes before that of the local cluster.
+	keep(t, dir, signedIn{Server: address})
+	if w = loginAt(t, server, "", "", true); w.page.Host != strings.TrimPrefix(address, "http://") {
+		t.Error("the kept one isn't taken:", w.page.Host)
+	}
+	if err := yes(t, w); err != nil {
+		t.Error(err)
+	}
+	// With a port-forward, an address that is kept doesn't stand in.
+	if err := Login(&lines{}, "", freeAddr(t), true, time.Now); err == nil || !strings.Contains(err.Error(), "--addr goes with a port-forward") {
+		t.Error(err)
+	}
+	if calls := noted("calls"); strings.Contains(calls, "port-forward") {
+		t.Errorf("forwards without --addr:\n%s", calls)
+	}
+	// Nor does the address stand in for a port-forward that can't be made.
+	if err := Logout(io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	asked := len(server.hosts)
+	out := &lines{}
+	if err := Login(out, "", freeAddr(t), true, time.Now); err == nil || !strings.Contains(err.Error(), "no admin.yaml") || out.String() != "" || len(server.hosts) != asked {
+		t.Error(err, out.String())
+	}
+}
+
+// Catches: a browser sent to an address that nothing answers at, and a wait of ten minutes for it.
+func TestAnAddressThatDoesntAnswer(t *testing.T) {
+	server, _, address, noted := atAnAddress(t)
+	server.status["/"] = http.StatusNotFound // as Traefik says of a host that no Ingress has
+	gone := httptest.NewServer(nil)
+	gone.Close()
+	for _, at := range []string{address, gone.URL} {
+		out := &lines{}
+		ended := make(chan error, 1)
+		go func() { ended <- Login(out, at, "", false, time.Now) }()
+		var err error
+		select {
+		case err = <-ended:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: waits for a browser", at)
+		}
+		if err == nil || !strings.Contains(err.Error(), "doesn't answer at "+at+": look whether local/up.sh opened that address") || out.String() != "" || noted("opened") != "" {
+			t.Error(err, out.String())
+		}
+	}
 }

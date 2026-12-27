@@ -118,21 +118,6 @@ func (k Cluster) advice(said string) string {
 	return ""
 }
 
-// Invited is the cluster as the holder of an invitation sees it, and the admin's when there is none.
-func Invited() (Cluster, error) {
-	k, err := open(InvitationFile, "")
-	if !errors.Is(err, os.ErrNotExist) {
-		return k, err
-	}
-	if k, err = Admin(); errors.Is(err, os.ErrNotExist) {
-		return k, fmt.Errorf("no %s.yaml in %s: ask an admin for one with \"ploceus server invite <name>\" and save it there under that name", InvitationFile, config.Home())
-	}
-	return k, err
-}
-
-// InvitationFile is the kubeconfig of an invited person, without its ".yaml". No environment can have this name.
-const InvitationFile = "server_key"
-
 // open refuses every API server that is not on this machine.
 func open(identity, ns string) (Cluster, error) {
 	if InCluster() {

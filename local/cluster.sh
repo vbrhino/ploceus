@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# What the cluster has of sign-in and of network.machine, for up.sh, chart.sh and sign-in.sh: sourced from the root of the checkout, with S set
-# to its .state. Nothing here prints a secret or the word of the stand-in.
+# What the cluster has of sign-in, of network.machine and of the address of the server, for up.sh, chart.sh and
+# sign-in.sh: sourced from the root of the checkout, with S set to its .state. Nothing here prints a secret or the word of the stand-in.
 # Errexit doesn't reach into "$(...)": call these as a command or as x=$(...), never inside "if" or "||".
 cluster() { KUBECONFIG=$S/admin.yaml kubectl "$@"; }
 
@@ -43,6 +43,55 @@ machine_address() {
   json=$(cluster -n ploceus-system get configmap server-deploys --ignore-not-found -o json) ||
     { echo "can't read the ConfigMap server-deploys of the cluster; nothing is changed" >&2; return 1; }
   [ -z "$json" ] || jq -r '.data.PLOCEUS_MACHINE // ""' <<<"$json"
+}
+
+# The address that local/address.yaml opens, and the one that the stand-in's settings have while it is closed: that of
+# a port-forward.
+page_address=http://ui.ploceus.localhost:18088
+closed_address=http://127.0.0.1:18091
+
+# address_parts names what the cluster has of local/address.yaml: nothing, or one line for each of the two objects.
+address_parts() {
+  cluster -n ploceus-system get ingress/server networkpolicy/address --ignore-not-found -o name ||
+    { echo "can't read whether the address of the server is open; nothing is changed" >&2; return 1; }
+}
+# The address is open with both of them. Call it as x=$(address_is_open), which says "yes" or "no".
+address_is_open() {
+  local parts
+  parts=$(address_parts) || return 1
+  if [ "$(grep -c . <<<"$parts")" = 2 ]; then echo yes; else echo no; fi
+}
+# Ingress first: without its policy the chart lets nobody in, and without the Ingress nobody is sent there.
+close_address() {
+  cluster -n ploceus-system delete ingress server --ignore-not-found >/dev/null || return 1
+  cluster -n ploceus-system delete networkpolicy address --ignore-not-found >/dev/null
+}
+# A running pod sees a change of its mounted settings a minute or more later, a new one at once.
+restart_server() {
+  cluster -n ploceus-system delete pod server-0 >/dev/null || return 1
+  cluster -n ploceus-system rollout status statefulset/server --timeout=120s >/dev/null
+}
+# setting_back "$(pointing)": the stand-in's settings go back to the closed address; those of elsewhere never change here.
+setting_back() {
+  [ "$1" = stand-in ] || return 0
+  PLOCEUS_ADDRESS=$closed_address ./local/chart.sh upgrade >/dev/null || return 1 # given: it isn't read then
+  restart_server
+}
+# stand_in_address is login.address of the stand-in, which follows whether the address is open.
+stand_in_address() {
+  local open
+  open=$(address_is_open) || return 1
+  if [ "$open" = yes ]; then echo $page_address; else echo $closed_address; fi
+}
+# address_said is what sign-in.sh ends with.
+address_said() {
+  local open
+  open=$(address_is_open) || return 1
+  if [ "$open" = yes ]; then
+    echo "The address $page_address is open."
+  else
+    echo "The address $page_address is closed; local/up.sh opens it when nothing is in the way."
+  fi
 }
 
 # client_secret says which the cluster has: none, stand-in, old (as an older local/up.sh made it) or other.

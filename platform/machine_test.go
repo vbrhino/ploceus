@@ -147,11 +147,17 @@ func TestWithoutAWayByTheMachineTheChartIsAsBefore(t *testing.T) {
 			t.Errorf("%s without the value", added)
 		}
 	}
+	for _, good := range []string{"255.255.255.255:65535", "0.0.0.0:1"} {
+		if out, err := helm(t, "--set-string", "network.machine="+good); err != nil {
+			t.Errorf("%s is refused: %s", good, out)
+		}
+	}
 	all := render(t, "--set-string", "network.machine="+machineAt+":18088")
 	if got := at(all["ConfigMap ploceus-system/server-deploys"], "data", machine.Setting); got != machineAt+":18088" {
 		t.Errorf("the server is told %v", got)
 	}
-	for _, bad := range []string{"host.docker.internal:18088", machineAt, machineAt + "/32:18088"} {
+	for _, bad := range []string{"host.docker.internal:18088", machineAt, machineAt + "/32:18088", machineAt + ":0", machineAt + ":65536", machineAt + ":99999",
+		"256.168.65.254:18088", "192.168.65.999:18088"} {
 		if out, err := helm(t, "--set-string", "network.machine="+bad); err == nil {
 			t.Errorf("%s passes: %d lines", bad, strings.Count(out, "\n"))
 		}
@@ -358,18 +364,6 @@ func TestUpStopsWhenTraefikDoesntPassOnWhoAsks(t *testing.T) {
 	}
 }
 
-// Catches: a run that fails, or says nothing, over what "server check" names.
-func TestUpEndsWithWhatKeepsTheAddressOff(t *testing.T) {
-	dir, calls := cluster(t)
-	write(t, filepath.Join(dir, "ploceus"), "#!/bin/sh\necho \"ploceus $*\" >> '"+dir+"/calls'\n"+
-		"case \"$*\" in 'server check') echo 'Namespace demo: in the way'; echo 'couldn'\\''t read it' >&2; exit 1;; esac\n")
-	out := up(t, dir)
-	up, said := strings.Index(out, "Ploceus is up"), strings.Index(out, "which stops nothing here (ploceus server check):\nNamespace demo: in the way\ncouldn't read it\n")
-	if up < 0 || said < up || !strings.HasSuffix(out, "couldn't read it\n") {
-		t.Errorf("%s\n%s", out, calls())
-	}
-}
-
 // Catches: a new cluster, which learns the kind of the settings and gets Traefik a while after it starts, that stops
 // there or has its Traefik left as it comes.
 func TestUpWaitsForTraefikOfANewCluster(t *testing.T) {
@@ -384,5 +378,31 @@ esac
 	out := up(t, dir)
 	if !strings.Contains(calls(), "kubectl apply -f local/traefik.yaml\n") || strings.Contains(out, "is left as it is") {
 		t.Errorf("%s\n%s", out, calls())
+	}
+}
+
+// Catches: a policy of the shared infra that drifts from that of an environment, so that "server check" never takes it
+// for right; and one that a cluster without a way by the machine gets.
+func TestTheSharedInfraHasThePolicyOfAnEnvironment(t *testing.T) {
+	const key = "NetworkPolicy ploceus-shared/ploceus-machine"
+	if _, there := render(t)[key]; there {
+		t.Error("there without the value")
+	}
+	for _, port := range []string{"1", "18088", "65535"} {
+		at, err := machine.Parse(machineAt + ":" + port)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := render(t, "--set-string", "network.machine="+machineAt+":"+port)[key]
+		if o == nil {
+			t.Fatal("no " + key)
+		}
+		var got machine.Policy
+		if err := yaml.Unmarshal([]byte(text(t, o)), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Differs(at) {
+			t.Errorf("port %s:\n%s", port, text(t, o))
+		}
 	}
 }

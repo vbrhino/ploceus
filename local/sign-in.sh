@@ -28,7 +28,7 @@ github)
   keep_secret
   cluster delete -f local/login.yaml --ignore-not-found >/dev/null
   rm -f "$S/stand-in-word"
-  echo "The sign-in settings are GitHub's. Nobody signs in there yet: the server answers no named address."
+  echo "The sign-in settings are GitHub's."
   if [ "$has" = other ]; then
     echo "The cluster has a client secret already. It has to be the one of this app; if it isn't, replace it from a file that isn't in a repository:"
   else
@@ -37,6 +37,8 @@ github)
   [ "$has" = none ] || remove_secret
   echo "  $kubectl create secret generic ploceus-login --from-file=client-secret=<file>"
   echo "  $kubectl delete pod server-0"
+  echo "Then make the first global admin with ./ploceus people add <name> --admin, and run local/up.sh."
+  address_said
   ;;
 stand-in)
   [ $# = 1 ] || usage
@@ -55,6 +57,7 @@ and this again" >&2
   server_reads_secret
   stand_in
   echo "The sign-in settings are the stand-in's. Its word is in .state/stand-in-word."
+  address_said
   ;;
 *) usage ;;
 esac

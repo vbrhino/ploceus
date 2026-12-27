@@ -46,13 +46,13 @@ There are good tools for parts of this. Ploceus brings the parts together, and *
 
 ## Try it
 
-> **Early.** Ploceus runs against a local cluster only. Signing in, with GitHub or OpenID Connect, works with a stand-in only, and commands can still change.
+> **Early.** Ploceus runs against a local cluster only. Signing in, with GitHub or OpenID Connect, is tried with a stand-in only, and commands can still change.
 
 You need Docker with about 4 GB of memory, Go, `kubectl`, `helm`, `jq` and `openssl`.
 
 ```bash
 git clone https://github.com/vbrhino/ploceus && cd ploceus
-./local/up.sh                                  # a local cluster in Docker
+./local/up.sh                                  # a local cluster in Docker; the server: http://ui.ploceus.localhost:18088
 ./ploceus env create demo --owner me
 ./ploceus deploy local/demo/demo-api -n demo
 ./ploceus ui                                   # http://127.0.0.1:18090

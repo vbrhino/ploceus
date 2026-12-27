@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -235,26 +236,59 @@ func TestAPortThatStopsAcceptingEndsTheServer(t *testing.T) {
 	}
 }
 
-// Catches: the named address switched on before the parts that it needs are there.
-func TestANamedAddressIsSwitchedOff(t *testing.T) {
+// Catches: a named address that nobody gets an answer at, or one that answers another host, a request that the ingress
+// controller didn't pass on, or a pod; settings that can't be read letting somebody in; and a loopback address that no
+// longer answers a port-forward.
+func TestTheServerAnswersAtItsAddressAlone(t *testing.T) {
+	t.Setenv("PLOCEUS_PODS", "10.42.0.0/16")
 	pods, err := podRange()
 	if err != nil {
 		t.Fatal(err)
 	}
+	settings, broken := login.Settings{Address: "http://ui.example:8088"}, error(nil)
 	pages, err := handler(&api.Service{
 		People: &people.Cache{},
-		Login:  func() (login.Settings, error) { return login.Settings{Address: "https://ui.example"}, nil },
+		Login:  func() (login.Settings, error) { return settings, broken },
 	}, pods)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := httptest.NewRequest("GET", "/", nil)
-	r.Host = "ui.example"
-	r.Header.Set("X-Forwarded-For", "203.0.113.7")
-	res := httptest.NewRecorder()
-	pages.ServeHTTP(res, r)
-	if res.Code != 403 || res.Body.String() != "unknown host\n" {
-		t.Error(res.Code, res.Body)
+	ask := func(host, from string) int {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Host = host
+		if from != "" {
+			r.Header.Set("X-Forwarded-For", from)
+		}
+		res := httptest.NewRecorder()
+		pages.ServeHTTP(res, r)
+		return res.Code
+	}
+	const outside = "203.0.113.7"
+	if got := ask("ui.example:8088", outside); got != 200 {
+		t.Error("its address:", got)
+	}
+	for name, c := range map[string]struct{ host, from string }{
+		"another host":    {"other.example:8088", outside},
+		"another port":    {"ui.example", outside},
+		"this machine":    {"127.0.0.1:18091", outside},
+		"no header":       {"ui.example:8088", ""},
+		"a pod":           {"ui.example:8088", "10.42.1.7"},
+		"a pod that lies": {"ui.example:8088", "203.0.113.7, 10.42.1.7"},
+	} {
+		if got := ask(c.host, c.from); got != 403 {
+			t.Errorf("%s: %d", name, got)
+		}
+	}
+	broken = errors.New("unreadable")
+	if got := ask("ui.example:8088", outside); got == 200 {
+		t.Error("settings that can't be read:", got)
+	}
+	settings, broken = login.Settings{Address: "http://127.0.0.1:18091"}, nil
+	if got := ask("127.0.0.1:18090", ""); got != 200 {
+		t.Error("a port-forward:", got)
+	}
+	if got := ask("ui.example:8088", outside); got != 403 {
+		t.Error("a name while the address is of this machine:", got)
 	}
 }
 

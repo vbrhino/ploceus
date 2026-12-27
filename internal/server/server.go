@@ -66,9 +66,9 @@ func podRange() (netip.Prefix, error) {
 	return pods, nil
 }
 
-// handler answers at a loopback address only: the parts that a named address needs as well aren't all there.
+// handler answers at the address of the settings: with a name for a host at that host alone, else at this machine.
 func handler(service *api.Service, pods netip.Prefix) (http.Handler, error) {
-	return ui.ClusterHandler(service, false, pods)
+	return ui.ClusterHandler(service, true, pods)
 }
 
 // service is what the server answers with: it lets in who signed in, as the settings and the people say.

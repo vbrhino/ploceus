@@ -214,3 +214,35 @@ func TestTheTemplateLeavesTheMemoryLimitAlone(t *testing.T) {
 		t.Error("env.yaml.tmpl names limits.memory")
 	}
 }
+
+// Catches: a person told that their environment can't be made because the loop of the server wrote the policy of the
+// machine first; and another object that is there already taken for that one.
+func TestThePolicyThatTheLoopWroteFirstIsNoError(t *testing.T) {
+	const there = `Error from server (AlreadyExists): error when creating "STDIN": networkpolicies.networking.k8s.io `
+	for name, c := range map[string]struct {
+		object string
+		fails  bool
+		tries  int
+	}{
+		"that of the machine": {`"ploceus-machine" already exists`, false, 2},
+		"another one":         {`"ploceus-environment" already exists`, true, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := kubetest.Kubectl(t, "false")
+			dir := os.Getenv("PLOCEUS_HOME")
+			script := `#!/bin/sh
+echo "$*" >> "` + dir + `/calls"; cat >/dev/null
+[ -e "` + dir + `/tried" ] && exit 0
+touch "` + dir + `/tried"; cat "` + dir + `/said" >&2; exit 1`
+			for file, text := range map[string]string{"kubectl": script, "said": there + c.object} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := apply(kube.Cluster{}, []byte("{}"))
+			if got := strings.Count(calls(), "apply -f -"); (err != nil) != c.fails || got != c.tries {
+				t.Errorf("%v after %d tries", err, got)
+			}
+		})
+	}
+}

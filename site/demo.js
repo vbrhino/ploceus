@@ -278,7 +278,7 @@ function answer(path, query, body) {
     if (!body) return [];
     if (body.action === "add") return { result: "let in", ...(body.team && { role: "member" }) };
     if (!["approve", "refuse", "block", "unblock", "appoint", "dismiss"].includes(body.action)) throw new Error("unknown action");
-    return ["block", "dismiss"].includes(body.action) ? { left: ["Keys that an admin gave out as files keep working where nothing is cleaned up: ploceus server invite, ploceus env create",
+    return ["block", "dismiss"].includes(body.action) ? { left: ["Keys that an admin gave out as files keep working where nothing is cleaned up: ploceus env create",
       "What they started in environments of others goes on, and so do the keys of the pods there, which they may have copied: cleaning one up ends both"] } : {};
   }
   if (root === "teams") { // nor is there a team

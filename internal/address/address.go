@@ -11,8 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"sigs.k8s.io/yaml"
-
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/login"
 	"github.com/vbrhino/ploceus/internal/machine"
@@ -29,6 +27,7 @@ type look struct {
 	host, domain string
 	environments map[string]bool
 	going        map[string]bool // environments that are being deleted
+	shared       bool            // the namespace of the shared infra is there
 	web          map[int]bool    // the ports of Traefik's web and websecure; nil when they aren't known
 	found        []string
 	unread       []string
@@ -57,6 +56,7 @@ func Check(out io.Writer, address string, policies []string) error {
 		return err
 	}
 	fmt.Fprintln(out, "address:", kube.OneLine(cmp.Or(address, "not known"), 300))
+	l.readShared()
 	l.fences(policies)
 	l.readEnvironments()
 	l.traefik() // before the routes, which go by its ports
@@ -175,22 +175,13 @@ func (l *look) settings() (port string, err error) {
 	return port, nil
 }
 
-// signIn is the address of the settings of sign-in, when that has a name for a host. The secret isn't read.
+// signIn is the address of the settings of sign-in, when that has a name for a host.
 func (l *look) signIn() string {
-	var settings struct{ Data map[string]string }
-	var s login.Settings
-	err := l.k.In(system).Get(&settings, "configmap", "ploceus-login")
-	if err == nil {
-		err = yaml.Unmarshal([]byte(settings.Data["login.yaml"]), &s)
-	}
+	address, err := login.ClusterAddress(l.k)
 	if err != nil {
 		l.missed("the settings of sign-in, in ConfigMap "+system+"/ploceus-login", err)
-		return ""
 	}
-	if s.Address == "" || !s.Named() {
-		return ""
-	}
-	return s.Address
+	return address
 }
 
 // fences names the admission policies that aren't there, and those whose binding of the same name doesn't deny.
@@ -205,20 +196,41 @@ func (l *look) fences(policies []string) {
 	const todo = "install the platform again, with the same helm upgrade"
 	there := list[object](l, l.k, "the admission policies", "validatingadmissionpolicies.admissionregistration.k8s.io")
 	bindings := list[object](l, l.k, "the bindings of the admission policies", "validatingadmissionpolicybindings.admissionregistration.k8s.io")
+	bound := func(binding, policy string) {
+		switch i := slices.IndexFunc(bindings, func(o object) bool { return o.Metadata.Name == binding && o.Spec.PolicyName == policy }); {
+		case bindings == nil:
+		case i < 0:
+			l.name("ValidatingAdmissionPolicyBinding", meta{Name: binding}, []string{"isn't there"}, todo)
+		case !slices.Contains(bindings[i].Spec.ValidationActions, "Deny"):
+			l.name("ValidatingAdmissionPolicyBinding", meta{Name: binding}, []string{"doesn't deny"}, todo)
+		}
+	}
 	for _, p := range policies {
 		// A list that couldn't be read is nil, and says nothing about what is in it.
 		if there != nil && !slices.ContainsFunc(there, func(o object) bool { return o.Metadata.Name == p }) {
 			l.name("ValidatingAdmissionPolicy", meta{Name: p}, []string{"isn't there"}, todo)
 		}
-		switch i := slices.IndexFunc(bindings, func(o object) bool { return o.Metadata.Name == p && o.Spec.PolicyName == p }); {
-		case bindings == nil:
-		case i < 0:
-			l.name("ValidatingAdmissionPolicyBinding", meta{Name: p}, []string{"isn't there"}, todo)
-		case !slices.Contains(bindings[i].Spec.ValidationActions, "Deny"):
-			l.name("ValidatingAdmissionPolicyBinding", meta{Name: p}, []string{"doesn't deny"}, todo)
+		bound(p, p)
+		if l.shared && slices.Contains(alsoShared, p) {
+			bound(p+"-shared", p)
 		}
 	}
 }
+
+// alsoShared are the policies of environments that hold in the shared infra too, by a binding of their own.
+var alsoShared = []string{"ploceus-ingresses", "ploceus-pods"}
+
+// readShared looks whether there is shared infra, which follows the rules of environments without being one.
+func (l *look) readShared() {
+	name, err := l.k.Run(nil, "get", "namespace", kube.SharedNS, "--ignore-not-found", "-o", "name")
+	if err != nil {
+		l.missed("the namespace "+kube.SharedNS, err)
+	}
+	l.shared = err == nil && strings.TrimSpace(name) != ""
+}
+
+// guarded says whether the rules on pods and Ingresses hold in this namespace.
+func (l *look) guarded(ns string) bool { return l.environments[ns] || l.shared && ns == kube.SharedNS }
 
 // readEnvironments takes every namespace with the label, whatever its value: so do the policies.
 func (l *look) readEnvironments() {
@@ -230,7 +242,7 @@ func (l *look) readEnvironments() {
 }
 
 // machine names the environments that reach the page by way of the machine of the cluster, when the settings of the
-// server say that there is such a way.
+// server say that there is such a way, and the shared infra when it does.
 func (l *look) machine() {
 	const what = "network.machine of the chart, in ConfigMap " + system + "/server-deploys"
 	var settings struct{ Data map[string]string }
@@ -251,14 +263,23 @@ func (l *look) machine() {
 	for _, p := range policies {
 		by[p.Metadata.Namespace] = p
 	}
-	for _, ns := range slices.Sorted(maps.Keys(l.environments)) {
-		if p, has := by[ns]; !l.going[ns] && (!has || p.Differs(at)) {
-			why := "has no NetworkPolicy " + machine.Name
-			if has {
-				why = "has a NetworkPolicy " + machine.Name + " that isn't the one of the server"
-			}
-			l.name("Namespace", meta{Name: ns}, []string{why + ", so its pods may reach the page at " + at.String()},
-				"the server writes it within a minute; if it doesn't, its log says why")
+	check := func(ns, of, todo string) {
+		p, has := by[ns]
+		if has && !p.Differs(at) {
+			return
 		}
+		why := "has no NetworkPolicy " + machine.Name
+		if has {
+			why = "has a NetworkPolicy " + machine.Name + " that isn't the one of " + of
+		}
+		l.name("Namespace", meta{Name: ns}, []string{why + ", so its pods may reach the page at " + at.String()}, todo)
+	}
+	for _, ns := range slices.Sorted(maps.Keys(l.environments)) {
+		if !l.going[ns] {
+			check(ns, "the server", "the server writes it within a minute; if it doesn't, its log says why")
+		}
+	}
+	if l.shared {
+		check(kube.SharedNS, "the chart", "install the platform again, with the same helm upgrade")
 	}
 }

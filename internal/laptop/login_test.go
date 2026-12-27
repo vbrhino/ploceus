@@ -57,6 +57,12 @@ func playForLogin() {
 	switch {
 	case strings.Contains(args, "jsonpath={.clusters[0].cluster.server}"):
 		fmt.Print("https://127.0.0.1:1")
+	case strings.Contains(args, "get -o json configmap ploceus-login"):
+		settings, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_DIR"), "settings"))
+		if err != nil {
+			settings = []byte(`{"data":{"login.yaml":"address: http://127.0.0.1:18091"}}`)
+		}
+		fmt.Print(string(settings))
 	case strings.Contains(args, "config view --raw --minify -o json"):
 		fmt.Print(`{"clusters":[{"cluster":{"server":"https://127.0.0.1:1","certificate-authority-data":"Q0E="}}]}`)
 	case strings.Contains(args, "port-forward --address 127.0.0.1 pod/server-0 "):
@@ -111,6 +117,14 @@ type stubServer struct {
 
 func (s *stubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
+	if r.URL.Path == "/" { // the page itself, which is looked for before a sign-in
+		status := s.status["/"]
+		s.mu.Unlock()
+		if status != 0 {
+			http.Error(w, "404 page not found", status)
+		}
+		return
+	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/")
 	s.asked = append(s.asked, strings.TrimSpace(path+" "+r.Header.Get("Authorization")))
 	status, hold, redirect := s.status[path], s.hold, s.redirect
@@ -222,7 +236,7 @@ func (l *lines) String() string {
 	return l.b.String()
 }
 
-// loginWorld is a machine with an invitation, a server, and every other program faked. It gives the server, the folder
+// loginWorld is a machine with the key of a cluster admin, a server, and every other program faked. It gives the server, the folder
 // of the state and what was noted there of a kind.
 func loginWorld(t *testing.T) (*stubServer, string, func(string) string) {
 	t.Helper()
@@ -239,7 +253,7 @@ func loginWorld(t *testing.T) (*stubServer, string, func(string) string) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "server_key.yaml"), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "admin.yaml"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
@@ -457,7 +471,7 @@ func TestTheExportLineIsQuoted(t *testing.T) {
 	if err := os.Mkdir(odd, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(odd, "server_key.yaml"), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(odd, "admin.yaml"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PLOCEUS_HOME", odd)
@@ -606,12 +620,12 @@ func TestCredentialsWithoutASession(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, loginFile)); !os.IsNotExist(err) {
 		t.Error("the sign-in stays", err)
 	}
-	// The invitation ran out.
+	// The key of the cluster admin no longer counts.
 	keep(t, dir, signedIn{Session: "s", Until: time.Now().Add(time.Hour)})
 	if err := os.WriteFile(filepath.Join(os.Getenv("FAKE_DIR"), "no-forward"), []byte("error: You must be logged in to the server (Unauthorized)"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	says("the cluster no longer knows you; ask an admin for a new invitation: ploceus server invite <name>")
+	says("the cluster no longer knows the key in admin.yaml; sign in at the address of the server: ploceus login http://ui.ploceus.localhost:18088")
 }
 
 // Catches: a session that stays or comes back after a logout without a network, a kubeconfig that goes with it, a

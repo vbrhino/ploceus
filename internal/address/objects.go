@@ -33,7 +33,7 @@ func (l *look) ingresses() {
 		}
 		why := l.takenBy(i)
 		todo := "delete it, or give each rule a host of its own that isn't the address, above it or below it, plain paths and no defaultBackend"
-		if ns := i.Metadata.Namespace; l.environments[ns] && l.domain != "" {
+		if ns := i.Metadata.Namespace; l.guarded(ns) && l.domain != "" {
 			why = append(why, refused(i, "-"+ns+"."+l.domain)...)
 			todo = "delete it, or make it one that the API server takes, with hosts <name>-" + ns + "." + l.domain + ": see \"Which hosts an Ingress takes\" in the guide"
 		}
@@ -106,7 +106,7 @@ var (
 	}
 )
 
-// refused is what ploceus-ingresses would say now of an Ingress of an environment, beside a defaultBackend, a rule
+// refused is what ploceus-ingresses would say now of an Ingress of an environment or of the shared infra, beside a defaultBackend, a rule
 // without a host and a path, which are named for every namespace.
 func refused(i ingress, ending string) (why []string) {
 	own := func(h string) bool {
@@ -194,10 +194,11 @@ func keepsRaw(c container) (keeps, asks bool) {
 	return asks || !dropped, asks
 }
 
-// pods names those of environments that run with NET_RAW: what was made before the webhook took it.
+// pods names those of environments and of the shared infra that run with NET_RAW: what was made before the webhook took
+// it.
 func (l *look) pods() {
 	for _, p := range list[pod](l, l.k, "the pods", "pods", "--all-namespaces") {
-		if !l.environments[p.Metadata.Namespace] || p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed" {
+		if !l.guarded(p.Metadata.Namespace) || p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed" {
 			continue
 		}
 		var names []string

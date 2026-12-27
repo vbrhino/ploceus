@@ -8,12 +8,48 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	signin "github.com/vbrhino/ploceus/internal/login"
 )
+
+// defaultAddress is where the server of the local cluster is when it has an address with a name.
+func defaultAddress() string { return "http://ui." + config.Domain + config.HTTPPort }
+
+// forwarding is the cluster as a port-forward to the server needs it: with the key of a cluster admin. named is the
+// address of the server when it has a name: it answers at no other then, so nothing is forwarded.
+func forwarding(ctx context.Context) (k kube.Cluster, named string, err error) {
+	k, err = kube.Admin()
+	if errors.Is(err, os.ErrNotExist) {
+		return k, "", fmt.Errorf("no admin.yaml in %s, which a port-forward needs: sign in at the address of the server: ploceus login %s", config.Home(), defaultAddress())
+	}
+	if err != nil {
+		return k, "", err
+	}
+	k.NS, k.Context = "ploceus-system", ctx
+	named, err = signin.ClusterAddress(k)
+	switch {
+	case err != nil && refusedKey(err.Error()):
+		err = errKeyRefused()
+	case err != nil:
+		err = fmt.Errorf("can't reach the server: %w", err)
+	}
+	return k, named, err
+}
+
+// refusedKey says whether the cluster doesn't know the key. The words after it differ, by what kubectl had asked.
+func refusedKey(said string) bool {
+	return strings.Contains(said, "You must be logged in to the server") || strings.Contains(said, "provide credentials")
+}
+
+func errKeyRefused() error {
+	return fmt.Errorf("the cluster no longer knows the key in admin.yaml; sign in at the address of the server: ploceus login %s", defaultAddress())
+}
 
 // OpenServer keeps a port-forward to the server in the cluster until ctx ends, and makes it again after it broke. The
 // address goes to out; why there is no connection for the moment goes to errs.
@@ -22,11 +58,13 @@ func OpenServer(ctx context.Context, out, errs io.Writer, addr string) error {
 	if err != nil || host != "127.0.0.1" {
 		return fmt.Errorf("the UI only listens on 127.0.0.1, not %q", addr)
 	}
-	k, err := kube.Invited()
+	k, named, err := forwarding(ctx)
 	if err != nil {
 		return err
 	}
-	k.NS, k.Context = "ploceus-system", ctx
+	if named != "" {
+		return fmt.Errorf("the page of the server is at %s, and a port-forward doesn't reach it: open it there", named)
+	}
 	opened, said := false, ""
 	for ctx.Err() == nil {
 		why, err := forward(k.Command("port-forward", "--address", host, "pod/server-0", port+":8080"), func() {
@@ -36,9 +74,8 @@ func OpenServer(ctx context.Context, out, errs io.Writer, addr string) error {
 			opened, said = true, ""
 		})
 		if ctx.Err() == nil {
-			// The words after it differ, by what kubectl had asked when the cluster refused.
-			if strings.Contains(why, "You must be logged in to the server") || strings.Contains(why, "provide credentials") {
-				return errors.New("the cluster no longer knows you; ask an admin for a new invitation: ploceus server invite <name>")
+			if refusedKey(why) {
+				return errKeyRefused()
 			}
 			last := why[strings.LastIndex(why, "\n")+1:]
 			if last == "" && err != nil {

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/people"
 	"sigs.k8s.io/yaml"
 )
@@ -279,4 +280,18 @@ func (s Settings) Provider() (Provider, error) {
 		return discovered(s)
 	}
 	return github{s}, nil
+}
+
+// ClusterAddress is the address of the settings in the cluster when its host is a name, else "". The secret isn't read.
+func ClusterAddress(k kube.Cluster) (string, error) {
+	var settings struct{ Data map[string]string }
+	var s Settings
+	err := k.In("ploceus-system").Get(&settings, "configmap", "ploceus-login")
+	if err == nil {
+		err = yaml.Unmarshal([]byte(settings.Data["login.yaml"]), &s)
+	}
+	if err != nil || s.Address == "" || !s.Named() {
+		return "", err
+	}
+	return s.Address, nil
 }

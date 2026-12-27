@@ -180,6 +180,11 @@ esac`
 const fakeSignIn = `[ ! -f $d/unreadable ] || case "$*" in *"$(cat $d/unreadable)"*) exit 1;; esac
 held() { jq -n --rawfile s $d/$1 "{data: {\"$2\": (\$s | @base64)}}"; }
 case "$*" in
+*'get ingress/server networkpolicy/address'*) [ ! -f $d/ingress ] || echo ingress.networking.k8s.io/server
+  [ ! -f $d/policy-address ] || echo networkpolicy.networking.k8s.io/address; exit 0;;
+*'apply -f local/address.yaml') touch $d/policy-address $d/ingress; exit;;
+*'delete ingress server'*) rm -f $d/ingress; exit;;
+*'delete networkpolicy address'*) rm -f $d/policy-address; exit;;
 *'get configmap ploceus-login'*) [ ! -f $d/settings ] || jq -Rs '{data: {"login.yaml": .}}' $d/settings; exit;;
 *'get secret ploceus-login'*creationTimestamp*) cat $d/secret-made 2>/dev/null; exit 0;;
 *'get pod server-0'*creationTimestamp*) cat $d/server-started 2>/dev/null; exit 0;;
@@ -205,13 +210,15 @@ func signedIn(t *testing.T, dir string) {
 // that the cluster has, "broken" what must never happen.
 func cluster(t *testing.T) (dir string, calls func() string) {
 	t.Helper()
-	dir, calls = checkout(t, map[string]string{"openssl": "", "go": "", "helm": "", "sleep": "", "docker": "", "kubectl": ""})
+	dir, calls = checkout(t, map[string]string{"openssl": "", "go": "", "helm": "", "sleep": "", "docker": "", "kubectl": "", "curl": ""})
 	script := func(file, body string) {
 		write(t, filepath.Join(dir, file), "#!/bin/bash\nd='"+dir+"'\n"+body+"\n")
 	}
 	fake := func(name, body string) { script("bin/"+name, "echo \""+name+" $*\" >> $d/calls\n"+body) }
 	fake("docker", fakeLooks+strings.Replace(fakeDocker, "DIGEST", digest, 1))
 	fake("openssl", fakeOpenssl)
+	fake("curl", fakeCurl)
+	before(t, dir, fakeAddressSetting)
 	fake("kubectl", fakeTraefik+fakeSignIn+`case "$*" in
 *'get secret registry-login'*) [ ! -f $d/secret ] || cat $d/secret;;
 *'get secret'*' -o json') echo '{}';;
@@ -227,6 +234,14 @@ esac`)
 	write(t, filepath.Join(dir, "empty"), "")
 	return dir, calls
 }
+
+// The address answers only with both objects of local/address.yaml, and settings that name it: those that the chart got
+// last, or those of elsewhere. With "mute" it never does.
+const fakeCurl = `if [ -e $d/ingress ] && [ -e $d/policy-address ] && [ ! -e $d/mute ] &&
+  grep -qs ui.ploceus.localhost $d/address-setting $d/settings; then printf 200; else printf 404; fi`
+
+// What helm is given as the address of the settings, kept in "address-setting".
+const fakeAddressSetting = `*'upgrade --install ploceus'*) for a; do case $a in login.address=*) echo "${a#login.address=}" > $d/address-setting;; esac; done;;`
 
 // before puts a case before those of the fake docker.
 func before(t *testing.T, dir, what string) {

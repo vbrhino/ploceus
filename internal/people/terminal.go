@@ -176,8 +176,7 @@ func accountGone(key string) Write { return Write{Name: AccountOf(key), account:
 // AccountOf is the name of the account of the person with this key, whose tokens are their keys for Kubernetes.
 func AccountOf(key string) string { return "person-" + key }
 
-// KeyOf is the key of whom the account is; ok is false for an account that isn't one of a person, such as of an
-// invitation.
+// KeyOf is the key of whom the account is; ok is false for an account that isn't one of a person.
 func KeyOf(account string) (key string, ok bool) {
 	key, ok = strings.CutPrefix(account, "person-")
 	return key, ok && IsKey(key)

@@ -110,7 +110,7 @@ func (w *Writer) keep(k kube.Cluster, envs []kube.Namespace, issuer string, now 
 }
 
 // accounts removes those of who isn't approved: a key may still be good. all is false while some are left for the next
-// round. Accounts of invitations are never touched.
+// round. Accounts that are no person's are never touched.
 func (w *Writer) accounts(k kube.Cluster, d people.Directory, issuer string) (all bool, err error) {
 	var list struct {
 		Items []struct{ Metadata struct{ Name string } }

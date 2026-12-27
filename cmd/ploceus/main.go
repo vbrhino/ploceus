@@ -53,11 +53,12 @@ const usage = `ploceus <command> [args] [flags]
       [--port 8080:9090]                with --replace: your program listens on 9090 instead of 8080
   shared install [--version v]          for cluster admins: run the shareable infra once for everyone
   ui [--addr 127.0.0.1:18090]           catalog and environments in the browser
-      [--cluster]                       those of the server in the cluster, as far as it can do them; at 18091
-  server invite <name>                  for cluster admins: a kubeconfig that opens the server, for 30 days
+      [--cluster]                       those of the server in the cluster, at 18091: for cluster admins, by a
+                                        port-forward, while the server has no address with a name
   server check [address]                for cluster admins: what keeps an address of the server from coming on; only reads
-  login [<address>] [--no-browser]      sign in to the server through the browser; kubectl then gets keys of an hour
-      [--addr 127.0.0.1:18091]          where the browser reaches the page
+  login [<address>] [--no-browser]      sign in to the server through the browser; kubectl then gets keys of an hour.
+                                        Without an address: the last one, else that of the local cluster
+      [--addr 127.0.0.1:18091]          for cluster admins, by a port-forward instead: where the browser reaches it
   logout                                end that session, and the keys of all your machines
   credentials                           kubectl runs this, for a key
   audit [-n ns] [--person name] [--since 7d]
@@ -265,8 +266,6 @@ func dispatch(args []string, out io.Writer) error {
 		return laptop.Login(out, arg(1), *addr, *noBrowser, time.Now)
 	case "logout":
 		return laptop.Logout(out)
-	case "server invite":
-		return lifetime.Invite(out, arg(2))
 	case "server check":
 		return address.Check(out, arg(2), server.Policies())
 	case "mcp":

@@ -30,7 +30,7 @@ type Reach struct {
 
 // What none of them can take back: nothing of it carries a person.
 var unreached = []string{
-	"Keys that an admin gave out as files keep working where nothing is cleaned up: ploceus server invite, ploceus env create",
+	"Keys that an admin gave out as files keep working where nothing is cleaned up: ploceus env create",
 	"What they started in environments of others goes on, and so do the keys of the pods there, which they may have copied: cleaning one up ends both",
 }
 

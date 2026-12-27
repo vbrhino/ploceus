@@ -75,6 +75,49 @@ var grants = regexp.MustCompile(`rbac\.authorization\.k8s\.io|NetworkPolicy|admi
 // standInFile installs the stand-in for GitHub in the local cluster. It has an Ingress, so it is read here too.
 const standInFile = "../../local/login.yaml"
 
+// addressFile opens the address of the server on the local cluster. It is compared as a whole.
+const addressFile = "../../local/address.yaml"
+
+var theAddress = []string{`
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: address, namespace: ploceus-system}
+spec:
+  podSelector: {matchLabels: {app: server}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}}]
+      ports: [{port: 8080}]
+`, `
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: server, namespace: ploceus-system, annotations: {traefik.ingress.kubernetes.io/router.entrypoints: web}}
+spec:
+  rules: [{host: ui.ploceus.localhost, http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: server, port: {number: 8080}}}}]}}]
+`}
+
+// Catches: the address opened wider than the ingress controller, for another host or another Service, or by one object
+// more.
+func TestTheAddressLetsInTheIngressControllerAlone(t *testing.T) {
+	raw, err := os.ReadFile(addressFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := strings.Split(string(raw), "\n---\n")
+	if len(docs) != len(theAddress) {
+		t.Fatalf("%d objects", len(docs))
+	}
+	for i, doc := range docs {
+		var got, want any
+		if err := errors.Join(yaml.UnmarshalStrict([]byte(doc), &got), yaml.Unmarshal([]byte(theAddress[i]), &want)); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%v", got)
+		}
+	}
+}
+
 // onlyTheDoors is the spec of the one policy of the stand-in: Traefik, for the browser, and the server, which each
 // namespace and label name together.
 const onlyTheDoors = `
@@ -208,7 +251,7 @@ func TestTheLocalClusterSignsInThroughTheStandIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	for text, want := range map[string]string{
-		string(stand): `{name: BACK, value: "` + s.Address + `/"}`,
+		string(stand): `{name: BACK, value: "` + s.Address + `/ http://ui.ploceus.localhost:18088/"}`,
 		string(up):    "--issuer " + s.Issuer + " --admin",
 	} {
 		if !strings.Contains(text, want) {
@@ -241,7 +284,7 @@ func everything(t *testing.T) (all []object) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.IsDir() || filepath.Clean(file) == filepath.Clean(standInFile) || filepath.Dir(file) == filepath.Clean(templates) && slices.Contains(withRights, filepath.Base(file)) {
+		if info.IsDir() || filepath.Clean(file) == filepath.Clean(standInFile) || filepath.Clean(file) == filepath.Clean(addressFile) || filepath.Dir(file) == filepath.Clean(templates) && slices.Contains(withRights, filepath.Base(file)) {
 			continue
 		}
 		raw, err := os.ReadFile(file)
@@ -263,7 +306,7 @@ func everything(t *testing.T) (all []object) {
 
 // egressOnly are the templates beside those with rights that hold a NetworkPolicy, with the one that each may hold: it
 // only keeps pods from going somewhere, and is there with network.machine alone.
-var egressOnly = map[string]string{"builder.yaml": "ploceus-system/buildkit-machine", "machine.yaml": "ploceus-builds/builds-machine"}
+var egressOnly = map[string][]string{"builder.yaml": {"ploceus-system/buildkit-machine"}, "machine.yaml": {"ploceus-builds/builds-machine", "ploceus-shared/ploceus-machine"}}
 
 // withoutEgress takes that policy out of a template, when it is one of Egress only.
 func withoutEgress(raw []byte, file string) []byte {
@@ -286,7 +329,7 @@ func withoutEgress(raw []byte, file string) []byte {
 		}
 		// The addresses come from Helm: what stands inside them is no part of the shape.
 		plain := regexp.MustCompile(`\{\{[^{}]*\}\}`).ReplaceAllString(strings.Join(yml, "\n"), "x")
-		if yaml.Unmarshal([]byte(plain), &o) != nil || o.Kind != "NetworkPolicy" || o.Metadata.Namespace+"/"+o.Metadata.Name != want {
+		if yaml.Unmarshal([]byte(plain), &o) != nil || o.Kind != "NetworkPolicy" || !slices.Contains(want, o.Metadata.Namespace+"/"+o.Metadata.Name) {
 			continue
 		}
 		if types, _ := o.Spec["policyTypes"].([]any); len(types) == 1 && types[0] == "Egress" && o.Spec["ingress"] == nil {
@@ -338,7 +381,7 @@ func TestTheSettingsOfTraefikAreOnlyThat(t *testing.T) {
 // rule that slips into one of its roles, Secrets among them. Without the binding to the policy the list of environments fails.
 func TestTheServerHasNoOtherRights(t *testing.T) {
 	// The last two are bound in each environment, and to the people.
-	bound, rules := rightsOf(t, "server", "ploceus-server-environment", "open-server")
+	bound, rules := rightsOf(t, "server", "ploceus-server-environment")
 	if want := []binding{{"RoleBinding", "ploceus-system", "audit"}, {"RoleBinding", "ploceus-system", "catalog"}, {"RoleBinding", "ploceus-people", "people"}, {"ClusterRoleBinding", "", "ploceus-server"}, {"RoleBinding", "ploceus-system", "policy-server"}, {"RoleBinding", "ploceus-probe", "probe"}, {"RoleBinding", "ploceus-probe-closed", "probe-closed"}, {"RoleBinding", "ploceus-probe-pods", "probe-pods"}, {"RoleBinding", "ploceus-builds", "server-jobs"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
 		t.Errorf("bindings %v", bound)
 	}
@@ -349,8 +392,6 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 	want := []string{
 		"audit: |configmaps|" + strings.Join(ring, ",") + "|get,patch",
 		"catalog: |configmaps|ploceus-catalog|get",
-		"open-server: |pods/portforward|server-0|get,create",
-		"open-server: |pods|server-0|get",
 		"people: |configmaps||get,list,create,patch,delete",
 		// Kept to the accounts of people, and keys of an hour, by a policy of the API server.
 		"people: |serviceaccounts||list,create,delete",
@@ -601,18 +642,6 @@ func TestThePodOfTheServerHasAKubeconfig(t *testing.T) {
 	}
 	if want := map[string]string{"tokenFile": account + "token"}; !maps.Equal(config.Users[0].User, want) {
 		t.Errorf("user %v", config.Users[0].User)
-	}
-}
-
-// Catches: a change of a name, so that nobody can open the server, or a wider group that can.
-func TestOnlyInvitedPeopleCanOpenTheServer(t *testing.T) {
-	all := platform(t, "server.yaml")
-	binding := all["RoleBinding open-server"]
-	if _, there := all["StatefulSet server"]; !there { // its one pod is server-0
-		t.Error("no StatefulSet server")
-	}
-	if len(binding.Subjects) != 1 || binding.Subjects[0].Kind != "Group" || binding.Subjects[0].Name != "system:serviceaccounts:ploceus-people" {
-		t.Errorf("subjects %+v", binding.Subjects)
 	}
 }
 
@@ -1229,43 +1258,34 @@ func TestWhatACommandLineIsToldOfTheCluster(t *testing.T) {
 	}
 }
 
-// Catches: an invited person, an account in the namespace of the people, who can read who is approved and the hashes of
-// their sessions.
-func TestAnInvitedPersonCantReadThePeople(t *testing.T) {
+// Catches: an account in the namespace of the people, such as that of a person's keys, that can read who is approved and
+// the hashes of their sessions.
+func TestAnAccountOfThePeopleCantReadThem(t *testing.T) {
 	for _, o := range everything(t) {
 		for _, s := range o.Subjects {
 			server := s == subject{"ServiceAccount", "server", "ploceus-system"}
-			invited := s.Namespace == "ploceus-people" || strings.HasSuffix(s.Name, ":ploceus-people") || s.Name == "system:authenticated" || s.Name == "system:serviceaccounts"
-			if o.Kind == "RoleBinding" && o.Metadata.Namespace == "ploceus-people" && !server || o.Kind == "ClusterRoleBinding" && invited {
+			one := s.Namespace == "ploceus-people" || strings.HasSuffix(s.Name, ":ploceus-people") || s.Name == "system:authenticated" || s.Name == "system:serviceaccounts"
+			if o.Kind == "RoleBinding" && o.Metadata.Namespace == "ploceus-people" && !server || o.Kind == "ClusterRoleBinding" && one {
 				t.Errorf("%s %s gives %+v rights there", o.Kind, o.Metadata.Name, s)
 			}
 		}
 	}
 }
 
-// Catches: a right for the account of a person, or of an invited one: a second binding of their group or of a wider one,
-// and a rule more in the one they have.
-func TestTheAccountsOfPeopleMayOnlyOpenTheServer(t *testing.T) {
-	var bound, rules []string
+// Catches: a right for the account of a person: a binding of their group or of a wider one, such as one that would let
+// them make a port-forward to the server, where they could say themselves who asks.
+func TestTheAccountsOfPeopleHaveNoRightsOfTheirOwn(t *testing.T) {
+	var bound []string
 	for _, o := range everything(t) {
 		for _, s := range o.Subjects {
 			if s.Namespace == "ploceus-people" || slices.Contains([]string{"system:serviceaccounts:ploceus-people", "system:serviceaccounts", "system:authenticated"}, s.Name) {
 				bound = append(bound, o.Kind+" "+o.Metadata.Namespace+"/"+o.Metadata.Name+" "+o.RoleRef.Name)
 			}
 		}
-		if o.Kind == "Role" && o.Metadata.Name == "open-server" {
-			for _, r := range o.Rules {
-				rules = append(rules, strings.Join(r.Resources, ",")+" "+strings.Join(r.ResourceNames, ",")+" "+strings.Join(r.Verbs, ","))
-			}
-		}
 	}
 	// Every account may connect to the shared infra.
-	slices.Sort(bound)
-	if want := []string{"RoleBinding ploceus-shared/shared-state shared-state", "RoleBinding ploceus-system/open-server open-server"}; !slices.Equal(bound, want) {
+	if want := []string{"RoleBinding ploceus-shared/shared-state shared-state"}; !slices.Equal(bound, want) {
 		t.Errorf("bindings %q", bound)
-	}
-	if want := []string{"pods server-0 get", "pods/portforward server-0 get,create"}; !slices.Equal(rules, want) {
-		t.Errorf("rules %q", rules)
 	}
 }
 

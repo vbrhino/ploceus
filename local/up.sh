@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 unset HTTPS_PROXY HTTP_PROXY ALL_PROXY
 S=$PWD/.state; mkdir -p "$S"; chmod 700 "$S"
 export KUBECONFIG=$S/admin.yaml
+unset PLOCEUS_ADDRESS # for chart.sh, only where this script opens the address
 . local/cluster.sh
 
 docker network inspect ploceus >/dev/null 2>&1 || docker network create --subnet 172.30.77.0/24 ploceus >/dev/null
@@ -26,6 +27,7 @@ kubectl get nodes
 # What an admin set for sign-in stays. When it can't be read, the run stops here, before it changes anything.
 pointing >/dev/null
 client_secret >/dev/null
+address_parts >/dev/null
 
 # A pod reaches what this machine publishes, the page included, by the name that Docker Desktop has for it, and then
 # looks like a browser. PLOCEUS_MACHINE is network.machine of the chart, which closes that. Looked up in the node, as
@@ -42,6 +44,7 @@ at=$(awk '/^Name:/ {named = 1} named && /^Address/ {for (i = 2; i <= NF; i++) if
 # Without an address: no nslookup, or no DNS server that answers, says nothing about the name.
 if [ -z "$at" ] && grep -qE 'status 12[67]$|timed out|no servers|SERVFAIL|REFUSED' <<<"$answer"; then unknown "$answer"; fi
 PLOCEUS_MACHINE=
+way_round= # why the address can't be open, when no rule can close the way by this machine
 if [ -n "$at" ]; then
   PLOCEUS_MACHINE=$at:18088
 else
@@ -54,11 +57,11 @@ Docker Desktop has a name for this machine, and the node got no address for it" 
   # Without a gateway, or without wget, nothing was asked.
   if ! grep -q '^status ' <<<"$answer" || grep -qE 'status 12[67]$' <<<"$answer"; then unknown "$answer"; fi
   if grep -qE '^status 0$|server returned error' <<<"$answer"; then
-    echo "pods of this cluster may reach port 18088 of this machine at $(sed -n 's/^gateway //p' <<<"$answer"), and nothing keeps them from it"
+    way_round="pods of this cluster may reach port 18088 of this machine at $(sed -n 's/^gateway //p' <<<"$answer"), and nothing keeps them from it"
+    echo "$way_round"
   fi
 fi
 export PLOCEUS_MACHINE
-
 # Traefik passes on who really asks only with externalTrafficPolicy Local on its Service. local/traefik.yaml sets it
 # for k3s, which makes that Service; one that was set otherwise by hand isn't undone by that, so it is patched.
 traefik_policy() { kubectl -n kube-system get service traefik --ignore-not-found -o 'jsonpath={.spec.externalTrafficPolicy}'; }
@@ -349,13 +352,35 @@ DOCKER_AUTH_CONFIG=$(cat "$L") docker buildx --builder ploceus-tls build platfor
 DOCKER_AUTH_CONFIG=$(cat "$L") docker buildx --builder ploceus-tls build "$S/login" -f local/login/Dockerfile --provenance=false \
   --output type=image,push=true,name=registry.local:5000/ploceus/login:dev --progress=quiet
 
+# Right before an upgrade of the chart, and only then: the certificate of the webhook goes with its caBundle, or the
+# cluster refuses every new pod. So a run that stops earlier leaves the webhook as it is.
+ready_for_chart() {
+  # Killed halfway, Helm refuses every next run. This removes only its note, no object.
+  kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)' >/dev/null
+  kubectl -n ploceus-system create secret tls webhook-tls --cert="$S/tls.crt" --key="$S/tls.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+}
+# An address that is open stays so only while Traefik says who asks.
+says_who() {
+  local parts
+  traefik_is_local && return
+  parts=$(address_parts) || parts=unknown # then it may be open
+  if [ -n "$parts" ]; then
+    close_address
+    echo "The address of the server is closed now, as Traefik doesn't say who asks." >&2
+    points=$(pointing)
+    if [ "$points" = stand-in ]; then # only then setting_back upgrades the chart
+      ready_for_chart
+      setting_back "$points"
+    fi
+  fi
+  exit 1
+}
 traefik_settings
-traefik_is_local
+says_who
 
-# Killed halfway, Helm refuses every next run. This removes only its note, no object.
-kubectl -n ploceus-system delete secret -l 'owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)' >/dev/null
-# With the caBundle, not before the build: a run that stops there leaves the webhook as it is.
-kubectl -n ploceus-system create secret tls webhook-tls --cert="$S/tls.crt" --key="$S/tls.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+ready_for_chart
+# A setting of the sign-in settings of elsewhere, which pointing left in .state/login-values.yaml.
+setting() { sed -n "s/^  $1:[[:space:]]*//p" "$S/login-values.yaml" | tr -d "\"'" | sed 's|/*$||'; }
 # Sign-in: the settings that the cluster has stay. Read again, as the builds took a while. The stand-in's client secret is
 # made when the cluster has none, before the server starts.
 points=$(pointing)
@@ -366,6 +391,15 @@ has=$(client_secret) # read before anything more changes
 ! grep -qxE '[0-9a-f]{48}' "$S/login-secret" 2>/dev/null || rm -f "$S/login-secret"
 ./local/chart.sh upgrade >/dev/null
 server_reads_secret
+# An account there that isn't a person's opens nothing: it goes, and with it the keys in the files that hold its token.
+accounts=$(kubectl -n ploceus-people get serviceaccounts -o name)
+for account in $accounts; do
+  case ${account#serviceaccount/} in
+  default | person-*) ;;
+  *) kubectl -n ploceus-people delete "$account" >/dev/null
+    echo "removed the account ${account#serviceaccount/} of an invitation" ;;
+  esac
+done
 if [ "$points" = stand-in ]; then
   # The first admin of the stand-in: sign in there as alice, number 1001. The chart made the namespace of the people.
   if ! said=$(PLOCEUS_HOME=$S ./ploceus people add alice --id 1001 --issuer http://login.ploceus.localhost:18088 --admin --yes 2>&1 >/dev/null); then
@@ -381,7 +415,6 @@ and local/up.sh again" >&2
   fi
 else
   # The provider of the settings, as the list of people writes it, and the command that makes its first admin.
-  setting() { sed -n "s/^  $1:[[:space:]]*//p" "$S/login-values.yaml" | tr -d "\"'" | sed 's|/*$||'; }
   issuer=$(setting issuer)
   [ -n "$issuer" ] || issuer=$(setting authorize | sed 's|^\([a-z]*://[^/]*\).*|\1|')
   issuer=${issuer:-https://github.com}
@@ -441,7 +474,78 @@ if ! said=$(docker exec ploceus-k3s crictl pull registry.local:5000/ploceus/ploc
 fi
 trap - EXIT
 ./local/publish-infra.sh demo 1.4.0 # pushes with the login
-traefik_is_local
+says_who
 echo "Ploceus is up: http://<name>-<namespace>.ploceus.localhost:18088"
-echo "What keeps an address of the server off for now, which stops nothing here (ploceus server check):"
-PLOCEUS_HOME=$S ./ploceus server check 2>&1 || true
+
+# The address of the server: http://ui.ploceus.localhost:18088/, open only while nothing is in the way. The server is
+# ready by now, so every policy refused what it was asked to, and Traefik says who asks.
+in_the_way() { # prints why the address can't be open, or nothing
+  local said address secret
+  if [ "$points" != stand-in ]; then
+    address=$(setting address)
+    [ "$address" = "$page_address" ] || echo "the settings of sign-in give the page the address ${address:-none}, and local/address.yaml opens only $page_address"
+    secret=$(client_secret 2>/dev/null) || echo "can't read the Secret ploceus-login of the cluster, so whether the server signs anybody in isn't known"
+    case $secret in none | stand-in) echo "the server signs nobody in: the cluster has no client secret of the provider" ;; esac
+  elif [ "$has" = other ]; then
+    echo "the server signs nobody in: the client secret of the cluster isn't the stand-in's"
+  fi
+  [ -z "$way_round" ] || echo "$way_round"
+  if [ -n "$PLOCEUS_MACHINE" ]; then
+    if ! said=$(machine_address 2>/dev/null); then
+      echo "can't read the ConfigMap server-deploys of the cluster, so whether network.machine is in force isn't known"
+    elif [ "$said" != "$PLOCEUS_MACHINE" ]; then
+      echo "network.machine of the chart isn't $PLOCEUS_MACHINE, so pods may reach the page by way of this machine"
+    fi
+  fi
+  said=$(PLOCEUS_HOME=$S ./ploceus server check "$page_address" 2>&1) || echo "${said:-ploceus server check failed}"
+}
+# The settings are mounted in the server, which sees a change a while after it was made.
+answers() {
+  local code end=$((SECONDS + 60)) _
+  for _ in $(seq 60); do
+    code=$(curl -s -o /dev/null -w '%{http_code}' -m 2 -H "Host: ${page_address#http://}" http://127.0.0.1:18088/ || true)
+    [ "$code" != 200 ] || return 0
+    [ $SECONDS -lt $end ] || break
+    sleep 1
+  done
+  return 1
+}
+was=$(address_is_open 2>/dev/null) || was=unknown
+way=$(in_the_way)
+[ "$was" != unknown ] || way="can't read whether the address of the server is open${way:+
+$way}"
+if [ -n "$way" ]; then
+  parts=$(address_parts 2>/dev/null) || parts=unknown # then it may be open
+  [ -z "$parts" ] || close_address
+  if [ "$was" != no ]; then
+    state="was open and is closed now"
+    [ "$was" = yes ] || state="is closed now"
+    echo "The address $page_address $state, as this is in the way of it:
+$way" >&2
+    [ -z "$parts" ] || setting_back "$points"
+    exit 1
+  fi
+  echo "The address $page_address stays closed until this is solved and local/up.sh ran again:
+$way"
+  if [ "$points" = stand-in ] && [ "$has" = other ]; then
+    echo "Until then nobody gets in, as sign-in is off with that client secret."
+  elif [ "$points" = stand-in ]; then
+    echo "Until then who has the key of a cluster admin gets in, with: ./ploceus ui --cluster"
+  else
+    echo "Until then nobody gets in, as the page answers only at its own address."
+  fi
+  [ -z "$parts" ] || setting_back "$points"
+else
+  if [ "$was" = no ] && [ "$points" = stand-in ]; then
+    PLOCEUS_ADDRESS=$page_address ./local/chart.sh upgrade >/dev/null
+    restart_server
+  fi
+  kubectl apply -f local/address.yaml >/dev/null
+  if ! answers; then
+    close_address
+    echo "The address $page_address didn't answer within a minute and is closed again; see kubectl --kubeconfig .state/admin.yaml -n ploceus-system logs server-0" >&2
+    setting_back "$points"
+    exit 1
+  fi
+  echo "The page of the server is at $page_address/ and ploceus login signs in there."
+fi

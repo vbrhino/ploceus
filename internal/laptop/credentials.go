@@ -205,13 +205,15 @@ func reachServer(ctx context.Context, server, port string) (*serverTunnel, error
 }
 
 // openTunnel forwards a port of 127.0.0.1, any free one when port is empty. It ends with ctx, and with this program.
-// It goes with the invitation, never with login_key.yaml: that would ask this program for a key, for ever.
+// It goes with the key of a cluster admin, never with login_key.yaml: that would ask this program for a key, for ever.
 func openTunnel(ctx context.Context, port string) (*serverTunnel, error) {
-	k, err := kube.Invited()
+	k, named, err := forwarding(ctx)
 	if err != nil {
 		return nil, err
 	}
-	k.NS = "ploceus-system"
+	if named != "" {
+		return nil, fmt.Errorf("the page of the server is at %s, and a port-forward doesn't reach it: sign in there with ploceus login %s", named, named)
+	}
 	child, cancel := context.WithCancel(ctx)
 	c := k.Command("port-forward", "--address", "127.0.0.1", "pod/server-0", port+":8080")
 	cmd := exec.CommandContext(child, c.Path, c.Args[1:]...)
@@ -251,8 +253,8 @@ func openTunnel(ctx context.Context, port string) (*serverTunnel, error) {
 		return &serverTunnel{address, ended, stop}, nil
 	case <-ended:
 		cancel()
-		if strings.Contains(why, "You must be logged in to the server") || strings.Contains(why, "provide credentials") {
-			return nil, errors.New("the cluster no longer knows you; ask an admin for a new invitation: ploceus server invite <name>")
+		if refusedKey(why) {
+			return nil, errKeyRefused()
 		}
 		return nil, fmt.Errorf("can't reach the server: %s", why[strings.LastIndex(why, "\n")+1:])
 	case <-ctx.Done():

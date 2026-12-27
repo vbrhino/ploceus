@@ -71,3 +71,19 @@ func TestTheFormPostsTheWord(t *testing.T) {
 		}
 	}
 }
+
+// Catches: a stand-in that takes only one of the addresses that the server can have, or any other.
+func TestBothCallbacksAreTaken(t *testing.T) {
+	handler := Handler(Config{ClientID: "app", Back: "http://127.0.0.1:18091/ http://ui.ploceus.localhost:18088/"})
+	for back, status := range map[string]int{
+		"http://127.0.0.1:18091/": 302, "http://ui.ploceus.localhost:18088/": 302,
+		"http://ui.ploceus.localhost:18089/": 400, "http://ui.ploceus.localhost:18088/a": 400, "http://other.localhost:18088/": 400, "": 400,
+	} {
+		query := url.Values{"client_id": {"app"}, "redirect_uri": {back}, "code_challenge": {"c"}, "code_challenge_method": {"S256"}, "as": {"alice:1001"}}
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, httptest.NewRequest("GET", "/login/oauth/authorize?"+query.Encode(), nil))
+		if res.Code != status {
+			t.Errorf("%s: %d", back, res.Code)
+		}
+	}
+}

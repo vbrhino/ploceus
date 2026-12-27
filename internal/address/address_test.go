@@ -21,7 +21,9 @@ const (
 	readProxy = "-n kube-system get -o json deployments,daemonsets -l app.kubernetes.io/name=traefik"
 )
 
-var policies = []string{"ploceus-services", "ploceus-pods"}
+var policies = []string{"ploceus-services", "ploceus-pods", "ploceus-ingresses"}
+
+const readShared = "get namespace ploceus-shared --ignore-not-found -o name"
 
 func items(objects ...string) string { return `{"items":[` + strings.Join(objects, ",") + `]}` }
 
@@ -55,20 +57,24 @@ func clean() map[string]string {
 		return `{"metadata":{"name":"` + p + `"},"spec":{"policyName":"` + p + `","validationActions":["Deny"]}}`
 	}
 	return map[string]string{
-		"-n ploceus-system get -o json configmap server-deploys":                     `{"data":{}}`,
-		"-n ploceus-system get -o json statefulset server":                           server(`,"value":":18088"`),
-		"-n ploceus-system get -o json configmap ploceus-login":                      `{"data":{"login.yaml":"address: http://127.0.0.1:18091"}}`,
-		"get -o json validatingadmissionpolicies.admissionregistration.k8s.io":       items(`{"metadata":{"name":"ploceus-services"}}`, `{"metadata":{"name":"ploceus-pods"}}`),
-		"get -o json validatingadmissionpolicybindings.admissionregistration.k8s.io": items(binding("ploceus-services"), binding("ploceus-pods")),
-		"get -o json namespaces -l ploceus.dev/env":                                  items(`{"metadata":{"name":"demo"}}`),
-		"get -o json ingresses.networking.k8s.io --all-namespaces":                   items(),
-		"get -o json services --all-namespaces":                                      items(),
-		readPods:                                                                     items(),
-		readKinds:                                                                    "pods\nservices\ningressroutes.traefik.io\ningressroutetcps.traefik.io\ngateways.gateway.networking.k8s.io\nhttproutes.gateway.networking.k8s.io\n",
-		"get -o json ingressroutes.traefik.io --all-namespaces":                      items(),
-		"get -o json ingressroutetcps.traefik.io --all-namespaces":                   items(),
-		"get -o json gateways.gateway.networking.k8s.io --all-namespaces":            items(),
-		"get -o json httproutes.gateway.networking.k8s.io --all-namespaces":          items(),
+		"-n ploceus-system get -o json configmap server-deploys": `{"data":{}}`,
+		"-n ploceus-system get -o json statefulset server":       server(`,"value":":18088"`),
+		"-n ploceus-system get -o json configmap ploceus-login":  `{"data":{"login.yaml":"address: http://127.0.0.1:18091"}}`,
+		readShared: "namespace/ploceus-shared\n",
+		"get -o json validatingadmissionpolicies.admissionregistration.k8s.io": items(`{"metadata":{"name":"ploceus-services"}}`, `{"metadata":{"name":"ploceus-pods"}}`,
+			`{"metadata":{"name":"ploceus-ingresses"}}`),
+		"get -o json validatingadmissionpolicybindings.admissionregistration.k8s.io": items(binding("ploceus-services"), binding("ploceus-pods"), binding("ploceus-ingresses"),
+			strings.Replace(binding("ploceus-pods"), `"name":"ploceus-pods"`, `"name":"ploceus-pods-shared"`, 1),
+			strings.Replace(binding("ploceus-ingresses"), `"name":"ploceus-ingresses"`, `"name":"ploceus-ingresses-shared"`, 1)),
+		"get -o json namespaces -l ploceus.dev/env":                         items(`{"metadata":{"name":"demo"}}`),
+		"get -o json ingresses.networking.k8s.io --all-namespaces":          items(),
+		"get -o json services --all-namespaces":                             items(),
+		readPods:                                                            items(),
+		readKinds:                                                           "pods\nservices\ningressroutes.traefik.io\ningressroutetcps.traefik.io\ngateways.gateway.networking.k8s.io\nhttproutes.gateway.networking.k8s.io\n",
+		"get -o json ingressroutes.traefik.io --all-namespaces":             items(),
+		"get -o json ingressroutetcps.traefik.io --all-namespaces":          items(),
+		"get -o json gateways.gateway.networking.k8s.io --all-namespaces":   items(),
+		"get -o json httproutes.gateway.networking.k8s.io --all-namespaces": items(),
 		readRole:  rule("get", "list", "watch"),
 		readProxy: traefik(),
 	}
@@ -278,6 +284,7 @@ func TestWhatCantBeReadIsNotClean(t *testing.T) {
 		"no settings of sign-in":  {"-n ploceus-system get -o json configmap ploceus-login", "", "the settings of sign-in"},
 		"no settings of a server": {"-n ploceus-system get -o json statefulset server", "", "the domain and port"},
 		"a server without domain": {"-n ploceus-system get -o json statefulset server", `{"spec":{}}`, "the domain and port"},
+		"no shared infra":         {readShared, "", "the namespace ploceus-shared"},
 		"no environments":         {"get -o json namespaces -l ploceus.dev/env", "", "the environments"},
 		"no kinds":                {readKinds, "", "all kinds of objects"},
 		"routes":                  {"get -o json ingressroutes.traefik.io --all-namespaces", "", "the ingressroutes.traefik.io"},
@@ -438,10 +445,12 @@ func TestRoutes(t *testing.T) {
 // that of the environments.
 func TestThePoliciesHaveToDeny(t *testing.T) {
 	c := clean()
-	c["get -o json validatingadmissionpolicies.admissionregistration.k8s.io"] = items(`{"metadata":{"name":"ploceus-pods"}}`)
+	c[readShared] = ""
+	c["get -o json validatingadmissionpolicies.admissionregistration.k8s.io"] = items(`{"metadata":{"name":"ploceus-pods"}}`, `{"metadata":{"name":"ploceus-ingresses"}}`)
 	c["get -o json validatingadmissionpolicybindings.admissionregistration.k8s.io"] = items(
 		`{"metadata":{"name":"ploceus-services-probe"},"spec":{"policyName":"ploceus-services","validationActions":["Deny"]}}`,
-		`{"metadata":{"name":"ploceus-pods"},"spec":{"policyName":"ploceus-pods","validationActions":["Audit"]}}`)
+		`{"metadata":{"name":"ploceus-pods"},"spec":{"policyName":"ploceus-pods","validationActions":["Audit"]}}`,
+		`{"metadata":{"name":"ploceus-ingresses"},"spec":{"policyName":"ploceus-ingresses","validationActions":["Deny"]}}`)
 	lines, _, _ := check(t, there, c)
 	expect(t, lines, "ValidatingAdmissionPolicy ploceus-services", "ValidatingAdmissionPolicyBinding ploceus-services",
 		"ValidatingAdmissionPolicyBinding ploceus-pods")
@@ -534,7 +543,7 @@ func TestTheWayByTheMachine(t *testing.T) {
 	cluster["get -o json namespaces -l ploceus.dev/env"] = items(`{"metadata":{"name":"right"}}`, `{"metadata":{"name":"without"}}`,
 		`{"metadata":{"name":"changed"}}`, `{"metadata":{"name":"going","deletionTimestamp":"2030-01-01T00:00:00Z"}}`)
 	cluster[settings] = `{"data":{"PLOCEUS_MACHINE":"192.168.65.254:18088"}}`
-	cluster[policies] = items(policy("right"), strings.Replace(policy("changed"), `"podSelector":{}`, `"podSelector":{"matchLabels":{"a":"b"}}`, 1))
+	cluster[policies] = items(policy("ploceus-shared"), policy("right"), strings.Replace(policy("changed"), `"podSelector":{}`, `"podSelector":{"matchLabels":{"a":"b"}}`, 1))
 	cluster[services] = traefikService("Cluster")
 	lines, _, err := check(t, "", cluster)
 	if err == nil {
@@ -543,7 +552,7 @@ func TestTheWayByTheMachine(t *testing.T) {
 	expect(t, lines, "Namespace changed", "Namespace without", "Service kube-system/traefik")
 
 	cluster[services] = traefikService("Local")
-	cluster[policies] = items(policy("right"), policy("without"), policy("changed"))
+	cluster[policies] = items(policy("ploceus-shared"), policy("right"), policy("without"), policy("changed"))
 	if lines, _, err := check(t, "", cluster); err != nil {
 		t.Errorf("all is right: %v %q", err, lines)
 	}
@@ -573,4 +582,69 @@ func TestAPathWithOtherCharactersIsInTheWay(t *testing.T) {
 		object("Ingress", "tools", "plain", ingressSpec("tools.invalid", "/a/b.c", "web")))
 	lines, _, _ := check(t, "", cluster)
 	expect(t, lines, "Ingress tools/odd")
+}
+
+// Catches: an address that opens past a pod or an Ingress of the shared infra, or while its bindings or its policy of the
+// machine are gone; and a cluster without shared infra that is told of what it can't have.
+func TestTheSharedInfraIsLookedAtToo(t *testing.T) {
+	const (
+		settings = "-n ploceus-system get -o json configmap server-deploys"
+		machines = "get -o json networkpolicies --all-namespaces --field-selector metadata.name=ploceus-machine"
+		bindings = "get -o json validatingadmissionpolicybindings.admissionregistration.k8s.io"
+		ingress  = "get -o json ingresses.networking.k8s.io --all-namespaces"
+		own      = "x-ploceus-shared.dev.example"
+	)
+	at, err := machine.Parse("192.168.65.254:18088")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := machine.Object("ploceus-shared", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := string(raw)
+	cluster := clean()
+	cluster["get -o json namespaces -l ploceus.dev/env"] = items()
+	cluster[settings] = `{"data":{"PLOCEUS_MACHINE":"192.168.65.254:18088"}}`
+	cluster[machines] = items(policy)
+	cluster[ingress] = items(object("Ingress", "ploceus-shared", "own", to(own)))
+	cluster[readPods] = items(`{"metadata":{"namespace":"ploceus-shared","name":"ok"},"spec":{"containers":[{"name":"c","securityContext":{"capabilities":{"drop":["NET_RAW"]}}}]}}`)
+	if lines, _, err := check(t, "", cluster); err != nil {
+		t.Errorf("a clean one: %v %q", err, lines)
+	}
+
+	named := func(what string, want ...string) {
+		t.Helper()
+		lines, _, err := check(t, "", cluster)
+		if err == nil {
+			t.Errorf("%s passes", what)
+		}
+		expect(t, lines, want...)
+	}
+	cluster[readPods] = items(`{"metadata":{"namespace":"ploceus-shared","name":"old"},"spec":{"containers":[{"name":"c"}]}}`)
+	named("a pod with NET_RAW", "Pod ploceus-shared/old")
+	cluster[readPods] = items()
+
+	// What ploceus-ingresses would refuse there, with hosts that end on the name of the shared infra.
+	cluster[ingress] = items(object("Ingress", "ploceus-shared", "other", to("x-demo.dev.example")),
+		object("Ingress", "ploceus-shared", "own", to(own)))
+	named("an Ingress that the rules refuse", "Ingress ploceus-shared/other")
+	cluster[ingress] = items()
+
+	cluster[machines] = items()
+	named("no policy of the machine", "Namespace ploceus-shared")
+	cluster[machines] = items(strings.Replace(policy, `"podSelector":{}`, `"podSelector":{"matchLabels":{"a":"b"}}`, 1))
+	named("another policy of the machine", "Namespace ploceus-shared")
+	cluster[machines] = items(policy)
+
+	all := cluster[bindings]
+	cluster[bindings] = strings.NewReplacer("ploceus-pods-shared", "gone", `"name":"ploceus-ingresses-shared"},"spec":{"policyName":"ploceus-ingresses","validationActions":["Deny"]`,
+		`"name":"ploceus-ingresses-shared"},"spec":{"policyName":"ploceus-ingresses","validationActions":["Warn"]`).Replace(all)
+	named("its bindings", "ValidatingAdmissionPolicyBinding ploceus-pods-shared", "ValidatingAdmissionPolicyBinding ploceus-ingresses-shared")
+
+	// Without the namespace there is nothing to guard.
+	cluster[readShared], cluster[machines] = "", items()
+	if lines, _, err := check(t, "", cluster); err != nil {
+		t.Errorf("without shared infra: %v %q", err, lines)
+	}
 }

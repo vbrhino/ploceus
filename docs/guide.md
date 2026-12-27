@@ -43,8 +43,8 @@ chmod +x ploceus-linux-amd64
 On the local cluster `local/up.sh` also:
 
 - looks for a way from a pod to the page by way of the machine, the name `host.docker.internal` in the node, and gives the address to the chart as [`network.machine`](#closed-for-other-environments). `local/chart.sh upgrade` keeps it. When it can't look, or Docker Desktop has no address for the name, it stops before it changes anything. Elsewhere without the name, it says so in one line when the gateway of the network `ploceus` answers, and nothing closes that;
-- sets `externalTrafficPolicy: Local` on the Service of Traefik with `local/traefik.yaml`, a `HelmChartConfig` of k3s, so that Traefik passes on who really asks. Another one of that name is left as it is, and it says so; the Service is patched then. It stops when the Service doesn't keep it;
-- ends with what [`ploceus server check`](#what-is-in-the-way-of-an-address) names. That stops nothing.
+- sets `externalTrafficPolicy: Local` on the Service of Traefik with `local/traefik.yaml`, a `HelmChartConfig` of k3s, so that Traefik passes on who really asks. Another one of that name is left as it is, and it says so; the Service is patched then. It stops when the Service doesn't keep it, and closes the [address](#the-address-of-the-server);
+- ends with the [address of the server](#the-address-of-the-server): it opens `http://ui.ploceus.localhost:18088/` when nothing is in the way, and closes it when something is.
 
 The cluster needs Kubernetes 1.30 to 1.37, tested at every change (take one that still gets fixes), an ingress controller, network policies and a registry that the nodes can read, with a login of their own when it asks for one: the chart gives the nodes none. The chart takes a released image by its digest, `ghcr.io/vbrhino/ploceus@sha256:<digest>`. Or build the image from a checkout and push it to your registry:
 
@@ -126,14 +126,14 @@ The registry is asked over TLS. For one with a certificate of an authority of it
   kubectl get namespaces -l ploceus.dev/env -o json |
     jq -r '[.items[].metadata.name] as $all | $all[] as $a | $all[] as $b | select($b | endswith("-" + $a)) | "\($a) \($b)"'
   ```
-- `network.machine` is an IPv4 address with a port, such as `192.168.65.254:18088`, by which pods reach the page of the server around the ingress controller, as on Docker Desktop. No pod of an environment or of `ploceus-builds` and no `RUN` step then reaches that port of it. It takes network policies that count a pod as an address, as those of k3s. Without it, nothing of this is installed.
+- `network.machine` is an IPv4 address with a port, such as `192.168.65.254:18088`, by which pods reach the page of the server around the ingress controller, as on Docker Desktop. No pod of an environment, of `ploceus-shared` or of `ploceus-builds` and no `RUN` step then reaches that port of it. It takes network policies that count a pod as an address, as those of k3s. Without it, nothing of this is installed.
 - `storage.class` can't change after the installation.
 - Without `environments.infraChart` the chart is `oci://registry.local:5000/demo/demo-infra`, that of the local registry.
 - A server whose image didn't start stays stuck, also after a good upgrade: `kubectl -n ploceus-system delete pod server-0`.
 
 ### What is in the way of an address
 
-A rule on what an environment may make leaves what was there before. Of the other namespaces, only `ploceus-shared` has the rules on Ingresses and `NET_RAW`. As a cluster admin, this names everything that keeps an address of the server from being safe, except what was in `ploceus-shared` before:
+A rule on what an environment may make leaves what was there before. Of the other namespaces, only `ploceus-shared` has the rules on Ingresses and `NET_RAW`. As a cluster admin, this names everything that keeps an address of the server from being safe:
 
 ```bash
 ploceus server check                        # or: ploceus server check http://ui.dev.example
@@ -144,13 +144,13 @@ Without an address it takes `login.address` when that has a name for a host, els
 | It names | When |
 |---|---|
 | an Ingress, in any namespace | it has the host of the address, a name below it, a wildcard that covers it, a rule without a host or a `defaultBackend`. The one of the server, in `ploceus-system` to the Service `server`, is not named |
-| an Ingress or a Service of an environment | the rule on [hosts](#which-hosts-an-ingress-takes) or on [Services](#how-far-a-service-reaches) would refuse it now |
-| a pod of an environment | it has [`NET_RAW`](#what-a-pod-may-not-do). The line says how it starts again; sleeping and waking an environment also gives its Deployments and StatefulSets new pods |
+| an Ingress of an environment or of `ploceus-shared`, a Service of an environment | the rule on [hosts](#which-hosts-an-ingress-takes) or on [Services](#how-far-a-service-reaches) would refuse it now |
+| a pod of an environment or of `ploceus-shared` | it has [`NET_RAW`](#what-a-pod-may-not-do). The line says how it starts again; sleeping and waking an environment also gives its Deployments and StatefulSets new pods |
 | a route of Traefik (`IngressRoute`, `IngressRouteTCP`) or of Gateway | in an environment every one. Elsewhere one that is on `web` or `websecure`, or doesn't say where, and isn't plainly for other hosts only |
 | the ClusterRole `admin`, which people have in their environments | it may write Endpoints, EndpointSlices or one of those routes |
 | Traefik | the arguments of its container have `allowExternalNameServices`: an `ExternalName` Service of an environment can then be the backend of a route |
 | an admission policy of Ploceus, or its binding | it isn't there or doesn't deny |
-| an environment | the settings have `network.machine` and it has no NetworkPolicy [`ploceus-machine`](#closed-for-other-environments), or one that isn't the server's |
+| an environment or `ploceus-shared` | the settings have `network.machine` and it has no NetworkPolicy [`ploceus-machine`](#closed-for-other-environments), or one that isn't the server's |
 | the Service of Traefik in `kube-system` | its `externalTrafficPolicy` isn't `Local`, so the server can't tell who asks |
 
 An Ingress in any namespace with a path of other characters than letters, digits and `. _ ~ / -` is in the way too. A policy of your own that opens the way by the machine again isn't named.
@@ -304,7 +304,7 @@ The rules on [Ingresses](#which-hosts-an-ingress-takes) and [pods](#what-a-pod-m
 
 A pod can't reach a pod or service of another environment. An Ingress address stays open to all who reach the ingress controller, and shared infra to every environment. Other pods don't get in, so shared infra can't call into an environment.
 
-On Docker Desktop a pod also reaches what the machine publishes, the page of the local cluster included, and looks like a browser there. The NetworkPolicy `ploceus-machine` closes that port, and only that: the machine's other ports, the internet and the cluster stay as reachable as before. Every environment has it where the chart has `network.machine`; the server writes it, and puts it back within a minute when somebody takes it away or changes it. A new environment of the server has it before its first pod, one of `ploceus env create` at the next round. The deploys in `ploceus-builds` and the `RUN` steps of the builder don't reach that port either. Policies only add up, so `ploceus-machine` lets everything else go out, also where a policy of your own in an environment would restrict it.
+On Docker Desktop a pod also reaches what the machine publishes, the page of the local cluster included, and looks like a browser there. The NetworkPolicy `ploceus-machine` closes that port, and only that: the machine's other ports, the internet and the cluster stay as reachable as before. Every environment has it where the chart has `network.machine`, and so has `ploceus-shared`, from the chart; the server writes it, and puts it back within a minute when somebody takes it away or changes it. A new environment of the server has it before its first pod, one of `ploceus env create` at the next round. The deploys in `ploceus-builds` and the `RUN` steps of the builder don't reach that port either. Policies only add up, so `ploceus-machine` lets everything else go out, also where a policy of your own in an environment would restrict it.
 
 An environment without the NetworkPolicy `ploceus-environment` is open. A cluster admin adds it by making the environment again:
 
@@ -406,20 +406,29 @@ The same UI also runs in the cluster, as the server. It shows the environments t
 
 > **Who may do what goes by [teams](#who-may-do-what).** Whoever may change an environment can run there what the catalog [gives its team](#repositories-for-the-server), is admin of what it runs and can read its source: approve only people you trust with that.
 
-An invitation opens the way to the server, and [signing in](#signing-in) says who somebody is there. Both are needed.
+On the local cluster the page is at `http://ui.ploceus.localhost:18088/`. Signing in starts there, or with `ploceus login`; nobody needs a key for the cluster first.
 
-| Who | Command |
+| Who | What |
 |---|---|
-| Cluster admin, once per person | `ploceus server invite bea > bea.yaml` |
-| The invited person | save that file as `server_key.yaml` in the folder of the credentials (`.state` beside `ploceus`, or `PLOCEUS_HOME`), then `ploceus ui --cluster`, which serves the page at `http://127.0.0.1:18091` |
-| The invited person | sign in on the page, which [asks to be let in](#asking-to-be-let-in); once approved, also [on the command line](#signing-in-on-the-command-line) |
+| Whoever wants in, once | open the address and [sign in](#signing-in), which [asks to be let in](#asking-to-be-let-in) |
 | A global admin, or an admin of the team that the person asks for, once per person | approve on the page, under "Waiting". Making an environment takes a [team](#teams); a global admin puts somebody in one who asked for none |
+| Whoever is approved | [`ploceus login`](#signing-in-on-the-command-line) for a command line |
 
-- The key is valid for 30 days. It opens a port-forward to the server and nothing in any environment; like every account in the cluster it may also connect to the shared infra.
-- To take it back: `kubectl -n ploceus-people delete serviceaccount bea`.
-- Without a `server_key.yaml`, `ploceus ui --cluster` uses the credentials of the admin.
-- The address of the cluster in the key is that of the admin who made it.
-- Nothing connects to the server directly: there is no Ingress, and a network policy lets nobody in. A cluster that ignores network policies lets every pod in.
+#### The address of the server
+
+`local/up.sh` opens the address when nothing is in the way: one Ingress for that host and a NetworkPolicy that lets in Traefik alone, both of [local/address.yaml](../local/address.yaml). It asks the address for a page and closes it again when none comes within a minute. The chart opens nothing: elsewhere nothing connects to the server directly, as there is no Ingress and a network policy lets nobody in. A cluster that ignores network policies lets every pod in.
+
+In the way is whatever [`ploceus server check`](#what-is-in-the-way-of-an-address) names or can't read, a way by the machine that no rule closes, `network.machine` that isn't in force, and settings by which the server signs nobody in.
+
+| The address is | Something is in the way | `local/up.sh` |
+|---|---|---|
+| closed | yes | leaves it closed, says what is in the way and ends with 0. Run it again after that is solved. Meanwhile, with the stand-in, who has the key of a cluster admin gets in with `ploceus ui --cluster`, at `http://127.0.0.1:18091`; with a client secret that isn't the stand-in's, or with GitHub or another provider, nobody does |
+| open | yes | closes it, names what is in the way and fails |
+| closed or open | no | opens it, or leaves it open |
+
+Pods of the shared infra or of an environment that started before the rule on `NET_RAW` keep the address closed until they start again. `up.sh` names them and restarts nothing.
+
+`ploceus ui --cluster` serves the page only while the address is closed: with it open, it names the address and fails.
 
 These work only on your own machine, or for a cluster admin:
 
@@ -596,7 +605,7 @@ A global admin lets in somebody who never signed in. Under "Waiting", "Let someb
 - A block, a refusal, the removal of a global admin, a drop from a team, a demotion and taking a share back go ahead of everything else that the server has to write, so they hold within seconds, however much others ask. Many requests of the person themselves don't delay them: [only a few of one person wait](#signing-in-on-the-command-line).
 - A block [cleans up](#cleaned-up-by-itself) the environments of that person by itself. The question before it names those that the page knows of.
 - A block ends the [keys for Kubernetes](#signing-in-on-the-command-line) of that person within about ten seconds, and none is given while it is made. When their account can't be removed, the block still counts and the answer gives the command that removes it. It takes them out of every environment [in Kubernetes](#in-kubernetes) too.
-- **A block doesn't reach everything.** Keys that an admin gave out as files keep working where nothing is cleaned up: `ploceus server invite`, `ploceus env create`. What the person started in environments of others goes on, so do the keys of the pods there, and so does a connection that is open. The answer [names those environments](#who-may-have-left-something).
+- **A block doesn't reach everything.** Keys that an admin gave out as files, with `ploceus env create`, keep working where nothing is cleaned up. What the person started in environments of others goes on, so do the keys of the pods there, and so does a connection that is open. The answer [names those environments](#who-may-have-left-something).
 - Nobody blocks themselves: ask another admin. So the only global admin can't be blocked: a cluster admin names another one first, with `ploceus people add <name> --admin`. Blocking a global admin takes that right away.
 - A block of somebody approved leaves their roles in teams as they are, and they count for nothing while it lasts. The panel "Teams" shows them as blocked, with "Remove". When that leaves a team without an admin, the answer names it: name another one there.
 - A block of who isn't approved takes what teams hold of them away.
@@ -780,7 +789,7 @@ When the people, the settings or the environments can't be read, or there is no 
 
 The server asks every question for a session, apart from where it runs and the two steps of signing in. The provider, GitHub or an [OpenID Connect one](#another-provider-than-github), says who somebody is; [the list](#who-is-let-in) says what they may. Who waits or is approved gets a session. Without the settings, without a global admin of that provider, or when the list can't be read, the server answers nothing else.
 
-> **The server has no address of its own yet, so only the stand-in of the local cluster signs in.** A named address in the settings signs in nobody: the server answers loopback hosts only. GitHub sends a code to any port of `127.0.0.1`, so a program on the machine of whoever signs in could receive it. Sign-in with a real provider needs an address with a name, never `127.0.0.1` or `localhost`, and Ploceus refuses those with a provider over https.
+Signing in starts at the [address](#the-address-of-the-server) in the settings. With a name for a host, the server answers that host and port alone, through the ingress controller, and no pod. GitHub sends a code to any port of `127.0.0.1`, so a program on the machine of whoever signs in could receive it: sign-in with a real provider needs an address with a name, never `127.0.0.1` or `localhost`, and Ploceus refuses those with a provider over https.
 
 - Four sign-ins ask the provider at once. One that finds no turn free waits up to 5 seconds, then reads "many are signing in at once; try again".
 - Where the server tells apart where requests come from, one such place has two of the four turns and 64 requests in progress, over which it reads "too many requests from this place at once; try again". After 20 refused sign-ins in a minute it reads "too many sign-ins from this place failed; try again in a minute" until that minute is over, and goes on with everything else. On a loopback address everybody is one place, and none of this counts.
@@ -804,7 +813,7 @@ No environment may be able to take the page's address: its host isn't the `domai
 - Over plain http the address is a loopback one or a name that ends on `.localhost`, and `insecure: true` is set. Anything else is https.
 - A host has no empty part between dots, such as `localhost..`.
 
-**On the local cluster** `local/up.sh` sets all this up with the stand-in. Run `ploceus ui --cluster`, open the page, and sign in as `alice`, number `1001`: the first global admin. The stand-in asks for its word, which is in `.state/stand-in-word`. Others sign in under a number of their own and wait, or are added with the number and the provider, as the stand-in is not asked for them:
+**On the local cluster** `local/up.sh` sets all this up with the stand-in. Open `http://ui.ploceus.localhost:18088/` and sign in as `alice`, number `1001`: the first global admin. The stand-in asks for its word, which is in `.state/stand-in-word`. Others sign in under a number of their own and wait, or are added with the number and the provider, as the stand-in is not asked for them:
 
 ```bash
 ploceus people add bea --id 1002 --issuer http://login.ploceus.localhost:18088
@@ -834,13 +843,41 @@ local/sign-in.sh github <client ID> [organisation]   # GitHub, at http://ui.ploc
 local/sign-in.sh stand-in                            # back
 ```
 
-- Nobody signs in with GitHub there yet: the server answers no named address.
+- Neither opens or closes the address; each says at the end whether it is open. The stand-in's `login.address` follows that: `http://ui.ploceus.localhost:18088` when open, `http://127.0.0.1:18091` when closed. GitHub's is the named address from the start.
 - `github` sets the settings. The client secret is yours to set then, with `--kubeconfig .state/admin.yaml` on the commands above; the script prints them. When the cluster has a secret that isn't the stand-in's already, it says that this has to be the one of this app, and how to replace it.
 - `stand-in` removes no secret. While there is one that isn't the stand-in's, it stops and says how to remove it.
 - With the settings of the stand-in and a client secret that isn't its own, `up.sh` says that sign-in is off and how to remove that secret, and goes on.
 - With other settings than the stand-in's, `up.sh` adds no `alice`; without a global admin it says which command makes the first one.
 - The word of the stand-in is in the cluster too. Each checkout takes it, the settings and the secret from there.
 - `local/up.sh` of an older checkout stops with `field is immutable when 'immutable' is set`, before it upgrades the chart. Update that checkout.
+
+#### A GitHub App of your own
+
+Every command below is for the local cluster, by `--kubeconfig .state/admin.yaml` or by a script that uses that file.
+
+1. On GitHub, under Settings, Developer settings, GitHub Apps, make an app. Give it one callback URL, exactly `http://ui.ploceus.localhost:18088/`: no wildcard, no `127.0.0.1`. It needs no webhook. Generate a client secret.
+2. `local/sign-in.sh github <client ID> [organisation]`
+3. Delete the client secret that the cluster has, the stand-in's or that of another app, and give the one of this app, from a file that isn't in a repository or from the keyboard, never typed in the command.
+
+   ```bash
+   kubectl --kubeconfig .state/admin.yaml -n ploceus-system delete secret ploceus-login --ignore-not-found
+
+   kubectl --kubeconfig .state/admin.yaml -n ploceus-system create secret generic ploceus-login --from-file=client-secret=<file>
+
+   # or from the keyboard
+   read -rs secret && printf %s "$secret" | kubectl --kubeconfig .state/admin.yaml -n ploceus-system create secret generic ploceus-login --from-file=client-secret=/dev/stdin; unset secret
+   ```
+
+4. Start the server again: `kubectl --kubeconfig .state/admin.yaml -n ploceus-system delete pod server-0`
+5. Name the first global admin by their GitHub login: `./ploceus people add <name> --admin`
+6. `local/up.sh`, which opens the address.
+7. Sign in at `http://ui.ploceus.localhost:18088/`, or with `./ploceus login`.
+
+**Then try it.** Open `https://github.com/login/oauth/authorize?client_id=<client ID>&redirect_uri=http%3A%2F%2Fui.ploceus.localhost%3A18089%2F`, the same name with another port. GitHub has to answer "The redirect_uri is not associated with this application". When it doesn't, sign-in stays off: delete the secret (`kubectl --kubeconfig .state/admin.yaml -n ploceus-system delete secret ploceus-login`), start the server again (step 4) and run `local/up.sh`, which closes the address.
+
+**A secret that leaked.** Generate a new one in the app, replace the one of the cluster (steps 3 and 4), and remove the old one in the app.
+
+Not tried with GitHub itself: who may sign in when the app is for "Only on this account", and what GitHub takes of other sub-domains and paths of the callback.
 
 #### Signing in on the command line
 
@@ -857,16 +894,17 @@ ploceus logout
 The command prints a short code, such as `K7QX-2MPA`, and the page asks you to type it; case, spaces and the dash don't matter, and the page never shows it. That gives that terminal your rights for 12 hours: it can do what you can. **Say no when you didn't just run `ploceus login` yourself**, also when somebody gives you a code to type. The name of the machine on that page is what the link says; nobody checks it.
 
 - The browser has to be on the machine of the terminal, so this doesn't work over ssh.
-- Without an address the command reaches the server by a port-forward, with the file of `ploceus server invite` or the key of a cluster admin. The page is then at `http://127.0.0.1:18091` (`--addr`). When something else listens there, it has to be `ploceus ui --cluster`; the command then talks to the server through a port of its own.
-- With an address the command opens no port-forward and reads no file of the cluster, also later: keys, `deploy` and `logout` go to the address that it keeps. `ploceus login` without an argument signs in there again; `ploceus logout` forgets it. `--addr` doesn't go with it.
+- `ploceus login` without an argument signs in at the address that is kept, else at `http://ui.ploceus.localhost:18088`. It opens no port-forward. When that doesn't answer, it says to look whether `local/up.sh` opened the address.
+- `--addr 127.0.0.1:<port>` reaches the server by a port-forward instead, with the key of a cluster admin, and the page is at that port. It works only while the settings give a loopback address; with a named one it names it and fails. When something else listens there, it has to be `ploceus ui --cluster`; the command then talks to the server through a port of its own.
+- A sign-in that was made through a port-forward goes on working for who has the key of a cluster admin, while the address is closed. Anybody else reads `ploceus login <address>`; nothing of what is kept is lost by that.
+- With an address the command opens no port-forward and reads no file of the cluster, also later: keys, `deploy` and `logout` go to the address that it keeps. `ploceus logout` forgets it. `--addr` doesn't go with it.
   - The address is `https://<host>[:port]`, or `http://` for `127.0.0.1`, `localhost` and names on `.localhost`, which are reached at `127.0.0.1` without DNS. No path, query, user or `#`.
   - A session goes there and nowhere else: no proxy, no redirect, and the certificate is always checked.
   - The server says where the cluster is: `cluster.address` in the values of the [chart](#install-with-the-chart), and the authority of its pod. The command takes a cluster at `127.0.0.1` only.
 - When the server can't tell where the cluster is, `ploceus login` ends at once and says so: an admin sets `cluster.address`, or reads in the output of the server what is wrong.
 - `connect` and `run` never give a service the port of the environments' addresses, nor that of a kept address on this machine; with `run --replace`, give your program another one with `--port`.
-- The key may open a port-forward to the server and, like every account in the cluster, connect to the shared infra. In the environments that you may change it is [`admin`](#in-kubernetes), and [`deploy`, `connect` and `run`](#with-which-key) use it there.
+- The key opens no way to the server. Like every account in the cluster it may connect to the shared infra. In the environments that you may change it is [`admin`](#in-kubernetes), and [`deploy`, `connect` and `run`](#with-which-key) use it there.
 - `kubectl` gets a new key from `ploceus` by itself while the session lasts. After that it says to run `ploceus login` again.
-- Until the server has an address, the way to it is still the file of `ploceus server invite`, and it has to be good at each renewal: it lasts 30 days.
 - The server writes about people one change at a time, and lets only a few requests of one person wait for that: enough for two terminals and a page at once. More are answered with "too many of your requests are being worked on; try again in a moment", which `ploceus` does by itself a few times.
 - You have one account, `person-<key>`, for all your machines. A logout on one ends the keys of all of them within about ten seconds; run `ploceus login` on the others, which needs no browser while their session lasts.
 - Without a network, `ploceus logout` removes the session from your machine, and the server ends it by itself at the time that it prints. The same when the server doesn't answer in time. A key that you had can still work then: `logout` says until when, and what an admin runs to end it. A logout that was stopped before it ended is run again: meanwhile nothing counts as signed in.

@@ -637,12 +637,14 @@ func checkout(t *testing.T, programs map[string]string) (dir string, calls func(
 			t.Fatal(err)
 		}
 	}
-	for _, file := range []string{"up.sh", "chart.sh", "cluster.sh", "sign-in.sh", "values.yaml", "stand-in.yaml", "vault.yaml", "traefik.yaml"} {
+	for _, file := range []string{"up.sh", "chart.sh", "cluster.sh", "sign-in.sh", "values.yaml", "stand-in.yaml", "vault.yaml", "traefik.yaml", "address.yaml"} {
 		write(t, filepath.Join(dir, "local", file), read(t, "../local/"+file))
 	}
 	write(t, filepath.Join(dir, "local/publish-infra.sh"), "#!/bin/sh\n")
 	// The program that "go build" would make.
 	write(t, filepath.Join(dir, "ploceus"), "#!/bin/sh\necho \"ploceus $*\" >> '"+dir+"/calls'\n")
+	// Never that of this machine: it would ask the cluster that runs here.
+	write(t, filepath.Join(dir, "bin/curl"), "#!/bin/sh\nprintf 404\n")
 	for name, script := range programs {
 		write(t, filepath.Join(dir, "bin", name), "#!/bin/sh\necho \""+name+" $*\" >> '"+dir+"/calls'\n"+script+"\n")
 	}
@@ -694,7 +696,7 @@ func TestChartScript(t *testing.T) {
 	// Before the first image the builder is rendered all the same.
 	ask("helm -n ploceus-system template ploceus /chart --no-hooks"+settings+"sha256:"+strings.Repeat("0", 64)+authority+" --show-only x\n", "template", "--show-only", "x")
 	write(t, filepath.Join(dir, ".state/image.json"), `{"containerimage.digest":"`+digest+`"}`)
-	ask("helm -n ploceus-system upgrade --install ploceus /chart --take-ownership --history-max 3"+settings+digest+authority+"\n", "upgrade")
+	ask("helm -n ploceus-system upgrade --install ploceus /chart --take-ownership --history-max 3"+settings+digest+authority+" --set-string login.address=http://127.0.0.1:18091\n", "upgrade")
 	ask("kubectl -n ploceus-system rollout status statefulset/server --timeout=120s\ndocker ", "test")
 	ask("helm -n ploceus-system test ploceus --logs\n", "test")
 }
@@ -866,6 +868,7 @@ func TestUpInstallsWithTheChart(t *testing.T) {
 				"go":      "",
 				"helm":    "",
 				"sleep":   "",
+				"curl":    "printf 200", // the address answers
 				"docker": fakeLooks + `case "$*" in
 *'cat /etc/rancher/k3s/k3s.yaml'*) echo 'server: https://127.0.0.1:6443';;
 *--metadata-file*) for a in "$@"; do [ "$last" = --metadata-file ] && echo '{"containerimage.digest":"` + digest + `"}' > "$a"; last=$a; done;;
@@ -918,7 +921,9 @@ esac`,
 			if regexp.MustCompile(`apply -f (platform/|[^-].*chart)|create configmap`).MatchString(all) {
 				t.Errorf("beside the chart:\n%s", all)
 			}
-			if got := strings.Contains(all, "delete pod server-0"); got != c.deletes {
+			// Before the address opens: with it, the server starts again to read its setting.
+			before, _, _ := strings.Cut(all, "server check")
+			if got := strings.Contains(before, "delete pod server-0"); got != c.deletes {
 				t.Errorf("deletes the pod: %v\n%s", got, all)
 			}
 		})

@@ -46,7 +46,7 @@ main() { # bash reads a function as a whole, so the checkout can replace this fi
   (while :; do curl -s -m 5 -o /dev/null -w '%{http_code}\n' "$url" || true; sleep 0.5; done) > "$tmp/answers" & asking=$!
 
   echo "== to $new"
-  git checkout -q --detach "$new"; ./local/up.sh
+  git checkout -q --detach "$new"; ./local/up.sh | tee "$tmp/up"
   kill "$asking"; wait "$asking" 2>/dev/null || true; asking=''
   theirs > "$tmp/after"
   # Another builder only for other settings.
@@ -59,6 +59,20 @@ main() { # bash reads a function as a whole, so the checkout can replace this fi
   ./ploceus wake -n sleeps >/dev/null; kubectl -n sleeps rollout status sts/db --timeout=120s >/dev/null
   is "a sleeping environment wakes with its data" "$(kubectl -n sleeps exec db-0 -- cat /d/x)" kept
   is "an environment of before takes a deploy" "$(./ploceus deploy local/demo/demo-api -n runs >/dev/null 2>&1; echo $?)" 0
+
+  echo "== the address of the server"
+  # Pods of before may keep NET_RAW. The address stays closed then, up.sh ends well and names them, and an admin starts
+  # them again.
+  local address=http://ui.ploceus.localhost:18088/
+  if grep -q 'stays closed' "$tmp/up"; then
+    is "up.sh names the pods that keep the address closed" "$(grep -c '^Pod ' "$tmp/up" | sed 's/^[1-9][0-9]*$/yes/')" yes
+    for ns in $(sed -n 's#^Pod \([^/]*\)/.*#\1#p' "$tmp/up" | sort -u); do
+      kubectl -n "$ns" rollout restart deploy,sts
+      for one in $(kubectl -n "$ns" get deploy,sts -o name); do kubectl -n "$ns" rollout status "$one" --timeout=180s >/dev/null; done
+    done
+    ./local/up.sh
+  fi
+  is "the address answers" "$(curl -s -o /dev/null -w '%{http_code}' -m 5 "$address")" 200
 
   echo "== an upgrade that is killed halfway"
   # --set-string, as chart.sh gives the image: a --set would lose against it.
