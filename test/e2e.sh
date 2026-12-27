@@ -122,12 +122,20 @@ page_answers() {
   for _ in $(seq 120); do [ "$(curl -s -o /dev/null -w '%{http_code}' -m 2 "$page/api/place")" = 200 ] && return; sleep 1; done
   bad "the page of the server doesn't answer"
 }
-# unended: sends a body that never ends; "cut" when it is answered or closed between 10 and 25 seconds.
+# unended: sends a body that never ends; "cut" when the server answers or closes it between 10 and 25 seconds. By a
+# port-forward, as somebody outside the cluster: Traefik holds the connection of a browser for 60 seconds, whatever the server does.
 unended() {
-  python3 - <<'PY'
-import socket, time
-s = socket.create_connection(("127.0.0.1", 18088), 5)
-s.sendall(b"POST /api/login HTTP/1.1\r\nHost: ui.ploceus.localhost:18088\r\nX-Ploceus: 1\r\nContent-Length: 2\r\n\r\n{")
+  local port pid; port=$(free_port)
+  kubectl -n ploceus-system port-forward pod/server-0 "$port:8080" >/dev/null 2>&1 & pid=$!
+  python3 - "$port" <<'PY'
+import socket, sys, time
+for _ in range(50):
+    try:
+        s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), 5)
+        break
+    except OSError:
+        time.sleep(0.2)
+s.sendall(b"POST /api/login HTTP/1.1\r\nHost: ui.ploceus.localhost:18088\r\nX-Forwarded-For: 192.0.2.1\r\nX-Ploceus: 1\r\nContent-Length: 2\r\n\r\n{")
 s.settimeout(30)
 start = time.time()
 try:
@@ -140,6 +148,7 @@ except socket.timeout:
 took = time.time() - start
 print("cut" if 10 <= took <= 25 else "after %.0f s" % took)
 PY
+  kill $pid; wait $pid 2>/dev/null
 }
 address_said() {
   echo "$(kubectl -n ploceus-system get cm ploceus-login -o 'jsonpath={.data.login\.yaml}' | sed -n 's/^address: *//p' | tr -d "\"'") $(
@@ -1677,7 +1686,7 @@ people() {
   asked_long_ago "$key"
   session "fay-$R" "70$R" >/dev/null
   is "the next one who asks removes what is over" "$(kubectl -n ploceus-people get cm "person-$key" --ignore-not-found -o name)" ""
-  local theirs=--as=system:serviceaccount:ploceus-people:person-${token%%.*}
+  local theirs=--as=system:serviceaccount:ploceus-people:person-$key # who waits: a role gives rights in environments
   is "an account of a person has no right of its own" "$(as "$KUBECONFIG" get pods -n ploceus-system "$theirs")$(as "$KUBECONFIG" get secrets -n "$ns" "$theirs")$(as "$KUBECONFIG" create pods --subresource=portforward -n ploceus-system "$theirs")" nonono
   is "a developer of an environment can't open the server" "$(as ".state/$ns.yaml" create pods/server-0 --subresource=portforward -n ploceus-system)" no
   # Directly by its Service and by its own address, and through Traefik, whose 403 shows that the pod reaches something.
@@ -2864,7 +2873,10 @@ Y
   is "an Ingress of before with the host closes the address at the next run of up.sh, and is named" \
     "$code $(grep -c "Ingress $ahead/same" <<<"$out") $(address_said)" "1 1 http://127.0.0.1:18091 closed"
   kubectl -n "$ahead" delete ingress same >/dev/null
+  # Made by hand, so the server can't write its ploceus-machine, and that keeps the address closed too.
+  kubectl delete namespace "$old" --wait=false >/dev/null
   out=$(last_step 2>&1); code=$?
+  [ "$(address_said)" = "$page open" ] || sed 's/^/  | /' <<<"$out"
   is "and once that is gone it opens again and answers" "$code $(address_said) $(curl -s -o /dev/null -w '%{http_code}' "$page/api/place")" "0 $page open 200"
   kubectl delete namespace "$ahead" "$old" >/dev/null # the last group counts what is left
 }
