@@ -91,19 +91,23 @@ esac`
 
 // Catches: the wait for the variables of a new environment cut off at the limit of a call, or without any.
 func TestTheWaitForTheVariablesKeepsItsOwnTime(t *testing.T) {
-	kubetest.Hanging(t, `case "$*" in *" wait --for=condition=Ready "*) sleep 1;; esac`)
+	dir := kubetest.Hanging(t, `case "$*" in *" wait --for=condition=Ready "*) if [ -f hold ]; then hang; fi;; esac`)
 	was, wait := config.Current.Variables, variablesWait
 	t.Cleanup(func() { config.Current.Variables, variablesWait = was, wait })
 	config.Current.Variables = map[string]string{"TOKEN": "token"}
-	k := kube.Cluster{Limit: 500 * time.Millisecond}
+	k := kube.Cluster{Limit: kube.RunLimit}
 	wanted := func() error {
 		return settle(io.Discard, k, nil, "alpha", "olga", DefaultPolicy, nil)
 	}
 	if err := wanted(); err != nil {
 		t.Error(err)
 	}
-	variablesWait = 200 * time.Millisecond
-	if err := wanted(); !kube.TimedOut(err) {
+	variablesWait = time.Second
+	if err := os.WriteFile(filepath.Join(dir, "hold"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The error names the limit of the wait itself, not the one of whoever asked for it.
+	if err := wanted(); !kube.TimedOut(err) || !strings.Contains(err.Error(), "didn't end within "+variablesWait.String()) {
 		t.Error("its own limit:", err)
 	}
 }

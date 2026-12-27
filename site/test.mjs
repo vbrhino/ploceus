@@ -304,7 +304,7 @@ state.items = [];
 let menu, asked = 0;
 const more = { setAttribute() {}, after: m => { menu = m; } };
 Object.assign(model, { $: id => id === "menu" ? null : more, document: { addEventListener() {} }, setTimeout: () => 0, localStorage: { getItem: () => null }, guarded: f => f,
-  api: async path => path === "place" ? { cluster: true, deploys: false } : [], refresh: async () => {}, signedIn: async () => { asked++; return true; } });
+  api: async path => path === "place" ? { cluster: true, deploys: false } : [], refresh: async () => {}, poll: async () => {}, signedIn: async () => { asked++; return true; } });
 vm.runInContext(piece("const spell", "function ago(") + piece("const deployAway", "const last =") + piece("function toggleMenu(", "/* Detail panel */") + piece("async function start()", "guarded(start)"), model);
 Object.assign(state, { envs: [{ name: "sam-dev", may: ["change", "own", "times"] }] });
 await model.start();
@@ -421,9 +421,9 @@ assert.deepEqual([created.open, created.went, created.read], [false, ["sam-dev"]
 const visit = async (search, { session, key, back, hash = "#/ns/a", answer = {}, held, wait = () => {} } = {}) => {
   const kept = map => ({ getItem: k => map.get(k) ?? null, setItem: (k, v) => map.set(k, v), removeItem: k => map.delete(k) });
   const local = new Map(session ? [["session", session]] : []), tab = new Map([["key", key], ["back", back]].filter(e => e[1])), nodes = {}, sent = [], steps = [];
-  const nav = {}, page = vm.createContext({
+  const nav = {}, closed = { panel: 0 }, page = vm.createContext({
     state: { cluster: true }, turn: 0, URLSearchParams, Error, el: element, button: (text, _, onclick) => Object.assign(element("button", { textContent: text }), { onclick }),
-    $: id => id === "menu" ? null : nodes[id] ||= Object.assign(element("div"), { dataset: {}, close() {} }), document: { querySelector: () => nav }, closePanel() {}, clearTimeout() {},
+    $: id => id === "menu" ? null : nodes[id] ||= Object.assign(element("div"), { dataset: {}, close() {} }), document: { querySelector: () => nav }, closePanel: () => { closed.panel++; }, clearTimeout() {},
     setTimeout: (next, ms) => wait(next, ms, { said: () => said(), page }),
     localStorage: kept(local), sessionStorage: kept(tab),
     location: { search, pathname: "/", hash, assign: url => steps.push("to " + url) },
@@ -434,15 +434,17 @@ const visit = async (search, { session, key, back, hash = "#/ns/a", answer = {},
       if (held && path === "/api/session") await held;
       const usual = { place: { cluster: true, deploys: true }, catalog: [], jobs: [], environments: [], people: [] }[path.slice(5)] || { login: "bea", session: "new", url: "https://gh.test", key: "k2" };
       const needs = ["environments", "jobs"].includes(path.slice(5)) && !init.headers.Authorization;
-      if (answer[path.slice(5)] instanceof Error) throw answer[path.slice(5)];
-      const [status, body] = answer[path.slice(5)] || (needs ? [401, "sign in first"] : [200, usual]);
+      let given = answer[path.slice(5)];
+      if (typeof given === "function") given = await given(); // an answer that isn't there yet
+      if (given instanceof Error) throw given;
+      const [status, body] = given || (needs ? [401, "sign in first"] : [200, usual]);
       return { ok: status === 200, status, json: async () => body, text: async () => String(body) };
     },
   });
   vm.runInContext(piece("async function api(", "const nsPath") + piece("let errorTimer", "const guarded") + piece("const guarded", "/* Signing in") + piece("/* Signing in", "const later ="), page);
   const said = () => [nodes.app, nodes.who].flatMap(e => e ? texts(e) : []).join("|");
   const on = held !== undefined || await page.signedIn().catch(() => false);
-  return { page, on, sent, steps, local, tab, nav, nodes, said };
+  return { page, on, sent, steps, local, tab, nav, nodes, said, closed };
 };
 // Catches: a code that stays in the address, or is still there when the page asks something.
 let v = await visit("?code=c&state=s", { key: "k" });
@@ -604,6 +606,10 @@ assert.equal(b.v.sent.length, asked_, "asks while nobody is signed in");
 b = await boot("?code=c&state=s", "k", { place: new Error("no answer from http://ui.ploceus.localhost:18088") });
 assert.deepEqual(b.v.sent.map(s => s[0]), ["/api/place"], "the page asked more than place");
 assert(b.v.said().includes("The server doesn't answer|no answer from http://ui.ploceus.localhost:18088|Try again"), b.v.said());
+// Catches: panel buttons that stay on a page that knows nothing about the server.
+assert.equal(b.v.nav.hidden, true, "the panel buttons stay on the page of no server");
+// Catches: a panel that stays open over that page, its button gone.
+assert.equal(b.v.closed.panel, 1, "an open panel stays");
 const askedWithNoServer = b.v.sent.length;
 await b.tick();
 assert.deepEqual([b.v.sent.length, b.drawn()], [askedWithNoServer, 0], "a poll goes on while the server doesn't answer");
@@ -623,9 +629,165 @@ await b.release();
 assert.deepEqual([b.drawn(), b.v.local.get("session")], [1, "new"], "the page doesn't go on signing in");
 // Catches: a first visit that keeps saying the server doesn't answer, as there is no environment to draw over it.
 assert(b.v.said().includes("the page of environments") && !b.v.said().includes("answer"), b.v.said());
+assert.equal(b.v.nav.hidden, false, "the panel buttons never come back once the server answers");
 const askedAgain = b.v.sent.length;
 await b.tick();
 assert(b.v.sent.length > askedAgain, "no poll goes on once the server answered");
+// Catches: panel buttons that come back before the page knows who looks, so the page to sign in has a bar to click in.
+b = await boot("", undefined, { place: new Error("no answer") });
+assert.equal(b.v.nav.hidden, true, "the panel buttons stay on the page of no server");
+delete b.answers.place; // the server answers: who isn't signed in is what the page has to say
+b.v.nodes.app.children[0].children[0].children.at(-1).onclick(); // "Try again"
+await b.tick();
+assert(b.v.said().includes("Sign in"), b.v.said());
+assert.equal(b.v.nav.hidden, true, "the panel buttons come back on the page that asks to sign in");
+// Catches: the polls that asked nothing while "place" stayed unanswered counted as an answer, so the first failure
+// after "Try again" gives an age of nothing instead of saying that nothing came.
+b = await boot("?code=c&state=s", "k", { place: new Error("no answer"), environments: new Error("no answer") });
+await b.tick(); // a poll goes on while the page knows nothing, and asks nothing
+delete b.answers.place; // "Try again" gets an answer this time
+b.v.nodes.app.children[0].children[0].children.at(-1).onclick();
+await b.release();
+assert(b.v.said().includes("The server doesn't answer|no answer|Try again"), b.v.said());
+assert.equal(b.shown(), false, "the bar gives an age for a page that was never drawn");
+// Catches: an empty page that says nothing, an age about nothing in the bar, and a page of no answer that stays once
+// the server answers again. The first "environments" fails, once without an answer and once from behind one.
+for (const [no, why] of [[new Error("no answer"), "no answer"], [[503, "no pod"], "no pod"]]) {
+  b = await boot("?code=c&state=s", "k", { environments: no });
+  await b.release();
+  assert.equal(b.drawn(), 0, "the page of environments stands before anything was heard");
+  assert.equal(b.shown(), false, "the bar gives an age for a page that was never drawn");
+  assert(b.v.said().includes(`The server doesn't answer|${why}|Try again`), b.v.said());
+  delete b.answers.environments; // the server answers: one poll goes by, nobody clicks anything
+  await b.tick();
+  assert.equal(b.drawn(), 1, "the first answer doesn't draw over the page of no answer");
+  assert(!b.v.said().includes("The server doesn't answer"), b.v.said());
+  assert(b.v.said().includes("the page of environments"), b.v.said());
+}
+// Answers that are given by hand: each question takes the next one of the list.
+const byHand = () => {
+  const give = [];
+  return [give, () => new Promise((yes, no) => give.push({ yes, no }))];
+};
+const unheard = async () => {
+  const b = await boot("?code=c&state=s", "k", { environments: new Error("no answer") });
+  await b.release();
+  return b;
+};
+const page = b => b.v.nodes.app.children[0];
+// Catches: a page that empties while the next question is still open, and one drawn anew by every failure, which takes
+// the focus from "Try again".
+b = await unheard();
+let stood = page(b), [give, pending] = byHand();
+b.answers.environments = pending;
+await b.tick();
+assert(page(b) === stood && b.v.said().includes("The server doesn't answer|no answer|Try again"), b.v.said());
+give[0].no(new Error("still no answer"));
+await b.release(); // lets the answer come in, without a poll
+assert(page(b) === stood, "a failed poll draws the page anew");
+assert(b.v.said().includes("The server doesn't answer|still no answer|Try again"), b.v.said());
+// Catches: a page drawn by a change of the address that isn't counted, so the next failure draws over it.
+b = await unheard();
+delete b.answers.environments;
+b.v.page.window.onhashchange();
+await b.release(); // no poll: it would do the drawing itself
+assert(b.v.said().includes("the page of environments"), b.v.said());
+b.answers.environments = new Error("no answer");
+await b.tick();
+assert(b.v.said().includes("the page of environments"), "a failed poll draws over what a change of the address drew");
+assert.equal(b.line().textContent, "No answer from the server: this is from just now.");
+// Catches: an answer that a later poll overtook, so that drew nothing, counted as heard.
+b = await unheard();
+[give, pending] = byHand();
+b.answers.environments = pending;
+await b.tick();
+await b.tick();
+give[0].yes([200, []]);
+await b.release();
+give[1].no(new Error("no answer"));
+await b.release();
+assert.equal(b.drawn(), 0);
+assert.equal(b.shown(), false, "the bar gives an age for a page that was never drawn");
+assert(b.v.said().includes("The server doesn't answer|no answer|Try again"), b.v.said());
+// Catches: a server that says no after it didn't answer, and a page that goes on saying that it doesn't.
+b = await unheard();
+b.answers.environments = [403, "no"];
+await b.tick();
+assert(!b.v.said().includes("The server doesn't answer"), b.v.said());
+assert.equal(b.v.nodes.error.textContent, "no");
+// Catches: a page that empties once the environments are there, while the one that is asked for is still on its way.
+b = await unheard();
+[give, pending] = byHand();
+Object.assign(b.v.page, { route: () => ({ page: "ns", ns: "a" }), nsPath: ns => "environments/" + ns });
+Object.assign(b.answers, { environments: [200, [{ name: "a" }]], "environments/a": pending });
+await b.tick();
+assert.equal(give.length, 1, "the view isn't asked");
+assert(b.v.said().includes("The server doesn't answer|no answer|Try again"), b.v.said());
+// "Try again" while a poll is still open. Catches: that poll drawing a page on which nothing is asked any more, taking
+// the page of "place" away, or writing its own reason on it.
+const tryAgain = b => page(b).children[0].children.at(-1).onclick();
+for (const late of [[200, []], [403, "no"], new Error("the poll's reason")]) {
+  b = await unheard();
+  [give, pending] = byHand();
+  b.answers.environments = pending;
+  await b.tick();
+  b.answers.place = new Error("no place");
+  tryAgain(b);
+  await b.release();
+  late instanceof Error ? give[0].no(late) : give[0].yes(late);
+  await b.release();
+  assert.equal(b.drawn(), 0, "a poll from before draws over the page of no place");
+  assert(b.v.said().includes("The server doesn't answer|no place|Try again"), b.v.said());
+}
+// Catches: an age in the bar, at once or later, over the page of no answer, for what a poll drew while "place" was open.
+b = await unheard();
+let [givePlace, pendingPlace] = byHand();
+b.answers.place = pendingPlace;
+tryAgain(b);
+delete b.answers.environments;
+await b.release();
+b.v.page.state.starting = false; // the interval of boot() polls all the same
+b.v.page.window.onhashchange(); // draws while "place" is open
+await b.release();
+assert.equal(b.drawn(), 1);
+b.answers.environments = new Error("no answer");
+await b.tick();
+assert.equal(b.shown(), true);
+givePlace[0].no(new Error("no place"));
+await b.release();
+assert.equal(b.shown(), false, "the bar gives an age over the page of no place");
+delete b.answers.place;
+tryAgain(b);
+await b.release();
+assert(b.v.said().includes("The server doesn't answer|no answer|Try again"), b.v.said());
+assert.equal(b.shown(), false, "the bar gives an age of what was drawn before the page knew nothing");
+// Catches: the page saying the server doesn't answer when it is there and only said no.
+b = await boot("?code=c&state=s", "k", { environments: [403, "no"] });
+await b.release();
+assert(!b.v.said().includes("The server doesn't answer"), b.v.said());
+assert.deepEqual([b.v.nodes.error.textContent, b.shown()], ["no", false], "an answer that says no is taken as no answer");
+// Catches: a first answer that the page doesn't count as one, so the poll after it says the server doesn't answer over
+// the page it drew itself.
+b = await boot("?code=c&state=s", "k");
+await b.tick();
+await b.release();
+assert.equal(b.drawn(), 1);
+b.answers.environments = new Error("no answer");
+await b.tick();
+assert(b.v.said().includes("the page of environments"), "the first answer isn't taken as an answer");
+assert.equal(b.line().textContent, "No answer from the server: this is from just now.", "the bar says nothing after the first answer");
+// Catches: "this is from 5 hours ago" over an empty page, the hours being those of the approval that came in between.
+b = await boot("?code=c&state=s", "k");
+await b.tick();
+await b.release();
+b.v.page.state.me = { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z" };
+b.v.page.waitingPage(); // the page of who waits, and hours of it before the approval takes it away
+b.later(5 * 60 * 60e3);
+await b.v.page.approved();
+b.answers.environments = new Error("no answer");
+await b.tick();
+assert.equal(b.shown(), false, "the bar gives an age of what the page never heard");
+assert(b.v.said().includes("The server doesn't answer|no answer|Try again"), b.v.said());
 // Catches: a line in the bar that a screen reader never hears, or one that stands there before the page has a word from the server.
 const inBar = read("../internal/ui/static/index.html").match(/<p id="stale"[^>]*>/)?.[0] || "";
 assert(inBar.includes('role="status"') && inBar.includes("hidden"), `the line in the bar: ${inBar}`);

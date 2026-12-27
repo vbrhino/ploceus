@@ -461,6 +461,12 @@ func deployShop(c *client) string {
 	return data[startedAnswer](c, "deploy", examples()["deploy"][0]).ID
 }
 
+// locks counts the deploys that run: each writes a file of its own in PLOCEUS_HOME once it has started.
+func locks() int {
+	found, _ := filepath.Glob(filepath.Join(os.Getenv("PLOCEUS_HOME"), "started-*"))
+	return len(found)
+}
+
 // Catches: calls that run one after another, an answer to a cancelled request, a second deploy of a checkout, a cancel
 // that does nothing, output cut at the wrong end, and old output given again.
 func TestASlowCallHoldsUpNothing(t *testing.T) {
@@ -493,6 +499,7 @@ func TestAClientThatLeavesIsNotKeptWaiting(t *testing.T) {
 	cluster(t)
 	c := connect(t, false)
 	id := deployShop(c)
+	kubetest.Eventually(t, "the deploy runs", func() bool { return locks() == 1 })
 	c.send(`{"jsonrpc":"2.0","id":"f","method":"tools/call","params":{"name":"follow","arguments":{"id":"` + id + `","wait":45}}}`)
 	c.in.Close()
 	if r := c.read(); r.ID != "f" { // within the 20 seconds of read
@@ -516,10 +523,6 @@ func TestADeployCleansUpWhenItsServerIsKilled(t *testing.T) {
 	fmt.Fprintf(in, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"deploy","arguments":%s}}`+"\n", examples()["deploy"][0])
 	if _, err := bufio.NewReader(out).ReadString('\n'); err != nil {
 		t.Fatal(err)
-	}
-	locks := func() int {
-		found, _ := filepath.Glob(filepath.Join(os.Getenv("PLOCEUS_HOME"), "started-*"))
-		return len(found)
 	}
 	kubetest.Eventually(t, "the deploy runs", func() bool { return locks() == 1 })
 	_ = server.Process.Kill()

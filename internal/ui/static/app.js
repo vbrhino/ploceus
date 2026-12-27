@@ -130,6 +130,7 @@ async function approved() {
   if (state.waiting) {
     state.waiting = false;
     state.waitingStamp = "";
+    state.heard = ""; // what stands here now came from no poll
     document.querySelector("#bar nav").hidden = false;
     $("app").replaceChildren();
   }
@@ -1552,13 +1553,17 @@ function terminalQuestion() {
 
 /* Routing and polling */
 let turn = 0, drawnPage = "";
+// What the page last heard from the server: empty means nothing of it was drawn.
+function fresh() { state.heard = new Date().toISOString(); $("stale").hidden = true; }
+const unanswered = () => !!state.noAnswer && $("app").children[0] === state.noAnswer.page; // the page of noServer stands
 async function refresh() {
   if (state.signedOut || state.waiting || state.nowhere) return;
   requests().catch(fail);
   const mine = ++turn, { page, ns } = route();
   if (page === "terminal" && state.cluster) {
     drawnPage = page; // whatever comes after it is drawn again
-    return terminalQuestion();
+    terminalQuestion();
+    return fresh();
   }
   const [envs, jobs] = await Promise.all([api("environments"), api("jobs")]);
   if (mine !== turn) return;
@@ -1573,51 +1578,74 @@ async function refresh() {
     let view;
     try { view = await api(nsPath(at.ns)); } catch (e) {
       if (e.status !== 403) throw e;
-      if (mine === turn) closedPage(at.ns, e.message);
+      if (mine === turn) { closedPage(at.ns, e.message); fresh(); }
       return;
     }
     if (mine !== turn) return;
     state.view = view;
     localStorage.setItem("ns", at.ns);
     namespacePage(at.ns);
-  } else if (drawnPage !== at.page || !$("app").childNodes.length) { $("nshead").replaceChildren(); $("actions").replaceChildren(); emptyPage(); }
+  } else if (drawnPage !== at.page || !$("app").childNodes.length || unanswered()) { $("nshead").replaceChildren(); $("actions").replaceChildren(); emptyPage(); }
   drawnPage = at.page;
   document.title = (at.ns || "Environments") + " - Ploceus";
+  fresh();
 }
 
 for (const b of document.querySelectorAll("#bar [data-panel]")) b.onclick = () => openPanel(b.dataset.panel);
 $("scrim").onclick = closePanel;
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("dialog").open && !$("sheet").open) closePanel(); });
 window.onhashchange = () => { if (route().page === "ns" && state.view && $("ns")?.dataset.ns === route().ns) { drawTree(route().ns); detail(route().ns); } refresh().catch(fail); };
-// Without an answer to "place" the page knows nothing: not where it runs, nor who is signed in. It says so and asks again.
+// The page of a server that doesn't answer, and "Try again". It stands where nothing was drawn, and the first answer draws over it.
 function noServer(why) {
-  state.nowhere = true;
-  $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" },
-    el("h2", { textContent: "The server doesn't answer" }), el("p", { textContent: why, role: "status" }),
-    button("Try again", "", guarded(() => start()), { className: "primary" }))));
+  if (unanswered()) { // a poll mustn't take the button away, nor have the same reason read out again
+    if (state.noAnswer.said.textContent !== why) state.noAnswer.said.textContent = why;
+    return;
+  }
+  const said = el("p", { textContent: why, role: "status" });
+  const page = el("main", { className: "page" }, el("div", { className: "empty" },
+    el("h2", { textContent: "The server doesn't answer" }), said,
+    button("Try again", "", guarded(() => start()), { className: "primary" })));
+  state.noAnswer = { page, said };
+  $("app").replaceChildren(page);
 }
-// A poll that fails leaves the page as it was; the bar says how old what stands there is.
-let heard = new Date().toISOString(); // when the page last heard from the server
-function fresh() { heard = new Date().toISOString(); $("stale").hidden = true; }
-function stale() {
+// A poll that fails leaves what stands there and says in the bar how old it is; with nothing heard yet, it says that instead.
+function stale(error) {
   if (state.signedOut || state.waiting) return; // a poll that was on its way when that page came
+  if (!state.heard) { noServer(error?.message); return; } // an age of nothing would be a lie: nothing stands here
   const line = $("stale");
-  line.textContent = `No answer from the server: this is from ${ago(heard)}.`;
+  line.textContent = `No answer from the server: this is from ${ago(state.heard)}.`;
   line.hidden = false;
 }
 // Below 500 the server is there and said no, such as 403. From 500 on it can be what stands in front of a server that is away.
-const poll = () => refresh().then(fresh, e => { fail(e); if (!e.status || e.status >= 500) stale(); });
+const poll = () => refresh().catch(e => {
+  fail(e);
+  if (state.nowhere) return; // asked before "Try again": the page is that of "place" now
+  if (!e.status || e.status >= 500) stale(e);
+  else if (unanswered()) $("app").replaceChildren(); // it answers after all
+});
 async function start() {
   state.starting = true; // signing in takes a while: a poll meanwhile would ask without a session
   try {
     let place;
-    try { place = await api("place"); } catch (e) { noServer(e.message); return; }
-    if (state.nowhere) $("app").replaceChildren(); // or "The server doesn't answer" stays where nothing is drawn over it
+    try {
+      place = await api("place");
+    } catch (e) {
+      // Without an answer to "place" the page knows nothing: not where it runs, nor who is signed in. It says so and asks again.
+      state.nowhere = true;
+      turn++; // what a poll still has on its way draws nothing
+      state.heard = "";
+      $("stale").hidden = true;
+      closePanel();
+      document.querySelector("#bar nav").hidden = true;
+      noServer(e.message);
+      return;
+    }
+    if (state.nowhere) document.querySelector("#bar nav").hidden = false; // the pages to sign in and to wait hide them again by themselves
     state.nowhere = false;
     Object.assign(state, { cluster: place.cluster, noDeploys: !place.deploys });
     if (state.cluster && !await signedIn()) return;
     state.items = await api("catalog").catch(e => { fail(e); return []; }); // the environments show without it
-    await refresh();
+    await poll(); // the first answer counts as one that came, the first failure is taken as any other
   } finally { state.starting = false; } // "Try again" runs this again: a poll must go on either way
 }
 guarded(start)();
