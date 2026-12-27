@@ -31,7 +31,7 @@ func TestPeopleAdd(t *testing.T) {
 
 // Catches: a list that shows who isn't admin as one, in an order of chance, with what was written by hand as it is,
 // with a request that is over or without the days that one has left,
-// or with what is passed over left out or mixed into it.
+// or with what is passed over left out or mixed into it; and a standard limit of the values that can't be used, unnamed.
 func TestPeopleLists(t *testing.T) {
 	kubetest.Kubectl(t, "false")
 	dir := os.Getenv("PLOCEUS_HOME")
@@ -50,7 +50,7 @@ func TestPeopleLists(t *testing.T) {
 		aged("5", "di", "refused", ago("decided", 13)) + `,` + aged("6", "ed", "refused", ago("decided", 15)) + `,` + object("7", "fy", "refused") + `,` +
 		`{"metadata":{"name":"person-x","labels":{"ploceus.dev/people":"person"}}},` +
 		`{"metadata":{"name":"admins","labels":{"ploceus.dev/people":"admins"}},"data":{"` + people.Key(people.GitHub, "1") + `":"{}"}}]}`
-	script := "#!/bin/sh\ncase \"$*\" in *jsonpath=*server*) printf https://127.0.0.1:1;; *) cat \"" + dir + "/list\";; esac\n"
+	script := "#!/bin/sh\ncase \"$*\" in *jsonpath=*server*) printf https://127.0.0.1:1;; *ploceus-defaults*) echo '{\"data\":{\"team-memory-gi\":\"2\"}}';; *) cat \"" + dir + "/list\";; esac\n"
 	for name, text := range map[string]string{"list": list, "kubectl": script} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o700); err != nil {
 			t.Fatal(err)
@@ -65,7 +65,7 @@ func TestPeopleLists(t *testing.T) {
 		"di   5  https://github.com  refused, 1 day left    -\n" +
 		"fy   7  https://github.com  refused                -\n" +
 		"zoe  2  https://github.com  blocked [31m           -\n"
-	if out.String() != want || !strings.Contains(problems.String(), "person-x") {
+	if out.String() != want || !strings.Contains(problems.String(), "person-x") || !strings.Contains(problems.String(), "teamLimits.memoryGi") {
 		t.Errorf("%q %q", out.String(), problems.String())
 	}
 	out.Reset()

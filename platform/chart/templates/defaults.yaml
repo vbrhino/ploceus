@@ -1,10 +1,13 @@
 # A file of its own: a change of config.yaml restarts the server, which reads this at every question.
 # The times that the values give: the janitor, the page and the command line follow them, and none of them writes this.
+# And the standard limits of the teams, which the server reads beside the people.
 {{- $times := .Values.policy | default dict }}
+{{- $team := .Values.teamLimits | default dict }}
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: ploceus-defaults, namespace: ploceus-system}
-{{- if or $times.sleepAfter $times.deleteAfter $times.warning }}
+{{- /* 0 environments is a limit, and if and with take 0 for absent: ask whether the key is there */}}
+{{- if or $times.sleepAfter $times.deleteAfter $times.warning (hasKey $team "environments") (hasKey $team "memoryGi") $team.sleepAfter $team.deleteAfter }}
 data:
   {{- with $times.sleepAfter }}
   sleep-after: {{ . | quote }}
@@ -14,5 +17,17 @@ data:
   {{- end }}
   {{- with $times.warning }}
   warning: {{ . | quote }}
+  {{- end }}
+  {{- if hasKey $team "environments" }}
+  team-environments: {{ $team.environments | quote }}
+  {{- end }}
+  {{- if hasKey $team "memoryGi" }}
+  team-memory-gi: {{ $team.memoryGi | quote }}
+  {{- end }}
+  {{- with $team.sleepAfter }}
+  team-sleep-after: {{ . | quote }}
+  {{- end }}
+  {{- with $team.deleteAfter }}
+  team-delete-after: {{ . | quote }}
   {{- end }}
 {{- end }}

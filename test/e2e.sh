@@ -23,7 +23,7 @@ apps   mcp        31 beside
 apps   registry    9 beside
 apps   fetch       6 first
 people people     46 turn
-people teams      34 turn
+people teams      38 turn
 server operate    51 turn
 rights rights     20 turn
 rights leaving    12 turn
@@ -498,14 +498,14 @@ Y
 # longer than the default: it is of the whole cluster, and there are environments with work of people. Within
 # policy_of_the_page, whose server, session and follows-$R it uses, with "delete after 20d" from the page.
 times_of_the_values() {
-  local had; had=$(kubectl -n ploceus-system get cm ploceus-defaults -o json | jq -c '.data // {}')
+  local had; had=$(kubectl -n ploceus-system get cm ploceus-defaults -o json | jq -c '.data["delete-after"]')
   [ -n "$had" ] || { bad "the times of the values can't be read"; return; }
-  puts() { kubectl -n ploceus-system patch cm ploceus-defaults --type=json -p "[{\"op\":\"add\",\"path\":\"/data\",\"value\":$1}]" >/dev/null; }
+  # puts <JSON: a text, or null to take it off>: this key only, as the others are those of others.
+  puts() { kubectl -n ploceus-system patch cm ploceus-defaults --type=merge -p "{\"data\":{\"delete-after\":$1}}" >/dev/null; }
   stored() { kubectl -n ploceus-system get cm ploceus-policy -o jsonpath="{.data.$1}"; }
   # asks <sleep-after> <delete-after>: the status.
   asks() { sends "$token" policy "{\"action\":\"set\",\"sleepAfter\":\"$1\",\"deleteAfter\":\"$2\",\"warning\":\"3d\",\"shown\":$shown}"; }
-  local given='{"delete-after":"40d"}'
-  puts "$given"
+  puts '"40d"'
   shown=$(got "$base/api/policy")
   is "the page shows a time of the values as managed" "$(jq -c '[.deleteAfter,.managed]' <<<"$shown")" '["40d",["deleteAfter"]]'
   is "the server refuses another value for it" "$(asks 8h 25d) $(stored delete-after)" "409 20d"
@@ -1337,6 +1337,43 @@ team_memory() {
   kubectl wait --for=delete "namespace/$a" "namespace/$b" --timeout=90s >/dev/null 2>&1 # "cleanup" counts them
 }
 
+# team_standard <session> <login>: the standard limits of the values of the chart; who is named is the admin of the team.
+# Part of the group "teams". The object is of the whole cluster, with environments in it that have work of people: only
+# the number of environments, so high that no team reaches it, and a wrong value as briefly as can be.
+team_standard() {
+  local lead=$1 team=e2e-standard-$R a=std-a-$R b=std-b-$R had
+  had=$(kubectl -n ploceus-system get cm ploceus-defaults -o json | jq -c '.data["team-environments"]')
+  [ -n "$had" ] || { bad "the standard of the values can't be read"; return; }
+  teamed "$token" "$team" make "$lead" "$2" >/dev/null
+  # Outside $(...), as above.
+  local one=',"environments":1,"shown":{"environments":900,"fromValues":["environments"]}'
+  local nothing=',"noLimit":["environments"],"shown":{"environments":1}'
+  # std_puts <JSON: a text, or null to take it off>
+  std_puts() { kubectl -n ploceus-system patch cm ploceus-defaults --type=merge -p "{\"data\":{\"team-environments\":$1}}" >/dev/null; }
+  std_shows() { got "$base/api/teams" | jq -c ".[]|select(.name==\"$team\")|.limits|[.environments,.fromValues,.noLimit]"; }
+  # std_limit <the rest of the body>: the status.
+  std_limit() { as_of "$token" "teams/$team" -d "{\"action\":\"limit\"$1}"; }
+  # std_new <environment>: the answer and its status.
+  std_new() { curl -s -w ' %{http_code}' -H "Authorization: Bearer $lead" -H 'X-Ploceus: 1' -d "{\"action\":\"create\",\"team\":\"$team\"}" "$base/api/environments/$1"; }
+  std_puts '"900"'
+  until_is "a team without a limit of its own has the standard of the values, and it shows as from them" std_shows '[900,["environments"],null]' 10
+  is "an exception of the team holds, and so does no limit on purpose" \
+    "$(std_limit "$one") $(std_shows) $(std_limit "$nothing") $(std_shows)" \
+    "200 [1,null,null] 200 [null,null,[\"environments\"]]"
+  local refused excepted
+  [ "$(std_limit ',"shown":{"noLimit":["environments"]}')" = 200 ] || bad "$team follows the standard again"
+  std_puts '"x"'
+  refused=$(std_new "$a" | tr -d '\n' | grep -c 'teamLimits.environments in the values of the chart.* 409$') # a refusal ends its line
+  excepted="$(std_limit ',"environments":1,"shown":{"unreadable":true}') $(std_new "$b" | tail -c 3)"
+  std_puts "$had"
+  is "a wrong value refuses a new environment to a team that follows the standard, and not to one with an exception" \
+    "$refused $excepted" "1 200 200"
+  [ "$(std_limit ',"shown":{"environments":1}')" = 200 ] || bad "the exception of $team goes"
+  until_is "without a standard nothing is left of it" std_shows '[null,null,null]' 10
+  $P env delete "$b" --yes >/dev/null
+  kubectl wait --for=delete "namespace/$b" --timeout=90s >/dev/null 2>&1 # "cleanup" counts it
+}
+
 # deploy, connect and run with nothing but "ploceus login": of an owner who is no global admin, without a file of the
 # environment. Part of the group "rights".
 signed_in_work() {
@@ -1402,7 +1439,7 @@ server_setup() {
   }
   # unteam <number>: the teams of this script with such a number.
   unteam() {
-    kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|red|jobs|limit|times|memory|nia)-$1\$" |
+    kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|red|jobs|limit|times|memory|standard|nia)-$1\$" |
       while read -r name; do kubectl -n ploceus-people delete "$name" >/dev/null; done
   }
   forget '^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia|plain|member|shared|owner|lead|other|waits|pat|sue|rex)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
@@ -1781,6 +1818,7 @@ teams() {
   team_limits "$twins" "gus-$R"
   team_times "$twins" "gus-$R" "$again" "carol-$R"
   team_memory "$twins" "gus-$R"
+  team_standard "$twins" "gus-$R"
   forget "^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia)-$R\$"; unteam "$R"
   kubectl wait --for=delete "namespace/cap-c-$R" --timeout=90s >/dev/null 2>&1 # "cleanup" counts it
   server_teardown "$made"

@@ -234,6 +234,11 @@ func names[V any](m map[string]V) []string {
 
 func kubectl(dir string, args []string) int {
 	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return strings.HasPrefix(a, "--request-timeout") })
+	// Asked beside the people, in no fixed order: it is no call that a test counts.
+	if strings.Contains(strings.Join(args, " "), "get -o json configmap ploceus-defaults") {
+		fmt.Fprintln(os.Stderr, `Error from server (NotFound): configmaps "ploceus-defaults" not found`)
+		return 1
+	}
 	log, err := os.OpenFile(filepath.Join(dir, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		panic(err)

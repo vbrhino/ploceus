@@ -129,7 +129,7 @@ Done: all of it is in what Ploceus does today.
 | 2.3.3 | Allow clusters that aren't local, by an explicit choice | 2.3.2, 3.1 | ◐ The chart installs on other clusters; the command line refuses them |
 | 2.3.4 | Checks on several Kubernetes versions, and for upgrades | 2.3.2 | ✓ The oldest and the newest version, and an upgrade |
 | 2.3.5 | First stable release | 2.3.3, 2.3.4, 2.3.6, 3.3 | – |
-| 2.3.6 | Install and maintain from a git repository | 2.3.2 | ◐ The standard times; not the rest |
+| 2.3.6 | Install and maintain from a git repository | 2.3.2 | ◐ The standard times and limits; not the rest |
 
 ### 3. Login, teams and admins
 

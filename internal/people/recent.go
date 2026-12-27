@@ -3,6 +3,8 @@ package people
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -23,6 +25,7 @@ type Cache struct {
 	d      Directory
 	at     time.Time // zero: nothing is kept
 	asking *asking
+	said   string // the last failure of the values of the chart
 }
 
 type asking struct {
@@ -30,6 +33,14 @@ type asking struct {
 	d     Directory
 	err   error
 	stale bool // something changed while it was asked, so it may be from before
+}
+
+// say writes why the values of the chart can't be read, once while it stays so. The server has nowhere else to say it.
+func (c *Cache) say(why string) {
+	if why != "" && why != c.said {
+		fmt.Fprintln(os.Stderr, why)
+	}
+	c.said = why
 }
 
 // Read gives everybody.
@@ -68,6 +79,7 @@ func (c *Cache) read() *asking {
 		c.asking = nil
 		if a.err == nil {
 			c.d, c.at = a.d, start
+			c.say(a.d.unanswered)
 		}
 	}
 	close(a.done)

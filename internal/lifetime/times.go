@@ -40,7 +40,7 @@ func CheckMost(sleepAfter, deleteAfter string) error {
 	}
 	p, err := DefaultPolicy.Given(sleepAfter, deleteAfter)
 	if err == nil && (p.SleepAfter == never || p.DeleteAfter == never) {
-		return errors.New("never is no limit: leave it out")
+		return errors.New("never can't be a limit")
 	}
 	return err
 }

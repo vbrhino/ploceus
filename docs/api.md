@@ -37,7 +37,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/teams/{team}` | `member` | path `team`; body `person`, `login` | [Reach](#reach) | changes, team admin | Make somebody a member of a team; a team admin only who is in it |
 | `POST /api/teams/{team}` | `drop` | path `team`; body `person`, `login` | [Reach](#reach) | changes, team admin | Take somebody out of a team; a team admin only who is in it |
 | `POST /api/teams/{team}` | `remove` | path `team` | empty object | changes, global admin | Remove a team that has no environments |
-| `POST /api/teams/{team}` | `limit` | path `team`; body `environments` (integer) (may be left out), `memoryGi` (integer) (may be left out), `sleepAfter` (may be left out), `deleteAfter` (may be left out), `shown` (object) (may be left out) | empty object | changes, global admin | Set the limits of a team, all of them at once: what is left out has none. 409 when they aren't those that the list showed |
+| `POST /api/teams/{team}` | `limit` | path `team`; body `environments` (integer) (may be left out), `memoryGi` (integer) (may be left out), `sleepAfter` (may be left out), `deleteAfter` (may be left out), `noLimit` (array) (may be left out), `shown` (object) (may be left out) | empty object | changes, global admin | Set the limits of a team, all of them at once: what is left out follows the standard of the values of the chart, and has no limit where there is none; noLimit takes one off whatever the standard. 409 when what holds isn't what the list showed |
 | `GET /api/policy` |  |  | [PolicyValues](#policyvalues) | global admin | The policy: when an environment without times of its own sleeps and is deleted |
 | `GET /api/policy/deletions` |  | query `sleepAfter`, `deleteAfter`, `warning` | [PolicyDeletions](#policydeletions) | global admin | The environments that would be deleted within 72 hours if these three values were the policy from now on |
 | `POST /api/policy` | `set` | body `sleepAfter`, `deleteAfter`, `warning`, `shown` (object) | empty object | changes, global admin | Set the policy, all three values. 409 when it isn't the one that was shown, and on another value for a managed time |
@@ -193,7 +193,8 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 |---|---|---|
 | `name` | string |  |
 | `environments` | integer | may be left out; how many it has, those being deleted too |
-| `limits` | [Limits](#limits) | may be left out; left out: no limit |
+| `limits` | [Limits](#limits) | may be left out; what holds for it; left out: no limit |
+| `standard` | [Limits](#limits) | may be left out; what the values of the chart give a team that decides nothing itself; left out: nothing |
 | `members` | list of [Teammate](#teammate) | those who are approved, and for who decides about the team those who are blocked, by name |
 
 ### PolicyValues
@@ -354,7 +355,10 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `memoryGi` | integer | may be left out; the most memory, in Gi, that the limits of all containers of one environment of the team come to |
 | `sleepAfter` | string | may be left out; the longest that an environment of the team is without use before it sleeps |
 | `deleteAfter` | string | may be left out; the longest that one sleeps before it is deleted |
-| `unreadable` | boolean | may be left out; a limit was set and can't be read: nothing new, until a global admin sets it anew |
+| `unreadable` | boolean | may be left out; a limit of the team or of the values of the chart can't be read: nothing new |
+| `why` | string | may be left out; with unreadable, when the fault is in the values of the chart: what to do |
+| `fromValues` | list of string | may be left out; the names of the limits that the values of the chart give |
+| `noLimit` | list of string | may be left out; the names of the limits that the team has none of on purpose: environments, memoryGi and sleepAfter, which stands for both times |
 
 ### Teammate
 

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,15 +21,16 @@ import (
 
 type inLimit struct {
 	inTeamName
-	Environments *int          `json:"environments,omitempty" doc:"the most environments that the team can have, 0 to 1000; left out: no limit"`
-	MemoryGi     *int          `json:"memoryGi,omitempty" doc:"the most memory of each environment in Gi, 4 to 1000; left out: no limit"`
-	SleepAfter   *string       `json:"sleepAfter,omitempty" doc:"the longest without use before one sleeps, such as 8h or 3d; left out: no limit"`
-	DeleteAfter  *string       `json:"deleteAfter,omitempty" doc:"the longest asleep before one is deleted, only with sleepAfter; left out: no limit"`
+	Environments *int          `json:"environments,omitempty" doc:"the most environments that the team can have, 0 to 1000; left out: the standard, and no limit where there is none"`
+	MemoryGi     *int          `json:"memoryGi,omitempty" doc:"the most memory of each environment in Gi, 4 to 1000; left out: the standard, and no limit where there is none"`
+	SleepAfter   *string       `json:"sleepAfter,omitempty" doc:"the longest without use before one sleeps, such as 8h or 3d; with deleteAfter left out too: the standard times, and no limit where there are none"`
+	DeleteAfter  *string       `json:"deleteAfter,omitempty" doc:"the longest asleep before one is deleted, only with sleepAfter; left out beside sleepAfter: no limit"`
+	NoLimit      []string      `json:"noLimit,omitempty" doc:"the limits that the team has none of, whatever the standard: environments, memoryGi and sleepAfter, which stands for both times; none that also has a value"`
 	Shown        people.Limits `json:"shown,omitzero" doc:"the limits that the list showed; left out: none"`
 }
 
 func (in inLimit) limits() people.Limits {
-	l := people.Limits{Environments: in.Environments, MemoryGi: in.MemoryGi}
+	l := people.Limits{Environments: in.Environments, MemoryGi: in.MemoryGi, NoLimit: in.NoLimit}
 	if in.SleepAfter != nil {
 		l.SleepAfter = *in.SleepAfter
 	}
@@ -42,10 +44,13 @@ func (in inLimit) check() error {
 	if err := in.inTeamName.check(); err != nil {
 		return err
 	}
-	// It would read as left out, and take the limit away.
 	for _, text := range []*string{in.SleepAfter, in.DeleteAfter} {
+		if text != nil && *text == "never" {
+			return Problem{http.StatusBadRequest, "never can't be a limit; name sleepAfter in noLimit, or type none on the page, to have no limit on time"}
+		}
+		// It would read as left out, and take the limit away.
 		if text != nil && *text == "" {
-			return Problem{http.StatusBadRequest, "a limit is a period such as 8h; leave it out to have none"}
+			return Problem{http.StatusBadRequest, "a limit is a period such as 8h; leave it out for the standard, or name it in noLimit"}
 		}
 	}
 	if err := in.limits().Check(); err != nil {
@@ -64,14 +69,14 @@ func limitsInput(r Route) Route {
 			return c, err
 		}
 		// Matched as the input is, whatever the case of the names.
-		var given struct{ Environments, MemoryGi, SleepAfter, DeleteAfter json.RawMessage }
+		var given struct{ Environments, MemoryGi, SleepAfter, DeleteAfter, NoLimit json.RawMessage }
 		var to inLimit
 		if err := errors.Join(json.Unmarshal(body, &given), json.Unmarshal(body, &to)); err != nil {
 			return c, err
 		}
-		for _, value := range []json.RawMessage{given.Environments, given.MemoryGi, given.SleepAfter, given.DeleteAfter} {
+		for _, value := range []json.RawMessage{given.Environments, given.MemoryGi, given.SleepAfter, given.DeleteAfter, given.NoLimit} {
 			if string(value) == "null" {
-				return c, Problem{http.StatusBadRequest, "a limit can't be null; leave it out to have none"}
+				return c, Problem{http.StatusBadRequest, "a limit can't be null; leave it out for the standard, or name it in noLimit"}
 			}
 		}
 		c.what = inWords(to.limits())
@@ -80,6 +85,8 @@ func limitsInput(r Route) Route {
 	return r
 }
 
+// inWords is what the log says of a change. A limit that is left out is none of the team's own, which isn't "no limit":
+// the values of the chart can give one.
 func inWords(l people.Limits) string {
 	var set []string
 	if l.Environments != nil {
@@ -94,7 +101,12 @@ func inWords(l people.Limits) string {
 	if l.DeleteAfter != "" {
 		set = append(set, "delete after: "+l.DeleteAfter)
 	}
-	return cmp.Or(strings.Join(set, ", "), "no limit")
+	for _, none := range []struct{ name, said string }{{"environments", "environments"}, {"memoryGi", "memory"}, {"sleepAfter", "sleep after"}} {
+		if slices.Contains(l.NoLimit, none.name) {
+			set = append(set, none.said+": no limit")
+		}
+	}
+	return cmp.Or(strings.Join(set, ", "), "none of its own")
 }
 
 func (s *Service) limitTeam(ctx context.Context, in inLimit) (Empty, error) {
@@ -147,7 +159,7 @@ func room(k kube.Cluster, d people.Directory, team string) error {
 	limits := d.Teams[team].Limits
 	switch {
 	case limits.Unreadable:
-		return Problem{http.StatusConflict, "the limits of team " + team + " can't be read, so it gets nothing new; a global admin sets them anew"}
+		return Problem{http.StatusConflict, "the limits of team " + team + " can't be read, so it gets nothing new; " + limits.Remedy()}
 	case limits.Environments == nil:
 		return nil
 	}

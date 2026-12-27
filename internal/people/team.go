@@ -75,15 +75,17 @@ func (d *Directory) addTeam(o object) {
 		return
 	}
 	t := Team{Roles: map[string]string{}, Blocked: map[string]string{}, entries: o.Data, version: o.Metadata.ResourceVersion}
+	var err error
 	if raw, is := o.Data[limitsEntry]; is {
-		limits, err := parseLimits(raw)
-		if err != nil {
-			// Not in unread: that would stop the clean-up of who is blocked or out of the team.
-			d.Problems = append(d.Problems, fmt.Sprintf("configmap %s%s in %s: its limits can't be read, so it gets nothing new: %v", teamPrefix, name, Namespace, err))
-			limits = Limits{Unreadable: true}
-		}
-		t.Limits = limits
+		t.Limits, err = parseLimits(raw)
 	}
+	if err != nil {
+		// Not in unread: that would stop the clean-up of who is blocked or out of the team.
+		d.Problems = append(d.Problems, fmt.Sprintf("configmap %s%s in %s: its limits can't be read, so it gets nothing new: %v", teamPrefix, name, Namespace, err))
+		t.Limits = Limits{Unreadable: true}
+	}
+	// Also beside limits that can't be read: else saving those anew would take away what was chosen here.
+	t.Limits.NoLimit = noneOf(o.Data[noLimitEntry], t.Limits)
 	d.Teams[name] = t
 }
 

@@ -20,7 +20,8 @@ type Team struct {
 	Name string `json:"name"`
 	// Left out when they can't be counted.
 	Environments *int          `json:"environments,omitempty" doc:"how many it has, those being deleted too"`
-	Limits       people.Limits `json:"limits,omitzero" doc:"left out: no limit"`
+	Limits       people.Limits `json:"limits,omitzero" doc:"what holds for it; left out: no limit"`
+	Standard     people.Limits `json:"standard,omitzero" doc:"what the values of the chart give a team that decides nothing itself; left out: nothing"`
 	Members      []Teammate    `json:"members" doc:"those who are approved, and for who decides about the team those who are blocked, by name"`
 }
 
@@ -110,7 +111,7 @@ func (s *Service) teams(ctx context.Context, _ None) ([]Team, error) {
 		if can(ctx, people.RightCreate, at) != nil { // who has a role in it
 			continue
 		}
-		team := Team{Name: name, Limits: d.Teams[name].Limits, Members: []Teammate{}}
+		team := Team{Name: name, Limits: d.Teams[name].Limits, Standard: d.Standard, Members: []Teammate{}}
 		if inUse != nil {
 			n := inUse[name]
 			team.Environments = &n

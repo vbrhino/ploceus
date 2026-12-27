@@ -1262,6 +1262,7 @@ assert.deepEqual([{ environments: 1 }, { environments: 5, limits: { environments
 // missing or of another team, and ones that stay after the limit was raised while a name is being typed.
 vm.runInContext(piece("const spell", "function lifetime("), adminPage);
 assert.equal(counted({ environments: 2, limits: { sleepAfter: "8h" } }), "soft: 2 environments, no limit on their number.");
+assert.equal(counted({ environments: 2, limits: { unreadable: true, why: "the values are wrong" } }), "why: 2 environments. It gets nothing new: the values are wrong.");
 const periods = limits => {
   const at = element("div");
   adminPage.drawPeriods(at, { name: "blue", limits });
@@ -1272,6 +1273,9 @@ assert.equal(periods({ sleepAfter: "8h", deleteAfter: "14d" }), "At most: sleep 
 adminPage.state.envs = [];
 assert.equal(periods({ sleepAfter: "1h" }), "At most: sleep after 1 hour.");
 assert.equal(periods(), "");
+// Catches: a standard limit that reads as one set on the team, or says so at each number.
+assert.equal(periods({ memoryGi: 8, sleepAfter: "1h", deleteAfter: "1d", fromValues: ["environments", "sleepAfter", "deleteAfter"] }),
+  "At most: 8Gi of memory for each environment, sleep after 1 hour, delete after 1 day.|From the values of the chart: the number of environments, the times.");
 assert.equal(counted({ environments: 2, limits: { memoryGi: 16 } }), "soft: 2 environments, no limit on their number.");
 assert.equal(periods({ memoryGi: 16 }), "At most: 16Gi of memory for each environment.");
 assert.equal(periods({ memoryGi: 16, sleepAfter: "1h" }), "At most: 16Gi of memory for each environment, sleep after 1 hour.");
@@ -1283,6 +1287,11 @@ const periodsOfBlue = adminPage.state.periods.get("blue");
 teams_ = [{ name: "blue", members: [], limits: { sleepAfter: "2d" } }];
 await adminPage.requests();
 assert.deepEqual(texts(periodsOfBlue), ["At most: sleep after 2 days."]);
+// Catches: a new standard that redraws the panel, or that the dialog doesn't get.
+const unmoved = drawer;
+teams_ = [{ name: "blue", members: [], limits: { sleepAfter: "2d" }, standard: { memoryGi: 8 } }];
+await adminPage.requests();
+assert.deepEqual([drawer === unmoved, adminPage.state.teams[0].standard.memoryGi], [true, 8]);
 adminPage.state.envs = envsOf;
 // Catches: a new number that redraws the panel, which empties a name that is being typed, or one that stays the old one.
 const numbered = n => { teams_ = [{ name: "blue", members: [], environments: n, limits: { environments: 5 } }]; return adminPage.requests(); };
@@ -1872,7 +1881,8 @@ sp.page.requests = async () => {};
 sp.page.limitsDialog("blue");
 let dlg = sp.nodes.dialog;
 assert.deepEqual(["environments", "memoryGi", "sleepAfter", "deleteAfter"].map(n => sp.field(dlg, n).value), ["3", "", "8h", ""]);
-assert(sp.read(dlg).includes("Empty is no limit. A lower limit stops and deletes nothing."), sp.read(dlg));
+assert(sp.read(dlg).includes("is no limit where there is none. none is no limit, whatever the standard. The two times go together"), sp.read(dlg));
+assert(sp.read(dlg).includes("Periods are typed as 8h or 3d.") && !sp.read(dlg).includes("or never"), sp.read(dlg)); // Catches: never offered where it is refused
 sp.type(dlg, "environments", "0");
 sp.type(dlg, "sleepAfter", "");
 sp.type(dlg, "memoryGi", "16");
@@ -1905,8 +1915,57 @@ sp = settingsPage();
 sp.page.state.teams = [{ name: "blue", limits: { unreadable: true } }];
 sp.page.limitsDialog("blue");
 assert(sp.read(sp.nodes.dialog).includes("The limits can't be read. Saving replaces all of them."), sp.read(sp.nodes.dialog));
+// Catches: a "none" beside limits that can't be read that the dialog hides, so that saving anew takes it away.
+sp.page.state.teams = [{ name: "blue", limits: { unreadable: true, noLimit: ["memoryGi"] } }];
+sp.page.requests = async () => {};
+sp.page.limitsDialog("blue");
+assert.equal(sp.field(sp.nodes.dialog, "memoryGi").value, "none");
+await sp.save(sp.nodes.dialog);
+assert.deepEqual(JSON.parse(sp.sent.at(-1).slice("teams/blue ".length)), { action: "limit", noLimit: ["memoryGi"], shown: { unreadable: true, noLimit: ["memoryGi"] } });
 sp.page.limitsDialog("red");
 assert(sp.read(sp.nodes.error || sp.page.$("error")).includes("there is no team red"));
+// Catches: an inherited limit in a field, which a save would make the team's own; "none" that isn't sent or shown; a hint
+// that doesn't say what an empty field means; and a delete after of "none" sent without its sleep after.
+const limitNames = ["environments", "memoryGi", "sleepAfter", "deleteAfter"];
+const shownAs = () => limitNames.map(n => sp.field(dlg, n).value), hinted = () => limitNames.map(n => sp.field(dlg, n).placeholder);
+const inherited = { name: "blue", limits: { environments: 0, sleepAfter: "12h", deleteAfter: "14d", fromValues: ["environments", "sleepAfter", "deleteAfter"], noLimit: ["memoryGi"] }, standard: { environments: 0, memoryGi: 8, sleepAfter: "12h", deleteAfter: "14d" } };
+sp = settingsPage();
+sp.page.state.teams = [inherited];
+sp.page.requests = async () => {};
+sp.page.limitsDialog("blue");
+dlg = sp.nodes.dialog;
+assert.deepEqual(shownAs(), ["", "none", "", ""]);
+assert.deepEqual(hinted(), ["0, the standard", "8, the standard", "12h, the standard", "14d, the standard"]);
+await sp.save(dlg);
+assert.deepEqual(JSON.parse(sp.sent[0].slice("teams/blue ".length)), { action: "limit", noLimit: ["memoryGi"], shown: inherited.limits });
+sp.page.limitsDialog("blue");
+sp.type(dlg, "sleepAfter", "1h");
+assert.deepEqual(hinted().slice(2), ["12h, the standard", "no limit"]);
+sp.type(dlg, "sleepAfter", "None");
+sp.type(dlg, "deleteAfter", "none");
+sp.type(dlg, "environments", "none");
+sp.type(dlg, "memoryGi", "");
+await sp.save(dlg);
+assert.deepEqual(JSON.parse(sp.sent.at(-1).slice("teams/blue ".length)), { action: "limit", noLimit: ["environments", "sleepAfter"], shown: inherited.limits });
+sp.page.limitsDialog("blue");
+sp.type(dlg, "deleteAfter", "none");
+const sentBefore = sp.sent.length;
+await sp.save(dlg);
+assert(sp.sent.length === sentBefore && sp.read(dlg).includes("Delete after goes with sleep after"), sp.read(dlg));
+sp.type(dlg, "sleepAfter", "2h");
+await sp.save(dlg);
+assert.deepEqual(JSON.parse(sp.sent.at(-1).slice("teams/blue ".length)), { action: "limit", sleepAfter: "2h", noLimit: ["memoryGi"], shown: inherited.limits });
+// Without a standard an empty field is no limit.
+sp.page.state.teams = [{ name: "blue" }];
+sp.page.limitsDialog("blue");
+assert.deepEqual(hinted(), ["no limit", "no limit", "no limit", "no limit"]);
+// Catches: a fault in the values told as one that a global admin repairs here, and own limits that it hides.
+const why = "teamLimits.memoryGi in the values of the chart: too little; correct it there and upgrade";
+sp.page.state.teams = [{ name: "blue", limits: { environments: 2, unreadable: true, why }, standard: { sleepAfter: "8h" } }];
+sp.page.limitsDialog("blue");
+assert.deepEqual(shownAs(), ["2", "", "", ""]);
+assert.deepEqual(hinted(), ["the standard, if any", "the standard, if any", "8h, the standard", "the standard, if any"]);
+assert(sp.read(dlg).includes(`Nothing new: ${why}.`) && !sp.read(dlg).includes("Saving replaces"), sp.read(dlg));
 
 // Catches: a times dialog that sends what was left empty, or not the own times that it showed; one without what the team
 // allows, that saving counts as use, or when it would sleep and be deleted at the earliest.
@@ -1947,6 +2006,7 @@ assert(sp.read(dlg).includes("The present values can't be read: the times of a a
 for (const [teams, me, said] of [
   [[{ name: "blue", limits: {} }], {}, "Team blue has no limit on time."],
   [[{ name: "blue", limits: { unreadable: true } }], {}, "The limits of team blue can't be read."],
+  [[{ name: "blue", limits: { unreadable: true, why: "it is wrong in the values" } }], {}, "Nothing new in team blue: it is wrong in the values."],
   [() => { throw new Error("away"); }, {}, "What team blue allows can't be read: away"],
   [[{ name: "blue", limits: { deleteAfter: "1d" } }], { admin: true }, "at most: delete after 1d. A global admin may go above that."],
 ]) {

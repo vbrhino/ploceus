@@ -3,17 +3,32 @@ package people
 // Limits of a team: the entry "limits" of its object, which only a global admin writes.
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/lifetime"
 )
 
-const limitsEntry = "limits"
+const (
+	limitsEntry  = "limits"
+	noLimitEntry = "no-limit" // beside it, as a version of before refuses a field that it doesn't know
+)
+
+// The names of the limits as the API has them. SleepAfter stands for both times where a team has none.
+const (
+	environments = "environments"
+	memoryGi     = "memoryGi"
+	sleepAfter   = "sleepAfter"
+	deleteAfter  = "deleteAfter"
+)
+
+var noLimitNames = []string{environments, memoryGi, sleepAfter}
 
 const maxEnvironments = 1000
 
@@ -21,7 +36,8 @@ const maxEnvironments = 1000
 // refuse the first one.
 const minMemory, maxMemory = 4, 1000
 
-// Limits are the most that a team can have. What is left out has no limit.
+// Limits are the most that a team can have. What is left out has no limit; in what is set on a team it follows the
+// standard of the values of the chart.
 type Limits struct {
 	Environments *int `json:"environments,omitempty" doc:"the most environments that the team can have"`
 	MemoryGi     *int `json:"memoryGi,omitempty" doc:"the most memory, in Gi, that the limits of all containers of one environment of the team come to"`
@@ -29,12 +45,49 @@ type Limits struct {
 	SleepAfter  string `json:"sleepAfter,omitempty" doc:"the longest that an environment of the team is without use before it sleeps"`
 	DeleteAfter string `json:"deleteAfter,omitempty" doc:"the longest that one sleeps before it is deleted"`
 	// Then the team gets nothing new, and keeps what it has.
-	Unreadable bool `json:"unreadable,omitempty" doc:"a limit was set and can't be read: nothing new, until a global admin sets it anew"`
+	Unreadable bool `json:"unreadable,omitempty" doc:"a limit of the team or of the values of the chart can't be read: nothing new"`
+	// Only for Unreadable: where the fault is, when it isn't in what was set on the team.
+	Why        string   `json:"why,omitempty" doc:"with unreadable, when the fault is in the values of the chart: what to do"`
+	FromValues []string `json:"fromValues,omitempty" doc:"the names of the limits that the values of the chart give"`
+	NoLimit    []string `json:"noLimit,omitempty" doc:"the names of the limits that the team has none of on purpose: environments, memoryGi and sleepAfter, which stands for both times"`
 }
 
+// Remedy is what gets limits that can't be read right again.
+func (l Limits) Remedy() string { return cmp.Or(l.Why, "a global admin sets them anew") }
+
+// same leaves Why out: it is the wording of a fault, not a limit.
 func (l Limits) same(other Limits) bool {
 	return l.Unreadable == other.Unreadable && l.SleepAfter == other.SleepAfter && l.DeleteAfter == other.DeleteAfter &&
-		sameNumber(l.Environments, other.Environments) && sameNumber(l.MemoryGi, other.MemoryGi)
+		sameNumber(l.Environments, other.Environments) && sameNumber(l.MemoryGi, other.MemoryGi) &&
+		sameNames(l.FromValues, other.FromValues) && sameNames(l.NoLimit, other.NoLimit)
+}
+
+func sameNames(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
+// has says whether the limit of this name has a value here; either time counts for both.
+func (l Limits) has(name string) bool {
+	switch name {
+	case environments:
+		return l.Environments != nil
+	case memoryGi:
+		return l.MemoryGi != nil
+	}
+	return l.SleepAfter != "" || l.DeleteAfter != ""
+}
+
+// noneOf reads the entry of the limits that a team has none of. A name that isn't known is passed over, and a limit that
+// has a value of its own wins.
+func noneOf(text string, own Limits) []string {
+	var names []string
+	given := strings.Split(text, ",")
+	for _, name := range noLimitNames {
+		if slices.ContainsFunc(given, func(g string) bool { return strings.TrimSpace(g) == name }) && !own.has(name) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func sameNumber(a, b *int) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
@@ -107,21 +160,27 @@ func parseLimits(raw string) (Limits, error) {
 	for name, value := range fields {
 		switch name {
 		case "by", "at":
-		case "environments":
-			if err := json.Unmarshal(value, &l.Environments); err != nil || l.Environments == nil || *l.Environments < 0 || *l.Environments > maxEnvironments {
-				return Limits{}, fmt.Errorf("a team can have 0 to %d environments", maxEnvironments)
+		case environments, memoryGi:
+			var n *int
+			err := json.Unmarshal(value, &n)
+			if err == nil && n != nil {
+				err = checkNumber(name, *n)
 			}
-		case "memoryGi":
-			if err := json.Unmarshal(value, &l.MemoryGi); err != nil || l.MemoryGi == nil || *l.MemoryGi < minMemory || *l.MemoryGi > maxMemory {
-				return Limits{}, fmt.Errorf("an environment can have %d to %dGi of memory", minMemory, maxMemory)
+			if err != nil || n == nil {
+				return Limits{}, numberRule(name)
 			}
-		case "sleepAfter", "deleteAfter":
+			if name == environments {
+				l.Environments = n
+			} else {
+				l.MemoryGi = n
+			}
+		case sleepAfter, deleteAfter:
 			// null leaves a string as it is.
 			var text string
 			if err := json.Unmarshal(value, &text); err != nil || text == "" {
 				return Limits{}, fmt.Errorf("the limit %q is no period", name)
 			}
-			if name == "sleepAfter" {
+			if name == sleepAfter {
 				l.SleepAfter = text
 			} else {
 				l.DeleteAfter = text
@@ -133,8 +192,36 @@ func parseLimits(raw string) (Limits, error) {
 	return l, lifetime.CheckMost(l.SleepAfter, l.DeleteAfter)
 }
 
+// numberRule is what a number of this limit may be.
+func numberRule(name string) error {
+	if name == environments {
+		return fmt.Errorf("a team can have 0 to %d environments", maxEnvironments)
+	}
+	return fmt.Errorf("an environment can have %d to %dGi of memory", minMemory, maxMemory)
+}
+
+func checkNumber(name string, n int) error {
+	low, high := 0, maxEnvironments
+	if name == memoryGi {
+		low, high = minMemory, maxMemory
+	}
+	if n < low || n > high {
+		return numberRule(name)
+	}
+	return nil
+}
+
 // Check says why these can't be set, by the function that reads them.
 func (l Limits) Check() error {
+	for _, name := range l.NoLimit {
+		if !slices.Contains(noLimitNames, name) {
+			return fmt.Errorf("noLimit takes %s, not %q", strings.Join(noLimitNames, ", "), name)
+		}
+		if l.has(name) {
+			return fmt.Errorf("%s has a value and is in noLimit; give one of the two", name)
+		}
+	}
+	l.NoLimit, l.FromValues, l.Why = nil, nil, ""
 	raw, err := json.Marshal(l)
 	if err == nil {
 		_, err = parseLimits(string(raw))
@@ -142,39 +229,52 @@ func (l Limits) Check() error {
 	return err
 }
 
-// limitTeam replaces the limits of a team, when they are still those that who asks saw. Without any the entry goes.
+// limitTeam replaces the limits of a team, when what holds is still what who asks saw. An entry that nothing is in goes.
 func limitTeam(c TeamChange, t Team, now time.Time) ([]Write, error) {
 	if !t.Limits.same(c.Shown) {
 		return nil, Changed("the limits of team " + c.Team + " changed meanwhile; look at the list again")
 	}
-	w := teamWrite(c.Team, t)
 	to := c.Limits
-	if to.same(Limits{}) {
-		if _, is := t.entries[limitsEntry]; !is {
-			return nil, nil
+	if err := to.Check(); err != nil {
+		return nil, Denial(err.Error())
+	}
+	w := teamWrite(c.Team, t)
+	w.Fields = map[string]string{}
+	if to.has(environments) || to.has(memoryGi) || to.has(sleepAfter) {
+		entry, err := entryOf(to, c.By, now)
+		if err != nil {
+			return nil, err
 		}
-		w.Null = []string{limitsEntry}
-		return []Write{w}, nil
+		w.Fields[limitsEntry] = entry
 	}
-	fields := map[string]any{"by": c.By, "at": now.UTC().Format(time.RFC3339)}
-	if to.Environments != nil {
-		fields["environments"] = *to.Environments
+	if len(to.NoLimit) > 0 {
+		w.Fields[noLimitEntry] = strings.Join(noneOf(strings.Join(to.NoLimit, ","), to), ",")
 	}
-	if to.MemoryGi != nil {
-		fields["memoryGi"] = *to.MemoryGi
+	for _, name := range []string{limitsEntry, noLimitEntry} {
+		if _, is := t.entries[name]; is && w.Fields[name] == "" {
+			w.Null = append(w.Null, name)
+		}
 	}
-	for name, text := range map[string]string{"sleepAfter": to.SleepAfter, "deleteAfter": to.DeleteAfter} {
+	if len(w.Fields) == 0 && len(w.Null) == 0 {
+		return nil, nil
+	}
+	return []Write{w}, nil
+}
+
+// entryOf is the entry "limits" with these values.
+func entryOf(l Limits, by string, now time.Time) (string, error) {
+	fields := map[string]any{"by": by, "at": now.UTC().Format(time.RFC3339)}
+	if l.Environments != nil {
+		fields[environments] = *l.Environments
+	}
+	if l.MemoryGi != nil {
+		fields[memoryGi] = *l.MemoryGi
+	}
+	for name, text := range map[string]string{sleepAfter: l.SleepAfter, deleteAfter: l.DeleteAfter} {
 		if text != "" {
 			fields[name] = text
 		}
 	}
 	entry, err := json.Marshal(fields)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := parseLimits(string(entry)); err != nil {
-		return nil, Denial(err.Error())
-	}
-	w.Fields = map[string]string{limitsEntry: string(entry)}
-	return []Write{w}, nil
+	return string(entry), err
 }

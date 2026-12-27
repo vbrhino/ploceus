@@ -121,7 +121,7 @@ func limitsFor(d people.Directory, key, issuer, team string) people.Limits {
 func mayKeep(d people.Directory, key, issuer, team string) error {
 	switch limits := limitsFor(d, key, issuer, team); {
 	case limits.Unreadable:
-		return Problem{http.StatusConflict, "the limits of team " + team + " can't be read, so nothing new is kept in it; a global admin sets them anew"}
+		return Problem{http.StatusConflict, "the limits of team " + team + " can't be read, so nothing new is kept in it; " + limits.Remedy()}
 	case limits.SleepAfter != "":
 		return Problem{http.StatusConflict, "team " + team + " allows " + limits.Most() + " at most, so nothing in it is kept for ever; a global admin can keep it, or raises the limit"}
 	}
@@ -134,7 +134,7 @@ func mayTime(d people.Directory, key, issuer, team string, to lifetime.Policy, l
 	limits := limitsFor(d, key, issuer, team)
 	switch {
 	case limits.Unreadable:
-		return Problem{http.StatusConflict, "the limits of team " + team + " can't be read, so no times are set in it; a global admin sets them anew"}
+		return Problem{http.StatusConflict, "the limits of team " + team + " can't be read, so no times are set in it; " + limits.Remedy()}
 	case limits.Above(to.SleepAfter, to.DeleteAfter, false) != "":
 		var follows []string
 		maxSleep, maxAsleep := limits.Times()

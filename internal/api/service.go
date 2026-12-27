@@ -108,7 +108,7 @@ func (s *Service) Routes() []Route {
 		route(teamed(people.RightPeople, people.MakeMember, "Make somebody a member of a team; a team admin only who is in it"), s.changeTeam(people.MakeMember)),
 		route(teamed(people.RightPeople, people.Drop, "Take somebody out of a team; a team admin only who is in it"), s.changeTeam(people.Drop)),
 		route(teamed(people.RightGlobal, people.Remove, "Remove a team that has no environments"), s.removeTeam),
-		limitsInput(route(teamed(people.RightGlobal, people.Limit, "Set the limits of a team, all of them at once: what is left out has none. 409 when they aren't those that the list showed"), s.limitTeam)),
+		limitsInput(route(teamed(people.RightGlobal, people.Limit, "Set the limits of a team, all of them at once: what is left out follows the standard of the values of the chart, and has no limit where there is none; noLimit takes one off whatever the standard. 409 when what holds isn't what the list showed"), s.limitTeam)),
 		route(get(people.RightGlobal, "/api/policy", "The policy: when an environment without times of its own sleeps and is deleted"), s.policy),
 		route(get(people.RightGlobal, "/api/policy/deletions", "The environments that would be deleted within 72 hours if these three values were the policy from now on"), s.policyDeletions),
 		policyInTheLog(route(Route{Method: http.MethodPost, Path: "/api/policy", Action: "set", Changes: true, Right: people.RightGlobal,

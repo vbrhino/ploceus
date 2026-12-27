@@ -45,6 +45,12 @@ network:
 # change it. Empty: the page and the command decide, and what they decided before holds again.
 policy: {sleepAfter: "", deleteAfter: "", warning: ""}
 
+# The standard limits of every team, which a global admin can set otherwise or take off per team: environments (0 to
+# 1000), memoryGi (the memory of each environment, 4 to 1000), sleepAfter and deleteAfter (the longest times, such as 8h
+# or 7d; deleteAfter only beside sleepAfter). What is left out has no standard. For example:
+# teamLimits: {environments: 5, memoryGi: 16, sleepAfter: 12h, deleteAfter: 14d}
+teamLimits: {}
+
 # The settings of new environments and of deploys, as in ~/.config/ploceus/config.yaml: secretStore, variables,
 # infraChart. Without infraChart it is oci://registry.local:5000/demo/demo-infra.
 environments: {}

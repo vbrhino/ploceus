@@ -27,7 +27,7 @@ type stored struct {
 type cluster struct {
 	Objects     map[string]stored
 	NoNamespace bool
-	Broken      string // reading or asking the time fails: "get" or "clock"
+	Broken      string // reading or asking the time fails: "get", "clock" or "values"
 	Writes      int
 	Fail        map[int]string            // the nth write fails with this
 	Meanwhile   map[int]map[string]stored // somebody else's objects, there just before the nth write
@@ -45,6 +45,7 @@ type cluster struct {
 	Appear        []string          // made in team blue with the first write
 	Persons       map[string]string // of those in Used: the key of the person
 	Shut          []string          // those of them that are closed
+	Values        map[string]string // what the values of the chart give; nil: there is no such object
 }
 
 // The test binary is the fake: linked as kubectl, helm or docker.
@@ -254,6 +255,17 @@ func fakeKubectl(dir string, args []string) int {
 			items = append(items, map[string]any{"metadata": meta})
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"items": items})
+		return 0
+	}
+	if strings.HasSuffix(all, " -n ploceus-system get -o json configmap ploceus-defaults") {
+		c := load(dir)
+		switch {
+		case c.Broken == "values":
+			return refuse("InternalError", "MARK: no values")
+		case c.Values == nil:
+			return refuse("NotFound", `configmaps "ploceus-defaults" not found`)
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"data": c.Values})
 		return 0
 	}
 	if !strings.HasPrefix(all, " -n "+Namespace+" ") {

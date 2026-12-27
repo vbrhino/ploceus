@@ -621,7 +621,7 @@ function deploySheet(ns, preset, ref) {
 /* Values that somebody else can change meanwhile. A refusal leaves what was typed; after a 409 the present values stand
    beside it, and the next save is about those. */
 function valueForm({ fields, shown, read, save, typing, about = [], below = [], buttons = [] }) {
-  const inputs = fields.map(f => el("input", { name: f.name, value: String(shown[f.name] ?? ""), autocomplete: "off" }));
+  const inputs = fields.map(f => el("input", { name: f.name, value: String(shown[f.name] ?? ""), autocomplete: "off", ...(f.hint && { placeholder: f.hint }) }));
   const present = fields.map(() => el("span", { className: "soft" }));
   const said = el("p", { className: "why", role: "alert", hidden: true });
   const submit = el("button", { type: "submit", className: "primary", textContent: "Save" });
@@ -653,7 +653,7 @@ function valueForm({ fields, shown, read, save, typing, about = [], below = [], 
     await attempt(seen => save(typed(), seen));
     submit.disabled = false;
   } }, ...about, ...fields.map((f, i) => el("label", {}, f.label, inputs[i], ...(f.note ? [f.note] : []), present[i])), ...below, said, el("div", { className: "foot" }, ...buttons, submit));
-  return { node, attempt, typed, submit };
+  return { node, attempt, typed, submit, inputs };
 }
 // What was left empty isn't sent: the server says what that means.
 const filled = values => Object.fromEntries(Object.entries(values).filter(([, v]) => v !== ""));
@@ -755,26 +755,69 @@ async function sharedSettings(box) {
   deployLogs(output, "", { name: "", job }, live).then(() => job.running && live() && again()).catch(fail);
 }
 
-/* The limits of a team, for a global admin. They replace each other as a whole. */
-const limitFields = [{ name: "environments", label: "Environments, at most", empty: "no limit" }, { name: "memoryGi", label: "Memory of each environment, in Gi", empty: "no limit" },
-  { name: "sleepAfter", label: "Sleep after, at most", empty: "no limit" }, { name: "deleteAfter", label: "Delete after, at most", empty: "no limit" }];
+/* The limits of a team, for a global admin. They replace each other as a whole. A limit from the values of the chart
+   stands as an empty field, so that saving sends nothing that was inherited. */
+const limitFields = [{ name: "environments", label: "Environments, at most" }, { name: "memoryGi", label: "Memory of each environment, in Gi" },
+  { name: "sleepAfter", label: "Sleep after, at most" }, { name: "deleteAfter", label: "Delete after, at most" }];
+// What stands in the fields: undefined where the team sets nothing, "none" where it has no limit on purpose.
+function ownLimits({ fromValues = [], noLimit = [], unreadable, why, ...holds }) {
+  const own = {};
+  for (const { name } of limitFields) own[name] = noLimit.includes(name) ? "none" : fromValues.includes(name) ? undefined : holds[name];
+  // A fault in the values leaves what the team set itself readable.
+  return { ...own, unreadable: unreadable && !why };
+}
+// What an empty field means.
+function hintOf(name, standard, why) {
+  if (standard[name] !== undefined) return `${standard[name]}, the standard`;
+  return why ? "the standard, if any" : "no limit";
+}
 function limitsDialog(team) {
-  const limitsIn = teams => {
+  const teamIn = teams => {
     const found = teams?.find(t => t.name === team);
     if (!found) throw new Error(`there is no team ${team}`);
-    return found.limits || {};
+    return { limits: found.limits || {}, standard: found.standard || {} };
   };
-  let limits;
-  try { limits = limitsIn(state.teams); } catch (e) { return fail(e); }
-  const form = valueForm({ fields: limitFields, shown: limits, buttons: [closeButton()],
-    read: async () => limitsIn(await api("teams")),
-    about: [el("p", { className: "soft", textContent: `Empty is no limit. A lower limit stops and deletes nothing. ${periods}` }),
-      limits.unreadable ? el("p", { className: "why", textContent: "The limits can't be read. Saving replaces all of them." }) : ""],
-    save: async (values, seen) => {
-      const to = filled(values);
+  let now;
+  try { now = teamIn(state.teams); } catch (e) { return fail(e); }
+  const fields = limitFields.map(f => ({ ...f }));
+  // The two times are one: beside a sleep after of its own, an empty delete after is no limit.
+  const hints = (values = {}) => {
+    for (const f of fields) {
+      const alone = f.name === "deleteAfter" && values.sleepAfter;
+      f.empty = alone ? "no limit" : hintOf(f.name, now.standard, now.limits.why);
+      f.hint = f.empty;
+    }
+  };
+  const typing = values => {
+    hints(values);
+    fields.forEach((f, i) => { form.inputs[i].placeholder = f.hint; });
+  };
+  hints(ownLimits(now.limits));
+  const fault = () => now.limits.why ? `Nothing new: ${now.limits.why}.` : now.limits.unreadable ? "The limits can't be read. Saving replaces all of them." : "";
+  const broken = el("p", { className: "why", textContent: fault() });
+  const form = valueForm({ fields, shown: ownLimits(now.limits), typing, buttons: [closeButton()],
+    read: async () => {
+      now = teamIn(await api("teams"));
+      broken.textContent = fault();
+      typing(form.typed());
+      return ownLimits(now.limits);
+    },
+    about: [el("p", { className: "soft", textContent: `Empty takes the standard of the values of the chart, and is no limit where there is none. none is no limit, whatever the standard. The two times go together: a team with one of its own, or none for sleep after, takes neither of the standard. A lower limit stops and deletes nothing. Periods are typed as 8h or 3d.` }), broken],
+    save: async values => {
+      const to = filled(values), noLimit = [];
+      for (const key of ["environments", "memoryGi", "sleepAfter"]) {
+        if (to[key]?.toLowerCase() !== "none") continue;
+        noLimit.push(key);
+        delete to[key];
+      }
+      if (to.deleteAfter?.toLowerCase() === "none") {
+        if (!to.sleepAfter && !noLimit.includes("sleepAfter")) throw new Error("Delete after goes with sleep after: type a time or none there.");
+        delete to.deleteAfter;
+      }
       // What isn't a number goes as it was typed, and the server refuses it.
       for (const key of ["environments", "memoryGi"]) if (/^\d+$/.test(to[key])) to[key] = Number(to[key]);
-      const body = { action: "limit", ...to, shown: seen };
+      if (noLimit.length) to.noLimit = noLimit;
+      const body = { action: "limit", ...to, shown: now.limits };
       await api("teams/" + encodeURIComponent(team), body);
       $("dialog").close();
       await requests().catch(fail);
@@ -807,7 +850,7 @@ const timesDialog = guarded(async ns => {
     try {
       const limits = (await api("teams")).find(t => t.name === info.team)?.limits || {};
       const allows = [limits.sleepAfter && `sleep after ${limits.sleepAfter}`, limits.deleteAfter && `delete after ${limits.deleteAfter}`].filter(Boolean);
-      most = limits.unreadable ? `The limits of team ${info.team} can't be read.` : allows.length ? `Team ${info.team} allows at most: ${allows.join(" and ")}.${isAdmin() ? " A global admin may go above that." : ""}` : `Team ${info.team} has no limit on time.`;
+      most = limits.why ? `Nothing new in team ${info.team}: ${limits.why}.` : limits.unreadable ? `The limits of team ${info.team} can't be read.` : allows.length ? `Team ${info.team} allows at most: ${allows.join(" and ")}.${isAdmin() ? " A global admin may go above that." : ""}` : `Team ${info.team} has no limit on time.`;
     } catch (e) { most = `What team ${info.team} allows can't be read: ${e.message}`; }
   }
   const then = el("p", { className: "soft", role: "status" });
@@ -1202,7 +1245,7 @@ async function requests() {
   state.ledAll = admin;
   $("asking").textContent = list.length ? `Waiting (${list.length})` : "Waiting";
   // The numbers are drawn in place and stay out of the stamps: a redraw would empty a name that is being typed.
-  const still = teams.map(({ environments, limits, ...team }) => team);
+  const still = teams.map(({ environments, limits, standard, ...team }) => team);
   state.teams = teams;
   for (const t of teams) if (state.counts?.has(t.name)) { drawCount(state.counts.get(t.name), t); drawPeriods(state.periods.get(t.name), t); }
   drawEnvironments();
@@ -1218,17 +1261,20 @@ async function requests() {
 function drawCount(at, { environments: has, limits = {} }) {
   const max = limits.environments, above = has > max;
   const have = has === undefined ? "Its environments can't be counted now" : max === undefined ? `${has} ${has === 1 ? "environment" : "environments"}` : `${has} of ${max} environments`;
-  const limit = limits.unreadable ? ". Its limits can't be read: it gets nothing new until a global admin sets them anew."
+  const limit = limits.why ? `. It gets nothing new: ${limits.why}.` : limits.unreadable ? ". Its limits can't be read: it gets nothing new until a global admin sets them anew."
     : max === undefined ? limits.sleepAfter || limits.memoryGi ? ", no limit on their number." : ", no limit." : has === undefined ? `, its limit is ${max}.` : above ? ": above its limit." : ".";
   at.textContent = have + limit;
   at.className = above || limits.unreadable ? "why" : "soft";
 }
 // The most memory and time that a team is allowed, and which of its environments have more.
 function drawPeriods(at, { name, limits = {} }) {
-  const { memoryGi, sleepAfter, deleteAfter } = limits;
+  const { memoryGi, sleepAfter, deleteAfter, fromValues = [] } = limits;
   const allowed = [memoryGi && `${memoryGi}Gi of memory for each environment`, sleepAfter && `sleep after ${spell(sleepAfter)}`, deleteAfter && `delete after ${spell(deleteAfter)}`].filter(Boolean);
   const most = allowed.length && `At most: ${allowed.join(", ")}.`;
+  // Said once for the team, not at each number.
+  const inherited = [fromValues.includes("environments") && "the number of environments", fromValues.includes("memoryGi") && "memory", fromValues.includes("sleepAfter") && "the times"].filter(Boolean);
   at.replaceChildren(...[most && el("p", { className: "soft", textContent: most }),
+    inherited.length > 0 && el("p", { className: "soft", textContent: `From the values of the chart: ${inherited.join(", ")}.` }),
     ...state.envs.filter(e => e.team === name && e.aboveLimit).map(e => el("p", { className: "why", textContent: `${e.name} is above the limit: ${e.aboveLimit}.` }))].filter(Boolean));
 }
 // Nobody owns one without a person or a team, or a clean one whose owner left. Only who may delete it gets the person.

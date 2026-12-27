@@ -111,6 +111,18 @@
         "warning": {"type": "string", "pattern": "^(|[1-9][0-9]{0,4}h|[1-9][0-9]{0,3}d)$"}
       }
     },
+    "teamLimits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "environments": {"type": "integer", "minimum": 0, "maximum": 1000},
+        "memoryGi": {"type": "integer", "minimum": 4, "maximum": 1000},
+        "sleepAfter": {"type": "string", "pattern": "^(|[1-9][0-9]{0,6}m|[1-9][0-9]{0,4}h|[1-9][0-9]{0,3}d)$"},
+        "deleteAfter": {"type": "string", "pattern": "^(|[1-9][0-9]{0,4}h|[1-9][0-9]{0,3}d)$"}
+      },
+      "if": {"required": ["deleteAfter"], "properties": {"deleteAfter": {"minLength": 1}}},
+      "then": {"required": ["sleepAfter"], "properties": {"sleepAfter": {"minLength": 1}}}
+    },
     "environments": {
       "type": "object",
       "additionalProperties": false,

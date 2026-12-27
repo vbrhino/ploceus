@@ -51,6 +51,7 @@ type Directory struct {
 	People   map[string]Person
 	Admins   map[string]bool // the global admins: only those who are approved
 	Teams    map[string]Team // by name
+	Standard Limits          // what the values of the chart give every team, as far as it can be used
 	Problems []string        // objects that are passed over, and why
 
 	grants        map[string]string // the entries of admins, also of who isn't approved
@@ -58,6 +59,7 @@ type Directory struct {
 	admins        bool            // the object of the global admins was read
 	unread        map[string]bool // teams with an entry that can't be read
 	skipped       map[string]bool // names of the objects in Problems
+	unanswered    string          // why the values of the chart weren't read
 }
 
 // Key is that of a person. A name can go to somebody else; the provider and its number can't.
@@ -88,9 +90,15 @@ type object struct {
 	Data map[string]string
 }
 
+// Read gives everybody, with what holds for each team. It never fails on the values of the chart, or nobody could sign
+// in, be blocked or be taken out of a team while those can't be read.
 func Read(k kube.Cluster) (Directory, error) {
+	given := make(chan standard, 1)
+	go func() { given <- readStandard(k) }() // beside the list: this runs under the lock, and every two seconds
 	var list struct{ Items []object }
-	if err := k.In(Namespace).Get(&list, "configmaps", "-l", label); err != nil {
+	err := k.In(Namespace).Get(&list, "configmaps", "-l", label)
+	values := <-given // before any return: no kubectl outlives the lock
+	if err != nil {
 		return Directory{}, err
 	}
 	d := Directory{People: map[string]Person{}, Admins: map[string]bool{}, Teams: map[string]Team{}, grants: map[string]string{}, unread: map[string]bool{}, skipped: map[string]bool{}}
@@ -108,6 +116,7 @@ func Read(k kube.Cluster) (Directory, error) {
 		}
 	}
 	d.countRoles()
+	d.hold(values)
 	for _, key := range slices.Sorted(maps.Keys(d.grants)) {
 		var grant struct{ By, At string }
 		if err := json.Unmarshal([]byte(d.grants[key]), &grant); err != nil {

@@ -433,7 +433,7 @@ func TestAnEntryHoldsOnlyWhatIsTagged(t *testing.T) {
 	for _, r := range rows {
 		body := `{"action":"` + r.Action + `"`
 		for name := range fields(r.in) {
-			if name != "environments" && name != "memoryGi" && name != "shown" { // no text
+			if name != "environments" && name != "memoryGi" && name != "shown" && name != "noLimit" { // no text
 				body += `,"` + name + `":"mark-` + name + `"`
 			}
 		}

@@ -155,8 +155,10 @@ func TestALimitIsWrittenAndLogged(t *testing.T) {
 			"environments: 5, sleep after: 8h, delete after: 14d", 200, `\"deleteAfter\":\"14d\",\"environments\":5,\"sleepAfter\":\"8h\"`},
 		"memory":  {`{"action":"limit","environments":5,"memoryGi":16,"shown":{"environments":3}}`, "environments: 5, memory: 16Gi", 200, `\"memoryGi\":16`},
 		"none":    {`{"action":"limit","environments":0,"shown":{"environments":3}}`, "environments: 0", 200, `\"environments\":0`},
-		"removed": {`{"action":"limit","shown":{"environments":3}}`, "no limit", 200, `"limits":null`},
+		"removed": {`{"action":"limit","shown":{"environments":3}}`, "none of its own", 200, `"limits":null`},
 		"stale":   {`{"action":"limit","environments":5}`, "environments: 5", 409, ""},
+		"no limit on purpose": {`{"action":"limit","noLimit":["sleepAfter","memoryGi","environments"],"shown":{"environments":3}}`,
+			"environments: no limit, memory: no limit, sleep after: no limit", 200, `"no-limit":"environments,memoryGi,sleepAfter"`},
 	} {
 		calls := cluster(t, `*"get -o json configmaps -l ploceus.dev/people"*) echo '`+limited("", `{"environments":3}`)+`';;`)
 		log := &notes{}

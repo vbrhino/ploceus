@@ -127,6 +127,9 @@ func TestAFloodDoesntHoldUpABlock(t *testing.T) {
 	// The holder's read may have been counted or not; after it come the block's own: its read, the account, the person.
 	var made []string
 	for _, call := range calls(t)[before:] {
+		if strings.Contains(call, "ploceus-defaults") { // asked beside every read, in no fixed order
+			continue
+		}
 		made = append(made, call)
 		if strings.Contains(call, "patch configmap "+"person-"+at.bob) {
 			break

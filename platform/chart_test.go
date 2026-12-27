@@ -205,6 +205,20 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"more hours than never has":   {[]string{"--set", "policy.warning=900000h"}, `policy[./]warning`},
 		"more minutes than never has": {[]string{"--set", "policy.sleepAfter=60000000m"}, `policy[./]sleepAfter`},
 		"an unknown time":             {[]string{"--set", "policy.keepAfter=1d"}, `policy\b.*\bkeepAfter\b`},
+		// What passes here and can't be read by the server would give every team of the standard nothing new.
+		"fewer than no environments": {[]string{"--set", "teamLimits.environments=-1"}, `teamLimits[./]environments`},
+		"too many environments":      {[]string{"--set", "teamLimits.environments=1001"}, `teamLimits[./]environments`},
+		"half an environment":        {[]string{"--set-json", "teamLimits.environments=1.5"}, `teamLimits[./]environments`},
+		"a number in a text":         {[]string{"--set-string", "teamLimits.environments=5"}, `teamLimits[./]environments`},
+		"a limit set to nothing":     {[]string{"--set-json", `teamLimits={"environments":null}`}, `teamLimits[./]environments`},
+		"too little memory":          {[]string{"--set", "teamLimits.memoryGi=3"}, `teamLimits[./]memoryGi`},
+		"too much memory":            {[]string{"--set", "teamLimits.memoryGi=1001"}, `teamLimits[./]memoryGi`},
+		"sleep never as a limit":     {[]string{"--set", "teamLimits.sleepAfter=never"}, `teamLimits[./]sleepAfter`},
+		"a standard of no time":      {[]string{"--set", "teamLimits.sleepAfter=soon"}, `teamLimits[./]sleepAfter`},
+		"deleted after minutes":      {[]string{"--set", "teamLimits.sleepAfter=8h,teamLimits.deleteAfter=90m"}, `teamLimits[./]deleteAfter`},
+		"a delete without a sleep":   {[]string{"--set", "teamLimits.deleteAfter=14d"}, `sleepAfter`},
+		"a delete and an empty one":  {[]string{"--set", "teamLimits.sleepAfter=,teamLimits.deleteAfter=14d"}, `teamLimits[./]sleepAfter`},
+		"an unknown limit":           {[]string{"--set", "teamLimits.cpu=1"}, `teamLimits\b.*\bcpu\b`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := helm(t, c.flags...)
@@ -398,6 +412,32 @@ func TestTheTimesOfTheValuesArrive(t *testing.T) {
 		// Only the chart writes it: kept after an uninstall, it would go on deciding.
 		if kept := at(o, "metadata", "annotations", "helm.sh/resource-policy"); kept != nil {
 			t.Errorf("%s: %v", name, kept)
+		}
+	}
+}
+
+// Catches: a standard that arrives under another name or not at all, 0 environments above all; a key for a limit that
+// isn't given.
+func TestTheStandardLimitsArrive(t *testing.T) {
+	file := values(t, "teamLimits: {environments: 1000, memoryGi: 1000}\n")
+	for name, c := range map[string]struct {
+		flags []string
+		want  string
+	}{
+		"none":                        {nil, "null"},
+		"taken away":                  {[]string{"--set", "teamLimits=null"}, "null"},
+		"empty times":                 {[]string{"--set", "teamLimits.sleepAfter=,teamLimits.deleteAfter="}, "null"},
+		"0 environments":              {[]string{"--set", "teamLimits.environments=0"}, `{"team-environments":"0"}`},
+		"memory":                      {[]string{"--set", "teamLimits.memoryGi=4"}, `{"team-memory-gi":"4"}`},
+		"sleep":                       {[]string{"--set", "teamLimits.sleepAfter=90m"}, `{"team-sleep-after":"90m"}`},
+		"both times":                  {[]string{"--set", "teamLimits.sleepAfter=8h,teamLimits.deleteAfter=14d"}, `{"team-delete-after":"14d","team-sleep-after":"8h"}`},
+		"from a file":                 {[]string{"-f", file}, `{"team-environments":"1000","team-memory-gi":"1000"}`},
+		"beside a time of the policy": {[]string{"--set", "policy.warning=1d,teamLimits.environments=5"}, `{"team-environments":"5","warning":"1d"}`},
+	} {
+		o := render(t, c.flags...)["ConfigMap ploceus-system/ploceus-defaults"]
+		data, has := o["data"]
+		if got := text(t, data); got != c.want || has && c.want == "null" {
+			t.Errorf("%s: %s", name, got)
 		}
 	}
 }

@@ -78,6 +78,7 @@ environments:
   variables: {API_TOKEN: api-token}
   infraChart: oci://registry.example:443/infra/chart
 policy: {deleteAfter: 14d}   # optional: the times that git decides, see "Other times"
+teamLimits: {environments: 5}   # optional: the limits of every team, see "Standard limits"
 ```
 
 ```bash
@@ -658,7 +659,7 @@ Under each team stand its environments, each with its owner, age, last use, and 
 
 ### The number of environments
 
-A global admin sets how many [environments](#environments-of-a-person-and-a-team) a team can have, [how much memory](#limit-on-memory) each can have and [how long they may live](#limits-on-time): under "Teams", the button "Limits" of a team. Environments from 0 to 1000; without a number there is no limit. An empty field is no limit, and periods are typed as `8h`, `3d` or `never`. When somebody else saved meanwhile, the dialog keeps what you typed and shows what holds now beside each field that changed; saving again writes over that. A team admin sees the limits and can't change them.
+A global admin sets how many [environments](#environments-of-a-person-and-a-team) a team can have, [how much memory](#limit-on-memory) each can have and [how long they may live](#limits-on-time): under "Teams", the button "Limits" of a team. Environments from 0 to 1000. An empty field takes the [standard](#standard-limits), and is no limit where there is none; `none` is no limit whatever the standard. Periods are typed as `8h` or `3d`. When somebody else saved meanwhile, the dialog keeps what you typed and shows what holds now beside each field that changed; saving again writes over that. A team admin sees the limits and can't change them.
 
 The same goes through the [API](api.md):
 
@@ -666,14 +667,35 @@ The same goes through the [API](api.md):
 {"action": "limit", "environments": 5, "memoryGi": 16, "sleepAfter": "8h", "deleteAfter": "14d", "shown": {"environments": 3}}
 ```
 
-Post it to `/api/teams/<team>`. It replaces all limits of the team: one that is left out is no limit, and `null` or an empty text is refused. `shown` is `limits` as [`GET /api/teams`](api.md) gave it, and is left out when it gave none. When the limits changed since then, the answer is 409: look again.
+Post it to `/api/teams/<team>`. It replaces all limits of the team: one that is left out follows the [standard](#standard-limits), and is no limit where there is none; `null` or an empty text is refused. `"noLimit": ["memoryGi", "sleepAfter"]` takes limits off whatever the standard: `environments`, `memoryGi` and `sleepAfter`, which stands for both times, and none that also has a value. `shown` is `limits` as [`GET /api/teams`](api.md) gave it, and is left out when it gave none. When what holds changed since then, also by another standard, the answer is 409: look again.
 
 - Every environment of the team counts: asleep, kept, closed, being cleaned up, one that can't expire, and one that is being deleted until it is gone. Environments without a team count nowhere.
 - At the limit nobody makes a new one in the team or [gives](#give-an-environment-to-somebody) it one, a global admin included. Making one that exists still finishes it.
-- [`GET /api/teams`](api.md) tells whoever is in a team how many environments it has, and its limit.
+- [`GET /api/teams`](api.md) tells whoever is in a team how many environments it has, and its limits: `fromValues` names those of the standard, `noLimit` those that the team has none of on purpose, and `standard` what the values give.
 - A lower limit deletes and stops nothing. "Teams" shows how many each team has, of how many, and which team is above its limit.
 - `ploceus env create` of a cluster admin is outside the limit.
-- The limits are the entry `limits` of the ConfigMap `team-<name>`. When it can't be read, the team gets no new environment and none is given to it, and an admin of the team keeps none and sets no times; what exists stays as it is, its memory included. `ploceus people` names it, and a global admin sets the limits anew.
+- The limits of a team are the entry `limits` of the ConfigMap `team-<name>`, and those it has none of on purpose the entry `no-limit`, such as `environments,memoryGi`. When `limits` can't be read, the team gets no new environment and none is given to it, and an admin of the team keeps none and sets no times; what exists stays as it is, its memory included. `ploceus people` names it, and a global admin sets the limits anew.
+
+### Standard limits
+
+The values of the chart give every team the same limits, so that a new team has them without anybody clicking:
+
+```yaml
+teamLimits: {environments: 5, memoryGi: 16, sleepAfter: 12h, deleteAfter: 14d}
+```
+
+Each key is optional: environments from 0 to 1000, `memoryGi` from 4 to 1000, the times as for [a limit on time](#limits-on-time), `deleteAfter` only beside `sleepAfter`. What a team has of each limit:
+
+1. what a global admin set on the team, the exception;
+2. else no limit, when the team has `none` of it;
+3. else the standard;
+4. else no limit.
+
+The two times are one: a team with a time of its own, or `none` for sleep after, takes neither time of the standard.
+
+- "Teams" shows what each team has, and names the limits "From the values of the chart". Look there before an upgrade: every team without a limit of its own gets the new one.
+- A new standard reaches existing teams. That of memory goes into every environment of such a team, ten at a time, and a pod above it is refused at the next wake or deploy. One of time marks environments that are kept, or have longer times, as above the limit, and deletes and stops nothing.
+- A standard that the server can't read, or that is wrong, never counts as none: a team that would get anything from it gets nothing new and keeps what it has, its memory included. A team that decides that limit itself isn't touched. The refusal and "Teams" say which value, such as `teamLimits.memoryGi`: correct it in the values and upgrade. `ploceus people` names it too. Nobody is kept from signing in, or from being blocked.
 
 ### Limit on memory
 
@@ -685,6 +707,7 @@ Post it to `/api/teams/<team>`. It replaces all limits of the team: one that is 
 - The server writes `limits.memory` into the quota `ceiling` of every environment of the team, open or closed, and puts a change by hand right: every 15 seconds, ten environments at a time. It marks what it wrote with the annotation `ploceus.dev/memory`. A value without that mark is a cluster admin's and stays, unless it is more than the limit of the team: then the limit replaces it.
 - Making an environment again, "Open" or `ploceus env create` leave the limit as it is.
 - When the limits can't be read, no quota changes.
+- The [standard](#standard-limits) is a limit like any other.
 
 Way of working: set the limit, see who is above it, raise it where needed.
 
@@ -694,7 +717,7 @@ A global admin also sets the longest times that environments of a team may have,
 
 | Limit | The most | Also |
 |---|---|---|
-| `sleepAfter` | without use before one sleeps, at least `1m` | `never` is refused: leave it out |
+| `sleepAfter` | without use before one sleeps, at least `1m` | `never` is refused: `none` takes it off |
 | `deleteAfter` | asleep before one is deleted, at least `1h` | only together with `sleepAfter`, as deletion counts from the sleep |
 
 - A team admin [sets times](#other-times) within them. While a limit on time is set they keep nothing for ever.

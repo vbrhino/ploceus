@@ -98,6 +98,10 @@ func (s *fake) find(kind, name string) int {
 }
 
 func kubectl(file string, args []string) error {
+	// Asked beside the people: before the file is read, which this fake writes back at every other call.
+	if strings.Contains(strings.Join(args, " "), "get -o json configmap ploceus-defaults") {
+		return errors.New(`Error from server (NotFound): configmaps "ploceus-defaults" not found`)
+	}
 	s := read(file)
 	args = slices.DeleteFunc(args, func(a string) bool { return strings.HasPrefix(a, "--request-timeout") })
 	if len(args) > 1 && args[0] == "-n" {

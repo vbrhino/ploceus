@@ -139,6 +139,12 @@ func FetchPolicy(k kube.Cluster) (StoredPolicy, error) {
 	return stored, nil
 }
 
+// Defaults is what the values of the chart give; nil when there is no such object.
+func Defaults(k kube.Cluster) (map[string]string, error) {
+	data, _, _, err := fetch(k, defaultsName)
+	return data, err
+}
+
 func fetch(k kube.Cluster, name string) (data map[string]string, version string, found bool, err error) {
 	var cm struct {
 		Metadata struct{ ResourceVersion string }
