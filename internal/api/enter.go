@@ -186,6 +186,10 @@ func logged(ctx context.Context, row Route, e audit.Entry, run func(context.Cont
 		return nil, Problem{http.StatusServiceUnavailable, "the audit log can't be written, so nothing was changed: " + err.Error()}
 	}
 	v, err := run(ctx)
+	// What only the change itself can tell, such as which version a cancelled Job was of.
+	if more, ok := v.(interface{ inLog() string }); ok && more.inLog() != "" {
+		e.Detail = more.inLog()
+	}
 	// Never "refused" once it began: part of the change may be made.
 	e.Outcome = "done"
 	switch {

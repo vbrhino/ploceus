@@ -79,8 +79,10 @@ func (r inJobs) Jobs(ctx context.Context) ([]Job, error) {
 	for _, n := range now.envs {
 		seen[n.Metadata.Name] = can(ctx, people.RightSee, whereIs(n)) == nil
 	}
+	global := can(ctx, people.RightGlobal, where{}) == nil
 	for _, j := range now.states {
-		if !seen[j.NS] {
+		// The shared infra is of no environment: only a global admin hears of its installs.
+		if infra := j.Kind == jobs.Shared; infra && !global || !infra && !seen[j.NS] {
 			continue
 		}
 		// The record of a deploy is stamped before its Job is made. The page would take it for that of an earlier deploy, and
@@ -99,7 +101,7 @@ func noJob(id string) error {
 	return Problem{http.StatusNotFound, "there is no deploy or removal " + id + "; a Job is kept for a week at most"}
 }
 
-// look is the environment of a Job, for whoever may read it: the Job and the environments are read once for everybody who
+// look is the environment of a Job, empty for that of the shared infra, for whoever may read it: the Job and the environments are read once for everybody who
 // asks at about the same time. Who may have it is decided for each.
 func (r inJobs) look(ctx context.Context, id string) (ns string, err error) {
 	if !jobName.MatchString(id) {
@@ -114,6 +116,12 @@ func (r inJobs) look(ctx context.Context, id string) (ns string, err error) {
 	})
 	if err != nil {
 		return "", err
+	}
+	if j.Shared() {
+		if can(ctx, people.RightGlobal, where{}) != nil {
+			return "", noJob(id)
+		}
+		return "", nil
 	}
 	// One after the other, never inside each other: each takes one of the places of the cluster.
 	envs, err := shared(ctx, r.s, "job-environments", func(ctx context.Context) ([]kube.Namespace, error) {
@@ -220,12 +228,7 @@ func (r inJobs) Cancel(ctx context.Context, ns, id string, by Person) error {
 	if err := mayHave(ctx, n, id); err != nil {
 		return err
 	}
-	err = jobs.Cancel(k, j, by.Login, by.Key != "")
-	var refused jobs.Refused
-	if errors.As(err, &refused) {
-		return Problem{http.StatusConflict, err.Error()}
-	}
-	return err
+	return conflict(jobs.Cancel(k, j, by.Login, by.Key != ""))
 }
 
 func (r inJobs) DeployLog(ctx context.Context, ns, repo string) (string, error) {

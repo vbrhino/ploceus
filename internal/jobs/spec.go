@@ -88,10 +88,30 @@ func (s Settings) withLogin(c object) object {
 	return c
 }
 
+// whose gives the labels of the Job of a request and the account that it runs as.
+func (r Request) whose(uid string) (labels map[string]string, account string) {
+	if r.Kind == Shared {
+		return map[string]string{keyLabel: sharedKey}, sharedAccount
+	}
+	return map[string]string{keyLabel: key(uid, r.Repo), envLabel: r.NS, uidLabel: uid}, accountName(r.NS, uid)
+}
+
+// alone is what the one container of a Job runs that fetches and builds nothing.
+func (r Request) alone() []string {
+	if r.Kind == Shared {
+		return []string{"job", Shared, r.Ref}
+	}
+	args := []string{"job", "destroy", r.NS, r.Repo}
+	if r.seen != "" {
+		args = append(args, r.seen)
+	}
+	return args
+}
+
 // Spec is the Job of a request. Every container has only its own keys: fetch that of the repository, build that of the
-// builder, deploy none but the token of one environment. It is made suspended; tend releases it.
+// builder, deploy none but the token of one environment, or of the shared infra. It is made suspended; tend releases it.
 func Spec(name string, r Request, uid, started string, s Settings) object {
-	labels := map[string]string{keyLabel: key(uid, r.Repo), envLabel: r.NS, uidLabel: uid}
+	labels, account := r.whose(uid)
 	env := []any{}
 	for _, v := range [][2]string{{"HOME", "/tmp"}, {"PLOCEUS_KUBECONFIG", kubeconfig}, {"PLOCEUS_CONFIG", path.Join(configDir, "config.yaml")}, {"PLOCEUS_JOB", name}} {
 		env = append(env, object{"name": v[0], "value": v[1]})
@@ -115,13 +135,9 @@ func Spec(name string, r Request, uid, started string, s Settings) object {
 	}
 	var before []object
 	var last object
-	if r.Kind == Destroy {
-		args := []string{"job", "destroy", r.NS, r.Repo}
-		if r.seen != "" {
-			args = append(args, r.seen)
-		}
-		// A removal runs kubectl and Helm, and reads the infra chart for that.
-		last = s.withLogin(container("deploy", s.Image, args, env, environment, settings, mount("tmp-deploy", "/tmp")))
+	if r.Kind != Deploy {
+		// A removal and the shared infra run kubectl and Helm, and read the infra chart for that.
+		last = s.withLogin(container("deploy", s.Image, r.alone(), env, environment, settings, mount("tmp-deploy", "/tmp")))
 		empty("tmp-deploy")
 	} else {
 		fetch := []string{"fetch"}
@@ -160,7 +176,7 @@ func Spec(name string, r Request, uid, started string, s Settings) object {
 			"items": []any{object{"key": ".dockerconfigjson", "path": "config.json"}}}})
 	}
 	pod := object{
-		"serviceAccountName": accountName(r.NS, uid), "automountServiceAccountToken": false, "enableServiceLinks": false,
+		"serviceAccountName": account, "automountServiceAccountToken": false, "enableServiceLinks": false,
 		"restartPolicy": "Never", "terminationGracePeriodSeconds": 60,
 		"securityContext": object{"runAsNonRoot": true, "runAsUser": 65534, "runAsGroup": 65534, "fsGroup": 65534,
 			"seccompProfile": object{"type": "RuntimeDefault"}},

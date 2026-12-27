@@ -14,7 +14,7 @@ apps   lifecycle  21 beside
 apps   expiry     28 beside
 apps   infra      15 beside
 apps   pins        8 beside
-apps   shared     13 beside
+apps   shared     21 beside
 apps   wake       13 beside
 apps   laptop      8 beside
 apps   replace    22 beside
@@ -647,6 +647,54 @@ pins() {
   $P env delete "$ns" --yes >/dev/null
 }
 
+# A global admin installs the shared infra through the server; a member and a team admin may not. A server of this group
+# alone: server_setup would take away the people of the groups that run in turn.
+shared_of_the_page() {
+  local home=$T/home-$G-$R person=alice-$G-$R tess=tess-$R mel=mel-$R team=e2e-shared-$R port base pid token start tesss mels id i who
+  mkdir -p "$home"; $P server invite "$person" > "$home/server_key.yaml" || bad "server invite"
+  port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'); base=http://127.0.0.1:$port
+  PLOCEUS_HOME=$home $P ui --cluster --addr "127.0.0.1:$port" > "$T/server-$G-$R.log" 2>&1 & pid=$!
+  for i in $(seq 60); do [ "$(curl -s "$base/api/place" | jq -r .cluster)" = true ] && break; sleep 1; done
+  start=$(begin "$base"); token=$(redeem "$base" "$start" "$(approved "$start" alice:1001)" | jq -r .session)
+  start=$(begin "$base"); tesss=$(redeem "$base" "$start" "$(approved "$start" "$tess:92$R")" | jq -r .session)
+  start=$(begin "$base"); mels=$(redeem "$base" "$start" "$(approved "$start" "$mel:93$R")" | jq -r .session)
+  # sends <session> <path> <body>: the status. A function: bash 3.2 would brace-expand the JSON inside $(...).
+  sends() { curl -s -o "$T/shared-$R.reply" -w '%{http_code}' -H "Authorization: Bearer $1" -H 'X-Ploceus: 1' -d "$3" "$base/api/$2"; }
+  joins() {
+    sends "$token" "people/${tesss%%.*}" "{\"action\":\"approve\",\"login\":\"$tess\"}"
+    sends "$token" "people/${mels%%.*}" "{\"action\":\"approve\",\"login\":\"$mel\"}"
+    sends "$token" "teams/$team" "{\"action\":\"make\",\"person\":\"${tesss%%.*}\",\"login\":\"$tess\"}"
+    sends "$token" "teams/$team" "{\"action\":\"member\",\"person\":\"${mels%%.*}\",\"login\":\"$mel\"}"
+  }
+  [ "$(joins)" = 200200200200 ] || bad "a team admin and a member join: $(tail -n 3 "$T/server-$G-$R.log")"
+  installs() { sends "$1" shared '{"action":"install","version":"1.4.0"}'; }
+  is "a global admin installs the shared infra through the page" "$(installs "$token")" 200
+  id=$(jq -r .id "$T/shared-$R.reply")
+  until_is "its Job ends well" "got $base/api/jobs/$id | jq -r '\"\(.running) \(.failed)\"'" "false false" 300
+  is "the global admin follows its output" "$(got "$base/api/jobs/$id?from=0" | jq -r .text | grep -c '^shared infra 1.4.0: flagd, jaeger, keycloak, mocks$')" 1
+  is "and sees what runs" "$(got "$base/api/shared" | jq -r '"\(.version) \(.components|join(","))"')" "1.4.0 flagd,jaeger,keycloak,mocks"
+  # as_who <session> <path> [curl arguments]: the status.
+  as_who() { local s=$1 path=$2; shift 2; curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $s" -H 'X-Ploceus: 1' "$@" "$base/api/$path"; }
+  refused() { for who in "$mels" "$tesss"; do echo -n "$(installs "$who") $(as_who "$who" shared) "; done; }
+  is "a member and a team admin neither install nor read the shared infra" "$(refused)" "403 403 403 403 "
+  unseen() { for who in "$mels" "$tesss"; do echo -n "$(curl -s -H "Authorization: Bearer $who" "$base/api/jobs" | jq --arg i "$id" '[.[]|select(.id==$i)]|length') $(as_who "$who" "jobs/$id") "; done; }
+  is "and don't see its Job" "$(unseen)" "0 404 0 404 "
+  # Catches: pods of the shared infra that the webhook passes by, which can read what environments send to it. A new one:
+  # a pod that was there before keeps what it has.
+  is "a new pod of the shared infra has no NET_RAW" \
+    "$(kubectl -n ploceus-shared run asked --image=busybox:1.37 --dry-run=server -o json | jq -c '.spec.containers[0].securityContext.capabilities.drop')" '["NET_RAW"]'
+  # takes <host>: whether an Ingress of the shared infra with that host is taken.
+  takes() {
+    local said; said=$(kubectl -n ploceus-shared create ingress probe --rule="$1/=jaeger:16686" --dry-run=server 2>&1) && { echo -n "yes "; return; }
+    if grep -q "ValidatingAdmissionPolicy 'ploceus-ingresses'" <<<"$said"; then echo -n "no "; else echo -n "$said "; fi
+  }
+  is "an Ingress of the shared infra takes no foreign host" "$(takes evil.example.com)$(takes probe-ploceus-shared.ploceus.localhost)" "no yes "
+  sends "$token" "teams/$team" '{"action":"remove"}' >/dev/null
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  kubectl -n ploceus-people delete configmap "person-${tesss%%.*}" "person-${mels%%.*}" >/dev/null
+  kubectl -n ploceus-people delete serviceaccount "$person" "person-${tesss%%.*}" "person-${mels%%.*}" --ignore-not-found >/dev/null
+}
+
 # Shared infra is one per cluster, so this group uses the standard chart like the demo does.
 shared() {
   G=shared; local ns=shr-$R other=shr2-$R dev
@@ -670,6 +718,7 @@ shared() {
   $P sleep -n "$ns" >/dev/null; is "shared infra stays up when an environment sleeps" "$(kubectl -n ploceus-shared get deploy jaeger -o jsonpath='{.status.readyReplicas}')" 1
   $P destroy a -n "$ns" >/dev/null; is "destroy removes the redirects too" "$?$(kubectl -n "$ns" get svc -o name)" 0
   $P env delete "$ns" --yes >/dev/null & $P env delete "$other" --yes >/dev/null & wait
+  shared_of_the_page
 }
 
 wake() {
@@ -1077,7 +1126,7 @@ Y
     local what got
     for what in "create namespaces" "patch namespaces/$mine" "delete namespaces/$mine" "create clusterrolebindings.rbac.authorization.k8s.io" \
       "get configmaps -n ploceus-people" "patch configmaps -n ploceus-people" "patch validatingadmissionpolicies.admissionregistration.k8s.io" \
-      "patch configmaps/ploceus-login -n ploceus-system" "create configmaps -n ploceus-shared" "get secrets -n ploceus-system"; do
+      "patch configmaps/ploceus-login -n ploceus-system" "create configmaps -n ploceus-shared" "create jobs.batch -n ploceus-shared" "get secrets -n ploceus-system"; do
       # shellcheck disable=SC2086
       got=$(kubectl "$@" auth can-i -n "$mine" $what 2>/dev/null)
       case $got in yes*) echo -n y ;; no*) echo -n n ;; *) echo -n '?' ;; esac
@@ -1089,7 +1138,7 @@ Y
   wait $pids
   here=$(nobody; for role in $roles; do echo -n " $(cat "$T/cell-$R-$role")"; rm "$T/cell-$R-$role"; done)
   is "without a person only a global admin, and no person makes or reads what is the cluster's or Ploceus'" \
-    "$(cells "$ns")$here" "nnn nnn nnn nnn nnn nnn yyy yyyyyyyyyy nnnnnnnnnn nnnnnnnnnn nnnnnnnnnn nnnnnnnnnn nnnnnnnnnn nnnnnnnnnn nnnnnnnnnn"
+    "$(cells "$ns")$here" "nnn nnn nnn nnn nnn nnn yyy yyyyyyyyyyy nnnnnnnnnnn nnnnnnnnnnn nnnnnnnnnnn nnnnnnnnnnn nnnnnnnnnnn nnnnnnnnnnn nnnnnnnnnnn"
   # Blocked with kubectl, so that only the repair knows. The accounts are looked at once a minute: the check is below.
   local account=person-${plains%%.*} had
   had=$(kubectl -n ploceus-people get serviceaccount "$account" -o name)

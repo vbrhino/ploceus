@@ -281,6 +281,15 @@ func (f fake) kubectl(args []string) {
 		if args[2] == kube.InfraLock && f.flagged("lose-lock") {
 			fail("net/http: request canceled while awaiting headers")
 		}
+	case line == "apply -f -": // of a ConfigMap
+		var o struct {
+			Metadata struct{ Name string }
+			Data     map[string]string
+		}
+		if json.NewDecoder(os.Stdin).Decode(&o) != nil {
+			fail("unexpected: what is applied")
+		}
+		f.store(o.Metadata.Name, configMap{Data: o.Data})
 	case line == "get -o json secret ploceus-variables":
 		fmt.Print(f.read("secret"))
 	case strings.HasPrefix(line, "delete configmap "):

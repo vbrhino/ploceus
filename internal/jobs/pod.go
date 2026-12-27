@@ -19,10 +19,13 @@ type Folders struct{ Source, State, Token, Kubeconfig, Log string }
 var InPod = Folders{sourceDir, stateDir, tokenDir, kubeconfig, "/dev/termination-log"}
 
 // Run is "job <step> <environment> <repository> [ref or seen]" in a pod: prepare, apply or destroy. prepare takes the
-// ref, destroy the ID of the deploy that was on record.
+// ref, destroy the ID of the deploy that was on record. "job shared <version>" installs the shared infra.
 func (f Folders) Run(out io.Writer, args []string) error {
+	if len(args) == 2 && args[0] == Shared {
+		return f.shared(out, args[1])
+	}
 	if len(args) < 3 || args[0] == "prepare" && len(args) != 4 {
-		return errors.New("job takes prepare, apply or destroy, the environment and the repository, and runs inside the cluster")
+		return errors.New("job takes prepare, apply or destroy, the environment and the repository, or shared and a version, and runs inside the cluster")
 	}
 	step, ns, repo := args[0], args[1], args[2]
 	if err := f.writeKubeconfig(ns); err != nil {
@@ -33,7 +36,7 @@ func (f Folders) Run(out io.Writer, args []string) error {
 		if len(args) > 3 {
 			seen = args[3]
 		}
-		why, err := os.OpenFile(f.Log, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644) // where Kubernetes reads why a container ended
+		why, err := f.why()
 		if err != nil {
 			return err
 		}
@@ -75,6 +78,23 @@ func (f Folders) Run(out io.Writer, args []string) error {
 		return deploy.ApplyJob(out, source, k, pod, p)
 	}
 	return errors.New("job takes prepare, apply or destroy")
+}
+
+// why is where Kubernetes reads why a container ended.
+func (f Folders) why() (*os.File, error) {
+	return os.OpenFile(f.Log, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+}
+
+func (f Folders) shared(out io.Writer, version string) error {
+	if err := f.writeKubeconfig(kube.SharedNS); err != nil {
+		return err
+	}
+	why, err := f.why()
+	if err != nil {
+		return err
+	}
+	defer why.Close()
+	return deploy.SharedJob(out, why, version)
 }
 
 // writeKubeconfig is for the rights of one environment: the token of its account, and its namespace, where a plain

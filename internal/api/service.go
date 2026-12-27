@@ -113,6 +113,11 @@ func (s *Service) Routes() []Route {
 		route(get(people.RightGlobal, "/api/policy/deletions", "The environments that would be deleted within 72 hours if these three values were the policy from now on"), s.policyDeletions),
 		policyInTheLog(route(Route{Method: http.MethodPost, Path: "/api/policy", Action: "set", Changes: true, Right: people.RightGlobal,
 			About: "Set the policy, all three values. 409 when it isn't the one that was shown"}, s.setPolicy)),
+		route(get(people.RightGlobal, "/api/shared", "The shared infra: the version that is installed, and its components"), s.sharedInfra),
+		sharedInTheLog(route(Route{Method: http.MethodPost, Path: "/api/shared", Action: "install", Changes: true, Right: people.RightGlobal,
+			About: "Install or upgrade the shared infra in a Job, one at a time; the chart and its values are those of the settings. Answers with the job"}, s.installShared)),
+		route(Route{Method: http.MethodPost, Path: "/api/shared", Action: "cancel", Changes: true, Right: people.RightGlobal,
+			About: "Stop the install of the shared infra: before Helm nothing changes, while Helm works it finishes"}, s.cancelShared),
 		route(get(people.RightEach, "/api/catalog", "Repositories that can be deployed"), s.catalog),
 		route(onLaptop(get(people.RightEach, "/api/branches", "Branches of a repository")), s.branches),
 		route(get(people.RightEach, "/api/environments", "The environments that you may see"), s.environments),
@@ -139,7 +144,7 @@ func (s *Service) Routes() []Route {
 		route(post(people.RightOwn, "open", "Open an environment that is clean; a team admin takes over one whose owner left"), s.open),
 		route(post(people.RightOwn, "share", "Let somebody of its team change the environment"), s.share),
 		s.namedAsKnown(route(post(people.RightOwn, "unshare", "Take that back; the answer says what goes on"), s.unshare)),
-		route(get(people.RightEach, "/api/jobs", "Deploys and removals that go on, and the last ones that ended: those started here, on the server those of the environments that you may see"), s.listJobs),
+		route(get(people.RightEach, "/api/jobs", "Deploys and removals that go on, and the last ones that ended: those started here, on the server those of the environments that you may see, and for a global admin the installs of the shared infra"), s.listJobs),
 		route(get(people.RightEach, "/api/jobs/{id}", "Output of one job from a position on"), s.jobLog),
 	}
 	for i := range rows {
@@ -170,6 +175,8 @@ func (s *Service) Routes() []Route {
 				rows[i] = s.inItsOwnTime(s.ofANewOne(rows[i]))
 			case rows[i].Action == "open": // it makes the environment again, which takes as long
 				rows[i] = s.inItsOwnTime(s.inEnvironmentOnly(rows[i]))
+			case rows[i].Path == "/api/shared" && rows[i].Changes:
+				rows[i] = s.inATurn(rows[i])
 			case strings.Contains(rows[i].Path, "{ns}"):
 				rows[i] = s.inEnvironmentOnly(rows[i])
 			case strings.Contains(rows[i].Path, "{key}"):

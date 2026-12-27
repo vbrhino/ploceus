@@ -706,6 +706,34 @@ async function policySettings(box) {
   box.replaceChildren(form.node);
 }
 
+/* The shared infra, for a global admin: what runs, and the Job that installs or upgrades it. */
+async function sharedSettings(box) {
+  const head = el("h2", { textContent: "Shared infra" }), again = () => sharedSettings(box);
+  let infra, job;
+  try {
+    [infra, job] = await Promise.all([api("shared"), api("jobs").then(all => all.findLast(j => j.kind === "shared"))]);
+  } catch (e) { return box.replaceChildren(head, el("p", { className: "why", role: "alert", textContent: `The shared infra can't be shown: ${e.message}` })); }
+  const version = el("input", { name: "version", autocomplete: "off", placeholder: "the newest" });
+  const install = el("form", { className: "values", onsubmit: guarded(async () => {
+    const wanted = version.value.trim();
+    await api("shared", { action: "install", version: wanted });
+    await again();
+  }) }, el("label", {}, "Version, empty: the newest", version), el("div", { className: "foot" }, el("button", { type: "submit", className: "primary", textContent: "Install" })));
+  const stop = () => dialog("Stop installing the shared infra?", ["Stop", "danger", "Keep going"], async () => { await api("shared", { action: "cancel", job: job.id }); again(); },
+    el("p", { textContent: "Helm finishes what it is doing. Before that, nothing changes." }));
+  const going = () => job.cancelled ? `Stopping. Cancelled by ${job.cancelledBy}.` : job.waiting ? `It ${job.waiting}.` : `Installing, by ${job.by}.`;
+  const output = el("div", {});
+  box.replaceChildren(...[head,
+    el("p", { textContent: infra.version ? `Version ${infra.version} runs: ${infra.components.join(", ")}.` : "No shared infra is installed." }),
+    job?.running ? el("div", {}, el("p", { role: "status", textContent: going() }), !job.cancelled && button("Cancel", "", stop)) : install,
+    job?.failed && el("p", { className: "why", role: "alert", textContent: job.cancelled ? `The install was cancelled by ${job.cancelledBy}.` : `The install failed: ${job.reason}` }),
+    job && output].filter(Boolean));
+  if (!job) return;
+  // One that is drawn again, or a panel that was closed, is followed no more.
+  const live = () => output.isConnected && $("drawer").dataset.panel === "settings";
+  deployLogs(output, "", { name: "", job }, live).then(() => job.running && live() && again()).catch(fail);
+}
+
 /* The limits of a team, for a global admin. They replace each other as a whole. */
 const limitFields = [{ name: "environments", label: "Environments, at most", empty: "no limit" }, { name: "memoryGi", label: "Memory of each environment, in Gi", empty: "no limit" },
   { name: "sleepAfter", label: "Sleep after, at most", empty: "no limit" }, { name: "deleteAfter", label: "Delete after, at most", empty: "no limit" }];
@@ -977,9 +1005,10 @@ function showPanel(name) {
 const panelHead = title => el("div", { className: "top" }, el("h1", { textContent: title }), button("", "close", closePanel, { className: "round", "aria-label": "Close" }));
 const panels = {
   settings() {
-    const body = el("div", {}, el("p", { className: "soft", textContent: "Reading the policy..." }));
+    const body = el("div", {}, el("p", { className: "soft", textContent: "Reading the policy..." })), infra = el("div", {});
     policySettings(body);
-    return [panelHead("Settings"), body];
+    sharedSettings(infra);
+    return [panelHead("Settings"), body, infra];
   },
   waiting() {
     const all = isAdmin(), mine = state.me?.adminOf || [];

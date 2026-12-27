@@ -390,3 +390,19 @@ func TestANewEnvironmentIsClosedToTheMachineBeforeItsFirstPod(t *testing.T) {
 		t.Error("made without it:", err, calls())
 	}
 }
+
+// Catches: an environment that could take the hosts of the shared infra, x-ploceus-shared ending on -shared.
+func TestTheNameOfTheSharedInfraIsTaken(t *testing.T) {
+	for ns, taken := range map[string]bool{"shared": true, "x-ploceus-shared": true, "ploceus": false, "share": false} {
+		calls, _, dir := server(t, absent, "0", "")
+		script := "#!/bin/sh\ncd \"" + dir + "\"; echo \"$*\" >> calls\ncase \"$*\" in\n*\"get -o json namespaces \"*) echo '{\"items\":[]}';;\n" +
+			"*\"get -o json namespace \"*) echo 'Error from server (NotFound): not found' >&2; exit 1;;\n*) cat >/dev/null;;\nesac\n"
+		if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Claim(kube.Cluster{}, ns, Holder{Person: "k1", Team: "blue", Owner: "alice"}, func() error { return nil })
+		if (err != nil) != taken || taken && !strings.Contains(err.Error(), "the shared infra in ploceus-shared; pick another name") || taken == strings.Contains(calls(), "create -f -") {
+			t.Errorf("%s: %v", ns, err)
+		}
+	}
+}

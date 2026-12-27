@@ -30,7 +30,7 @@ type State struct {
 	CancelledBy                     string
 }
 
-// States are the Jobs of the environments there are, the oldest first.
+// States are the Jobs of the environments there are, and those of the shared infra, the oldest first.
 func States(k kube.Cluster, envs []kube.Namespace) ([]State, error) {
 	all, err := list(k, keyLabel)
 	if err != nil {
@@ -47,7 +47,7 @@ func States(k kube.Cluster, envs []kube.Namespace) ([]State, error) {
 	slices.SortFunc(all, older)
 	for _, j := range all {
 		n, there := EnvironmentOf(envs, j)
-		if !there {
+		if !there && !j.Shared() {
 			continue
 		}
 		p := podOf(j, pods)
@@ -57,7 +57,7 @@ func States(k kube.Cluster, envs []kube.Namespace) ([]State, error) {
 		if j.cancelledBy() != "" && ended != "Complete" {
 			s.Cancelled, s.CancelledBy, s.Waiting = true, j.cancelledBy(), ""
 		}
-		if s.Failed && s.Kind == Destroy && !s.Cancelled {
+		if s.Failed && s.Kind != Deploy && !s.Cancelled {
 			s.Reason = why(j, p)
 		}
 		states = append(states, s)

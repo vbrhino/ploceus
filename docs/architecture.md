@@ -36,6 +36,8 @@ In `internal/deploy`: what is read from a repository (manifest), the infra chart
 
 A deploy is two halves, prepare (infra and builds) and apply (deploy commands, record, wait), with `Prepared` between them; it holds no values of variables. A laptop calls them after another. `PrepareJob` and `ApplyJob` are the same halves in a pod, where they share the entry in `ploceus-deploys` that carries the name of their Job; the server claims it, and `internal/jobs` looks after it until the pod does.
 
+The shared infra is installed by a Job of its own, which is of no environment: it has no entry in `ploceus-deploys` and no labels of one. It runs `deploy.SharedJob`, the code of `ploceus shared install` with the key of the pod, and waits its turn like every Job. Only global admins see it.
+
 What runs a deploy is behind `Tools`:
 
 | | Laptop: `docker.go` | Pod: `inpod.go` |

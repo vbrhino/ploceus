@@ -41,6 +41,9 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `GET /api/policy` |  |  | [PolicyValues](#policyvalues) | global admin | The policy: when an environment without times of its own sleeps and is deleted |
 | `GET /api/policy/deletions` |  | query `sleepAfter`, `deleteAfter`, `warning` | [PolicyDeletions](#policydeletions) | global admin | The environments that would be deleted within 72 hours if these three values were the policy from now on |
 | `POST /api/policy` | `set` | body `sleepAfter`, `deleteAfter`, `warning`, `shown` (object) | empty object | changes, global admin | Set the policy, all three values. 409 when it isn't the one that was shown |
+| `GET /api/shared` |  |  | [SharedInfra](#sharedinfra) | global admin | The shared infra: the version that is installed, and its components |
+| `POST /api/shared` | `install` | body `version` (may be left out) | [Started](#started) | changes, global admin | Install or upgrade the shared infra in a Job, one at a time; the chart and its values are those of the settings. Answers with the job |
+| `POST /api/shared` | `cancel` | body `job` | [sharedCancelled](#sharedcancelled) | changes, global admin | Stop the install of the shared infra: before Helm nothing changes, while Helm works it finishes |
 | `GET /api/catalog` |  |  | list of [Item](#item) | each | Repositories that can be deployed |
 | `GET /api/branches` |  | query `repo` | list of string | laptop, each | Branches of a repository |
 | `GET /api/environments` |  |  | list of [Listed](#listed) | each | The environments that you may see |
@@ -67,7 +70,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/environments/{ns}` | `open` | path `ns` | [Output](#output) | changes, owner | Open an environment that is clean; a team admin takes over one whose owner left |
 | `POST /api/environments/{ns}` | `share` | path `ns`; body `person`, `login` | empty object | changes, owner | Let somebody of its team change the environment |
 | `POST /api/environments/{ns}` | `unshare` | path `ns`; body `person`, `login` (may be left out) | [Unshared](#unshared) | changes, owner | Take that back; the answer says what goes on |
-| `GET /api/jobs` |  |  | list of [Job](#job) | each | Deploys and removals that go on, and the last ones that ended: those started here, on the server those of the environments that you may see |
+| `GET /api/jobs` |  |  | list of [Job](#job) | each | Deploys and removals that go on, and the last ones that ended: those started here, on the server those of the environments that you may see, and for a global admin the installs of the shared infra |
 | `GET /api/jobs/{id}` |  | path `id`; query `from` (integer) | [JobLog](#joblog) | each | Output of one job from a position on |
 
 ### Place
@@ -209,6 +212,24 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `deletions` | list of [Deletion](#deletion) | soonest first |
 | `unknown` | integer | may be left out; of how many environments it can't be told |
 
+### SharedInfra
+
+| Field | Type | |
+|---|---|---|
+| `version` | string | may be left out; left out: nothing is installed |
+| `components` | list of string | what runs of it |
+
+### Started
+
+| Field | Type | |
+|---|---|---|
+| `id` | string |  |
+
+### sharedCancelled
+
+| Field | Type | |
+|---|---|---|
+
 ### Item
 
 | Field | Type | |
@@ -275,12 +296,6 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | Field | Type | |
 |---|---|---|
 | `output` | string |  |
-
-### Started
-
-| Field | Type | |
-|---|---|---|
-| `id` | string |  |
 
 ### Unshared
 

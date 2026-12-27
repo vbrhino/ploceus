@@ -235,6 +235,7 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 		"GET /api/people/account": "403 403 403 403 403 403 403 400 403", "POST /api/people add": global,
 		"GET /api/people": listing, "GET /api/people/decided": listing, "GET /api/audit": listing,
 		"GET /api/policy": reading, "GET /api/policy/deletions": reading, "POST /api/policy set": global,
+		"GET /api/shared": reading, "POST /api/shared install": global, "POST /api/shared cancel": global,
 		"POST /api/people/{key} approve": applicant, "POST /api/people/{key} refuse": applicant, "POST /api/people/{key} block": global,
 		"POST /api/people/{key} unblock": global,
 		"POST /api/people/{key} appoint": global, "POST /api/people/{key} dismiss": global,

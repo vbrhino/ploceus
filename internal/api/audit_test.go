@@ -342,6 +342,9 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 				want.What, want.Detail = "environments: 2", ""
 			}
 		}
+		if c.path == "/api/shared" {
+			want.Env, want.What = "", "shared infra newest"
+		}
 		if c.path == "/api/policy" {
 			want.Env, want.What = "", "sleep after: 4h, delete after: 9d, warning: 2d"
 		}
@@ -425,7 +428,7 @@ func TestAnEntryHoldsOnlyWhatIsTagged(t *testing.T) {
 			rows = append(rows, r)
 		}
 	}
-	chosen := []string{"owner", "repo", "workload", "ref", "job", "login", "team", "person", "sleepAfter", "deleteAfter", "warning"}
+	chosen := []string{"owner", "repo", "workload", "ref", "job", "login", "team", "person", "sleepAfter", "deleteAfter", "warning", "version"}
 	var seen []string
 	for _, r := range rows {
 		body := `{"action":"` + r.Action + `"`

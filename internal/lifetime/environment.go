@@ -82,6 +82,9 @@ func Create(out io.Writer, ns, owner string, own map[string]string) error {
 type Clash struct{ New, Other string }
 
 func (c Clash) Error() string {
+	if c.Other == kube.SharedNS {
+		return fmt.Sprintf("environment %q can't be made: an address can't tell it apart from the shared infra in %s; pick another name", c.New, c.Other)
+	}
 	return fmt.Sprintf("environment %q can't be made beside environment %q: one name ends the other, so an address can't tell them apart; pick another name", c.New, c.Other)
 }
 
@@ -101,7 +104,10 @@ func tellApart(k kube.Cluster, ns string) error {
 	if err != nil {
 		return err
 	}
-	if other := clashes(ns, all); other != "" {
+	// The shared infra has hosts of its own too, and is no environment.
+	var infra kube.Namespace
+	infra.Metadata.Name = kube.SharedNS
+	if other := clashes(ns, append(all, infra)); other != "" {
 		return Clash{ns, other}
 	}
 	return nil

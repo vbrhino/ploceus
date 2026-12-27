@@ -698,12 +698,16 @@ func TestThePolicyFencesTheServer(t *testing.T) {
 		"ploceus-ingresses": {"environments.yaml", `[{"apiGroups":["networking.k8s.io"],"apiVersions":["v1"],"operations":["CREATE","UPDATE"],"resources":["ingresses"]}]`, "null", nil, map[string]string{
 			"ploceus-ingresses": `{"matchResources":{"namespaceSelector":{"matchExpressions":[{"key":"ploceus.dev/env","operator":"Exists"}]}},` +
 				`"policyName":"ploceus-ingresses","validationActions":["Deny"]}`,
+			"ploceus-ingresses-shared": `{"matchResources":{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-shared"}}},` +
+				`"policyName":"ploceus-ingresses","validationActions":["Deny"]}`,
 			"ploceus-ingresses-probe": `{"matchResources":{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-probe"}}},` +
 				`"policyName":"ploceus-ingresses","validationActions":["Deny"]}`,
 		}},
 		"ploceus-pods": {"environments.yaml", `[{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE"],"resources":["pods"]},` +
 			`{"apiGroups":[""],"apiVersions":["v1"],"operations":["UPDATE"],"resources":["pods/ephemeralcontainers"]}]`, "null", nil, map[string]string{
 			"ploceus-pods": `{"matchResources":{"namespaceSelector":{"matchExpressions":[{"key":"ploceus.dev/env","operator":"Exists"}]}},` +
+				`"policyName":"ploceus-pods","validationActions":["Deny"]}`,
+			"ploceus-pods-shared": `{"matchResources":{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-shared"}}},` +
 				`"policyName":"ploceus-pods","validationActions":["Deny"]}`,
 			"ploceus-pods-probe": `{"matchResources":{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-probe-pods"}}},` +
 				`"policyName":"ploceus-pods","validationActions":["Deny"]}`,
@@ -855,7 +859,7 @@ func TestTheRulesOfIngresses(t *testing.T) {
 		traefik = `traefik.ingress.kubernetes.io/`
 		now     = `object.metadata.?annotations.orValue({})`
 		before  = `oldObject.metadata.?annotations.orValue({})`
-		hosts   = `is <name>-<environment>.<domain>, with a name of a-z, 0-9 and -; the annotation ploceus.dev/generate-host: "true" fills it in`
+		hosts   = `is <name>-<namespace>.<domain>, with a name of a-z, 0-9 and -; the annotation ploceus.dev/generate-host: "true" fills it in`
 		host    = `r.?host.orValue("")`
 	)
 	want := []string{
@@ -863,15 +867,15 @@ func TestTheRulesOfIngresses(t *testing.T) {
 			now + `.all(k, !k.startsWith("` + traefik + `") || k in ` + before + ` && oldObject.metadata.annotations[k] == object.metadata.annotations[k]) && ` +
 			before + `.all(k, !k.startsWith("` + traefik + `") || k in ` + now + `)`,
 		`ending = "-" + request.namespace + "." + {{ .Values.domain | toJson }}`,
-		`variables.same || !has(object.spec.defaultBackend) | an Ingress in an environment has no defaultBackend, which answers for every host; give it a rule whose host is <name>-<environment>.<domain>`,
+		`variables.same || !has(object.spec.defaultBackend) | an Ingress in an environment or in shared infra has no defaultBackend, which answers for every host; give it a rule whose host is <name>-<namespace>.<domain>`,
 		`variables.same || object.spec.?rules.orValue([]).all(r, ` + host + `.endsWith(variables.ending) && ` + host + `.substring(0, ` + host +
-			`.size() - variables.ending.size()).matches("^[a-z0-9-]+$")) | every rule of an Ingress in an environment has a host of its own: it ` + hosts,
+			`.size() - variables.ending.size()).matches("^[a-z0-9-]+$")) | every rule of an Ingress in an environment or in shared infra has a host of its own: it ` + hosts,
 		`variables.same || object.spec.?tls.orValue([]).all(t, t.?hosts.orValue([]).size() > 0 && t.?hosts.orValue([]).all(h, ` + `h.endsWith(variables.ending) && h.substring(0, h.size() - variables.ending.size()).matches("^[a-z0-9-]+$")` +
-			`)) | every entry of tls names hosts of this environment, written out: each is <name>-<environment>.<domain>, with a name of a-z, 0-9 and -`,
+			`)) | every entry of tls names hosts of its own namespace, written out: each is <name>-<namespace>.<domain>, with a name of a-z, 0-9 and -`,
 		`variables.same || ` + now + `.all(k, !k.startsWith("` + traefik + `") || k == "` + traefik +
 			`router.entrypoints" && object.metadata.annotations[k] in ["web", "websecure", "web,websecure", "websecure,web"] || k == "` + traefik +
-			`router.tls" && object.metadata.annotations[k] in ["true", "false"]) | of the annotations of Traefik an Ingress in an environment has only router.entrypoints, with web, websecure or web,websecure, and router.tls, with true or false; leave out the others`,
-		`variables.same || object.spec.?rules.orValue([]).all(r, r.?http.?paths.orValue([]).all(p, p.?path.orValue("/").matches("^/[A-Za-z0-9._~/-]*$"))) | a path of an Ingress in an environment starts with / and holds only letters, digits and . _ ~ / -`,
+			`router.tls" && object.metadata.annotations[k] in ["true", "false"]) | of the annotations of Traefik an Ingress in an environment or in shared infra has only router.entrypoints, with web, websecure or web,websecure, and router.tls, with true or false; leave out the others`,
+		`variables.same || object.spec.?rules.orValue([]).all(r, r.?http.?paths.orValue([]).all(p, p.?path.orValue("/").matches("^/[A-Za-z0-9._~/-]*$"))) | a path of an Ingress in an environment or in shared infra starts with / and holds only letters, digits and . _ ~ / -`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("%s", strings.Join(got, "\n"))
@@ -1053,7 +1057,7 @@ func TestTheRulesOfPods(t *testing.T) {
 	const (
 		drops = `c.?securityContext.?capabilities.?drop.orValue([])`
 		keeps = `("NET_RAW" in ` + drops + ` || "ALL" in ` + drops + `) && c.?securityContext.?capabilities.?add.orValue([]).all(a, !(a.upperAscii() in ["NET_RAW", "CAP_NET_RAW", "ALL"]))`
-		says  = ` | a container in an environment has no NET_RAW: set securityContext.capabilities.drop: [NET_RAW] on every container, and add neither NET_RAW nor ALL`
+		says  = ` | a container in an environment or in shared infra has no NET_RAW: set securityContext.capabilities.drop: [NET_RAW] on every container, and add neither NET_RAW nor ALL`
 	)
 	want := []string{
 		`there = request.operation == "UPDATE" ? oldObject.spec.?ephemeralContainers.orValue([]).map(c, c.name) : []`,
@@ -1290,5 +1294,72 @@ func TestAClosedEnvironmentTakesWhatOpensIt(t *testing.T) {
 	}
 	if made != 10 {
 		t.Errorf("%d objects read from the template", made)
+	}
+}
+
+// Catches: the account of the shared infra bound beside ploceus-shared or in the whole cluster, another one bound there
+// with it, one that tend removes as that of an environment that is gone, a namespace that takes privileged pods, and one
+// whose pods and Ingresses the webhook doesn't see, or whose volumes it changes.
+func TestTheSharedInfraHasAnAccountOfItsOwn(t *testing.T) {
+	var bound []string
+	for _, o := range everything(t) {
+		if slices.ContainsFunc(o.Subjects, func(s subject) bool { return s.Name == "shared-infra" }) {
+			bound = append(bound, o.Kind+" "+o.Metadata.Namespace+"/"+o.RoleRef.Name+" "+o.Subjects[0].Namespace)
+			if len(o.Subjects) != 1 {
+				t.Errorf("subjects %+v", o.Subjects)
+			}
+		}
+	}
+	if !slices.Equal(bound, []string{"RoleBinding ploceus-shared/admin ploceus-builds"}) {
+		t.Errorf("bound %v", bound)
+	}
+	all := platform(t, "ploceus.yaml")
+	account, there := all["ServiceAccount shared-infra"]
+	if !there || account.Metadata.Namespace != "ploceus-builds" || len(account.Metadata.Labels) != 0 {
+		t.Errorf("account %+v", account.Metadata)
+	}
+	if labels := all["Namespace ploceus-shared"].Metadata.Labels; !maps.Equal(labels, map[string]string{"pod-security.kubernetes.io/enforce": "baseline"}) {
+		t.Errorf("labels %v", labels)
+	}
+	raw, err := os.ReadFile(templates + "ploceus.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hooks []map[string]any
+	for _, doc := range strings.Split(string(raw), "\n---\n") {
+		var o struct {
+			Kind     string
+			Webhooks []map[string]any
+		}
+		if err := yaml.Unmarshal([]byte(doc), &o); err != nil {
+			t.Fatal(err)
+		}
+		if o.Kind == "MutatingWebhookConfiguration" {
+			hooks = o.Webhooks
+		}
+	}
+	if len(hooks) != 2 {
+		t.Fatalf("%d webhooks", len(hooks))
+	}
+	got, err := json.Marshal(hooks[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := json.Marshal([]any{hooks[0]["clientConfig"], hooks[0]["failurePolicy"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, err := json.Marshal([]any{hooks[1]["clientConfig"], hooks[1]["failurePolicy"]})
+	if err != nil || string(first) != string(same) {
+		t.Errorf("%s, not %s", same, first)
+	}
+	want := `{"admissionReviewVersions":["v1"],"clientConfig":{"caBundle":"{{ .Values.certificates.webhook.ca | b64enc }}","service":{"name":"webhook","namespace":"ploceus-system","path":"/mutate"}},` +
+		`"failurePolicy":"Fail","name":"mutate-shared.ploceus.dev","namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-shared"}},"reinvocationPolicy":"IfNeeded",` +
+		`"rules":[{"apiGroups":["networking.k8s.io"],"apiVersions":["v1"],"operations":["CREATE","UPDATE"],"resources":["ingresses"]},` +
+		`{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE"],"resources":["pods"]},` +
+		`{"apiGroups":[""],"apiVersions":["v1"],"operations":["UPDATE"],"resources":["pods/ephemeralcontainers"]}],` +
+		`"sideEffects":"None","timeoutSeconds":5}`
+	if string(got) != want {
+		t.Errorf("%s", got)
 	}
 }

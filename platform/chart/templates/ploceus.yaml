@@ -1,7 +1,22 @@
 # Namespace for infra that all environments use together; developers may only see what runs there.
 apiVersion: v1
 kind: Namespace
-metadata: {name: ploceus-shared, annotations: {helm.sh/resource-policy: keep}}
+metadata:
+  name: ploceus-shared
+  annotations: {helm.sh/resource-policy: keep}
+  labels: {pod-security.kubernetes.io/enforce: baseline}
+---
+# The Job in ploceus-builds that installs the shared infra for a global admin runs as this account, which is admin here
+# and nowhere else. No Job of an environment can use it: theirs are named "env-...".
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: shared-infra, namespace: ploceus-builds}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: shared-infra, namespace: ploceus-shared}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: admin}
+subjects: [{kind: ServiceAccount, name: shared-infra, namespace: ploceus-builds}]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -148,5 +163,19 @@ webhooks:
       - {apiGroups: [networking.k8s.io], apiVersions: [v1], resources: [ingresses], operations: [CREATE, UPDATE]}
       - {apiGroups: [""], apiVersions: [v1], resources: [persistentvolumeclaims], operations: [CREATE]}
       # Two rules: in one, it would also be asked about every change of a pod, whose containers can't be changed.
+      - {apiGroups: [""], apiVersions: [v1], resources: [pods], operations: [CREATE]}
+      - {apiGroups: [""], apiVersions: [v1], resources: [pods/ephemeralcontainers], operations: [UPDATE]}
+  # The shared infra is no environment, and its pods and Ingresses follow the same rules. Not its volumes: a storage
+  # class of its own would be changed.
+  - name: mutate-shared.ploceus.dev
+    admissionReviewVersions: [v1]
+    sideEffects: None
+    failurePolicy: Fail
+    timeoutSeconds: 5
+    reinvocationPolicy: IfNeeded
+    namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ploceus-shared}}
+    clientConfig: {service: {name: webhook, namespace: ploceus-system, path: /mutate}, caBundle: "{{ .Values.certificates.webhook.ca | b64enc }}"}
+    rules:
+      - {apiGroups: [networking.k8s.io], apiVersions: [v1], resources: [ingresses], operations: [CREATE, UPDATE]}
       - {apiGroups: [""], apiVersions: [v1], resources: [pods], operations: [CREATE]}
       - {apiGroups: [""], apiVersions: [v1], resources: [pods/ephemeralcontainers], operations: [UPDATE]}

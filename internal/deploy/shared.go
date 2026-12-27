@@ -2,13 +2,16 @@ package deploy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/stop"
 )
 
 // Components that environments can use together run once, in their own namespace. An environment reaches them through a
@@ -40,6 +43,24 @@ func sharedInstalled(k kube.Cluster) (map[string][]string, error) {
 		return nil, err
 	}
 	return running, json.Unmarshal([]byte(cm.Data["components"]), &running)
+}
+
+// SharedRecord is what "shared install" last wrote down: the version and the components that run centrally. Nothing
+// installed is not an error.
+func SharedRecord(k kube.Cluster) (version string, components []string, err error) {
+	var cm struct{ Data map[string]string }
+	components = []string{}
+	if err := k.In(kube.SharedNS).Get(&cm, "configmap", sharedState); err != nil {
+		if strings.Contains(err.Error(), "NotFound") {
+			err = nil
+		}
+		return "", components, err
+	}
+	running := map[string][]string{}
+	if text := cm.Data["components"]; text != "" && json.Unmarshal([]byte(text), &running) != nil {
+		return "", components, errors.New("the record of the shared infra can't be read")
+	}
+	return cm.Data["version"], append(components, slices.Sorted(maps.Keys(running))...), nil
 }
 
 // split divides the needed components: what runs centrally is shared, unless a repo here asks for its own copy.
@@ -97,10 +118,51 @@ func InstallShared(out io.Writer, version string) error {
 	if err != nil {
 		return err
 	}
-	k = k.In(kube.SharedNS)
 	if !versionRule.MatchString(version) {
 		return fmt.Errorf("invalid version %q", version)
 	}
+	return installShared(out, k.In(kube.SharedNS), version, nil)
+}
+
+// CheckVersion is for a version that the page names. It becomes an argument of Helm.
+func CheckVersion(version string) error {
+	if len(version) > 100 || strings.HasPrefix(version, "-") || !versionRule.MatchString(version) {
+		return errors.New("invalid version; give one such as 1.4.0, or nothing for the newest")
+	}
+	return nil
+}
+
+// SharedJob is InstallShared in the pod of a Job, with the key of its token. It has none of the values that a cluster
+// admin installed with, so it changes nothing where there are some. Why it failed goes to why as well, in one line.
+func SharedJob(out, why io.Writer, version string) (err error) {
+	defer stop.Gently()()
+	printed, restore := asInPod(out)
+	defer restore()
+	defer endWithin(jobLimit)()
+	defer func() {
+		if err != nil {
+			_, _ = io.WriteString(why, reasonOf(err, printed.values))
+			err = whichStop(err)
+		}
+	}()
+	if err := CheckVersion(version); err != nil {
+		return err
+	}
+	k, err := kube.Admin()
+	if err != nil {
+		return err
+	}
+	watch = &stopwatch{begun: time.Now()}
+	step("Install the shared infra")
+	if err := installShared(printed, k.In(kube.SharedNS), version, keptValues); err != nil {
+		return printed.hideIn(err)
+	}
+	step("Done")
+	return nil
+}
+
+// installShared asks may, when given, whether the chart can be rolled out over what there is.
+func installShared(out io.Writer, k kube.Cluster, version string, may func(kube.Cluster, chart) error) error {
 	c, err := resolve(k, map[string]kube.Needs{kube.SharedNS: {Version: version}})
 	if err != nil {
 		return err
@@ -117,6 +179,14 @@ func InstallShared(out io.Writer, version string) error {
 		if _, ok := services[name]; !ok {
 			return fmt.Errorf("%q is needed by a shared component but isn't shareable itself", name)
 		}
+	}
+	if may != nil {
+		if err := may(k, c); err != nil {
+			return err
+		}
+	}
+	if stopAsked() { // nothing is changed yet; from here Helm ends, and what it made is written down
+		return stop.ErrStopped
 	}
 	if err := rollOut(k, c, components, nil); err != nil {
 		return fmt.Errorf("shared infra: %w", err)
@@ -135,4 +205,66 @@ func InstallShared(out io.Writer, version string) error {
 	}
 	fmt.Fprintf(out, "shared infra %s: %s\n", c.Version, strings.Join(components, ", "))
 	return nil
+}
+
+var (
+	errOwnValues    = errors.New("shared infra was installed with values of its own; a cluster admin upgrades it with ploceus shared install")
+	errUnreadValues = errors.New("the values of the installed shared infra can't be read, so nothing was changed")
+)
+
+// keptValues refuses to roll c out where that would put values back to the defaults: only the switches of the components
+// are ours. Never which values there are: they can be secrets.
+func keptValues(k kube.Cluster, c chart) error {
+	// Not through helm: "get" refuses --plain-http.
+	out, said, err := printedBy(tools.Command(k, nil, "", "helm", "--namespace", k.NS, "get", "values", kube.InfraRelease, "-o", "json"))
+	switch {
+	case err != nil && strings.Contains(said, "release: not found"):
+		return nil
+	case stopAsked():
+		return stop.ErrStopped
+	case err != nil:
+		return errUnreadValues
+	}
+	var values map[string]any
+	if json.Unmarshal(out, &values) != nil { // its error would quote them
+		return errUnreadValues
+	}
+	others := paths("", values)
+	others = slices.DeleteFunc(others, c.switches)
+	if len(others) == 0 {
+		return nil
+	}
+	// A part that this version no longer has was switched by the installed one.
+	var cm struct{ Data map[string]string }
+	if err := k.Get(&cm, "configmap", sharedState); err == nil && cm.Data["version"] != "" {
+		if was, err := resolve(k, map[string]kube.Needs{kube.SharedNS: {Version: cm.Data["version"]}}); err == nil {
+			others = slices.DeleteFunc(others, was.switches)
+		}
+	}
+	if len(others) > 0 {
+		return errOwnValues
+	}
+	return nil
+}
+
+// switches says whether a value of this path turns a component of the chart on or off.
+func (c chart) switches(path string) bool {
+	for _, condition := range c.components() {
+		if slices.Contains(strings.Split(condition, ","), path) {
+			return true
+		}
+	}
+	return false
+}
+
+// paths are those of the values that are set, as a condition of a chart names them.
+func paths(under string, values map[string]any) (all []string) {
+	for name, value := range values {
+		if inner, ok := value.(map[string]any); ok {
+			all = append(all, paths(under+name+".", inner)...)
+		} else {
+			all = append(all, under+name)
+		}
+	}
+	return all
 }

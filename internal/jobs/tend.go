@@ -154,7 +154,7 @@ func plan(s seen, now time.Time) (t todo) {
 	ended, going := map[string][]Job{}, 0
 	for _, j := range s.jobs {
 		// In a closed environment the server may write no entry, so its Jobs go as those of one that is gone.
-		if n, there := EnvironmentOf(s.envs, j); !there || n.Closed() {
+		if n, there := EnvironmentOf(s.envs, j); !j.Shared() && (!there || n.Closed()) {
 			t.delete = append(t.delete, j.Metadata.Name)
 			continue
 		}
@@ -270,7 +270,7 @@ func (t *todo) settle(j Job, s seen, now time.Time) {
 }
 
 // why says why a Job ended without writing that itself; empty when it succeeded. Of the containers only the message of
-// fetch and that of a removal count: the others run with files of the repository, or its commands.
+// fetch, that of a removal and that of the shared infra count: the others run with files of the repository, or its commands.
 func why(j Job, p *Pod) string {
 	kind, reason := j.ended()
 	switch {
@@ -289,7 +289,7 @@ func why(j Job, p *Pod) string {
 		case end == nil || end.ExitCode == 0:
 		case end.Reason == "OOMKilled":
 			return "out of memory"
-		case (c.Name == "fetch" || j.kind() == Destroy) && end.Message != "":
+		case (c.Name == "fetch" || j.kind() == Destroy || j.Shared()) && end.Message != "":
 			return end.Message
 		}
 	}

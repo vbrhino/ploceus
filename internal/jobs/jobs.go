@@ -27,6 +27,8 @@ const Namespace = "ploceus-builds"
 const (
 	Deploy  = "deploy"
 	Destroy = "destroy"
+	// Shared installs the shared infra: a Job of no environment, without the labels of one.
+	Shared = "shared"
 
 	keyLabel = "ploceus.dev/deploy" // the same for every Job of one repository in one environment
 	envLabel = "ploceus.dev/environment"
@@ -41,6 +43,8 @@ const (
 	closedNote  = "ploceus.dev/closed" // the entry of an ended Job has its end
 
 	binding = "ploceus-job" // in the environment, for the account of its Jobs
+	// sharedAccount is made by the chart, and is admin in ploceus-shared only. No accountName starts like it.
+	sharedAccount = "shared-infra"
 )
 
 // Refused is why a Job was not started; the caller can do something about it.
@@ -78,6 +82,15 @@ type Job struct {
 
 func (j Job) repo() string { return j.Metadata.Annotations[repoNote] }
 func (j Job) kind() string { return j.Metadata.Annotations[kindNote] }
+
+// Shared says whether this Job installs the shared infra. Every environment uses that, and it is of none of them.
+func (j Job) Shared() bool { return j.kind() == Shared }
+
+// Version is the one of the shared infra that was asked for; empty for the newest.
+func (j Job) Version() string { return j.Metadata.Annotations[refNote] }
+
+// sharedKey names the Jobs of the shared infra: no environment has an empty UID.
+var sharedKey = key("", Shared)
 
 // ended gives the condition that ended a Job, empty while it goes on or waits.
 func (j Job) ended() (kind, reason string) {
@@ -175,6 +188,34 @@ func Start(k kube.Cluster, s Settings, r Request) (string, error) {
 		}
 		if strings.Contains(err.Error(), "already exists") {
 			return "", refused("%s is being deployed or removed in %s already", r.Repo, r.NS)
+		}
+		return "", err
+	}
+	return name, nil
+}
+
+// StartShared makes the Job that installs the shared infra in a version, empty for the newest, and answers with its
+// name. One at a time; tend releases it. Its account is made by the chart, so that the server gives no rights here.
+func StartShared(k kube.Cluster, s Settings, by, version string) (string, error) {
+	before, err := list(k, keyLabel+"="+sharedKey)
+	if err != nil {
+		return "", err
+	}
+	number := 1
+	for _, j := range before {
+		if j.goesOn() {
+			return "", refused("shared infra is being installed by %s since %s", j.Metadata.Annotations[byNote], j.Metadata.Annotations[startedNote])
+		}
+		number = max(number, j.number()+1)
+	}
+	name := sharedKey + "-" + strconv.Itoa(number)
+	spec, err := json.Marshal(Spec(name, Request{Kind: Shared, By: by, Ref: version}, "", kube.Now(), s))
+	if err != nil {
+		return "", err
+	}
+	if err := create(k.In(Namespace), spec, "job", name); err != nil {
+		if strings.Contains(err.Error(), "already exists") {
+			return "", refused("shared infra is being installed already")
 		}
 		return "", err
 	}

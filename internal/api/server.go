@@ -287,11 +287,7 @@ func (s *Service) job(ctx context.Context, k kube.Cluster, r jobs.Request) (Star
 	a, _ := ctx.Value(askedKey{}).(asked)
 	r.By = a.who.Login
 	name, err := jobs.Start(k, settings, r)
-	var refused jobs.Refused
-	if errors.As(err, &refused) {
-		return Started{}, Problem{http.StatusConflict, err.Error()}
-	}
-	return Started{name}, err
+	return Started{name}, conflict(err)
 }
 
 // elsewhere refuses what needs a laptop, before its input is read, and says what to do there.

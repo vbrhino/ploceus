@@ -239,7 +239,8 @@ const actions = {
   create: (env, { ns, owner }) => {
     if (envs[ns] && envs[ns].owner !== owner) throw new Error(`environment "${ns}" belongs to ${envs[ns].owner}`);
     // A host ending on the longer name ends on the shorter one too, so it could be of either. The demo makes no such pair.
-    const other = Object.keys(envs).find(n => ns.endsWith("-" + n) || n.endsWith("-" + ns));
+    const other = [...Object.keys(envs), "ploceus-shared"].find(n => ns.endsWith("-" + n) || n.endsWith("-" + ns));
+    if (other === "ploceus-shared" && owner) throw new Error(`environment "${ns}" can't be made: an address can't tell it apart from the shared infra in ploceus-shared; pick another name`);
     if (other) throw new Error(owner ? `environment "${ns}" can't be made beside environment "${other}": one name ends the other, so an address can't tell them apart; pick another name`
       : `the name ${ns} can't be told apart from another one in addresses; pick another one`);
     touch(envs[ns] || newEnv(ns, owner));
@@ -283,6 +284,14 @@ function answer(path, query, body) {
     if (!body) return [];
     if (!["make", "admin", "member", "drop", "remove", "limit"].includes(body.action)) throw new Error("unknown action");
     return {};
+  }
+  if (root === "shared") { // the demo is a laptop: the page doesn't offer it there
+    if (!body) return { version, components: sharedParts };
+    if (body.action === "cancel") return {};
+    if (body.action !== "install") throw new Error("unknown action");
+    const at = Date.now();
+    jobs.push({ id: String(jobs.length + 1), repo: "", ns: "", kind: "shared", running: false, failed: false, started: iso(at), text: `==> ${iso(at)} Install the shared infra\nshared infra ${body.version || version}: ${sharedParts.join(", ")}\n==> ${iso(at)} Done\n` });
+    return { id: String(jobs.length) };
   }
   if (body) return;
   if (root === "place") return { cluster: false, deploys: true }; // the demo is the UI on a laptop

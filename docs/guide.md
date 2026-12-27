@@ -131,7 +131,7 @@ The registry is asked over TLS. For one with a certificate of an authority of it
 
 ### What is in the way of an address
 
-A rule on what an environment may make leaves what was there before, and the rules say nothing about other namespaces. As a cluster admin, this names everything that keeps an address of the server from being safe:
+A rule on what an environment may make leaves what was there before. Of the other namespaces, only `ploceus-shared` has the rules on Ingresses and `NET_RAW`. As a cluster admin, this names everything that keeps an address of the server from being safe, except what was in `ploceus-shared` before:
 
 ```bash
 ploceus server check                        # or: ploceus server check http://ui.dev.example
@@ -277,11 +277,26 @@ annotations:
   ploceus.dev/shared: keycloak=keycloak        # what environments can use together: component=service
 ```
 
-A cluster admin runs the shareable parts once with `ploceus shared install`. Environments reach them under the same short name. A repository that wants its own copy lists the component under `infra.own` too.
+[Shared infra](#shared-infra) runs the shareable parts once for all environments. A repository that wants its own copy lists the component under `infra.own` too.
 
 A service that wakes waits for the infra its own repository lists under `needs`. So list everything it uses. It waits for all infra when its repository has no `infra` section, when several repositories deploy it, or when the chart runs a Deployment or StatefulSet outside these components. It also waits for all infra after an infra rollout that failed, until one succeeds, and after a deploy that stopped halfway, until that repository is deployed again.
 
 `deploy` and `wake <repo>` return once what the repository needs is ready. Other infra may still be starting.
+
+## Shared infra
+
+The components that `ploceus.dev/shared` names run once, in the namespace `ploceus-shared`, and environments reach them under the same short name. Two ways install and upgrade them:
+
+| | By whom | With |
+|---|---|---|
+| "Settings" on the page of the server, under "Shared infra" | a [global admin](#global-admins) | the chart and settings of the server |
+| `ploceus shared install`, with `--version` for a version other than the newest | a cluster admin | the chart, `infraValues` and [settings](#settings) of their machine |
+
+The page shows the version and components that run. The only choice there is the version; empty is the newest. "Install" runs it in a Job in `ploceus-builds`, one at a time, which takes a turn among the [Jobs](#deploy-from-the-server) like a deploy. Its output, "Cancel" and the [log](#one-address-for-a-team) are for global admins. A cancel before Helm changes nothing; Helm that is at work finishes first. The Job may do anything in `ploceus-shared` and nothing outside it.
+
+Values of the installed release other than the switches of its components stay: the page then changes nothing and says "shared infra was installed with values of its own; a cluster admin upgrades it with ploceus shared install". It refuses too when it can't read the values.
+
+The rules on [Ingresses](#which-hosts-an-ingress-takes) and [pods](#what-a-pod-may-not-do) hold in `ploceus-shared` as in an environment, its hosts being `<name>-ploceus-shared.<domain>`. So no environment is made whose addresses can't be told apart from those, such as one named `shared`. Pod Security `baseline` is enforced there.
 
 ## Closed for other environments
 
@@ -305,7 +320,7 @@ One that was there before stays. It can be deleted, and changed as long as it ge
 
 ## Which hosts an Ingress takes
 
-An Ingress in an environment names only hosts of that environment: `<name>-<environment>.<domain>`, with a name of `a-z`, `0-9` and `-`, so one label and no wildcard. `ploceus.dev/generate-host: "true"` [fills it in](#describe-a-repository); the name of the Ingress then has no dot. The address of the page, of the sign-in and of another environment can't be taken. The API server refuses the rest to everybody, cluster admins too, in every environment, and `deploy` fails with what it says:
+An Ingress in an environment, or in [shared infra](#shared-infra), names only hosts of its namespace: `<name>-<environment>.<domain>`, with a name of `a-z`, `0-9` and `-`, so one label and no wildcard. `ploceus.dev/generate-host: "true"` [fills it in](#describe-a-repository); the name of the Ingress then has no dot. The address of the page, of the sign-in and of another environment can't be taken. The API server refuses the rest to everybody, cluster admins too, in every environment, and `deploy` fails with what it says:
 
 - every rule has such a host, and there is no `defaultBackend`;
 - every entry of `tls` names at least one host, and only such ones, written out: `generate-host` fills in only the hosts of rules;
@@ -316,7 +331,7 @@ One that was there before stays. It can be deleted, and changed where the `spec`
 
 ## What a pod may not do
 
-No pod of an environment has `NET_RAW`, the capability for raw packets, with which one pod can read and redirect the plain http of others. Every new pod gets it added to `securityContext.capabilities.drop` of each container, init container and debug container (`kubectl debug`), whoever makes it, with or without a person. A pod that asks for it is refused, to cluster admins too. Tools that send or read raw packets, such as `tcpdump` or `arping`, don't work; `ping` can fail, depending on the image. A pod that was there before [keeps it until it starts again](#what-is-in-the-way-of-an-address).
+No pod of an environment or of [shared infra](#shared-infra) has `NET_RAW`, the capability for raw packets, with which one pod can read and redirect the plain http of others. Every new pod gets it added to `securityContext.capabilities.drop` of each container, init container and debug container (`kubectl debug`), whoever makes it, with or without a person. A pod that asks for it is refused, to cluster admins too. Tools that send or read raw packets, such as `tcpdump` or `arping`, don't work; `ping` can fail, depending on the image. A pod that was there before [keeps it until it starts again](#what-is-in-the-way-of-an-address).
 
 ## Work on your own machine
 
@@ -414,7 +429,7 @@ These work only on your own machine, or for a cluster admin:
 | The same in an environment without a person | `ploceus env create demo --owner <who>`, by a cluster admin, writes its credentials |
 
 - An environment that the server makes follows the policy and gets the variables of the server's settings: `environments` in the values of the [chart](#install-with-the-chart). An upgrade with other ones restarts the server. It makes no credentials, and `ploceus env create` makes none for it either. It has no account `developer`.
-- The server can touch environments only. The API server itself refuses it any other namespace, a namespace without Pod Security `baseline`, and a role for anybody but the accounts it is for: the account `developer` of an environment without a person, that of its deploys, whose name ends in the UID of the environment, and in [`ploceus-people`](#in-kubernetes) those of people. That needs Kubernetes 1.30 or newer.
+- The server itself can touch environments only; the Job that installs the [shared infra](#shared-infra) has an account of its own. The API server refuses the server any other namespace, a namespace without Pod Security `baseline`, and a role for anybody but the accounts it is for: the account `developer` of an environment without a person, that of its deploys, whose name ends in the UID of the environment, and in [`ploceus-people`](#in-kubernetes) those of people. That needs Kubernetes 1.30 or newer.
 
 The server shows the YAML of a workload without the values of its variables.
 

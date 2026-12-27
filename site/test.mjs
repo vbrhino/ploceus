@@ -620,7 +620,7 @@ assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(app), "tex
 assert.equal(app.match(/\bfetch\(/g).length, 1, "app.js must only fetch in api()");
 await ask("environments/sam-dev", { action: "deploy", repo: "shop", ref: "main" });
 const w = { kind: "Deployment", name: "shop-web" };
-const sample = { ns: "sam-dev", p: { key: "0123456789abcdef0123", name: "sam" }, w, node: { name: "shop", job: { id: 1 } }, item: { name: "shop" }, at: { ns: "sam-dev" }, from: 0, body: undefined, name: { value: "sam" }, who: { number: "1", login: "sam" }, team: "blue", choice: { value: "blue" }, encodeURIComponent };
+const sample = { ns: "sam-dev", p: { key: "0123456789abcdef0123", name: "sam" }, w, node: { name: "shop", job: { id: 1 } }, item: { name: "shop" }, at: { ns: "sam-dev" }, from: 0, body: undefined, job: { id: "1" }, wanted: "", name: { value: "sam" }, who: { number: "1", login: "sam" }, team: "blue", choice: { value: "blue" }, encodeURIComponent };
 sample.nsPath = (name, rest = "") => "environments/" + name + rest;
 let calls = 0;
 for (const { index } of app.matchAll(/(?<!function )\bapi\(/g)) {
@@ -652,6 +652,10 @@ assert(calls > 5 && actions.size > 5, "found too few calls in app.js");
 for (const serverOnly of ["set", "times"]) assert(actions.delete(serverOnly), serverOnly);
 const last = ["destroy", "delete"];
 for (const action of [...actions].filter(a => !last.includes(a) && a !== "cancel").concat(last.filter(a => actions.has(a)))) {
+  if (action === "install") {
+    await ask("shared", { action, version: "" });
+    continue;
+  }
   if (action === "add") {
     await ask("people", { action, number: "1001", login: "eve", team: "blue" });
     continue;
@@ -1584,7 +1588,7 @@ for (const change of [p => p.decide(gil, { action: "approve", login: "gil" }), p
 {
 // The forms for settings, by app.js itself. "answers" is as above, and a POST is answered by "post".
 const settingsPage = (answers = {}, me = { admin: true }) => {
-  const sent = [], nodes = {};
+  const sent = [], infra = [], nodes = {}, followed = [];
   const make = (tag, props = {}, ...children) => {
     const e = element(tag, props, ...children);
     e.prepend = (...all) => { e.children.unshift(...all); };
@@ -1596,12 +1600,14 @@ const settingsPage = (answers = {}, me = { admin: true }) => {
     panelHead: title => make("h1", { textContent: title }), closePanel: () => { delete nodes.drawer.dataset.panel; },
     $: id => nodes[id] ||= Object.assign(make("div"), { dataset: {}, shut: 0, showModal() { this.shut = 0; }, close() { this.shut++; } }),
     api: async (path, body) => {
-      sent.push(body ? `${path} ${JSON.stringify(body)}` : path);
+      (/^(shared|jobs)\b/.test(path) ? infra : sent).push(body ? `${path} ${JSON.stringify(body)}` : path); // the shared infra is checked on its own
       const answer = answers[body ? "post " + path : path.split("?")[0]];
       if (answer === undefined) return body ? {} : [];
       return typeof answer === "function" ? answer(body) : answer;
     },
     refresh: async () => {},
+    fail: () => {}, dialog: (title, submit, onsubmit) => { page.asked = { title, onsubmit }; },
+    deployLogs: async (pane, ns, node) => { followed.push(node.job.id); },
   });
   vm.runInContext(`Date.now = () => ${now}`, page); // the clock of the checks
   page.act = (ns, body) => page.api("environments/" + ns, body);
@@ -1612,6 +1618,7 @@ const settingsPage = (answers = {}, me = { admin: true }) => {
     nodes.drawer ||= page.$("drawer");
     const shown = vm.runInContext("panels.settings()", page);
     await new Promise(r => setTimeout(r, 0));
+    nodes.infra = shown[2];
     return shown[1];
   };
   const read = form => all(form).flatMap(e => [e.textContent, ...(e.children || []).filter(c => typeof c === "string")]).filter(Boolean).join("|");
@@ -1619,8 +1626,48 @@ const settingsPage = (answers = {}, me = { admin: true }) => {
   const type = (form, name, value) => { const input = field(form, name); input.value = value; input.oninput?.(); };
   const save = form => all(form).find(e => e.tag === "form").onsubmit({ preventDefault() {} });
   const press = (form, text) => all(form).find(e => e.tag === "button" && e.textContent === text)?.onclick();
-  return { page, sent, nodes, panel, read, field, type, save, press };
+  return { page, sent, infra, followed, nodes, panel, read, field, type, save, press };
 };
+// Catches: shared infra of which the page doesn't say what runs, a second button while an install runs, one that can't
+// be cancelled, a failure without its reason, and an install or a cancel that sends something else than what is typed.
+const installed = { version: "1.3.0", components: ["jaeger", "mocks"] };
+const infraPanel = async jobs => {
+  const sp = settingsPage({ policy: {}, shared: installed, jobs });
+  await sp.panel();
+  await new Promise(r => setTimeout(r, 0));
+  return sp;
+};
+let ip = await infraPanel([{ id: "d0-1", kind: "deploy", running: true }]);
+assert.match(ip.read(ip.nodes.infra), /Version 1\.3\.0 runs: jaeger, mocks\..*Version, empty: the newest.*Install/);
+assert.deepEqual(ip.followed, [], "the deploy of an environment is no install");
+ip.type(ip.nodes.infra, "version", " 1.4.0 ");
+await ip.save(ip.nodes.infra);
+assert.equal(ip.infra.find(s => s.startsWith("shared {")), 'shared {"action":"install","version":"1.4.0"}');
+ip = await infraPanel([{ id: "d1-1", kind: "shared", running: true, by: "bea" }]);
+assert.match(ip.read(ip.nodes.infra), /Installing, by bea\..*Cancel/);
+assert.doesNotMatch(ip.read(ip.nodes.infra), /\|Install\|/);
+assert.equal(ip.followed[0], "d1-1");
+ip.press(ip.nodes.infra, "Cancel");
+await ip.page.asked.onsubmit();
+assert(ip.infra.includes('shared {"action":"cancel","job":"d1-1"}'), ip.infra.join());
+ip = await infraPanel([{ id: "d1-1", kind: "shared", running: false, failed: true, reason: "Helm can't roll out the infra" }]);
+assert.match(ip.read(ip.nodes.infra), /The install failed: Helm can't roll out the infra.*/);
+assert.match(ip.read(ip.nodes.infra), /Install/);
+// Catches: nothing installed told as a version, a cancel that reads like a failure or offers a second cancel, a Job
+// that waits told as one that runs, and a panel that stays empty when the server can't be asked.
+for (const [answers, says, not] of [
+  [{ shared: { components: [] }, jobs: [] }, /No shared infra is installed\./, /Cancel/],
+  [{ jobs: [{ id: "d1-1", kind: "shared", running: true, waiting: "waits for its turn" }] }, /It waits for its turn\..*Cancel/, /Installing/],
+  [{ jobs: [{ id: "d1-1", kind: "shared", running: true, cancelled: true, cancelledBy: "bea" }] }, /Stopping\. Cancelled by bea\./, /\|Cancel(\||$)/],
+  [{ jobs: [{ id: "d1-1", kind: "shared", running: false, failed: true, cancelled: true, cancelledBy: "bea" }] }, /The install was cancelled by bea\./, /failed/],
+  [{ shared: () => { throw new Error("no answer"); } }, /The shared infra can't be shown: no answer/, /Install/],
+]) {
+  const sp = settingsPage({ policy: {}, shared: installed, ...answers });
+  await sp.panel();
+  await new Promise(r => setTimeout(r, 0));
+  assert.match(sp.read(sp.nodes.infra), says);
+  assert.doesNotMatch(sp.read(sp.nodes.infra), not);
+}
 const conflict = () => { throw Object.assign(new Error("changed meanwhile"), { status: 409 }); };
 const policyNow = { sleepAfter: "8h", deleteAfter: "7d", warning: "3d" };
 const soon = { deletions: [{ name: "old-env", at: new Date(now + 36e5).toISOString(), anyway: false }, { name: "done-env", at: "2020-01-01T00:00:00Z", anyway: true }], unknown: 2 };
