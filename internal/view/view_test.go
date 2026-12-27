@@ -191,6 +191,7 @@ cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
   *"json namespaces "*) cat namespaces;;
   *"json configmap ploceus-policy"*) echo 'Error from server (NotFound)' >&2; exit 1;;
+  *"json configmap ploceus-defaults"*) echo 'Error from server (NotFound)' >&2; exit 1;;
   *"json configmaps "*) cat records;;
   *) echo unexpected >&2; exit 1;;
 esac`
@@ -211,8 +212,8 @@ esac`
 	if e := list[1]; e.Created != "" || e.LastUse != "" || e.Goes != "" {
 		t.Errorf("not a time: %+v", e)
 	}
-	// The namespaces, the policy and the records.
-	if calls, _ := os.ReadFile(filepath.Join(dir, "calls")); strings.Count(string(calls), "\n") != 3 {
+	// The namespaces, the policy, the times of the chart and the records.
+	if calls, _ := os.ReadFile(filepath.Join(dir, "calls")); strings.Count(string(calls), "\n") != 4 {
 		t.Errorf("%s", calls)
 	}
 }

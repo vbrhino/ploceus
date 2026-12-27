@@ -36,6 +36,7 @@ func TestTheJanitorGoesOnAfterAnEnvironmentThatHangs(t *testing.T) {
 		"the record before a deletion":   {due: true, hangs: `"-n alpha get -o json configmap ploceus-activity"`, nth: 2},
 		"the namespace before it":        {due: true, hangs: `"get -o json namespace alpha"`, nth: 1},
 		"the policy before it":           {due: true, hangs: `"-n ploceus-system get -o json configmap ploceus-policy"`, nth: 2},
+		"the times of the chart":         {due: true, hangs: `"-n ploceus-system get -o json configmap ploceus-defaults"`, nth: 2},
 		"the workloads before a sleep":   {hangs: `"-n alpha get -o json deployments,statefulsets"`, nth: 1},
 		"the record that guards a sleep": {hangs: `"-n alpha get -o json configmap ploceus-activity"`, nth: 2},
 	} {
@@ -46,6 +47,7 @@ case "$*" in ` + c.hangs + `) echo x >> seen; if [ $(grep -c x seen) -ge ` + str
 case "$*" in
   *"json namespaces "*) echo '{"items":[` + environment("alpha") + `,` + environment("beta") + `]}';;
   *"json configmap ploceus-policy"*) echo 'Error from server (NotFound)' >&2; exit 1;;
+  *"json configmap ploceus-defaults"*) echo 'Error from server (NotFound)' >&2; exit 1;;
   "-n alpha get -o json configmap "*) cat alpha;;
   "-n beta get -o json configmap "*) cat beta;;
   *"json namespace alpha") echo '` + environment("alpha") + `';;

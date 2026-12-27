@@ -40,6 +40,11 @@ network:
   # pods as addresses, as those of k3s. Empty: there is no such way
   machine: ""
 
+# When an environment without times of its own sleeps and is deleted: such as 8h, 7d or never (sleepAfter also in
+# minutes, such as 90m; warning is never "never"). A time given here holds, and the page and "ploceus policy set" can't
+# change it. Empty: the page and the command decide, and what they decided before holds again.
+policy: {sleepAfter: "", deleteAfter: "", warning: ""}
+
 # The settings of new environments and of deploys, as in ~/.config/ploceus/config.yaml: secretStore, variables,
 # infraChart. Without infraChart it is oci://registry.local:5000/demo/demo-infra.
 environments: {}

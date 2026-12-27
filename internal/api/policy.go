@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
@@ -16,10 +17,11 @@ import (
 
 // PolicyValues is the policy as it stands, or why it can't be read.
 type PolicyValues struct {
-	SleepAfter  string `json:"sleepAfter,omitempty" doc:"without use before an environment sleeps"`
-	DeleteAfter string `json:"deleteAfter,omitempty" doc:"asleep before one is deleted"`
-	Warning     string `json:"warning,omitempty" doc:"how long before the end the deletion is announced, at most deleteAfter"`
-	Unreadable  string `json:"unreadable,omitempty" doc:"why it can't be read; the three values are left out then"`
+	SleepAfter  string   `json:"sleepAfter,omitempty" doc:"without use before an environment sleeps"`
+	DeleteAfter string   `json:"deleteAfter,omitempty" doc:"asleep before one is deleted"`
+	Warning     string   `json:"warning,omitempty" doc:"how long before the end the deletion is announced, at most deleteAfter"`
+	Unreadable  string   `json:"unreadable,omitempty" doc:"why it can't be read; only the values of managed times that can be read are given then"`
+	Managed     []string `json:"managed,omitempty" doc:"the times that the values of the chart give; only an upgrade changes those"`
 }
 
 type inPolicy struct {
@@ -89,17 +91,23 @@ func (s *Service) storedPolicy() (kube.Cluster, lifetime.StoredPolicy, error) {
 }
 
 func valuesOf(stored lifetime.StoredPolicy) PolicyValues {
+	v := PolicyValues{Managed: stored.Managed()}
 	p, err := stored.Policy()
 	if err != nil {
-		return PolicyValues{Unreadable: err.Error()}
+		v.Unreadable = err.Error()
+		v.SleepAfter, v.DeleteAfter, v.Warning = stored.Given()
+		return v
 	}
-	var v PolicyValues
 	v.SleepAfter, v.DeleteAfter, v.Warning = p.Texts()
 	return v
 }
 
-// shows tells whether these are the values that who saves was shown: the same times, however they are written.
+// shows tells whether these are the values that who saves was shown: the same times, however they are written, and the
+// same ones given by the values of the chart.
 func shows(stored lifetime.StoredPolicy, seen PolicyValues) bool {
+	if !slices.Equal(stored.Managed(), seen.Managed) {
+		return false
+	}
 	now, err := stored.Policy()
 	if err != nil {
 		return seen.Unreadable != ""
@@ -126,7 +134,11 @@ func (s *Service) setPolicy(_ context.Context, in inPolicy) (Empty, error) {
 	case !shows(stored, in.Shown):
 		return Empty{}, policyChanged
 	}
-	err = stored.Set(k, lifetime.Values(in.SleepAfter, in.DeleteAfter, in.Warning))
+	values := lifetime.Values(in.SleepAfter, in.DeleteAfter, in.Warning)
+	if err := stored.Refuse(values); err != nil {
+		return Empty{}, Problem{http.StatusConflict, err.Error()}
+	}
+	err = stored.Set(k, values)
 	if errors.Is(err, kube.ErrChanged) {
 		return Empty{}, policyChanged
 	}

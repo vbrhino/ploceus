@@ -385,6 +385,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"ploceus-server-environment: rbac.authorization.k8s.io|rolebindings||list,delete",
 		"ploceus-server-environment: external-secrets.io|pushsecrets||list,delete",
 		"ploceus-server-environment: |configmaps|ploceus-activity,ploceus-repos,ploceus-deploys,ploceus-infra,ploceus-leftovers,ploceus-times,ploceus-infra-lock|delete",
+		"policy-server: |configmaps|ploceus-defaults|get",
 		"policy-server: |configmaps|ploceus-policy|get,patch",
 		// In a namespace that holds nothing: what the server asks before it answers.
 		"probe: external-secrets.io|externalsecrets||create",
@@ -423,7 +424,7 @@ func TestTheJanitorHasNoOtherRights(t *testing.T) {
 		"ploceus-janitor: |configmaps|ploceus-activity|get,patch",
 		"ploceus-janitor: |namespaces||get,list,delete",
 		"ploceus-janitor: ,metrics.k8s.io|nodes||get,list",
-		"policy: |configmaps|ploceus-policy|get",
+		"policy: |configmaps|ploceus-policy,ploceus-defaults|get",
 		"shared-state: |configmaps|ploceus-shared,ploceus-relay|get",
 		"shared-state: |pods/portforward||get,create",
 		"shared-state: |services,pods||get,list",

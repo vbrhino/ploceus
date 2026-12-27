@@ -88,6 +88,7 @@ cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1;;
   *"json configmap ploceus-policy"*) cat policy 2>/dev/null || { echo "Error from server (NotFound)" >&2; exit 1; };;
+  *"json configmap ploceus-defaults"*) cat defaults 2>/dev/null || { echo "Error from server (NotFound)" >&2; exit 1; };;
   *"json configmap "*) echo x >> reads; n=$(grep -c x reads); [ $n -gt ` + string(rune('0'+len(activities))) + ` ] && n=` + string(rune('0'+len(activities))) + `; cat activity$n;;
   *"json configmaps "*) cat configmaps;;
   *"json namespace "*) cat namespace;;

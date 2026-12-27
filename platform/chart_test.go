@@ -193,6 +193,18 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"a cluster over plain http":            {[]string{"--set", "cluster.address=http://127.0.0.1:6443"}, `cluster[./]address`},
 		"an address with a path":               {[]string{"--set", "login.address=https://a.example/page"}, `login[./]address`},
 		"an organisation with a path":          {[]string{"--set", "login.organisations[0]=a/b"}, `login[./]organisations`},
+		// What passed here and can't be read afterwards would stop the janitor.
+		"a time that is no period":    {[]string{"--set", "policy.sleepAfter=soon"}, `policy[./]sleepAfter`},
+		"a time of nothing":           {[]string{"--set", "policy.sleepAfter=0m"}, `policy[./]sleepAfter`},
+		"a time without a unit":       {[]string{"--set-string", "policy.deleteAfter=7"}, `policy[./]deleteAfter`},
+		"a number as a time":          {[]string{"--set", "policy.deleteAfter=7"}, `policy[./]deleteAfter`},
+		"deletion after minutes":      {[]string{"--set", "policy.deleteAfter=90m"}, `policy[./]deleteAfter`},
+		"a warning in minutes":        {[]string{"--set", "policy.warning=90m"}, `policy[./]warning`},
+		"never a warning":             {[]string{"--set", "policy.warning=never"}, `policy[./]warning`},
+		"more days than never has":    {[]string{"--set", "policy.deleteAfter=40000d"}, `policy[./]deleteAfter`},
+		"more hours than never has":   {[]string{"--set", "policy.warning=900000h"}, `policy[./]warning`},
+		"more minutes than never has": {[]string{"--set", "policy.sleepAfter=60000000m"}, `policy[./]sleepAfter`},
+		"an unknown time":             {[]string{"--set", "policy.keepAfter=1d"}, `policy\b.*\bkeepAfter\b`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := helm(t, c.flags...)
@@ -357,11 +369,45 @@ func TestTheServerHasTheSettingsOfTheInstallation(t *testing.T) {
 	}
 }
 
-// Catches: an upgrade that empties the audit log or the catalog or puts the policy back, and an uninstall that deletes
+// Catches: a time of the values that arrives under another name, or not at all; an object with data when they give none,
+// which would take every time away from the page; and a schema that refuses a time which the server can read.
+func TestTheTimesOfTheValuesArrive(t *testing.T) {
+	const key = "ConfigMap ploceus-system/ploceus-defaults"
+	for name, c := range map[string]struct {
+		flags []string
+		want  string
+	}{
+		"none":            {nil, "null"},
+		"empty":           {[]string{"--set", "policy.sleepAfter=,policy.deleteAfter=,policy.warning="}, "null"},
+		"taken away":      {[]string{"--set", "policy=null"}, "null"},
+		"one":             {[]string{"--set", "policy.deleteAfter=30d"}, `{"delete-after":"30d"}`},
+		"all":             {[]string{"--set", "policy.sleepAfter=90m,policy.deleteAfter=48h,policy.warning=1d"}, `{"delete-after":"48h","sleep-after":"90m","warning":"1d"}`},
+		"never":           {[]string{"--set", "policy.sleepAfter=never,policy.deleteAfter=never"}, `{"delete-after":"never","sleep-after":"never"}`},
+		"the longest":     {[]string{"--set", "policy.sleepAfter=9999999m,policy.deleteAfter=9999d,policy.warning=99999h"}, `{"delete-after":"9999d","sleep-after":"9999999m","warning":"99999h"}`},
+		"the other units": {[]string{"--set", "policy.sleepAfter=99999h,policy.warning=9999d"}, `{"sleep-after":"99999h","warning":"9999d"}`},
+	} {
+		o := render(t, c.flags...)[key]
+		if o == nil {
+			t.Fatalf("%s: no %s", name, key)
+		}
+		// No key at all, not an empty one: what is applied then has nothing that could differ from the object in the cluster.
+		data, has := o["data"]
+		if got := text(t, data); got != c.want || has && c.want == "null" {
+			t.Errorf("%s: %s", name, got)
+		}
+		// Only the chart writes it: kept after an uninstall, it would go on deciding.
+		if kept := at(o, "metadata", "annotations", "helm.sh/resource-policy"); kept != nil {
+			t.Errorf("%s: %v", name, kept)
+		}
+	}
+}
+
+// Catches: an upgrade that empties the audit log or the catalog or writes over the policy of the page, also when the values
+// give times, and an uninstall that deletes
 // namespaces with keys and shared infra.
 func TestAnUpgradeKeepsWhatPeopleMade(t *testing.T) {
 	var kept []string
-	for key, o := range render(t) {
+	for key, o := range render(t, "--set", "policy.sleepAfter=4h,policy.deleteAfter=30d,policy.warning=1d") {
 		kind, rest, _ := strings.Cut(key, " ")
 		_, name, _ := strings.Cut(rest, "/")
 		filled := name == "ploceus-catalog" || name == "ploceus-policy" || strings.HasPrefix(name, "ploceus-audit-")
@@ -380,6 +426,15 @@ func TestAnUpgradeKeepsWhatPeopleMade(t *testing.T) {
 	}
 	if len(kept) != 6+1+2+16 { // namespaces, class, catalog and policy, audit
 		t.Errorf("%v", slices.Sorted(slices.Values(kept)))
+	}
+}
+
+// Catches: a server that restarts for another time, which it reads by itself.
+func TestATimeOfTheValuesRestartsNothing(t *testing.T) {
+	const server = "StatefulSet ploceus-system/server"
+	before, after := render(t), render(t, "--set", "policy.deleteAfter=30d")
+	if before[server] == nil || !reflect.DeepEqual(before[server], after[server]) {
+		t.Error("the server differs")
 	}
 }
 

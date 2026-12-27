@@ -1806,6 +1806,63 @@ gone.policy = { unreadable: "x" };
 await sp.press(form, "Save this policy");
 assert(sp.read(form).includes("Now: can't be read"), sp.read(form));
 
+// Catches: a time of the values that doesn't say who decides it, a button that offers to save one, a save that goes out
+// with another value for it, a warning that a saved policy would repair wrong values, and marks of before a 409.
+const none = { deletions: [] };
+const marks = (sp, form) => sp.read(form).split("|").filter(t => t === "managed in git").length;
+sp = settingsPage({ policy: { ...policyNow, managed: ["deleteAfter"] }, "policy/deletions": none, "post policy": {} });
+form = await sp.panel();
+assert(marks(sp, form) === 1 && sp.read(form).includes("|Save") && !sp.read(form).includes("Show what"), sp.read(form));
+sp.type(form, "deleteAfter", "1d");
+sp.type(form, "sleepAfter", "2h"); // another field changed too: still no save
+await sp.save(form);
+assert.equal(sp.sent.at(-1), "policy/deletions?sleepAfter=2h&deleteAfter=1d&warning=3d");
+assert(!sp.read(form).includes("Save this policy") && sp.read(form).includes("Managed in git: change policy.deleteAfter in the values of the chart. An upgrade makes it hold."), sp.read(form));
+sp.type(form, "deleteAfter", "168h"); // the same time, written otherwise
+await sp.save(form);
+await sp.press(form, "Save this policy");
+assert(sp.sent.at(-1).endsWith('"deleteAfter":"168h","warning":"3d","shown":{"sleepAfter":"8h","deleteAfter":"7d","warning":"3d","managed":["deleteAfter"]}}'), sp.sent.join("\n"));
+await sp.save(form);
+await sp.press(form, "Save this policy");
+assert(sp.sent.at(-1).endsWith('"managed":["deleteAfter"]}}'), sp.sent.join("\n")); // Catches: the second save refused
+// All three: the button says what it does, and nothing is offered, also when nothing differs.
+sp = settingsPage({ policy: { ...policyNow, managed: ["sleepAfter", "deleteAfter", "warning"] }, "policy/deletions": none });
+form = await sp.panel();
+assert(marks(sp, form) === 3 && sp.read(form).includes("Show what this would delete") && !sp.read(form).split("|").includes("Save"), sp.read(form));
+await sp.save(form);
+assert(!sp.read(form).includes("Save this policy") && sp.read(form).includes("change policy.sleepAfter, policy.deleteAfter, policy.warning in the values"), sp.read(form));
+sp.type(form, "deleteAfter", "1d");
+await sp.save(form);
+assert(sp.read(form).includes("change policy.deleteAfter in the values") && !sp.sent.some(s => s.includes('"action"')), sp.read(form));
+// None: as before.
+sp = settingsPage({ policy: { ...policyNow }, "policy/deletions": none });
+form = await sp.panel();
+assert(marks(sp, form) === 0 && sp.read(form).split("|").includes("Save") && !sp.read(form).includes("git"), sp.read(form));
+await sp.save(form);
+assert(sp.read(form).includes("Save this policy") && !sp.read(form).includes("Managed in git"), sp.read(form));
+// Wrong values: named, and no save. A wrong stored one beside a good one of the values can be replaced.
+sp = settingsPage({ policy: { warning: "1d", unreadable: "policy.deleteAfter in the values of the chart: x", managed: ["deleteAfter", "warning"] }, "policy/deletions": none });
+form = await sp.panel();
+assert(sp.read(form).includes("policy.deleteAfter in the values of the chart: x.") && !sp.read(form).includes("Saving replaces") && sp.read(form).includes("Show what this would delete"), sp.read(form));
+for (const [name, value] of Object.entries(policyNow)) sp.type(form, name, value);
+await sp.save(form);
+assert(!sp.read(form).includes("Save this policy"), sp.read(form));
+sp = settingsPage({ policy: { deleteAfter: "7d", unreadable: "sleep-after: x", managed: ["deleteAfter"] }, "policy/deletions": none });
+form = await sp.panel();
+assert(sp.read(form).includes("sleep-after: x. Saving replaces it."), sp.read(form));
+for (const [name, value] of Object.entries(policyNow)) sp.type(form, name, value);
+await sp.save(form);
+assert(sp.read(form).includes("Save this policy"), sp.read(form));
+// Git takes a time over between the question and its answer.
+const taken = { policy: { ...policyNow }, "policy/deletions": none, "post policy": () => { taken.policy = { ...policyNow, deleteAfter: "30d", managed: ["deleteAfter"] }; return conflict(); } };
+sp = settingsPage(taken);
+form = await sp.panel();
+await sp.save(form);
+await sp.press(form, "Save this policy");
+assert(marks(sp, form) === 1 && sp.read(form).includes("Now: 30d"), sp.read(form));
+await sp.save(form);
+assert(!sp.read(form).includes("Save this policy") && sp.read(form).includes("change policy.deleteAfter"), sp.read(form));
+
 // Catches: limits sent as text, an empty field sent as 0 or "", what isn't a number dropped, a body without what the
 // dialog was filled with, and limits of before the dialog was opened.
 const teamNow = { name: "blue", limits: { environments: 3, sleepAfter: "8h" } };

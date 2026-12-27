@@ -652,8 +652,8 @@ function valueForm({ fields, shown, read, save, typing, about = [], below = [], 
     submit.disabled = true;
     await attempt(seen => save(typed(), seen));
     submit.disabled = false;
-  } }, ...about, ...fields.map((f, i) => el("label", {}, f.label, inputs[i], present[i])), ...below, said, el("div", { className: "foot" }, ...buttons, submit));
-  return { node, attempt, typed };
+  } }, ...about, ...fields.map((f, i) => el("label", {}, f.label, inputs[i], ...(f.note ? [f.note] : []), present[i])), ...below, said, el("div", { className: "foot" }, ...buttons, submit));
+  return { node, attempt, typed, submit };
 }
 // What was left empty isn't sent: the server says what that means.
 const filled = values => Object.fromEntries(Object.entries(values).filter(([, v]) => v !== ""));
@@ -667,15 +667,46 @@ function formDialog(title, form) {
 }
 const closeButton = () => button("Cancel", "", () => $("dialog").close());
 
-/* The policy, for a global admin. Before it is saved the page names what it would delete soon. */
+/* The policy, for a global admin. Before it is saved the page names what it would delete soon. A time that the values of
+   the chart give can be typed over to see that, not saved. */
+const policyFields = [{ name: "sleepAfter", label: "Sleep after, without use" }, { name: "deleteAfter", label: "Delete after, asleep" }, { name: "warning", label: "Warn before deleting" }];
+// Only what the two texts are is judged: the server says which ones are periods.
+const samePeriod = (typed, held) => held !== undefined && (typed === held || seconds(typed) === seconds(held));
 async function policySettings(box) {
   let policy;
   try { policy = await api("policy"); } catch (e) { return box.replaceChildren(el("p", { className: "why", role: "alert", textContent: `The policy can't be shown: ${e.message}` })); }
   const question = el("div", {}), done = el("p", { className: "soft", role: "status" });
   const clear = () => { question.replaceChildren(); done.textContent = ""; };
-  const broken = el("p", { className: "why", hidden: !policy.unreadable, textContent: `The policy can't be read, so nothing is deleted: ${policy.unreadable}. Saving replaces it.` });
-  const form = valueForm({ fields: [{ name: "sleepAfter", label: "Sleep after, without use", empty: "none" }, { name: "deleteAfter", label: "Delete after, asleep", empty: "none" }, { name: "warning", label: "Warn before deleting", empty: "none" }],
-    shown: policy, read: () => api("policy"), typing: clear, below: [question, done],
+  const broken = el("p", { className: "why" });
+  const fields = policyFields.map(f => ({ ...f, empty: "none", note: el("span", { className: "soft" }) }));
+  const managed = () => policy.managed || [];
+  // A time of the chart without a value is one that can't be used.
+  const wrongInGit = () => managed().some(name => !policy[name]);
+  let form;
+  const mark = () => {
+    for (const f of fields) f.note.textContent = managed().includes(f.name) ? "managed in git" : "";
+    broken.hidden = !policy.unreadable;
+    broken.textContent = policy.unreadable ? `The policy can't be read, so nothing is deleted: ${policy.unreadable}.${wrongInGit() ? "" : " Saving replaces it."}` : "";
+    form.submit.textContent = managed().length === fields.length || wrongInGit() ? "Show what this would delete" : "Save";
+  };
+  const offer = values => {
+    const differs = managed().filter(name => !samePeriod(values[name], policy[name]));
+    const change = differs.length ? differs : managed().length === fields.length ? managed() : [];
+    if (change.length) return el("p", { className: "soft", textContent: `Managed in git: change ${change.map(name => "policy." + name).join(", ")} in the values of the chart. An upgrade makes it hold.` });
+    const yes = button("Save this policy", "", async () => {
+      yes.disabled = true;
+      await form.attempt(async seen => {
+        question.replaceChildren();
+        await api("policy", { action: "set", sleepAfter: values.sleepAfter, deleteAfter: values.deleteAfter, warning: values.warning, shown: seen });
+        done.textContent = "Saved.";
+        broken.hidden = true;
+        return { ...values, ...(policy.managed && { managed: policy.managed }) }; // not asked again: what somebody saves after this has to be refused next time
+      });
+    }, { className: "primary" });
+    return el("div", { className: "foot" }, button("Don't save", "", clear), yes);
+  };
+  form = valueForm({ fields, shown: policy, typing: clear, below: [question, done],
+    read: async () => { policy = await api("policy"); mark(); return policy; },
     about: [el("p", { className: "soft", textContent: `For every environment without times of its own. ${periods} A warning longer than "delete after" counts as long as that.` }),
       broken],
     save: async values => {
@@ -686,23 +717,13 @@ async function policySettings(box) {
         throw new Error(`Not saved: what this would delete can't be worked out: ${e.message}`);
       }
       if (JSON.stringify(form.typed()) !== JSON.stringify(values)) return; // typed on meanwhile: no question about old values
-      const no = button("Don't save", "", clear);
-      const yes = button("Save this policy", "", async () => {
-        yes.disabled = true;
-        await form.attempt(async seen => {
-          question.replaceChildren();
-          await api("policy", { action: "set", sleepAfter: values.sleepAfter, deleteAfter: values.deleteAfter, warning: values.warning, shown: seen });
-          done.textContent = "Saved.";
-          broken.hidden = true;
-          return values; // not asked again: what somebody saves after this has to be refused next time
-        });
-      }, { className: "primary" });
       const goes = found.deletions.map(d => el("li", { textContent: `${d.name}, ${ending({ deleteAt: d.at })}${d.anyway ? ", as with the present policy" : ""}` }));
       question.replaceChildren(el("p", { textContent: goes.length ? "With this policy these are deleted within three days:" : "With this policy no environment is deleted within three days." }),
         goes.length ? el("ul", {}, goes) : "", found.unknown ? el("p", { className: "why", textContent: `Of ${environments(found.unknown)} it isn't known.` }) : "",
-        el("div", { className: "foot" }, no, yes));
+        offer(values));
     },
   });
+  mark();
   box.replaceChildren(form.node);
 }
 

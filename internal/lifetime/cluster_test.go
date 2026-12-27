@@ -33,6 +33,7 @@ case "$*" in
   *"get -o json namespaces "*) echo '{"items":[]}';;
   *"get -o json namespace "*) ` + namespace + `;;
   *"get -o json configmap ploceus-policy"*) echo '{"data":{}}';;
+  *"get -o json configmap ploceus-defaults"*) echo 'Error from server (NotFound)' >&2; exit 1;;
   *"apply -f -"*) cat > applied; echo x >> applies; [ $(grep -c x applies) -gt ` + refused + ` ] || { echo '` + reason + `' >&2; exit 1; };;
   *) cat >/dev/null;;
 esac`
@@ -320,6 +321,7 @@ case "$*" in
   *"get -o json namespaces "*) if [ -f late ]; then rm late; echo '{"items":[]}'; elif [ -f list ]; then cat list; else echo 'Unable to connect to the server' >&2; exit 1; fi;;
   *"get -o json namespace "*) [ -f found ] && cat found || { echo 'Error from server (NotFound): not found' >&2; exit 1; };;
   *"get -o json configmap ploceus-policy"*) echo '{"data":{}}';;
+  *"get -o json configmap ploceus-defaults"*) echo 'Error from server (NotFound)' >&2; exit 1;;
   *"create -f -"*) cat >/dev/null; [ ! -f raced ] || { rm raced; echo 'Error from server (AlreadyExists): already exists' >&2; exit 1; };;
   *) cat >/dev/null;;
 esac`

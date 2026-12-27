@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +21,7 @@ func policyCluster(t *testing.T, stored string, more ...string) (s *Service, cal
 	t.Helper()
 	calls = world(t, append([]string{`*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`,
 		`*"get -o json configmap ploceus-policy"*) cat "$PLOCEUS_HOME/policy" 2>/dev/null || { echo 'Error from server (NotFound): configmaps "ploceus-policy" not found' >&2; exit 1; };;`,
-		`*"apply -f -"*) cat > "$PLOCEUS_HOME/applied";;`}, more...)...)
+		`*"create -f -"*) cat > "$PLOCEUS_HOME/created";;`}, more...)...)
 	put(t, "people", storedAs(t, everybody()))
 	put(t, "policy", stored)
 	s, _ = populated()
@@ -125,11 +123,12 @@ func TestTheCommandAndTheServerShareThePolicy(t *testing.T) {
 	if err := lifetime.SetPolicy(io.Discard, map[string]string{"warning": "1d"}); err != nil {
 		t.Fatal(err)
 	}
-	applied, err := os.ReadFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "applied"))
-	if err != nil || !strings.Contains(string(applied), `"data":{"delete-after":"9d","sleep-after":"4h","warning":"1d"}`) {
-		t.Fatalf("%s %v", applied, err)
+	// Only what it was given, so that nothing else is written over.
+	patch := patched(calls())
+	if !strings.Contains(patch, `"data":{"warning":"1d"},"metadata":{"resourceVersion":"2"}`) {
+		t.Fatal(patch)
 	}
-	put(t, "policy", string(applied))
+	put(t, "policy", `{"metadata":{"resourceVersion":"3"},"data":{"delete-after":"9d","sleep-after":"4h","warning":"1d"}}`)
 	shown := strings.TrimSpace(as(s, "global", http.MethodGet, "/api/policy", "").Body.String())
 	if shown != `{"sleepAfter":"4h","deleteAfter":"9d","warning":"1d"}` {
 		t.Fatal(shown)
@@ -139,7 +138,8 @@ func TestTheCommandAndTheServerShareThePolicy(t *testing.T) {
 	}
 }
 
-// Catches: another policy than the one that was asked about, one that can't be read and so can't be repaired either,
+// Catches: a time of the values that can't be asked about beforehand, a present policy without those times,
+// another policy than the one that was asked about, one that can't be read and so can't be repaired either,
 // times that aren't the janitor's, and an environment that isn't known left out of the count.
 func TestWhatWouldBeDeleted(t *testing.T) {
 	last := time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)
@@ -151,14 +151,20 @@ func TestWhatWouldBeDeleted(t *testing.T) {
 		names        string
 		unknown      int
 		anyway       bool
+		given        string // by the values of the chart
 	}{
-		"shorter":            {`{}`, short, 200, "alpha", 1, false},
-		"nothing":            {`{}`, "/api/policy/deletions?sleepAfter=8h&deleteAfter=30d&warning=1h", 200, "", 1, false},
-		"present too":        {`{"data":{"delete-after":"1d","warning":"1h"}}`, short, 200, "alpha", 1, true},
-		"present unreadable": {`{"data":{"delete-after":"x"}}`, short, 200, "alpha", 1, false},
-		"wrong":              {`{}`, "/api/policy/deletions?sleepAfter=8h&deleteAfter=1d&warning=never", 400, "", 0, false},
+		"shorter":                {`{}`, short, 200, "alpha", 1, false, ""},
+		"nothing":                {`{}`, "/api/policy/deletions?sleepAfter=8h&deleteAfter=30d&warning=1h", 200, "", 1, false, ""},
+		"present too":            {`{"data":{"delete-after":"1d","warning":"1h"}}`, short, 200, "alpha", 1, true, ""},
+		"present unreadable":     {`{"data":{"delete-after":"x"}}`, short, 200, "alpha", 1, false, ""},
+		"longer in the values":   {`{}`, short, 200, "alpha", 1, false, `{"data":{"delete-after":"30d"}}`},
+		"the same in the values": {`{}`, short, 200, "alpha", 1, true, `{"data":{"delete-after":"1d","warning":"1h"}}`},
+		"wrong":                  {`{}`, "/api/policy/deletions?sleepAfter=8h&deleteAfter=1d&warning=never", 400, "", 0, false, ""},
 	} {
 		s, _ := policyCluster(t, c.stored, records)
+		if c.given != "" {
+			put(t, "defaults", c.given)
+		}
 		res := as(s, "global", http.MethodGet, c.path, "")
 		var got PolicyDeletions
 		_ = json.Unmarshal(res.Body.Bytes(), &got)
@@ -201,5 +207,62 @@ func TestANewPolicyIsInTheNextList(t *testing.T) {
 	calls()
 	if after := lists(); first != 1 || again != 0 || after != 1 {
 		t.Errorf("asked %d, %d, %d times", first, again, after)
+	}
+}
+
+// Catches: a time of the values that the page changes or stores, a time that git took over since it was shown and that is
+// saved over, another time that can't be set beside one of the values, what is stored under a time of the values taken
+// away, and wrong values answered with a way to repair them that there isn't.
+func TestSettingThePolicyBesideTheValues(t *testing.T) {
+	const stored = `{"metadata":{"resourceVersion":"5"},"data":{"delete-after":"soon","sleep-after":"2h"}}`
+	const given = `{"data":{"delete-after":"7d"}}`
+	const all = `{"data":{"sleep-after":"2h","delete-after":"7d","warning":"3d"}}`
+	const shown = `{"sleepAfter":"2h","deleteAfter":"7d","warning":"3d","managed":["deleteAfter"]}`
+	const allShown = `{"sleepAfter":"2h","deleteAfter":"7d","warning":"3d","managed":["sleepAfter","deleteAfter","warning"]}`
+	const wrong = `{"data":{"delete-after":"soon","warning":"1d"}}`
+	const broken = `{"unreadable":"x","warning":"1d","managed":["deleteAfter","warning"]}`
+	values := func(sleep, del, warning string) string {
+		return `"sleepAfter":"` + sleep + `","deleteAfter":"` + del + `","warning":"` + warning + `"`
+	}
+	for name, c := range map[string]struct {
+		stored, given, values, shown string
+		code                         int
+		patch, said                  string
+	}{
+		"beside one":          {stored, given, values("4h", "7d", "1d"), shown, 200, `{"data":{"sleep-after":"4h","warning":"1d"},"metadata":{"resourceVersion":"5"}}`, ""},
+		"written otherwise":   {stored, given, values("4h", "168h", "1d"), shown, 200, `{"data":{"sleep-after":"4h","warning":"1d"},"metadata":{"resourceVersion":"5"}}`, ""},
+		"another value":       {stored, given, values("4h", "8d", "1d"), shown, 409, "", "delete-after is given by the values of the chart; change policy.deleteAfter there and upgrade"},
+		"taken over":          {stored, given, values("4h", "7d", "1d"), `{"sleepAfter":"2h","deleteAfter":"7d","warning":"3d"}`, 409, "", "changed meanwhile"},
+		"given back":          {`{}`, "", values("4h", "7d", "1d"), `{"sleepAfter":"8h","deleteAfter":"7d","warning":"3d","managed":["deleteAfter"]}`, 409, "", "changed meanwhile"},
+		"all, the same":       {`{"metadata":{"resourceVersion":"5"}}`, all, values("120m", "168h", "72h"), allShown, 200, "", ""},
+		"all, another":        {`{}`, all, values("2h", "7d", "1d"), allShown, 409, "", "change policy.warning there"},
+		"wrong values":        {stored, wrong, values("4h", "7d", "1d"), broken, 409, "", "policy.deleteAfter in the values of the chart"},
+		"wrong stored beside": {`{"metadata":{"resourceVersion":"5"},"data":{"sleep-after":"x"}}`, given, values("4h", "7d", "1d"), `{"unreadable":"x","deleteAfter":"7d","managed":["deleteAfter"]}`, 200, `"sleep-after":"4h"`, ""},
+	} {
+		s, calls := policyCluster(t, c.stored)
+		if c.given != "" {
+			put(t, "defaults", c.given)
+		}
+		res := setPolicy(s, c.values, c.shown)
+		patch := patched(calls())
+		if res.Code != c.code || (patch == "") != (c.patch == "") || !strings.Contains(patch, c.patch) || !strings.Contains(res.Body.String(), c.said) {
+			t.Errorf("%s: %d %s, patch %s", name, res.Code, res.Body, patch)
+		}
+	}
+}
+
+// Catches: a page that isn't told which times the values give, or that can't tell wrong values, of which no time is
+// given, from a wrong ConfigMap of the page beside right ones.
+func TestThePolicyWithTimesOfTheValues(t *testing.T) {
+	for name, c := range map[string]struct{ stored, given, want string }{
+		"one":          {`{}`, `{"data":{"delete-after":"720h"}}`, `{"sleepAfter":"8h","deleteAfter":"30d","warning":"3d","managed":["deleteAfter"]}`},
+		"wrong values": {`{}`, `{"data":{"delete-after":"soon","warning":"24h"}}`, `{"warning":"1d","unreadable":"policy.deleteAfter in the values of the chart: delete-after: \"soon\" is not a period such as 8h, 3d or never; correct it there and upgrade","managed":["deleteAfter","warning"]}`},
+		"wrong stored": {`{"data":{"sleep-after":"x"}}`, `{"data":{"delete-after":"30d"}}`, `{"deleteAfter":"30d","unreadable":"sleep-after: \"x\" is not a period such as 8h, 3d or never","managed":["deleteAfter"]}`},
+	} {
+		s, _ := policyCluster(t, c.stored)
+		put(t, "defaults", c.given)
+		if res := as(s, "global", http.MethodGet, "/api/policy", ""); res.Code != 200 || strings.TrimSpace(res.Body.String()) != c.want {
+			t.Errorf("%s: %d %s", name, res.Code, res.Body)
+		}
 	}
 }

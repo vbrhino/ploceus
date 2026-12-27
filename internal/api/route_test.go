@@ -245,6 +245,7 @@ echo "$*" >> "$PLOCEUS_HOME/calls"
 case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1;;
   ` + strings.Join(cases, "\n") + `
+  *"get -o json configmap ploceus-defaults"*) cat "$PLOCEUS_HOME/defaults" 2>/dev/null || { echo 'Error from server (NotFound): configmaps "ploceus-defaults" not found' >&2; exit 1; };;
   *"get -o json namespace alpha"*) echo '{"metadata":{"name":"alpha","uid":"1234abcd-0000","labels":{"` + kube.EnvLabel + `":"true"}}}';;
   *) echo '{"items":[]}';;
 esac`

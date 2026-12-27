@@ -15,13 +15,18 @@ import (
 )
 
 // The policy holds for every environment without times of its own. Its ConfigMap is written by a cluster admin, and by
-// the server for a global admin.
+// the server for a global admin. A time that the values of the chart give wins over it: only the chart writes those.
 const (
-	platformNS = "ploceus-system"
-	policyName = "ploceus-policy"
+	platformNS   = "ploceus-system"
+	policyName   = "ploceus-policy"
+	defaultsName = "ploceus-defaults"
 
 	never = 100 * 365 * 24 * time.Hour
 )
+
+// settings are the three times, in the order in which they are told: their names in the ConfigMaps, and in the values of
+// the chart and the API.
+var settings = []struct{ name, value string }{{"sleep-after", "sleepAfter"}, {"delete-after", "deleteAfter"}, {"warning", "warning"}}
 
 type Policy struct {
 	SleepAfter  time.Duration // without use
@@ -103,41 +108,150 @@ func Period(d time.Duration) string {
 	return text
 }
 
-// StoredPolicy is the ConfigMap of the policy as it was read.
+// StoredPolicy is the ConfigMap of the policy as it was read, with the times that the values of the chart give.
 type StoredPolicy struct {
 	// Missing means that there is none: the default holds, and only a cluster admin can make it.
 	Missing bool
 	data    map[string]string
 	version string
+	given   map[string]string // by the values of the chart
 }
 
-// FetchPolicy fails only when the cluster gives no answer: what the ConfigMap says is judged by Policy.
+// FetchPolicy fails only when the cluster gives no answer: what the ConfigMaps say is judged by Policy.
 func FetchPolicy(k kube.Cluster) (StoredPolicy, error) {
+	var stored StoredPolicy
+	data, version, found, err := fetch(k, policyName)
+	if err != nil {
+		return stored, err
+	}
+	stored.Missing, stored.data, stored.version = !found, data, version
+	// A chart without the setting makes no such object. Names that this version doesn't know are passed over.
+	given, _, _, err := fetch(k, defaultsName)
+	if err != nil {
+		return stored, err
+	}
+	stored.given = map[string]string{}
+	for _, s := range settings {
+		if text, ok := given[s.name]; ok {
+			stored.given[s.name] = text
+		}
+	}
+	return stored, nil
+}
+
+func fetch(k kube.Cluster, name string) (data map[string]string, version string, found bool, err error) {
 	var cm struct {
 		Metadata struct{ ResourceVersion string }
 		Data     map[string]string
 	}
-	err := k.In(platformNS).Get(&cm, "configmap", policyName)
+	err = k.In(platformNS).Get(&cm, "configmap", name)
 	if err != nil && strings.Contains(err.Error(), "NotFound") {
-		return StoredPolicy{Missing: true}, nil
+		return nil, "", false, nil
 	}
-	return StoredPolicy{data: cm.Data, version: cm.Metadata.ResourceVersion}, err
+	return cm.Data, cm.Metadata.ResourceVersion, err == nil, err
 }
 
-// Policy is what the ConfigMap says, and the default for what it leaves out.
+// wrongValue is a time in the values of the chart that can't be used: "ploceus policy set" can't repair it.
+type wrongValue struct {
+	value string
+	err   error
+}
+
+func (w wrongValue) Error() string {
+	return fmt.Sprintf("policy.%s in the values of the chart: %v; correct it there and upgrade", w.value, w.err)
+}
+
+// checkGiven judges each time of the values alone, so that the message names the one that is wrong.
+func (s StoredPolicy) checkGiven() error {
+	for _, set := range settings {
+		if text, ok := s.given[set.name]; ok {
+			if _, err := DefaultPolicy.with(map[string]string{set.name: text}); err != nil {
+				return wrongValue{set.value, err}
+			}
+		}
+	}
+	return nil
+}
+
+// Policy is what the values of the chart give, else what the ConfigMap says, else the default.
 func (s StoredPolicy) Policy() (Policy, error) {
-	return DefaultPolicy.with(s.data)
+	if err := s.checkGiven(); err != nil {
+		return DefaultPolicy, err
+	}
+	holds := map[string]string{}
+	maps.Copy(holds, s.data)
+	maps.Copy(holds, s.given) // before anything is read: what stands under a time of the values does no harm
+	return DefaultPolicy.with(holds)
 }
 
-// Set writes the three values of p on the ConfigMap as it was read; kube.ErrChanged when somebody else wrote since. A
-// setting that has no name goes, or the policy would stay unreadable.
-func (s StoredPolicy) Set(k kube.Cluster, values map[string]string) error {
-	data := map[string]any{}
-	for name := range s.data {
-		data[name] = nil
+// Managed names the times that the values of the chart give, as the values and the API do.
+func (s StoredPolicy) Managed() []string {
+	var names []string
+	for _, set := range settings {
+		if _, ok := s.given[set.name]; ok {
+			names = append(names, set.value)
+		}
 	}
-	for name := range DefaultPolicy.Fields() {
-		data[name] = values[name]
+	return names
+}
+
+// Given are the times of the values as Period writes them; empty for one that they leave out or that can't be used.
+func (s StoredPolicy) Given() (sleepAfter, deleteAfter, warning string) {
+	text := func(name string) string {
+		p, err := DefaultPolicy.with(map[string]string{name: s.given[name]})
+		if _, ok := s.given[name]; !ok || err != nil {
+			return ""
+		}
+		return Period(*p.Fields()[name])
+	}
+	return text("sleep-after"), text("delete-after"), text("warning")
+}
+
+// Refuse fails on another value for a time that the values of the chart give, and on any change while one of those can't
+// be used. The same time, however it is written, is no change.
+func (s StoredPolicy) Refuse(changes map[string]string) error {
+	if err := s.checkGiven(); err != nil {
+		return err
+	}
+	for _, set := range settings {
+		text, changed := changes[set.name]
+		held, managed := s.given[set.name]
+		if !changed || !managed {
+			continue
+		}
+		to, err := ParsePeriod(text)
+		if err != nil {
+			return fmt.Errorf("%s: %w", set.name, err)
+		}
+		if is, _ := ParsePeriod(held); to != is { // checked above
+			return fmt.Errorf("%s is given by the values of the chart; change policy.%s there and upgrade", set.name, set.value)
+		}
+	}
+	return nil
+}
+
+// writes is what of these values is written: not the times that the values of the chart give.
+func (s StoredPolicy) writes(values map[string]string) map[string]any {
+	data := map[string]any{}
+	for name, text := range values {
+		if _, managed := s.given[name]; !managed {
+			data[name] = text
+		}
+	}
+	return data
+}
+
+// Set writes these values on the ConfigMap as it was read; kube.ErrChanged when somebody else wrote since. A setting
+// that has no name goes, or the policy would stay unreadable. A time that the values of the chart give stays as it is.
+func (s StoredPolicy) Set(k kube.Cluster, values map[string]string) error {
+	data := s.writes(values)
+	for name := range s.data {
+		if _, known := DefaultPolicy.Fields()[name]; !known {
+			data[name] = nil
+		}
+	}
+	if len(data) == 0 {
+		return nil
 	}
 	raw, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": s.version}, "data": data})
 	if err != nil {
@@ -145,6 +259,24 @@ func (s StoredPolicy) Set(k kube.Cluster, values map[string]string) error {
 	}
 	_, err = k.In(platformNS).Run(nil, "patch", "configmap", policyName, "--type=merge", "-p", string(raw))
 	if err != nil && strings.Contains(err.Error(), "(Conflict)") {
+		return kube.ErrChanged
+	}
+	return err
+}
+
+// create makes the ConfigMap where there is none; kube.ErrChanged when there is one by now.
+func (s StoredPolicy) create(k kube.Cluster, values map[string]string) error {
+	data := s.writes(values)
+	if len(data) == 0 {
+		return nil
+	}
+	doc, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "data": data,
+		"metadata": map[string]any{"name": policyName, "namespace": platformNS}})
+	if err != nil {
+		return err
+	}
+	_, err = k.Run(doc, "create", "-f", "-")
+	if err != nil && strings.Contains(err.Error(), "AlreadyExists") {
 		return kube.ErrChanged
 	}
 	return err
@@ -171,11 +303,17 @@ func ReadPolicy(k kube.Cluster) (Policy, error) {
 	if err != nil {
 		return Policy{}, err
 	}
-	p, err := stored.Policy()
-	if err != nil {
+	return stored.read()
+}
+
+// read is Policy with a message that says where to repair it.
+func (s StoredPolicy) read() (Policy, error) {
+	p, err := s.Policy()
+	var inValues wrongValue
+	if err != nil && !errors.As(err, &inValues) {
 		return p, fmt.Errorf("%s: %w; set it again with: ploceus policy set", policyName, err)
 	}
-	return p, nil
+	return p, err
 }
 
 // Of returns the policy for one environment: an admin can give it other times.
@@ -199,11 +337,23 @@ func ShowPolicy(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	p, err := ReadPolicy(k)
+	stored, err := FetchPolicy(k)
+	if err != nil {
+		return err
+	}
+	return stored.show(out)
+}
+
+// show tells what holds, and which of it the values of the chart give.
+func (s StoredPolicy) show(out io.Writer) error {
+	p, err := s.read()
 	if err != nil {
 		return err
 	}
 	fmt.Fprintln(out, p)
+	if managed := s.Managed(); len(managed) > 0 {
+		fmt.Fprintf(out, "given by the values of the chart: policy.%s\n", strings.Join(managed, ", policy."))
+	}
 	return nil
 }
 
@@ -219,27 +369,37 @@ func SetPolicy(out io.Writer, changes map[string]string) error {
 	if err != nil {
 		return err
 	}
-	data := stored.data
-	merged := map[string]string{}
+	next, err := stored.changed(changes)
+	if err != nil {
+		return err
+	}
+	if stored.Missing {
+		err = stored.create(k, changes)
+	} else {
+		err = stored.Set(k, changes)
+	}
+	if errors.Is(err, kube.ErrChanged) {
+		return errors.New("the policy changed meanwhile; run it again")
+	}
+	if err != nil {
+		return err
+	}
+	return next.show(out)
+}
+
+// changed is the policy as it would be after these changes, when they are allowed and it can be read then.
+func (s StoredPolicy) changed(changes map[string]string) (StoredPolicy, error) {
+	if err := s.Refuse(changes); err != nil {
+		return s, err
+	}
+	data := map[string]string{}
 	for name := range DefaultPolicy.Fields() { // drops names that don't exist
-		if text, ok := changes[name]; ok {
-			merged[name] = text
-		} else if text, ok := data[name]; ok {
-			merged[name] = text
+		if text, ok := s.data[name]; ok {
+			data[name] = text
 		}
 	}
-	p, err := DefaultPolicy.with(merged)
-	if err != nil {
-		return err
-	}
-	doc, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "data": merged,
-		"metadata": map[string]any{"name": policyName, "namespace": platformNS}})
-	if err != nil {
-		return err
-	}
-	if _, err := k.Run(doc, "apply", "-f", "-"); err != nil {
-		return err
-	}
-	fmt.Fprintln(out, p)
-	return nil
+	maps.Copy(data, changes)
+	s.data = data
+	_, err := s.Policy()
+	return s, err
 }

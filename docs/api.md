@@ -40,7 +40,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/teams/{team}` | `limit` | path `team`; body `environments` (integer) (may be left out), `memoryGi` (integer) (may be left out), `sleepAfter` (may be left out), `deleteAfter` (may be left out), `shown` (object) (may be left out) | empty object | changes, global admin | Set the limits of a team, all of them at once: what is left out has none. 409 when they aren't those that the list showed |
 | `GET /api/policy` |  |  | [PolicyValues](#policyvalues) | global admin | The policy: when an environment without times of its own sleeps and is deleted |
 | `GET /api/policy/deletions` |  | query `sleepAfter`, `deleteAfter`, `warning` | [PolicyDeletions](#policydeletions) | global admin | The environments that would be deleted within 72 hours if these three values were the policy from now on |
-| `POST /api/policy` | `set` | body `sleepAfter`, `deleteAfter`, `warning`, `shown` (object) | empty object | changes, global admin | Set the policy, all three values. 409 when it isn't the one that was shown |
+| `POST /api/policy` | `set` | body `sleepAfter`, `deleteAfter`, `warning`, `shown` (object) | empty object | changes, global admin | Set the policy, all three values. 409 when it isn't the one that was shown, and on another value for a managed time |
 | `GET /api/shared` |  |  | [SharedInfra](#sharedinfra) | global admin | The shared infra: the version that is installed, and its components |
 | `POST /api/shared` | `install` | body `version` (may be left out) | [Started](#started) | changes, global admin | Install or upgrade the shared infra in a Job, one at a time; the chart and its values are those of the settings. Answers with the job |
 | `POST /api/shared` | `cancel` | body `job` | [sharedCancelled](#sharedcancelled) | changes, global admin | Stop the install of the shared infra: before Helm nothing changes, while Helm works it finishes |
@@ -203,7 +203,8 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `sleepAfter` | string | may be left out; without use before an environment sleeps |
 | `deleteAfter` | string | may be left out; asleep before one is deleted |
 | `warning` | string | may be left out; how long before the end the deletion is announced, at most deleteAfter |
-| `unreadable` | string | may be left out; why it can't be read; the three values are left out then |
+| `unreadable` | string | may be left out; why it can't be read; only the values of managed times that can be read are given then |
+| `managed` | list of string | may be left out; the times that the values of the chart give; only an upgrade changes those |
 
 ### PolicyDeletions
 

@@ -112,7 +112,7 @@ func (s *Service) Routes() []Route {
 		route(get(people.RightGlobal, "/api/policy", "The policy: when an environment without times of its own sleeps and is deleted"), s.policy),
 		route(get(people.RightGlobal, "/api/policy/deletions", "The environments that would be deleted within 72 hours if these three values were the policy from now on"), s.policyDeletions),
 		policyInTheLog(route(Route{Method: http.MethodPost, Path: "/api/policy", Action: "set", Changes: true, Right: people.RightGlobal,
-			About: "Set the policy, all three values. 409 when it isn't the one that was shown"}, s.setPolicy)),
+			About: "Set the policy, all three values. 409 when it isn't the one that was shown, and on another value for a managed time"}, s.setPolicy)),
 		route(get(people.RightGlobal, "/api/shared", "The shared infra: the version that is installed, and its components"), s.sharedInfra),
 		sharedInTheLog(route(Route{Method: http.MethodPost, Path: "/api/shared", Action: "install", Changes: true, Right: people.RightGlobal,
 			About: "Install or upgrade the shared infra in a Job, one at a time; the chart and its values are those of the settings. Answers with the job"}, s.installShared)),

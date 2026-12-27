@@ -1,0 +1,18 @@
+# A file of its own: a change of config.yaml restarts the server, which reads this at every question.
+# The times that the values give: the janitor, the page and the command line follow them, and none of them writes this.
+{{- $times := .Values.policy | default dict }}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-defaults, namespace: ploceus-system}
+{{- if or $times.sleepAfter $times.deleteAfter $times.warning }}
+data:
+  {{- with $times.sleepAfter }}
+  sleep-after: {{ . | quote }}
+  {{- end }}
+  {{- with $times.deleteAfter }}
+  delete-after: {{ . | quote }}
+  {{- end }}
+  {{- with $times.warning }}
+  warning: {{ . | quote }}
+  {{- end }}
+{{- end }}

@@ -11,7 +11,7 @@ table() {
   cat <<'T'
 apps   service    28 beside
 apps   lifecycle  21 beside
-apps   expiry     28 beside
+apps   expiry     36 beside
 apps   infra      15 beside
 apps   pins        8 beside
 apps   shared     21 beside
@@ -494,6 +494,33 @@ Y
   $P env delete "$ns" --yes >/dev/null
 }
 
+# The values of the chart give delete-after: ploceus-defaults, patched with the key of the admin. Its times are only
+# longer than the default: it is of the whole cluster, and there are environments with work of people. Within
+# policy_of_the_page, whose server, session and follows-$R it uses, with "delete after 20d" from the page.
+times_of_the_values() {
+  local had; had=$(kubectl -n ploceus-system get cm ploceus-defaults -o json | jq -c '.data // {}')
+  [ -n "$had" ] || { bad "the times of the values can't be read"; return; }
+  puts() { kubectl -n ploceus-system patch cm ploceus-defaults --type=json -p "[{\"op\":\"add\",\"path\":\"/data\",\"value\":$1}]" >/dev/null; }
+  stored() { kubectl -n ploceus-system get cm ploceus-policy -o jsonpath="{.data.$1}"; }
+  # asks <sleep-after> <delete-after>: the status.
+  asks() { sends "$token" policy "{\"action\":\"set\",\"sleepAfter\":\"$1\",\"deleteAfter\":\"$2\",\"warning\":\"3d\",\"shown\":$shown}"; }
+  local given='{"delete-after":"40d"}'
+  puts "$given"
+  shown=$(got "$base/api/policy")
+  is "the page shows a time of the values as managed" "$(jq -c '[.deleteAfter,.managed]' <<<"$shown")" '["40d",["deleteAfter"]]'
+  is "the server refuses another value for it" "$(asks 8h 25d) $(stored delete-after)" "409 20d"
+  is "ploceus policy set refuses it, and says where it is set" "$($P policy set --delete-after 25d 2>&1 | grep -c 'change policy.deleteAfter there') $(stored delete-after)" "1 20d"
+  is "the server still sets the other times" "$(asks 9h 40d) $(stored sleep-after) $(stored delete-after)" "200 9h 20d"
+  is "and ploceus policy set does" "$($P policy set --sleep-after 10h | grep -c 'sleep after 10h without use, delete after 40d asleep') $(stored sleep-after) $(stored delete-after)" "1 10h 20d"
+  idle_since "follows-$R" "$(jq -nr 'now - 2592000 | todate')"
+  run_janitor "values-$R" "follows-$R"
+  is "the janitor follows the values" "$(delete_at "follows-$R")" ""
+  is "neither the server nor the janitor may patch them" \
+    "$(kubectl auth can-i patch configmaps/ploceus-defaults -n ploceus-system --as=system:serviceaccount:ploceus-system:server 2>/dev/null)$(janitor_can patch configmaps/ploceus-defaults ploceus-system)" nono
+  puts "$had"
+  is "without them the time of the page holds again" "$(got "$base/api/policy" | jq -c '[.deleteAfter,.managed]')" '["20d",null]'
+}
+
 # A global admin sets the policy through the server, while it says "delete after 30d" and follows-$R is 10 days idle. A
 # server of this group alone: server_setup would take away the people of the groups that run in turn.
 policy_of_the_page() {
@@ -521,6 +548,7 @@ policy_of_the_page() {
   is "a team admin neither reads nor sets the policy" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $pollys" "$base/api/policy") $(sets "$pollys" 25d)" "403 403"
   is "the server may patch the policy, and the janitor may not" \
     "$(kubectl auth can-i patch configmaps/ploceus-policy -n ploceus-system --as=system:serviceaccount:ploceus-system:server 2>/dev/null)$(janitor_can patch configmaps/ploceus-policy ploceus-system)" yesno
+  times_of_the_values
   removes() { sends "$token" "teams/$team" '{"action":"remove"}'; }
   removes >/dev/null
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null

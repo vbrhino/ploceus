@@ -77,6 +77,7 @@ environments:
   secretStore: vault
   variables: {API_TOKEN: api-token}
   infraChart: oci://registry.example:443/infra/chart
+policy: {deleteAfter: 14d}   # optional: the times that git decides, see "Other times"
 ```
 
 ```bash
@@ -1101,10 +1102,22 @@ ploceus policy set --sleep-after 8h --delete-after 14d --warning 3d
 ploceus env create demo --owner me --delete-after 30d             # times for one environment
 ```
 
+Who installs from git can give any of the three in the [values of the chart](#install-with-the-chart) instead:
+
+```yaml
+policy: {sleepAfter: 4h, deleteAfter: 30d, warning: 3d}   # leave out, or "", what the page decides
+```
+
+- A time of the values holds after `helm upgrade`, for the janitor, the page and the command line. `ploceus policy` shows which ones they are. The page says "managed in git" at each.
+- The page and `ploceus policy set` refuse another value for such a time; the other times are set as before. What the page stored under it stays, and holds again when the values leave it out.
+- The values take `never`, or a whole number of `h` or `d`; `sleepAfter` also of `m`, and `warning` not `never`. `helm upgrade` refuses anything else.
+- To see beforehand what a stricter time would delete, type it under "Settings" and press the button below: the page names those environments and, for a time of the values, saves nothing. A shorter `deleteAfter` still gives every environment its full warning first.
+- The chart writes them to the ConfigMap `ploceus-defaults`. A value there that can't be read, after somebody changed it by hand, deletes nothing: the message names the value, and nothing can be saved until it is right. When the values leave that time out, take it out of the ConfigMap: an upgrade may leave it there.
+
 - The policy holds at once for every environment without times of its own.
-- On the page, "Save" first names the environments that the new policy would delete within 72 hours, and whether the present one would too, and says of how many that isn't known. "Save this policy" then writes it. When that can't be worked out, nothing is saved.
+- On the page, "Save" first names the environments that the new policy would delete within 72 hours, and whether the present one would too, and says of how many that isn't known. "Save this policy" then writes it; it isn't offered while a time of the values differs. When that can't be worked out, nothing is saved.
 - When somebody else saved meanwhile, the form keeps what you typed and shows what holds now beside each field that changed.
-- A policy that can't be read deletes nothing. "Settings" says why, and saving replaces it, also settings that have no name.
+- A policy that can't be read deletes nothing. "Settings" says why. When the fault is in `ploceus-policy`, saving replaces it, also settings that have no name; a time of the values is repaired there.
 - The page writes the ConfigMap `ploceus-policy`, which the chart makes without data: that is the default. A `helm upgrade` leaves it as it is.
 - On the server, an admin of the team or a global admin gives one environment other times: "Times" in the menu of the environment. An empty field follows the policy. The dialog says what the team allows, and, unless it is kept, when the environment would then sleep and be deleted at the earliest.
 - Saving times counts as use: its idle time starts again, so shorter times delete nothing at once. An admin of the team stays within [the limits](#limits-on-time).

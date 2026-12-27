@@ -102,6 +102,15 @@
         "insecure": {"type": "boolean"}
       }
     },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sleepAfter": {"type": "string", "pattern": "^(|never|[1-9][0-9]{0,6}m|[1-9][0-9]{0,4}h|[1-9][0-9]{0,3}d)$"},
+        "deleteAfter": {"type": "string", "pattern": "^(|never|[1-9][0-9]{0,4}h|[1-9][0-9]{0,3}d)$"},
+        "warning": {"type": "string", "pattern": "^(|[1-9][0-9]{0,4}h|[1-9][0-9]{0,3}d)$"}
+      }
+    },
     "environments": {
       "type": "object",
       "additionalProperties": false,
