@@ -109,7 +109,26 @@ func TestACancelOfTheSharedInfra(t *testing.T) {
 	}
 }
 
-// Catches: a version that becomes an option of Helm, another field that chooses the chart or its values, an entry
+// Catches: a cancel from a page that shows an install that is gone, which ends the later one of that name.
+func TestACancelOfTheSharedInfraThatIsGone(t *testing.T) {
+	s, _, calls := installing(t, true)
+	for _, c := range []struct {
+		uid     string
+		code    int
+		patched bool
+	}{{"gone", 409, false}, {"u1", 200, true}} {
+		calls()
+		res := infraAsk(s, "global", "/api/shared", `{"action":"cancel","job":"`+jobID+`","uid":"`+c.uid+`"}`)
+		if made := calls(); res.Code != c.code || strings.Contains(made, " patch job ") != c.patched {
+			t.Errorf("%s: %d %s\n%s", c.uid, res.Code, res.Body, made)
+		}
+		if !c.patched && !strings.Contains(res.Body.String(), "it already ended") {
+			t.Errorf("%s: %s", c.uid, res.Body)
+		}
+	}
+}
+
+// Catches: a version that is none handed on to Helm, another field that chooses the chart or its values, an entry
 // without the version, a second install beside one that runs, and a server without its settings that makes a Job.
 func TestAnInstallOfTheSharedInfra(t *testing.T) {
 	s, log, calls := installing(t, false)

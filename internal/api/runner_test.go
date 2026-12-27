@@ -260,6 +260,44 @@ func TestFollowingALogAsksTheClusterOnce(t *testing.T) {
 	}
 }
 
+// Catches: a cancel of a later Job that got the name of the one the page shows, and a page that is not told the UID of
+// the Jobs it lists and so can't say which one it means.
+func TestACancelNamesTheJobThePageSees(t *testing.T) {
+	s, calls, put := withJobs(t)
+	put("job", withUID(aJob(jobID, "1234abcd-0000", ""), "ffff-0000"))
+	put("jobs", `{"items":[`+withUID(aJob(jobID, "1234abcd-0000", ""), "ffff-0000")+`]}`)
+	s.recent.drop()
+	var list []Job
+	if res := ask(s, "GET", "/api/jobs", ""); res.Code != 200 {
+		t.Fatalf("%d %s", res.Code, res.Body)
+	} else if err := json.Unmarshal(res.Body.Bytes(), &list); err != nil || len(list) != 1 || list[0].UID != "ffff-0000" {
+		t.Fatalf("%v %s", err, res.Body)
+	}
+	// The page of a Job that is gone, holding its UID: the later one of that name is left alone.
+	calls()
+	if res := post(s, "alpha", `{"action":"cancel","job":"`+jobID+`","uid":"eeee-0000"}`); res.Code != 409 ||
+		!strings.Contains(res.Body.String(), "it already ended") {
+		t.Errorf("the one before: %d %s", res.Code, res.Body)
+	}
+	if made := calls(); strings.Contains(made, "patch job") {
+		t.Errorf("asked the cluster:\n%s", made)
+	}
+	for _, uid := range []string{"ffff-0000", ""} { // the one that is meant, and a page that says nothing
+		s.recent.drop()
+		if res := post(s, "alpha", `{"action":"cancel","job":"`+jobID+`","uid":"`+uid+`"}`); res.Code != 200 {
+			t.Errorf("with %q: %d %s", uid, res.Code, res.Body)
+		}
+		if made := calls(); !strings.Contains(made, "patch job") {
+			t.Errorf("with %q, calls:\n%s", uid, made)
+		}
+	}
+}
+
+// withUID gives a Job the UID of its own, which is what a page sends back with a cancel.
+func withUID(job, uid string) string {
+	return strings.Replace(job, `"name":"`+jobID+`"`, `"name":"`+jobID+`","uid":"`+uid+`"`, 1)
+}
+
 // Catches: a record that names somebody else than who cancelled, or says that nobody checked who signed in.
 func TestTheCancelCarriesTheNameOfWhoAsked(t *testing.T) {
 	s, calls, _ := withJobs(t)

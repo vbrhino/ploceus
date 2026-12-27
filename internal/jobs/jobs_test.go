@@ -343,7 +343,7 @@ func TestCancel(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.calls()
-			if err := Cancel(admin(), j, "alice", false); err != nil {
+			if err := Cancel(admin(), j, "alice", false, ""); err != nil {
 				t.Fatal(err)
 			}
 			calls := f.calls()
@@ -356,7 +356,7 @@ func TestCancel(t *testing.T) {
 				}
 				return
 			}
-			if err := Cancel(admin(), other, "bea", false); err != nil {
+			if err := Cancel(admin(), other, "bea", false, ""); err != nil {
 				t.Fatal(err)
 			}
 			// Without the time, the server never drops one whose step hangs.
@@ -367,7 +367,7 @@ func TestCancel(t *testing.T) {
 			done, err := Get(admin(), id)
 			f.calls()
 			var no Refused
-			if got := Cancel(admin(), done, "bea", false); err != nil || !errors.As(got, &no) || got.Error() != "it already ended" || f.calls() != "" {
+			if got := Cancel(admin(), done, "bea", false, ""); err != nil || !errors.As(got, &no) || got.Error() != "it already ended" || f.calls() != "" {
 				t.Errorf("%v %v", err, got)
 			}
 		})
@@ -391,7 +391,7 @@ func TestACancelBySomebodyWhoSignedIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Cancel(admin(), j, "alice", true); err != nil {
+	if err := Cancel(admin(), j, "alice", true, ""); err != nil {
 		t.Fatal(err)
 	}
 	if e := kube.ParseAttempt(f.entry("shop")); e.Reason != "cancelled by alice" {
@@ -517,11 +517,11 @@ func TestACancelLeavesALaterJobOfTheNameAlone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := Cancel(admin(), j, "alice", false); err != nil || f.get("Job", Namespace, first) != nil {
+			if err := Cancel(admin(), j, "alice", false, ""); err != nil || f.get("Job", Namespace, first) != nil {
 				t.Fatalf("%v: %v", err, f.get("Job", Namespace, first))
 			}
 			var no Refused
-			if err := Cancel(admin(), stale, "bea", false); !errors.As(err, &no) {
+			if err := Cancel(admin(), stale, "bea", false, ""); !errors.As(err, &no) {
 				t.Errorf("a second cancel at the same moment: %v", err)
 			}
 			second, err := start(t, r)
@@ -532,13 +532,61 @@ func TestACancelLeavesALaterJobOfTheNameAlone(t *testing.T) {
 			if err := act(admin(), plan(round, time.Now().UTC())); err != nil {
 				t.Error(err)
 			}
-			if err := Cancel(admin(), stale, "bea", false); !errors.As(err, &no) {
+			if err := Cancel(admin(), stale, "bea", false, ""); !errors.As(err, &no) {
 				t.Errorf("a cancel of the first: %v", err)
 			}
 			if now, err := Get(admin(), second); err != nil || now.cancelledBy() != "" || f.entry("shop") != entry {
 				t.Errorf("%v %v\n%s", err, now.Metadata.Annotations, f.entry("shop"))
 			}
 		})
+	}
+}
+
+// Catches: a page that ends a later Job because it has its name, when it saw the one before: the UID it sends says
+// which one it means. A request that says no UID goes on being answered as before.
+func TestACancelOfANameThePageSawAnotherJobUnder(t *testing.T) {
+	f := fake(t)
+	f.environment(oldUID)
+	f.put("ConfigMap", "demo", "ploceus-repos", stored{"data": stored{"shop": "{}"}})
+	first, err := start(t, asked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, err := Get(admin(), first) // what a page lists: the name of the Job and its UID
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Cancel(admin(), seen, "alice", false, seen.Metadata.UID); err != nil { // one that waits is deleted
+		t.Fatal(err)
+	}
+	second, err := start(t, asked) // a later deploy that got the same name
+	if err != nil || second != first {
+		t.Fatalf("%v: %s after %s", err, second, first)
+	}
+	now, err := Get(admin(), second)
+	if err != nil || now.Metadata.UID == seen.Metadata.UID {
+		t.Fatalf("%v: %v after %v", err, now.Metadata.UID, seen.Metadata.UID)
+	}
+	var no Refused
+	if err := Cancel(admin(), now, "bea", false, seen.Metadata.UID); !errors.As(err, &no) || err.Error() != "it already ended" {
+		t.Errorf("a cancel of the Job that is gone: %v", err)
+	}
+	if after, _ := Get(admin(), second); after.cancelledBy() != "" {
+		t.Errorf("the later Job was cancelled too: %v", after.Metadata.Annotations)
+	}
+	if err := Cancel(admin(), now, "bea", false, now.Metadata.UID); err != nil {
+		t.Errorf("the UID that fits: %v", err)
+	}
+	third, err := start(t, asked) // and again the same name
+	if err != nil || third != first {
+		t.Fatalf("%v: %s after %s", err, third, first)
+	}
+	latest, err := Get(admin(), third)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Cancel(admin(), latest, "bea", false, ""); err != nil || f.get("Job", Namespace, third) != nil {
+		t.Errorf("without a UID: %v, job %v", err, f.get("Job", Namespace, third))
 	}
 }
 
@@ -556,7 +604,7 @@ func TestACancelOfAJobThatChangedIsDecidedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.put("Job", Namespace, id, merged(f.get("Job", Namespace, id), stored{"metadata": stored{"resourceVersion": "9"}}))
-	if err := Cancel(admin(), j, "alice", false); err != nil {
+	if err := Cancel(admin(), j, "alice", false, ""); err != nil {
 		t.Fatal(err)
 	}
 	if now, _ := Get(admin(), id); now.cancelledBy() != "alice" {
@@ -588,7 +636,7 @@ func TestThePodOfAnEarlierJobOfTheNameIsNotTaken(t *testing.T) {
 	if err != nil || text != "of b-now\n" {
 		t.Errorf("%v: %q", err, text)
 	}
-	if err := Cancel(admin(), j, "alice", false); err != nil {
+	if err := Cancel(admin(), j, "alice", false, ""); err != nil {
 		t.Fatal(err)
 	}
 	if calls := f.calls(); strings.Contains(calls, "exec a-earlier") || !strings.Contains(calls, "exec b-now") {
@@ -703,12 +751,12 @@ func TestACancelInAClosedEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("JOBS_BROKEN", "patch configmap ploceus-deploys")
-	if err := Cancel(admin(), j, "alice", true); err == nil || len(f.names("Job", Namespace)) != 1 {
+	if err := Cancel(admin(), j, "alice", true, ""); err == nil || len(f.names("Job", Namespace)) != 1 {
 		t.Errorf("open: %v, jobs %v", err, f.names("Job", Namespace))
 	}
 	t.Setenv("JOBS_BROKEN", "")
 	f.shut()
-	if err := Cancel(admin(), j, "alice", true); err != nil || len(f.names("Job", Namespace)) != 0 {
+	if err := Cancel(admin(), j, "alice", true, ""); err != nil || len(f.names("Job", Namespace)) != 0 {
 		t.Errorf("%v, jobs %v", err, f.names("Job", Namespace))
 	}
 }

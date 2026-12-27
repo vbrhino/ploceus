@@ -460,7 +460,10 @@ func (o Outlook) warning(ns string) string {
 	}
 	if o.Stays != "" {
 		text += "\tcan't expire: " + o.Stays
-		if !o.NoExtend {
+		switch way := o.WayOut(false); {
+		case way != "":
+			text += "; " + way
+		case !o.NoExtend:
 			text += "; to end that: ploceus env extend " + ns
 		}
 	}

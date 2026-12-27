@@ -52,7 +52,13 @@ type Summary struct {
 }
 
 // Environments lists what the admin can see, without what is being deleted.
-func Environments(k kube.Cluster) ([]Summary, error) {
+func Environments(k kube.Cluster) ([]Summary, error) { return environments(k, false) }
+
+// ServerEnvironments are the same for the page of the server, where other people can put things right.
+func ServerEnvironments(k kube.Cluster) ([]Summary, error) { return environments(k, true) }
+
+// environments words what can't expire for where it is shown.
+func environments(k kube.Cluster, onServer bool) ([]Summary, error) {
 	found, err := k.Environments()
 	if err != nil {
 		return nil, err
@@ -79,6 +85,9 @@ func Environments(k kube.Cluster) ([]Summary, error) {
 		end := ends[e.Name]
 		e.Created, e.LastUse, e.Goes = created(n), stamp(end.LastUse), stamp(end.Goes)
 		e.CantExpire, e.NoExtend, e.Later = end.Stays, end.NoExtend, end.Later
+		if way := end.WayOut(onServer); way != "" {
+			e.CantExpire += "; " + way
+		}
 		if !end.At.IsZero() {
 			e.DeleteAt = stamp(end.At)
 			var claims struct{ Items []struct{} }

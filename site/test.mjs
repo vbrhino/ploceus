@@ -28,6 +28,11 @@ state.view = await env("sam-dev");
 assert.equal(says("shop"), "Deploy failed, Running, Running");
 assert.match(model.deployNews(node("shop")), /^The last deploy \(feature\/checkout \w{7}\) failed 20 minutes ago: deploy command "Apply".*\nThe version below/);
 const since = minutes => new Date(now - minutes * 60e3).toISOString(); // the last deploy of orders started 3 hours ago
+// What the page makes of an instant: en-GB words in the zone of whoever reads it. A date written here is wrong on a
+// machine that reads the same instant as another day, which is every machine west of UTC-3 and east of UTC+5:16.
+const monthName = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const dayOf = (stamp, year = false) => { const d = new Date(stamp); return `${d.getDate()} ${monthName[d.getMonth()]}${year ? ` ${d.getFullYear()}` : ""}`; };
+const momentOf = stamp => { const d = new Date(stamp); return `${dayOf(stamp)}, ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 state.jobs = [{ repo: "orders", ns: "sam-dev", kind: "deploy", running: false, failed: true, began: true, started: since(240) }];
 assert.equal(node("orders").status[1], "On a laptop"); // a deploy from elsewhere came after the failed one of this UI
 state.jobs[0].started = since(1);
@@ -86,6 +91,7 @@ const element = (tag, props = {}, ...children) => {
   const e = { tag, ...props, children: children.flat().filter(Boolean) };
   e.replaceChildren = (...all) => { e.children = all; };
   e.append = (...all) => { e.children.push(...all); };
+  e.prepend = (...all) => { e.children.unshift(...all); };
   return e;
 }, box = element("article");
 Object.assign(box, { replaceChildren: (...all) => { box.children = all; }, querySelector: () => null });
@@ -122,10 +128,10 @@ Object.assign(model, { button: (text, _, onclick) => { buttons.push({ text, oncl
 vm.runInContext(piece("function cancelDialog(", "function deleteDialog("), model);
 const cancels = job => { state.jobs = [{ ...started, id: "7", ...job }]; buttons.length = 0; model.detail.shown = ""; model.detail("sam-dev"); return buttons.filter(b => b.text === "Cancel"); };
 assert.equal(cancels({ running: false }).length + cancels({ cancelled: true }).length, 0);
-cancels({})[0].onclick();
+cancels({ uid: "u7" })[0].onclick();
 await 0;
 assert.deepEqual(asks.map(a => a[0]).sort(), ["Stop deploying shop?", "sam-dev"]);
-assert.equal(JSON.stringify(asks.find(a => a[0] === "sam-dev")[1]), '{"action":"cancel","job":"7"}');
+assert.equal(JSON.stringify(asks.find(a => a[0] === "sam-dev")[1]), '{"action":"cancel","job":"7","uid":"u7"}');
 Object.assign(model, { button: () => "" });
 state.jobs = [];
 // Catches: the server's page saying that this machine has no log, and a page that stops at a job that was deleted.
@@ -139,9 +145,13 @@ const logged = async (cluster, job, answer) => {
 };
 vm.runInContext(piece("// A deploy log is a list of steps", "const noLog"), model);
 model.took = vm.runInContext("took", model);
-assert.equal(await logged(true, undefined, async () => ({ output: "" })), "No log of this deploy here: it ran on another machine, or its log is no longer kept.");
+const elsewhere = "No log of this deploy here: it ran on another machine, it was cancelled before it started, or its log is no longer kept.";
+assert.equal(await logged(true, undefined, async () => ({ output: "" })), elsewhere);
 assert.equal(await logged(false, undefined, async () => ({ output: "" })), "No deploy log on this machine.");
-assert.equal(await logged(true, { id: "d" }, async () => { throw Object.assign(new Error("no"), { status: 404 }); }), "No log of this deploy here: it ran on another machine, or its log is no longer kept.");
+assert.equal(await logged(true, { id: "d" }, async () => { throw Object.assign(new Error("no"), { status: 404 }); }), elsewhere);
+// Catches: a deploy that was cancelled while it waits, whose Job and log are gone, explained only as one that ran elsewhere.
+const noJobHere = async p => p.startsWith("jobs/") ? Promise.reject(Object.assign(new Error("no"), { status: 404 })) : { output: "" };
+for (const job of [undefined, { id: "d" }]) assert.match(await logged(true, job, noJobHere), /cancelled before it started/);
 
 // Catches: the sentence or the red border staying when the parts recover while the deploy still reads failed.
 model.route = () => ({ key: "env/shop" });
@@ -322,7 +332,10 @@ let dialog;
 const stored = {};
 Object.assign(model, { dialog: (title, submit, onsubmit, ...content) => { dialog = { onsubmit, content: content.filter(Boolean) }; }, act: async () => {}, go: () => {},
   localStorage: { getItem: () => "alice", setItem: (key, value) => { stored[key] = value; } } });
-vm.runInContext(piece("const envSelect", "// An environment that the server may not") + piece("const rule", "/* Panels slide"), model);
+vm.runInContext(piece("const envSelect", "// An environment that the server may not") + piece("function valueForm(", "// What was left empty") + piece("function formDialog(", "const closeButton") + piece("const rule", "/* Panels slide"), model);
+let envForm; // of "New environment"; who is in no team gets a plain dialog
+model.formDialog = (title, f) => { envForm = f; dialog = { onsubmit: () => f.node.onsubmit({ preventDefault() {} }), content: f.node.children }; };
+Object.assign(model, { api: async () => ({ teams: ["blue"] }), refresh: async () => {}, $: () => Object.assign(box, { close() {} }) });
 const create = async cluster => {
   Object.assign(state, { cluster });
   await model.newDialog();
@@ -342,28 +355,27 @@ const sent = [], fields = [];
 let teamsNow = ["blue", "green"];
 Object.assign(model, { api: async path => { assert.equal(path, "me"); return { login: "Bea-B", teams: teamsNow }; }, act: async (ns, body) => sent.push(body),
   el: (tag, props, ...children) => { const e = element(tag, props, ...children); if (tag === "input" || tag === "select") fields.push(e); return e; }, fail: e => { throw e; } });
-let submit;
 let raw; // as el() gets it: it drops null, false and "", and prints a 0
-model.dialog = (title, submit_, onsubmit, ...content) => { raw = content; submit = submit_; dialog = { onsubmit, content: content.filter(Boolean) }; };
+model.dialog = (title, submit, onsubmit, ...content) => { raw = content; envForm = !submit && undefined; dialog = { onsubmit, content: content.filter(Boolean) }; };
 Object.assign(state, { cluster: true, me: { login: "Bea-B", teams: ["old"] } });
 await model.newDialog();
-const select = fields.find(f => f.children.length);
+const select = fields.find(f => f.tag === "select");
 assert.deepEqual(select.children.map(o => o.value), ["blue", "green"]);
 assert.equal(fields.length, 2, "a name and a team");
-[fields[0].value, select.value] = ["mine", "green"];
+[envForm.inputs[0].value, select.value] = ["mine", "green"];
 await dialog.onsubmit();
 assert.equal(JSON.stringify(sent), '[{"action":"create","team":"green"}]');
-assert(submit);
+assert.equal(envForm.submit.textContent, "Create");
+assert(envForm.inputs[0].required && envForm.inputs[0].pattern, "a name is checked before it is sent");
 teamsNow = undefined;
 await model.newDialog();
-assert(!submit && dialog.content.flatMap(texts).join("|").includes("You are in no team"), dialog.content.flatMap(texts).join("|"));
+assert(!envForm && dialog.content.flatMap(texts).join("|").includes("You are in no team"), dialog.content.flatMap(texts).join("|"));
 // Catches: a stray "0" in the dialog, and a field that submits on Enter what has no team.
 assert(!raw.includes(0) && !dialog.content.flatMap(texts).includes("Name"), String(raw));
 Object.assign(state, { cluster: false });
 fields.length = 0;
 await model.newDialog();
-assert.equal(fields.at(-1).value, "alice", "the owner of the laptop");
-assert(!raw.includes(0), String(raw));
+assert.equal(envForm.inputs[1].value, "alice", "the owner of the laptop");
 // Catches: a dialog opened with the teams of before, or nothing said, when who is here can't be asked.
 const told_of = [];
 Object.assign(state, { cluster: true });
@@ -373,6 +385,37 @@ await model.newDialog();
 assert.deepEqual(told_of, ["who may sign in can't be read; try again"]);
 Object.assign(model, { el: element, api: answers });
 model.$ = () => box; // as before
+
+// Catches: a refused "New environment" that closes the dialog, loses the name or shows no reason, a list that doesn't
+// show what was made all the same, an ended session that leaves the dialog over the sign-in, and a reason that is lost
+// when the dialog was closed while it was made.
+const making = async outcome => {
+  const seen = { read: 0, went: [], banner: [] }, box_ = Object.assign(element("dialog"), { open: false, showModal() { this.open = true; }, close() { this.open = false; } });
+  const page = vm.createContext({
+    state: { cluster: true, me: { teams: ["old"] } }, el: (tag, props, ...children) => Object.assign(element(tag, props, ...children), { isConnected: true }),
+    api: async () => ({ teams: ["blue"] }), act: async () => outcome(box_), go: ns => seen.went.push(ns), refresh: async () => { seen.read++; },
+    localStorage: { getItem: () => "", setItem() {} }, button: text => element("button", { textContent: text }), $: () => box_, fail: e => seen.banner.push(e.message),
+  });
+  vm.runInContext(piece("/* Values that somebody", "/* The policy, for a global admin") + piece("const rule", "/* Panels slide"), page);
+  await page.newDialog();
+  const [node] = box_.children, input = node.children.flatMap(e => [e, ...e.children || []]).find(e => e.tag === "input");
+  input.value = "sam-dev";
+  await node.onsubmit({ preventDefault() {} });
+  return { ...seen, open: box_.open, typed: input.value, said: node.children.flatMap(texts).join("|") };
+};
+const refusing = (status, message) => () => { throw Object.assign(new Error(message), { status }); };
+const taken = `environment "sam-dev" belongs to another person, shown as bea; pick another name`;
+for (const status of [409, 502]) {
+  const no = await making(refusing(status, taken));
+  assert.deepEqual([no.open, no.typed, no.read, no.went, no.banner], [true, "sam-dev", 1, [], []], `${status}`);
+  assert(no.said.includes(taken) && !no.said.includes("Making it") && !no.said.includes("Now:") && !no.said.includes("can't be read"), no.said);
+}
+const out = await making(refusing(401, "sign in"));
+assert.deepEqual([out.open, out.read, out.went], [false, 0, []]);
+const left = await making(box_ => { box_.close(); refusing(502, "no variables yet")(); });
+assert.deepEqual([left.banner, left.read], [["no variables yet"], 1]);
+const created = await making(() => ({}));
+assert.deepEqual([created.open, created.went, created.read], [false, ["sam-dev"], 1]);
 
 // Signing in, by app.js itself, in a page that only keeps what it is told.
 const visit = async (search, { session, key, back, hash = "#/ns/a", answer = {}, held, wait = () => {} } = {}) => {
@@ -552,13 +595,19 @@ await b.tick();
 assert.equal(b.v.sent.length, asked_, "asks while nobody is signed in");
 
 // Catches: one 503 leaving the page without the name and "Sign out", a page that doesn't say that it waits, one that asks
-// anything else meanwhile, and one that needs a new sign-in or keeps the waiting text after the approval.
-const answers_ = { me: [503, "who may sign in can't be read; try again"] }, seen = [];
-const nextAnswers = [[200, { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z" }], [200, { login: "bea" }]];
-v = await visit("", { session: "s", answer: answers_, wait: (next, ms, { said }) => { if (ms !== 10000 || !nextAnswers.length) return; seen.push(said()); answers_.me = nextAnswers.shift(); next(); } });
-assert.deepEqual([v.on, v.sent.map(s => s[0]).join(), v.nav.hidden, v.page.state.waiting], [true, "/api/me,/api/me,/api/me", false, false]);
-assert(seen[1].includes("Waiting for approval|bea, you asked to be let in on 2 Jan") && seen[1].includes("bea|Sign out"), seen[1]);
-assert(v.said().includes("bea|Sign out") && !v.said().includes("Waiting for approval"), v.said());
+// anything else meanwhile, and one that needs a new sign-in or keeps the waiting text after the approval. The three zones
+// catch a page that puts the instant in its own zone, and a check here that reads it in the zone of the machine.
+const zoneWas = process.env.TZ;
+for (const zone of ["UTC", "Pacific/Kiritimati", "America/Los_Angeles"]) {
+  process.env.TZ = zone;
+  const answers_ = { me: [503, "who may sign in can't be read; try again"] }, seen = [];
+  const nextAnswers = [[200, { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z" }], [200, { login: "bea" }]];
+  v = await visit("", { session: "s", answer: answers_, wait: (next, ms, { said }) => { if (ms !== 10000 || !nextAnswers.length) return; seen.push(said()); answers_.me = nextAnswers.shift(); next(); } });
+  assert.deepEqual([v.on, v.sent.map(s => s[0]).join(), v.nav.hidden, v.page.state.waiting], [true, "/api/me,/api/me,/api/me", false, false], zone);
+  assert(seen[1].includes(`Waiting for approval|bea, you asked to be let in on ${momentOf("2026-01-02T03:04:05Z")}. An admin`) && seen[1].includes("bea|Sign out"), `${zone}: ${seen[1]}`);
+  assert(v.said().includes("bea|Sign out") && !v.said().includes("Waiting for approval"), `${zone}: ${v.said()}`);
+}
+if (zoneWas === undefined) delete process.env.TZ; else process.env.TZ = zoneWas;
 // Catches: a page that waits for good after a lost connection or a gateway's error, though it says that it goes on.
 const flaky = { me: [200, { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z" }] };
 const then_ = [new Error("Failed to fetch"), [502, "no server"], [200, { login: "bea" }]];
@@ -665,6 +714,14 @@ for (const action of [...actions].filter(a => !last.includes(a) && a !== "cancel
   await pass(90, async () => (await ask("jobs")).every(j => !j.running));
 }
 
+// Catches: a demo that cancels a later install of the name.
+const { id: install } = await ask("shared", { action: "install" });
+await assert.rejects(async () => ask("shared", { action: "cancel", job: install, uid: "gone" }), /it already ended/);
+await ask("shared", { action: "cancel", job: install, uid: (await ask("jobs")).find(j => j.id === install).uid });
+
+// Catches: a demo that refuses a taken name in other words than the server.
+await assert.rejects(async () => ask("environments/" + ns, { action: "create", owner: "somebody-else" }), /environment "[\w-]+" belongs to another person, shown as \S+; pick another name/);
+
 // The flows a visitor sees.
 const apps = async () => (await env(ns)).workloads.filter(x => x.kind !== "PersistentVolumeClaim");
 await ask("environments/" + ns, { action: "extend" });
@@ -688,7 +745,12 @@ for (const [ref, skips] of [["main", true], ["other", false]]) {
 }
 // Catches: a demo where a cancelled deploy goes on, ends well or doesn't say that it was cancelled.
 const { id: stopped } = await ask("environments/" + ns, { action: "deploy", repo: "shop", ref: "main" });
-await ask("environments/" + ns, { action: "cancel", job: stopped });
+// Catches: a demo that cancels a later job of the name, or lists no UID to say which one is meant.
+const stoppedJob = (await ask("jobs")).find(j => j.id === stopped);
+assert(stoppedJob.uid, "a listed job names its UID");
+await assert.rejects(async () => ask("environments/" + ns, { action: "cancel", job: stopped, uid: "gone" }), /it already ended/);
+assert(!(await ask("jobs")).find(j => j.id === stopped).cancelled);
+await ask("environments/" + ns, { action: "cancel", job: stopped, uid: stoppedJob.uid });
 assert((await ask("jobs")).find(j => j.id === stopped).cancelled);
 await pass(10, async () => !(await ask("jobs/" + stopped + "?from=0")).running);
 const { shop } = (await env(ns)).deploys;
@@ -1058,7 +1120,7 @@ vm.runInContext(saying + piece("const panels = {", "  catalog() {") + "};" + pie
 await adminPage.requests();
 let list_ = vm.runInContext("panels.waiting()", adminPage);
 assert.deepEqual([nodes.asking.hidden, nodes.asking.textContent, nodes.teaming.hidden], [false, "Waiting (1)", false]);
-assert.match(list_.flatMap(texts).join("|"), /eve\|Account number 666, asked 2 Jan.*\|Approve\|Refuse\|Block\|Everybody else\|amy\|global admin.*\|Block\|bo\|refused.*\|Approve\|Block\|cy\|blocked.*\|Unblock/);
+assert.match(list_.flatMap(texts).join("|"), new RegExp(`eve\\|Account number 666, asked ${momentOf(waiter.since)}.*\\|Approve\\|Refuse\\|Block\\|Everybody else\\|amy\\|global admin.*\\|Block\\|bo\\|refused.*\\|Approve\\|Block\\|cy\\|blocked.*\\|Unblock`));
 const buttonsOf = name => vm.runInContext("panels.waiting()", adminPage).filter(e => e.className === "list").flatMap(e => e.children.flat()).find(c => texts(c).includes(name)).children[1].children;
 const press = (name, label) => buttonsOf(name).find(x => x.textContent === label).onclick();
 assert.doesNotMatch(list_.flatMap(texts).join("|"), /Invalid Date/); // a date that was broken by hand
@@ -1210,7 +1272,7 @@ assert.equal(lookups_[0].path, "people/account?name=amos");
 lookups_[0].resolve({ name: "<b>amos</b>", number: "4242", made: "2011-01-25T18:44:36Z", profile: "https://github.com/amos" });
 await looking;
 assert(!dialog_.submit.disabled, "the account is there");
-assert.match(dialog_.shown(), /<b>amos<\/b>\|Account number 4242, made on 25 Jan 2011/);
+assert.match(dialog_.shown(), new RegExp(`<b>amos<\/b>\\|Account number 4242, made on ${dayOf("2011-01-25T18:44:36Z", true)}`));
 assert.equal(dialog_.all().find(e => e.tag === "a").href, "https://github.com/amos");
 typed_(dialog_.name, "amo");
 assert(dialog_.submit.disabled && !dialog_.shown().includes("4242"), "another name");
@@ -1401,7 +1463,7 @@ const asker = { ...waiter, team: "blue" };
 let wp = waitingFor({ adminOf: ["blue"] }, { people: [asker] });
 await wp.page.requests();
 assert.deepEqual([wp.nodes.asking.hidden, wp.nodes.asking.textContent, wp.nodes.teaming.hidden], [false, "Waiting (1)", false]);
-assert.match(wp.said(), /You decide who asks for team blue; a global admin decides about the rest\..*\|eve\|Account number 666, team blue, asked 2 Jan[^|]*\|Approve\|Refuse$/);
+assert.match(wp.said(), new RegExp(`You decide who asks for team blue; a global admin decides about the rest\\..*\\|eve\\|Account number 666, team blue, asked ${momentOf(asker.since)}[^|]*\\|Approve\\|Refuse$`));
 wp = waitingFor({ adminOf: ["blue", "red"] }, {});
 await wp.page.requests();
 assert.equal(wp.nodes.asking.textContent, "Waiting");
@@ -1652,13 +1714,13 @@ assert.deepEqual(ip.followed, [], "the deploy of an environment is no install");
 ip.type(ip.nodes.infra, "version", " 1.4.0 ");
 await ip.save(ip.nodes.infra);
 assert.equal(ip.infra.find(s => s.startsWith("shared {")), 'shared {"action":"install","version":"1.4.0"}');
-ip = await infraPanel([{ id: "d1-1", kind: "shared", running: true, by: "bea" }]);
+ip = await infraPanel([{ id: "d1-1", uid: "u1", kind: "shared", running: true, by: "bea" }]);
 assert.match(ip.read(ip.nodes.infra), /Installing, by bea\..*Cancel/);
 assert.doesNotMatch(ip.read(ip.nodes.infra), /\|Install\|/);
 assert.equal(ip.followed[0], "d1-1");
 ip.press(ip.nodes.infra, "Cancel");
 await ip.page.asked.onsubmit();
-assert(ip.infra.includes('shared {"action":"cancel","job":"d1-1"}'), ip.infra.join());
+assert(ip.infra.includes('shared {"action":"cancel","job":"d1-1","uid":"u1"}'), ip.infra.join());
 ip = await infraPanel([{ id: "d1-1", kind: "shared", running: false, failed: true, reason: "Helm can't roll out the infra" }]);
 assert.match(ip.read(ip.nodes.infra), /The install failed: Helm can't roll out the infra.*/);
 assert.match(ip.read(ip.nodes.infra), /Install/);
@@ -2135,7 +2197,7 @@ const rows_ = found.children[0].children.map(row => row.children[0]);
 assert.deepEqual(rows_.map(r => [r.children[0].dir, r.children[0].textContent, r.children.includes(" (not checked)")]),
   [["auto", "<b>x</b>", false], ["auto", "old\u202E", true], ["auto", "-", false]]);
 const iso = text => `\u2068${text}\u2069`;
-assert.match(texts(rows_[0]).at(-1), new RegExp(`^2 Jan.*, ${iso("sleep")}, environment ${iso("alpha")}, team ${iso("blue")}, ${iso("web")}, ${iso("done")}$`));
+assert.match(texts(rows_[0]).at(-1), new RegExp(`^${momentOf(entry.at)}, ${iso("sleep")}, environment ${iso("alpha")}, team ${iso("blue")}, ${iso("web")}, ${iso("done")}$`));
 assert(texts(rows_[1]).at(-1).startsWith(iso("once") + ", "), shownLog());
 // Catches: a filter that isn't in the request, or is sent as typed into the address, and an answer that is incomplete or
 // with damaged entries without a word about it.

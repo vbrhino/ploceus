@@ -104,7 +104,7 @@ function tick(env) {
 /* A job is a list of [seconds to wait, line or action]. An action that returns false is tried again. */
 function start(env, name, kind, todo, attempt) {
   if (jobs.some(j => j.running && j.repo === name && j.ns === env.name)) throw new Error("this repo already has a running job here");
-  const job = { id: String(jobs.length + 1), repo: name, ns: env.name, kind, running: true, failed: false, text: "", at: Date.now(), started: iso(Date.now()), marks: [], todo };
+  const job = { id: String(jobs.length + 1), uid: hex(8), repo: name, ns: env.name, kind, running: true, failed: false, text: "", at: Date.now(), started: iso(Date.now()), marks: [], todo };
   jobs.push(job);
   if (kind === "deploy") env.deploys[name] = { state: "running", reason: "", applied: false, commit: "", ref: "", started: iso(Date.now()), ended: "", ...attempt };
   return { id: job.id };
@@ -189,9 +189,10 @@ function destroy(env, name) {
   }]]);
 }
 
-function cancel(env, id) {
+function cancel(env, id, uid) {
   const job = jobs.find(j => j.id === id && j.ns === env.name);
   if (!job) throw new Error(`there is no deploy or removal ${id} in ${env.name}`);
+  if (uid && job.uid !== uid) throw new Error("it already ended"); // the page holds a job of that name that is gone
   if (!job.running) throw new Error("it already ended");
   if (job.cancelled) return;
   Object.assign(job, { cancelled: true, at: Date.now(), todo: [[1.5, "error: stopped before the end"], [0, "==> Failed"], [0, j => { j.failed = true; }]] });
@@ -237,7 +238,7 @@ const view = e => ({ closed: false, last: iso(e.last), infra: { chart: "", versi
 
 const actions = {
   create: (env, { ns, owner }) => {
-    if (envs[ns] && envs[ns].owner !== owner) throw new Error(`environment "${ns}" belongs to ${envs[ns].owner}`);
+    if (envs[ns] && envs[ns].owner !== owner) throw new Error(`environment "${ns}" belongs to another person, shown as ${envs[ns].owner}; pick another name`);
     // A host ending on the longer name ends on the shorter one too, so it could be of either. The demo makes no such pair.
     const other = [...Object.keys(envs), "ploceus-shared"].find(n => ns.endsWith("-" + n) || n.endsWith("-" + ns));
     if (other === "ploceus-shared" && owner) throw new Error(`environment "${ns}" can't be made: an address can't tell it apart from the shared infra in ploceus-shared; pick another name`);
@@ -254,7 +255,7 @@ const actions = {
   disconnect: env => { env.linked = false; },
   restart: (env, { workload }) => { touch(env); Object.assign(env.workloads.find(w => w.name === workload), { ready: 0, updated: Date.now(), readyAt: Date.now() + 4000, restarts: "", pod: hex(5) }); },
   destroy: (env, { repo }) => destroy(env, repo),
-  cancel: (env, { job }) => cancel(env, job),
+  cancel: (env, { job, uid }) => cancel(env, job, uid),
   share: () => {}, // the demo is a laptop: nothing is shared there
   clean: () => {}, // nor is anything cleaned up or opened
   open: () => {},
@@ -287,10 +288,10 @@ function answer(path, query, body) {
   }
   if (root === "shared") { // the demo is a laptop: the page doesn't offer it there
     if (!body) return { version, components: sharedParts };
-    if (body.action === "cancel") return {};
+    if (body.action === "cancel") { const job = jobs.find(j => j.id === body.job); if (body.uid && job?.uid !== body.uid) throw new Error("it already ended"); return {}; }
     if (body.action !== "install") throw new Error("unknown action");
     const at = Date.now();
-    jobs.push({ id: String(jobs.length + 1), repo: "", ns: "", kind: "shared", running: false, failed: false, started: iso(at), text: `==> ${iso(at)} Install the shared infra\nshared infra ${body.version || version}: ${sharedParts.join(", ")}\n==> ${iso(at)} Done\n` });
+    jobs.push({ id: String(jobs.length + 1), uid: hex(8), repo: "", ns: "", kind: "shared", running: false, failed: false, started: iso(at), text: `==> ${iso(at)} Install the shared infra\nshared infra ${body.version || version}: ${sharedParts.join(", ")}\n==> ${iso(at)} Done\n` });
     return { id: String(jobs.length) };
   }
   if (body) return;
@@ -298,7 +299,7 @@ function answer(path, query, body) {
   if (root === "me") return { login: "" }; // where there is nobody to sign in
   if (root === "catalog") return catalog;
   if (root === "branches") return repos.find(r => r.name === query.get("repo"))?.branches || [];
-  if (root === "jobs" && !name) return jobs.map(({ id, repo, ns, kind, running, failed, started, text, cancelled }) => ({ id, repo, ns, kind, running, failed, started, began: text.includes("==> "), cancelled: !!cancelled && (running || failed) }));
+  if (root === "jobs" && !name) return jobs.map(({ id, uid, repo, ns, kind, running, failed, started, text, cancelled }) => ({ id, uid, repo, ns, kind, running, failed, started, began: text.includes("==> "), cancelled: !!cancelled && (running || failed) }));
   const job = root === "jobs" && jobs[name - 1];
   if (job) return { running: job.running, failed: job.failed, next: job.text.length, text: job.text.slice(Number(query.get("from"))) };
   if (root !== "environments") return;

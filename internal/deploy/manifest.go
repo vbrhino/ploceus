@@ -122,8 +122,8 @@ func (m *manifest) parseInfra(value any) {
 		m.issue("infra has no needs; use needs: [] to drop everything")
 	case slices.ContainsFunc(m.infra.Own, func(name string) bool { return !slices.Contains(m.infra.Needs, name) }):
 		m.issue("infra.own may only name components that are also in needs")
-	case !versionRule.MatchString(m.infra.Version):
-		m.issue("invalid infra version %q", m.infra.Version)
+	case !versionOK(m.infra.Version):
+		m.issue("invalid infra version %q; give one such as 1.4.0, or leave it out for the newest", m.infra.Version)
 	}
 }
 

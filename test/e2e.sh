@@ -29,7 +29,7 @@ rights rights     20 turn
 rights leaving    12 turn
 server giving     3  turn
 server machine    6  beside
-jobs   jobs       32 turn
+jobs   jobs       33 turn
 jobs   openid      5 alone
 jobs   switching   5 alone
 apps   room        5 alone
@@ -2562,6 +2562,8 @@ null" 180
   is "after the connection was gone the page shows the same deploy, its log from the first line" \
     "$(running "$id") $(grep -c . <<<"$first") $([ "$(log_of "$base" "$id" | head -1)" = "$first" ] && echo same)" "true 1 same"
   is "a Job is not cancelled by way of another environment" "$(cancel "$id" "$other") $(running "$id")" "404 true"
+  code=$(post "{\"action\":\"cancel\",\"job\":\"$id\",\"uid\":\"gone\"}")
+  is "a cancel with the UID of another Job of that name is refused" "$code $(running "$id")" "409 true"
   cancel "$id" >/dev/null
   until_is "a cancelled deploy is over within a minute, the record says who, and its log is there" \
     "echo \"\$(running $id) \$(ended $slow) \$([ \"\$(log_of $base $id | head -1)\" = \"$first\" ] && echo same)\"" "false true cancelled by alice same" 60

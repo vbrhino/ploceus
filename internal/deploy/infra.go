@@ -38,6 +38,11 @@ var (
 	versionRule = regexp.MustCompile(`^[0-9A-Za-z.,<>=~^*| +-]*$`)
 )
 
+// versionOK says whether this can be a version or a range of them; none starts with "-".
+func versionOK(version string) bool {
+	return !strings.HasPrefix(version, "-") && versionRule.MatchString(version)
+}
+
 type chart struct {
 	Version      string            `json:"version"`
 	Annotations  map[string]string `json:"annotations"`

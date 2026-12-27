@@ -497,7 +497,8 @@ function steps(text) {
 
 const took = (from, to) => { const s = Math.round((new Date(to) - new Date(from)) / 1000); return !from || !to || s < 0 ? "" : s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
 
-const noLog = () => state.cluster ? "No log of this deploy here: it ran on another machine, or its log is no longer kept." : "No deploy log on this machine.";
+// A deploy that was cancelled while it waits leaves no Job and no log of its own.
+const noLog = () => state.cluster ? "No log of this deploy here: it ran on another machine, it was cancelled before it started, or its log is no longer kept." : "No deploy log on this machine.";
 
 async function deployLogs(pane, ns, node, live) {
   const box = el("div", { className: "scroll", tabIndex: 0 }), opened = new Map();
@@ -740,7 +741,7 @@ async function sharedSettings(box) {
     await api("shared", { action: "install", version: wanted });
     await again();
   }) }, el("label", {}, "Version, empty: the newest", version), el("div", { className: "foot" }, el("button", { type: "submit", className: "primary", textContent: "Install" })));
-  const stop = () => dialog("Stop installing the shared infra?", ["Stop", "danger", "Keep going"], async () => { await api("shared", { action: "cancel", job: job.id }); again(); },
+  const stop = () => dialog("Stop installing the shared infra?", ["Stop", "danger", "Keep going"], async () => { await api("shared", { action: "cancel", job: job.id, uid: job.uid }); again(); },
     el("p", { textContent: "Helm finishes what it is doing. Before that, nothing changes." }));
   const going = () => job.cancelled ? `Stopping. Cancelled by ${job.cancelledBy}.` : job.waiting ? `It ${job.waiting}.` : `Installing, by ${job.by}.`;
   const output = el("div", {});
@@ -896,7 +897,7 @@ function destroyDialog(ns, repo) {
 }
 function cancelDialog(ns, job) {
   const removal = job.kind === "destroy";
-  dialog(`Stop ${removal ? "removing" : "deploying"} ${job.repo}?`, ["Stop", "danger", "Keep going"], () => act(ns, { action: "cancel", job: job.id }),
+  dialog(`Stop ${removal ? "removing" : "deploying"} ${job.repo}?`, ["Stop", "danger", "Keep going"], () => act(ns, { action: "cancel", job: job.id, uid: job.uid }),
     el("p", { textContent: removal ? "What it already removed stays removed." : "What it already applied stays." }));
 }
 function deleteDialog(ns) {
@@ -1022,18 +1023,36 @@ async function newDialog() {
   // Asked again: the teams of who is here can have changed since the page was opened.
   if (state.cluster) try { state.me = await api("me"); } catch (e) { return fail(e); }
   const teams = state.cluster && state.me.teams || [];
-  const name = el("input", rule), owner = !state.cluster && el("input", { ...rule, value: localStorage.getItem("owner") || "" });
+  if (state.cluster && !teams.length) return dialog("New environment", false, null,
+    el("p", { className: "why", textContent: "You are in no team, and an environment belongs to one. A global admin makes teams and puts you in one." }),
+    el("p", { className: "soft", textContent: "No credentials are made here: use it through this page." }));
   const team = state.cluster && el("select", { required: true }, teams.map(t => el("option", { value: t, textContent: t })));
-  const none = state.cluster && !teams.length;
   const progress = el("p", { className: "soft", role: "status" });
-  dialog("New environment", !none && ["Create", "primary"], async () => {
-    progress.textContent = "Making it. Waiting for its variables can take a few minutes.";
-    await act(name.value, state.cluster ? { action: "create", team: team.value } : { action: "create", owner: owner.value });
-    if (!state.cluster) localStorage.setItem("owner", owner.value); // the server's page knows who you are
-    go(name.value);
-  }, !none && el("label", {}, "Name", name), owner && el("label", {}, "Owner", owner), teams.length > 0 && el("label", {}, "Team", team), !none && el("p", { className: "soft", textContent: "Lowercase letters, digits and hyphens." }),
-    none && el("p", { className: "why", textContent: "You are in no team, and an environment belongs to one. A global admin makes teams and puts you in one." }),
-    state.cluster && el("p", { className: "soft", textContent: "No credentials are made here: use it through this page." }), progress);
+  const shown = { name: "", ...(!state.cluster && { owner: localStorage.getItem("owner") || "" }) };
+  const form = valueForm({ fields: [{ name: "name", label: "Name" }, ...(state.cluster ? [] : [{ name: "owner", label: "Owner" }])], shown, buttons: [closeButton()],
+    read: async () => shown, // a taken name is a 409 too, and there is nothing present to show beside it
+    below: [team && el("label", {}, "Team", team), el("p", { className: "soft", textContent: "Lowercase letters, digits and hyphens." }),
+      state.cluster && el("p", { className: "soft", textContent: "No credentials are made here: use it through this page." }), progress].filter(Boolean),
+    save: async ({ name, owner }) => {
+      progress.textContent = "Making it. Waiting for its variables can take a few minutes.";
+      try {
+        await act(name, state.cluster ? { action: "create", team: team.value } : { action: "create", owner });
+      } catch (e) {
+        progress.textContent = "";
+        if (e.status === 401) return $("dialog").close(); // the page asks to sign in by now
+        refresh().catch(fail); // it can be there all the same, such as when its variables didn't come
+        if ($("dialog").open && form.node.isConnected) throw e;
+        return fail(e); // closed meanwhile
+      }
+      if (!state.cluster) localStorage.setItem("owner", owner); // the server's page knows who you are
+      go(name);
+      $("dialog").close();
+      await refresh().catch(fail);
+    },
+  });
+  for (const input of form.inputs) Object.assign(input, rule);
+  form.submit.textContent = "Create";
+  formDialog("New environment", form);
 }
 /* Panels slide over the environment, which stays exactly where it is. */
 let opener = null;

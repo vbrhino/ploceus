@@ -44,19 +44,48 @@ func (in inLimit) check() error {
 	if err := in.inTeamName.check(); err != nil {
 		return err
 	}
-	for _, text := range []*string{in.SleepAfter, in.DeleteAfter} {
-		if text != nil && *text == "never" {
-			return Problem{http.StatusBadRequest, "never can't be a limit; name sleepAfter in noLimit, or type none on the page, to have no limit on time"}
-		}
-		// It would read as left out, and take the limit away.
-		if text != nil && *text == "" {
-			return Problem{http.StatusBadRequest, "a limit is a period such as 8h; leave it out for the standard, or name it in noLimit"}
+	for i, text := range []*string{in.SleepAfter, in.DeleteAfter} {
+		if noPeriod(text) {
+			return Problem{http.StatusBadRequest, in.instead(i == 1, *text == "never")}
 		}
 	}
 	if err := in.limits().Check(); err != nil {
 		return Problem{http.StatusBadRequest, err.Error()}
 	}
 	return nil
+}
+
+// noPeriod is a time that is given and limits nothing. An empty one would read as left out, and take the limit away.
+func noPeriod(text *string) bool { return text != nil && (*text == "never" || *text == "") }
+
+// instead says what to do about a time that is no period. The two are one: deleteAfter needs a sleepAfter, and noLimit
+// sleepAfter takes the limit on both away.
+func (in inLimit) instead(deleting, never bool) string {
+	why := "a limit is a period such as 8h; "
+	if never {
+		why = "never can't be a limit; "
+	}
+	if in.SleepAfter != nil && slices.Contains(in.NoLimit, "sleepAfter") {
+		return why + "leave sleepAfter and deleteAfter out: sleepAfter in noLimit already takes both limits away"
+	}
+	if deleting && (in.SleepAfter != nil || slices.Contains(in.NoLimit, "sleepAfter")) {
+		return why + "leave deleteAfter out, or empty on the page, and there is no limit on deleting"
+	}
+	if !deleting && in.DeleteAfter != nil {
+		if !noPeriod(in.DeleteAfter) {
+			why += "give sleepAfter a time, or "
+		}
+		why += "leave deleteAfter out, or empty on the page, and "
+	}
+	switch {
+	case never:
+		return why + "name sleepAfter in noLimit, or type none on the page, to have no limit on time"
+	case deleting:
+		return why + "leave it out for the standard, or name sleepAfter in noLimit, which stands for both times"
+	case in.DeleteAfter != nil:
+		return why + "leave sleepAfter out for the standard, or name it in noLimit"
+	}
+	return why + "leave it out for the standard, or name it in noLimit"
 }
 
 // limitsInput refuses a null, which would read as left out and take that limit away, and writes down what the limits
@@ -76,7 +105,7 @@ func limitsInput(r Route) Route {
 		}
 		for _, value := range []json.RawMessage{given.Environments, given.MemoryGi, given.SleepAfter, given.DeleteAfter, given.NoLimit} {
 			if string(value) == "null" {
-				return c, Problem{http.StatusBadRequest, "a limit can't be null; leave it out for the standard, or name it in noLimit"}
+				return c, Problem{http.StatusBadRequest, "a limit can't be null; leave it out for the standard, or name it in noLimit, where sleepAfter stands for both times"}
 			}
 		}
 		c.what = inWords(to.limits())

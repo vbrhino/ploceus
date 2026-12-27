@@ -31,7 +31,7 @@ The server starts a Job in `ploceus-builds`. Its containers run after another, a
 
 Nothing of a deploy depends on a browser or on the server: the pods run it, and the server reads what is on the Job each time it is asked. The log is that of the containers, after one another. How it ended is in the entry in `ploceus-deploys`, which has the last word.
 
-A cancel is noted on the Job. One that waits is deleted. One that runs is sent `SIGTERM` in the running container, again every five seconds, also in a container that starts after the cancel; the program stops after its step. The server deletes a Job whose step doesn't end.
+A cancel is noted on the Job. One that waits is deleted. One that runs is sent `SIGTERM` in the running container, again every five seconds, also in a container that starts after the cancel; the program stops after its step. The server deletes a Job whose step doesn't end. A page cancels the Job it was shown, by its UID as well as its name: a later Job that got the name of one that is gone is left alone.
 
 | | |
 |---|---|

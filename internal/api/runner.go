@@ -20,7 +20,8 @@ import (
 type Runner interface {
 	Jobs(context.Context) ([]Job, error) // those that go on, and the last ones that ended
 	JobLog(ctx context.Context, id string, from int) (JobLog, error)
-	Cancel(ctx context.Context, ns, id string, by Person) error
+	// Cancel ends one that goes on. uid is that of the Job the page has for id, empty when it doesn't know.
+	Cancel(ctx context.Context, ns, id, uid string, by Person) error
 	DeployLog(ctx context.Context, ns, repo string) (string, error) // of the last deploy; empty when there is none
 }
 
@@ -39,7 +40,9 @@ func (r onLaptop) JobLog(_ context.Context, id string, from int) (JobLog, error)
 	return r.l.JobLog(id, from)
 }
 
-func (r onLaptop) Cancel(_ context.Context, ns, id string, _ Person) error { return r.l.Cancel(ns, id) }
+func (r onLaptop) Cancel(_ context.Context, ns, id, _ string, _ Person) error {
+	return r.l.Cancel(ns, id)
+}
 
 func (r onLaptop) DeployLog(_ context.Context, ns, repo string) (string, error) {
 	return r.l.DeployLog(ns, repo), nil
@@ -91,7 +94,7 @@ func (r inJobs) Jobs(ctx context.Context) ([]Job, error) {
 		if at, err := time.Parse(time.RFC3339, started); err == nil {
 			started = at.Add(-5 * time.Second).Format(time.RFC3339)
 		}
-		list = append(list, Job{ID: j.ID, Repo: j.Repo, NS: j.NS, Kind: j.Kind, Running: j.Running, Failed: j.Failed, Started: started,
+		list = append(list, Job{ID: j.ID, UID: j.UID, Repo: j.Repo, NS: j.NS, Kind: j.Kind, Running: j.Running, Failed: j.Failed, Started: started,
 			Began: j.Kind == jobs.Deploy, By: j.By, Waiting: j.Waiting, Cancelled: j.Cancelled, CancelledBy: j.CancelledBy, Reason: j.Reason})
 	}
 	return list, err
@@ -203,7 +206,7 @@ func (r inJobs) JobLog(ctx context.Context, id string, from int) (JobLog, error)
 	return log, nil
 }
 
-func (r inJobs) Cancel(ctx context.Context, ns, id string, by Person) error {
+func (r inJobs) Cancel(ctx context.Context, ns, id, uid string, by Person) error {
 	if !jobName.MatchString(id) {
 		return noJob("of that name")
 	}
@@ -228,7 +231,7 @@ func (r inJobs) Cancel(ctx context.Context, ns, id string, by Person) error {
 	if err := mayHave(ctx, n, id); err != nil {
 		return err
 	}
-	return conflict(jobs.Cancel(k, j, by.Login, by.Key != ""))
+	return conflict(jobs.Cancel(k, j, by.Login, by.Key != "", uid))
 }
 
 func (r inJobs) DeployLog(ctx context.Context, ns, repo string) (string, error) {

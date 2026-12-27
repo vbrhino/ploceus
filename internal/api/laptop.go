@@ -38,6 +38,7 @@ type Local struct {
 // Job is one deploy or removal, without its output.
 type Job struct {
 	ID      string `json:"id"`
+	UID     string `json:"uid,omitempty" doc:"of this Job, on the server; send it back with a cancel"`
 	Repo    string `json:"repo"`
 	NS      string `json:"ns"`
 	Kind    string `json:"kind" enum:"deploy,destroy"`

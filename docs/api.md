@@ -43,7 +43,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/policy` | `set` | body `sleepAfter`, `deleteAfter`, `warning`, `shown` (object) | empty object | changes, global admin | Set the policy, all three values. 409 when it isn't the one that was shown, and on another value for a managed time |
 | `GET /api/shared` |  |  | [SharedInfra](#sharedinfra) | global admin | The shared infra: the version that is installed, and its components |
 | `POST /api/shared` | `install` | body `version` (may be left out) | [Started](#started) | changes, global admin | Install or upgrade the shared infra in a Job, one at a time; the chart and its values are those of the settings. Answers with the job |
-| `POST /api/shared` | `cancel` | body `job` | [sharedCancelled](#sharedcancelled) | changes, global admin | Stop the install of the shared infra: before Helm nothing changes, while Helm works it finishes |
+| `POST /api/shared` | `cancel` | body `job`, `uid` (may be left out) | [sharedCancelled](#sharedcancelled) | changes, global admin | Stop the install of the shared infra: before Helm nothing changes, while Helm works it finishes |
 | `GET /api/catalog` |  |  | list of [Item](#item) | each | Repositories that can be deployed |
 | `GET /api/branches` |  | query `repo` | list of string | laptop, each | Branches of a repository |
 | `GET /api/environments` |  |  | list of [Listed](#listed) | each | The environments that you may see |
@@ -63,7 +63,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/environments/{ns}` | `disconnect` | path `ns` | empty object | changes, laptop, shared with them | Take its services off localhost again |
 | `POST /api/environments/{ns}` | `deploy` | path `ns`; body `repo`, `ref` (may be left out) | [Started](#started) | changes, shared with them | Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job |
 | `POST /api/environments/{ns}` | `destroy` | path `ns`; body `repo`, `confirm` | [Started](#started) | changes, shared with them | Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job |
-| `POST /api/environments/{ns}` | `cancel` | path `ns`; body `job` | empty object | changes, shared with them | Stop a deploy or a removal that runs, after the step it is in, or one that waits |
+| `POST /api/environments/{ns}` | `cancel` | path `ns`; body `job`, `uid` (may be left out) | empty object | changes, shared with them | Stop a deploy or a removal that runs, after the step it is in, or one that waits |
 | `POST /api/environments/{ns}` | `delete` | path `ns`; body `confirm` | [Output](#output) | changes, owner | Delete the environment; confirm repeats its name |
 | `POST /api/environments/{ns}` | `clean` | path `ns`; body `confirm` | [Output](#output) | changes, owner | Stop everything in it and end all its keys, so that it can be opened anew; volumes stay. confirm repeats its name |
 | `POST /api/environments/{ns}` | `give` | path `ns`; body `confirm`, `person`, `login`, `team` | [Output](#output) | changes, global admin | Clean up an environment and give it to a person and a team of theirs; volumes stay. confirm repeats its name |
@@ -311,6 +311,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | Field | Type | |
 |---|---|---|
 | `id` | string |  |
+| `uid` | string | may be left out; of this Job, on the server; send it back with a cancel |
 | `repo` | string |  |
 | `ns` | string |  |
 | `kind` | string | one of deploy, destroy |

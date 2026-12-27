@@ -228,3 +228,59 @@ func TestAnEmptyLimitTakesNothingAway(t *testing.T) {
 		}
 	}
 }
+
+// Catches: a refusal of a limit on time that advises what takes the other limit away too, or names a time that wasn't
+// given, or whose advice is refused as well.
+func TestARefusedLimitOnTimeSaysWhatWorks(t *testing.T) {
+	text := func(s string) *string { return &s }
+	const none, leave = "name sleepAfter in noLimit, or type none on the page", "leave deleteAfter out"
+	const both = "leave sleepAfter and deleteAfter out: sleepAfter in noLimit already takes both limits away"
+	noLimit := []string{"sleepAfter"}
+	// What somebody does who follows the advice: one for each way that it names.
+	without := func(in inLimit) inLimit { in.DeleteAfter = nil; return in }
+	nothing := func(in inLimit) inLimit { in.SleepAfter, in.DeleteAfter, in.NoLimit = nil, nil, noLimit; return in }
+	standard := func(in inLimit) inLimit { in.SleepAfter = nil; return in }
+	noTimes := func(in inLimit) inLimit { in.SleepAfter, in.DeleteAfter = nil, nil; return in }
+	noNone := func(in inLimit) inLimit { in.NoLimit = nil; return in }
+	aTime := func(in inLimit) inLimit { in.SleepAfter, in.NoLimit = text("8h"), nil; return in }
+	type advised = []func(inLimit) inLimit
+	for _, c := range []struct {
+		name   string
+		in     inLimit
+		want   string
+		follow advised
+	}{
+		{"never to delete", inLimit{SleepAfter: text("8h"), DeleteAfter: text("never")}, "never can't be a limit; " + leave, advised{without}},
+		{"empty to delete", inLimit{SleepAfter: text("8h"), DeleteAfter: text("")}, "a period such as 8h; " + leave, advised{without}},
+		{"never to delete, none to sleep", inLimit{DeleteAfter: text("never"), NoLimit: noLimit}, leave, advised{without}},
+		{"never to sleep", inLimit{SleepAfter: text("never")}, "never can't be a limit; " + none, advised{nothing}},
+		{"never to both", inLimit{SleepAfter: text("never"), DeleteAfter: text("never")}, none, advised{nothing}},
+		{"never to delete alone", inLimit{DeleteAfter: text("never")}, none, advised{nothing}},
+		{"empty to sleep", inLimit{SleepAfter: text("")}, "a limit is a period such as 8h; leave it out for the standard, or name it in noLimit", advised{standard, nothing}},
+		{"never to sleep beside delete after", inLimit{SleepAfter: text("never"), DeleteAfter: text("3d")},
+			"give sleepAfter a time, or leave deleteAfter out, or empty on the page, and " + none, advised{aTime, nothing}},
+		{"empty to sleep beside delete after", inLimit{SleepAfter: text(""), DeleteAfter: text("3d")},
+			"give sleepAfter a time, or leave deleteAfter out, or empty on the page, and leave sleepAfter out for the standard", advised{aTime, noTimes, nothing}},
+		{"empty to both", inLimit{SleepAfter: text(""), DeleteAfter: text("")},
+			"a period such as 8h; leave deleteAfter out, or empty on the page, and leave sleepAfter out", advised{noTimes, nothing}},
+		{"never to sleep, none to sleep", inLimit{SleepAfter: text("never"), NoLimit: noLimit}, both, advised{noTimes}},
+		{"never to sleep beside delete after, none to sleep", inLimit{SleepAfter: text("never"), DeleteAfter: text("3d"), NoLimit: noLimit}, both, advised{noTimes}},
+		{"empty to sleep beside delete after, none to sleep", inLimit{SleepAfter: text(""), DeleteAfter: text("3d"), NoLimit: noLimit}, both, advised{noTimes}},
+		{"never to delete beside sleep after, none to sleep", inLimit{SleepAfter: text("8h"), DeleteAfter: text("never"), NoLimit: noLimit}, both, advised{noTimes}},
+		{"empty to delete alone", inLimit{DeleteAfter: text("")}, "leave it out for the standard, or name sleepAfter in noLimit", advised{without, nothing}},
+		{"none beside delete after", inLimit{DeleteAfter: text("3d"), NoLimit: noLimit},
+			"deleteAfter has a value, and sleepAfter in noLimit, or none for it on the page, stands for both times; leave deleteAfter out, or give sleepAfter a time instead", advised{without, aTime}},
+		{"none beside sleep after", inLimit{SleepAfter: text("8h"), NoLimit: noLimit}, "sleepAfter has a value, ", advised{noTimes, noNone}},
+		{"none beside both", inLimit{SleepAfter: text("8h"), DeleteAfter: text("3d"), NoLimit: noLimit}, "sleepAfter and deleteAfter have a value, ", advised{noTimes, noNone}},
+	} {
+		c.in.Team = "blue"
+		if err := c.in.check(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		for i, follow := range c.follow {
+			if err := follow(c.in).check(); err != nil {
+				t.Errorf("%s, way %d as advised: %v", c.name, i+1, err)
+			}
+		}
+	}
+}

@@ -178,7 +178,7 @@ func TestACancelOfAWaitingSharedInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.calls()
-	if err := Cancel(admin(), j, "bea", true); err != nil {
+	if err := Cancel(admin(), j, "bea", true, ""); err != nil {
 		t.Fatal(err)
 	}
 	if made := c.calls(); strings.Contains(made, "configmap") || len(c.names("Job", Namespace)) != 0 {

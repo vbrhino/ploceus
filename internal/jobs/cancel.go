@@ -36,8 +36,12 @@ func (j Job) reason() string {
 
 // Cancel ends a Job gently: its program gets the signal of Ctrl-C, and ends after its step, with the lock released. One
 // that waits is deleted, as nothing of it ran. Who cancelled is noted on the Job first: tend finishes what stops here.
-// checked says that by is a name that somebody signed in with.
-func Cancel(k kube.Cluster, j Job, by string, checked bool) error {
+// checked says that by is a name that somebody signed in with. uid is the UID of the Job that the caller was shown, so
+// that a later one that got its name is left alone; empty when they don't know it, and then the name alone says which.
+func Cancel(k kube.Cluster, j Job, by string, checked bool, uid string) error {
+	if uid != "" && j.Metadata.UID != uid {
+		return refused("it already ended")
+	}
 	j, err := note(k, j, by, checked)
 	if err != nil {
 		return err

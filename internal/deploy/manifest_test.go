@@ -25,11 +25,19 @@ func TestManifest(t *testing.T) {
 	if m := read("infra: {needs: []}"); m.infra == nil || len(m.infra.Needs) != 0 || len(m.issues) > 0 {
 		t.Errorf("empty needs must be an explicit choice, got %+v %v", m.infra, m.issues)
 	}
+	for _, text := range []string{"infra: {needs: [a], version: 1.4.0-rc1}", "infra: {needs: [a], version: '>=1.2 <2 || 3.x'}"} {
+		if m := read(text); len(m.issues) > 0 {
+			t.Errorf("a version with a dash inside must stand, got %v", m.issues)
+		}
+	}
 	for text, want := range map[string]string{
 		"infra: {version: 1.0.0}":             "infra has no needs",
 		"infra: {needs: [a], extra: 1}":       "extra",
 		"infra: {needs: [a], version: 'x;y'}": "invalid infra version",
-		"external: {}":                        `"external" is not supported`,
+		// Catches: a version that starts with a dash, which fails later with an unclear error.
+		"infra: {needs: [a], version: '-h'}":           "invalid infra version",
+		"infra: {needs: [a], version: '--wait=false'}": "invalid infra version",
+		"external: {}": `"external" is not supported`,
 		// Catches: a repository that tells the builder which frontend to run or which cache folders to open.
 		"build: {a: {args: [BUILDKIT_SYNTAX=x]}}": "BUILDKIT_SYNTAX can't be set",
 		// Catches: an argument without a value, which buildx fills from its own environment: the login of the registry.

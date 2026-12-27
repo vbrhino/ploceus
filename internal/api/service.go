@@ -307,6 +307,8 @@ func (in inDelete) check() error {
 type inCancel struct {
 	inEnvironment
 	Job string `json:"job" audit:"what"`
+	// UID is the UID of the Job that the caller was shown; without it the name alone says which one.
+	UID string `json:"uid,omitempty"`
 }
 
 type inJob struct {
@@ -408,7 +410,11 @@ func (s *Service) environments(ctx context.Context, _ None) ([]Listed, error) {
 		if err != nil {
 			return nil, err
 		}
-		list, err := view.Environments(k)
+		read := view.Environments
+		if s.Laptop == nil {
+			read = view.ServerEnvironments
+		}
+		list, err := read(k)
 		// What went wrong with single ones names environments of others: on the server it goes to the output.
 		if err != nil && list != nil && s.Laptop == nil {
 			fmt.Fprintln(os.Stderr, "not every environment can be read:", err)
@@ -572,7 +578,7 @@ func (s *Service) deployLog(ctx context.Context, in inDeployLog) (Output, error)
 
 func (s *Service) cancel(ctx context.Context, in inCancel) (Empty, error) {
 	a, _ := ctx.Value(askedKey{}).(asked)
-	return Empty{}, s.runner().Cancel(ctx, in.NS, in.Job, a.who)
+	return Empty{}, s.runner().Cancel(ctx, in.NS, in.Job, in.UID, a.who)
 }
 
 // output runs what a command does and keeps what it prints, also in front of its error.

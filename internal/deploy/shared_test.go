@@ -164,8 +164,35 @@ func TestAVersionThatIsNoneIsNotHandedToHelm(t *testing.T) {
 			t.Errorf("%s: %v %q", version, err, why)
 		}
 	}
-	for _, version := range []string{"", "1.4.0", ">=1.2 <2 || 3.x", strings.Repeat("1", 100)} {
+	for _, version := range []string{"", "1.4.0", "1.4.0-rc1", ">=1.2 <2 || 3.x", strings.Repeat("1", 100)} {
 		if err := CheckVersion(version); err != nil {
+			t.Errorf("%s: %v", version, err)
+		}
+	}
+}
+
+// Catches: "ploceus shared install --version -h", which fails later with an unclear error instead of a refusal.
+func TestSharedInstallRefusesAVersionWithADashInFront(t *testing.T) {
+	f := sharing(t)
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	t.Setenv("PLOCEUS_HOME", t.TempDir())
+	var said bytes.Buffer
+	// Refused at once: there is no key of an admin yet.
+	if err := InstallShared(&said, "-h"); err == nil || !strings.Contains(err.Error(), "invalid version") {
+		t.Errorf("without a key: %v", err)
+	}
+	// A laptop runs Helm in a container.
+	f.script(t, "docker", `case "$*" in *"show chart"*) cat "`+f.path("chart")+`";; *upgrade*) touch "`+f.path("upgrades")+`";; esac`)
+	if err := os.WriteFile(config.Home()+"/admin.yaml", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"-h", "-1.4.0"} {
+		if err := InstallShared(&said, version); err == nil || !strings.Contains(err.Error(), "invalid version") || f.flagged("upgrades") {
+			t.Errorf("%s: %v", version, err)
+		}
+	}
+	for _, version := range []string{"1.4.0-rc1", ">=1.2 <2 || 3.x"} {
+		if err := InstallShared(&said, version); err != nil || !f.flagged("upgrades") {
 			t.Errorf("%s: %v", version, err)
 		}
 	}

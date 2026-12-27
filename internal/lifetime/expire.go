@@ -156,7 +156,14 @@ const (
 	lastWhy      = "the time of its last use can't be read"
 	announcedWhy = "the time of its announced deletion can't be read"
 	fixedWhy     = "its record of use can't be changed"
-	timesWhy     = "its own times can't be read; a cluster admin sets them again"
+	timesWhy     = "its own times can't be read"
+)
+
+// The way out of unreadable times, which is the one of the place that shows it: on the page an admin of the team or a
+// global admin sets them again, which writes those annotations anew; from a laptop only a cluster admin reaches them.
+const (
+	timesOnServer = "an admin of the team or a global admin sets them again under Times"
+	timesOnLaptop = "a cluster admin corrects or removes the annotations " + kube.SleepAnnotation + " and " + kube.DeleteAnnotation
 )
 
 // Outlook is what the janitor will do about deleting one environment.
@@ -170,6 +177,18 @@ type Outlook struct {
 	// Goes is when the janitor deletes it if nobody uses it from now on, announced or not; zero when it can't be told or
 	// never happens.
 	Goes time.Time
+}
+
+// WayOut says who ends what Stays tells, where that is shown. Only the times depend on the place: the rest ends with use,
+// which every surface has its own word for.
+func (o Outlook) WayOut(onServer bool) string {
+	if o.Stays != timesWhy {
+		return ""
+	}
+	if onServer {
+		return timesOnServer
+	}
+	return timesOnLaptop
 }
 
 // outlook judges one environment by the same reading as next. A nil record is one that isn't there.

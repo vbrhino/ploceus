@@ -33,6 +33,7 @@ func (in inSharedInstall) check() error {
 
 type inSharedCancel struct {
 	Job string `json:"job" audit:"what"`
+	UID string `json:"uid,omitempty"` // the UID of the Job that the caller was shown; empty when they don't know it
 }
 
 // sharedCancelled is an empty answer that tells the audit log which version was cancelled.
@@ -125,7 +126,7 @@ func (s *Service) cancelShared(ctx context.Context, in inSharedCancel) (sharedCa
 	}
 	a, _ := ctx.Value(askedKey{}).(asked)
 	done.version = "shared infra " + theVersion(j.Version())
-	return done, conflict(jobs.Cancel(k, j, a.who.Login, a.who.Key != ""))
+	return done, conflict(jobs.Cancel(k, j, a.who.Login, a.who.Key != "", in.UID))
 }
 
 // conflict says of why jobs refused that asking again won't help.

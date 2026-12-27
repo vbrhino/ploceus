@@ -502,6 +502,7 @@ kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-e
 - Making one that exists finishes it for the same person and the same team, also after a new name at the provider. Anybody else is refused, also with the same name, and a global admin too. Person, team and times don't change by it.
 - One that was made by `ploceus env create`, or before environments had a person, belongs to nobody. On the server only global admins see and change it, and it doesn't make it again: a cluster admin does.
 - Of two who make the same name at once, one gets it.
+- A refusal says why in the dialog, and what you typed stays there for the next try.
 - No new environment has a name that ends on a dash and the name of another one, or the reverse: beside `b` there is no `a-b`, since a host ending on `-a-b.<domain>` ends on `-b.<domain>` too. `ab` beside `b` is fine. `ploceus env create` names the other one; the server only says to pick another name. One that exists is never refused for its name. A cluster admin and the server at the very same moment can still make such a pair; [the list](#install-with-the-chart) finds it.
 
 **Sharing.** The owner of an environment, or an admin of its team, lets somebody else of that team change it: "Share" in the menu of the environment, then choose them. "Take back" ends that.
@@ -696,6 +697,7 @@ The two times are one: a team with a time of its own, or `none` for sleep after,
 - "Teams" shows what each team has, and names the limits "From the values of the chart". Look there before an upgrade: every team without a limit of its own gets the new one.
 - A new standard reaches existing teams. That of memory goes into every environment of such a team, ten at a time, and a pod above it is refused at the next wake or deploy. One of time marks environments that are kept, or have longer times, as above the limit, and deletes and stops nothing.
 - A standard that the server can't read, or that is wrong, never counts as none: a team that would get anything from it gets nothing new and keeps what it has, its memory included. A team that decides that limit itself isn't touched. The refusal and "Teams" say which value, such as `teamLimits.memoryGi`: correct it in the values and upgrade. `ploceus people` names it too. Nobody is kept from signing in, or from being blocked.
+- A wrong `team-…` key that somebody put in the ConfigMap `ploceus-defaults` by hand, and that the values don't give, stays after an upgrade, because Helm leaves alone what it didn't write: take it out of the ConfigMap in `ploceus-system`.
 
 ### Limit on memory
 
@@ -1030,7 +1032,7 @@ When nobody can tell how long an environment has been unused, it is never delete
 | it has no record of its last use (the ConfigMap `ploceus-activity`), or that record or the date of its deletion can't be read | "Extend", or `ploceus env extend demo` |
 | its last use is more than an hour ahead of the clock | the same; the next use ends it too, and so does time catching up |
 | its record of use can't be changed (`immutable`), and no deletion is announced | the same: the record is made anew |
-| its own times can't be read | on the server, [setting its times](#other-times) replaces them; else a cluster admin corrects or removes the annotations `ploceus.dev/sleep-after` and `ploceus.dev/delete-after` of the Namespace |
+| its own times can't be read | on the server, an admin of the team or a global admin [sets them again](#other-times) under "Times"; else a cluster admin corrects or removes the annotations `ploceus.dev/sleep-after` and `ploceus.dev/delete-after` of the Namespace |
 
 "Extend" is for who may change the environment. From a laptop it does what the credentials there allow, and says so when that isn't enough. Who sets the clock of a machine more than an hour ahead sees its environments as can't expire until the next use.
 

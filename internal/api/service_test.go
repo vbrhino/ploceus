@@ -48,6 +48,35 @@ func TestListAndUIShowAnAnnouncedDeletion(t *testing.T) {
 	}
 }
 
+// Catches: a page that sends a team admin to a cluster admin for times they may set again themselves under Times, and a
+// laptop sent to that page it isn't on.
+func TestTheWayOutOfUnreadableTimesFitsWhereItIsShown(t *testing.T) {
+	n := kubetest.Aged(nil, map[string]string{kube.DeleteAnnotation: "yesterday"})
+	kubetest.Expiring(t, n, "true", map[string]string{"last": kubetest.Stamp(time.Now().Add(-16 * kubetest.Day))})
+	var out strings.Builder
+	if err := lifetime.List(&out); err != nil || !strings.Contains(out.String(), "can't expire: its own times can't be read; a cluster admin corrects or removes the annotations "+
+		kube.SleepAnnotation+" and "+kube.DeleteAnnotation) {
+		t.Errorf("err %v, list %q", err, out.String())
+	}
+	for where, c := range map[string]struct {
+		s    *Service
+		want string
+	}{
+		"the page of the server": {signed(&Service{}), "an admin of the team or a global admin sets them again under Times"},
+		"the page of a laptop": {&Service{Laptop: &laptop{}},
+			"a cluster admin corrects or removes the annotations " + kube.SleepAnnotation + " and " + kube.DeleteAnnotation},
+	} {
+		res := ask(c.s, "GET", "/api/environments", "")
+		var got []view.Summary
+		if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || len(got) != 1 {
+			t.Fatalf("%s: %v %s", where, err, res.Body)
+		}
+		if got[0].CantExpire != "its own times can't be read; "+c.want {
+			t.Errorf("%s: can't expire %q", where, got[0].CantExpire)
+		}
+	}
+}
+
 // The view is filled object by object; what one of them adds must still be there when all are read.
 func TestAnEnvironmentViewJoinsWhatItsObjectsSay(t *testing.T) {
 	dir := t.TempDir()

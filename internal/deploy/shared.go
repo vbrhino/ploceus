@@ -114,19 +114,19 @@ func applyAliases(k kube.Cluster, services []string) error {
 
 // InstallShared is for whoever runs the cluster: it installs everything the chart marks as shareable, once.
 func InstallShared(out io.Writer, version string) error {
+	if !versionOK(version) {
+		return fmt.Errorf("invalid version %q; give one such as 1.4.0, or leave it out for the newest", version)
+	}
 	k, err := kube.Admin()
 	if err != nil {
 		return err
-	}
-	if !versionRule.MatchString(version) {
-		return fmt.Errorf("invalid version %q", version)
 	}
 	return installShared(out, k.In(kube.SharedNS), version, nil)
 }
 
 // CheckVersion is for a version that the page names. It becomes an argument of Helm.
 func CheckVersion(version string) error {
-	if len(version) > 100 || strings.HasPrefix(version, "-") || !versionRule.MatchString(version) {
+	if len(version) > 100 || !versionOK(version) {
 		return errors.New("invalid version; give one such as 1.4.0, or nothing for the newest")
 	}
 	return nil

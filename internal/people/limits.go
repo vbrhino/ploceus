@@ -217,9 +217,20 @@ func (l Limits) Check() error {
 		if !slices.Contains(noLimitNames, name) {
 			return fmt.Errorf("noLimit takes %s, not %q", strings.Join(noLimitNames, ", "), name)
 		}
-		if l.has(name) {
+		if !l.has(name) {
+			continue
+		}
+		if name != sleepAfter {
 			return fmt.Errorf("%s has a value and is in noLimit; give one of the two", name)
 		}
+		has, do := sleepAfter+" has", "give one of the two"
+		switch {
+		case l.SleepAfter == "": // deleteAfter alone is refused too
+			has, do = deleteAfter+" has", "leave deleteAfter out, or give sleepAfter a time instead"
+		case l.DeleteAfter != "":
+			has = sleepAfter + " and " + deleteAfter + " have"
+		}
+		return fmt.Errorf("%s a value, and sleepAfter in noLimit, or none for it on the page, stands for both times; %s", has, do)
 	}
 	l.NoLimit, l.FromValues, l.Why = nil, nil, ""
 	raw, err := json.Marshal(l)

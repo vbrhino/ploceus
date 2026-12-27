@@ -24,12 +24,12 @@ var containers = []string{"fetch", "tools", "build", "deploy"}
 
 // State is a Job as the page shows it.
 type State struct {
-	ID, Repo, NS, Kind, By, Started string
-	Waiting                         string // why it hasn't started
-	Reason                          string // why a removal failed: a deploy has that in its entry
-	Running, Failed                 bool
-	Cancelled                       bool
-	CancelledBy                     string
+	ID, UID, Repo, NS, Kind, By, Started string
+	Waiting                              string // why it hasn't started
+	Reason                               string // why a removal failed: a deploy has that in its entry
+	Running, Failed                      bool
+	Cancelled                            bool
+	CancelledBy                          string
 }
 
 // States are the Jobs of the environments there are, and those of the shared infra, the oldest first.
@@ -54,7 +54,7 @@ func States(k kube.Cluster, envs []kube.Namespace) ([]State, error) {
 		}
 		p := podOf(j, pods)
 		ended, _ := j.ended()
-		s := State{ID: j.Metadata.Name, Repo: j.repo(), NS: n.Metadata.Name, Kind: j.kind(), By: j.Metadata.Annotations[byNote],
+		s := State{ID: j.Metadata.Name, UID: j.Metadata.UID, Repo: j.repo(), NS: n.Metadata.Name, Kind: j.kind(), By: j.Metadata.Annotations[byNote],
 			Started: j.Metadata.Annotations[startedNote], Running: ended == "", Failed: ended == "Failed", Waiting: waitsFor(j, all, p)}
 		if j.cancelledBy() != "" && ended != "Complete" {
 			s.Cancelled, s.CancelledBy, s.Waiting = true, j.cancelledBy(), ""
