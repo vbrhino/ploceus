@@ -257,3 +257,128 @@ func TestWhatCantBeReadIsSaid(t *testing.T) {
 		t.Errorf("%v %v", r.ReposUnread, r.Infra.Unread)
 	}
 }
+
+// Catches: "nothing differs" said while one environment's repositories or infra can't be read, or while only its
+// version, only what runs centrally or only the fact that infra can't be read stands apart.
+func TestWhatIsEnoughToTell(t *testing.T) {
+	env := func(name string, repos map[string]Side, infra *kube.Applied) Environment {
+		return Environment{Name: name, repos: repos, infra: infra}
+	}
+	applied := func(version string, components, shared []string) *kube.Applied {
+		return &kube.Applied{Version: version, Components: components, Shared: shared}
+	}
+	alike := func(name string) Environment {
+		return env(name, map[string]Side{}, applied("1.0.0", []string{"redis"}, nil))
+	}
+	if r := Of(alike("demo"), alike("test")); r.Differs() {
+		t.Errorf("two alike environments differ: %+v", r)
+	}
+	noRepos := alike("demo")
+	noRepos.repos = nil
+	for _, c := range []struct {
+		a, b Environment
+		why  string
+	}{
+		{noRepos, alike("test"), "repositories can't be read"},
+		{env("demo", map[string]Side{}, nil), alike("test"), "infra can't be read"},
+		{env("demo", map[string]Side{}, applied("1.0.0", []string{"redis"}, nil)),
+			env("test", map[string]Side{}, applied("1.1.0", []string{"redis"}, nil)), "only the version differs"},
+		{env("demo", map[string]Side{}, applied("1.0.0", []string{"redis"}, []string{"mail"})),
+			env("test", map[string]Side{}, applied("1.0.0", []string{"redis", "mail"}, nil)), "only what runs centrally differs"},
+	} {
+		if !Of(c.a, c.b).Differs() {
+			t.Errorf("%s: nothing to tell", c.why)
+		}
+	}
+}
+
+// Catches: repositories compared although one environment's can't be read, and a repository without a commit taken to
+// say what runs.
+func TestRepositoriesThatDontSay(t *testing.T) {
+	both := map[string]Side{"web": {Deployed: true, Commit: "c1", Ref: "main"}, "fresh": {Deployed: true, Ref: "main"}}
+	if r := Of(Environment{Name: "demo"}, Environment{Name: "test", repos: both}); len(r.Repos) > 0 ||
+		!slices.Equal(r.ReposUnread, []string{"demo"}) {
+		t.Errorf("%v %v", r.Repos, r.ReposUnread)
+	}
+	r := Of(Environment{Name: "demo", repos: both}, Environment{Name: "test", repos: both})
+	if r.SameRepos != 1 || len(r.Repos) != 1 || r.Repos[0].Name != "fresh" {
+		t.Errorf("%d same, %v", r.SameRepos, r.Repos)
+	}
+}
+
+// Catches: a variable of a source that couldn't be read named as if it came from there, although the prefix of that
+// source excludes it.
+func TestHiddenSourcesCoverOnlyWhatTheyPrefix(t *testing.T) {
+	a := Environment{Name: "demo", workloads: map[string]map[string]container{
+		"deployment/web": {"app": container{set: map[string]value{"ONLY": {text: "x"}}}}}}
+	b := Environment{Name: "test", workloads: map[string]map[string]container{
+		"deployment/web": {"app": container{hidden: []hidden{{"Secret s", "P_", "can't be read"}}}}}}
+	got := says(Of(a, b))
+	want := []string{"all from Secret s can't be read in test", "ONLY only in demo"}
+	if !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+}
+
+// Catches: an empty reply of kubectl taken for a failure, a source that can't be read said of variables outside its
+// prefix, and a kind of reference that compare doesn't know passed over in silence.
+func TestAnEmptyReplyAndAnUnreadSource(t *testing.T) {
+	env := []m{lit("OWN", "x"), {"name": "WEIRD", "valueFrom": m{"nodeFieldRef": m{"fieldPath": "status.podIP"}}}}
+	workloads := list(deployment("web", app(env,
+		m{"configMapRef": m{"name": "first"}}, m{"prefix": "P_", "secretRef": m{"name": "s"}})))
+	a, b := read(t, map[string]string{
+		"demo.records": records(nil, nil, nil), "test.records": records(nil, nil, nil),
+		"demo.workloads": workloads, "test.workloads": workloads,
+		"demo.configmaps": list(obj("first", map[string]string{"FOO": "1", "P_BAR": "2"})),
+		"test.configmaps": list(obj("first", map[string]string{"FOO": "1", "P_BAR": "2"})),
+		"demo.secrets":    "", // the Secret isn't there: kubectl answers with nothing
+	})
+	r := Of(a, b)
+	want := []string{"all from Secret s can't be read in test", "P_BAR can't be read in test",
+		"WEIRD can't be read in demo", "WEIRD can't be read in test"}
+	if got := says(r); !slices.Equal(got, want) || r.SameVariables != 2 {
+		t.Errorf("%d same, %q", r.SameVariables, got)
+	}
+}
+
+// Catches: a deploy record that can't be read taken for a repository that says what runs.
+func TestADeployRecordThatCantBeRead(t *testing.T) {
+	repos := map[string]string{"quiet": `{"commit":"c1","ref":"main"}`}
+	attempts := map[string]string{"quiet": "not json"}
+	files := map[string]string{"demo.workloads": list(), "test.workloads": list()}
+	for _, ns := range []string{"demo", "test"} {
+		files[ns+".records"] = records(repos, attempts, nil)
+	}
+	a, b := read(t, files)
+	r := Of(a, b)
+	if r.SameRepos != 0 || len(r.Repos) != 1 || r.Repos[0].Name != "quiet" || r.Repos[0].A.Last != "unreadable" {
+		t.Errorf("%d same, %v", r.SameRepos, r.Repos)
+	}
+}
+
+// Catches: a dev workload of one environment told as a workload only it has.
+func TestDevWorkloadsAreNotCompared(t *testing.T) {
+	web := deployment("web", app(nil))
+	dev := deployment("api", app(nil))
+	dev["metadata"].(m)["labels"] = m{kube.DevLabel: "web"}
+	a, b := read(t, map[string]string{
+		"demo.records": records(nil, nil, nil), "test.records": records(nil, nil, nil),
+		"demo.workloads": list(web, dev), "test.workloads": list(web),
+	})
+	if r := Of(a, b); r.Differs() || len(r.Alone) > 0 {
+		t.Errorf("%+v", r.Alone)
+	}
+}
+
+// Catches: a host that is no generated host of its own environment neutralized, which hides a real difference.
+func TestOnlyGeneratedHostsAreNeutralized(t *testing.T) {
+	config.Domain = "ploceus.localhost"
+	files := map[string]string{"demo.records": records(nil, nil, nil), "test.records": records(nil, nil, nil)}
+	for _, ns := range []string{"demo", "test"} {
+		files[ns+".workloads"] = list(deployment("web", app([]m{lit("URL", "http://a.hello-"+ns+".ploceus.localhost/")})))
+	}
+	a, b := read(t, files)
+	if got := says(Of(a, b)); !slices.Equal(got, []string{"URL differs"}) {
+		t.Errorf("%q", got)
+	}
+}

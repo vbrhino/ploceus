@@ -12,7 +12,7 @@ From a tool for one developer to a platform that a whole organisation shares. No
 
 | Stage | Result | For whom |
 |:---|:---|:---|
-| **Today** | Environments that sleep, wake in a queue and clean up; a service on your laptop; failures that explain themselves; an MCP server. A server in the cluster that deploys, with sign-in, approval, teams and roles, and an audit log | Developers on one local cluster, and coding agents on a laptop. Signing in works with a stand-in for GitHub |
+| **Today** | Environments that sleep, wake in a queue and clean up; a service on your laptop; failures that explain themselves; an MCP server. A server in the cluster that deploys, with sign-in, approval, teams and roles, and an audit log | Developers on one local cluster, and coding agents on a laptop. Signing in works with GitHub, and with OpenID Connect against a stand-in |
 | **1. Solid ground** (done) | Code with clear borders, no needless waiting, failures that explain themselves, and an MCP server that agents work with fluently | Contributors, and coding agents on a laptop |
 | **2. In the cluster** (partly) | One installation with one address, on any cluster | A small team that trusts each other |
 | **3. Login, teams and admins** (partly) | Everybody signs in, is approved, and can do only what the role allows | An organisation with several teams |
@@ -144,7 +144,7 @@ sign in with GitHub ──► waiting ──► approved ──► member of a t
 | Step | What | Needs | Now |
 |:---|:---|:---|:---|
 | 3.1.1 | People as objects in the cluster; the first global admin is named at installation | 2.1.3 | ✓ |
-| 3.1.2 | Sign in with any GitHub account, without access to its repositories | 3.1.1 | ◐ Works with a stand-in, and the local cluster has the address for a real app; not tried with GitHub itself |
+| 3.1.2 | Sign in with any GitHub account, without access to its repositories | 3.1.1 | ✓ Tried with GitHub itself, with one account on a local cluster |
 | 3.1.3 | A new person waits and sees nothing until an admin approves | 3.1.2 | ✓ |
 | 3.1.4 | Refuse, block and expire; a block works at once | 3.1.3 | ✓ |
 | 3.1.5 | `ploceus login`, with short-lived credentials instead of a file | 3.1.3 | ✓ |
@@ -180,6 +180,7 @@ sign in with GitHub ──► waiting ──► approved ──► member of a t
 | 3.3.3 | Environments per team: use, age, date of deletion | 3.2.2 | ✓ |
 | 3.3.4 | Settings for sleep, deletion and limits | 3.2.5 | ✓ |
 | 3.3.5 | The audit log | 2.1.4 | ✓ |
+| 3.3.6 | Admin on pages of its own, and a bell that says what waits for you | 3.3.2 | – |
 
 ### 4. Every day
 
