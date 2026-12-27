@@ -15,6 +15,8 @@ import (
 const (
 	logLimit = 6_000_000 // bytes of one container; a deploy prints 5 MiB at most
 	logsKept = 20        // pods of which the logs of ended containers are kept
+	// bytes of those logs in all: 20 pods of four containers print up to 480 MB, and the server has 768Mi
+	logsBytes = 64_000_000
 )
 
 // containers are those of a pod, in the order in which they run.
@@ -106,7 +108,8 @@ func Get(k kube.Cluster, name string) (j Job, err error) {
 type Logs struct {
 	mu    sync.Mutex
 	ended map[string]map[string]string // pod -> container
-	order []string
+	order []string                     // the pods of ended, the one that a container was added to last at the end
+	bytes int                          // of all of ended
 }
 
 // Read is the output of the containers of a Job, one after another. It is all there once running is false, which is read
@@ -150,6 +153,13 @@ func (l *Logs) of(k kube.Cluster, pod, container string, over bool) (string, err
 	if err != nil || !over {
 		return text, err
 	}
+	l.keep(pod, container, text)
+	return text, nil
+}
+
+// keep holds on to the log of an ended container. A log stays whole, so what makes room is a pod at a time, and never
+// the one of this log.
+func (l *Logs) keep(pod, container, text string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.ended == nil {
@@ -157,11 +167,15 @@ func (l *Logs) of(k kube.Cluster, pod, container string, over bool) (string, err
 	}
 	if l.ended[pod] == nil {
 		l.ended[pod] = map[string]string{}
-		if l.order = append(l.order, pod); len(l.order) > logsKept {
-			delete(l.ended, l.order[0])
-			l.order = l.order[1:]
-		}
 	}
+	l.bytes += len(text) - len(l.ended[pod][container]) // two requests can have read the same one
 	l.ended[pod][container] = text
-	return text, nil
+	l.order = append(slices.DeleteFunc(l.order, func(p string) bool { return p == pod }), pod)
+	for len(l.order) > logsKept || l.bytes > logsBytes && len(l.order) > 1 {
+		for _, part := range l.ended[l.order[0]] {
+			l.bytes -= len(part)
+		}
+		delete(l.ended, l.order[0])
+		l.order = l.order[1:]
+	}
 }

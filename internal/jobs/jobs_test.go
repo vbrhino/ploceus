@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -591,6 +593,77 @@ func TestThePodOfAnEarlierJobOfTheNameIsNotTaken(t *testing.T) {
 	}
 	if calls := f.calls(); strings.Contains(calls, "exec a-earlier") || !strings.Contains(calls, "exec b-now") {
 		t.Errorf("calls:\n%s", calls)
+	}
+}
+
+// Catches: kept logs that grow past their bound, a count of bytes that drifts, or the wrong pod let go.
+func TestKeptLogsAreBounded(t *testing.T) {
+	quarter := strings.Repeat("-", logsBytes/4) // one string for all, so this takes no memory
+	var l Logs
+	// keep adds a log and compares the pods that are kept, the next to go first, and the count with what is there.
+	keep := func(pod, container, text, want string) {
+		t.Helper()
+		l.keep(pod, container, text)
+		sum := 0
+		for _, p := range l.order {
+			for _, part := range l.ended[p] {
+				sum += len(part)
+			}
+		}
+		if got := strings.Join(l.order, " "); got != want || len(l.ended) != len(l.order) || l.bytes != sum {
+			t.Fatalf("after %s of %s: kept %q, not %q; %d pods; counted %d of %d bytes", container, pod, got, want, len(l.ended), l.bytes, sum)
+		}
+	}
+	keep("a", "fetch", quarter, "a")
+	keep("b", "deploy", quarter, "a b")
+	keep("b", "deploy", quarter, "a b") // two requests read it at once
+	keep("c", "deploy", quarter, "a b c")
+	keep("d", "deploy", quarter, "a b c d") // exactly the bound
+	keep("a", "deploy", "-", "c d a")       // the oldest is the one read: the next goes, and a stays whole
+	if len(l.ended["a"]) != 2 {
+		t.Error("a log of the pod is gone:", len(l.ended["a"]))
+	}
+	keep("e", "deploy", strings.Repeat("-", logsBytes+1), "e")
+	if len(l.ended["e"]["deploy"]) != logsBytes+1 {
+		t.Error("cut:", len(l.ended["e"]["deploy"]))
+	}
+	keep("f", "deploy", "-", "f")
+	var both sync.WaitGroup // under -race: the two requests of above, truly at once
+	for range 2 {
+		both.Go(func() { l.keep("f", "deploy", "--") })
+	}
+	both.Wait()
+	keep("f", "deploy", "--", "f")
+
+	l = Logs{}
+	var names []string
+	for i := range logsKept + 2 {
+		names = append(names, strconv.Itoa(i))
+		keep(names[i], "deploy", "-", strings.Join(names[max(0, i+1-logsKept):], " "))
+	}
+}
+
+// Catches: the log of an ended container asked for again and again, or that of one that still prints kept as if it were
+// all of it.
+func TestOnlyTheLogOfAnEndedContainerIsKept(t *testing.T) {
+	f := fake(t)
+	f.environment(oldUID)
+	for name, over := range map[string]bool{"shop-ended": true, "shop-runs": false} {
+		f.put("Job", Namespace, name, stored{"metadata": stored{"uid": name}})
+		f.running(name+"-pod", name, "deploy", over)
+		var logs Logs
+		for range 2 {
+			if text, _, _, err := logs.Read(admin(), name); err != nil || text != "of "+name+"-pod\n" {
+				t.Fatal(name, text, err)
+			}
+		}
+		want := 2
+		if over {
+			want = 1
+		}
+		if asked := strings.Count(f.calls(), "logs "+name+"-pod"); asked != want {
+			t.Errorf("%s: asked %d times", name, asked)
+		}
 	}
 }
 

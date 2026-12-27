@@ -26,8 +26,40 @@ type Session struct {
 	Hash  string    `json:"hash"`
 	Until time.Time `json:"until"`
 	// For is what it is for: empty the page, else code or terminal.
-	For       string `json:"for,omitempty"`
-	Challenge string `json:"challenge,omitempty"` // of a code only
+	For       string                     `json:"for,omitempty"`
+	Challenge string                     `json:"challenge,omitempty"` // of a code only
+	more      map[string]json.RawMessage // the fields of a newer version, which stay at a change
+}
+
+var sessionFields = []string{"hash", "until", "for", "challenge"}
+
+// knownSession is a Session without the two methods below, so JSON asks it and not them again.
+type knownSession Session
+
+func (s *Session) UnmarshalJSON(raw []byte) error {
+	var k knownSession
+	var more map[string]json.RawMessage
+	if err := errors.Join(json.Unmarshal(raw, &k), json.Unmarshal(raw, &more)); err != nil {
+		return err
+	}
+	// JSON reads a known field in any case of letters. Written back beside it, the other spelling could win.
+	maps.DeleteFunc(more, func(name string, _ json.RawMessage) bool {
+		return slices.ContainsFunc(sessionFields, func(known string) bool { return strings.EqualFold(name, known) })
+	})
+	*s, s.more = Session(k), more
+	return nil
+}
+
+func (s Session) MarshalJSON() ([]byte, error) {
+	raw, err := json.Marshal(knownSession(s))
+	if err != nil || len(s.more) == 0 {
+		return raw, err
+	}
+	all := maps.Clone(s.more)
+	if err = json.Unmarshal(raw, &all); err != nil {
+		return nil, err
+	}
+	return json.Marshal(all)
 }
 
 var (
