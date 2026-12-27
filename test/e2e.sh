@@ -55,6 +55,8 @@ rows=$(table | awk -v part="${1-}" 'part=="" || $1==part || $1=="all"')
 
 export KUBECONFIG=$PWD/.state/admin.yaml
 P=./ploceus; T=$PWD/.state/test; R=$RANDOM; mkdir -p "$T"
+# The registry and the build cache keep what an earlier run with this number left.
+while compgen -G "$T/*-$R*" >/dev/null; do R=$RANDOM; done
 export PLOCEUS_CONFIG=$T/config-$R.yaml
 printf 'secretStore: demo-vault\nvariables: {DEMO_TOKEN: demo-token}\n' > "$PLOCEUS_CONFIG"
 

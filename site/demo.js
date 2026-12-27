@@ -104,7 +104,7 @@ function tick(env) {
 /* A job is a list of [seconds to wait, line or action]. An action that returns false is tried again. */
 function start(env, name, kind, todo, attempt) {
   if (jobs.some(j => j.running && j.repo === name && j.ns === env.name)) throw new Error("this repo already has a running job here");
-  const job = { id: String(jobs.length + 1), uid: hex(8), repo: name, ns: env.name, kind, running: true, failed: false, text: "", at: Date.now(), started: iso(Date.now()), marks: [], todo };
+  const job = { id: String(jobs.length + 1), uid: `demo-${jobs.length + 1}`, repo: name, ns: env.name, kind, running: true, failed: false, text: "", at: Date.now(), started: iso(Date.now()), marks: [], todo };
   jobs.push(job);
   if (kind === "deploy") env.deploys[name] = { state: "running", reason: "", applied: false, commit: "", ref: "", started: iso(Date.now()), ended: "", ...attempt };
   return { id: job.id };
@@ -291,7 +291,7 @@ function answer(path, query, body) {
     if (body.action === "cancel") { const job = jobs.find(j => j.id === body.job); if (body.uid && job?.uid !== body.uid) throw new Error("it already ended"); return {}; }
     if (body.action !== "install") throw new Error("unknown action");
     const at = Date.now();
-    jobs.push({ id: String(jobs.length + 1), uid: hex(8), repo: "", ns: "", kind: "shared", running: false, failed: false, started: iso(at), text: `==> ${iso(at)} Install the shared infra\nshared infra ${body.version || version}: ${sharedParts.join(", ")}\n==> ${iso(at)} Done\n` });
+    jobs.push({ id: String(jobs.length + 1), uid: `demo-${jobs.length + 1}`, repo: "", ns: "", kind: "shared", running: false, failed: false, started: iso(at), text: `==> ${iso(at)} Install the shared infra\nshared infra ${body.version || version}: ${sharedParts.join(", ")}\n==> ${iso(at)} Done\n` });
     return { id: String(jobs.length) };
   }
   if (body) return;
