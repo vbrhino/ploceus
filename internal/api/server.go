@@ -28,10 +28,19 @@ import (
 type Place struct {
 	Cluster bool `json:"cluster" doc:"the server in the cluster"`
 	Deploys bool `json:"deploys" doc:"deploys can be started here"`
+	// Only github.com: the stand-in and others that speak like it have no name of their own here.
+	SignIn string `json:"signIn,omitempty" enum:"github" doc:"where signing in goes, when that is github.com"`
 }
 
 func (s *Service) place(context.Context, None) (Place, error) {
-	return Place{Cluster: s.Laptop == nil, Deploys: s.Laptop != nil || jobs.Configured()}, nil
+	here := Place{Cluster: s.Laptop == nil, Deploys: s.Laptop != nil || jobs.Configured()}
+	if s.Laptop == nil {
+		// Never settings.Provider(): anybody may ask this, and that asks an OpenID provider.
+		if settings, err := s.settings(); err == nil && settings.Issuer == people.GitHub {
+			here.SignIn = "github"
+		}
+	}
+	return here, nil
 }
 
 // listed is the catalog of the server, which an admin writes. What an entry needs takes the repository, which the server

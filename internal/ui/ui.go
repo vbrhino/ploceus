@@ -18,6 +18,11 @@ import (
 //go:embed static
 var uiFiles embed.FS
 
+// Not in static/: the demo is a copy of that folder, and the file server would serve it while sign-in is on.
+//
+//go:embed off.html
+var offPage []byte
+
 // Serve serves until ctx ends.
 func Serve(ctx context.Context, addr string, service *api.Service) error {
 	host, _, err := net.SplitHostPort(addr)
@@ -51,7 +56,8 @@ func handler(addr string, service *api.Service) (http.Handler, error) {
 // the address is theirs to choose.
 //
 // With named on, and settings that give the page a named address, the server is reached through a proxy at that address
-// only, and by nothing in pods, the range of the pods. With named on and settings that can't be read, it answers nobody.
+// only, and by nothing in pods, the range of the pods. With named on and settings that can't be read, it lets nobody in
+// and only says that sign-in is off.
 func ClusterHandler(service *api.Service, named bool, pods netip.Prefix) (http.Handler, error) {
 	pages, err := page(service)
 	if err != nil {
@@ -65,18 +71,40 @@ func ClusterHandler(service *api.Service, named bool, pods netip.Prefix) (http.H
 		return name == "127.0.0.1" || name == "localhost"
 	})
 	proxy := &behindProxy{pods: pods, busy: map[string]int{}}
-	return guard(func(r *http.Request) (*http.Request, func(), error) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		admit := local
 		if named {
 			address, isName, err := service.Address()
 			if err != nil {
-				return nil, nil, err
+				off(w, r, err)
+				return
 			}
 			if isName {
-				return proxy.admit(r, address)
+				admit = func(r *http.Request) (*http.Request, func(), error) { return proxy.admit(r, address) }
 			}
 		}
-		return local(r)
-	}, pages), nil
+		guard(admit, pages).ServeHTTP(w, r)
+	}), nil
+}
+
+// off answers while sign-in is off, so while nobody knows who asks: with nothing of the request, the settings or the
+// reason.
+func off(w http.ResponseWriter, r *http.Request, reason error) {
+	protect(w.Header())
+	w.Header().Set("Cache-Control", "no-store") // a reload shows the sign-in once it is on
+	if r.Method == http.MethodGet {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable) // local/up.sh and ploceus login wait for a 200
+			_, _ = w.Write(offPage)
+			return
+		case "/style.css", "/icon.svg": // a browser takes no stylesheet from an error
+			http.ServeFileFS(w, r, uiFiles, "static"+r.URL.Path)
+			return
+		}
+	}
+	http.Error(w, reason.Error(), http.StatusServiceUnavailable)
 }
 
 // page is the page and the API.
@@ -121,10 +149,15 @@ func guard(admit admission, next http.Handler) http.Handler {
 			http.Error(w, "missing header", http.StatusForbidden)
 			return
 		}
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
-		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer") // a sign-in comes back with its code in the address
+		protect(w.Header())
 		next.ServeHTTP(w, r)
 	})
+}
+
+// protect sets the headers of a page.
+func protect(h http.Header) {
+	h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+	h.Set("Cross-Origin-Opener-Policy", "same-origin")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer") // a sign-in comes back with its code in the address
 }

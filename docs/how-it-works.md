@@ -115,6 +115,8 @@ When the janitor can't read one of the two, it does nothing. It reads both and t
 
 Port 8081 answers `/healthz` for the readiness probe and nothing else, so that the server stays ready when port 8080 is full. Both listen only once the policies of the API server are seen to refuse, and either one that fails ends the server.
 
+Without usable settings the server doesn't know its address. Whatever the host and the sender, `GET /` then gets a fixed page that says sign-in is off, with 503, `GET /style.css` and `GET /icon.svg` get the files that it uses, and everything else gets 503 and one line: neither the page nor the API is reached.
+
 The server answers at the address of its settings. When that is a loopback one, everybody who reaches it shares one place and `X-Forwarded-For` isn't read. When it has a name for a host, only that host and port are answered, a sender is the last value of `X-Forwarded-For`, which Traefik writes (for IPv6 its /64), and one in `network.pods`, or that can't be told, gets 403.
 
 On the local cluster the address is open while [local/address.yaml](../local/address.yaml) is applied: an Ingress in `ploceus-system` for the one host to the Service `server`, and a NetworkPolicy that lets the pods of Traefik reach port 8080. `local/up.sh` applies it when nothing is in the way and removes it when something is: the setting, then the policy, then the Ingress when opening; the reverse when closing. The stand-in's `login.address` is the named one while open and the loopback one while closed.

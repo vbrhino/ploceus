@@ -52,7 +52,7 @@ func Mounted() (Settings, error) { return Read(SettingsFile, SecretFile) }
 func Read(file, secretFile string) (Settings, error) {
 	raw, err := os.ReadFile(file)
 	if err != nil {
-		return Settings{}, off("there are no settings; an admin sets \"login\" in the values of the chart, see the guide")
+		return Settings{}, off(noSettings)
 	}
 	var s Settings
 	if err := yaml.UnmarshalStrict(raw, &s); err != nil {
@@ -61,6 +61,9 @@ func Read(file, secretFile string) (Settings, error) {
 			return Settings{}, off("this server doesn't know the setting %q: the name is misspelt, or the chart is newer than the server", field[1])
 		}
 		return Settings{}, off("the settings can't be read: %v", err)
+	}
+	if nothingSet(raw) { // before the secret: the chart writes {} for no settings, where no secret is missing yet
+		return Settings{}, off(noSettings)
 	}
 	secret, err := os.ReadFile(secretFile)
 	s.Secret = strings.TrimSpace(string(secret))
@@ -79,6 +82,15 @@ func Read(file, secretFile string) (Settings, error) {
 		return Settings{}, err
 	}
 	return s, nil
+}
+
+const noSettings = "there are no settings; an admin runs local/sign-in.sh github <client ID> on the local cluster, and " +
+	"elsewhere sets \"login\" in the values of the chart, see \"Signing in\" in the guide"
+
+// nothingSet says that the file names no setting, also not an empty one.
+func nothingSet(raw []byte) bool {
+	var set map[string]any
+	return yaml.Unmarshal(raw, &set) == nil && len(set) == 0
 }
 
 var unknownField = regexp.MustCompile(`unknown field "([^"]*)"`)

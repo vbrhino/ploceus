@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Sign-in is off - Ploceus</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="bar">
+  <span class="logo"><img src="icon.svg" alt="" width="30" height="30">Ploceus</span>
+</header>
+<main class="page">
+  <div class="empty">
+    <h2>Sign-in is off</h2>
+    <p>Nobody can sign in to Ploceus now. Ask the admin of this cluster.</p>
+    <p>Are you the admin? Follow <a href="https://github.com/vbrhino/ploceus/blob/main/docs/guide.md#a-github-app-of-your-own" target="_blank" rel="noopener">A GitHub App of your own</a> in the guide. If you did that already, the output of the server says what is wrong: <code>kubectl -n ploceus-system logs server-0</code>. Then load this page again.</p>
+  </div>
+</main>
+</body>
+</html>

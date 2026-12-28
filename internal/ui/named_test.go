@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -8,6 +9,8 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -122,13 +125,13 @@ func TestWhoCanNotBeToldFromAPodIsRefused(t *testing.T) {
 	}
 }
 
-// Catches: settings that can't be read taken as settings of a loopback address, which lets in whoever names that host,
-// without a look at who sent the request; the reason told to them, to nobody or once for every request; and a page
+// Catches: settings that can't be read taken for a loopback address, which lets everybody in as if by a port-forward;
+// a page that tells a stranger the reason or repeats what they sent; a bare page; output that strangers can fill; or
 // that stops telling an admin while the switch is off.
 func TestSettingsThatCantBeReadLetNobodyIn(t *testing.T) {
-	broken := func(named bool) http.Handler {
+	broken := func(named bool, reason string) http.Handler {
 		pages, err := ClusterHandler(&api.Service{People: &people.Cache{}, Login: func() (login.Settings, error) {
-			return login.Settings{}, errors.New("sign-in is off: MARK")
+			return login.Settings{}, errors.New("sign-in is off: " + reason)
 		}}, named, pods)
 		if err != nil {
 			t.Fatal(err)
@@ -142,27 +145,97 @@ func TestSettingsThatCantBeReadLetNobodyIn(t *testing.T) {
 	was := os.Stderr
 	os.Stderr = output
 	defer func() { os.Stderr = was }()
-	pages := broken(true)
-	for range 2 {
+	page, err := os.ReadFile("off.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const line = "sign-in is off; an admin looks at the output of the server\n"
+	// answered is one request while off: the status, the headers of a page, and the body.
+	answered := func(pages http.Handler, method, path, host string, status int, body []byte) {
+		t.Helper()
+		res := send(pages, method, path, host, from("203.0.113.7"))
+		if res.Code != status || !bytes.Equal(res.Body.Bytes(), body) {
+			t.Error(method, host, path, res.Code, res.Body)
+		}
+		for name, value := range map[string]string{"Cache-Control": "no-store", "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
+			"Cross-Origin-Opener-Policy": "same-origin", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"} {
+			if got := res.Header().Get(name); got != value {
+				t.Error(method, path, name, got)
+			}
+		}
+	}
+	for _, reason := range []string{"MARK", "OTHER"} {
+		pages := broken(true, reason)
 		for _, host := range []string{"ui.example", "127.0.0.1:18091", "localhost"} {
-			for _, path := range []string{"/", "/api/place"} {
-				res := send(pages, "GET", path, host, from("203.0.113.7"))
-				if res.Code != 503 || res.Body.String() != "sign-in is off; an admin looks at the output of the server\n" {
-					t.Error(host, path, res.Code, res.Body)
-				}
+			for _, path := range []string{"/", "/?code=MARK"} {
+				answered(pages, "GET", path, host, 503, page)
+			}
+		}
+		for _, c := range [][2]string{{"GET", "/app.js"}, {"GET", "/api/place"}, {"POST", "/api/login"}, {"POST", "/"}, {"GET", "/off.html"},
+			{"GET", "//style.css"}, {"POST", "/style.css"}, {"GET", "/index.html"}} {
+			answered(pages, c[0], c[1], "ui.example", 503, []byte(line))
+		}
+		if res := send(pages, "GET", "/", "ui.example", nil); res.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+			t.Error(res.Header())
+		}
+		for path, kind := range map[string]string{"/style.css": "text/css; charset=utf-8", "/icon.svg": "image/svg+xml"} {
+			file, err := os.ReadFile("static" + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answered(pages, "GET", path, "ui.example", 200, file)
+			if res := send(pages, "GET", path, "ui.example", nil); res.Header().Get("Content-Type") != kind {
+				t.Error(path, res.Header())
 			}
 		}
 	}
 	printed, err := os.ReadFile(output.Name())
-	if err != nil || strings.Count(string(printed), "MARK") != 10 {
-		t.Errorf("twelve requests, in the output: %v %s", err, printed)
+	if err != nil || strings.Count(string(printed), "MARK") != 10 || strings.Count(string(printed), "OTHER") != 10 {
+		t.Errorf("many requests, in the output: %v %s", err, printed)
 	}
-	off := broken(false)
+	off := broken(false, "MARK")
 	if res := send(off, "GET", "/", "127.0.0.1:5555", nil); res.Code != 200 {
 		t.Error("switched off, the page:", res.Code, res.Body)
 	}
 	if res := send(off, "POST", "/api/login", "localhost", nil); res.Code != 503 || !strings.Contains(res.Body.String(), "MARK") {
 		t.Error("switched off, signing in:", res.Code, res.Body)
+	}
+}
+
+// Catches: a page that doesn't say what is wrong or whom to ask, or offers a sign-in; that the policy of the server keeps from working, that sends what somebody types, or whose link ends at
+// the top of the guide.
+func TestThePageWhileSignInIsOff(t *testing.T) {
+	page, err := os.ReadFile("off.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found := regexp.MustCompile(`(?i)<script|<form|<input|<style|\sstyle=|\son[a-z]+=|http-equiv`).FindAll(page, -1); found != nil {
+		t.Errorf("%s", found)
+	}
+	for _, said := range []string{"<h2>Sign-in is off</h2>", "Ask the admin of this cluster."} {
+		if !bytes.Contains(page, []byte(said)) {
+			t.Error("the page doesn't say", said)
+		}
+	}
+	if found := regexp.MustCompile(`(?i)<button|Sign in</`).Find(page); found != nil {
+		t.Errorf("a way to sign in: %s", found)
+	}
+	guide, err := os.ReadFile("../../docs/guide.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := regexp.MustCompile(`href="https://github\.com/vbrhino/ploceus/blob/main/docs/guide\.md#([^"]+)" target="_blank" rel="noopener"`).FindSubmatch(page)
+	if link == nil {
+		t.Fatal("no link to the guide that opens beside the page")
+	}
+	headings := regexp.MustCompile(`(?m)^#+ (.+)$`).FindAllSubmatch(guide, -1)
+	if !slices.ContainsFunc(headings, func(h [][]byte) bool {
+		return strings.ReplaceAll(strings.ToLower(string(h[1])), " ", "-") == string(link[1])
+	}) {
+		t.Errorf("the guide has no heading for #%s", link[1])
+	}
+	if res := send(server(t, "http://127.0.0.1:18091", true), "GET", "/off.html", "127.0.0.1:5555", nil); res.Code != 404 {
+		t.Error("with sign-in on:", res.Code, res.Body)
 	}
 }
 

@@ -22,6 +22,8 @@ const env = ns => ask("environments/" + ns), ns = "sam-test";
 
 // The tree on the left and what it says of a deploy, by app.js itself, from what the demo answers.
 const piece = (from, to) => app.slice(app.indexOf(from), app.indexOf(to)), state = { jobs: [] }, model = vm.createContext({ state });
+// What a part that is drawn anew keeps of who stands in it: with the pieces that draw a part, a check needs it.
+const keeps = piece("/* A part that is drawn anew", "/* Signing in");
 vm.runInContext(piece("function ago(", "function route(") + piece("/* Model", "/* Namespace page */"), model);
 const node = name => model.tree("sam-dev").find(x => x.name === name), says = name => [node(name).status[1], ...node(name).children.map(c => c.status[1])].join(", ");
 state.view = await env("sam-dev");
@@ -87,6 +89,10 @@ for (const name of ["shop", "Infra"]) assert.equal(node(name).status.join(), "ba
 state.view = healthy;
 
 // The page of a repository shows why its parts don't run, also when only the reason changed.
+// What stands under an element, and which of them a simple selector of the page names.
+const beneath = e => [e, ...(e.children || []).filter(c => c && typeof c === "object").flatMap(beneath)];
+const fits = (e, sel) => sel.split(",").some(s => s[0] === "." ? (e.className || "").split(" ").includes(s.slice(1)) : e.tag === s);
+const tookFocus = []; // what the page last took the focus to
 const element = (tag, props = {}, ...children) => {
   const e = { tag, ...props, children: children.flat().filter(Boolean) };
   const born = all => all.flat().filter(Boolean).map(c => { if (c && typeof c === "object") c.parent = e; return c; });
@@ -95,6 +101,12 @@ const element = (tag, props = {}, ...children) => {
   e.append = (...all) => { e.children.push(...born(all)); };
   e.prepend = (...all) => { e.children.unshift(...born(all)); };
   e.setAttribute = (key, value) => { e[key] = value; };
+  e.getAttribute = key => e[key]; // what the page wrote with setAttribute, as a browser reads it back
+  e.contains = node => beneath(e).includes(node);
+  e.querySelectorAll = sel => beneath(e).slice(1).filter(m => fits(m, sel));
+  e.querySelector = sel => e.querySelectorAll(sel)[0] || null;
+  e.focus = () => { if (!e.disabled) tookFocus.push(e); }; // as in a browser, a disabled one takes nothing
+  e.setSelectionRange = (from, to) => { e.selectionStart = from; e.selectionEnd = to; };
   e.addEventListener = (what, at) => { (e.heard ||= {})[what] = at; };
   e.closest = selector => (e.className || "").split(" ").includes(selector.replace(/^\./, "")) ? e : e.parent?.closest?.(selector) || null;
   e.style = {}; // the page writes where a menu hangs
@@ -104,9 +116,9 @@ const element = (tag, props = {}, ...children) => {
   return e;
 }, box = element("article");
 Object.assign(box, { replaceChildren: (...all) => { box.children = all; }, querySelector: () => null });
-Object.assign(model, { el: element, $: () => box, route: () => ({ key: "env/shop" }), badge: () => "", button: () => "", guarded: f => f, deployLogs: async () => {} });
+Object.assign(model, { el: element, $: () => box, route: () => ({ key: "env/shop" }), badge: () => "", button: () => "", guarded: f => f, deployLogs: async () => {}, document: {} });
 Object.assign(state, { items: [], envs: [], tab: "logs" });
-vm.runInContext(piece("/* Detail panel */", "async function showText"), model);
+vm.runInContext(keeps + piece("/* Detail panel */", "async function showText"), model);
 const whys = () => { model.detail("sam-dev"); return box.children.filter(c => c?.className === "why").map(c => c.textContent); };
 const api = state.view.workloads.find(w => w.name === "shop-api");
 for (const reason of ["shop-api-1 crashed", "shop-api-1 has no node"]) {
@@ -1302,6 +1314,76 @@ assert.match(dialogs[1], /all keys of before end\. Volumes stay.*Services, netwo
   page.toggleMenu(more, element("button", { textContent: "Sleep" }));
   leaves(at, other);
   assert.equal(more["aria-expanded"], "true", "the focus leaving a button closes its own menu only");
+}
+// Catches: every line of the menu of an environment closes the menu and leaves the focus on the button it stood under, so
+// that a dialog that opens or closes gives it back; and a line that breaks when that button is gone.
+{
+  const was = rights.button, left = [];
+  Object.assign(rights, {
+    button: (textContent, _, onclick, props = {}) => Object.assign(element("button", { textContent, ...props }), { onclick }),
+    act: async () => {}, refresh: async () => {},
+    shareDialog: () => left.push("share"), timesDialog: () => left.push("times"), giveDialog: () => left.push("give"),
+    newDialog: () => left.push("new"), deleteDialog: () => left.push("delete"),
+  });
+  offers(true, ["change", "own", "times"]); // an environment one may do everything to
+  spot.more = Object.assign(shown_(), { focus: () => left.push("more") });
+  rights.environmentMenu("a");
+  const lines = beneath(spot.more.menu).filter(e => e.tag === "button");
+  assert(lines.length > 5, lines.map(e => e.textContent).join("|"));
+  for (const line of lines) {
+    left.length = 0;
+    line.onclick?.();
+    assert.deepEqual(left.slice(0, 1), ["more"], line.textContent + " leaves the focus on the button it stood under");
+    assert.equal(vm.runInContext("menuNode", rights), null, line.textContent + " closes the menu it stands in");
+    rights.environmentMenu("a");
+  }
+  const dollar = rights.$;
+  rights.$ = id => id === "more" ? null : dollar(id); // the button is gone before the answer comes back
+  beneath(spot.more.menu).find(e => e.textContent === "Wake").onclick();
+  rights.$ = dollar;
+  rights.button = was;
+}
+// Catches: a poll that draws the panel of a repository anew and leaves who stands in its buttons at the top of the page
+// again: that one again, the panel itself when it is gone, and nobody when the focus stood outside the panel.
+{
+  const was = rights.button;
+  assert(/id: "detail", tabIndex: -1/.test(app), "the panel of a repository takes the focus itself, for when the button it stood in is gone");
+  rights.button = (textContent, _, onclick, props = {}) => Object.assign(element("button", { textContent, ...props }), { onclick });
+  const panel = Object.assign(shown_(), { contains: node => beneath(panel).includes(node), querySelectorAll: sel => beneath(panel).slice(1).filter(m => fits(m, sel)), focus: () => tookFocus.push(panel) });
+  spot.detail = panel;
+  offers(true, ["change", "own", "times"]);
+  rights.state.jobs = []; // no deploy runs, so "Remove" can be pressed
+  rights.route = () => ({ key: "env/shop" });
+  const drawn = () => { rights.detail.shown = ""; rights.detail("a"); };
+  const at = label => beneath(panel).find(e => e.tag === "button" && e.textContent === label);
+  drawn();
+  assert(at("Remove"), "the button of a repository one may remove: " + beneath(panel).filter(e => e.tag === "button").map(e => e.textContent).join("|"));
+  rights.document.activeElement = at("Remove");
+  rights.state.view.workloads[0].trouble = { state: "Can't start", reason: "web-1 crashed" }; // the panel has to be drawn anew
+  tookFocus.length = 0;
+  drawn();
+  assert.deepEqual(tookFocus.map(e => e.textContent), ["Remove"], "the same button again");
+  rights.document.activeElement = at("Remove");
+  rights.route = () => ({ key: "Deployment/web" }); // the button it stood on is gone
+  tookFocus.length = 0;
+  drawn();
+  assert.deepEqual(tookFocus, [panel], "the panel itself, when the button it stood on is gone");
+  rights.document.activeElement = element("button", { textContent: "somewhere else" });
+  tookFocus.length = 0;
+  drawn();
+  assert.deepEqual(tookFocus, [], "nobody, when the focus stood outside the panel");
+  // Catches: the focus lost on a button that is drawn again but can't be pressed, as while a deploy runs.
+  rights.route = () => ({ key: "env/shop" });
+  drawn();
+  rights.document.activeElement = at("Remove");
+  rights.state.jobs = [{ repo: "shop", ns: "a", kind: "deploy", running: true, failed: false, began: true, started: new Date(now).toISOString(), by: "al" }];
+  tookFocus.length = 0;
+  drawn();
+  assert.equal(at("Remove").disabled, true);
+  assert.deepEqual(tookFocus, [panel], "the panel itself, when the button can't be pressed");
+  rights.state.jobs = [];
+  tookFocus.length = 0;
+  rights.button = was;
 }
 // Catches: the button of an answer opening a dialog with the repositories of the environment on the page, not of its own.
 let asked_view = "";
@@ -2869,16 +2951,18 @@ const inTeams = (me, envs, limits = {}) => {
   const answers = { people: [], "people/decided": [{ key: "me", name: "me", number: "1", state: "approved", you: true, ...(me.admin && { admin: true }) }],
     teams: [{ name: "blue", members: [{ key: "me", name: "me", role: "admin" }], limits }, { name: "red", members: [] }], environments: envs, jobs: [] };
   const page = vm.createContext({
-    state: { cluster: true, me, envs, jobs: [], polled: true }, rule: {}, setTimeout: () => 0, el: element, document: { querySelector: () => nodes.nav ||= { hidden: null }, title: "" }, history: { replaceState() {} }, location: { hash: "" }, localStorage: { getItem: () => null }, fail: () => {}, guarded: f => f,
+    state: { cluster: true, me, envs, jobs: [], polled: true }, rule: {}, setTimeout: () => 0, el: element, document: { title: "", activeElement: null,
+      querySelector: sel => sel === "#bar nav" ? (nodes.nav ||= { hidden: null }) : beneath(nodes.app || {}).slice(1).find(e => e.className === "pages") || null }, history: { replaceState() {} }, location: { hash: "" }, localStorage: { getItem: () => null }, fail: () => {}, guarded: f => f,
     policySettings: () => {}, sharedSettings: () => {},
     button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
     panelHead: title => element("h1", { textContent: title }), closePanel: () => {}, emptyPage: () => {}, last: () => undefined,
     openDialog: ns => opened.push("open " + ns), giveDialog: ns => opened.push("give " + ns),
-    $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {}, childNodes: [], focus: () => opened.push("focus " + id) }),
+    // As getElementById: the node that stands in the page, not one kept aside.
+    $: id => beneath(nodes.app || {}).slice(1).find(e => e.id === id) || (nodes[id] ||= Object.assign(element("div"), { dataset: {}, childNodes: [], close() {}, focus: () => opened.push("focus " + id) })),
     api: async path => (sent.push(path), answers[path]),
   });
   vm.runInContext(piece("const later =", "function route(") + piece("function route(", "const go =") + piece("const ending =", "function drawEnding(") +
-    piece("/* Model", "/* Namespace page */") + saying + piece("const environments =", "function formDialog(") + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let menuButton", "function environmentMenu(") + piece("function drawWho(", "function waitingPage(") + piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar') + piece("const environmentBar", "function takeSignIn(") + piece("/* Admin pages", "/* Routing and polling */"), page);
+    piece("/* Model", "/* Namespace page */") + saying + piece("const environments =", "function formDialog(") + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let menuButton", "function environmentMenu(") + piece("function drawWho(", "function waitingPage(") + piece("function signedOut(", "// Whether the page may go on") + piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar') + piece("const environmentBar", "function takeSignIn(") + piece("/* Admin pages", "/* Routing and polling */"), page);
   vm.runInContext(`Date.now = () => ${now}`, page); // the clock of the checks
   const panel = () => vm.runInContext("teamsPage()", page);
   const at = team => page.state.rows.get(team);
@@ -2985,7 +3069,7 @@ await t.page.refresh();
 assert.deepEqual([t.names("blue"), field_.value, focused], [["e", "new"], "half a na", ["Give e to somebody"]]);
 t.answers.environments = [environment_("new", {})];
 await t.page.refresh();
-assert.deepEqual([t.names("blue"), t.opened], [["new"], ["focus adminmain"]]);
+assert.deepEqual([t.names("blue"), t.opened, tookFocus.splice(0).map(e => e.id)], [["new"], [], ["adminmain"]], "the page that is drawn anew is left with the focus");
 // Catches: somebody new who waits, which mustn't empty a name that is being typed, and a team that is new, which is shown.
 const polled = async () => { await t.page.refresh(); await new Promise(r => setTimeout(r, 0)); }; // the poll of the people finishes after the page was drawn
 t.answers.people = [{ key: "gi", name: "gil", number: "22", state: "pending" }];
@@ -2995,6 +3079,111 @@ t.answers.teams = [...t.answers.teams, { name: "green", members: [] }];
 await polled();
 assert.equal(drew.length, 1, "a team that is new draws the page anew");
 assert(texts(t.nodes.app.children[1]).join("|").includes("green"), texts(t.nodes.app.children[1]).join("|"));
+// Catches: a page that is drawn anew keeps what was typed in a field that stands for nothing the server knows, and where
+// the cursor stood; a field nobody typed in is left empty. And signing out remembers none of it.
+{
+  const name = () => t.all(t.nodes.app).find(e => e.tag === "input" && e["aria-label"] === "Name of the new team");
+  name().value = "half a na"; name().selectionStart = 8;
+  const before = name();
+  t.answers["people/decided"] = [...t.answers["people/decided"], { key: "bo", name: "bo", number: "33", state: "approved" }];
+  await polled();
+  assert(name() !== before, "the page was drawn anew");
+  assert.deepEqual([name().value, name().selectionStart], ["half a na", 8], "what was typed, and where the cursor stood");
+  tookFocus.length = 0;
+  vm.runInContext('signedOut("")', t.page);
+  assert.deepEqual(tookFocus, [], "signing out takes the focus nowhere");
+  assert(!texts(t.nodes.app).join("|").includes("half a na"), texts(t.nodes.app).join("|"));
+}
+// Catches: a poll that draws the page of People anew keeps who stands in it: that one again, known from another of the
+// same name by the row around it; the page itself when that one is gone; nobody when the focus stood outside the page;
+// and for the one who stood in the menu of the pages, the page that is open.
+{
+  const on = inTeams({ admin: true }, []);
+  const born = on.page.el; // a browser knows what a row says; the stand-in is told here
+  on.page.el = (tag, props = {}, ...children) => { const e = born(tag, props, ...children); if ((e.className || "").includes("item")) e.textContent = texts(e).join(" "); return e; };
+  on.answers.people = [...on.answers.people, { key: "am1", name: "amy", number: "666", state: "pending" }, { key: "am2", name: "amy", number: "999", state: "pending" }];
+  on.page.location.hash = "#/admin/people";
+  await on.page.requests();
+  await on.page.adminPage();
+  const line = label => on.all(on.nodes.app).filter(e => e.tag === "button" && e["aria-label"] === label);
+  assert.equal(line("Approve amy").length, 2, on.all(on.nodes.app).filter(e => e.tag === "button").map(e => e["aria-label"]).join("|"));
+  const asked = () => line("Approve amy").find(e => e.closest(".item").textContent.includes("999"));
+  on.page.document.activeElement = asked();
+  tookFocus.length = 0;
+  const again = async () => { await on.page.refresh(); await new Promise(r => setTimeout(r, 0)); }; // the answers about people finish after the page was drawn
+  on.answers["people/decided"] = [...on.answers["people/decided"], { key: "bo", name: "bo", number: "33", state: "approved" }];
+  await again();
+  assert.deepEqual(tookFocus.map(e => e.closest(".item")?.textContent.match(/number (\d+)/)?.[1]), ["999"], "the same one, not the other of the same name");
+  on.page.document.activeElement = asked();
+  tookFocus.length = 0;
+  on.answers.people = on.answers.people.filter(p => p.key !== "am2"); // the one it stood on is gone
+  await again();
+  assert.deepEqual(tookFocus.map(e => e.id), ["adminmain"], "the page itself, when the one it stood on is gone");
+  on.page.document.activeElement = element("button", { textContent: "elsewhere" });
+  tookFocus.length = 0;
+  on.answers["people/decided"] = [...on.answers["people/decided"], { key: "di", name: "di", number: "44", state: "approved" }];
+  await again();
+  assert.deepEqual(tookFocus, [], "nobody, when the focus stood outside the page");
+  on.page.document.activeElement = on.all(on.nodes.app).find(e => e.tag === "a" && e.textContent === "Teams");
+  tookFocus.length = 0;
+  on.answers["people/decided"] = [...on.answers["people/decided"], { key: "el", name: "el", number: "55", state: "approved" }];
+  await again();
+  assert.deepEqual(tookFocus.map(e => [e.textContent, e["aria-current"]]), [["People", "page"]], "the page that is open, for the one who stood in the menu");
+  // Catches: a choice in the menu of the pages that leaves the focus at the top of the page. No answer changes here, so
+  // only the address draws.
+  on.page.document.activeElement = on.all(on.nodes.app).find(e => e.tag === "a" && e.textContent === "Teams");
+  tookFocus.length = 0;
+  on.page.location.hash = "#/admin/teams";
+  await again();
+  assert.deepEqual(tookFocus.map(e => [e.textContent, e["aria-current"]]), [["Teams", "page"]], "the choice that was made");
+  // Catches: a button that loses the focus because what its row says changed.
+  const member = role => [{ name: "blue", members: [{ key: "bo", name: "bo", role }], limits: {} }];
+  on.answers.teams = member("member");
+  await again();
+  const remove = () => on.all(on.nodes.app).find(e => e["aria-label"] === "Remove bo from blue");
+  on.page.document.activeElement = remove();
+  tookFocus.length = 0;
+  on.answers.teams = member("admin");
+  await again();
+  assert.deepEqual(tookFocus.map(e => e["aria-label"]), ["Remove bo from blue"], "the same button, whatever its row says by now");
+}
+// Catches: a poll that leaves the name of a new team beside another first admin than the one chosen, or another person
+// beside "Add as admin"; and a name that stays after its team is made.
+{
+  const on = inTeams({ admin: true }, []);
+  const person = (key, number) => ({ key, name: key, number, state: "approved" });
+  on.answers["people/decided"] = [...on.answers["people/decided"], person("bo", "33")];
+  on.page.location.hash = "#/admin/teams";
+  await on.page.requests();
+  await on.page.adminPage();
+  const field = label => on.all(on.nodes.app).find(e => e["aria-label"] === label);
+  const name = () => field("Name of the new team"), first = () => field("First admin of the new team"), added = () => field("Somebody to add to blue");
+  const polled = async () => { await on.page.refresh(); await new Promise(r => setTimeout(r, 0)); };
+  const fill = () => { name().value = "green"; first().value = "bo"; added().value = "bo"; on.page.document.activeElement = added(); tookFocus.length = 0; };
+  fill();
+  const before = first();
+  on.answers["people/decided"] = [person("al", "11"), ...on.answers["people/decided"]];
+  await polled();
+  assert(first() !== before, "the page was drawn anew");
+  assert.deepEqual([name().value, first().value, added().value], ["green", "bo", "bo"], "the name, and both choices");
+  assert.deepEqual(tookFocus.map(e => e["aria-label"]), ["Somebody to add to blue"]);
+  fill();
+  name().value = "green";
+  on.answers["people/decided"] = on.answers["people/decided"].filter(p => p.key !== "bo"); // the chosen one is gone
+  await polled();
+  assert(!name().value, "a name whose first admin is gone isn't kept: " + name().value);
+  assert.deepEqual(tookFocus.map(e => e.id), ["adminmain"], "no focus beside a choice that was lost");
+  name().value = "green";
+  first().value = "al";
+  on.page.document.activeElement = name();
+  on.answers["teams/green"] = {};
+  const teams = on.answers.teams;
+  Object.defineProperty(on.answers, "teams", { configurable: true, get: () => on.sent.includes("teams/green") ? [...teams, { name: "green", members: [] }] : teams });
+  await name().parent.onsubmit({});
+  await new Promise(r => setTimeout(r, 0));
+  assert(texts(on.nodes.app).join("|").includes("green"), "the team is shown");
+  assert(!name().value, "the name of a team that is made is used up: " + name().value);
+}
 // Catches: the page of teams opened by address before the first answer about them: the answer draws it, also one that is
 // as an earlier one.
 const early = inTeams({ adminOf: ["blue"] }, [environment_("e", {})]);
@@ -3198,6 +3387,12 @@ assert(/\.page\{height:100%;overflow:auto/.test(css), "the page scrolls by itsel
 assert(/#app\.admin\{display:grid/.test(css) && /\.pages\{/.test(css), "the menu of the pages stands beside them");
 const narrow = css.slice(css.indexOf("@media(max-width:860px)"));
 assert(/#app\.admin\{display:block/.test(narrow) && /\.pages\{display:flex;flex-wrap:wrap/.test(narrow), "under 860px the menu stands above, in a row that wraps");
+// Catches: the notice under the bell, whose lines have no room between them, whose long name is cut off instead of
+// broken, and whose menu is as wide as the one line it was made for.
+const notice = css.match(/#menu a\.notice\{([^}]*)\}/)?.[1] || "";
+assert(/white-space:normal/.test(notice) && /line-height:1\.35/.test(notice) && /padding:/.test(notice) && /overflow-wrap:anywhere/.test(notice), "the lines of a notice have room between them and a long name is broken: " + notice);
+assert(/#menu:has\(a\.notice\)\{width:min\(\d+px,calc\(100vw - \d+px\)\)\}/.test(css), "the menu of a notice takes the room there is");
+assert(/#menu\{[^}]*right:0[^}]*min-width:2\d\dpx[^}]*max-width:min\(\d+px,calc\(100vw - \d+px\)\)/.test(css), "and stands no past the edge of the screen");
 // Catches: a button in the bar that opens what is a page of Admin now, and one that is left without its panel.
 assert(!named.includes("teams") && !named.includes("log"), "the teams and the log open no panel");
 assert(!/id="(teaming|logging)"/.test(html), html);

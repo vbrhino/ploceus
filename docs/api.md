@@ -79,6 +79,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 |---|---|---|
 | `cluster` | boolean | the server in the cluster |
 | `deploys` | boolean | deploys can be started here |
+| `signIn` | string | may be left out; where signing in goes, when that is github.com; one of github |
 
 ### SignIn
 

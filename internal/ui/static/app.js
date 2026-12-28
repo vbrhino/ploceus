@@ -55,6 +55,42 @@ const environmentBar = on => { document.querySelector("#bar nav").hidden = !on; 
 // One page at a time in #app; the class is the frame an admin page brings with it.
 const drawPage = (frame, ...all) => { $("app").className = frame; $("app").replaceChildren(...all); };
 
+/* A part that is drawn anew keeps who stands in it: that one again, known by what names it — its aria-label, else its
+ * text, and by the account of the row it stands in, so that two of the same name don't take each other's place.
+ * That one gone: the part itself, which is why it has tabIndex -1. Nothing had the focus there: nothing takes it. */
+// Not by what the row says, which changes while it stays the same row.
+const accountOf = at => at.closest?.(".item")?.getAttribute("data-person");
+function held(at) {
+  const on = at?.contains?.(document.activeElement) ? document.activeElement : null;
+  return on && { name: on.getAttribute("aria-label") || on.textContent, row: accountOf(on) };
+}
+// A disabled one can't take it, and one beside a lost choice would send what nobody saw.
+function focusAgain(at, was, lost = []) {
+  if (!was) return;
+  const same = e => (e.getAttribute("aria-label") || e.textContent) === was.name && (!was.row || accountOf(e) === was.row) &&
+    !e.disabled && !lost.some(group => group.contains(e));
+  ([...at.querySelectorAll("button,a,input,select")].find(same) || at).focus();
+}
+// What was typed or chosen in a field that stands for nothing the server knows, and where the cursor stands: back after
+// the redraw. A field that the server fills keeps what the server says. A choice that is offered no more is lost, and
+// with it what was typed beside it, so that it isn't sent with another one. Returns where that happened.
+const fieldOf = at => at.name || at.getAttribute("aria-label");
+const fieldsOf = (at, kind) => [...(at?.querySelectorAll?.(kind) || [])];
+const typedIn = at => fieldsOf(at, "input,select").filter(f => f.value).map(f => [fieldOf(f), f.value, f.selectionStart ?? f.value.length]);
+function typedBack(at, all) {
+  const lost = [], found = kind => all.map(([key, value, cursor]) => [fieldsOf(at, kind).find(f => fieldOf(f) === key), value, cursor]).filter(([field]) => field);
+  for (const [choice, value] of found("select")) {
+    if ([...choice.children].some(option => option.value === value)) choice.value = value;
+    else lost.push(choice.closest(".buttons"));
+  }
+  for (const [field, value, cursor] of found("input")) {
+    if (field.value || lost.some(group => group.contains(field))) continue;
+    field.value = value;
+    field.setSelectionRange?.(cursor, cursor);
+  }
+  return lost;
+}
+
 /* Signing in, on the server. The session is kept here and goes along with every question; there are no cookies. */
 // What comes back from GitHub stands in the address: it is taken out before anything else happens with the page.
 function takeSignIn(location, history) {
@@ -343,7 +379,7 @@ function namespacePage(ns) {
     state.filter = "";
     drawPage("", el("div", { id: "ns", "data-ns": ns },
       el("section", { id: "tree", "aria-label": "Repos and resources" }, searchBox("Filter", q => { state.filter = q; drawTree(ns); }), el("div", { id: "rows" })),
-      el("section", { id: "right" }, el("div", { id: "ending", role: "status", hidden: true }), el("div", { id: "wake", role: "status", hidden: true }), el("article", { id: "detail" }))));
+      el("section", { id: "right" }, el("div", { id: "ending", role: "status", hidden: true }), el("div", { id: "wake", role: "status", hidden: true }), el("article", { id: "detail", tabIndex: -1 }))));
     $("nshead").dataset.stamp = "";
     delete $("actions").dataset.stamp;
     detail.shown = "";
@@ -487,11 +523,13 @@ function toggleMenu(at, ...items) {
 }
 function environmentMenu(ns) {
   const info = state.envs.find(e => e.name === ns), asleep = state.view.workloads.some(w => w.asleep);
-  const run = action => guarded(async () => { closeMenu(); await act(ns, { action }); await refresh(); });
-  const admin = () => [state.cluster && may(ns, "own") && button("Share", "", () => { closeMenu(); shareDialog(ns); }), state.cluster && may(ns, "times") && button("Times", "", () => { closeMenu(); timesDialog(ns); }), may(ns, "times") && (info.persistent ? button("Stop keeping", "", run("unpersist")) : !info.noKeep && button("Keep forever", "", run("persist"))),
-    givable(ns) && button("Give to somebody", "", () => { closeMenu(); giveDialog(ns); }, { className: "danger" }),
-    state.cluster && may(ns, "own") && !info.cleanup && button("Clean up", "", () => { closeMenu(); cleanDialog(ns); }, { className: "danger" }),
-    button("New environment", "", () => { closeMenu(); newDialog(); }), may(ns, "own") && button("Delete environment", "", () => { closeMenu(); deleteDialog(ns); }, { className: "danger" })];
+  // The menu stands under its button: every line closes it and leaves the focus there, so that a dialog gives it back.
+  const leave = () => { closeMenu(); $("more")?.focus(); };
+  const run = action => guarded(async () => { leave(); await act(ns, { action }); await refresh(); });
+  const admin = () => [state.cluster && may(ns, "own") && button("Share", "", () => { leave(); shareDialog(ns); }), state.cluster && may(ns, "times") && button("Times", "", () => { leave(); timesDialog(ns); }), may(ns, "times") && (info.persistent ? button("Stop keeping", "", run("unpersist")) : !info.noKeep && button("Keep forever", "", run("persist"))),
+    givable(ns) && button("Give to somebody", "", () => { leave(); giveDialog(ns); }, { className: "danger" }),
+    state.cluster && may(ns, "own") && !info.cleanup && button("Clean up", "", () => { leave(); cleanDialog(ns); }, { className: "danger" }),
+    button("New environment", "", () => { leave(); newDialog(); }), may(ns, "own") && button("Delete environment", "", () => { leave(); deleteDialog(ns); }, { className: "danger" })];
   toggleMenu($("more"), works(ns) && (asleep ? button("Wake", "", run("wake")) : button("Sleep", "", run("sleep"))),
     admin(),
     el("p", { className: "soft", textContent: lifetime(info) }));
@@ -506,11 +544,13 @@ function detail(ns) {
   if (stamp === detail.shown) return;
   const same = detail.key === ns + "/" + node?.key + "/" + state.tab + "/" + (node?.job?.id || "") + "/" + (node?.record?.at || "") + "/" + (node?.deploy?.ended || "");
   detail.shown = stamp;
+  const was = held(box);
   if (!node) {
     detail.key = "";
     const info = state.envs.find(e => e.name === ns);
     box.replaceChildren(el("div", { className: "empty" }, el("h2", { textContent: "This nest is still empty" }),
       el("p", { textContent: `${!work ? "Nothing is deployed here." : state.noDeploys ? deployAway(ns) + "." : "Pick a repository from the catalog to start."}${info?.persistent || info?.deleteAt ? "" : " " + lifetime(info)}` }), deployButton(ns)));
+    focusAgain(box, was);
     return;
   }
   detail.key = ns + "/" + node.key + "/" + state.tab + "/" + (node.job?.id || "") + "/" + (node.record?.at || "") + "/" + (node.deploy?.ended || "");
@@ -538,6 +578,7 @@ function detail(ns) {
     el("dl", { className: "facts" }, facts.map(([t, d]) => el("div", {}, el("dt", { textContent: t }), el("dd", {}, d)))),
     tabs.length ? el("div", { className: "tabs", role: "tablist" }, tabs.map(t => button({ logs: "Logs", times: "Times", yaml: "YAML" }[t], "", () => { state.tab = t; detail(ns); }, { role: "tab", "aria-selected": String(t === tab) }))) : "",
     tabs.length ? pane : "");
+  focusAgain(box, was);
   if (tab === "times") return pane.replaceChildren(timesTable(env ? node.times : w.wakes));
   if (same || !tabs.length) return;
   const mine = ++token, live = () => mine === token && pane.isConnected;
@@ -1383,7 +1424,7 @@ function auditRow(e) {
     el("span", { textContent: about.filter(Boolean).join(", ") })));
 }
 const moment = stamp => new Date(stamp).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-const personRow = (p, about, ...buttons) => el("div", { className: "item" }, el("div", {},
+const personRow = (p, about, ...buttons) => el("div", { className: "item", "data-person": p.key }, el("div", {},
   el("b", { dir: "auto" }, p.profile ? el("a", { href: p.profile, target: "_blank", rel: "noopener", textContent: p.name }) : p.name),
   el("span", { textContent: about })), el("div", { className: "buttons" }, buttons));
 // Who isn't there for this admin any more stands on a list that is out of date.
@@ -1415,7 +1456,7 @@ async function ownChange(title) {
   await requests().catch(fail);
   return said && (() => dialog(title, false, null, toldBox(said)));
 }
-async function changeTeam(team, body) {
+async function changeTeam(team, body, done) {
   state.said = null;
   const you = state.others?.find(p => p.you), own = ["member", "drop"].includes(body.action) && !!you && you.key === body.person;
   let answer;
@@ -1423,6 +1464,7 @@ async function changeTeam(team, body) {
     await requests().catch(() => {});
     throw lookAgain(e);
   }
+  done?.();
   // Only who lost a right has an answer to read.
   if (answer.left) {
     const who = own ? "You are" : `${amid(body.login, state.others?.find(p => p.key === body.person)?.number)} is`;
@@ -1571,7 +1613,9 @@ function teamsPage() {
   const name = el("input", { ...rule, placeholder: "name of a new team", "aria-label": "Name of the new team" });
   const first = choice("First admin of the new team", approved);
   const change = (team, body) => guarded(async () => { (await changeTeam(team, body))?.(); }); // of oneself, the answer is a dialog
-  const make = guarded(async () => { const p = chosen(first); await changeTeam(name.value, { action: "make", person: p.key, login: p.name }); });
+  // The name is used up: emptied in the field that stands there, before the page is drawn anew with what it holds.
+  const used = () => { for (const f of fieldsOf($("adminmain"), "input")) if (fieldOf(f) === fieldOf(name)) f.value = ""; };
+  const make = guarded(async () => { const p = chosen(first); await changeTeam(name.value, { action: "make", person: p.key, login: p.name }, used); });
   state.counts = new Map(); // by team, to draw the numbers again without the page
   state.periods = new Map(); // and the limits on memory and time
   state.rows = new Map(); // and the environments; under "", those of no team
@@ -1584,7 +1628,7 @@ function teamsPage() {
     const periods = el("div", {});
     state.periods.set(t.name, periods);
     drawPeriods(periods, t);
-    const rows = t.members.map(m => el("div", { className: "item" }, el("div", {}, el("b", { dir: "auto", textContent: named(m.name, state.others?.find(p => p.key === m.key)?.number) }), el("span", { textContent: m.blocked ? "blocked, " + m.role : m.role })), el("div", { className: "buttons" },
+    const rows = t.members.map(m => el("div", { className: "item", "data-person": m.key }, el("div", {}, el("b", { dir: "auto", textContent: named(m.name, state.others?.find(p => p.key === m.key)?.number) }), el("span", { textContent: m.blocked ? "blocked, " + m.role : m.role })), el("div", { className: "buttons" },
       m.blocked ? "" : m.role === "admin" ? button("Make member", "", change(t.name, { action: "member", person: m.key, login: m.name }), { "aria-label": `Make ${m.name} a member of ${t.name}` })
         : button("Make admin", "", change(t.name, { action: "admin", person: m.key, login: m.name }), { "aria-label": `Make ${m.name} an admin of ${t.name}` }),
       button("Remove", "", () => dropDialog(t.name, m), { "aria-label": `Remove ${m.name} from ${t.name}` }))));
@@ -1628,12 +1672,16 @@ const adminPages = {
 };
 let adminShown = null; // what stands there: the part, the pages that are theirs to see, and the node that was drawn
 // What stands there is drawn of what was known before; after the right or the teams changed under it, it goes anew.
-// The page that is drawn anew stays where it was read to.
+// The page that is drawn anew stays where it was read to, keeps who stands in it and what was typed or chosen in its
+// fields that stand for nothing the server knows.
 const redrawAdmin = () => {
   const top = $("adminmain")?.scrollTop;
+  const was = held($("adminmain")), typed = typedIn($("adminmain"));
   adminShown = null;
   adminPage();
-  if (top && $("adminmain")) $("adminmain").scrollTop = top;
+  const main = $("adminmain");
+  if (top && main) main.scrollTop = top;
+  focusAgain(main, was, typedBack(main, typed));
 };
 function adminPage() {
   const seen = Object.keys(adminPages).filter(name => adminPages[name].may());
@@ -1643,6 +1691,7 @@ function adminPage() {
   const asked = part || Object.keys(adminPages)[0];
   const page = Object.hasOwn(adminPages, asked) ? adminPages[asked] : null, right = seen.join();
   if (adminShown && adminShown.at === (part || "") && adminShown.right === right && $("app").children[0] === adminShown.node) return;
+  const inPages = document.querySelector(".pages")?.contains?.(document.activeElement);
   environmentBar(false);
   closePanel();
   for (const id of ["nshead", "actions"]) { $(id).replaceChildren(); delete $(id).dataset.stamp; } // the environment is drawn anew when you go back
@@ -1657,6 +1706,8 @@ function adminPage() {
   const pages = el("nav", { className: "pages", "aria-label": "Admin" },
     seen.map(name => el("a", { href: "#/admin/" + name, textContent: adminPages[name].title, ...(name === part && { "aria-current": "page" }) })));
   drawPage(seen.length ? "admin" : "", ...(seen.length ? [pages, main] : [main]));
+  // Who stood in the menu of the pages stands on the page that is open; where none of them stands, nothing takes the focus.
+  if (inPages) [...pages.children].find(a => a.getAttribute("aria-current") === "page")?.focus();
   adminShown = { at: part || "", right, node: seen.length ? pages : main };
   document.title = (may ? `${page.title} - Admin` : "Admin") + " - Ploceus";
 }

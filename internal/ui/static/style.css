@@ -35,7 +35,7 @@ input::placeholder{color:var(--soft)}
 .menuwrap{position:relative}#menu p{max-width:200px;margin:4px 0 0;padding:8px 12px 4px;border-top:1px solid var(--line);font-size:12px}
 #menu{position:absolute;right:0;top:calc(100% + 6px);z-index:5;display:grid;min-width:210px;max-width:min(360px,calc(100vw - 32px));max-height:calc(100vh - 140px);overflow:auto;padding:6px;background:var(--raised);border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 30px rgba(0,0,0,.5)}#menu button{border:0;justify-content:flex-start}
 #menu a{display:flex;align-items:center;min-height:38px;padding:0 15px;border-radius:19px;color:var(--text);text-decoration:none;white-space:nowrap}#menu a:hover{background:var(--hover)}
-#menu a.notice{white-space:normal;line-height:1.35}#menu p:only-child{max-width:none;border-top:0}
+#menu a.notice{white-space:normal;line-height:1.35;padding:9px 15px;overflow-wrap:anywhere}#menu:has(a.notice){width:min(360px,calc(100vw - 32px))}#menu p:only-child{max-width:none;border-top:0}
 /* environment: cards and detail */
 #ns{display:grid;grid-template-columns:minmax(290px,26%) minmax(0,1fr);height:100%;min-height:0}
 #tree{padding:20px 12px 24px 24px;overflow:auto}

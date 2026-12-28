@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -545,5 +546,50 @@ func TestASessionThatCantBeWrittenIsCountedInTheOutput(t *testing.T) {
 	})
 	if strings.Count(got, "a session can't be written:") != 10 {
 		t.Errorf("%q", got)
+	}
+}
+
+// Catches: the stand-in or another provider told as github.com; a stranger who makes the server ask an OpenID provider;
+// and a page that gets no answer while the settings can't be read, or a laptop that is told of a sign-in.
+func TestPlaceSaysWhereSignInGoes(t *testing.T) {
+	var asked atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked.Add(1) }))
+	defer provider.Close()
+	const page = "clientID: app\naddress: https://example.com\n"
+	overHTTP := "insecure: true\nauthorize: " + provider.URL + "/a\ntoken: " + provider.URL + "/t\napi: " + provider.URL + "\n"
+	const github, plain = `{"cluster":true,"deploys":false,"signIn":"github"}`, `{"cluster":true,"deploys":false}`
+	read := func(settings, secret string) func() (login.Settings, error) {
+		dir := t.TempDir()
+		file, secretFile := filepath.Join(dir, "login.yaml"), filepath.Join(dir, "client-secret")
+		for name, text := range map[string]string{file: settings, secretFile: secret} {
+			if err := os.WriteFile(name, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := login.Read(file, secretFile); err != nil && secret != "" {
+			t.Fatal(err)
+		}
+		return func() (login.Settings, error) { return login.Read(file, secretFile) }
+	}
+	for name, c := range map[string]struct{ settings, secret, want string }{
+		"github.com":             {page, "s", github},
+		"github.com written out": {page + "authorize: https://github.com/login/oauth/authorize\n", "s", github},
+		"the stand-in":           {page + overHTTP, "stand-in-s", plain},
+		"like GitHub":            {page + "authorize: https://p.example/a\ntoken: https://p.example/t\napi: https://p.example\n", "s", plain},
+		"OpenID Connect":         {page + "insecure: true\nissuer: " + provider.URL + "\n", "stand-in-s", plain},
+		"settings that fail":     {page, "", plain},
+	} {
+		s := signed(&Service{})
+		s.Login = read(c.settings, c.secret)
+		if res := bare(s, "GET", "/api/place", "", ""); res.Code != 200 || strings.TrimSpace(res.Body.String()) != c.want {
+			t.Errorf("%s: %d %s", name, res.Code, res.Body)
+		}
+	}
+	if n := asked.Load(); n != 0 {
+		t.Error("the provider was asked", n, "times")
+	}
+	own := &Service{Laptop: &laptop{}, People: signed(&Service{}).People, Login: read(page, "s")}
+	if res := bare(own, "GET", "/api/place", "", ""); strings.Contains(res.Body.String(), "signIn") {
+		t.Error("a laptop:", res.Body)
 	}
 }

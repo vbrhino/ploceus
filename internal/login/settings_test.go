@@ -76,13 +76,28 @@ func TestWhyThereIsNoClientSecret(t *testing.T) {
 	}
 }
 
+// Catches: a cluster without settings told that its client secret is missing, or that its settings aren't complete.
+func TestNoSettingsAtAll(t *testing.T) {
+	const want = `sign-in is off: there are no settings; an admin runs local/sign-in.sh github <client ID> on the local cluster, ` +
+		`and elsewhere sets "login" in the values of the chart, see "Signing in" in the guide`
+	for _, settings := range []string{"{}\n", "", "# none yet\n"} {
+		file, secret := files(t, settings, "s")
+		for _, pair := range [][2]string{{file, secret}, {file, secret + "-gone"}, {file + "-gone", secret}} {
+			if _, err := Read(pair[0], pair[1]); err == nil || err.Error() != want {
+				t.Errorf("%q %v: %v", settings, pair, err)
+			}
+		}
+	}
+}
+
 // Catches: settings that are wrong and open sign-in all the same, or one that takes a stranger for a person of github.com.
 func TestWrongSettingsKeepSignInOff(t *testing.T) {
 	const good = "clientID: app\naddress: https://ploceus.example\n"
 	for name, c := range map[string]struct{ settings, secret, said string }{
 		"no client":            {"address: https://ploceus.example\n", "s", "clientID and address"},
 		"no address":           {"clientID: app\n", "s", "clientID and address"},
-		"empty":                {"{}\n", "s", "clientID and address"},
+		"an empty client":      {"clientID: ''\n", "s", "clientID and address"},
+		"insecure alone":       {"insecure: false\n", "s", "clientID and address"},
 		"an empty secret":      {good, "\n", "the client secret is empty"},
 		"an unknown field":     {good + "tenant: a\n", "s", `doesn't know the setting "tenant": the name is misspelt, or the chart is newer than the server`},
 		"a setting twice":      {good + "clientID: b\n", "s", "can't be read"},

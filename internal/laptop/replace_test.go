@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -489,13 +490,77 @@ func (f *laptopCluster) listPods(selector string) string {
 	return string(raw)
 }
 
+// The range freePort hands out, below the ephemeral range of the system: 32768-60999 on Linux, 49152-65535 on a Mac.
+const portLow, portHigh = 20000, 31999
+
+// portCursor is where freePort looks next. The first call picks a random place in the range, once per test program, so
+// that two programs at the same time rarely try the same numbers; the mutex is for tests that run side by side.
+var portCursor = struct {
+	mu   sync.Mutex
+	next int // 0 until the first call has picked a place
+}{}
+
+// freePort gives a port for the app of a test, one that nothing listens on right now. It doesn't ask the system for one
+// with port 0: the system gives numbers of its ephemeral range, and it can hand the same number to anything else that
+// asks for port 0 or connects out in the seconds before the app of the test takes that port. So freePort goes over a
+// range of its own, below that of Linux and of a Mac, and gives a number only where it can listen now.
 func freePort(t *testing.T) int {
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	portCursor.mu.Lock()
+	defer portCursor.mu.Unlock()
+	if portCursor.next == 0 {
+		portCursor.next = portLow + rand.IntN(portHigh-portLow+1)
+	}
+	for try := 0; try <= portHigh-portLow; try++ { // a whole round of the range
+		port := portCursor.next
+		portCursor.next = port + 1 // the next call goes on from the number after this one
+		if portCursor.next > portHigh {
+			portCursor.next = portLow
+		}
+		if isFree(port) {
+			return port
+		}
+	}
+	t.Fatalf("no port in %d-%d is free to listen on", portLow, portHigh)
+	return 0
+}
+
+// Catches: a port of the system, which it gives to somebody else before the app of the test takes it.
+func TestAPortForTheAppOfATest(t *testing.T) {
+	seen := map[int]bool{}
+	for range 200 {
+		port := freePort(t)
+		if port < 20000 || port > 31999 {
+			t.Fatalf("freePort gave %d, which is not in 20000-31999", port)
+		}
+		seen[port] = true
+	}
+	// Catches: the same number twice, so that two apps of one test want one port.
+	if len(seen) != 200 {
+		t.Errorf("200 calls gave %d different numbers, want 200", len(seen))
+	}
+	// Catches: a number that somebody already listens on, given to a session anyway.
+	next := func(after int) int {
+		if after == 31999 {
+			return 20000
+		}
+		return after + 1
+	}
+	port := freePort(t)
+	var l net.Listener
+	for range 100 { // somebody else can have the number that comes next already
+		port = next(port)
+		if listener, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(port)); err == nil {
+			l = listener
+			break
+		}
+	}
+	if l == nil {
+		t.Fatal("no port in 20000-31999 to listen on")
 	}
 	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	if got := freePort(t); got == port {
+		t.Errorf("freePort gave %d, which this test listens on itself", port)
+	}
 }
 
 // session is ploceus run --replace as a process of its own, with an app that is started by a shell.

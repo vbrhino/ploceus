@@ -90,6 +90,9 @@ main() { # bash reads a function as a whole, so the checkout can replace this fi
   is "it ends well" $rc 0
   is "and removes the stand-in" "$(kubectl get namespace ploceus-login --ignore-not-found -o name)" ""
   is "sign-in is off" "$(kubectl -n ploceus-system get configmap ploceus-login -o 'jsonpath={.data.login\.yaml}')" "{}"
+  local said='' why='sign-in is off: there are no settings' # a loop of the server writes it shortly after its start
+  for _ in $(seq 30); do said=$(kubectl -n ploceus-system logs server-0 2>/dev/null || true); [[ $said == *"$why"* ]] && break; sleep 1; done
+  is "the server says why" "$([[ $said == *"$why"* ]] && echo yes)" yes
   is "the address is closed" "$(kubectl -n ploceus-system get ingress --ignore-not-found -o name)" ""
   is "with its client secret" "$(kubectl -n ploceus-system get secret ploceus-login --ignore-not-found -o name)" ""
   is "the environments stay" "$(kubectl get namespace runs sleeps -o name | wc -l | tr -d ' ')" 2
