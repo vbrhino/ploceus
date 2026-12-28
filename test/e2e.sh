@@ -32,7 +32,7 @@ server giving     3  turn
 server machine    7  beside
 jobs   jobs       33 turn
 jobs   openid      5 alone
-jobs   switching   5 alone
+jobs   switching   6 alone
 apps   room        5 alone
 server chart       5 alone
 server address     7 alone
@@ -3006,8 +3006,12 @@ switching() (
   mkdir -p "$d"
   $P env create "$ns" --owner alice >/dev/null || bad "env create"
   kubectl create namespace "$other" >/dev/null
+  # The client secret that sign-in.sh gets here. stand-in doesn't remove it, so this does.
+  secret=e2e-secret-$R
+  given() { kubectl -n ploceus-system get secret ploceus-login --ignore-not-found -o 'jsonpath={.data.client-secret}' | base64 -d; }
+  forget() { [ "$(given)" != "$secret" ] || kubectl -n ploceus-system delete secret ploceus-login >/dev/null; }
   # The stand-in comes back, however this ends.
-  restore() { ./local/sign-in.sh stand-in > "$d/restore.log" 2>&1 || bad "the stand-in is not back: $(tail -n 3 "$d/restore.log")"; }
+  restore() { forget; ./local/sign-in.sh stand-in > "$d/restore.log" 2>&1 || bad "the stand-in is not back: $(tail -n 3 "$d/restore.log")"; }
   done_with() { $P env delete "$ns" --yes >/dev/null; kubectl wait --for=delete "namespace/$ns" --timeout=90s >/dev/null 2>&1; kubectl delete namespace "$other" >/dev/null; }
   trap 'restore; done_with' EXIT
   local query='client_id=ploceus-local&redirect_uri=http%3A%2F%2Fui.ploceus.localhost%3A18088%2F&code_challenge=c&code_challenge_method=S256&response_type=code&scope=openid&nonce=n'
@@ -3024,10 +3028,12 @@ switching() (
   is "no pod reaches the stand-in directly, of an environment or of a namespace without a policy" "$(probe "$ns"); $(probe "$other")" "found closed; found closed"
   settings() { kubectl -n ploceus-system get cm ploceus-login -o 'jsonpath={.data.login\.yaml}' | grep -c "clientID: e2e-$R"; }
   there() { kubectl get namespace ploceus-login --ignore-not-found -o name; }
-  ./local/sign-in.sh github "e2e-$R" > "$d/github.log" 2>&1
+  printf '%s\n' "$secret" | ./local/sign-in.sh github "e2e-$R" > "$d/github.log" 2>&1
   is "sign-in.sh sets the settings of GitHub and takes the stand-in from the cluster" "$? $(settings) $(there)" "0 1 "
+  is "and gives the cluster the client secret of its stdin" "$(given)" "$secret"
   ./local/chart.sh upgrade > "$d/upgrade.log" 2>&1
   is "an upgrade of the chart keeps them and the address, and brings no stand-in" "$? $(settings) $(there) $(address_said)" "0 1  $page open"
+  forget
   ./local/sign-in.sh stand-in > "$d/back.log" 2>&1; local back=$?
   # A new server pod reads the settings at once.
   kubectl -n ploceus-system delete pod server-0 >/dev/null

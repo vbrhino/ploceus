@@ -418,9 +418,10 @@ else
   issuer=$(setting issuer)
   [ -n "$issuer" ] || issuer=$(setting authorize | sed 's|^\([a-z]*://[^/]*\).*|\1|')
   issuer=${issuer:-https://github.com}
-  if ! people=$(PLOCEUS_HOME=$S ./ploceus people 2>/dev/null); then
+  admin=$(has_admin "$issuer")
+  if [ "$admin" = unknown ]; then
     echo "the list of people can't be read, so whether there is a global admin isn't known: ./ploceus people" >&2
-  elif [ -z "$(awk -v i="  $issuer  " 'index($0, i) && / global admin$/' <<<"$people")" ]; then
+  elif [ "$admin" = no ]; then
     add="./ploceus people add <name> --admin"
     [ "$issuer" = https://github.com ] || add="./ploceus people add <name> --id <number or sub> --issuer '$issuer' --admin"
     echo "No global admin yet; make the first one with: $add"
@@ -434,7 +435,7 @@ for _ in $(seq 30); do # until the revision is that of this upgrade
 done
 if [ "$(server pod/server-0 '{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = False ] &&
   [ "$(server pod/server-0 '{.metadata.labels.controller-revision-hash}')" != "$(server sts/server '{.status.updateRevision}')" ]; then
-  kubectl -n ploceus-system delete pod server-0 --wait=false >/dev/null
+  kubectl -n ploceus-system delete pod server-0 --ignore-not-found --wait=false >/dev/null
 fi
 builder_secret ploceus-builds builder-client cert.pem key.pem
 kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes.io/dockerconfigjson \
@@ -485,7 +486,10 @@ in_the_way() { # prints why the address can't be open, or nothing
     address=$(setting address)
     [ "$address" = "$page_address" ] || echo "the settings of sign-in give the page the address ${address:-none}, and local/address.yaml opens only $page_address"
     secret=$(client_secret 2>/dev/null) || echo "can't read the Secret ploceus-login of the cluster, so whether the server signs anybody in isn't known"
-    case $secret in none | stand-in) echo "the server signs nobody in: the cluster has no client secret of the provider" ;; esac
+    case $secret in
+    none | stand-in) echo "the server signs nobody in: the cluster has no client secret of the provider" ;;
+    empty) echo "the server signs nobody in: the client secret of the cluster is empty; for a GitHub App: local/sign-in.sh github <client ID> [organisation]" ;;
+    esac
   elif [ "$has" = other ]; then
     echo "the server signs nobody in: the client secret of the cluster isn't the stand-in's"
   fi

@@ -176,7 +176,8 @@ rand*) echo feedface;;
 esac`
 
 // What the scripts ask of the cluster about sign-in. In $d, each only when the cluster has it: "settings" (login.yaml),
-// "client-secret", "word", "secret-made" and "server-started". "unreadable" names a read that the API server refuses.
+// "client-secret", "word", "secret-made" and "server-started". "unreadable" names a call that the API server refuses; with "no-pod", the pod of the
+// server is just being replaced.
 const fakeSignIn = `[ ! -f $d/unreadable ] || case "$*" in *"$(cat $d/unreadable)"*) exit 1;; esac
 held() { jq -n --rawfile s $d/$1 "{data: {\"$2\": (\$s | @base64)}}"; }
 case "$*" in
@@ -185,14 +186,21 @@ case "$*" in
 *'apply -f local/address.yaml') touch $d/policy-address $d/ingress; exit;;
 *'delete ingress server'*) rm -f $d/ingress; exit;;
 *'delete networkpolicy address'*) rm -f $d/policy-address; exit;;
+*'delete pod server-0'*--ignore-not-found*) exit 0;;
+*'delete pod server-0'*) [ ! -f $d/no-pod ] || { echo 'Error from server (NotFound): pods "server-0" not found' >&2; exit 1; }; exit 0;;
 *'get configmap ploceus-login'*) [ ! -f $d/settings ] || jq -Rs '{data: {"login.yaml": .}}' $d/settings; exit;;
 *'get secret ploceus-login'*creationTimestamp*) cat $d/secret-made 2>/dev/null; exit 0;;
 *'get pod server-0'*creationTimestamp*) cat $d/server-started 2>/dev/null; exit 0;;
-*'get secret ploceus-login'*) [ ! -f $d/client-secret ] || held client-secret client-secret; exit;;
+*'get secret ploceus-login'*) [ -f $d/client-secret ] || exit 0
+  [ ! -f $d/keyless ] || { echo '{"data":{}}'; exit; }
+  held client-secret "$(cat $d/under 2>/dev/null || echo client-secret)"; exit;;
 *'get secret stand-in-word'*'-o name') [ ! -f $d/word ] || echo secret/stand-in-word; exit;;
 *'get secret stand-in-word'*) held word word; exit;;
-*'delete secret ploceus-login'*) rm $d/client-secret; exit;;
+*'delete secret ploceus-login'*--ignore-not-found*) rm -f $d/client-secret $d/keyless; exit;;
+*'delete secret ploceus-login'*) rm $d/client-secret; rm -f $d/keyless; exit;;
+*'rollout status statefulset/server'*) [ ! -f $d/stuck ]; exit;;
 *'create -f -') made=$(cat); name=$(jq -r .metadata.name <<<"$made"); file=client-secret; [ $name != stand-in-word ] || file=word # also the key
+  [ ! -f $d/refuses-create ] || { echo refused >&2; exit 1; }
   [ ! -f $d/$file ] || { echo "$name already exists" >&2; exit 1; }
   jq -j --arg key $file '.stringData[$key] // ""' <<<"$made" > $d/$file
   echo "created $name immutable=$(jq -r .immutable <<<"$made")" >> $d/calls; exit;;

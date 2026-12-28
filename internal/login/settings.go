@@ -3,6 +3,7 @@ package login
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"net/url"
 	"os"
@@ -63,8 +64,13 @@ func Read(file, secretFile string) (Settings, error) {
 	}
 	secret, err := os.ReadFile(secretFile)
 	s.Secret = strings.TrimSpace(string(secret))
-	if err != nil || s.Secret == "" {
-		return Settings{}, off("there is no client secret; an admin makes the Secret ploceus-login with client-secret, see the guide")
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return Settings{}, off("there is no client secret; an admin makes the Secret ploceus-login with client-secret, after deleting one without it, and restarts the server, see the guide")
+	case err != nil:
+		return Settings{}, off("the client secret can't be read: %v; an admin restarts the server, and looks at its logs if it stays", err)
+	case s.Secret == "":
+		return Settings{}, off("the client secret is empty; an admin runs kubectl -n ploceus-system delete secret ploceus-login, makes it again with client-secret and restarts the server, see the guide")
 	}
 	if err := s.check(); err != nil {
 		return Settings{}, err

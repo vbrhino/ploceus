@@ -59,6 +59,23 @@ func TestWhichAddressIsNamed(t *testing.T) {
 	}
 }
 
+// Catches: an empty secret or one that can't be read, told as one that isn't there: an admin then makes a Secret that
+// exists already.
+func TestWhyThereIsNoClientSecret(t *testing.T) {
+	const good = "clientID: app\naddress: https://ploceus.example\n"
+	settings, secret := files(t, good, " \n\t\n")
+	folder := t.TempDir() // reads as no file does
+	for file, said := range map[string][2]string{
+		secret:           {"sign-in is off: the client secret is empty; an admin runs kubectl -n ploceus-system delete secret ploceus-login, makes it again", "restarts the server"},
+		secret + "-gone": {"sign-in is off: there is no client secret; an admin makes the Secret ploceus-login", "after deleting one without it"},
+		folder:           {"sign-in is off: the client secret can't be read: ", "an admin restarts the server"},
+	} {
+		if _, err := Read(settings, file); err == nil || !strings.HasPrefix(err.Error(), said[0]) || !strings.Contains(err.Error(), said[1]) {
+			t.Errorf("%s: %v", file, err)
+		}
+	}
+}
+
 // Catches: settings that are wrong and open sign-in all the same, or one that takes a stranger for a person of github.com.
 func TestWrongSettingsKeepSignInOff(t *testing.T) {
 	const good = "clientID: app\naddress: https://ploceus.example\n"
@@ -66,7 +83,7 @@ func TestWrongSettingsKeepSignInOff(t *testing.T) {
 		"no client":            {"address: https://ploceus.example\n", "s", "clientID and address"},
 		"no address":           {"clientID: app\n", "s", "clientID and address"},
 		"empty":                {"{}\n", "s", "clientID and address"},
-		"no secret":            {good, "\n", "Secret ploceus-login"},
+		"an empty secret":      {good, "\n", "the client secret is empty"},
 		"an unknown field":     {good + "tenant: a\n", "s", `doesn't know the setting "tenant": the name is misspelt, or the chart is newer than the server`},
 		"a setting twice":      {good + "clientID: b\n", "s", "can't be read"},
 		"http":                 {"clientID: app\naddress: http://ploceus.example\n", "s", "insecure: true"},

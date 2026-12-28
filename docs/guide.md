@@ -848,9 +848,10 @@ local/sign-in.sh stand-in                            # back
 ```
 
 - Neither opens or closes the address; each says at the end whether it is open. The stand-in's `login.address` follows that: `http://ui.ploceus.localhost:18088` when open, `http://127.0.0.1:18091` when closed. GitHub's is the named address from the start.
-- `github` sets the settings. The client secret is yours to set then, with `--kubeconfig .state/admin.yaml` on the commands above; the script prints them. When the cluster has a secret that isn't the stand-in's already, it says that this has to be the one of this app, and how to replace it.
-- `stand-in` removes no secret. While there is one that isn't the stand-in's, it stops and says how to remove it.
-- With the settings of the stand-in and a client secret that isn't its own, `up.sh` says that sign-in is off and how to remove that secret, and goes on.
+- `github` asks for the client secret of the app and doesn't show it, or reads it as one line from stdin: `local/sign-in.sh github <client ID> < <file>`, with a file that isn't in a repository. It sets the settings, replaces the client secret of the cluster, takes the stand-in away and starts the server again. An empty secret, or one of the stand-in, changes nothing. When it can't make the Secret, the cluster has none. When it fails after it changed the settings, run the same command again.
+- Without a global admin of github.com, `github` asks for the GitHub login of the first one, shows the account and asks whether to make it one. Enter skips. When stdin isn't a terminal it prints the command.
+- `stand-in` removes no secret that holds something else than the stand-in's. While there is one, it stops and says how to remove it.
+- With the settings of the stand-in and a client secret that isn't empty or its own, `up.sh` says that sign-in is off and how to remove that secret, and goes on.
 - With other settings than the stand-in's, `up.sh` adds no `alice`; without a global admin it says which command makes the first one.
 - The word of the stand-in is in the cluster too. Each checkout takes it, the settings and the secret from there.
 - `local/up.sh` of an older checkout stops with `field is immutable when 'immutable' is set`, before it upgrades the chart. Update that checkout.
@@ -860,26 +861,13 @@ local/sign-in.sh stand-in                            # back
 Every command below is for the local cluster, by `--kubeconfig .state/admin.yaml` or by a script that uses that file.
 
 1. On GitHub, under Settings, Developer settings, GitHub Apps, make an app. Give it one callback URL, exactly `http://ui.ploceus.localhost:18088/`: no wildcard, no `127.0.0.1`. It needs no webhook. Generate a client secret.
-2. `local/sign-in.sh github <client ID> [organisation]`
-3. Delete the client secret that the cluster has, the stand-in's or that of another app, and give the one of this app, from a file that isn't in a repository or from the keyboard, never typed in the command.
+2. `local/sign-in.sh github <client ID> [organisation]`. It asks for the client secret, and for the GitHub login of the first global admin.
+3. `local/up.sh`, which opens the address.
+4. Sign in at `http://ui.ploceus.localhost:18088/`, or with `./ploceus login`.
 
-   ```bash
-   kubectl --kubeconfig .state/admin.yaml -n ploceus-system delete secret ploceus-login --ignore-not-found
+**Then try it.** Open `https://github.com/login/oauth/authorize?client_id=<client ID>&redirect_uri=http%3A%2F%2Fui.ploceus.localhost%3A18089%2F`, the same name with another port. GitHub has to answer "The redirect_uri is not associated with this application". When it doesn't, sign-in stays off: delete the secret (`kubectl --kubeconfig .state/admin.yaml -n ploceus-system delete secret ploceus-login`), start the server again (`kubectl --kubeconfig .state/admin.yaml -n ploceus-system delete pod server-0`) and run `local/up.sh`, which closes the address.
 
-   kubectl --kubeconfig .state/admin.yaml -n ploceus-system create secret generic ploceus-login --from-file=client-secret=<file>
-
-   # or from the keyboard
-   read -rs secret && printf %s "$secret" | kubectl --kubeconfig .state/admin.yaml -n ploceus-system create secret generic ploceus-login --from-file=client-secret=/dev/stdin; unset secret
-   ```
-
-4. Start the server again: `kubectl --kubeconfig .state/admin.yaml -n ploceus-system delete pod server-0`
-5. Name the first global admin by their GitHub login: `./ploceus people add <name> --admin`
-6. `local/up.sh`, which opens the address.
-7. Sign in at `http://ui.ploceus.localhost:18088/`, or with `./ploceus login`.
-
-**Then try it.** Open `https://github.com/login/oauth/authorize?client_id=<client ID>&redirect_uri=http%3A%2F%2Fui.ploceus.localhost%3A18089%2F`, the same name with another port. GitHub has to answer "The redirect_uri is not associated with this application". When it doesn't, sign-in stays off: delete the secret (`kubectl --kubeconfig .state/admin.yaml -n ploceus-system delete secret ploceus-login`), start the server again (step 4) and run `local/up.sh`, which closes the address.
-
-**A secret that leaked.** Generate a new one in the app, replace the one of the cluster (steps 3 and 4), and remove the old one in the app.
+**A secret that leaked.** Generate a new one in the app, run the command of step 2 again with the same arguments, and remove the old one in the app.
 
 Not tried with GitHub itself: who may sign in when the app is for "Only on this account", and what GitHub takes of other sub-domains and paths of the callback.
 

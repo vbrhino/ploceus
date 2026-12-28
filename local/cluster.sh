@@ -5,7 +5,7 @@
 cluster() { KUBECONFIG=$S/admin.yaml kubectl "$@"; }
 
 # pointing says where the sign-in settings of the cluster point: "stand-in", also when there are none, or "elsewhere".
-# Those of elsewhere are left in .state/login-values.yaml, as values of the chart.
+# Those of elsewhere are left in .state/login-values.yaml, or in the file that is given, as values of the chart.
 pointing() {
   local json yaml line value host all=0 at=0
   unreadable() { echo "can't read the sign-in settings of the cluster$1; nothing is changed" >&2; }
@@ -27,7 +27,7 @@ pointing() {
     case $host in login.ploceus.localhost | login.ploceus-login.svc) at=$((at + 1)) ;; esac
   done <<<"$yaml"
   if [ $at = 0 ]; then
-    { echo 'login:'; sed 's/^/  /' <<<"$yaml"; } > "$S/login-values.yaml" || return 1
+    { echo 'login:'; sed 's/^/  /' <<<"$yaml"; } > "${1:-$S/login-values.yaml}" || return 1
     echo elsewhere
   elif [ $at = $all ]; then
     echo stand-in
@@ -66,9 +66,10 @@ close_address() {
   cluster -n ploceus-system delete ingress server --ignore-not-found >/dev/null || return 1
   cluster -n ploceus-system delete networkpolicy address --ignore-not-found >/dev/null
 }
-# A running pod sees a change of its mounted settings a minute or more later, a new one at once.
+# A running pod sees a change of its mounted settings a minute or more later, a new one at once. No pod is fine: one is
+# just being replaced, and the next one starts after the change.
 restart_server() {
-  cluster -n ploceus-system delete pod server-0 >/dev/null || return 1
+  cluster -n ploceus-system delete pod server-0 --ignore-not-found >/dev/null || return 1
   cluster -n ploceus-system rollout status statefulset/server --timeout=120s >/dev/null
 }
 # setting_back "$(pointing)": the stand-in's settings go back to the closed address; those of elsewhere never change here.
@@ -94,17 +95,22 @@ address_said() {
   fi
 }
 
-# client_secret says which the cluster has: none, stand-in, old (as an older local/up.sh made it) or other.
+# client_secret says which the cluster has: none, empty (a Secret that holds nothing under any key), stand-in, old (as
+# an older local/up.sh made it) or other, also for a Secret with a value under another key than client-secret: that can
+# be a real secret, which GitHub shows only once.
 client_secret() {
   local json
   json=$(cluster -n ploceus-system get secret ploceus-login --ignore-not-found -o json) ||
     { echo "can't read the Secret ploceus-login of the cluster; nothing is changed" >&2; return 1; }
   [ -n "$json" ] || { echo none; return; }
-  jq -r '.data["client-secret"] // "" | @base64d | gsub("^\\s+|\\s+$"; "") |
-    if startswith("stand-in-") then "stand-in" elif test("^[0-9a-f]{48}$") then "old" else "other" end' <<<"$json"
+  # Not a here-string: bash 3.2 writes those to a file, and this has the secret.
+  printf '%s\n' "$json" | jq -r 'def text: @base64d | gsub("^\\s+|\\s+$"; ""); (.data // {}) as $data | $data["client-secret"] // "" | text |
+    if . == "" then (if any($data[]; text != "") then "other" else "empty" end)
+    elif startswith("stand-in-") then "stand-in" elif test("^[0-9a-f]{48}$") then "old" else "other" end'
 }
 
-# The command, as a person types it, that removes the client secret of the cluster: no script does that for them.
+# The command, as a person types it, that removes a client secret that isn't the stand-in's. Of the scripts, only
+# sign-in.sh github does that, after a person gave a new one.
 remove_secret() { echo "  kubectl --kubeconfig .state/admin.yaml -n ploceus-system delete secret ploceus-login"; }
 
 # Only for settings that point at the stand-in. Made straight into the cluster, and with "create": one that somebody else
@@ -114,7 +120,7 @@ stand_in_secret() {
   has=$(client_secret) || return 1
   case $has in
   none) ;;
-  old) cluster -n ploceus-system delete secret ploceus-login >/dev/null || return 1 ;;
+  old | empty) cluster -n ploceus-system delete secret ploceus-login >/dev/null || return 1 ;;
   *) return 0 ;;
   esac
   openssl rand -hex 24 | jq -R '{apiVersion: "v1", kind: "Secret", metadata: {name: "ploceus-login", namespace: "ploceus-system"},
@@ -125,7 +131,20 @@ stand_in_secret() {
 keep_secret() {
   local has
   has=$(client_secret) || return 1
-  [ "$has" = none ] || cluster -n ploceus-system patch secret ploceus-login --type=merge -p '{"immutable":true}' >/dev/null
+  [ "$has" = none ] || [ "$has" = empty ] || cluster -n ploceus-system patch secret ploceus-login --type=merge -p '{"immutable":true}' >/dev/null
+}
+
+# has_admin <issuer> says whether the list of people has a global admin of that provider: "yes", "no", or "unknown" when
+# the list can't be read.
+has_admin() {
+  local people
+  if ! people=$(PLOCEUS_HOME=$S ./ploceus people 2>/dev/null); then
+    echo unknown
+  elif [ -n "$(awk -v i="  $1  " 'index($0, i) && / global admin$/' <<<"$people")" ]; then
+    echo yes
+  else
+    echo no
+  fi
 }
 
 # An immutable Secret is mounted once: a server from before it was made starts again.
@@ -133,7 +152,7 @@ server_reads_secret() {
   local made started
   made=$(cluster -n ploceus-system get secret ploceus-login --ignore-not-found -o 'jsonpath={.metadata.creationTimestamp}') || return 1
   started=$(cluster -n ploceus-system get pod server-0 --ignore-not-found -o 'jsonpath={.metadata.creationTimestamp}') || return 1
-  [ -z "$made" ] || [ -z "$started" ] || [[ $started > $made ]] || cluster -n ploceus-system delete pod server-0 --wait=false >/dev/null
+  [ -z "$made" ] || [ -z "$started" ] || [[ $started > $made ]] || cluster -n ploceus-system delete pod server-0 --ignore-not-found --wait=false >/dev/null
 }
 
 # stand_in installs local/login.yaml with its word, which every checkout takes from the cluster.

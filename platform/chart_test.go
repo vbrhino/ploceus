@@ -692,8 +692,12 @@ func checkout(t *testing.T, programs map[string]string) (dir string, calls func(
 	return dir, func() string { raw, _ := os.ReadFile(filepath.Join(dir, "calls")); return string(raw) }
 }
 
-func run(dir, script string, args ...string) (string, error) {
+func run(dir, script string, args ...string) (string, error) { return given(dir, "", script, args...) }
+
+// given runs a script of the checkout with what is on its stdin.
+func given(dir, stdin, script string, args ...string) (string, error) {
 	cmd := exec.Command(filepath.Join(dir, script), args...)
+	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -922,6 +926,8 @@ esac`,
 *'get secret ploceus-login'*) ;;
 *'get secret'*' -o json') echo '{}';;
 *'apply -f -'|*'create -f -') cat >/dev/null;;
+*'delete pod server-0'*--ignore-not-found*) ;;
+*'delete pod server-0'*) echo 'Error from server (NotFound): pods "server-0" not found' >&2; exit 1;;
 *'get sts/server'*observedGeneration*) echo "$*" >> "$0.asked"; if [ "$(grep -c . "$0.asked")" -ge 2 ]; then echo 2; else echo 1; fi;;
 *'get sts/server'*'.metadata.generation'*) echo 2;;
 *'get sts/server'*updateRevision*) if [ "$(grep -c . "$0.asked" 2>/dev/null)" -ge 2 ]; then echo ` + c.wanted + `; else echo ` + c.running + `; fi;;

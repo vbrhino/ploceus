@@ -1,9 +1,14 @@
 package platform
 
 import (
+	"encoding/json"
+	"io/fs"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -105,6 +110,24 @@ func TestUpKeepsTheSignInThatAnAdminSet(t *testing.T) {
 				t.Errorf("%s", out)
 			}
 		})
+	}
+}
+
+// Catches: a Secret that holds nothing taken for an admin's or for none: up.sh keeps it for good or says nothing of it,
+// and at the stand-in nobody signs in.
+func TestUpAndAnEmptySecret(t *testing.T) {
+	dir, calls := cluster(t)
+	write(t, filepath.Join(dir, "settings"), ofGitHub)
+	write(t, filepath.Join(dir, "client-secret"), " \n")
+	out := up(t, dir)
+	if !strings.Contains(out, "the server signs nobody in: the client secret of the cluster is empty; for a GitHub App: local/sign-in.sh github <client ID> [organisation]") || has(t, dir, "client-secret") != " \n" ||
+		strings.Contains(calls(), "patch secret ploceus-login") {
+		t.Errorf("%s\n%s", out, calls())
+	}
+	dir, calls = cluster(t)
+	write(t, filepath.Join(dir, "client-secret"), "\n")
+	if out := up(t, dir); !strings.HasPrefix(has(t, dir, "client-secret"), "stand-in-") || strings.Contains(out, "sign-in is off") {
+		t.Errorf("%q %s\n%s", has(t, dir, "client-secret"), out, calls())
 	}
 }
 
@@ -215,56 +238,375 @@ func TestAnUpgradeKeepsTheSettingsOfTheCluster(t *testing.T) {
 	}
 }
 
-// Catches: settings for GitHub that the server refuses, a stand-in that stays beside them, and a secret that is removed.
+const secretOfApp = "a-secret-of-the-app"
+
+// Catches: settings for GitHub that the server refuses, a secret that isn't the one that was given or a Secret that can
+// change, a server that keeps the one it mounted, and a stand-in that stays beside them.
 func TestSignInWithGitHub(t *testing.T) {
-	for name, c := range map[string]struct {
-		secret, said string
-		removeFirst  bool
-	}{
-		"the stand-in's secret": {"stand-in-0a", "Now give the client secret of the app", true},
-		"no secret":             {"", "Now give the client secret of the app", false},
-		"a secret of theirs":    {real, "The cluster has a client secret already. It has to be the one of this app; if it isn't, replace it", true},
-	} {
+	for name, secret := range map[string]string{"the stand-in's secret": "stand-in-0a", "no secret": "", "an empty one": " \n", "another one": real} {
 		t.Run(name, func(t *testing.T) {
 			dir, calls := ready(t)
-			if c.secret != "" {
-				write(t, filepath.Join(dir, "client-secret"), c.secret)
+			if secret != "" {
+				write(t, filepath.Join(dir, "client-secret"), secret)
 			}
 			write(t, filepath.Join(dir, ".state/stand-in-word"), "w")
-			out, err := run(dir, "local/sign-in.sh", "github", "Iv1.abc", "my-org")
+			out, err := given(dir, secretOfApp+"\n", "local/sign-in.sh", "github", "Iv1.abc", "my-org")
 			if err != nil {
 				t.Fatalf("%v: %s\n%s", err, out, calls())
 			}
 			all := calls()
-			if upgrade, gone := strings.Index(all, "/.state/sign-in.yaml:/login.yaml:ro"), strings.Index(all, "delete -f local/login.yaml --ignore-not-found"); upgrade < 0 || gone < upgrade {
-				t.Errorf("settings first, then the stand-in goes:\n%s", all)
-			}
-			if strings.Contains(all, `patch secret ploceus-login --type=merge -p {"immutable":true}`) != (c.secret != "") {
-				t.Errorf("immutable:\n%s", all)
-			}
-			if has(t, dir, "client-secret") != c.secret || has(t, dir, ".state/stand-in-word") != "" || !strings.Contains(out, "The address http://ui.ploceus.localhost:18088 is closed") ||
-				!strings.Contains(out, c.said) || !strings.Contains(out, "create secret generic ploceus-login --from-file=client-secret=<file>") ||
-				strings.Contains(out, "already") != (c.secret == real) || !strings.Contains(out, "delete pod server-0") ||
-				strings.Contains(out, "delete secret ploceus-login") != c.removeFirst || strings.Contains(out+all, real) {
+			inOrder(t, all, "/.state/sign-in.yaml:/login.yaml:ro", "delete secret ploceus-login --ignore-not-found",
+				"created ploceus-login immutable=true", "delete -f local/login.yaml --ignore-not-found", "delete pod server-0",
+				"rollout status statefulset/server", "ploceus people", "get ingress/server")
+			if strings.Count(all, "delete pod server-0") != 1 || has(t, dir, "client-secret") != secretOfApp || has(t, dir, ".state/stand-in-word") != "" ||
+				!strings.Contains(out, "The address http://ui.ploceus.localhost:18088 is closed; local/up.sh opens it") ||
+				!strings.Contains(out, "make the first one with: ./ploceus people add <name> --admin") ||
+				strings.Contains(out, "Client secret of the app") || strings.Contains(out, secretOfApp) {
 				t.Errorf("%q\n%s\n%s", has(t, dir, "client-secret"), out, all)
 			}
-			// What it wrote, as the server reads it with a secret of GitHub.
-			var values struct{ Login map[string]any }
-			if err := yaml.Unmarshal([]byte(has(t, dir, ".state/sign-in.yaml")), &values); err != nil {
-				t.Fatal(err)
+			asTheServerReads(t, dir)
+		})
+	}
+}
+
+// asTheServerReads takes what sign-in.sh wrote, with the secret that the cluster got.
+func asTheServerReads(t *testing.T, dir string) {
+	t.Helper()
+	var values struct{ Login map[string]any }
+	if err := yaml.Unmarshal([]byte(has(t, dir, ".state/sign-in.yaml")), &values); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := yaml.Marshal(values.Login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "written"), string(settings))
+	s, err := login.Read(filepath.Join(dir, "written"), filepath.Join(dir, "client-secret"))
+	if err != nil || s.Address != "http://ui.ploceus.localhost:18088" || s.ClientID != "Iv1.abc" || s.Issuer != "https://github.com" ||
+		s.Secret != secretOfApp || strings.Join(s.Organisations, " ") != "my-org" {
+		t.Errorf("%+v %v", s, err)
+	}
+}
+
+// Catches: a secret that loses its last line or gets blanks or a second line with it, so that GitHub refuses every
+// sign-in.
+func TestSignInTakesOneLineOfStdin(t *testing.T) {
+	for _, stdin := range []string{secretOfApp, secretOfApp + "\r\n", "  \t" + secretOfApp + " \r", secretOfApp + "\nanother line\n"} {
+		dir, calls := ready(t)
+		if out, err := given(dir, stdin, "local/sign-in.sh", "github", "Iv1.abc"); err != nil || has(t, dir, "client-secret") != secretOfApp {
+			t.Errorf("%q: %q %v %s\n%s", stdin, has(t, dir, "client-secret"), err, out, calls())
+		}
+	}
+}
+
+// snapshot is everything in a folder.
+func snapshot(t *testing.T, folder string) map[string]string {
+	t.Helper()
+	all := map[string]string{}
+	err := filepath.WalkDir(folder, func(file string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		all[file] = read(t, file)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return all
+}
+
+var changes = regexp.MustCompile(`(?m)^docker |\b(apply|create|delete|patch|restart|upgrade)\b`)
+
+// Catches: a run without a secret that can be one, which changes the settings, the Secret or .state all the same and so
+// leaves the cluster without sign-in.
+func TestSignInRefusesWhatIsNoSecretOfAnApp(t *testing.T) {
+	for stdin, said := range map[string]string{
+		"": "the client secret is empty; nothing is changed", "\n": "the client secret is empty", " \t\r\n": "the client secret is empty",
+		"stand-in-0a\n": "the client secret of the stand-in; nothing is changed",
+	} {
+		dir, calls := ready(t)
+		write(t, filepath.Join(dir, "settings"), atGitHub)
+		write(t, filepath.Join(dir, "client-secret"), real)
+		before := snapshot(t, filepath.Join(dir, ".state"))
+		out, err := given(dir, stdin, "local/sign-in.sh", "github", "Iv1.abc")
+		if err == nil || !strings.Contains(out, said) || changes.MatchString(calls()) || has(t, dir, "client-secret") != real ||
+			!maps.Equal(before, snapshot(t, filepath.Join(dir, ".state"))) {
+			t.Errorf("%q: %v %s\n%s", stdin, err, out, calls())
+		}
+	}
+}
+
+// Catches: the secret in the arguments or the environment of a program, which others on the machine can read, in the
+// output, or in a file that stays.
+func TestSignInShowsTheSecretToNobody(t *testing.T) {
+	jq, err := exec.LookPath("jq")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, calls := ready(t)
+	write(t, filepath.Join(dir, "client-secret"), real)
+	write(t, filepath.Join(dir, "bin/jq"), "#!/bin/sh\necho \"jq $*\" >> '"+dir+"/calls'\nenv >> '"+dir+"/environment'\nexec '"+jq+"' \"$@\"\n")
+	write(t, filepath.Join(dir, "bin/kubectl"), strings.Replace(has(t, dir, "bin/kubectl"), "\nd=", "\nenv >> '"+dir+"/environment'\nd=", 1))
+	t.Setenv("secret", "one-of-a-shell") // an exported variable stays exported when it is assigned
+	out, err := given(dir, secretOfApp+"\n", "local/sign-in.sh", "github", "Iv1.abc")
+	if err != nil || has(t, dir, "environment") == "" || !strings.Contains(calls(), "jq ") || strings.Contains(out, secretOfApp) {
+		t.Fatalf("%v %s\n%s", err, out, calls())
+	}
+	for file, text := range snapshot(t, dir) {
+		if file != filepath.Join(dir, "client-secret") && strings.Contains(text, secretOfApp) {
+			t.Errorf("the secret is in %s:\n%s", file, text)
+		}
+	}
+}
+
+// Catches: a run that leaves the cluster without the secret, or a server that doesn't run, and says nothing that helps.
+func TestSignInSaysWhatFailed(t *testing.T) {
+	dir, calls := ready(t)
+	write(t, filepath.Join(dir, "client-secret"), real)
+	write(t, filepath.Join(dir, "refuses-create"), "")
+	out, err := given(dir, secretOfApp, "local/sign-in.sh", "github", "Iv1.abc")
+	if err == nil || !strings.Contains(out, "the cluster has no client secret now; run the same command again") || strings.Contains(calls(), "delete pod") {
+		t.Errorf("%v %s\n%s", err, out, calls())
+	}
+	if err := os.Remove(filepath.Join(dir, "refuses-create")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "stuck"), "")
+	out, err = given(dir, secretOfApp, "local/sign-in.sh", "github", "Iv1.abc")
+	if err == nil || !strings.Contains(out, "the server didn't start again") || has(t, dir, "client-secret") != secretOfApp {
+		t.Errorf("%v %s\n%s", err, out, calls())
+	}
+}
+
+// Catches: a script that stops because the pod of the server is just being replaced, or goes on when it can't be deleted.
+func TestAServerPodThatIsBeingReplaced(t *testing.T) {
+	for name, c := range map[string]struct {
+		stdin string
+		args  []string
+	}{
+		"a restart":                  {secretOfApp, []string{"github", "Iv1.abc"}},
+		"a server older than secret": {"", []string{"stand-in"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, calls := ready(t)
+			write(t, filepath.Join(dir, "secret-made"), "2030-05-06T07:00:00Z")
+			write(t, filepath.Join(dir, "server-started"), "2030-05-01T07:00:00Z")
+			write(t, filepath.Join(dir, "no-pod"), "")
+			if out, err := given(dir, c.stdin, "local/sign-in.sh", c.args...); err != nil || !strings.Contains(calls(), "delete pod server-0") {
+				t.Errorf("%v %s\n%s", err, out, calls())
 			}
-			settings, err := yaml.Marshal(values.Login)
-			if err != nil {
-				t.Fatal(err)
-			}
-			write(t, filepath.Join(dir, "written"), string(settings))
-			write(t, filepath.Join(dir, "real"), real)
-			s, err := login.Read(filepath.Join(dir, "written"), filepath.Join(dir, "real"))
-			if err != nil || s.Address != "http://ui.ploceus.localhost:18088" || s.ClientID != "Iv1.abc" || s.Issuer != "https://github.com" ||
-				strings.Join(s.Organisations, " ") != "my-org" {
-				t.Errorf("%+v %v", s, err)
+			write(t, filepath.Join(dir, "unreadable"), "delete pod server-0")
+			if out, err := given(dir, c.stdin, "local/sign-in.sh", c.args...); err == nil {
+				t.Errorf("goes on: %s\n%s", out, calls())
 			}
 		})
+	}
+}
+
+// Catches: a secret that replaces the one of the cluster although the settings weren't changed.
+func TestSignInStopsWhenTheSettingsCantBeSet(t *testing.T) {
+	dir, calls := ready(t)
+	write(t, filepath.Join(dir, "client-secret"), real)
+	write(t, filepath.Join(dir, "bin/docker"), has(t, dir, "bin/docker")+`case "$*" in *'upgrade --install ploceus'*) exit 1;; esac`+"\n")
+	out, err := given(dir, secretOfApp, "local/sign-in.sh", "github", "Iv1.abc")
+	if err == nil || !strings.Contains(calls(), "upgrade --install ploceus") || has(t, dir, "client-secret") != real ||
+		regexp.MustCompile(`\b(create|delete)\b`).MatchString(calls()) {
+		t.Errorf("%v %s\n%s", err, out, calls())
+	}
+}
+
+// Catches: a run that fails after the settings changed, and leaves a person with only the error of kubectl.
+func TestSignInSaysThatTheSettingsAreSet(t *testing.T) {
+	for _, refused := range []string{"delete secret ploceus-login", "delete -f local/login.yaml"} {
+		dir, calls := ready(t)
+		write(t, filepath.Join(dir, "client-secret"), real)
+		write(t, filepath.Join(dir, "unreadable"), refused)
+		out, err := given(dir, secretOfApp, "local/sign-in.sh", "github", "Iv1.abc")
+		if err == nil || !strings.Contains(out, "the sign-in settings are GitHub's already; run the same command again\n") {
+			t.Errorf("%s: %v %s\n%s", refused, err, out, calls())
+		}
+	}
+}
+
+// listed is the program of a checkout, whose list of people is the file "people" and can't be read with
+// "people-unreadable". It adds as the real one does, unless there is "unknown".
+func listed(t *testing.T, dir string) {
+	t.Helper()
+	write(t, filepath.Join(dir, "ploceus"), "#!/bin/sh\nd='"+dir+"'\necho \"ploceus $*\" >> $d/calls\n"+`case "$*" in
+people) [ ! -f $d/people-unreadable ] || exit 1; cat $d/people 2>/dev/null; exit 0;;
+'people add '*) [ ! -f $d/unknown ] || { echo "ploceus: GitHub has no account $3" >&2; exit 1; }
+  case "$*" in *' --yes') [ ! -f $d/blocked ] || { echo "ploceus: $3 is blocked" >&2; exit 1; }; echo "$3 is a global admin";;
+  *) echo "$3, number 7 at https://github.com; account made on 2020-01-02"; echo "ploceus: nothing is written; repeat with --yes" >&2; exit 1;; esac;;
+esac
+`)
+}
+
+const (
+	githubAdmin = "bea  7  https://github.com  approved  global admin\n"
+	addCommand  = "./ploceus people add <name> --admin"
+)
+
+// Catches: nothing said about the first admin when there is none of GitHub, something said when there is one, a failed
+// run although sign-in is set, and a question where nobody can answer.
+func TestSignInSaysWhetherThereIsAFirstAdmin(t *testing.T) {
+	for name, c := range map[string]struct{ people, mark, said string }{
+		"one of GitHub":             {githubAdmin, "", ""},
+		"none":                      {"", "", "No global admin yet; make the first one with: " + addCommand},
+		"one of another provider":   {"alice  1001  http://login.ploceus.localhost:18088  approved  global admin\n", "", "No global admin yet"},
+		"one of GitHub who isn't":   {"bea  7  https://github.com  approved  -\n", "", "No global admin yet"},
+		"a list that can't be read": {"", "people-unreadable", "whether there is a global admin isn't known: ./ploceus people. Without one: " + addCommand},
+		"no program":                {"", "no program", "Make the first global admin with " + addCommand + ", once local/up.sh built ./ploceus."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, calls := ready(t)
+			listed(t, dir)
+			write(t, filepath.Join(dir, "people"), c.people)
+			switch c.mark {
+			case "no program":
+				if err := os.Remove(filepath.Join(dir, "ploceus")); err != nil {
+					t.Fatal(err)
+				}
+			case "":
+			default:
+				write(t, filepath.Join(dir, c.mark), "")
+			}
+			out, err := given(dir, secretOfApp, "local/sign-in.sh", "github", "Iv1.abc")
+			if err != nil || c.said == "" && strings.Contains(out, "global admin") || !strings.Contains(out, c.said) ||
+				c.mark == "people-unreadable" && strings.Contains(out, "No global admin") ||
+				strings.Contains(out, "GitHub login of") || strings.Contains(calls(), "people add") {
+				t.Errorf("%v %s\n%s", err, out, calls())
+			}
+		})
+	}
+}
+
+// terminal types at a command as a person: for each step it waits for the words, and with a hidden one for a terminal
+// without echo too.
+const terminal = `import json, os, pty, select, signal, sys, termios, time
+pid, fd = pty.fork()
+if pid == 0:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)  # a test that runs in the background ignores it
+    os.execvp(sys.argv[2], sys.argv[2:])
+out, end = b'', time.time() + 60
+def pump():
+    global out
+    if time.time() > end:
+        sys.exit('too long: %r' % out)
+    if select.select([fd], [], [], 0.05)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            return False
+        out += data
+        return bool(data)
+    return True
+seen = 0
+for words, typed, hidden in json.loads(sys.argv[1]):
+    while True:
+        at = out.find(words.encode(), seen)
+        if at >= 0 and not (hidden and termios.tcgetattr(fd)[3] & termios.ECHO):
+            break
+        if not pump():
+            sys.exit('never asked %r: %r' % (words, out))
+    seen = at + len(words)
+    os.write(fd, typed.encode())
+while pump():
+    pass
+os.waitpid(pid, 0)
+sys.stdout.buffer.write(out)
+`
+
+type step struct {
+	words, typed string
+	hidden       bool
+}
+
+// typed is what a terminal shows of sign-in.sh, and at its end the status and whether the terminal echoes again.
+func typed(t *testing.T, dir string, steps ...step) string {
+	t.Helper()
+	var list [][]any
+	for _, s := range steps {
+		list = append(list, []any{s.words, s.typed, s.hidden})
+	}
+	raw, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drive := filepath.Join(t.TempDir(), "drive.py")
+	write(t, drive, terminal)
+	// The outer shell lives through Ctrl-C, and looks at the terminal after the script.
+	cmd := exec.Command("python3", "-I", drive, string(raw), "bash", "-c",
+		`trap : INT; local/sign-in.sh github Iv1.abc; echo "status $?"; stty -a | tr ' ;' '\n\n' | grep -x -e echo -e -echo`)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	return strings.ReplaceAll(string(out), "\r", "")
+}
+
+var (
+	atSecret = step{"(not shown): ", secretOfApp + "\n", true}
+	atName   = "(Enter skips): "
+	atYes    = "[y/N] "
+)
+
+// Catches: a question that shows the secret or hides that it replaces one, a terminal that stays without echo, and an
+// admin that nobody said yes to, or none although somebody did.
+func TestSignInAsks(t *testing.T) {
+	for name, c := range map[string]struct {
+		secret, mark string
+		steps        []step
+		said         []string
+		adds         int // calls of "people add"
+	}{
+		"skipped":            {"", "", []step{{atName, "\n", false}}, []string{"Client secret of the app (not shown): ", addCommand}, 0},
+		"a yes":              {real, "", []step{{atName, " octo \n", false}, {atYes, "y\n", false}}, []string{"which replaces the one that the cluster has", "octo, number 7", "octo is a global admin"}, 2},
+		"a no":               {"", "", []step{{atName, "octo\n", false}, {atYes, "\n", false}}, []string{"octo, number 7", addCommand}, 1},
+		"a write that fails": {"", "blocked", []step{{atName, "octo\n", false}, {atYes, "y\n", false}}, []string{"octo is blocked", addCommand}, 2},
+		"no such account":    {"", "unknown", []step{{atName, "octo\n", false}}, []string{"GitHub has no account octo", addCommand}, 1},
+		"a flag":             {"", "", []step{{atName, "-yes\n", false}}, []string{"that is no GitHub login", addCommand}, 0},
+		"two words":          {"", "", []step{{atName, "a b\n", false}}, []string{"that is no GitHub login", addCommand}, 0},
+		"a name too long":    {"", "", []step{{atName, strings.Repeat("a", 40) + "\n", false}}, []string{"that is no GitHub login"}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, calls := ready(t)
+			listed(t, dir)
+			if c.secret != "" {
+				write(t, filepath.Join(dir, "client-secret"), c.secret)
+			}
+			if c.mark != "" {
+				write(t, filepath.Join(dir, c.mark), "")
+			}
+			out := typed(t, dir, append([]step{atSecret}, c.steps...)...)
+			for _, said := range append(c.said, "status 0\necho\n") {
+				if !strings.Contains(out, said) {
+					t.Errorf("no %q in\n%s", said, out)
+				}
+			}
+			all := calls()
+			if strings.Contains(out, secretOfApp) || has(t, dir, "client-secret") != secretOfApp || strings.Count(all, "people add ") != c.adds ||
+				strings.Contains(out, "that is no GitHub login") != slices.Contains(c.said, "that is no GitHub login") ||
+				strings.Contains(all, "--yes") != (c.adds == 2) || strings.Contains(out, "replaces") != (c.secret != "") ||
+				c.adds == 2 && (!strings.Contains(all, "ploceus people add octo --admin --yes\n") || strings.Contains(out, "nothing is written") ||
+					strings.Contains(out, addCommand) != (c.mark == "blocked")) {
+				t.Errorf("%s\n%s", out, all)
+			}
+		})
+	}
+}
+
+// Catches: a Ctrl-C at the question that changes something, or that leaves the terminal without echo.
+func TestSignInStoppedAtTheQuestion(t *testing.T) {
+	dir, calls := ready(t)
+	write(t, filepath.Join(dir, "client-secret"), real)
+	before := snapshot(t, filepath.Join(dir, ".state"))
+	out := typed(t, dir, step{"(not shown): ", "\x03", true})
+	if !strings.Contains(out, "status 130\necho\n") || changes.MatchString(calls()) || has(t, dir, "client-secret") != real ||
+		!maps.Equal(before, snapshot(t, filepath.Join(dir, ".state"))) {
+		t.Errorf("%s\n%s", out, calls())
 	}
 }
 
@@ -278,6 +620,7 @@ func TestSignInWithTheStandInAgain(t *testing.T) {
 		"from GitHub, after removing its secret": {atGitHub, "", true},
 		"from GitHub with the stand-in's secret": {atGitHub, "stand-in-0a", true},
 		"at the stand-in with an old secret":     {atStandIn, strings.Repeat("0f", 24), true},
+		"from GitHub with an empty secret":       {atGitHub, " \n", true},
 		"from GitHub with its secret":            {atGitHub, real, false},
 		"at the stand-in with a real secret":     {atStandIn, real, false},
 		"from GitHub with one like an old one":   {atGitHub, strings.Repeat("0f", 24), false},
@@ -305,6 +648,50 @@ func TestSignInWithTheStandInAgain(t *testing.T) {
 				t.Errorf("%v: %q %s\n%s", err, secret, out, all)
 			}
 		})
+	}
+}
+
+// Catches: a Secret without the key client-secret taken for an admin's, so that the way back stops at it.
+func TestSignInWithASecretWithoutItsKey(t *testing.T) {
+	dir, calls := ready(t)
+	write(t, filepath.Join(dir, "settings"), atGitHub)
+	write(t, filepath.Join(dir, "client-secret"), "not under that key")
+	write(t, filepath.Join(dir, "keyless"), "")
+	if out, err := run(dir, "local/sign-in.sh", "stand-in"); err != nil || !strings.HasPrefix(has(t, dir, "client-secret"), "stand-in-") {
+		t.Errorf("%v: %s\n%s", err, out, calls())
+	}
+}
+
+// Catches: a secret that was made without the name of its key, taken for an empty Secret and so removed: GitHub shows it
+// only once. And a Secret with nothing under another key that stops the way back.
+func TestASecretUnderAnotherKeyStays(t *testing.T) {
+	for name, c := range map[string]struct{ settings, value string }{
+		"from GitHub":     {atGitHub, real},
+		"at the stand-in": {atStandIn, real},
+		"nothing in it":   {atGitHub, " \n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, calls := ready(t)
+			write(t, filepath.Join(dir, "settings"), c.settings)
+			write(t, filepath.Join(dir, "client-secret"), c.value)
+			write(t, filepath.Join(dir, "under"), "secret.txt")
+			out, err := run(dir, "local/sign-in.sh", "stand-in")
+			if c.value != real {
+				if err != nil || !strings.HasPrefix(has(t, dir, "client-secret"), "stand-in-") {
+					t.Errorf("%v: %s\n%s", err, out, calls())
+				}
+				return
+			}
+			if err == nil || has(t, dir, "client-secret") != real || !strings.Contains(out, "delete secret ploceus-login") || changes.MatchString(calls()) {
+				t.Errorf("%v: %s\n%s", err, out, calls())
+			}
+		})
+	}
+	dir, calls := cluster(t)
+	write(t, filepath.Join(dir, "client-secret"), real)
+	write(t, filepath.Join(dir, "under"), "secret.txt")
+	if out := up(t, dir); has(t, dir, "client-secret") != real || !strings.Contains(out, "sign-in is off") || strings.Contains(calls(), "delete secret ploceus-login") {
+		t.Errorf("%s\n%s", out, calls())
 	}
 }
 

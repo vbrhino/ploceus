@@ -17,7 +17,8 @@ func TestPeopleAdd(t *testing.T) {
 	var out strings.Builder
 	args := []string{"people", "add", "--id", "1001", "--issuer", "http://stand-in.test", "--admin", "alice"}
 	err := dispatch(args, &out)
-	if err == nil || strings.Contains(calls(), "create -f -") || !strings.Contains(out.String(), "alice, number 1001 at http://stand-in.test") {
+	// local/sign-in.sh tells by these words that the account was only shown.
+	if err == nil || !strings.Contains(err.Error(), "nothing is written") || strings.Contains(calls(), "create -f -") || !strings.Contains(out.String(), "alice, number 1001 at http://stand-in.test") {
 		t.Fatal(err, out.String())
 	}
 	out.Reset()
