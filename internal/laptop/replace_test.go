@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -86,11 +87,14 @@ func testApp(port string) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	_ = kubetest.Accept(l, func(c net.Conn) {
-		got, _ := io.ReadAll(c)
-		fmt.Fprintf(c, "local %s %s", os.Getenv("GREETING"), got)
-		c.Close()
-	})
+	_ = kubetest.Accept(l, greets)
+}
+
+// greets is how the app of a session says that it is there: "local", the greeting of the environment, and what it got.
+func greets(c net.Conn) {
+	got, _ := io.ReadAll(c)
+	fmt.Fprintf(c, "local %s %s", os.Getenv("GREETING"), got)
+	c.Close()
 }
 
 // kubectlMain passes everything on to the fake cluster in the test; only port-forward does something itself.
@@ -516,12 +520,32 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 
 func (s *session) text() string { s.mu.Lock(); defer s.mu.Unlock(); return s.log.String() }
 
-func (s *session) appRuns() bool {
-	c, err := net.DialTimeout("tcp4", "127.0.0.1:"+strconv.Itoa(s.port), time.Second)
-	if err == nil {
-		c.Close()
+// appRuns says whether the app of the session listens on its own port.
+func (s *session) appRuns() bool { return appListens(strconv.Itoa(s.port)) }
+
+// appListens asks a port whether the app of a session runs there. Ploceus takes that port for a moment to see whether it
+// is free, and another program can get it as well: neither is the app.
+func appListens(port string) bool { _, runs := appSays(port); return runs }
+
+// appSays asks a port what runs there, and says what it found. The app answers with "local". A connection that stays
+// open without an answer until the deadline counts as the app, so that a slow machine can't hide two versions; one that
+// is refused, reset or closed without that answer isn't.
+func appSays(port string) (said string, runs bool) {
+	c, err := net.DialTimeout("tcp4", "127.0.0.1:"+port, time.Second)
+	if err != nil {
+		return "nothing there", false
 	}
-	return err == nil
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(time.Second))
+	_ = c.(*net.TCPConn).CloseWrite()
+	got, err := io.ReadAll(c)
+	switch answer := string(got); {
+	case answer != "":
+		return strconv.Quote(answer), strings.HasPrefix(answer, "local ")
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return "no answer in time", true
+	}
+	return "no answer", false
 }
 
 func (f *laptopCluster) replace(t *testing.T, stubborn bool) *session {
@@ -570,12 +594,95 @@ func (f *laptopCluster) neverTwo(t *testing.T, s *session) {
 			f.mu.Lock()
 			expected := f.byHand
 			f.mu.Unlock()
-			if n := f.running("shop"); !expected && n > 0 && s.appRuns() && f.running("shop") > 0 {
-				t.Errorf("two versions: %d pods of the original while the command runs", n)
+			if expected {
+				continue
+			}
+			if wrong := twoVersions(func() int { return f.running("shop") }, s); wrong != "" {
+				t.Error(wrong)
 				return
 			}
 		}
 	}()
+}
+
+// twoVersions says what is wrong when the app of the session runs while pods of the original do, and nothing otherwise.
+// The pods are counted on both sides of the question to the port, as they can go or come while it is asked.
+func twoVersions(pods func() int, s *session) string {
+	n := pods()
+	if n == 0 {
+		return ""
+	}
+	said, runs := appSays(strconv.Itoa(s.port))
+	if !runs || pods() == 0 {
+		return ""
+	}
+	return fmt.Sprintf("two versions: %d pods of the original while the command runs; the port says %s", n, said)
+}
+
+// onPort is a program that listens on a port of its own and answers as handle says, beside a session that never began.
+func onPort(t *testing.T, handle func(net.Conn)) *session {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() { _ = kubetest.Accept(l, handle) }()
+	return &session{port: l.Addr().(*net.TCPAddr).Port}
+}
+
+// Catches: any connection on the port of the session taken for its app, as Ploceus itself takes that port for a moment.
+func TestWhatRunsOnThePortOfTheSession(t *testing.T) {
+	// Catches: a port that was only taken to see whether it is free, or by another program, counted as the app.
+	if s := onPort(t, func(c net.Conn) { c.Close() }); s.appRuns() {
+		t.Error("a connection that is closed at once counts as the app")
+	}
+	// Catches: an app that hasn't answered in time taken for gone, which hides two versions on a slow machine.
+	if s := onPort(t, func(c net.Conn) { time.Sleep(2 * time.Second); c.Close() }); !s.appRuns() {
+		t.Error("a connection that stays open without an answer counts as gone")
+	}
+	// Catches: the app of the session itself not seen, so two versions go by unnoticed.
+	if s := onPort(t, greets); !s.appRuns() {
+		t.Error("the app on its own port isn't seen")
+	}
+	if (&session{port: freePort(t)}).appRuns() {
+		t.Error("nothing on the port counts as the app")
+	}
+}
+
+func TestTwoVersionsAreReportedWithWhatThePortSaid(t *testing.T) {
+	one := func() int { return 1 }
+	closes := func(c net.Conn) { c.Close() }
+	silent := func(c net.Conn) { time.Sleep(2 * time.Second); c.Close() }
+	var asked atomic.Int32
+	once := func(c net.Conn) { // gone after the first question
+		if asked.Add(1) == 1 {
+			greets(c)
+			return
+		}
+		c.Close()
+	}
+	// Catches: two versions that go by unnoticed, or a failure that doesn't say what answered on the port.
+	for said, handle := range map[string]func(net.Conn){`"local `: greets, "no answer in time": silent} {
+		if got := twoVersions(one, onPort(t, handle)); !strings.Contains(got, "1 pods") || !strings.Contains(got, "the port says "+said) {
+			t.Errorf("want %s in %q", said, got)
+		}
+	}
+	// Catches: a port that is asked again for the message, and by then says something else than what failed the test.
+	if got := twoVersions(one, onPort(t, once)); !strings.Contains(got, `the port says "local `) {
+		t.Errorf("the message doesn't give the answer that was found: %q", got)
+	}
+	// Catches: a port that only takes the connection, reported as a second version.
+	if got := twoVersions(one, onPort(t, closes)); got != "" {
+		t.Error(got)
+	}
+	// Catches: the app alone reported, when the original had no pods as the port was asked, or has none after.
+	for _, counts := range [][]int{{0, 1}, {1, 0}} {
+		pods := func() (n int) { n, counts = counts[0], counts[1:]; return n }
+		if got := twoVersions(pods, onPort(t, greets)); got != "" {
+			t.Error(got)
+		}
+	}
 }
 
 // ask goes through the service, the relay and the tunnel to the app on this machine.
@@ -1245,28 +1352,21 @@ func TestGuardStopsLateCommands(t *testing.T) {
 		}
 		return g, port
 	}
-	runs := func(port string) bool {
-		c, err := net.Dial("tcp4", "127.0.0.1:"+port)
-		if err == nil {
-			c.Close()
-		}
-		return err == nil
-	}
-	if g, port := begin(lease.StopAfter); g.wait() == nil || runs(port) {
+	if g, port := begin(lease.StopAfter); g.wait() == nil || appListens(port) {
 		t.Error("started without recent contact")
 	}
 	g, port := begin(0)
-	kubetest.Eventually(t, "app", func() bool { return runs(port) })
+	kubetest.Eventually(t, "app", func() bool { return appListens(port) })
 	g.renew(time.Now().Add(-time.Hour)) // the laptop slept
 	began := time.Now()
 	_ = g.wait()
-	if runs(port) || time.Since(began) > 3*time.Second {
+	if appListens(port) || time.Since(began) > 3*time.Second {
 		t.Errorf("after a long sleep the command has to go at once, not after %s", time.Since(began))
 	}
 	g, port = begin(0)
-	kubetest.Eventually(t, "app", func() bool { return runs(port) })
+	kubetest.Eventually(t, "app", func() bool { return appListens(port) })
 	_ = g.cmd.Process.Kill()
-	if _ = g.wait(); runs(port) {
+	if _ = g.wait(); appListens(port) {
 		t.Error("the command outlived its guard")
 	}
 }

@@ -95,6 +95,10 @@ const element = (tag, props = {}, ...children) => {
   e.append = (...all) => { e.children.push(...born(all)); };
   e.prepend = (...all) => { e.children.unshift(...born(all)); };
   e.setAttribute = (key, value) => { e[key] = value; };
+  e.addEventListener = (what, at) => { (e.heard ||= {})[what] = at; };
+  e.closest = selector => (e.className || "").split(" ").includes(selector.replace(/^\./, "")) ? e : e.parent?.closest?.(selector) || null;
+  e.style = {}; // the page writes where a menu hangs
+  e.getBoundingClientRect = () => e.rect || { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; // no layout: a check says where it stands
   e.remove = () => { const i = (e.parent?.children || []).indexOf(e); if (i >= 0) e.parent.children.splice(i, 1); };
   e.after = node => { const p = e.parent; if (!p) return; p.children.splice(p.children.indexOf(e) + 1, 0, node); node.parent = p; }; // the menu a button opens stands next to it
   return e;
@@ -1229,6 +1233,76 @@ assert.match(dialogs[1], /all keys of before end\. Volumes stay.*Services, netwo
   press({ key: "Escape" });
   assert.deepEqual(heard(), ["focus more", "panel", "panel"], said.join("|"));
 }
+// Catches: a menu that hangs off the left edge of the screen, because the bar wrapped and its button stands at the left.
+{
+  const menus = [];
+  let stands = 120; // where the browser puts the left edge of the menu: the page asks, and a stand-in has no layout
+  const narrow = vm.createContext({
+    state: {}, setTimeout: () => 0, document: { addEventListener() {} },
+    el: (tag, props, ...children) => {
+      const m = element(tag, props, ...children);
+      if (props.id === "menu") { m.rect = { left: stands }; menus.push(m); }
+      return m;
+    },
+  });
+  vm.runInContext(piece("let menuButton", "function environmentMenu("), narrow);
+  narrow.toggleMenu(element("button", { id: "person" }), element("a", { textContent: "Admin" }));
+  assert.equal(menus[0].style.right, "0px", "with room beside it, the menu hangs under its button as the page says");
+  stands = -110;
+  narrow.toggleMenu(element("button", { id: "more" }), element("button", { textContent: "Sleep" }));
+  assert.equal(menus[1].style.right, "-118px", "and stays 8px inside the left edge of the screen");
+}
+// Catches: an open menu that keeps the page from asking the server once the focus left it, be it for the button of
+// another menu or from its own button; one that closes while the focus only moves along its button and lines; one that
+// closes when a click takes the focus nowhere; and one that pulls the focus back to its button.
+{
+  let taken = 0, asked = 0, tick;
+  const inWrap = id => {
+    const wrap = element("div", { className: "menuwrap" }), button = Object.assign(element("button", { id }), { focus: () => { taken++; } });
+    wrap.append(button);
+    return [wrap, button];
+  };
+  const [wrap, at] = inWrap("person"), [, other] = inWrap("notices");
+  const page = vm.createContext({
+    state: {}, el: element, setTimeout: () => 0, setInterval: f => { tick = f; }, poll: () => { asked++; },
+    document: { hidden: false, addEventListener() {} },
+    $: id => id === "menu" ? wrap.children.find(e => e.id === "menu") || null : Object.assign(element("div"), { open: false }),
+  });
+  vm.runInContext(piece("let menuButton", "function environmentMenu(") + app.slice(app.indexOf("setInterval(")), page);
+  // As a browser does: blur at what loses the focus, focusout there and at everything around it.
+  const leaves = (from, to) => {
+    const e = { target: from, relatedTarget: to };
+    from.onblur?.(e);
+    for (let n = from; n; n = n.parent) n.heard?.focusout?.(e);
+  };
+  const first = element("a", { textContent: "Admin" }), last = element("button", { textContent: "Sign out" });
+  const open = () => { if (!page.$("menu")) page.toggleMenu(at, first, last); };
+  open();
+  tick();
+  assert.equal(asked, 0, "an open menu keeps the page from asking");
+  for (const [from, to, why] of [
+    [at, first, "from the button into its menu"], [first, last, "from one line to the next"], [first, at, "back to the button"],
+    [last, null, "a click on nothing or another window, from a line: the click closes it"], [at, null, "and from the button"],
+  ]) {
+    leaves(from, to);
+    assert(page.$("menu"), why);
+  }
+  for (const [from, why] of [[last, "Tab past the last line, to the button of another menu"], [at, "Shift+Tab from the button itself"]]) {
+    open();
+    const before = asked;
+    leaves(from, other);
+    assert.equal(page.$("menu"), null, why);
+    assert.equal(at["aria-expanded"], "false", "and its button says so");
+    tick();
+    assert.equal(asked, before + 1, "the next poll asks again");
+  }
+  assert.equal(taken, 0, "and nothing takes the focus back");
+  // The button keeps listening after its menu is gone: it must not close the menu of another.
+  const [, more] = inWrap("more");
+  page.toggleMenu(more, element("button", { textContent: "Sleep" }));
+  leaves(at, other);
+  assert.equal(more["aria-expanded"], "true", "the focus leaving a button closes its own menu only");
+}
 // Catches: the button of an answer opening a dialog with the repositories of the environment on the page, not of its own.
 let asked_view = "";
 Object.assign(rights, { nsPath: ns => ns, api: async path => { asked_view = path; return { repos: { shop: {} } }; } });
@@ -1857,6 +1931,14 @@ wp = waitingFor({ adminOf: ["blue", "red"] }, {});
 await wp.page.requests();
 assert.deepEqual(bellOf(wp), ["Notifications, none", ""]);
 assert(wp.said().includes("teams blue, red;"), wp.said());
+// Catches: a page of teams that says nothing while there are none, and one that tells an admin of a team to make a team,
+// which only a global admin may do.
+wp = waitingFor({ admin: true }, { teams: [] });
+await wp.page.requests();
+assert.match(wp.teams().flatMap(texts).join("|"), /No teams yet\. Make one with its first admin\./, wp.teams().flatMap(texts).join("|"));
+wp = waitingFor({ adminOf: ["blue"] }, { teams: [] });
+await wp.page.requests();
+assert.doesNotMatch(wp.teams().flatMap(texts).join("|"), /No teams yet/, "an admin of a team never stands here with no team");
 // Catches: a member, or somebody who is only in teams, whose page asks about people.
 for (const me of [{ teams: ["blue"] }, { adminOf: [] }]) {
   wp = waitingFor(me, { people: [asker] });
@@ -2569,10 +2651,14 @@ assert(sp.read(sp.nodes.dialog).includes("at the earliest, and is never deleted 
 // Catches: an admin page that stands for who is no global admin, and the policy they would ask for; a page that stays
 // for who is a global admin no more; a frame drawn again over what somebody typed; and the panel of an environment page
 // left open over an admin page.
-for (const me of [{ adminOf: ["blue"] }, { teams: ["blue"] }]) {
-  sp = settingsPage({ teams: [], people: [], "people/decided": [] }, me);
+for (const [me, part, says] of [
+  [{ adminOf: ["blue"] }, "settings", "Only for global admins"], [{ teams: ["blue"] }, "settings", "Only for global admins"],
+  [{ adminOf: ["blue"] }, "infra", "Only for global admins"], [{ teams: ["blue"] }, "people", "Only for admins"],
+  [{ teams: ["blue"] }, "teams", "Only for admins"], [{ teams: ["blue"] }, "log", "Only for admins"],
+]) {
+  sp = settingsPage({ teams: [], people: [], "people/decided": [] }, me, part);
   await sp.page.requests();
-  assert.match(sp.read(await sp.panel()), /Only for admins/, JSON.stringify(me));
+  assert.match(sp.read(await sp.panel()), new RegExp(`${says}\\|Ask a global admin\\.\\|Back to environments`), `${JSON.stringify(me)} ${part}`);
   assert(!sp.sent.some(s => s.startsWith("policy")), sp.sent.join());
 }
 const rights = { teams: [teamNow], people: [], "people/decided": [], policy: { ...policyNow } };
@@ -2611,10 +2697,11 @@ sp.page.state.me = { admin: true, adminOf: [] };
 await sp.page.requests();
 sp.page.adminPage();
 assert.equal(drawn, 1, "drawn once more, for the right");
-assert(/Only for admins/.test(sp.read(sp.nodes.app)) && !sp.read(sp.nodes.app).includes("Shared infra"), sp.read(sp.nodes.app));
+assert(/Only for global admins/.test(sp.read(sp.nodes.app)) && !sp.read(sp.nodes.app).includes("Shared infra"), sp.read(sp.nodes.app));
 // Catches: an address of an admin page that isn't one.
 sp = settingsPage(rights, { admin: true }, "nonsense");
 assert.match(sp.read(await sp.panel()), /This page doesn't exist/);
+assert.doesNotMatch(sp.read(sp.nodes.app), /Ask a global admin/, "a page that is no page of Admin says nothing about who to ask");
 // Catches: a panel of an environment page that stays open over an admin page, and an environment that is drawn anew there.
 sp = settingsPage(rights);
 sp.page.$("drawer").dataset.panel = "infra";
@@ -2628,7 +2715,7 @@ assert.deepEqual(sp.nodes.here.children.map(e => e.textContent), ["Admin", "Back
 // that aren't theirs, of which they see none.
 sp = settingsPage({ teams: [teamNow], people: [], "people/decided": [] }, { adminOf: ["blue"] });
 await sp.page.requests();
-assert.match(sp.read(await sp.panel()), /Only for admins/, "the settings of the server are for global admins only");
+assert.match(sp.read(await sp.panel()), /Only for global admins/, "the settings of the server are for global admins only");
 assert.deepEqual(sp.nodes.pages.children.map(e => e.textContent), ["People", "Teams", "Log"], "the pages of an admin of a team");
 assert.deepEqual(underTheName(sp), ["Admin", "Sign out"], "Admin for who leads a team");
 sp.page.state.me = {};
@@ -2646,8 +2733,8 @@ assert.match(sp.read(await sp.panel()), /People\|You decide who asks for team bl
 assert(!/Everybody else/.test(sp.read(await sp.panel())), "no Everybody else for who decides for their teams only");
 assert(sp.sent.includes("address #/admin/people"), sp.sent.join());
 // Catches: the settings of the server on a laptop, which never had them, and a page that is no admin page at all.
-for (const [cluster, me, part, says, menu] of [[false, { admin: true }, "settings", /Only for admins/, false], [false, { admin: true }, "nonsense", /This page doesn't exist/, false],
-  [false, { adminOf: ["blue"] }, "settings", /Only for admins/, false], [true, { adminOf: ["blue"] }, "", /Reading the list\.\.\./, true],
+for (const [cluster, me, part, says, menu] of [[false, { admin: true }, "settings", /Only for global admins/, false], [false, { admin: true }, "nonsense", /This page doesn't exist/, false],
+  [false, { adminOf: ["blue"] }, "settings", /Only for global admins/, false], [true, { adminOf: ["blue"] }, "", /Reading the list\.\.\./, true],
   [true, { admin: true }, "nonsense", /This page doesn't exist/, true]]) {
   sp = settingsPage(rights, me, part);
   sp.page.state.cluster = cluster;
@@ -2862,7 +2949,7 @@ assert.deepEqual(t.buttons("blue"), ["Take over left"]);
 t = inTeams({ teams: ["blue"] }, theList);
 await t.page.requests();
 t.page.adminPage(); // what the address of an admin page draws for them
-assert.deepEqual([t.sent, texts(t.nodes.app).join("|")], [[], "Only for admins|Back to environments"], "no page of teams for a member");
+assert.deepEqual([t.sent, texts(t.nodes.app).join("|")], [[], "Only for admins|Ask a global admin.|Back to environments"], "no page of teams for a member");
 // Catches: the page of teams that stays for who leads a team no more.
 t = inTeams({ adminOf: ["blue"] }, [environment_("e", {})]);
 t.page.location.hash = "#/admin/teams";

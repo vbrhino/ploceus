@@ -24,7 +24,7 @@ input::placeholder{color:var(--soft)}
 /* top bar */
 #bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 20px;padding:12px 24px;background:var(--raised);border-bottom:1px solid var(--line)}
 .logo{display:flex;align-items:center;gap:10px;color:var(--text);font-size:18px;font-weight:700;text-decoration:none}
-#nshead{display:flex;align-items:center;gap:10px;min-width:0;max-width:100%}#nshead select{font-weight:600;max-width:min(260px,100%)}
+#nshead{display:flex;align-items:center;gap:10px;min-width:0;max-width:100%}#nshead select{font-weight:600;max-width:min(340px,100%)}
 #here{display:flex;align-items:center;gap:10px;color:var(--soft)}#here a{white-space:nowrap}
 #here:empty,#nshead:empty,#actions:empty{display:none}
 #bar nav{display:flex;gap:4px;margin-left:auto}#bar nav button{border-color:transparent;background:none;color:var(--soft)}#bar nav button:hover{color:var(--text)}#bar nav button[aria-expanded=true]{color:var(--text);background:var(--sel)}
@@ -33,7 +33,7 @@ input::placeholder{color:var(--soft)}
 #bar nav[hidden]~#bell:not(:empty){margin-left:auto}#bar nav[hidden]~#bell:not(:empty)+#who{margin-left:0}
 #stale{color:var(--bad);font-size:13px;overflow-wrap:anywhere}
 .menuwrap{position:relative}#menu p{max-width:200px;margin:4px 0 0;padding:8px 12px 4px;border-top:1px solid var(--line);font-size:12px}
-#menu{position:absolute;right:0;top:calc(100% + 6px);z-index:5;display:grid;min-width:210px;max-width:min(360px,calc(100vw - 32px));padding:6px;background:var(--raised);border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 30px rgba(0,0,0,.5)}#menu button{border:0;justify-content:flex-start}
+#menu{position:absolute;right:0;top:calc(100% + 6px);z-index:5;display:grid;min-width:210px;max-width:min(360px,calc(100vw - 32px));max-height:calc(100vh - 140px);overflow:auto;padding:6px;background:var(--raised);border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 30px rgba(0,0,0,.5)}#menu button{border:0;justify-content:flex-start}
 #menu a{display:flex;align-items:center;min-height:38px;padding:0 15px;border-radius:19px;color:var(--text);text-decoration:none;white-space:nowrap}#menu a:hover{background:var(--hover)}
 #menu a.notice{white-space:normal;line-height:1.35}#menu p:only-child{max-width:none;border-top:0}
 /* environment: cards and detail */
@@ -76,7 +76,7 @@ input::placeholder{color:var(--soft)}
 .item b{unicode-bidi:isolate}
 .buttons{display:flex;flex-wrap:wrap;justify-content:end;gap:6px}
 .item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;width:100%;min-height:0;padding:12px 16px;border:1px solid var(--line);border-radius:12px;background:var(--raised);text-align:left;white-space:normal;line-height:1.45;font-weight:400}
-.item b{font-weight:600}.item span{display:block;color:var(--soft);font-size:13px;overflow-wrap:anywhere}.item.off{background:none}.item.off b{color:var(--soft)}.item[aria-pressed=true]{background:var(--sel);border-color:var(--accent)}
+.item b{font-weight:600;overflow-wrap:anywhere}.item span{display:block;color:var(--soft);font-size:13px;overflow-wrap:anywhere}.item.off{background:none}.item.off b{color:var(--soft)}.item[aria-pressed=true]{background:var(--sel);border-color:var(--accent)}
 #drawer pre,.page pre,dialog pre{margin:8px 0 0;padding:12px 16px;background:var(--deep);border:1px solid var(--line);border-radius:10px;font:13px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}dialog pre{margin:0}
 /* admin pages: the menu of them stands beside what is open in it */
 #app.admin{display:grid;grid-template-columns:minmax(190px,20%) minmax(0,1fr)}
@@ -94,7 +94,8 @@ dialog .foot{display:flex;justify-content:flex-end;gap:10px}
 dialog label{display:grid;gap:6px;color:var(--soft)}dialog label.check{display:flex;gap:10px;align-items:start;color:var(--text)}dialog label.check input{margin-top:2px}
 .two{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px;min-height:0}.choose{display:flex;flex-direction:column;min-height:0}.choose .list{overflow:auto;align-content:start;padding:2px}.options{display:grid;gap:16px;align-content:start;overflow:auto;padding:2px}
 @media(max-width:860px){body{display:block;overflow:auto}#scrim{position:fixed;inset:0}#drawer{position:fixed;inset:0 0 0 auto}#ns{display:block;height:auto}#tree{padding:16px;overflow:visible}#right{padding:0 16px 24px}#detail{min-height:70vh}.scroll{flex-basis:420px}#bar{padding:12px 16px}#bar nav{order:3;margin:0;width:100%}#actions{margin-left:auto}.two{grid-template-columns:1fr;overflow:auto}.choose .list{max-height:42vh}
-  #app.admin{display:block}.pages{display:flex;flex-wrap:wrap;padding:16px}.page{height:auto;padding:16px}}
+  #app.admin{display:block}.pages{display:flex;flex-wrap:wrap;padding:16px}.page{height:auto;padding:16px}
+  .page.admin{grid-template-columns:minmax(0,1fr)}.page.admin .item{grid-template-columns:minmax(0,1fr)}.page.admin .buttons{justify-content:start}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 #wake,#ending{display:flex;flex-wrap:wrap;align-items:center;gap:10px 20px;padding:14px 22px;background:var(--sel);border:1px solid var(--accent);border-radius:14px}#wake div,#ending div{flex:1 1 260px;min-width:0}#wake b,#wake span,#ending b,#ending span{display:block;overflow-wrap:anywhere}
 #ending{background:var(--raised);border-color:var(--bad)}#ending p{flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:var(--soft)}#ending p button{min-height:30px;padding:4px 12px;font-size:13px;white-space:normal}

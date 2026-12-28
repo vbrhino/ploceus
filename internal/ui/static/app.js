@@ -460,7 +460,8 @@ function drawTree(ns) {
   if (focus) [...$("rows").querySelectorAll(".pick")].find(b => b.dataset.key === focus)?.focus();
 }
 
-/* The menu under a button: the one of an environment, and the one at the name. A click elsewhere and Escape close it. */
+/* The menu under a button: the one of an environment, and the one at the name. A click elsewhere, the focus going out of
+ * it and Escape close it; none of them takes the focus back, except Escape, which gives it to the button. */
 let menuButton = null, menuNode = null; // the button the menu stands under, to give the focus back to it
 function closeMenu() {
   if (!menuNode) return;
@@ -476,6 +477,12 @@ function toggleMenu(at, ...items) {
   menuNode = el("div", { id: "menu" }, ...items);
   at.setAttribute("aria-expanded", "true");
   at.after(menuNode);
+  // The bar wraps on a narrow screen, so the button can stand at its left edge while the menu hangs at the right of it.
+  menuNode.style.right = Math.min(0, menuNode.getBoundingClientRect().left - 8) + "px";
+  // Where the focus went can't be told without a relatedTarget: a click on nothing, another window. There the click closes it.
+  const left = e => { if (menuButton === at && e.relatedTarget && e.relatedTarget.closest(".menuwrap") !== at.closest(".menuwrap")) closeMenu(); };
+  menuNode.addEventListener("focusout", left);
+  at.onblur = left; // the button is no part of the menu; a property, since #more outlives its menus
   setTimeout(() => document.addEventListener("click", e => { if (!e.target.closest(".menuwrap")) closeMenu(); }, { once: true }));
 }
 function environmentMenu(ns) {
@@ -1597,6 +1604,7 @@ function teamsPage() {
   return [el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one: only that team sees it, and its owner, the team admins and who it is shared with change it." }),
     !all && el("p", { className: "soft", textContent: "A global admin adds people and makes teams." }),
     state.said && toldBox(state.said),
+    all && !teams.length && el("p", { className: "soft", textContent: "No teams yet. Make one with its first admin." }),
     all && el("form", { className: "buttons", onsubmit: make }, name, first, el("button", { type: "submit", className: "primary", textContent: "Make team" })),
     nobody, ...teams].filter(Boolean);
 }
@@ -1610,11 +1618,12 @@ function logPage() {
     : "Who asked the server for which change in your teams, newest first." }),
     el("form", { className: "buttons", onsubmit: e => { e.preventDefault(); read(); } }, fields, el("button", { type: "submit", textContent: "Show" })), found];
 }
+// "global" names the pages that an admin of a team can't open either.
 const adminPages = {
   people: { title: "People", may: adminHere, nodes: peoplePage },
   teams: { title: "Teams", may: adminHere, nodes: teamsPage },
-  infra: { title: "Shared infra", may: () => state.cluster && isAdmin(), nodes: () => { const at = el("div", {}); sharedSettings(at); return [at]; } },
-  settings: { title: "Settings", may: () => state.cluster && isAdmin(), nodes: () => { const at = el("div", {}); policySettings(at); return [at]; } },
+  infra: { title: "Shared infra", may: () => state.cluster && isAdmin(), global: true, nodes: () => { const at = el("div", {}); sharedSettings(at); return [at]; } },
+  settings: { title: "Settings", may: () => state.cluster && isAdmin(), global: true, nodes: () => { const at = el("div", {}); policySettings(at); return [at]; } },
   log: { title: "Log", may: adminHere, nodes: logPage },
 };
 let adminShown = null; // what stands there: the part, the pages that are theirs to see, and the node that was drawn
@@ -1641,7 +1650,9 @@ function adminPage() {
   const may = !!page && page.may();
   // The page takes the focus back when a button under it goes away; see drawEnvironments.
   const main = may ? el("main", { className: "page admin", id: "adminmain", tabIndex: -1 }, el("h1", { textContent: page.title }), ...page.nodes())
-    : el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: page ? "Only for admins" : "This page doesn't exist" }),
+    : el("main", { className: "page" }, el("div", { className: "empty" },
+      el("h2", { textContent: page ? (page.global ? "Only for global admins" : "Only for admins") : "This page doesn't exist" }),
+      page && el("p", { textContent: "Ask a global admin." }),
       el("a", { href: "#/", textContent: "Back to environments" })));
   const pages = el("nav", { className: "pages", "aria-label": "Admin" },
     seen.map(name => el("a", { href: "#/admin/" + name, textContent: adminPages[name].title, ...(name === part && { "aria-current": "page" }) })));

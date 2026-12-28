@@ -213,6 +213,77 @@ func TestNoFunctionHasTheNameOfAGroup(t *testing.T) {
 	}
 }
 
+// lineIn runs one group of its own part with <body> for what it does besides its checks, and gives what it said. The
+// body waits for a log of its own with line_in, and says what that gave and how long it took.
+func lineIn(t *testing.T, body string) string {
+	t.Helper()
+	out, _, err := stubbed(t, nil, map[string]string{"leaving": body}, "rights")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	return out
+}
+
+// waited takes the seconds a body said line_in took, along with the status 1 it gave back.
+func waited(t *testing.T, out, word string) int {
+	t.Helper()
+	m := regexp.MustCompile(word + ` 1 after (\d+)s`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("no %s 1 after <n>s in:\n%s", word, out)
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// Catches: a line_in that stops the moment the command it waits for has ended, and so misses the line that command
+// wrote last: the check that follows has nothing to explain itself with.
+func TestALineInSeesWhatCameWithTheEnd(t *testing.T) {
+	// The command is gone before the looking starts; its log gets the words a moment later.
+	out := lineIn(t, `t0=$SECONDS; sleep 0.2 & p=$!; wait $p; { sleep 0.5; echo 'the words' >> "$T/seen-$R.log"; } & `+
+		`LINE_IN_SECONDS=30 line_in "$T/seen-$R.log" 'the words' $p; echo "saw $? after $((SECONDS-t0))s"`)
+	if !strings.Contains(out, "saw 0 after") {
+		t.Errorf("the line that came after the command ended is missed:\n%s", out)
+	}
+}
+
+// Catches: a line_in that goes on for its whole time, although the command it waits for has long ended.
+func TestALineInStopsWithTheCommandItWaitsFor(t *testing.T) {
+	out := lineIn(t, `t0=$SECONDS; sleep 0.2 & p=$!; wait $p; `+
+		`LINE_IN_SECONDS=30 line_in "$T/gone-$R.log" 'never there' $p; echo "gone $? after $((SECONDS-t0))s"`)
+	if n := waited(t, out, "gone"); n > 8 {
+		t.Errorf("waited %d of 30 seconds for a command that ended at once:\n%s", n, out)
+	}
+}
+
+// Catches: a line_in that says nothing when it never got its words, or takes them for there when they are not; one that
+// prints the whole log, where the end is what the check that follows needs; and lines that the end of the run cuts off.
+func TestALineInWithoutItsWordsSaysSo(t *testing.T) {
+	// The end of the run shows what it explains only when a check failed.
+	out, _, err := stubbed(t, nil, map[string]string{"leaving": `{ echo one-short-line; echo two-short-lines; } > "$T/short-$R.log"; ` +
+		`LINE_IN_SECONDS=1 line_in "$T/short-$R.log" 'not there'; echo "said $?"; ` +
+		`LINE_IN_SECONDS=1 line_in "$T/short-$R.log" 'two-short-lines'; echo "found $?"; ` +
+		`{ echo first-line-here; for _ in $(seq 38); do echo filler; done; printf last-line-here; } > "$T/long-$R.log"; ` +
+		`LINE_IN_SECONDS=1 line_in "$T/long-$R.log" 'not there'; echo "long $?"; bad looked >&2`}, "rights")
+	if err == nil {
+		t.Fatalf("a failed check passed:\n%s", out)
+	}
+	if !strings.Contains(out, "said 1") || strings.Contains(out, "said 0") {
+		t.Errorf("words that are not there: %s", out)
+	}
+	if !strings.Contains(out, "found 0") {
+		t.Errorf("words that are there: %s", out)
+	}
+	if !regexp.MustCompile(`short-\d+\.log has no line`).MatchString(out) || !strings.Contains(out, "  | two-short-lines\n") {
+		t.Errorf("the log is not named with its lines:\n%s", out)
+	}
+	if !strings.Contains(out, "  | last-line-here\n") || strings.Contains(out, "first-line-here") {
+		t.Errorf("not the end of the long log, down to its last line:\n%s", out)
+	}
+}
+
 const unproven = "${{ !cancelled() && needs.proven.outputs.run == '' }}"
 
 func testWorkflow(t *testing.T) workflow {
@@ -352,6 +423,50 @@ func TestOnlyMainMakesTheBadge(t *testing.T) {
 	}
 	if len(given) != 1 || !strings.Contains(content(t, "proven.sh"), "-n "+given[0]+" ") {
 		t.Errorf("a pull request into main gives %v", given)
+	}
+}
+
+// Catches: a failed run that keeps no log of what the commands under test printed; the log of a sign-in in the artifact,
+// which holds the code its session comes from; an input that the action doesn't have, so that it does nothing; and an
+// exclusion that names no log any more.
+func TestAFailedRunKeepsTheLogsAndNoSignIn(t *testing.T) {
+	inputs := []string{"name", "path", "if-no-files-found", "retention-days", "compression-level", "overwrite", "include-hidden-files", "archive"}
+	var paths []string
+	for name, j := range testWorkflow(t).Jobs {
+		for _, s := range j.Steps {
+			if !strings.HasPrefix(s.Uses, "actions/upload-artifact@") {
+				continue
+			}
+			for given := range s.With {
+				if !slices.Contains(inputs, given) {
+					t.Errorf("%s: upload-artifact has no input %q", name, given)
+				}
+			}
+			if name == "e2e" && s.If == "failure()" {
+				paths = strings.Fields(fmt.Sprint(s.With["path"]))
+			}
+		}
+	}
+	for _, want := range []string{".state/test/*.out", ".state/test/*.log", ".state/stuck.txt"} {
+		if !slices.Contains(paths, want) {
+			t.Errorf("a failed run keeps %v, wants %s", paths, want)
+		}
+	}
+	// A "!" line takes away only what a line before it brought.
+	all := slices.Index(paths, ".state/test/*.log")
+	for _, name := range []string{"login", "own-login"} {
+		if slices.Index(paths, "!.state/test/"+name+"-*.log") <= all {
+			t.Errorf("the log of a sign-in, %s-*, reaches the artifact", name)
+		}
+	}
+	logs := map[string]bool{} // the logs that e2e.sh writes directly in $T, by their name before the run number
+	for _, m := range regexp.MustCompile(`\$T/([a-z-]+)-\$R\.log`).FindAllStringSubmatch(content(t, "e2e.sh"), -1) {
+		logs[m[1]] = true
+	}
+	for _, p := range paths {
+		if left, ok := strings.CutPrefix(p, "!"); ok && !logs[strings.TrimSuffix(strings.TrimPrefix(left, ".state/test/"), "-*.log")] {
+			t.Errorf("%s is left out, but no run writes such a log", left)
+		}
 	}
 }
 

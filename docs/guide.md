@@ -402,7 +402,7 @@ Leave out the command and name a file:
 
 ## One address for a team
 
-The same UI also runs in the cluster, as the server. It shows the environments that you [may see](#who-may-do-what), their services, logs and YAML, and can put to sleep, wake, restart and call off a deletion. It makes, keeps and deletes environments too (what it makes belongs to [a person and a team](#environments-of-a-person-and-a-team)), and [deploys and removes repositories](#deploy-from-the-server) of its catalog. The page asks the server again every three seconds. Once it has drawn something, a poll that brings no good answer leaves that page and says in the bar how old it is. As long as it has heard nothing from the server, the page says that the server doesn't answer and has a button "Try again", also when only the environments stay unanswered; the first answer that comes draws over that page.
+The same UI also runs in the cluster, as the server. It shows the environments that you [may see](#who-may-do-what), their services, logs and YAML, and can put to sleep, wake, restart and call off a deletion. It makes, keeps and deletes environments too (what it makes belongs to [a person and a team](#environments-of-a-person-and-a-team)), and [deploys and removes repositories](#deploy-from-the-server) of its catalog. The page asks the server again every three seconds. Once it has drawn something, a poll that brings no good answer leaves that page and says in the bar how old it is. As long as it has heard nothing from the server, the page says that the server doesn't answer and has a button "Try again", also when only the environments stay unanswered; the first answer that comes draws over that page. A menu of the bar closes on Escape, on a click beside it, and when the focus goes from it to something outside; while one is open, the page asks nothing.
 
 > **Who may do what goes by [teams](#who-may-do-what).** Whoever may change an environment can run there what the catalog [gives its team](#repositories-for-the-server), is admin of what it runs and can read its source: approve only people you trust with that.
 
@@ -618,7 +618,7 @@ A global admin lets in somebody who never signed in. On the page of People, "Let
 
 A global admin may do everything: every environment, every team and all people. Global admins appoint and remove each other on the page of People, under "Everybody else", and one always remains. A team admin does neither.
 
-What is of the server itself stands on pages of their own: under the name, "Admin", at `#/admin`. There are "People" (`#/admin/people`), "Teams" (`#/admin/teams`), "Shared infra" (`#/admin/infra`), "Settings" (`#/admin/settings`) and "Log" (`#/admin/log`), in that order. A global admin sees all five; an admin of a team "People", "Teams" and "Log", and who is neither sees no page of them and no "Admin" under their name. The buttons of the panels of an environment are hidden there, and "Back to environments" leads back.
+What is of the server itself stands on pages of their own: under the name, "Admin", at `#/admin`. There are "People" (`#/admin/people`), "Teams" (`#/admin/teams`), "Shared infra" (`#/admin/infra`), "Settings" (`#/admin/settings`) and "Log" (`#/admin/log`), in that order. A global admin sees all five; an admin of a team "People", "Teams" and "Log", and who is neither sees no page of them and no "Admin" under their name. An address of a page that isn't theirs says "Only for global admins" for "Shared infra" and "Settings" and "Only for admins" for the rest, and "Ask a global admin." on every one of them. The buttons of the panels of an environment are hidden there, and "Back to environments" leads back.
 
 | Button | Of whom | Then |
 |---|---|---|
@@ -637,7 +637,7 @@ What is of the server itself stands on pages of their own: under the name, "Admi
 
 A team is a list of people with a role each: `member` or `admin`. A person can be in several. A role in a team is what it takes to make an [environment](#environments-of-a-person-and-a-team) in it, and to see the environments of that team.
 
-"Teams" is a page of [Admin](#global-admins), at `#/admin/teams`: a global admin every team, an admin of a team those that they are an admin of. Who becomes an admin of a team while the page is open, and had no such page, loads the page again.
+"Teams" is a page of [Admin](#global-admins), at `#/admin/teams`: a global admin every team, an admin of a team those that they are an admin of. With no team at all the page says "No teams yet." to a global admin, who makes one below with its name, its first admin and "Make team". Who becomes an admin of a team while the page is open, and had no such page, loads the page again.
 
 | An admin of a team | Only a global admin |
 |---|---|

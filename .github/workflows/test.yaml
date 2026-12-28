@@ -100,7 +100,13 @@ jobs:
         run: docker exec ploceus-k3s sh -c "kubectl get pods,externalsecrets -A | tail -75; kubectl events -A | tail -75; kubectl -n external-secrets logs deploy/external-secrets --tail=60"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: "e2e-output-${{ matrix.kubernetes }}-${{ matrix.part }}", path: ".state/test/*.out\n.state/stuck.txt", include-hidden-files: true, retention-days: 7}
+        # What the commands under test wrote, so that a check which waits says what they printed. Nothing of a sign-in:
+        # its log holds the code that brings the session. No folder of .state/test: those hold keys of the cluster.
+        with:
+          name: "e2e-output-${{ matrix.kubernetes }}-${{ matrix.part }}"
+          path: ".state/test/*.out\n.state/test/*.log\n.state/stuck.txt\n!.state/test/login-*.log\n!.state/test/own-login-*.log"
+          include-hidden-files: true
+          retention-days: 7
   upgrade:
     needs: proven
     if: ${{ !cancelled() && needs.proven.outputs.run == '' }}

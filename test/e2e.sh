@@ -69,6 +69,22 @@ until_is() {
   local got; for _ in $(seq "${4:-40}"); do got=$(eval "$2" 2>/dev/null); [ "$got" = "$3" ] && break; sleep 1; done; is "$1" "$got" "$3"
   [ "$got" = "$3" ] || ! declare -F explain >/dev/null || explain >&2 # a group that has one says more
 }
+# line_in <log> <words> [<pid>]: look every second, for at most LINE_IN_SECONDS, until the log of a command has the
+# words. With a pid, once that command has ended there is one look more and it stops: what it did not print, it will
+# not print. No check of its own: the end of the log goes to stderr for the check that follows it to explain.
+line_in() {
+  local log=$1 words=$2 pid=${3-} n=${LINE_IN_SECONDS:-120}
+  while [ "$n" -gt 0 ]; do
+    grep -qF -- "$words" "$log" 2>/dev/null && return 0
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then sleep 1; break; fi
+    sleep 1
+    n=$((n - 1))
+  done
+  grep -qF -- "$words" "$log" 2>/dev/null && return 0 # what it wrote last can reach the file after it ended
+  # "  | " is what the end of the run shows in full. awk ends a last line that has no end: a FAIL after it stays one.
+  { echo "$log has no line with \"$words\"; its last lines:"; tail -20 "$log"; } 2>&1 | awk '{print "  | " $0}' >&2
+  return 1
+}
 replicas() { kubectl -n "$1" get deploy,sts -o jsonpath='{range .items[*]}{.metadata.name}={.spec.replicas} {end}'; }
 idle_since() { kubectl -n "$1" patch cm ploceus-activity --type=merge -p "{\"data\":{\"last\":\"$2\"}}" >/dev/null; }
 delete_at() { kubectl -n "$1" get cm ploceus-activity -o jsonpath='{.data.delete-at}'; }
@@ -228,14 +244,34 @@ Y
   mkdir -p "$T/crash-$R"
   printf 'name: crash\ndeploy:\n  - kubectl create deployment crash --image=busybox:1.37 -- sh -c "exit 3"\n' > "$T/crash-$R/ploceus.yaml"
   $P deploy "$T/crash-$R" -n "$ns" > "$T/crash-$R.log" 2>&1 & local crash=$!
-  for _ in $(seq 30); do grep -q 'exit code 3' "$T/crash-$R.log" && break; sleep 1; done
+  line_in "$T/crash-$R.log" 'exit code 3' $crash
   is "a crashing app is not reported as done, and the cause is named" "$(grep -c 'exit code 3' "$T/crash-$R.log" | sed 's/[1-9][0-9]*/yes/')$(grep -c Done "$T/crash-$R.log")" yes0
   is "only a service without a readiness probe is told to add one" "$(grep -c 'no readiness probe' "$T/deploy3-$R.log") $(grep -c 'note: crash: no readiness probe on container busybox' "$T/crash-$R.log")" "0 1"
   kill $crash 2>/dev/null; wait $crash 2>/dev/null
   is "a deploy that is stopped closes its record" "$(last crash | jq -r '"\(.ended != null) \(.reason)"')" "true stopped before the end"
   mkdir -p "$T/bare-$R"
   printf 'name: bare\ndeploy:\n  - kubectl create deployment bare --image=registry.k8s.io/pause:3.10 --dry-run=client -o yaml | kubectl apply -f -\n' > "$T/bare-$R/ploceus.yaml"
-  $P deploy "$T/bare-$R" -n "$ns" > "$T/bare1-$R.log" 2>&1; $P deploy "$T/bare-$R" -n "$ns" > "$T/bare2-$R.log" 2>&1
+  $P deploy "$T/bare-$R" -n "$ns" > "$T/bare1-$R.log" 2>&1
+  # The second deploy says "already run" only when the workload was steady before it: ready.go wants one pod of it,
+  # ready, never restarted and running 5 s by the clock of the cluster, and no other one left. The first deploy ends
+  # before that, so ask until ready.go would say so.
+  settled() {
+    local now; now=$(kubectl -n "$ns" create configmap ploceus-clock --dry-run=server -o 'jsonpath={.metadata.creationTimestamp}' 2>/dev/null)
+    kubectl -n "$ns" get deploy,pods -l app=bare -o json 2>/dev/null | jq -r --arg now "${now:-}" '
+      def t: sub("\\.[0-9]+Z$"; "Z") | fromdate;
+      ([.items[] | select(.kind == "Deployment")][0]) as $d |
+      [.items[] | select(.kind == "Pod" and .status.phase != "Succeeded" and .metadata.deletionTimestamp == null)] as $p |
+      if $d == null or $now == "" then "no"
+      elif ($d.status.observedGeneration // 0) < $d.metadata.generation then "no"
+      elif ($d.status.readyReplicas // 0) != 1 or ($d.status.replicas // 0) != 1 or ($d.status.updatedReplicas // 0) != 1 then "no"
+      elif ($p | length) != 1 then "no"
+      elif all($p[]; (.status.containerStatuses // []) | length > 0 and
+        all(.[]; .ready and .restartCount == 0 and .state.running != null and (($now | t) - (.state.running.startedAt | t)) >= 10)) then "yes"
+      else "no" end'
+  }
+  for _ in $(seq 60); do [ "$(settled)" = yes ] && break; sleep 1; done
+  [ "$(settled)" = yes ] || echo "  | bare was not steady within 60 s" >&2
+  $P deploy "$T/bare-$R" -n "$ns" > "$T/bare2-$R.log" 2>&1
   is "a deploy that has nothing to wait for still names a missing probe" "$?$(grep -c 'already run' "$T/bare2-$R.log")$(grep -c 'note: bare: no readiness probe on container pause' "$T/bare2-$R.log")" 011
 
   gone() { kubectl -n "$ns" get cm "$1" 2>&1 | grep -c NotFound; }
@@ -819,12 +855,12 @@ laptop() {
   $P push "$d" -n "$ns" > "$T/push-$R.log" 2>&1; is "push the last commit" "$?$(grep -c '1 uncommitted files stay behind' "$T/push-$R.log")" 01
   is "the branch and commit are recorded" "$(kubectl -n "$ns" get cm ploceus-repos -o jsonpath='{.data.mine}' | jq -r '"\(.ref) \(.commit)"')" "topic $(git -C "$d" rev-parse HEAD)"
   $P push "$d" --watch > "$T/watch-$R.log" 2>&1 & pid=$!   # no -n: the environment is remembered
-  for _ in $(seq 40); do grep -q 'waiting for the next' "$T/watch-$R.log" && break; sleep 1; done
+  local waited=0; line_in "$T/watch-$R.log" 'waiting for the next' $pid || waited=1 # else the first push could bring it
   edit 's/runs on Ploceus/SECOND/' "$d/Dockerfile"; commit two
-  until_is "a new commit goes by itself" "curl -s -m 2 http://demo-api-$ns.ploceus.localhost:18088/" "demo-api SECOND" 40
+  until_is "a new commit goes by itself" "echo \"$waited \$(curl -s -m 2 http://demo-api-$ns.ploceus.localhost:18088/)\"" "0 demo-api SECOND" 120
   kill $pid; wait $pid 2>/dev/null
   $P connect -n "$ns" > "$T/connect-$R.log" 2>&1 & pid=$!
-  for _ in $(seq 40); do grep -q 'is on localhost' "$T/connect-$R.log" && break; sleep 1; done
+  line_in "$T/connect-$R.log" 'is on localhost' $pid
   port=$(jq -r '.ports["demo-api:8080"]' ".state/connect/$ns.json")
   is "a service answers on localhost, and 8080 stays free" "$(curl -s -m 3 "localhost:$port")$([ "$port" = 8080 ] && echo taken)" "demo-api SECOND"
   kubectl -n "$ns" delete pod -l app=demo-api --wait=true >/dev/null 2>&1
@@ -833,11 +869,11 @@ laptop() {
   is "a local command gets the variables with localhost addresses" "$seen" "demo-api SECOND http://localhost:$(jq -r '.ports["redis:6379"]' ".state/connect/$ns.json")/x"
   kill -INT $pid; wait $pid 2>/dev/null; is "nothing stays behind" "$(pgrep -f "port-forward.*$ns" | wc -l | tr -d ' ')$(curl -s -m 2 -o /dev/null -w '%{http_code}' "localhost:$port")" 0000
   $P push "$d" --watch > "$T/taken-$R.log" 2>&1 & pid=$!
-  for _ in $(seq 90); do grep -q 'waiting for the next' "$T/taken-$R.log" && break; sleep 1; done
+  line_in "$T/taken-$R.log" 'waiting for the next' $pid
   echo '  - sleep 40' >> "$d/ploceus.yaml"; commit three
   for _ in $(seq 60); do [ "$(kubectl -n "$ns" get cm ploceus-deploys -o jsonpath='{.data.mine}' | jq -r .commit)" = "$(git -C "$d" rev-parse HEAD)" ] && break; sleep 1; done
   kubectl -n "$ns" patch cm ploceus-deploys --type=merge -p '{"data":{"mine":"{\"id\":\"another\"}"}}' >/dev/null
-  for _ in $(seq 90); do grep -q 'so this one stopped' "$T/taken-$R.log" && break; sleep 1; done
+  line_in "$T/taken-$R.log" 'so this one stopped' $pid
   edit '/sleep 40/d' "$d/ploceus.yaml"; edit 's/SECOND/FOURTH/' "$d/Dockerfile"; commit four
   until_is "a watch that is overtaken says so, goes on and sends the next commit" \
     "echo \"\$(grep -c 'so this one stopped' $T/taken-$R.log)\$(kill -0 $pid && echo runs) \$(curl -s -m 2 http://demo-api-$ns.ploceus.localhost:18088/)\"" "1runs demo-api FOURTH" 90
@@ -923,7 +959,7 @@ spec:
       containers: [{name: c, image: "busybox:1.37", command: [sh, -c, "test -f /gate/open || exit 3; sleep 99999"], volumeMounts: [{name: gate, mountPath: /gate}]}]
 Y
   $P deploy "$T/ui-$R/late" -n "$ns" > "$T/late-$R.log" 2>&1 & late=$!
-  for _ in $(seq 40); do grep -q 'exit code 3' "$T/late-$R.log" && break; sleep 1; done
+  line_in "$T/late-$R.log" 'exit code 3' $late
   kill $late; wait $late 2>/dev/null
   outcome() { curl -s "$base/api/environments/$ns" | jq -r .deploys.late.state; }
   is "a deploy that was stopped while its service crashed has failed" "$(outcome)" failed
