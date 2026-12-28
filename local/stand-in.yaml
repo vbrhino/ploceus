@@ -1,5 +1,5 @@
-# The sign-in settings of the stand-in of local/login.yaml. local/chart.sh gives them to the chart while the cluster has
-# none, or points there.
+# The sign-in settings of the stand-in of local/login.yaml. PLOCEUS_STAND_IN=1 local/up.sh and local/sign-in.sh stand-in
+# give them to the chart, and local/chart.sh upgrade does while the cluster points there.
 login:
   clientID: ploceus-local
   address: http://127.0.0.1:18091

@@ -93,7 +93,7 @@ footer{border-top:1px solid var(--line);color:var(--soft);font-size:14px}
     <h2>Try it</h2>
     <p>You need Docker with about 4 GB of memory, Go, <code>kubectl</code>, <code>helm</code>, <code>jq</code> and <code>openssl</code>. The cluster runs in Docker on your own machine.</p>
     <pre tabindex="0" aria-label="Commands to try Ploceus">git clone https://github.com/vbrhino/ploceus &amp;&amp; cd ploceus
-./local/up.sh                                  # a local cluster in Docker
+./local/up.sh                                  # a local cluster in Docker; sign-in is off until you set it
 ./ploceus env create demo --owner me
 ./ploceus deploy local/demo/demo-api -n demo
 ./ploceus deploy local/demo/demo-web -n demo

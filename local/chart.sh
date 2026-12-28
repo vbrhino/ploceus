@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # chart.sh template|upgrade|test [flags]   Helm on the chart of Ploceus, with the settings of the local cluster.
-# upgrade keeps the sign-in settings that the cluster has; "upgrade --login <values file>" sets others.
+# upgrade keeps the sign-in settings that the cluster has, also none; "upgrade --login <values file>" sets others.
+# template, which installs nothing, takes those of the stand-in.
 # It keeps network.machine of the cluster too; PLOCEUS_MACHINE, also when empty, sets it instead.
 # The address of the stand-in's settings follows whether the address of the server is open; PLOCEUS_ADDRESS, as
 # local/up.sh gives it while it opens that, sets it instead.

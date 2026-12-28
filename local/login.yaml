@@ -1,6 +1,6 @@
 # A stand-in for GitHub and for an OpenID Connect provider, so that the local cluster has a sign-in. It checks nobody,
-# and asks only for a word that local/up.sh makes: never install it where others can reach it. local/stand-in.yaml
-# points the server at it.
+# and asks only for a word that the scripts make: never install it where others can reach it. Only PLOCEUS_STAND_IN=1
+# local/up.sh, for tests, and local/sign-in.sh stand-in install it. local/stand-in.yaml points the server at it.
 apiVersion: v1
 kind: Namespace
 metadata: {name: ploceus-login, labels: {pod-security.kubernetes.io/enforce: restricted}}

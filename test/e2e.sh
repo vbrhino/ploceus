@@ -53,6 +53,20 @@ if [ $# -gt 1 ] || { [ $# = 1 ] && ! grep -qxF -- "$1" <<<"$(parts)"; }; then
   echo "unknown part \"$*\"; the parts are: $(parts | tr '\n' ' ')" >&2; exit 2
 fi
 rows=$(table | awk -v part="${1-}" 'part=="" || $1==part || $1=="all"')
+# The groups sign in through the stand-in, and one replaces the client secret of the cluster: only a cluster with both
+# the settings and the secret of the stand-in is one for tests. A subshell: both files have an address_said.
+(
+  S=$PWD/.state; . local/cluster.sh
+  points=$(pointing /dev/null) || exit 1
+  has=$(client_secret) || exit 1
+  [ "$points $has" != "stand-in stand-in" ] || exit 0
+  if [ "$points" != elsewhere ] && [ "$has" != other ] && [ "$points $has" != "off old" ]; then
+    echo "the local cluster has no stand-in for these tests to sign in through: PLOCEUS_STAND_IN=1 local/up.sh" >&2
+  else
+    echo "this is not a cluster for tests: they replace its sign-in. To make it one, run local/sign-in.sh stand-in and then PLOCEUS_STAND_IN=1 local/up.sh; coming back needs the client secret of the app again" >&2
+  fi
+  exit 1
+) || exit
 
 export KUBECONFIG=$PWD/.state/admin.yaml
 P=./ploceus; T=$PWD/.state/test; R=$RANDOM; mkdir -p "$T"
@@ -2835,7 +2849,7 @@ chart() {
   # Installing from another checkout would change what runs, and the checks below would say the wrong thing.
   running=$(kubectl -n ploceus-system get sts server -o jsonpath='{.spec.template.spec.containers[0].image}')
   if [ "${running##*@}" != "$(jq -r '."containerimage.digest"' .state/image.json 2>/dev/null)" ]; then
-    bad "the cluster runs another image of Ploceus than this checkout built: run local/up.sh first"; return
+    bad "the cluster runs another image of Ploceus than this checkout built: run PLOCEUS_STAND_IN=1 local/up.sh first"; return
   fi
   platform() { kubectl -n ploceus-system get deploy,sts,cronjob,svc,pvc -o json | jq -r '.items[]|"\(.kind)/\(.metadata.name) \(.metadata.uid) \(.metadata.generation)"'; kubectl -n ploceus-system get pod buildkit-0 -o jsonpath='{.metadata.uid}{"\n"}'; }
   entries() { kubectl -n ploceus-system get cm -l ploceus.dev/audit=true -o json | jq -cS '[.items[].data|select(.)]'; }

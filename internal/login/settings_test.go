@@ -155,7 +155,9 @@ func TestTheSecretGoesWithItsProvider(t *testing.T) {
 	} {
 		_, err := Read(files(t, page+c.provider, c.secret+"\n"))
 		if c.said == "" && err != nil || c.said != "" && (err == nil || !strings.Contains(err.Error(), c.said) ||
-			!strings.Contains(err.Error(), "delete secret ploceus-login") || strings.Contains(err.Error(), c.secret)) {
+			!strings.Contains(err.Error(), "delete secret ploceus-login") || strings.Contains(err.Error(), c.secret) ||
+			// A run without the variable would remove the stand-in that this is for.
+			c.said == "over http" && !strings.Contains(err.Error(), "and then PLOCEUS_STAND_IN=1 local/up.sh")) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

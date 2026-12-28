@@ -76,7 +76,7 @@ jobs:
         include: # oldest and newest supported version, as in platform/chart/Chart.yaml and docs/guide.md
           - {kubernetes: "1.30", k3s: "rancher/k3s:v1.30.14-k3s2@sha256:5f02ba89b28861574b1677d91943b57f55f5fe0b451d539f83e650c8925fd9a2"}
           - {kubernetes: "1.37", k3s: "rancher/k3s:v1.37.4-k3s1@sha256:df13d70f3ae9f8b4fc60516ef6c78d6f7da7367e41016611ed9a7f2e9b804f9a", coverage: true}
-    env: {PLOCEUS_K3S: "${{ matrix.k3s }}", PLOCEUS_K3S_MEMORY: 10g, PLOCEUS_COVER: 1, GOCOVERDIR: "${{ github.workspace }}/.state/cover"}
+    env: {PLOCEUS_K3S: "${{ matrix.k3s }}", PLOCEUS_K3S_MEMORY: 10g, PLOCEUS_STAND_IN: 1, PLOCEUS_COVER: 1, GOCOVERDIR: "${{ github.workspace }}/.state/cover"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -134,6 +134,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod}
       - run: ./local/up.sh
+      - run: | # without PLOCEUS_STAND_IN, local/up.sh brings no stand-in and opens no address
+          namespace=$(kubectl get namespace ploceus-login --ignore-not-found -o name)
+          ingress=$(kubectl -n ploceus-system get ingress server --ignore-not-found -o name)
+          test -z "$namespace$ingress"
+        env: {KUBECONFIG: "${{ github.workspace }}/.state/admin.yaml"}
       - run: ./test/speed.sh
   coverage:
     needs: [unit, e2e]

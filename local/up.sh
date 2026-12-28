@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Local stand-ins: k3s for the cluster, registry:2, External Secrets with a fake provider, local-path volumes.
+# Sign-in stays off until local/sign-in.sh github sets it. PLOCEUS_STAND_IN=1, for tests, installs a stand-in for a
+# provider instead, which checks nobody; a run without it removes that again.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset HTTPS_PROXY HTTP_PROXY ALL_PROXY
 S=$PWD/.state; mkdir -p "$S"; chmod 700 "$S"
 export KUBECONFIG=$S/admin.yaml
 unset PLOCEUS_ADDRESS # for chart.sh, only where this script opens the address
+wants_stand_in=
+[ "${PLOCEUS_STAND_IN:-}" != 1 ] || wants_stand_in=1
+unset PLOCEUS_STAND_IN
 . local/cluster.sh
 
 docker network inspect ploceus >/dev/null 2>&1 || docker network create --subnet 172.30.77.0/24 ploceus >/dev/null
@@ -24,9 +29,20 @@ docker exec ploceus-k3s cat /etc/rancher/k3s/k3s.yaml | sed 's#127.0.0.1:6443#12
 sed 's#https://127.0.0.1:16443#https://ploceus-k3s:6443#' "$KUBECONFIG" > "$S/admin.toolbox.yaml"
 chmod 600 "$KUBECONFIG" "$S/admin.toolbox.yaml"
 kubectl get nodes
+# The stand-in never goes over what somebody set up: settings of another provider, or a secret without its settings.
+may_stand_in() { # <pointing> <client_secret>
+  [ -n "$wants_stand_in" ] || return 0
+  local over=
+  [ "$1" != elsewhere ] || over="the sign-in settings of another provider"
+  if [ "$1" = off ] && { [ "$2" = other ] || [ "$2" = old ]; }; then over="a client secret that isn't the stand-in's"; fi
+  [ -n "$over" ] || return 0
+  echo "the cluster has $over, so the stand-in of PLOCEUS_STAND_IN=1 is not installed and sign-in is not changed. Run local/up.sh without the variable to keep what is there, or local/sign-in.sh stand-in first, which says how to remove a client secret" >&2
+  exit 1
+}
 # What an admin set for sign-in stays. When it can't be read, the run stops here, before it changes anything.
-pointing >/dev/null
-client_secret >/dev/null
+points=$(pointing)
+has=$(client_secret)
+may_stand_in "$points" "$has"
 address_parts >/dev/null
 
 # A pod reaches what this machine publishes, the page included, by the name that Docker Desktop has for it, and then
@@ -378,18 +394,73 @@ says_who() {
 traefik_settings
 says_who
 
-ready_for_chart
 # A setting of the sign-in settings of elsewhere, which pointing left in .state/login-values.yaml.
 setting() { sed -n "s/^  $1:[[:space:]]*//p" "$S/login-values.yaml" | tr -d "\"'" | sed 's|/*$||'; }
-# Sign-in: the settings that the cluster has stay. Read again, as the builds took a while. The stand-in's client secret is
-# made when the cluster has none, before the server starts.
+# Without PLOCEUS_STAND_IN the stand-in goes. Its settings go last: a run that is stopped before reads "stand-in" again,
+# and the next one does all of this again. sign-in.sh can run meanwhile, so both are read right before they go.
+remove_stand_in() {
+  local secret back
+  close_address
+  # The Secret first: sign-in.sh sets the settings before it, so a new one is never judged by the settings of before.
+  secret=$(secret_object)
+  points=$(pointing)
+  if [ "$points" = stand-in ]; then
+    has=$(secret_class "$secret")
+    case $has in stand-in | old)
+      # Only the one that was judged: the API server refuses to delete one that was made or changed since.
+      printf '%s\n' "$secret" | jq '{apiVersion: "v1", kind: "DeleteOptions", preconditions: (.metadata | {uid, resourceVersion})}' |
+        kubectl delete --raw /api/v1/namespaces/ploceus-system/secrets/ploceus-login -f - >/dev/null ||
+        { echo "the client secret of the cluster changed while this ran, or can't be deleted: run local/up.sh again" >&2; exit 1; }
+      ;;
+    esac
+    kubectl delete -f local/login.yaml --ignore-not-found >/dev/null
+    rm -f "$S/stand-in-word"
+  fi
+  ready_for_chart
+  [ "$points" != stand-in ] || points=$(pointing)
+  if [ "$points" != stand-in ]; then
+    echo "The sign-in settings were changed while this ran, and stay as they are."
+    keep_secret
+    ./local/chart.sh upgrade >/dev/null
+    has=$(client_secret)
+    return
+  fi
+  echo 'login: {}' > "$S/no-sign-in.yaml"
+  ./local/chart.sh upgrade --login .state/no-sign-in.yaml >/dev/null
+  restart_server
+  points=off
+  keep_secret
+  has=$(client_secret)
+  back="PLOCEUS_STAND_IN=1 local/up.sh brings it back."
+  [ "$has" != other ] || back="To bring it back, run local/sign-in.sh stand-in, which first says how to remove the client secret that stays."
+  echo "Sign-in through the stand-in is off and the stand-in is removed; who was in the list of people stays in it. $back"
+}
+# Sign-in: the settings that another provider has stay. Read again, as the builds took a while. The stand-in's client
+# secret is made when the cluster has none, before the server starts.
 points=$(pointing)
-if [ "$points" = stand-in ]; then stand_in_secret; fi
-keep_secret
-has=$(client_secret) # read before anything more changes
+has=$(client_secret)
+may_stand_in "$points" "$has"
+if [ "$points" != stand-in ] || [ -n "$wants_stand_in" ]; then
+  [ -z "$wants_stand_in" ] || stand_in_secret
+  keep_secret
+  # Read again right before the settings are written: sign-in.sh can have set others, also those of the stand-in.
+  points=$(pointing)
+  has=$(client_secret)
+  may_stand_in "$points" "$has"
+fi
+if [ "$points" = stand-in ] && [ -z "$wants_stand_in" ]; then
+  remove_stand_in
+else
+  ready_for_chart
+  if [ "$points" = off ] && [ -n "$wants_stand_in" ]; then
+    ./local/chart.sh upgrade --login local/stand-in.yaml >/dev/null
+    points=stand-in
+  else
+    ./local/chart.sh upgrade >/dev/null
+  fi
+fi
 # Of an older up.sh, which kept the secret in a file.
 ! grep -qxE '[0-9a-f]{48}' "$S/login-secret" 2>/dev/null || rm -f "$S/login-secret"
-./local/chart.sh upgrade >/dev/null
 server_reads_secret
 # An account there that isn't a person's opens nothing: it goes, and with it the keys in the files that hold its token.
 accounts=$(kubectl -n ploceus-people get serviceaccounts -o name)
@@ -411,7 +482,11 @@ if [ "$points" = stand-in ]; then
   if [ "$has" = other ]; then
     echo "sign-in is off: the settings are the stand-in's and the client secret of the cluster isn't, which is never removed for you; if it may go, run
 $(remove_secret)
-and local/up.sh again" >&2
+and PLOCEUS_STAND_IN=1 local/up.sh again" >&2
+  fi
+elif [ "$points" = off ]; then
+  if [ "$has" = other ] || [ "$has" = old ]; then
+    echo "The cluster has a client secret and no sign-in settings for it. It stays."
   fi
 else
   # The provider of the settings, as the list of people writes it, and the command that makes its first admin.
@@ -482,7 +557,9 @@ echo "Ploceus is up: http://<name>-<namespace>.ploceus.localhost:18088"
 # ready by now, so every policy refused what it was asked to, and Traefik says who asks.
 in_the_way() { # prints why the address can't be open, or nothing
   local said address secret
-  if [ "$points" != stand-in ]; then
+  if [ "$points" = off ]; then
+    echo "sign-in is off"
+  elif [ "$points" != stand-in ]; then
     address=$(setting address)
     [ "$address" = "$page_address" ] || echo "the settings of sign-in give the page the address ${address:-none}, and local/address.yaml opens only $page_address"
     secret=$(client_secret 2>/dev/null) || echo "can't read the Secret ploceus-login of the cluster, so whether the server signs anybody in isn't known"
@@ -529,9 +606,16 @@ $way" >&2
     [ -z "$parts" ] || setting_back "$points"
     exit 1
   fi
-  echo "The address $page_address stays closed until this is solved and local/up.sh ran again:
+  again=local/up.sh
+  [ "$points" != stand-in ] || again="PLOCEUS_STAND_IN=1 local/up.sh"
+  echo "The address $page_address stays closed until this is solved and $again ran again:
 $way"
-  if [ "$points" = stand-in ] && [ "$has" = other ]; then
+  if [ "$points" = off ]; then
+    echo "To sign in with GitHub, make an app as in \"A GitHub App of your own\" in docs/guide.md, then run:
+  local/sign-in.sh github <client ID>
+  local/up.sh
+Until then ./ploceus ui shows the environments."
+  elif [ "$points" = stand-in ] && [ "$has" = other ]; then
     echo "Until then nobody gets in, as sign-in is off with that client secret."
   elif [ "$points" = stand-in ]; then
     echo "Until then who has the key of a cluster admin gets in, with: ./ploceus ui --cluster"

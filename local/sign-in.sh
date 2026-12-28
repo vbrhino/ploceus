@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # sign-in.sh github <client ID> [organisation]   sign-in of the local cluster with a GitHub App: asks for its client
 #                                                secret, or reads it from stdin, and for the first global admin
-# sign-in.sh stand-in                            back to the stand-in of local/login.yaml
+# sign-in.sh stand-in                            to the stand-in of local/login.yaml, which checks nobody, until a run of
+#                                                local/up.sh without PLOCEUS_STAND_IN=1 removes it
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset HTTPS_PROXY HTTP_PROXY ALL_PROXY
@@ -112,7 +113,7 @@ github)
   echo "The sign-in settings are GitHub's, and the cluster has the client secret."
   restart_server || { echo "the server didn't start again; see kubectl --kubeconfig .state/admin.yaml -n ploceus-system logs server-0, and run the same command again" >&2; exit 1; }
   first_admin
-  address_said
+  address_said local/up.sh
   ;;
 stand-in)
   [ $# = 1 ] || usage
@@ -131,7 +132,8 @@ and this again" >&2
   server_reads_secret
   stand_in
   echo "The sign-in settings are the stand-in's. Its word is in .state/stand-in-word."
-  address_said
+  echo "local/up.sh removes the stand-in again; PLOCEUS_STAND_IN=1 local/up.sh keeps it."
+  address_said "PLOCEUS_STAND_IN=1 local/up.sh"
   ;;
 *) usage ;;
 esac

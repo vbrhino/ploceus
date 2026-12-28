@@ -51,6 +51,7 @@ func ready(t *testing.T) (dir string, calls func() string) {
 // Catches: a new cluster without what the stand-in needs, a secret or a word that isn't the one of the cluster, and a
 // second run that makes others, so that other checkouts lose theirs.
 func TestUpMakesTheSecretAndTheWordOnce(t *testing.T) {
+	withStandIn(t)
 	dir, calls := cluster(t)
 	out := up(t, dir)
 	secret, word := has(t, dir, "client-secret"), has(t, dir, "word")
@@ -95,7 +96,7 @@ func TestUpKeepsTheSignInThatAnAdminSet(t *testing.T) {
 			if has(t, dir, "settings") != atGitHub || has(t, dir, "client-secret") != secret || has(t, dir, "word") != "" {
 				t.Errorf("changed: %q %q %q", has(t, dir, "settings"), has(t, dir, "client-secret"), has(t, dir, "word"))
 			}
-			for _, not := range []string{"local/login.yaml", "people add", "created ", "delete secret ploceus-login"} {
+			for _, not := range []string{"local/login.yaml", "people add", "created ", "delete secret ploceus-login", "delete --raw"} {
 				if strings.Contains(all, not) {
 					t.Errorf("%q in\n%s", not, all)
 				}
@@ -124,6 +125,7 @@ func TestUpAndAnEmptySecret(t *testing.T) {
 		strings.Contains(calls(), "patch secret ploceus-login") {
 		t.Errorf("%s\n%s", out, calls())
 	}
+	withStandIn(t)
 	dir, calls = cluster(t)
 	write(t, filepath.Join(dir, "client-secret"), "\n")
 	if out := up(t, dir); !strings.HasPrefix(has(t, dir, "client-secret"), "stand-in-") || strings.Contains(out, "sign-in is off") {
@@ -160,8 +162,10 @@ func TestUpSaysHowToNameTheFirstAdmin(t *testing.T) {
 // Catches: a secret of an older up.sh that stays, which the server then refuses over http, its file that stays behind, and
 // a server that goes on with the secret it mounted before.
 func TestUpReplacesTheSecretOfBefore(t *testing.T) {
+	withStandIn(t)
 	old := strings.Repeat("0f", 24)
 	dir, calls := cluster(t)
+	write(t, filepath.Join(dir, "settings"), atStandIn) // without them it could be somebody's own, and stays
 	write(t, filepath.Join(dir, "client-secret"), old+"\n")
 	write(t, filepath.Join(dir, ".state/login-secret"), old+"\n")
 	write(t, filepath.Join(dir, "secret-made"), "2030-05-06T07:00:00Z")
@@ -202,8 +206,9 @@ func TestUpStopsWhenTheSignInCantBeRead(t *testing.T) {
 // that goes on when it can't tell.
 func TestAnUpgradeKeepsTheSettingsOfTheCluster(t *testing.T) {
 	const standIn, theirs = "/local/stand-in.yaml:/login.yaml:ro", "/.state/login-values.yaml:/login.yaml:ro"
+	const none = "login: {}\n" // what Helm gets when sign-in is off
 	for name, c := range map[string]struct{ settings, unreadable, gets, said string }{
-		"none":                         {"", "", standIn, ""},
+		"none":                         {"", "", theirs, ""},
 		"the stand-in's":               {atStandIn, "", standIn, ""},
 		"an issuer at the stand-in":    {"issuer: \"http://login.ploceus-login.svc:8080\" # of OpenID Connect\n", "", standIn, ""},
 		"github.com":                   {atGitHub, "", theirs, ""},
@@ -234,6 +239,8 @@ func TestAnUpgradeKeepsTheSettingsOfTheCluster(t *testing.T) {
 			}
 		} else if err != nil || !strings.Contains(calls(), c.gets) {
 			t.Errorf("%s: %v %s\n%s", name, err, out, calls())
+		} else if (name == "none" || name == "nothing set") != (has(t, dir, ".state/login-values.yaml") == none) {
+			t.Errorf("%s: Helm gets %q", name, has(t, dir, ".state/login-values.yaml"))
 		}
 	}
 }
@@ -628,6 +635,7 @@ func TestSignInWithTheStandInAgain(t *testing.T) {
 		"from GitHub with its secret":            {atGitHub, real, false},
 		"at the stand-in with a real secret":     {atStandIn, real, false},
 		"from GitHub with one like an old one":   {atGitHub, strings.Repeat("0f", 24), false},
+		"from nothing with one like an old one":  {"{}\n", strings.Repeat("0f", 24), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, calls := ready(t)
@@ -645,6 +653,10 @@ func TestSignInWithTheStandInAgain(t *testing.T) {
 					t.Errorf("%v: %s\n%s", err, out, all)
 				}
 				return
+			}
+			if !strings.Contains(out, "local/up.sh removes the stand-in again; PLOCEUS_STAND_IN=1 local/up.sh keeps it.\n") ||
+				!strings.Contains(out, "is closed; PLOCEUS_STAND_IN=1 local/up.sh opens it") {
+				t.Errorf("%s", out)
 			}
 			if err != nil || !strings.HasPrefix(secret, "stand-in-") || has(t, dir, "word") == "" || has(t, dir, ".state/stand-in-word") != has(t, dir, "word") ||
 				!strings.Contains(all, "/local/stand-in.yaml:/login.yaml:ro") || !strings.Contains(all, "apply -f local/login.yaml") ||
@@ -691,10 +703,13 @@ func TestASecretUnderAnotherKeyStays(t *testing.T) {
 			}
 		})
 	}
+	withStandIn(t)
 	dir, calls := cluster(t)
+	write(t, filepath.Join(dir, "settings"), atStandIn)
 	write(t, filepath.Join(dir, "client-secret"), real)
 	write(t, filepath.Join(dir, "under"), "secret.txt")
-	if out := up(t, dir); has(t, dir, "client-secret") != real || !strings.Contains(out, "sign-in is off") || strings.Contains(calls(), "delete secret ploceus-login") {
+	if out := up(t, dir); has(t, dir, "client-secret") != real || !strings.Contains(out, "sign-in is off") || strings.Contains(calls(), "delete secret ploceus-login") ||
+		strings.Contains(calls(), "delete --raw") {
 		t.Errorf("%s\n%s", out, calls())
 	}
 }
@@ -719,10 +734,11 @@ func TestUpSaysThatARealSecretLeavesTheStandInOff(t *testing.T) {
 		off              bool
 	}{
 		"the settings of the stand-in": {atStandIn, real, true},
-		"no settings":                  {"", real, true},
+		"settings without a provider":  {"issuer: http://login.ploceus-login.svc:8080\n", real, true},
 		"the stand-in's secret":        {atStandIn, "stand-in-0a", false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			withStandIn(t)
 			dir, calls := cluster(t)
 			if c.settings != "" {
 				write(t, filepath.Join(dir, "settings"), c.settings)
@@ -730,6 +746,7 @@ func TestUpSaysThatARealSecretLeavesTheStandInOff(t *testing.T) {
 			write(t, filepath.Join(dir, "client-secret"), c.secret)
 			out := up(t, dir)
 			if has(t, dir, "client-secret") != c.secret || strings.Contains(out, said) != c.off || strings.Contains(out, remove) != c.off ||
+				strings.Contains(out, "and PLOCEUS_STAND_IN=1 local/up.sh again") != c.off ||
 				!strings.Contains(out, "Ploceus is up") || strings.Contains(out+calls(), c.secret) {
 				t.Errorf("%q\n%s\n%s", has(t, dir, "client-secret"), out, calls())
 			}

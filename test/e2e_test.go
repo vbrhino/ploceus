@@ -1,6 +1,7 @@
 package release_test
 
 import (
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"os"
@@ -49,6 +50,125 @@ func parts(t *testing.T) []string {
 	return strings.Fields(string(out))
 }
 
+const (
+	atStandIn = "issuer: http://login.ploceus-login.svc:8080\n"
+	atGitHub  = "clientID: of-an-admin\n"
+)
+
+// clusterWith gives the copy in dir a cluster with this login.yaml and client secret, empty for none, and a kubectl that
+// writes down what it is asked. "unreadable" instead of settings: the cluster answers nothing.
+func clusterWith(t *testing.T, dir, settings, secret string) {
+	t.Helper()
+	write(t, dir+"/local/cluster.sh", content(t, "../local/cluster.sh"))
+	configMap, object := "", ""
+	if settings != "" && settings != "unreadable" {
+		configMap = fmt.Sprintf(`{"data":{"login.yaml":%q}}`, settings)
+	}
+	if secret != "" {
+		object = fmt.Sprintf(`{"data":{"client-secret":%q}}`, base64.StdEncoding.EncodeToString([]byte(secret)))
+	}
+	write(t, dir+"/configmap", configMap)
+	write(t, dir+"/secret", object)
+	fails := ""
+	if settings == "unreadable" {
+		fails = "exit 1\n"
+	}
+	write(t, dir+"/bin/kubectl", "#!/bin/sh\necho \"$*\" >> '"+dir+"/asked'\n"+fails+
+		"case \"$*\" in *'get configmap ploceus-login'*) cat '"+dir+"/configmap';; *'get secret ploceus-login'*) cat '"+dir+"/secret';; esac\n")
+}
+
+// Catches: a run of the tests on a cluster where somebody signs in, or where nobody can, that writes before it stops,
+// or that says to do what local/up.sh would refuse.
+func TestOnlyAClusterForTestsIsTested(t *testing.T) {
+	const (
+		fixable = "no stand-in for these tests to sign in through: PLOCEUS_STAND_IN=1 local/up.sh"
+		theirs  = "this is not a cluster for tests: they replace its sign-in. To make it one, run local/sign-in.sh stand-in and then " +
+			"PLOCEUS_STAND_IN=1 local/up.sh; coming back needs the client secret of the app again"
+	)
+	old := strings.Repeat("0f", 24)
+	for name, c := range map[string]struct{ settings, secret, said string }{
+		"sign-in off":                        {"{}\n", "", fixable},
+		"no settings":                        {"", "", fixable},
+		"the stand-in without a secret":      {atStandIn, "", fixable},
+		"the stand-in with an old secret":    {atStandIn, old, fixable},
+		"off with the stand-in's secret":     {"{}\n", "stand-in-0a", fixable},
+		"another provider":                   {atGitHub, "", theirs},
+		"another with the stand-in's secret": {atGitHub, "stand-in-0a", theirs},
+		"the stand-in with a real secret":    {atStandIn, "SECRET-of-an-admin", theirs},
+		"off with a real secret":             {"{}\n", "SECRET-of-an-admin", theirs},
+		"off with an old secret":             {"", old, theirs},
+		"a cluster that can't be read":       {"unreadable", "", "can't read the sign-in settings of the cluster"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Cut before the first group: a guard that lets this pass must not run the tests from here.
+			before, _, ok := strings.Cut(content(t, "e2e.sh"), "\nedit() {")
+			if !ok {
+				t.Fatal("no end of the start")
+			}
+			dir := t.TempDir()
+			write(t, dir+"/test/e2e.sh", before+"\necho went on >&2\n")
+			clusterWith(t, dir, c.settings, c.secret)
+			cmd := exec.Command("bash", dir+"/test/e2e.sh")
+			cmd.Env = append(os.Environ(), "PATH="+dir+"/bin:"+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), c.said) {
+				t.Errorf("%v: %s", err, out)
+			}
+			asked := content(t, dir+"/asked")
+			for _, line := range strings.Split(strings.TrimSpace(asked), "\n") {
+				if !strings.Contains(line, " get ") {
+					t.Errorf("not a read: %s", line)
+				}
+			}
+			if _, err := os.Stat(dir + "/.state"); !os.IsNotExist(err) {
+				t.Errorf(".state: %v", err)
+			}
+		})
+	}
+}
+
+// Catches: end-to-end jobs without the stand-in that they sign in through, and a job that no longer shows that a run
+// without it brings none and opens nothing.
+func TestOnlyTheEndToEndJobsAskForTheStandIn(t *testing.T) {
+	var w struct {
+		Jobs map[string]struct {
+			Env   map[string]any
+			Steps []struct{ Run string }
+		}
+	}
+	if err := yaml.Unmarshal([]byte(content(t, "../.github/workflows/test.yaml")), &w); err != nil {
+		t.Fatal(err)
+	}
+	for name, job := range w.Jobs {
+		if got := fmt.Sprint(job.Env["PLOCEUS_STAND_IN"]); (got == "1") != (name == "e2e") {
+			t.Errorf("%s: PLOCEUS_STAND_IN %v", name, got)
+		}
+	}
+	var step string
+	for _, s := range w.Jobs["speed"].Steps {
+		if strings.Contains(s.Run, "ploceus-login") {
+			step = s.Run
+		}
+	}
+	for name, c := range map[string]struct {
+		kubectl string
+		passes  bool
+	}{
+		"neither":              {"", true},
+		"a stand-in":           {"case \"$*\" in *'get namespace'*) echo namespace/ploceus-login;; esac", false},
+		"an open address":      {"case \"$*\" in *'get ingress'*) echo ingress/server;; esac", false},
+		"a cluster that fails": {"exit 1", false},
+	} {
+		dir := t.TempDir()
+		write(t, dir+"/bin/kubectl", "#!/bin/sh\n"+c.kubectl+"\n")
+		cmd := exec.Command("bash", "-eo", "pipefail", "-c", step)
+		cmd.Env = append(os.Environ(), "PATH="+dir+"/bin:"+os.Getenv("PATH"))
+		if out, err := cmd.CombinedOutput(); step == "" || (err == nil) != c.passes {
+			t.Errorf("%s: %v %s", name, err, out)
+		}
+	}
+}
+
 // stubbed runs a copy of test/e2e.sh in which every group only says that it ran and passes its checks, after what
 // extra has for it. edit changes the script before that. It returns the output and the groups that started and ended.
 func stubbed(t *testing.T, edit func(string) string, extra map[string]string, args ...string) (string, []string, error) {
@@ -85,7 +205,7 @@ func stubbed(t *testing.T, edit func(string) string, extra map[string]string, ar
 	}
 	dir := t.TempDir()
 	write(t, dir+"/test/e2e.sh", before+"\n"+stubs.String()+"left() {"+after)
-	write(t, dir+"/bin/kubectl", "#!/bin/sh\n") // there is no namespace
+	clusterWith(t, dir, atStandIn, "stand-in-0a") // and no namespace
 	cmd := exec.Command("bash", append([]string{dir + "/test/e2e.sh"}, args...)...)
 	cmd.Env = append(os.Environ(), "PATH="+dir+"/bin:"+os.Getenv("PATH"), "LOG="+dir+"/log")
 	out, err := cmd.CombinedOutput()

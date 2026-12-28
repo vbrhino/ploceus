@@ -6,6 +6,7 @@ Bugs and ideas are welcome as an [issue](https://github.com/vbrhino/ploceus/issu
 
 ```bash
 ./local/up.sh        # local cluster; run it again to roll out your change
+PLOCEUS_STAND_IN=1 ./local/up.sh   # for test/e2e.sh: sign-in through a stand-in that checks nobody
 go test ./...
 ./test/e2e.sh        # over twenty minutes, in namespaces of its own
 ./test/e2e.sh apps   # one part of it; --parts lists them
@@ -15,6 +16,8 @@ go test ./internal/api -update   # writes docs/api.md, after a change of the API
 ```
 
 A pull request runs the same checks, except `test/load.sh`. The end-to-end ones run on the oldest and newest supported Kubernetes, every part in a job with a cluster of its own, so they take about a quarter of an hour. `test/upgrade.sh` comes on top: an upgrade from the version before. That script is for CI; it refuses when there is a local cluster.
+
+`test/e2e.sh` signs in through the stand-in and replaces the sign-in of the cluster, so it runs only on a cluster that has the stand-in. A run of `local/up.sh` without `PLOCEUS_STAND_IN=1` removes it: give the variable at every run on a cluster for tests.
 
 A commit of `main` that passed all of it in its pull request into `main` isn't checked again in a cluster; the run names the one that proved it.
 

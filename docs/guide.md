@@ -42,6 +42,7 @@ chmod +x ploceus-linux-amd64
 
 On the local cluster `local/up.sh` also:
 
+- leaves sign-in off until an admin sets it, with [a GitHub App of your own](#a-github-app-of-your-own). The address stays closed until then, and `ploceus ui` shows the environments. It removes a [stand-in for a provider](#the-settings-of-the-local-cluster) that it finds;
 - looks for a way from a pod to the page by way of the machine, the name `host.docker.internal` in the node, and gives the address to the chart as [`network.machine`](#closed-for-other-environments). `local/chart.sh upgrade` keeps it. When it can't look, or Docker Desktop has no address for the name, it stops before it changes anything. Elsewhere without the name, it says so in one line when the gateway of the network `ploceus` answers, and nothing closes that;
 - sets `externalTrafficPolicy: Local` on the Service of Traefik with `local/traefik.yaml`, a `HelmChartConfig` of k3s, so that Traefik passes on who really asks. Another one of that name is left as it is, and it says so; the Service is patched then. It stops when the Service doesn't keep it, and closes the [address](#the-address-of-the-server);
 - ends with the [address of the server](#the-address-of-the-server): it opens `http://ui.ploceus.localhost:18088/` when nothing is in the way, and closes it when something is.
@@ -422,7 +423,7 @@ In the way is whatever [`ploceus server check`](#what-is-in-the-way-of-an-addres
 
 | The address is | Something is in the way | `local/up.sh` |
 |---|---|---|
-| closed | yes | leaves it closed, says what is in the way and ends with 0. Run it again after that is solved. Meanwhile, with the stand-in, who has the key of a cluster admin gets in with `ploceus ui --cluster`, at `http://127.0.0.1:18091`; with a client secret that isn't the stand-in's, or with GitHub or another provider, nobody does |
+| closed | yes | leaves it closed, says what is in the way and ends with 0. Run it again after that is solved. Meanwhile, with sign-in off, `ploceus ui` shows the environments on your own machine. With the stand-in, who has the key of a cluster admin gets in with `ploceus ui --cluster`, at `http://127.0.0.1:18091`; with a client secret that isn't the stand-in's, or with GitHub or another provider, nobody does |
 | open | yes | closes it, names what is in the way and fails |
 | closed or open | no | opens it, or leaves it open |
 
@@ -817,7 +818,7 @@ No environment may be able to take the page's address: its host isn't the `domai
 - Over plain http the address is a loopback one or a name that ends on `.localhost`, and `insecure: true` is set. Anything else is https.
 - A host has no empty part between dots, such as `localhost..`.
 
-**On the local cluster** `local/up.sh` sets all this up with the stand-in. Open `http://ui.ploceus.localhost:18088/` and sign in as `alice`, number `1001`: the first global admin. The stand-in asks for its word, which is in `.state/stand-in-word`. Others sign in under a number of their own and wait, or are added with the number and the provider, as the stand-in is not asked for them:
+**On the local cluster** sign-in is off until you set it, with [a GitHub App of your own](#a-github-app-of-your-own). For tests, `PLOCEUS_STAND_IN=1 local/up.sh` sets all this up with a stand-in for a provider, which checks nobody. Open `http://ui.ploceus.localhost:18088/` and sign in as `alice`, number `1001`: the first global admin. The stand-in asks for its word, which is in `.state/stand-in-word`. Others sign in under a number of their own and wait, or are added with the number and the provider, as the stand-in is not asked for them:
 
 ```bash
 ploceus people add bea --id 1002 --issuer http://login.ploceus.localhost:18088
@@ -840,19 +841,22 @@ read -rs secret && printf %s "$secret" | kubectl -n ploceus-system create secret
 
 #### The settings of the local cluster
 
-They belong to the cluster, which several checkouts can share. `local/up.sh` and `local/chart.sh upgrade` read them there. None, or ones that point at the stand-in: the stand-in's, of `local/stand-in.yaml`. Anything else stays. When they can't be read, or only some addresses of the provider are the stand-in's, the script stops before it changes anything.
+They belong to the cluster, which several checkouts can share. `local/up.sh` and `local/chart.sh upgrade` read them there. None: sign-in is off, and stays off. Ones that point at the stand-in: `local/chart.sh upgrade` keeps them, and `local/up.sh` removes the stand-in unless `PLOCEUS_STAND_IN` is `1`. Anything else stays. When they can't be read, or only some addresses of the provider are the stand-in's, the script stops before it changes anything.
 
 ```bash
 local/sign-in.sh github <client ID> [organisation]   # GitHub, at http://ui.ploceus.localhost:18088; the stand-in goes
-local/sign-in.sh stand-in                            # back
+local/sign-in.sh stand-in                            # the stand-in, which checks nobody
+PLOCEUS_STAND_IN=1 local/up.sh                       # the same where sign-in is off or the stand-in is, and opens the address
 ```
 
-- Neither opens or closes the address; each says at the end whether it is open. The stand-in's `login.address` follows that: `http://ui.ploceus.localhost:18088` when open, `http://127.0.0.1:18091` when closed. GitHub's is the named address from the start.
+- Neither `local/sign-in.sh github` nor `local/sign-in.sh stand-in` opens or closes the address; each says at the end whether it is open. The stand-in's `login.address` follows that: `http://ui.ploceus.localhost:18088` when open, `http://127.0.0.1:18091` when closed. GitHub's is the named address from the start.
 - `github` asks for the client secret of the app and doesn't show it, or reads it as one line from stdin: `local/sign-in.sh github <client ID> < <file>`, with a file that isn't in a repository. It sets the settings, replaces the client secret of the cluster, takes the stand-in away and starts the server again. An empty secret, or one of the stand-in, changes nothing. When it can't make the Secret, the cluster has none. When it fails after it changed the settings, run the same command again.
 - Without a global admin of github.com, `github` asks for the GitHub login of the first one, shows the account and asks whether to make it one. Enter skips. When stdin isn't a terminal it prints the command.
 - `stand-in` removes no secret that holds something else than the stand-in's. While there is one, it stops and says how to remove it.
-- With the settings of the stand-in and a client secret that isn't empty or its own, `up.sh` says that sign-in is off and how to remove that secret, and goes on.
-- With other settings than the stand-in's, `up.sh` adds no `alice`; without a global admin it says which command makes the first one.
+- `local/up.sh` without the variable removes a stand-in: it closes the address, removes the stand-in, its client secret and `.state/stand-in-word`, and leaves sign-in off. A client secret that isn't the stand-in's stays. So do people, teams and environments, and the settings of another provider that are set while it runs.
+- `PLOCEUS_STAND_IN=1 local/up.sh` changes nothing and stops where the settings are those of another provider, or where there are none and the cluster has a client secret that isn't the stand-in's.
+- With `PLOCEUS_STAND_IN=1`, the settings of the stand-in and a client secret that isn't empty or its own, `up.sh` says that sign-in is off and how to remove that secret, and goes on.
+- With the settings of another provider, `up.sh` adds no `alice`; without a global admin it says which command makes the first one.
 - The word of the stand-in is in the cluster too. Each checkout takes it, the settings and the secret from there.
 - `local/up.sh` of an older checkout stops with `field is immutable when 'immutable' is set`, before it upgrades the chart. Update that checkout.
 
@@ -1137,7 +1141,7 @@ The question first names the Deployments, StatefulSets and Jobs that run there, 
 
 The server cleans up an environment, as "Clean up" does, when its owner is blocked, or is approved, no longer in its team and no global admin. The page says "Cleaned up by itself, as its owner left", and the audit log has a `clean` by `ploceus` with the reason. It happens right after the block or the removal from the team or [as global admin](#global-admins), and every five seconds the server looks for what was missed, such as when it stopped in between, or when somebody changed the people with `kubectl`.
 
-In doubt nothing is closed: when the owner or the team can't be read, an entry of the team or the list of global admins can't be read, the owner waits, was refused or is of another provider, the environment has no person and team, or it is closed already. After a block or a removal, the answer names the environments of that person that run on for such a doubt, with "Clean up". A global admin keeps their environments also without a role in the team; blocked, they are cleaned up like anybody's.
+In doubt nothing is closed: when sign-in is off, when the owner or the team can't be read, an entry of the team or the list of global admins can't be read, the owner waits, was refused or is of another provider, the environment has no person and team, or it is closed already. After a block or a removal, the answer names the environments of that person that run on for such a doubt, with "Clean up". A global admin keeps their environments also without a role in the team; blocked, they are cleaned up like anybody's.
 
 - Unblocking or putting them back doesn't stop a clean-up that began. They, or an admin of the team, open it.
 - An admin of the team who opens one whose owner is out becomes its owner.

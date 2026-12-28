@@ -83,7 +83,7 @@ func Read(file, secretFile string) (Settings, error) {
 
 var unknownField = regexp.MustCompile(`unknown field "([^"]*)"`)
 
-// standInSecret starts the client secret of the stand-in, which local/up.sh makes.
+// standInSecret starts the client secret of the stand-in, which local/up.sh and local/sign-in.sh make.
 const standInSecret = "stand-in-"
 
 // secretFits keeps a real secret from the stand-in, and from anybody on the line: settings and secret are set one after
@@ -104,7 +104,7 @@ func (s Settings) secretFits() error {
 	case standIn && !all:
 		return off("the client secret is the stand-in's and the provider isn't the stand-in; an admin runs kubectl -n ploceus-system delete secret ploceus-login, makes it again with the secret of the provider and restarts the server, see the guide")
 	case !standIn && plain:
-		return off("the provider is over http, where only the secret of the stand-in goes; an admin sets https addresses, or for the stand-in of a local cluster runs kubectl -n ploceus-system delete secret ploceus-login and then local/up.sh")
+		return off("the provider is over http, where only the secret of the stand-in goes; an admin sets https addresses, or for the stand-in of a local cluster runs kubectl -n ploceus-system delete secret ploceus-login and then PLOCEUS_STAND_IN=1 local/up.sh")
 	}
 	return nil
 }

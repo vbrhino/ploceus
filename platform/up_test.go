@@ -179,6 +179,8 @@ esac`
 // "client-secret", "word", "secret-made" and "server-started". "unreadable" names a call that the API server refuses; with "no-pod", the pod of the
 // server is just being replaced.
 const fakeSignIn = `[ ! -f $d/unreadable ] || case "$*" in *"$(cat $d/unreadable)"*) exit 1;; esac
+# Another content is another Secret, as an immutable one is only ever replaced.
+version() { cksum < $d/client-secret | cut -d' ' -f1; }
 held() { jq -n --rawfile s $d/$1 "{data: {\"$2\": (\$s | @base64)}}"; }
 case "$*" in
 *'get ingress/server networkpolicy/address'*) [ ! -f $d/ingress ] || echo ingress.networking.k8s.io/server
@@ -192,8 +194,13 @@ case "$*" in
 *'get secret ploceus-login'*creationTimestamp*) cat $d/secret-made 2>/dev/null; exit 0;;
 *'get pod server-0'*creationTimestamp*) cat $d/server-started 2>/dev/null; exit 0;;
 *'get secret ploceus-login'*) [ -f $d/client-secret ] || exit 0
-  [ ! -f $d/keyless ] || { echo '{"data":{}}'; exit; }
-  held client-secret "$(cat $d/under 2>/dev/null || echo client-secret)"; exit;;
+  object() { jq --arg v "$(version)" '. + {metadata: {uid: ("uid-" + $v), resourceVersion: $v}}'; }
+  [ ! -f $d/keyless ] || { echo '{"data":{}}' | object; exit; }
+  held client-secret "$(cat $d/under 2>/dev/null || echo client-secret)" | object; exit;;
+*'delete --raw /api/v1/namespaces/ploceus-system/secrets/ploceus-login -f -')
+  [ -f $d/client-secret ] && [ "$(jq -c .preconditions)" = "{\"uid\":\"uid-$(version)\",\"resourceVersion\":\"$(version)\"}" ] ||
+    { echo 'Error from server (Conflict): Precondition failed' >&2; exit 1; }
+  rm -f $d/client-secret $d/keyless; exit;;
 *'get secret stand-in-word'*'-o name') [ ! -f $d/word ] || echo secret/stand-in-word; exit;;
 *'get secret stand-in-word'*) held word word; exit;;
 *'delete secret ploceus-login'*--ignore-not-found*) rm -f $d/client-secret $d/keyless; exit;;
@@ -211,6 +218,12 @@ esac
 func signedIn(t *testing.T, dir string) {
 	t.Helper()
 	write(t, filepath.Join(dir, "bin/kubectl"), "#!/bin/bash\nd='"+dir+"'\necho \"kubectl $*\" >> $d/calls\n"+fakeSignIn)
+}
+
+// withStandIn makes every run of local/up.sh in this test ask for the stand-in, as CI does.
+func withStandIn(t *testing.T) {
+	t.Helper()
+	t.Setenv("PLOCEUS_STAND_IN", "1")
 }
 
 // cluster fakes what local/up.sh asks of docker, openssl and kubectl, for a new cluster. In dir: registry/ is the
@@ -248,8 +261,13 @@ esac`)
 const fakeCurl = `if [ -e $d/ingress ] && [ -e $d/policy-address ] && [ ! -e $d/mute ] &&
   grep -qs ui.ploceus.localhost $d/address-setting $d/settings; then printf 200; else printf 404; fi`
 
-// What helm is given as the address of the settings, kept in "address-setting".
-const fakeAddressSetting = `*'upgrade --install ploceus'*) for a; do case $a in login.address=*) echo "${a#login.address=}" > $d/address-setting;; esac; done;;`
+// What helm is given of the sign-in settings: their address is kept in "address-setting", and "settings" of the cluster
+// gets those of the stand-in, or none. Those of another provider are there already.
+const fakeAddressSetting = `*'upgrade --install ploceus'*) for a; do case $a in
+  login.address=*) echo "${a#login.address=}" > $d/address-setting;;
+  */local/stand-in.yaml:/login.yaml:ro) printf '` + atStandIn + `' > $d/settings;;
+  *:/login.yaml:ro) [ "$(cat "${a%:/login.yaml:ro}")" != 'login: {}' ] || { echo '{}' > $d/settings; rm -f $d/address-setting; };;
+  esac; done;;`
 
 // before puts a case before those of the fake docker.
 func before(t *testing.T, dir, what string) {

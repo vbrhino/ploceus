@@ -4,13 +4,13 @@
 # Errexit doesn't reach into "$(...)": call these as a command or as x=$(...), never inside "if" or "||".
 cluster() { KUBECONFIG=$S/admin.yaml kubectl "$@"; }
 
-# pointing says where the sign-in settings of the cluster point: "stand-in", also when there are none, or "elsewhere".
-# Those of elsewhere are left in .state/login-values.yaml, or in the file that is given, as values of the chart.
+# pointing says where the sign-in settings of the cluster point: "stand-in", "elsewhere", or "off" when there are none.
+# Those of elsewhere, or none, are left in .state/login-values.yaml, or in the file that is given, as values of the chart.
 pointing() {
-  local json yaml line value host all=0 at=0
+  local json yaml line value host named=0 all=0 at=0
   unreadable() { echo "can't read the sign-in settings of the cluster$1; nothing is changed" >&2; }
   json=$(cluster -n ploceus-system get configmap ploceus-login --ignore-not-found -o json) || { unreadable ""; return 1; }
-  [ -n "$json" ] || { echo stand-in; return; }
+  [ -n "$json" ] || { echo 'login: {}' > "${1:-$S/login-values.yaml}" && echo off; return; }
   yaml=$(jq -er '.data["login.yaml"] | select(length > 0)' <<<"$json") || { unreadable ": the ConfigMap ploceus-login has no login.yaml"; return 1; }
   # Only the flat form that the chart writes: one that is read halfway could be taken for the stand-in's.
   while IFS= read -r line; do
@@ -19,6 +19,7 @@ pointing() {
     [A-Za-z]*:*) ;;
     *) unreadable ": write login.yaml as one \"name: value\" on a line"; return 1 ;;
     esac
+    named=$((named + 1))
     case ${line%%:*} in authorize | token | api | issuer) ;; *) continue ;; esac
     value=$(sed -e 's/^[^:]*:[[:space:]]*//' -e 's/[[:space:]]#.*$//' -e 's/[[:space:]]*$//' <<<"$line" | tr -d "\"'")
     [ -n "$value" ] || continue
@@ -26,7 +27,10 @@ pointing() {
     all=$((all + 1))
     case $host in login.ploceus.localhost | login.ploceus-login.svc) at=$((at + 1)) ;; esac
   done <<<"$yaml"
-  if [ $at = 0 ]; then
+  if [ $named = 0 ]; then
+    echo 'login: {}' > "${1:-$S/login-values.yaml}" || return 1
+    echo off
+  elif [ $at = 0 ]; then
     { echo 'login:'; sed 's/^/  /' <<<"$yaml"; } > "${1:-$S/login-values.yaml}" || return 1
     echo elsewhere
   elif [ $at = $all ]; then
@@ -84,14 +88,14 @@ stand_in_address() {
   open=$(address_is_open) || return 1
   if [ "$open" = yes ]; then echo $page_address; else echo $closed_address; fi
 }
-# address_said is what sign-in.sh ends with.
+# address_said <command that opens it> is what sign-in.sh ends with.
 address_said() {
   local open
   open=$(address_is_open) || return 1
   if [ "$open" = yes ]; then
     echo "The address $page_address is open."
   else
-    echo "The address $page_address is closed; local/up.sh opens it when nothing is in the way."
+    echo "The address $page_address is closed; $1 opens it when nothing is in the way."
   fi
 }
 
@@ -100,11 +104,18 @@ address_said() {
 # be a real secret, which GitHub shows only once.
 client_secret() {
   local json
-  json=$(cluster -n ploceus-system get secret ploceus-login --ignore-not-found -o json) ||
+  json=$(secret_object) || return 1
+  secret_class "$json"
+}
+# The Secret itself, for who has to delete just what secret_class judged; empty when there is none.
+secret_object() {
+  cluster -n ploceus-system get secret ploceus-login --ignore-not-found -o json ||
     { echo "can't read the Secret ploceus-login of the cluster; nothing is changed" >&2; return 1; }
-  [ -n "$json" ] || { echo none; return; }
+}
+secret_class() { # <what secret_object gave>
+  [ -n "$1" ] || { echo none; return; }
   # Not a here-string: bash 3.2 writes those to a file, and this has the secret.
-  printf '%s\n' "$json" | jq -r 'def text: @base64d | gsub("^\\s+|\\s+$"; ""); (.data // {}) as $data | $data["client-secret"] // "" | text |
+  printf '%s\n' "$1" | jq -r 'def text: @base64d | gsub("^\\s+|\\s+$"; ""); (.data // {}) as $data | $data["client-secret"] // "" | text |
     if . == "" then (if any($data[]; text != "") then "other" else "empty" end)
     elif startswith("stand-in-") then "stand-in" elif test("^[0-9a-f]{48}$") then "old" else "other" end'
 }

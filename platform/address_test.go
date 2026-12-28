@@ -59,6 +59,7 @@ func inOrder(t *testing.T, all string, these ...string) {
 // Catches: an address that opens before anybody looked, or whose Ingress stands before the server answers at its name;
 // and a second run that closes it in between.
 func TestUpOpensTheAddressAndLeavesItOpen(t *testing.T) {
+	withStandIn(t)
 	t.Setenv("PLOCEUS_ADDRESS", "http://left-in-a-shell") // what up.sh gives chart.sh is its own only
 	dir, calls := cluster(t)
 	out := up(t, dir)
@@ -98,9 +99,12 @@ func TestUpLeavesAClosedAddressClosed(t *testing.T) {
 		"GitHub without a secret": {settings: ofGitHub, said: "the cluster has no client secret of the provider", who: "nobody gets in"},
 		"GitHub with another address": {settings: strings.Replace(ofGitHub, "address: http://ui.ploceus.localhost:18088", "address: http://127.0.0.1:18091", 1),
 			secret: "real", said: "give the page the address http://127.0.0.1:18091", who: "nobody gets in"},
-		"a secret that isn't the stand-in's": {secret: "real", said: "the client secret of the cluster isn't the stand-in's", who: "nobody gets in, as sign-in is off"},
+		"a secret that isn't the stand-in's": {settings: atStandIn, secret: "real", said: "the client secret of the cluster isn't the stand-in's", who: "nobody gets in, as sign-in is off"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if c.settings == "" || c.settings == atStandIn {
+				withStandIn(t)
+			}
 			dir, calls := cluster(t)
 			if c.line != "" {
 				inTheWay(t, dir, c.line)
@@ -112,7 +116,11 @@ func TestUpLeavesAClosedAddressClosed(t *testing.T) {
 			}
 			out := up(t, dir)
 			if !strings.Contains(out, "stays closed") || !strings.Contains(out, c.said) || !strings.Contains(out, c.who) ||
-				(c.secret == "real" && c.settings == "" && strings.Contains(out, "gets in, with:")) {
+				(c.secret == "real" && c.settings == atStandIn && strings.Contains(out, "gets in, with:")) {
+				t.Error(out)
+			}
+			// What brings the next run here: without the variable it removes the stand-in.
+			if standIn := c.settings == "" || c.settings == atStandIn; strings.Contains(out, "this is solved and PLOCEUS_STAND_IN=1 local/up.sh ran again") != standIn {
 				t.Error(out)
 			}
 			if all := calls(); strings.Contains(all, applied) || strings.Contains(all, pageAt) || present(dir, "ingress") || present(dir, "policy-address") {
@@ -125,6 +133,7 @@ func TestUpLeavesAClosedAddressClosed(t *testing.T) {
 // Catches: a network.machine that is in force taken for one that isn't, and settings of GitHub that are changed.
 func TestUpOpensWithTheWayClosedAndWithGitHub(t *testing.T) {
 	t.Run("network.machine", func(t *testing.T) {
+		withStandIn(t)
 		dir, _ := cluster(t)
 		write(t, filepath.Join(dir, "looked"), named)
 		file := filepath.Join(dir, "bin/kubectl")
@@ -154,6 +163,7 @@ func TestUpOpensWithTheWayClosedAndWithGitHub(t *testing.T) {
 // Catches: an open address that stays open with something in the way, or closes in the wrong order, so that for a moment
 // more than Traefik reaches the server; and a run that ends well.
 func TestUpClosesAnOpenAddress(t *testing.T) {
+	withStandIn(t)
 	dir, calls := cluster(t)
 	up(t, dir)
 	inTheWay(t, dir, "Ingress tools/x: takes the host of the address")
@@ -183,6 +193,9 @@ func TestUpClosesWhenWhatMayBeInTheWayCantBeRead(t *testing.T) {
 			at: "get secret ploceus-login", said: "can't read the Secret ploceus-login"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if c.files["settings"] == "" {
+				withStandIn(t)
+			}
 			dir, calls := cluster(t)
 			for file, text := range c.files {
 				write(t, filepath.Join(dir, file), text)
@@ -222,6 +235,7 @@ func TestUpClosesWhenTraefikNoLongerSaysWhoAsks(t *testing.T) {
 		"from another checkout":     {renewed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			withStandIn(t)
 			dir, calls := cluster(t)
 			up(t, dir)
 			when := c.when
@@ -266,6 +280,9 @@ func otherCheckout(t *testing.T, dir string) {
 func TestUpWithoutAnUpgradeLeavesTheWebhook(t *testing.T) {
 	for name, github := range map[string]bool{"a closed address": false, "an open one of GitHub": true} {
 		t.Run(name, func(t *testing.T) {
+			if !github {
+				withStandIn(t)
+			}
 			dir, calls := cluster(t)
 			if github {
 				write(t, filepath.Join(dir, "settings"), ofGitHub)
@@ -294,6 +311,7 @@ func TestUpWithoutAnUpgradeLeavesTheWebhook(t *testing.T) {
 
 // Catches: an address that stays open although it gives no answer.
 func TestUpClosesAnAddressThatDoesntAnswer(t *testing.T) {
+	withStandIn(t)
 	dir, calls := cluster(t)
 	write(t, filepath.Join(dir, "mute"), "")
 	out, err := run(dir, "local/up.sh")
@@ -311,6 +329,7 @@ func TestUpClosesAnAddressThatDoesntAnswer(t *testing.T) {
 func TestUpStoppedWhileItOpensIsFinishedByTheNext(t *testing.T) {
 	for name, line := range map[string]string{"nothing in the way": "", "something in the way": "Namespace demo: in the way"} {
 		t.Run(name, func(t *testing.T) {
+			withStandIn(t)
 			dir, _ := cluster(t)
 			// Killed between the policy and the Ingress.
 			file := filepath.Join(dir, "bin/kubectl")
@@ -372,6 +391,9 @@ func TestTheSettingFollowsTheAddress(t *testing.T) {
 				}
 				write(t, filepath.Join(dir, ".state/image.json"), `{"containerimage.digest":"`+digest+`"}`)
 				write(t, filepath.Join(dir, "local/login.yaml"), "")
+				if script == "local/chart.sh" {
+					write(t, filepath.Join(dir, "settings"), atStandIn)
+				}
 				for _, part := range c.parts {
 					write(t, filepath.Join(dir, part), "")
 				}
@@ -395,6 +417,7 @@ func TestTheSettingFollowsTheAddress(t *testing.T) {
 			write(t, filepath.Join(dir, ".state", file), "x")
 		}
 		write(t, filepath.Join(dir, ".state/image.json"), `{"containerimage.digest":"`+digest+`"}`)
+		write(t, filepath.Join(dir, "settings"), atStandIn)
 		write(t, filepath.Join(dir, "unreadable"), "ingress/server")
 		if out, err := run(dir, "local/chart.sh", "upgrade"); err == nil || !strings.Contains(out, "whether the address of the server is open") ||
 			strings.Contains(calls(), "upgrade --install") {

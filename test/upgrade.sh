@@ -31,6 +31,7 @@ main() { # bash reads a function as a whole, so the checkout can replace this fi
   if docker inspect ploceus-k3s >/dev/null 2>&1; then echo "there is a local cluster already; this test is for CI" >&2; exit 1; fi
   if [ -n "$(git status --porcelain)" ]; then echo "there are changed files here" >&2; exit 1; fi
   new=$(git rev-parse HEAD); tmp=$(mktemp -d); export KUBECONFIG=$PWD/.state/admin.yaml
+  export PLOCEUS_STAND_IN=1 # for both versions, so that somebody can sign in and the address opens
   sed "s#^cd .*#cd '$PWD'#" test/snapshot.sh > "$tmp/snapshot.sh"; chmod +x "$tmp/snapshot.sh"
   trap '[ -z "$asking" ] || kill "$asking" 2>/dev/null || true' EXIT
 
@@ -83,6 +84,16 @@ main() { # bash reads a function as a whole, so the checkout can replace this fi
   is "it leaves the release halfway" "$(kubectl -n ploceus-system get secret -l owner=helm,name=ploceus,status=pending-upgrade -o name | wc -l | tr -d ' ')" 1
   local rc=0; ./local/up.sh > "$tmp/again" 2>&1 || { rc=$?; tail -20 "$tmp/again"; }
   is "and the next run finishes it" "$rc $(kubectl -n ploceus-system get secret -l owner=helm,name=ploceus,status=deployed -o name | wc -l | tr -d ' ')" "0 1"
+
+  echo "== a run without PLOCEUS_STAND_IN"
+  rc=0; env -u PLOCEUS_STAND_IN ./local/up.sh > "$tmp/without" 2>&1 || { rc=$?; tail -20 "$tmp/without"; }
+  is "it ends well" $rc 0
+  is "and removes the stand-in" "$(kubectl get namespace ploceus-login --ignore-not-found -o name)" ""
+  is "sign-in is off" "$(kubectl -n ploceus-system get configmap ploceus-login -o 'jsonpath={.data.login\.yaml}')" "{}"
+  is "the address is closed" "$(kubectl -n ploceus-system get ingress --ignore-not-found -o name)" ""
+  is "with its client secret" "$(kubectl -n ploceus-system get secret ploceus-login --ignore-not-found -o name)" ""
+  is "the environments stay" "$(kubectl get namespace runs sleeps -o name | wc -l | tr -d ' ')" 2
+  is "who was in the list of people stays in it" "$(./ploceus people | grep -c '^alice ')" 1
 
   echo "== k3s starts again"
   # Only here, in a cluster of its own. It then reads what local/up.sh left it, and writes its hosts.toml from that.

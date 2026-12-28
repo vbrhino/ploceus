@@ -710,7 +710,9 @@ case "$*" in *-fingerprint*) echo "sha256 Fingerprint=AA:BB";; rand*) echo 0a1b2
 // Catches: the certificate of the builder under another mark, so that each run restarts it; an installation that
 // doesn't take over what exists, or one of a checkout that has built nothing.
 func TestChartScript(t *testing.T) {
-	dir, calls := checkout(t, map[string]string{"docker": "", "kubectl": "", "openssl": openssl})
+	// A cluster with the settings of the stand-in.
+	dir, calls := checkout(t, map[string]string{"docker": "", "openssl": openssl,
+		"kubectl": `case "$*" in *'get configmap ploceus-login'*) echo '{"data":{"login.yaml":"issuer: http://login.ploceus-login.svc:8080"}}';; esac`})
 	says := func(want string, args ...string) {
 		t.Helper()
 		if out, err := run(dir, "local/chart.sh", args...); err == nil || !strings.Contains(out, want) {
@@ -767,6 +769,7 @@ func secrets(t *testing.T, dir string) (password, auth string) {
 // Catches: a second run that stops halfway because somebody blocked the admin of the stand-in, and one that goes on
 // after any other failure to name them.
 func TestUpGoesOnWhenItsAdminIsBlocked(t *testing.T) {
+	withStandIn(t)
 	for said, goesOn := range map[string]bool{
 		"error: alice is blocked since 2030-05-06T07:00:00Z; unblock first": true,
 		"error: no rights": false,
@@ -908,6 +911,7 @@ func TestUpInstallsWithTheChart(t *testing.T) {
 		{"no pod", "", "", "new", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			withStandIn(t)
 			dir, calls := checkout(t, map[string]string{
 				"openssl": openssl,
 				"go":      "",
@@ -946,9 +950,9 @@ esac`,
 				" template ploceus /chart --no-hooks ",
 				"rollout status statefulset/buildkit",
 				"--metadata-file",
+				"create -f -", // the client secret, before the server starts
 				"delete secret -l owner=helm,name=ploceus,status in (pending-install,pending-upgrade,pending-rollback)",
 				"create secret tls webhook-tls", // with its caBundle, so that a failed build leaves the old one
-				"create -f -",                   // the client secret, before the server starts
 				" upgrade --install ploceus /chart --take-ownership",
 				"ploceus people add alice --id 1001 --issuer http://login.ploceus.localhost:18088 --admin --yes",
 				"apply -f local/login.yaml",

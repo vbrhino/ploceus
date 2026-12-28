@@ -16,7 +16,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | signing in to the server, and the keys that `kubectl` asks for (login, logout, credentials) | `internal/laptop` |
 | | people: who may use this installation, named by `ploceus people` or approved after asking, kept with their sessions, and their teams | `internal/people` |
 | | what is in the way of an address of the server, only read, for cluster admins (`server check`) | `internal/address` |
-| | signing in: the settings and the provider | `internal/login`; a stand-in for the local cluster: `local/login`, which nothing else imports. `local/sign-in.sh` switches that cluster between it and GitHub; what the scripts ask the cluster about sign-in and `network.machine` is in `local/cluster.sh` |
+| | signing in: the settings and the provider | `internal/login`; a stand-in for tests on the local cluster: `local/login`, which nothing else imports. Sign-in there is off until `local/sign-in.sh github`; only `PLOCEUS_STAND_IN=1 local/up.sh` and `local/sign-in.sh stand-in` install the stand-in; what the scripts ask the cluster about sign-in and `network.machine` is in `local/cluster.sh` |
 | In the cluster | server | `internal/server`: the web UI and its API. On the local cluster `local/address.yaml` opens its address and `local/up.sh` closes it when something is in the way; while closed, `internal/laptop` opens it by `ui --cluster`. Its catalog of repositories: `internal/catalog` |
 | | waker | `internal/wake` (queue, measured memory, asking for a node), `internal/lease` (who runs a replaced service) |
 | | audit log of the server | `internal/audit` |

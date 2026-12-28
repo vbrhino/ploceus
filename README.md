@@ -52,14 +52,14 @@ You need Docker with about 4 GB of memory, Go, `kubectl`, `helm`, `jq` and `open
 
 ```bash
 git clone https://github.com/vbrhino/ploceus && cd ploceus
-./local/up.sh                                  # a local cluster in Docker; the server: http://ui.ploceus.localhost:18088
+./local/up.sh                                  # a local cluster in Docker; sign-in is off until you set it
 ./ploceus env create demo --owner me
 ./ploceus deploy local/demo/demo-api -n demo
 ./ploceus ui                                   # http://127.0.0.1:18090
 ./local/down.sh                                # removes the cluster and everything in it
 ```
 
-Next: [add your own repository](docs/guide.md#describe-a-repository).
+Next: [add your own repository](docs/guide.md#describe-a-repository). For the server's own page, set up [sign-in with a GitHub App](docs/guide.md#a-github-app-of-your-own).
 
 ---
 
