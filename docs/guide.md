@@ -291,7 +291,7 @@ The components that `ploceus.dev/shared` names run once, in the namespace `ploce
 
 | | By whom | With |
 |---|---|---|
-| "Settings" on the page of the server, under "Shared infra" | a [global admin](#global-admins) | the chart and settings of the server |
+| "Shared infra" on the page of the server, under the name and "Admin" (`#/admin/infra`) | a [global admin](#global-admins) | the chart and settings of the server |
 | `ploceus shared install`, with `--version` for a version other than the newest | a cluster admin | the chart, `infraValues` and [settings](#settings) of their machine |
 
 The page shows the version and components that run. The only choice there is the version; empty is the newest. "Install" runs it in a Job in `ploceus-builds`, one at a time, which takes a turn among the [Jobs](#deploy-from-the-server) like a deploy. Its output, "Cancel" and the [log](#one-address-for-a-team) are for global admins. A cancel before Helm changes nothing; Helm that is at work finishes first. The Job may do anything in `ploceus-shared` and nothing outside it.
@@ -411,7 +411,7 @@ On the local cluster the page is at `http://ui.ploceus.localhost:18088/`. Signin
 | Who | What |
 |---|---|
 | Whoever wants in, once | open the address and [sign in](#signing-in), which [asks to be let in](#asking-to-be-let-in) |
-| A global admin, or an admin of the team that the person asks for, once per person | approve on the page, under "Waiting". Making an environment takes a [team](#teams); a global admin puts somebody in one who asked for none |
+| A global admin, or an admin of the team that the person asks for, once per person | approve on the page of [People](#asking-to-be-let-in). Making an environment takes a [team](#teams); a global admin puts somebody in one who asked for none |
 | Whoever is approved | [`ploceus login`](#signing-in-on-the-command-line) for a command line |
 
 #### The address of the server
@@ -452,7 +452,7 @@ ploceus audit -n demo --since 7d     # one environment, the last week
 ploceus audit --person alice         # what one person asked for
 ```
 
-On the page of the server, global admins and team admins read it behind "Log", newest first, by environment, person and period. A page on your own machine has no "Log".
+On the page of the server, global admins and team admins read it on the page "Log" of [Admin](#global-admins), at `#/admin/log`, newest first, by environment, person and period. A page on your own machine has no page of "Log".
 
 | Who | Reads on the page |
 |---|---|
@@ -464,7 +464,7 @@ On the page of the server, global admins and team admins read it behind "Log", n
 - A team admin sees the older entries of their team too, from before they became its admin, also those of a team with the same name that was removed.
 - The person is the whole name as the log shows it, in any case of letters; the environment is the whole name. A period is such as `8h` or `7d`.
 - The page shows at most the 500 newest entries that fit, and says when there are others: choose a person or an environment. A shorter period gives the same newest 500.
-- The page asks when "Log" opens and on "Show". It doesn't follow the log by itself.
+- The page asks when it opens and on "Show". It doesn't follow the log by itself, and a poll of the page never asks for it again.
 
 | In the log | Not in the log |
 |---|---|
@@ -556,19 +556,21 @@ ploceus people                             # who is on the list, and the days th
 - A person is the provider and the number of the account there, at an [OpenID Connect provider](#another-provider-than-github) its `sub`. The name is only shown: who takes over a name is somebody else.
 - `--id <number>` gives the number without asking GitHub, `--issuer <address>` names another provider than `https://github.com`. With such a provider `--id` is the `sub` of the account, taken as written.
 - Without `--admin` the person is let in and nobody is made admin; who is a global admin stays one. Somebody who isn't approved and is still named in the ConfigMap `admins` is refused: add `--admin`, or remove the entry first.
-- It gives no team, also to who asked for one, and removes what teams still hold of somebody who wasn't approved. A global admin puts them in a team under "Teams".
+- It gives no team, also to who asked for one, and removes what teams still hold of somebody who wasn't approved. A global admin puts them in a team on the page of ["Teams"](#teams).
 - After an interruption, run it again. It doesn't lift a block: a global admin [unblocks](#refusing-and-blocking) on the page.
 - An account that was renamed keeps what it may; run `add` again to show the new name.
 
 ### Asking to be let in
 
-Whoever signs in for the first time waits. Their page shows their name, since when they wait and "Sign out", and, when there are [teams](#teams), a choice of the one they ask for, which the output of the server notes. It shows the names of the teams and nothing else of them, and the server answers them nothing else. It opens by itself once they are approved, without a new sign-in while their session lasts, which is 12 hours.
+Whoever signs in for the first time waits. Their page shows their name, since when they wait and, when there are [teams](#teams), a choice of the one they ask for, which the output of the server notes. It shows the names of the teams and nothing else of them, and the server answers them nothing else. "Sign out" is in the menu under their name in the bar. The page opens by itself once they are approved, without a new sign-in while their session lasts, which is 12 hours.
 
-A global admin sees "Waiting" at the top of the page: everybody who waits, with the number of their account at the provider, and the buttons "Approve", "Refuse" and "Block". Below them stands everybody else. A name can be chosen to look like that of somebody else, so check the number. At GitHub the name links to the profile.
+Whoever may decide a request has a bell in the bar, between the panels and their name: the number of who waits stands beside it, and its menu names each of them with a way to the page of People. The bell decides nothing itself, and it is drawn in place, so a poll takes nothing away from the page. Who may decide nothing has no bell.
 
-An admin of a team sees "Waiting" too, about who asks for one of their teams, with "Approve" and "Refuse". For both, the button counts who waits.
+The page of [People](#global-admins), at `#/admin/people`, has "Waiting": everybody who waits, with the number of their account at the provider, and the buttons "Approve", "Refuse" and "Block". Below them stands "Everybody else". A name can be chosen to look like that of somebody else, so check the number. At GitHub the name links to the profile. Opened before the server has answered who waits, the page says "Reading the list...".
 
-The questions and answers of "Waiting" and "Teams" show the number beside the name. When the person is gone from your list meanwhile, the message says to look at the list again.
+An admin of a team sees the same page about who asks for one of their teams, with "Approve" and "Refuse"; "Everybody else" and "Block" are for global admins only. For both, the bell counts who waits.
+
+The questions and answers of People and "Teams" show the number beside the name. When the person is gone from your list meanwhile, the message says to look at the list again.
 
 "Approve" lets them in, as a member of the team that stands beside their number, or of none when there is none. When they picked another one meanwhile, or the team is gone, the approval is refused: look at the list again. An approval takes away what other teams still held of them.
 
@@ -581,7 +583,7 @@ An approval opens no environment by itself: what somebody sees and changes goes 
 
 ### Let somebody in by name
 
-A global admin lets in somebody who never signed in. Under "Waiting", "Let somebody in":
+A global admin lets in somebody who never signed in. On the page of People, "Let somebody in":
 
 1. Type the name at GitHub and "Look up". The page shows the number, the date the account was made, a link to its page, and the state of who is on the list already. Check that it is the account you mean: a name can be chosen to look like another.
 2. Choose a team, or none, and "Let in". The button works only about the name that stands there.
@@ -590,7 +592,7 @@ A global admin lets in somebody who never signed in. Under "Waiting", "Let someb
 - They can work at their first sign-in. A team that you choose gets them as a member; who has a role in it keeps it.
 - Somebody who was in already stays in, and only gets the new name and the team.
 - It makes nobody a global admin: "Make global admin" does. Somebody still named in the ConfigMap `admins` is refused until a cluster admin removes the entry.
-- A block stays: unblock first, under "Waiting".
+- A block stays: unblock first, on the page of People.
 - The [audit log](#one-address-for-a-team) says who let whom in.
 
 ### Refusing and blocking
@@ -607,14 +609,16 @@ A global admin lets in somebody who never signed in. Under "Waiting", "Let someb
 - A block ends the [keys for Kubernetes](#signing-in-on-the-command-line) of that person within about ten seconds, and none is given while it is made. When their account can't be removed, the block still counts and the answer gives the command that removes it. It takes them out of every environment [in Kubernetes](#in-kubernetes) too.
 - **A block doesn't reach everything.** Keys that an admin gave out as files, with `ploceus env create`, keep working where nothing is cleaned up. What the person started in environments of others goes on, so do the keys of the pods there, and so does a connection that is open. The answer [names those environments](#who-may-have-left-something).
 - Nobody blocks themselves: ask another admin. So the only global admin can't be blocked: a cluster admin names another one first, with `ploceus people add <name> --admin`. Blocking a global admin takes that right away.
-- A block of somebody approved leaves their roles in teams as they are, and they count for nothing while it lasts. The panel "Teams" shows them as blocked, with "Remove". When that leaves a team without an admin, the answer names it: name another one there.
+- A block of somebody approved leaves their roles in teams as they are, and they count for nothing while it lasts. The page "Teams" shows them as blocked, with "Remove". When that leaves a team without an admin, the answer names it: name another one there.
 - A block of who isn't approved takes what teams hold of them away.
 - The page offers no "Block" on your own row.
 - Every decision is in the [audit log](#one-address-for-a-team), with who took it.
 
 ### Global admins
 
-A global admin may do everything: every environment, every team and all people. Global admins appoint and remove each other on the page, under "Waiting", and one always remains. A team admin does neither.
+A global admin may do everything: every environment, every team and all people. Global admins appoint and remove each other on the page of People, under "Everybody else", and one always remains. A team admin does neither.
+
+What is of the server itself stands on pages of their own: under the name, "Admin", at `#/admin`. There are "People" (`#/admin/people`), "Teams" (`#/admin/teams`), "Shared infra" (`#/admin/infra`), "Settings" (`#/admin/settings`) and "Log" (`#/admin/log`), in that order. A global admin sees all five; an admin of a team "People", "Teams" and "Log", and who is neither sees no page of them and no "Admin" under their name. The buttons of the panels of an environment are hidden there, and "Back to environments" leads back.
 
 | Button | Of whom | Then |
 |---|---|---|
@@ -633,7 +637,7 @@ A global admin may do everything: every environment, every team and all people. 
 
 A team is a list of people with a role each: `member` or `admin`. A person can be in several. A role in a team is what it takes to make an [environment](#environments-of-a-person-and-a-team) in it, and to see the environments of that team.
 
-A global admin and an admin of a team see "Teams" at the top of the page: a global admin every team, an admin of a team those that they are an admin of. Who becomes an admin of a team while the page is open, and had no such button, loads the page again.
+"Teams" is a page of [Admin](#global-admins), at `#/admin/teams`: a global admin every team, an admin of a team those that they are an admin of. Who becomes an admin of a team while the page is open, and had no such page, loads the page again.
 
 | An admin of a team | Only a global admin |
 |---|---|
@@ -669,7 +673,7 @@ Under each team stand its environments, each with its owner, age, last use, and 
 
 ### The number of environments
 
-A global admin sets how many [environments](#environments-of-a-person-and-a-team) a team can have, [how much memory](#limit-on-memory) each can have and [how long they may live](#limits-on-time): under "Teams", the button "Limits" of a team. Environments from 0 to 1000. An empty field takes the [standard](#standard-limits), and is no limit where there is none; `none` is no limit whatever the standard. Periods are typed as `8h` or `3d`. When somebody else saved meanwhile, the dialog keeps what you typed and shows what holds now beside each field that changed; saving again writes over that. A team admin sees the limits and can't change them.
+A global admin sets how many [environments](#environments-of-a-person-and-a-team) a team can have, [how much memory](#limit-on-memory) each can have and [how long they may live](#limits-on-time): on the page of ["Teams"](#teams), the button "Limits" of a team. Environments from 0 to 1000. An empty field takes the [standard](#standard-limits), and is no limit where there is none; `none` is no limit whatever the standard. Periods are typed as `8h` or `3d`. When somebody else saved meanwhile, the dialog keeps what you typed and shows what holds now beside each field that changed; saving again writes over that. A team admin sees the limits and can't change them.
 
 The same goes through the [API](api.md):
 
@@ -758,7 +762,7 @@ On the server, in an environment of a person and a team:
 - Only a global admin gives an environment to somebody.
 - A global admin may do all of this in every environment, but for opening one after a clean-up whose owner is blocked or out of the team: that takes an admin of the team. An environment without a person or a team is for global admins only.
 - A member who owns an environment can't keep it for ever or change its times: ask an admin of the team.
-- [`GET /api/teams`](api.md) answers with the teams that you are in, and tells who is blocked there to admins of that team and to global admins. The page shows "Teams" to global admins and to admins of a team.
+- [`GET /api/teams`](api.md) answers with the teams that you are in, and tells who is blocked there to admins of that team and to global admins. The page of ["Teams"](#teams) is for global admins and for admins of a team.
 - The page shows only the buttons that you may use. Lists leave out what you may not see.
 - The [audit log](#one-address-for-a-team) on the page is for global admins and team admins, the latter of their teams only.
 - A right that ends counts from the next request, also for a change that waits its turn. In an environment of somebody else, nothing that began ends when a right goes: a deploy that runs, or a Job that waits, goes on. See [who may have left something](#who-may-have-left-something).
@@ -1157,7 +1161,7 @@ Blocking somebody, taking them out of a team or [as global admin](#global-admins
 
 ### Other times
 
-The policy says when every environment without times of its own sleeps and is deleted. A global admin of the server sets it on the page, under "Settings", and a cluster admin with a command:
+The policy says when every environment without times of its own sleeps and is deleted. A global admin of the server sets it on the page, under the name and "Admin", on "Settings" (`#/admin/settings`), and a cluster admin with a command:
 
 ```bash
 ploceus policy                                                    # show it
@@ -1174,7 +1178,7 @@ policy: {sleepAfter: 4h, deleteAfter: 30d, warning: 3d}   # leave out, or "", wh
 - A time of the values holds after `helm upgrade`, for the janitor, the page and the command line. `ploceus policy` shows which ones they are. The page says "managed in git" at each.
 - The page and `ploceus policy set` refuse another value for such a time; the other times are set as before. What the page stored under it stays, and holds again when the values leave it out.
 - The values take `never`, or a whole number of `h` or `d`; `sleepAfter` also of `m`, and `warning` not `never`. `helm upgrade` refuses anything else.
-- To see beforehand what a stricter time would delete, type it under "Settings" and press the button below: the page names those environments and, for a time of the values, saves nothing. A shorter `deleteAfter` still gives every environment its full warning first.
+- To see beforehand what a stricter time would delete, type it on "Settings" and press the button below: the page names those environments and, for a time of the values, saves nothing. A shorter `deleteAfter` still gives every environment its full warning first.
 - The chart writes them to the ConfigMap `ploceus-defaults`. A value there that can't be read, after somebody changed it by hand, deletes nothing: the message names the value, and nothing can be saved until it is right. When the values leave that time out, take it out of the ConfigMap: an upgrade may leave it there.
 
 - The policy holds at once for every environment without times of its own.

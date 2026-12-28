@@ -89,9 +89,14 @@ state.view = healthy;
 // The page of a repository shows why its parts don't run, also when only the reason changed.
 const element = (tag, props = {}, ...children) => {
   const e = { tag, ...props, children: children.flat().filter(Boolean) };
-  e.replaceChildren = (...all) => { e.children = all; };
-  e.append = (...all) => { e.children.push(...all); };
-  e.prepend = (...all) => { e.children.unshift(...all); };
+  const born = all => all.flat().filter(Boolean).map(c => { if (c && typeof c === "object") c.parent = e; return c; });
+  e.children = born(e.children);
+  e.replaceChildren = (...all) => { e.children = born(all); };
+  e.append = (...all) => { e.children.push(...born(all)); };
+  e.prepend = (...all) => { e.children.unshift(...born(all)); };
+  e.setAttribute = (key, value) => { e[key] = value; };
+  e.remove = () => { const i = (e.parent?.children || []).indexOf(e); if (i >= 0) e.parent.children.splice(i, 1); };
+  e.after = node => { const p = e.parent; if (!p) return; p.children.splice(p.children.indexOf(e) + 1, 0, node); node.parent = p; }; // the menu a button opens stands next to it
   return e;
 }, box = element("article");
 Object.assign(box, { replaceChildren: (...all) => { box.children = all; }, querySelector: () => null });
@@ -108,7 +113,7 @@ for (const reason of ["shop-api-1 crashed", "shop-api-1 has no node"]) {
 const texts = e => typeof e === "string" ? [e] : [e.textContent, ...e.children.flatMap(texts)].filter(Boolean);
 Object.assign(model, { document: {}, dot: () => "", workloadLogs: async () => {} });
 Object.assign(state, { filter: "" });
-vm.runInContext(piece("function drawTree(", "function toggleMenu("), model);
+vm.runInContext(piece("function drawTree(", "/* The menu under"), model);
 for (const [name, marked] of [["orders-worker", true], ["redis", false]]) {
   model.route = () => ({ key: "Deployment/" + name });
   model.drawTree("sam-dev");
@@ -305,7 +310,7 @@ let menu, asked = 0;
 const more = { setAttribute() {}, after: m => { menu = m; } };
 Object.assign(model, { $: id => id === "menu" ? null : more, document: { addEventListener() {} }, setTimeout: () => 0, localStorage: { getItem: () => null }, guarded: f => f,
   api: async path => path === "place" ? { cluster: true, deploys: false } : [], refresh: async () => {}, poll: async () => {}, signedIn: async () => { asked++; return true; } });
-vm.runInContext(piece("const spell", "function ago(") + piece("const deployAway", "const last =") + piece("function toggleMenu(", "/* Detail panel */") + piece("async function start()", "guarded(start)"), model);
+vm.runInContext(piece("const spell", "function ago(") + piece("const deployAway", "const last =") + piece("let menuButton", "/* Detail panel */") + piece("async function start()", "guarded(start)"), model);
 Object.assign(state, { envs: [{ name: "sam-dev", may: ["change", "own", "times"] }] });
 await model.start();
 assert.equal(asked, 1, "the server asks to sign in");
@@ -317,7 +322,7 @@ await model.start();
 assert.deepEqual([asked, told], [2, "no catalog"]);
 model.api = answers;
 assert.equal(vm.runInContext('deployButton("sam-dev").disabled', model), true);
-const offered = () => { menu = null; model.toggleMenu("sam-dev"); return texts(menu).join("|"); };
+const offered = () => { menu = null; model.closeMenu(); model.environmentMenu("sam-dev"); return texts(menu).join("|"); };
 assert(/Keep forever\|Clean up\|New environment\|Delete environment/.test(offered()) && /Sleep|Wake/.test(offered()), offered());
 // Catches: times offered to who may not set them, or not to who may.
 assert(offered().includes("Times|Keep forever"), offered());
@@ -423,7 +428,7 @@ const visit = async (search, { session, key, back, hash = "#/ns/a", answer = {},
   const local = new Map(session ? [["session", session]] : []), tab = new Map([["key", key], ["back", back]].filter(e => e[1])), nodes = {}, sent = [], steps = [];
   const nav = {}, closed = { panel: 0 }, page = vm.createContext({
     state: { cluster: true }, turn: 0, URLSearchParams, Error, el: element, button: (text, _, onclick) => Object.assign(element("button", { textContent: text }), { onclick }),
-    $: id => id === "menu" ? null : nodes[id] ||= Object.assign(element("div"), { dataset: {}, close() {} }), document: { querySelector: () => nav }, closePanel: () => { closed.panel++; }, clearTimeout() {},
+    $: id => id === "menu" ? null : nodes[id] ||= Object.assign(element("div"), { dataset: {}, close() {} }), document: { querySelector: () => nav, addEventListener() {} }, closePanel: () => { closed.panel++; }, clearTimeout() {},
     setTimeout: (next, ms) => wait(next, ms, { said: () => said(), page }),
     localStorage: kept(local), sessionStorage: kept(tab),
     location: { search, pathname: "/", hash, assign: url => steps.push("to " + url) },
@@ -441,18 +446,21 @@ const visit = async (search, { session, key, back, hash = "#/ns/a", answer = {},
       return { ok: status === 200, status, json: async () => body, text: async () => String(body) };
     },
   });
-  vm.runInContext(piece("async function api(", "const nsPath") + piece("let errorTimer", "const guarded") + piece("const guarded", "/* Signing in") + piece("/* Signing in", "const later ="), page);
+  vm.runInContext(piece("async function api(", "const nsPath") + piece("let errorTimer", "const guarded") + piece("const guarded", "/* Signing in") + piece("/* Signing in", "const later =") +
+    piece("const isAdmin", "async function requests(") + piece("let menuButton", "function environmentMenu("), page);
   const said = () => [nodes.app, nodes.who].flatMap(e => e ? texts(e) : []).join("|");
   const on = held !== undefined || await page.signedIn().catch(() => false);
-  return { page, on, sent, steps, local, tab, nav, nodes, said, closed };
+  const menu = () => { page.closeMenu(); const all = e => [e, ...(e.children || []).flatMap(all)], at = all(nodes.who).find(e => e.tag === "button"); at.onclick(); return all(nodes.who).find(e => e.id === "menu"); };
+  return { page, on, sent, steps, local, tab, nav, nodes, said, closed, menu };
 };
 // Catches: a code that stays in the address, or is still there when the page asks something.
 let v = await visit("?code=c&state=s", { key: "k" });
 assert.deepEqual(v.steps, ["address /#/ns/a", "ask /api/session", "ask /api/me"]);
 assert.deepEqual([v.on, v.sent[0][2], v.sent[1][1], v.local.get("session"), v.tab.size], [true, '{"code":"c","state":"s","key":"k"}', "Bearer new", "new", 0]);
-assert(v.said().includes("bea|Sign out"), v.said());
+assert(v.said().includes("bea"), v.said());
+assert.deepEqual(v.menu().children.map(e => e.textContent), ["Sign out"], "no Admin for who isn't one");
 // Catches: signing out that leaves the session in the browser, or a page that stays as it was.
-await texts(v.nodes.who) && await v.nodes.who.children[1].onclick();
+await v.menu().children[0].onclick();
 assert.deepEqual([v.sent.at(-1)[0], v.local.size, v.page.state.signedOut, v.nav.hidden], ["/api/signout", 0, true, true]);
 assert(v.said().includes("Sign in"), v.said());
 // Catches: a link that somebody else made signing this browser in as them.
@@ -498,12 +506,12 @@ assert.equal(v.steps.filter(s => s.startsWith("address")).length, 1, v.steps.joi
 // What `ploceus login` asks, by app.js itself.
 const asking = hash => {
   const nodes = {}, went = [], sent = [], location = { hash, replace: url => went.push(url) };
-  const page = vm.createContext({ state: { cluster: true }, location, el: element, requests: async () => {}, drawEnvironments: () => {}, guarded: f => f, document: {}, fail: () => {},
+  const page = vm.createContext({ state: { cluster: true }, location, el: element, requests: async () => {}, drawEnvironments: () => {}, guarded: f => f, document: { querySelector: () => ({ hidden: false }) }, fail: () => {},
     button: (text, _, onclick) => Object.assign(element("button", { textContent: text }), { onclick }),
     $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {} }), history: { replaceState: (_, __, url) => sent.push("address " + url) },
     api: async (path, body) => { sent.push(path + (body ? " " + JSON.stringify(body) : "")); return path === "terminal" ? { code: "key.a b" } : []; },
     last: () => undefined, emptyPage: () => nodes.app.replaceChildren("empty") });
-  vm.runInContext(piece("function route(", "const go =") + piece("/* `ploceus login`", "/* Routing and polling */") + piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar'), page);
+  vm.runInContext(piece("function route(", "const go =") + piece("/* `ploceus login`", "/* Routing and polling */") + piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar') + piece("const environmentBar", "function takeSignIn("), page);
   const shown_ = () => nodes.app?.children || [], texts_ = () => shown_().flatMap(texts).join("|");
   const find = label => { const all = e => [e, ...e.children?.flatMap(all) || []]; return shown_().flatMap(all).find(e => e.textContent === label); };
   return { page, location, went, sent, nodes, texts: texts_, find };
@@ -855,7 +863,8 @@ for (const zone of ["UTC", "Pacific/Kiritimati", "America/Los_Angeles"]) {
   const nextAnswers = [[200, { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z" }], [200, { login: "bea" }]];
   v = await visit("", { session: "s", answer: answers_, wait: (next, ms, { said }) => { if (ms !== 10000 || !nextAnswers.length) return; seen.push(said()); answers_.me = nextAnswers.shift(); next(); } });
   assert.deepEqual([v.on, v.sent.map(s => s[0]).join(), v.nav.hidden, v.page.state.waiting], [true, "/api/me,/api/me,/api/me", false, false], zone);
-  assert(seen[1].includes(`Waiting for approval|bea, you asked to be let in on ${momentOf("2026-01-02T03:04:05Z")}. An admin`) && seen[1].includes("bea|Sign out"), `${zone}: ${seen[1]}`);
+  assert(seen[1].includes(`Waiting for approval|bea, you asked to be let in on ${momentOf("2026-01-02T03:04:05Z")}. An admin`) && seen[1].includes("bea"), `${zone}: ${seen[1]}`);
+  v.menu(); // "Sign out" stands under the name
   assert(v.said().includes("bea|Sign out") && !v.said().includes("Waiting for approval"), `${zone}: ${v.said()}`);
 }
 if (zoneWas === undefined) delete process.env.TZ; else process.env.TZ = zoneWas;
@@ -1047,10 +1056,11 @@ assert.deepEqual(drawn, ["web sleeps", "up"]);
 const spot = {}, shown_ = () => ({ dataset: {}, children: [], contains: () => false, querySelector: () => null, querySelectorAll: () => [], setAttribute() {}, focus() {},
   replaceChildren(...all) { assert(all.every(c => typeof c === "object" || typeof c === "string"), "drawn: " + all); this.children = all; }, after(menu) { this.menu = menu; } });
 const rights = vm.createContext({ state: {}, last: () => "a", el: element, button: (textContent, _, onclick, props = {}) => ({ textContent, ...props, children: [] }),
-  $: id => id === "menu" ? null : spot[id] ||= shown_(), document: { addEventListener() {} }, setTimeout: () => 0, guarded: f => f, dot: () => "", badge: () => "",
+  $: id => id === "menu" ? null : spot[id] ||= shown_(), document: { addEventListener() {}, title: "", querySelector: () => spot.nav ||= shown_() }, setTimeout: () => 0, guarded: f => f, dot: () => "", badge: () => "", closePanel: () => {},
   deployLogs: async () => {}, workloadLogs: async () => {}, searchBox: () => element("div"), panelHead: () => element("div") });
-vm.runInContext(piece("const later =", "function route(") + piece("const deployAway", "const last =") + piece("const isAdmin", "const leadsATeam") + piece("/* Model", "/* Namespace page */") +
-  piece("function drawActions", "// An environment that the server may not") + piece("function drawHead(", "function drawTree(") + piece("function toggleMenu(", "async function showText") + piece("const repoRow", "function deploySheet(") +
+vm.runInContext(piece("const later =", "function route(") + piece("const deployAway", "const last =") + piece("const isAdmin", "async function requests(") + piece("/* Model", "/* Namespace page */") +
+  piece("function drawActions", "// An environment that the server may not") + piece("function drawHead(", "function drawTree(") + piece("let menuButton", "async function showText") + piece("const repoRow", "function deploySheet(") +
+  piece("const environmentBar", "function takeSignIn(") + piece("/* Admin pages", "/* `ploceus login`") +
   "const panels = {" + piece("  catalog() {", "  local() {") + "};", rights);
 const part_ = (name, repo, more) => ({ kind: "Deployment", name, repo, wanted: 1, ready: 1, trouble: { state: "", reason: "" }, ...more });
 const offers = (cluster, may, closed, asleep = true) => {
@@ -1065,7 +1075,8 @@ const offers = (cluster, may, closed, asleep = true) => {
     all.push(...texts(spot.detail));
   }
   spot.more = shown_();
-  rights.toggleMenu("a");
+  rights.closeMenu();
+  rights.environmentMenu("a");
   all.push(...["actions", "nshead", "ending", "wake"].flatMap(id => texts(spot[id])), ...texts(spot.more.menu), ...vm.runInContext("panels.catalog()", rights).flatMap(texts));
   const offered = ["Closed", "Sleep", "Cancel, back to sleep", "Deploy repo", "Extend", "Wake", "Share", "Keep forever", "Clean up", "New environment", "Delete environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
   return offered.filter(b => all.includes(b));
@@ -1102,8 +1113,9 @@ const limited = more => {
   Object.assign(rights.state, { cluster: true, envs: [{ name: "a", may: ["times"], noKeep: true, ...more }], view: { workloads: [] } });
   delete spot.nshead.dataset.stamp;
   spot.more = shown_();
+  rights.closeMenu();
   rights.drawHead("a");
-  rights.toggleMenu("a");
+  rights.environmentMenu("a");
   return [...texts(spot.nshead), ...texts(spot.more.menu)];
 };
 assert(!limited().includes("Keep forever") && !limited().includes("Above the limit"), "refused keeping: " + limited());
@@ -1152,7 +1164,8 @@ const shownFor = (env, cluster = true) => {
   rights.drawActions("a");
   rights.drawHead("a");
   spot.more = shown_();
-  rights.toggleMenu("a");
+  rights.closeMenu();
+  rights.environmentMenu("a");
   return [...texts(spot.actions), ...texts(spot.nshead), ...texts(spot.more.menu)].join("|");
 };
 for (const [cleanup, badge, open] of [["cleaning", "Cleaning up", false], ["settling", "Almost done", false], ["clean", "Clean", true], [undefined, "Closed", false]]) {
@@ -1171,7 +1184,7 @@ assert.match(shownFor({ closed: true, cleanup: "clean", cleanedBy: "-" }), /Clea
 assert.match(shownFor({ closed: true, cleanup: "cleaning", cleanedBy: "alice" }), /Cleaned up by alice/);
 const dialogs = [];
 Object.assign(rights, { dialog: (title, submit, onsubmit, ...content) => dialogs.push([title, ...content.flatMap(c => c ? texts(c) : [])].join("|")) });
-vm.runInContext(piece("const again =", "// Who may change it besides its owner"), rights);
+vm.runInContext(piece("const again = names", "// Who may change it besides its owner"), rights);
 shownFor({ closed: true, cleanup: "clean", cleaned: ["shop", "<img src=x>"], takesOver: "ada" });
 rights.openDialog("a");
 rights.cleanDialog("a");
@@ -1181,6 +1194,41 @@ for (const said of dialogs) {
 }
 assert.match(dialogs[0], /it becomes ada's/);
 assert.match(dialogs[1], /all keys of before end\. Volumes stay.*Services, network policies, ConfigMaps and Secrets stay/);
+// Catches: Escape that closes the panel instead of the menu, or leaves the focus on the menu it took away; and a menu
+// that was drawn away along with its button and still counts as open, for the next click or for Escape.
+{
+  const said = [], bar = element("div", {});
+  const find = (e, id) => e.id === id ? e : e.children?.map(c => find(c, id)).find(Boolean) || null;
+  const keys = vm.createContext({
+    state: {}, el: element, closePanel: () => said.push("panel"), setTimeout: () => 0,
+    $: id => id === "menu" ? find(bar, id) : Object.assign(element("div"), { open: false }),
+    document: { addEventListener: (_, at) => said.push(at), querySelector: () => ({ hidden: false }) },
+  });
+  vm.runInContext(piece("let menuButton", "function environmentMenu(") + piece('document.addEventListener("keydown"', "window.onhashchange"), keys);
+  const press = e => said.filter(f => typeof f === "function").at(-1)(e);
+  const heard = () => said.filter(s => typeof s === "string");
+  const drawn = id => {
+    const at = Object.assign(element("button", { id }), { focus: () => said.push("focus " + id) });
+    bar.replaceChildren(element("div", {}, at)); // the menu stands beside the button that opened it
+    return at;
+  };
+  let at = drawn("more");
+  keys.toggleMenu(at, element("button", { textContent: "Sleep" }));
+  press({ key: "Escape" });
+  assert.deepEqual([at["aria-expanded"], at.parent.children.length, heard()], ["false", 1, ["focus more"]], said.join("|"));
+  press({ key: "Escape" });
+  assert.deepEqual(heard(), ["focus more", "panel"], said.join("|"));
+  keys.toggleMenu(at);
+  at = drawn("person");
+  keys.toggleMenu(at);
+  assert.deepEqual([at["aria-expanded"], !!find(bar, "menu")], ["true", true], "one click opens it");
+  keys.toggleMenu(at);
+  assert.deepEqual([at["aria-expanded"], !!find(bar, "menu")], ["false", false], "and the next closes it");
+  keys.toggleMenu(at);
+  drawn("more");
+  press({ key: "Escape" });
+  assert.deepEqual(heard(), ["focus more", "panel", "panel"], said.join("|"));
+}
 // Catches: the button of an answer opening a dialog with the repositories of the environment on the page, not of its own.
 let asked_view = "";
 Object.assign(rights, { nsPath: ns => ns, api: async path => { asked_view = path; return { repos: { shop: {} } }; } });
@@ -1355,34 +1403,100 @@ sharing.api = teamless;
 // told that this is no admin.
 const nodes = {}, posted = [], closed = [], waiter = { key: "0123456789abcdef0123", name: "eve", number: "666", state: "waiting", since: "2026-01-02T03:04:05Z", profile: "https://github.com/eve" };
 const known = [{ ...waiter, name: "amy", state: "approved", admin: true }, { ...waiter, name: "bo", state: "refused", since: "a while ago" }, { ...waiter, name: "cy", state: "blocked" }];
-let listed_ = async path => path === "people" ? [waiter] : known, asked_to, drawer = [];
+let listed_ = async path => path === "people" ? [waiter] : known, asked_to, drawer = [], bell = [];
 const blue = { name: "blue", members: [{ key: "1".repeat(20), name: "amy", role: "admin" }, { key: "2".repeat(20), name: "gil", role: "member" }] };
 let teams_ = [];
 const envsOf = [{ name: "amys", person: "1".repeat(20), team: "blue" }, { name: "amy-red", person: waiter.key, team: "red" },
   { name: "gils", person: "2".repeat(20), team: "blue" }, { name: "gil-shut", person: "2".repeat(20), team: "blue", closed: true }, { name: "gil-red", person: "2".repeat(20), team: "red" }];
 const adminPage = vm.createContext({
   state: { cluster: true, me: { admin: true }, envs: envsOf }, may: ns => ns !== "not-mine", opens: () => false, givable: () => false, cleanUpOf: ns => posted.push(["clean", ns]), rule: {}, el: element, closePanel: () => closed.push("closed"), button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
-  panelHead: title => element("h1", { textContent: title }), guarded: f => f, fail: () => {},
-  $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {}, replaceChildren: (...all) => { drawer = all; } }),
+  panelHead: title => element("h1", { textContent: title }), guarded: f => f, fail: () => {}, setTimeout: () => 0, clearTimeout() {}, route: () => ({ page: "admin", ns: "teams" }), history: { replaceState: (_, __, url) => posted.push(["address", url]) }, document: { title: "", querySelector: () => nav_ },
+  $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {}, replaceChildren: (...all) => { if (id === "app" || id === "drawer") drawer = all; if (id === "bell") bell = all; } }),
   dialog: (title, submit, onsubmit, ...content) => { asked_to = { title, submit: onsubmit, said: content.flatMap(texts).join("|"), typed: content.at(-1).children.at(-1) }; },
   api: async (path, body) => { posted.push([path, body && JSON.stringify(body)]); return body ? body.action === "block" ? { left: ["keys stay"], teams: ["team blue has no admin"] } : {} : path === "teams" ? teams_ : listed_(path); },
 });
-vm.runInContext(saying + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()"), adminPage);
+let nav_ = {};
+vm.runInContext(saying + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let menuButton", "function environmentMenu(") + piece("function drawWho(", "function waitingPage(") + piece("const environmentBar", "function takeSignIn(") + piece("/* Admin pages", "/* `ploceus login`"), adminPage);
 await adminPage.requests();
-let list_ = vm.runInContext("panels.waiting()", adminPage);
-assert.deepEqual([nodes.asking.hidden, nodes.asking.textContent, nodes.teaming.hidden], [false, "Waiting (1)", false]);
-assert.match(list_.flatMap(texts).join("|"), new RegExp(`eve\\|Account number 666, asked ${momentOf(waiter.since)}.*\\|Approve\\|Refuse\\|Block\\|Everybody else\\|amy\\|global admin.*\\|Block\\|bo\\|refused.*\\|Approve\\|Block\\|cy\\|blocked.*\\|Unblock`));
-const buttonsOf = name => vm.runInContext("panels.waiting()", adminPage).filter(e => e.className === "list").flatMap(e => e.children.flat()).find(c => texts(c).includes(name)).children[1].children;
+let list_ = vm.runInContext("peoplePage()", adminPage);
+const inBell = () => { const all = e => [e, ...(e.children || []).flatMap(all)]; return all({ textContent: "", children: bell }); };
+const bellSays = () => [inBell().find(e => e.id === "notices")?.["aria-label"] ?? "no bell", texts({ textContent: "", children: bell }).join("|")];
+assert.deepEqual(bellSays(), ["Notifications, 1", "1"], "the bell counts who waits");
+assert.match(list_.flatMap(texts).join("|"), new RegExp(`Waiting\\|eve\\|Account number 666, asked ${momentOf(waiter.since)}.*\\|Approve\\|Refuse\\|Block\\|Everybody else\\|amy\\|global admin.*\\|Block\\|bo\\|refused.*\\|Approve\\|Block\\|cy\\|blocked.*\\|Unblock`));
+const buttonsOf = name => vm.runInContext("peoplePage()", adminPage).filter(e => e.className === "list").flatMap(e => e.children.flat()).find(c => texts(c).includes(name)).children[1].children;
 const press = (name, label) => buttonsOf(name).find(x => x.textContent === label).onclick();
 assert.doesNotMatch(list_.flatMap(texts).join("|"), /Invalid Date/); // a date that was broken by hand
 assert.equal(buttonsOf("eve")[0].textContent, "Approve");
-assert.equal(vm.runInContext("panels.waiting()", adminPage).find(e => e.className === "list").children[0].children[0].children[0].children[0].href, "https://github.com/eve");
-nodes.drawer.dataset.panel = "waiting";
+assert.equal(vm.runInContext("peoplePage()", adminPage).find(e => e.className === "list").children[0].children[0].children[0].children[0].href, "https://github.com/eve");
+adminPage.route = () => ({ page: "admin", ns: "people" });
 listed_ = async path => path === "people" ? [] : known;
 posted.length = 0;
 await press("eve", "Approve");
 assert.deepEqual(posted.map(p => p.join(" ")), ['people/0123456789abcdef0123 {"action":"approve","login":"eve"}', "people ", "people/decided ", "teams "]);
-assert(drawer.flatMap(texts).includes("Nobody is waiting.") && nodes.asking.textContent === "Waiting", "the old list stays");
+assert.deepEqual([drawer.flatMap(texts).includes("Nobody is waiting."), bellSays()], [true, ["Notifications, none", ""]], "the old list stays");
+// Catches: a bell that every poll draws anew, so who stands in the bar loses the focus; a menu that decides instead of
+// leading; a notice that marks the page it leads to; and a number that stays behind the list it came from.
+listed_ = async path => path === "people" ? [waiter] : known;
+await adminPage.requests();
+const bellButton = () => inBell().find(e => e.id === "notices");
+const underTheBell = () => inBell().find(e => e.id === "menu");
+const bellFill = nodes.bell.replaceChildren.bind(nodes.bell);
+let bellTimes = 0;
+nodes.bell.replaceChildren = (...all) => { bellTimes++; bellFill(...all); };
+await adminPage.requests(); // a poll that finds the same list
+assert.equal(bellTimes, 0, "a poll that changes nothing leaves the bell where it stands");
+// Catches: a poll that takes the focus off the bell or off a link in its menu, one that pulls it there from elsewhere,
+// and one that closes the menu of the name.
+adminPage.document.activeElement = null;
+const focusable = adminPage.button;
+adminPage.button = (...all) => { const b = focusable(...all); b.focus = () => { adminPage.document.activeElement = b; }; return b; };
+nodes.bell.contains = node => inBell().includes(node);
+const two = [waiter, { ...waiter, key: "9".repeat(20), name: "gus" }];
+const polls = async list => { listed_ = async path => path === "people" ? list : known; await adminPage.requests(); };
+await polls([]);
+await polls([waiter]); // a bell that knows how to take the focus
+bellButton().focus();
+bellTimes = 0;
+await polls(two);
+assert.deepEqual([bellTimes, bellSays()], [1, ["Notifications, 2", "2"]], "two wait, and the bell is drawn in its place");
+assert.equal(adminPage.document.activeElement, bellButton(), "the focus stays on the bell");
+bellButton().onclick();
+adminPage.document.activeElement = underTheBell().children[1];
+await polls([waiter]);
+assert.deepEqual([underTheBell(), adminPage.document.activeElement], [undefined, bellButton()], "the focus goes from a link to the bell");
+const other = element("button");
+adminPage.document.activeElement = other;
+await polls(two);
+assert.equal(adminPage.document.activeElement, other, "a poll pulls no focus to the bell");
+const nameWrap = element("div", {}, element("button", { id: "person" }));
+adminPage.toggleMenu(nameWrap.children[0], element("p"));
+await polls([waiter]);
+assert.equal(nameWrap.children.length, 2, "the menu of the name stays open");
+adminPage.closeMenu();
+await polls(two);
+bellButton().onclick();
+assert.deepEqual(underTheBell().children.map(e => [e.tag, e.href, e.textContent]), [
+  ["a", "#/admin/people", "\u2068eve\u2069 asks to be let in"], ["a", "#/admin/people", "\u2068gus\u2069 asks to be let in"]],
+  "the menu is a way to each of them, and nothing else");
+assert(!underTheBell().children.some(e => e.tag === "button" || e["aria-current"]), "the bell decides nothing and marks nothing");
+adminPage.closeMenu();
+// Catches: a 0 beside the bell, which el() would set as text.
+const plain = adminPage.el, handed = [];
+adminPage.el = (tag, props, ...children) => { handed.push(...children.flat()); return plain(tag, props, ...children); };
+listed_ = async path => path === "people" ? [] : known;
+await adminPage.requests();
+adminPage.el = plain;
+assert(!handed.includes(0), "no number when nobody waits");
+bellButton().onclick();
+assert.deepEqual(texts(underTheBell()).join("|"), "Nothing waits for you.");
+adminPage.closeMenu();
+listed_ = async path => path === "people" ? [{ ...waiter, team: "blue" }] : known;
+await adminPage.requests();
+assert.deepEqual(Array.from(vm.runInContext("notices()", adminPage), n => [n.text, n.href]),
+  [["\u2068eve\u2069 asks to be let in for team blue", "#/admin/people"]], "a notice is a line of text and the way to it");
+assert(/\bbell: "M[^"]+"/.test(read("../internal/ui/static/app.js").match(/const shapes = \{[^}]*\}/)[0]), "the bell is drawn of a shape, as the other icons");
+listed_ = async path => path === "people" ? [waiter] : known;
+await adminPage.requests();
 for (const [name, label, sent, warns] of [["amy", "Block", '{"action":"block","login":"amy","confirm":"Amy"}', /stop being a global admin.*Keys that an admin gave out.*goes on/],
   ["cy", "Unblock", '{"action":"unblock","login":"cy"}', /sign in anew/], ["bo", "Approve", '{"action":"approve","login":"bo"}', null]]) {
   posted.length = 0;
@@ -1439,16 +1553,16 @@ assert.deepEqual(posted.at(-1), ["clean", "other"]);
 // Catches: an environment that runs on for a doubt not said on the page, or without its button.
 const stayed = texts(vm.runInContext('toldBox(told("x", { notClosed: ["kept"], moreNotClosed: 2 }))', adminPage)).join("|");
 assert.match(stayed, /Not cleaned up: [^|]*run on[^|]*\|kept\|Clean up\|And 2 more that run on\./);
-// Catches: the answer to a removal from a team that stands nowhere, as the panel of teams doesn't show or redraw it.
+// Catches: the answer to a removal from a team that stands nowhere, as the page of teams doesn't show or redraw it.
 const plainApi = adminPage.api;
 adminPage.api = async (path, body) => body ? { left: ["pods go on"], closed: ["gils"] } : plainApi(path);
-nodes.drawer.dataset.panel = "teams";
+adminPage.route = () => ({ page: "admin", ns: "teams" });
 drawer = [];
 await adminPage.changeTeam("blue", { action: "drop", person: "2".repeat(20), login: "gil" });
 assert(drawer.flatMap(texts).join("|").includes("\u2068gil\u2069 is out of team blue.|pods go on|Being cleaned up by themselves: gils."), drawer.flatMap(texts).join("|"));
 adminPage.api = plainApi;
 adminPage.state.said = null;
-nodes.drawer.dataset.panel = "waiting";
+adminPage.route = () => ({ page: "admin", ns: "people" });
 listed_ = async () => [waiter];
 await adminPage.requests();
 press("eve", "Refuse");
@@ -1460,7 +1574,7 @@ assert.equal(posted[0][1], '{"action":"refuse","login":"eve"}');
 listed_ = async path => path === "people" ? [{ ...waiter, team: "blue" }] : known;
 teams_ = [blue, { name: "empty", members: [] }];
 await adminPage.requests();
-assert(vm.runInContext("panels.waiting()", adminPage).flatMap(texts).join("|").includes("Account number 666, team blue, asked"));
+assert(vm.runInContext("peoplePage()", adminPage).flatMap(texts).join("|").includes("Account number 666, team blue, asked"));
 posted.length = 0;
 await press("eve", "Approve");
 assert.equal(posted[0][1], '{"action":"approve","login":"eve","team":"blue"}');
@@ -1478,12 +1592,12 @@ assert.deepEqual([buttonsOf("me").filter(Boolean).map(b => b.textContent), butto
 teams_ = [{ name: "gone", members: [{ key: "3".repeat(20), name: "cy", role: "admin", blocked: true }] }];
 listed_ = async path => path === "people" ? [] : known;
 await adminPage.requests();
-const stopped_ = vm.runInContext("panels.teams()", adminPage).flatMap(texts).join("|");
+const stopped_ = vm.runInContext("teamsPage()", adminPage).flatMap(texts).join("|");
 assert.match(stopped_, /gone\|No admin: make somebody one\.\|\u2068cy\u2069[^|]*\|blocked, admin\|Remove\|.*Remove team/);
 assert(!/Nobody is in it|Make member/.test(stopped_), stopped_);
 posted.length = 0;
 asked_to = null;
-await vm.runInContext("panels.teams()", adminPage).flatMap(e => [e, ...e.children || []]).find(x => x["aria-label"] === "Remove team gone").onclick();
+await vm.runInContext("teamsPage()", adminPage).flatMap(e => [e, ...e.children || []]).find(x => x["aria-label"] === "Remove team gone").onclick();
 assert.deepEqual([posted, asked_to.title], [[], "Remove team gone?"]);
 await asked_to.submit();
 assert.equal(posted[0].join(" "), 'teams/gone {"action":"remove"}');
@@ -1501,11 +1615,11 @@ adminPage.api = (path, body) => {
 };
 teams_ = [blue];
 adminPage.state.said = null;
-nodes.drawer.dataset.panel = "waiting";
+adminPage.route = () => ({ page: "admin", ns: "people" });
 listed_ = async path => path === "people" ? [] : known;
 await adminPage.requests();
 nodes.dialog = Object.assign(element("dialog"), { showModal() {}, close() {} });
-everything_(element("div", {}, ...vm.runInContext("panels.waiting()", adminPage))).find(e => e.textContent === "Let somebody in").onclick();
+everything_(element("div", {}, ...vm.runInContext("peoplePage()", adminPage))).find(e => e.textContent === "Let somebody in").onclick();
 const added_ = () => {
   const all = everything_(nodes.dialog.children[0]), inputs = all.filter(e => e.tag === "input"), pick = all.find(e => e.tag === "select");
   return { form: nodes.dialog.children[0], name: inputs[0], number: inputs[1], team: pick, submit: all.find(e => e.type === "submit"),
@@ -1548,9 +1662,9 @@ dialog_.team.value = "blue";
 await dialog_.form.onsubmit({ preventDefault() {} });
 assert.equal(posted[0][1], '{"action":"add","number":"77","login":"bert","team":"blue"}');
 // Catches: somebody let in told with the look of an error.
-assert.equal(everything_(element("div", {}, ...vm.runInContext("panels.waiting()", adminPage))).find(e => e.role === "status").className, "why ok");
+assert.equal(everything_(element("div", {}, ...vm.runInContext("peoplePage()", adminPage))).find(e => e.role === "status").className, "why ok");
 assert(adminPage.state.said[0].includes("\u2068bert\u2069, number 77, is let in") && adminPage.state.said[0].endsWith("In team blue: member."), adminPage.state.said[0]);
-everything_(element("div", {}, ...vm.runInContext("panels.waiting()", adminPage))).find(e => e.textContent === "Let somebody in").onclick();
+everything_(element("div", {}, ...vm.runInContext("peoplePage()", adminPage))).find(e => e.textContent === "Let somebody in").onclick();
 dialog_ = added_();
 for (const input of [dialog_.number, dialog_.team]) input.value = "";
 typed_(dialog_.name, "amos");
@@ -1593,9 +1707,9 @@ assert.equal(counted({ environments: 2, limits: { memoryGi: 16 } }), "soft: 2 en
 assert.equal(periods({ memoryGi: 16 }), "At most: 16Gi of memory for each environment.");
 assert.equal(periods({ memoryGi: 16, sleepAfter: "1h" }), "At most: 16Gi of memory for each environment, sleep after 1 hour.");
 teams_ = [{ name: "blue", members: [], limits: { sleepAfter: "8h" } }];
-nodes.drawer.dataset.panel = "teams";
+adminPage.route = () => ({ page: "admin", ns: "teams" });
 await adminPage.requests();
-drawer = vm.runInContext("panels.teams()", adminPage);
+drawer = vm.runInContext("teamsPage()", adminPage);
 const periodsOfBlue = adminPage.state.periods.get("blue");
 teams_ = [{ name: "blue", members: [], limits: { sleepAfter: "2d" } }];
 await adminPage.requests();
@@ -1606,20 +1720,20 @@ teams_ = [{ name: "blue", members: [], limits: { sleepAfter: "2d" }, standard: {
 await adminPage.requests();
 assert.deepEqual([drawer === unmoved, adminPage.state.teams[0].standard.memoryGi], [true, 8]);
 adminPage.state.envs = envsOf;
-// Catches: a new number that redraws the panel, which empties a name that is being typed, or one that stays the old one.
+// Catches: a new number that redraws the page of teams, which empties a name that is being typed, or one that stays the old one.
 const numbered = n => { teams_ = [{ name: "blue", members: [], environments: n, limits: { environments: 5 } }]; return adminPage.requests(); };
-nodes.drawer.dataset.panel = "teams";
+adminPage.route = () => ({ page: "admin", ns: "teams" });
 await numbered(4);
 const before_ = drawer, line = adminPage.state.counts.get("blue");
 listed_ = async path => path === "people" ? [waiter] : known; // somebody new waits as well
 await numbered(6);
 assert.deepEqual([drawer === before_, line.textContent], [true, "6 of 5 environments: above its limit."]);
-nodes.drawer.dataset.panel = "waiting";
+adminPage.route = () => ({ page: "admin", ns: "people" });
 teams_ = [blue, { name: "empty", members: [] }];
 await adminPage.requests();
-// Catches: a panel of teams without its members or a word on a team without an admin, and a button that changes another
+// Catches: a page of teams without its members or a word on a team without an admin, and a button that changes another
 // team, another person or gives another role.
-const panel = () => vm.runInContext("panels.teams()", adminPage);
+const panel = () => vm.runInContext("teamsPage()", adminPage);
 assert.match(panel().flatMap(texts).join("|"), /blue\|\u2068amy\u2069[^|]*\|admin\|Make member\|Remove\|\u2068gil\u2069[^|]*\|member\|Make admin\|Remove\|.*empty\|No admin: make somebody one.\|Nobody is in it/);
 const all = e => [e, ...e.children?.flatMap(all) || []];
 const pressed = async label => {
@@ -1659,9 +1773,9 @@ for (const [label, action] of [["Add a member to empty", "member"], ["Add an adm
   await shown.flatMap(all).find(x => x["aria-label"] === label).onclick();
   assert.equal(posted[0].join(" "), `teams/empty {"action":"${action}",${someone}}`);
 }
-// Catches: the panel of teams drawn anew for somebody who only waits, which empties a name being typed, or not drawn
+// Catches: the page of teams drawn anew for somebody who only waits, which empties a name being typed, or not drawn
 // when a team changed.
-nodes.drawer.dataset.panel = "teams";
+adminPage.route = () => ({ page: "admin", ns: "teams" });
 listed_ = async path => path === "people" ? [waiter] : known;
 await adminPage.requests();
 drawer = [];
@@ -1674,70 +1788,105 @@ assert(drawer.flatMap(texts).includes("blue"), "a change of the teams isn't draw
 listed_ = async () => { throw Object.assign(new Error("no"), { status: 403 }); };
 posted.length = 0;
 await adminPage.requests();
-// Catches: who lost the right of admin keeps the buttons and the open panel.
-assert.deepEqual([nodes.asking.hidden, nodes.teaming.hidden, closed], [true, true, ["closed"]]);
+// Catches: the page of teams left standing for who lost the right of admin, and drawn as one that isn't theirs.
+assert.deepEqual(bellSays(), ["no bell", ""], "no bell for who may decide nothing");
+adminPage.adminPage(); // what the next poll draws
+assert.match(drawer.flatMap(texts).join("|"), /Only for admins/, "the page of teams stays for who may not see it");
 await adminPage.requests();
 assert.equal(posted.length, 1, "asks again after a 403");
-// Catches: who is no global admin is shown the panels, or the server is asked for them.
+// Catches: the bell kept for who is no admin at all, or the server asked about people for them.
+adminPage.state.requests = [waiter];
+adminPage.state.bellStamp = "";
+adminPage.state.notAdmin = false; // of the 403 above, the right to decide is back
+adminPage.drawBell(); // the bell of who may decide, with one who waits
+assert.deepEqual(bellSays(), ["Notifications, 1", "1"], "a bell to take away");
 for (const me of [{}, undefined]) {
   Object.assign(adminPage.state, { me });
-  nodes.asking.hidden = nodes.teaming.hidden = false;
-  nodes.drawer.dataset.panel = "";
   posted.length = 0;
   await adminPage.requests();
-  assert.deepEqual([nodes.asking.hidden, nodes.teaming.hidden, posted], [true, true, []]);
+  assert.deepEqual([bellSays(), closed.at(-1), posted], [["no bell", ""], "closed", []]);
 }
 // The page of who waits, for whoever is here, by app.js itself. The API answers from "answers"; a function there may throw.
 const waitingFor = (me, answers) => {
   const nodes = {}, sent = [], closed = [];
-  let drawer = [];
+  let drawer = [], app = [];
+  const box_ = id => { const n = Object.assign(element("div"), { dataset: {}, close() {} }), fill = n.replaceChildren; return Object.assign(n, { replaceChildren: (...all) => { fill(...all); drawer = all; if (id === "app") app = all; } }); };
   const page = vm.createContext({
     state: { cluster: true, me, envs: [] }, rule: {}, el: element, clearTimeout() {}, setTimeout: () => 0, may: () => false, opens: () => false, givable: () => false,
+    route: () => ({ page: "", ns: "" }), document: { title: "", querySelector: () => ({ hidden: null }) }, history: { replaceState() {} },
     button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
-    panelHead: title => element("h1", { textContent: title }), closePanel: () => { closed.push("closed"); delete nodes.drawer.dataset.panel; },
-    $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {}, close() {}, replaceChildren: (...all) => { drawer = all; } }),
+    panelHead: title => element("h1", { textContent: title }), closePanel: () => { closed.push("closed"); if (nodes.drawer) delete nodes.drawer.dataset.panel; },
+    $: id => nodes[id] ||= box_(id),
     api: async (path, body) => {
       if (sent.push(body ? `${path} ${JSON.stringify(body)}` : path) > 20) throw new Error("goes on asking");
       const answer = answers[body ? "post" : path];
       return typeof answer === "function" ? answer() : answer ?? [];
     },
   });
-  vm.runInContext(piece("let errorTimer", "/* Signing in") + saying + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()"), page);
-  const panel = () => vm.runInContext("panels.waiting()", page);
-  return { page, nodes, sent, closed, panel, said: () => panel().flatMap(texts).join("|"), drawn: () => drawer.flatMap(texts).join("|") };
+  vm.runInContext(piece("let errorTimer", "/* Signing in") + saying + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let menuButton", "function environmentMenu(") + piece("function drawWho(", "function waitingPage(") + piece("/* Admin pages", "/* `ploceus login`"), page);
+  const panel = () => vm.runInContext("peoplePage()", page);
+  const teams = () => vm.runInContext("teamsPage()", page);
+  return { page, nodes, sent, closed, panel, teams, all: () => app, said: () => panel().flatMap(texts).join("|"),
+    drawn: () => drawer.flatMap(texts).join("|"), onThePage: () => app.flatMap(texts).join("|") };
 };
 const forbidden = () => { throw Object.assign(new Error("no"), { status: 403 }); };
+// What the bell in the bar says: its label for a reader, and the number that stands beside it.
+const bellOf = ({ nodes }) => {
+  const all = e => [e, ...(e.children || []).flatMap(all)];
+  const at = nodes.bell || { textContent: "", children: [] };
+  return [all(at).find(e => e.tag === "button")?.["aria-label"] ?? "no bell", texts(at).join("|")];
+};
 const asker = { ...waiter, team: "blue" };
+// What the menu under the name offers: the way to Admin, and the way out.
+const underTheName = ({ page, nodes }) => {
+  const all = e => [e, ...(e.children || []).flatMap(all) || []];
+  page.closeMenu();
+  all(nodes.who).find(e => e.tag === "button").onclick();
+  const items = all(nodes.who).find(e => e.id === "menu").children.map(e => e.textContent);
+  page.closeMenu();
+  return items;
+};
 
-// Catches: a team admin without the count, the rows or the button of the teams, offered to block, or not told for which
+// Catches: a team admin without the count, the rows or the bell of the teams, offered to block, or not told for which
 // teams they decide.
 let wp = waitingFor({ adminOf: ["blue"] }, { people: [asker] });
 await wp.page.requests();
-assert.deepEqual([wp.nodes.asking.hidden, wp.nodes.asking.textContent, wp.nodes.teaming.hidden], [false, "Waiting (1)", false]);
+assert.deepEqual(bellOf(wp), ["Notifications, 1", "1"]);
 assert.match(wp.said(), new RegExp(`You decide who asks for team blue; a global admin decides about the rest\\..*\\|eve\\|Account number 666, team blue, asked ${momentOf(asker.since)}[^|]*\\|Approve\\|Refuse$`));
 wp = waitingFor({ adminOf: ["blue", "red"] }, {});
 await wp.page.requests();
-assert.equal(wp.nodes.asking.textContent, "Waiting");
+assert.deepEqual(bellOf(wp), ["Notifications, none", ""]);
 assert(wp.said().includes("teams blue, red;"), wp.said());
 // Catches: a member, or somebody who is only in teams, whose page asks about people.
 for (const me of [{ teams: ["blue"] }, { adminOf: [] }]) {
   wp = waitingFor(me, { people: [asker] });
   await wp.page.requests();
-  assert.deepEqual([wp.sent, wp.nodes.asking.hidden, wp.nodes.logging.hidden], [[], true, true]);
+  assert.deepEqual([wp.sent, bellOf(wp)[0]], [[], "no bell"]);
 }
-// Catches: a button and a panel that stay after a 403, or a page that goes on asking.
+// Catches: a bell that stays after a 403, or a page that goes on asking.
 wp = waitingFor({ adminOf: ["blue"] }, { people: forbidden });
-wp.nodes.drawer = { dataset: { panel: "waiting" } };
 await wp.page.requests();
 await wp.page.requests();
-assert.deepEqual([wp.sent, wp.nodes.asking.hidden, wp.closed], [["people"], true, ["closed"]]);
+assert.deepEqual([wp.sent, bellOf(wp)[0], wp.closed], [["people"], "no bell", []]);
+// Catches: a bell that says "none" before the list of who waits was ever read, though somebody may wait.
+for (const [list, label] of [[[asker], "Notifications, 1"], [[], "Notifications, none"]]) {
+  const answers = { me: { admin: true }, people: () => { throw new Error("no answer"); } };
+  wp = waitingFor(undefined, answers);
+  vm.runInContext(piece("async function approved(", "// The name at the right"), wp.page);
+  assert.equal(await wp.page.approved(), true);
+  await assert.rejects(wp.page.requests(), /no answer/);
+  assert.equal(bellOf(wp)[0], "no bell", "no bell while the list was never read");
+  answers.people = list;
+  await wp.page.requests();
+  assert.equal(bellOf(wp)[0], label, "the bell comes with the first answer");
+}
 // Catches: a global admin who is one no more losing the button, though they are an admin of a team.
 let refusals = 1;
 wp = waitingFor({ admin: true, adminOf: ["blue"] }, { people: () => refusals-- ? forbidden() : [asker] });
 await wp.page.requests();
-assert.deepEqual([wp.sent, wp.nodes.asking.hidden, wp.nodes.asking.textContent, wp.nodes.teaming.hidden], [["people", "people", "people/decided", "teams"], false, "Waiting (1)", false]);
-// Catches: the same, as the server answers it: nothing is refused, so the page goes on offering "Block" and "Teams" to
-// who became an admin of a team, and in an open "Teams" also "Make team".
+assert.deepEqual([wp.sent, bellOf(wp)], [["people", "people", "people/decided", "teams"], ["Notifications, 1", "1"]]);
+// Catches: the same, as the server answers it: nothing is refused, so the page goes on offering "Block" and the pages
+// of Admin to who became an admin of a team, and on the page of teams also "Make team".
 const own = admin => ({ ...asker, key: "1".repeat(20), name: "me", state: "approved", you: true, ...(admin && { admin }) });
 const answered = { people: [asker], "people/decided": [own(true)], me: { adminOf: ["blue"] } };
 wp = waitingFor({ admin: true }, answered);
@@ -1745,12 +1894,12 @@ await wp.page.requests();
 assert(wp.said().includes("Block"), "a global admin blocks"); // or the check below proves nothing
 answered.teams = [{ name: "blue", members: [{ key: own().key, name: "me", role: "admin" }] }];
 await wp.page.requests();
-wp.nodes.drawer.dataset.panel = "teams";
+wp.page.route = () => ({ page: "admin", ns: "teams" });
 answered["people/decided"] = [own(false)];
 await wp.page.requests();
-assert.deepEqual([wp.nodes.asking.hidden, wp.nodes.teaming.hidden], [false, false]);
+assert.deepEqual(bellOf(wp), ["Notifications, 1", "1"], "the bell of who leads a team");
 assert(wp.drawn().includes("A global admin adds people") && !/Make team|Remove team/.test(wp.drawn()), wp.drawn());
-wp.nodes.drawer.dataset.panel = "waiting";
+wp.page.route = () => ({ page: "admin", ns: "people" });
 answered["people/decided"] = [own(true)];
 wp.page.state.notAdmin = false;
 await wp.page.requests();
@@ -1770,21 +1919,45 @@ Object.assign(wp.page, { may: () => false, dialog: (title, submit, onsubmit, ...
 const then = await wp.page.decide({ ...own(true), name: "me" }, { action: "dismiss", login: "me", confirm: "me" });
 await then();
 assert.match(gone_, /no global admin any more\|You are no global admin any more\.\|pods go on\|Being cleaned up by themselves: mine\./);
-assert.deepEqual([wp.nodes.asking.hidden, wp.page.state.me.admin], [true, undefined]);
+assert.deepEqual([bellOf(wp)[0], wp.page.state.me.admin], ["no bell", undefined]);
+
+// Catches: an answer that comes after signing out, drawn as a page of Admin over the one that asks to sign in.
+for (const [me, late] of [[{ admin: true }, "teams"], [{ adminOf: ["blue"] }, "teams"], [{ admin: true }, "people"]]) {
+  const answers = { teams: [] };
+  wp = waitingFor(me, answers);
+  wp.page.route = () => ({ page: "admin", ns: "teams" });
+  answers[late] = () => { wp.page.state.signedOut = true; return late === "teams" ? [{ name: "blue", members: [] }] : forbidden(); };
+  await wp.page.requests();
+  assert.deepEqual([wp.drawn(), bellOf(wp)[0]], ["", "no bell"], `${late} after signing out`);
+}
+// Catches: a change of the teams that throws who reads far down the page back to its top.
+{
+  const answers = { teams: [] };
+  wp = waitingFor({ admin: true }, answers);
+  const $ = wp.page.$;
+  wp.page.$ = id => id === "adminmain" ? wp.all().find(e => e.id === id) : $(id);
+  wp.page.route = () => ({ page: "admin", ns: "teams" });
+  await wp.page.requests();
+  const before_ = wp.page.$("adminmain");
+  before_.scrollTop = 300;
+  answers.teams = [{ name: "blue", members: [] }];
+  await wp.page.requests();
+  assert.deepEqual([wp.page.$("adminmain") === before_, wp.page.$("adminmain").scrollTop], [false, 300]);
+}
 
 // Catches: a refused approval that says nothing or something else, or leaves the row of before on the page.
 for (const fails of [false, true]) {
   const again = () => { if (fails) throw new Error("Failed to fetch"); return []; };
   const answers = { people: [asker], post: () => { throw Object.assign(new Error("eve asks for another team now; look at the list again"), { status: 409 }); } };
   wp = waitingFor({ adminOf: ["blue"] }, answers);
+  wp.page.route = () => ({ page: "admin", ns: "people" });
   await wp.page.requests();
-  wp.nodes.drawer.dataset.panel = "waiting";
   answers.people = again;
   wp.sent.length = 0;
   await wp.panel().find(e => e.className === "list").children[0].children[1].children[0].onclick();
   assert.deepEqual(wp.sent.slice(0, 2), ['people/0123456789abcdef0123 {"action":"approve","login":"eve","team":"blue"}', "people"]);
   assert.deepEqual([wp.nodes.error.textContent, wp.nodes.error.hidden], ["eve asks for another team now; look at the list again", false]);
-  if (!fails) assert(wp.drawn().includes("Nobody is waiting."), wp.drawn()); // read, but not drawn anew
+  if (!fails) assert(wp.onThePage().includes("Nobody is waiting."), wp.onThePage()); // read, but not drawn anew
 }
 
 // A team admin who leads blue and is only a member of red, with their own row among the others.
@@ -1798,7 +1971,7 @@ const leads = async (answers = {}, adminOf = ["blue"]) => {
   let asked, boxes = [];
   Object.assign(made.page, { may: () => false, guarded: f => f, dialog: (title, submit, onsubmit, ...content) => { asked = { title, submit: onsubmit, said: content.flatMap(texts).join("|") }; boxes.push(asked); } });
   await made.page.requests();
-  const teams = () => vm.runInContext("panels.teams()", made.page);
+  const teams = () => vm.runInContext("teamsPage()", made.page);
   const buttons = () => teams().flatMap(e => [e, ...(e.children || []).flatMap(c => [c, ...c?.children?.flatMap(x => [x, ...x?.children || []]) || []])]).filter(e => e?.onclick);
   const press = label => buttons().find(b => b["aria-label"] === label).onclick();
   return { ...made, answers: full, teams, press, buttons, boxes, asked: () => asked };
@@ -1820,10 +1993,12 @@ lead.sent.length = 0;
 await lead.page.requests();
 assert(lead.said().includes("team green;") && !lead.teams().flatMap(texts).includes("blue"), lead.said());
 assert.deepEqual(lead.sent, ["people", "people/decided", "teams"]);
-// Catches: the buttons kept by who leads no team any more, while the server still refuses nothing.
+// Catches: the bell kept by who leads no team any more, while the server still refuses nothing.
 lead.answers.teams = leading("member");
 await lead.page.requests();
-assert.deepEqual([lead.nodes.asking.hidden, lead.nodes.teaming.hidden], [true, true]);
+assert.deepEqual(bellOf(lead), ["no bell", ""], "no bell for who leads nothing");
+lead.page.adminPage(); // what the next poll draws
+assert(lead.drawn().includes("Only for admins"), "the page of teams stays for who leads nothing");
 
 // Catches: a button of a team admin that sends another action, team or person; a removal without the environments of
 // that person in that team, or without its answer.
@@ -1838,7 +2013,7 @@ lead.press("Remove gil from blue");
 assert.equal(lead.asked().title, "Remove \u2068gil\u2069, number 22, from blue?");
 assert.match(lead.asked().said, /They lose.*there: gil-blue\./);
 assert.doesNotMatch(lead.asked().said, /gil-red/);
-lead.nodes.drawer.dataset.panel = "teams";
+lead.page.route = () => ({ page: "admin", ns: "teams" });
 lead.sent.length = 0;
 assert.equal(await lead.asked().submit(), undefined);
 assert.equal(lead.sent[0], `teams/blue {"action":"drop","person":"${gil.key}","login":"gil"}`);
@@ -1847,7 +2022,7 @@ assert(lead.drawn().includes("\u2068gil\u2069, number 22, is out of team blue.|p
 lead.press("Remove boss from blue");
 assert.match(lead.asked().said, /They are a global admin, so nothing of theirs is cleaned up/);
 
-// Catches: who removes or demotes themselves told about "them", left without the answer as the panel or "me" is gone, or
+// Catches: who removes or demotes themselves told about "them", left without the answer as the page or "me" is gone, or
 // keeping the buttons.
 for (const [label, first, meFails] of [["Make me a member of blue", "You are a member of team blue now.", false], ["Remove me from blue", "You are out of team blue.", false], ["Remove me from blue", "You are out of team blue.", true]]) {
   lead = await leads({ post: { left: ["What they started goes on, which they may have copied: their-ns"] }, environments: [{ name: "fresh" }] });
@@ -1856,7 +2031,7 @@ for (const [label, first, meFails] of [["Make me a member of blue", "You are a m
   lead.answers.people = () => gone ? forbidden() : [];
   const post = lead.answers.post;
   lead.answers.post = () => { gone = true; return post; };
-  lead.nodes.drawer.dataset.panel = "teams";
+  lead.page.route = () => ({ page: "admin", ns: "teams" });
   await lead.press(label);
   if (label.startsWith("Remove")) {
     assert.match(lead.asked().said, /You lose your place in the team, and with it what you may do there\..*of yours/);
@@ -1864,7 +2039,9 @@ for (const [label, first, meFails] of [["Make me a member of blue", "You are a m
     await (await lead.asked().submit())();
   }
   assert(lead.asked().said.startsWith(`${first}|What you started goes on, which you may have copied: their-ns`), lead.asked().said);
-  assert.deepEqual([lead.nodes.asking.hidden, lead.nodes.teaming.hidden, lead.nodes.drawer.dataset.panel], [true, true, undefined]);
+  assert.deepEqual(bellOf(lead), ["no bell", ""], "no bell for who leads nothing");
+  lead.page.adminPage(); // what the next poll draws
+  assert(lead.drawn().includes("Only for admins"), lead.drawn());
   assert.deepEqual([lead.page.state.envs.map(e => e.name), lead.nodes.error?.textContent || ""], [["fresh"], meFails ? "me fails" : ""]);
 }
 // Catches: who demotes themselves in one of two teams, while "me" fails, still shown that team.
@@ -1877,20 +2054,22 @@ lead = waitingFor({ admin: true }, { "people/decided": [own(true)], me: () => { 
 await lead.page.requests();
 Object.assign(lead.page, { may: () => false, dialog: () => {} });
 await lead.page.decide(own(true), { action: "dismiss", login: "me", confirm: "me" });
-assert.equal(lead.nodes.teaming.hidden, true);
-// Catches: a global admin who takes themselves out told about "them", or losing the panel that they keep.
+assert.deepEqual(underTheName(lead), ["Sign out"], "no Admin for who is none any more");
+// Catches: a global admin who takes themselves out told about "them", or losing the page that they keep.
 const both = { ...me_, admin: true };
 lead = waitingFor({ admin: true }, { "people/decided": [both], teams: leading(), me: { admin: true }, environments: [], post: { left: ["x"], could: ["other"], notClosed: ["kept"] } });
 let box_;
 Object.assign(lead.page, { may: () => false, guarded: f => f, dialog: (title, submit, onsubmit, ...content) => { box_ = { submit: onsubmit, said: content.flatMap(texts).join("|") }; } });
 await lead.page.requests();
-lead.nodes.drawer.dataset.panel = "teams";
+lead.page.route = () => ({ page: "admin", ns: "teams" });
 lead.page.dropDialog("blue", { key: meKey, name: "me" });
 assert.match(box_.said, /You are a global admin, so nothing of yours is cleaned up\./);
 await (await box_.submit())();
 assert.match(box_.said, /these of your own run on.*\|kept\|You could change these.*\|other/);
-assert.deepEqual([lead.nodes.teaming.hidden, lead.nodes.drawer.dataset.panel], [false, "teams"]);
-// Catches: the answer about oneself, read in its dialog, left standing in the panel as well.
+assert.deepEqual(underTheName(lead), ["Admin", "Sign out"], "they keep the pages of Admin");
+lead.page.adminPage(); // what the next poll draws
+assert(!lead.drawn().includes("Only for admins"), lead.drawn());
+// Catches: the answer about oneself, read in its dialog, left standing in the page as well.
 assert(!lead.drawn().includes("You could change these"), lead.drawn());
 // Catches: the question about oneself that speaks of somebody else.
 let self_;
@@ -1909,7 +2088,7 @@ for (const change of [p => p.decide(gil, { action: "approve", login: "gil" }), p
 
 {
 // The forms for settings, by app.js itself. "answers" is as above, and a POST is answered by "post".
-const settingsPage = (answers = {}, me = { admin: true }) => {
+const settingsPage = (answers = {}, me = { admin: true }, part = "settings") => {
   const sent = [], infra = [], nodes = {}, followed = [];
   const make = (tag, props = {}, ...children) => {
     const e = element(tag, props, ...children);
@@ -1917,9 +2096,11 @@ const settingsPage = (answers = {}, me = { admin: true }) => {
     return e;
   };
   const page = vm.createContext({
-    state: { cluster: true, me, envs: [], teams: [] }, el: make, URLSearchParams, clearTimeout() {}, setTimeout: () => 0, guarded: f => f, sent,
+    state: { cluster: true, me, envs: [], teams: [] }, el: make, URLSearchParams, clearTimeout() {}, setTimeout: () => 0, guarded: f => f, sent, rule: {}, named: (name, number) => `${name}${number === undefined ? "" : ", number " + number}`, auditReader: () => () => {},
+    nav: { hidden: null },
     button: (text, _, onclick, props = {}) => Object.assign(make("button", { textContent: text, ...props }), { onclick }),
-    panelHead: title => make("h1", { textContent: title }), closePanel: () => { delete nodes.drawer.dataset.panel; },
+    panelHead: title => make("h1", { textContent: title }), closePanel: () => { delete (nodes.drawer ||= page.$("drawer")).dataset.panel; },
+    route: () => ({ page: "admin", ns: page.at }), at: part, history: { replaceState: (_, __, url) => sent.push("address " + url) }, location: { hash: "" }, document: { title: "", querySelector: () => page.nav },
     $: id => nodes[id] ||= Object.assign(make("div"), { dataset: {}, shut: 0, showModal() { this.shut = 0; }, close() { this.shut++; } }),
     api: async (path, body) => {
       (/^(shared|jobs)\b/.test(path) ? infra : sent).push(body ? `${path} ${JSON.stringify(body)}` : path); // the shared infra is checked on its own
@@ -1934,14 +2115,17 @@ const settingsPage = (answers = {}, me = { admin: true }) => {
   vm.runInContext(`Date.now = () => ${now}`, page); // the clock of the checks
   page.act = (ns, body) => page.api("environments/" + ns, body);
   vm.runInContext(piece("const later =", "function ago(") + piece("const ending =", "function drawEnding(") + piece("let errorTimer", "/* Signing in") + saying +
-    piece("const panels = {", "  waiting() {") + "};" + piece("// Who waits, for a global admin", "const moment =") + piece("/* Values that somebody", "/* Small dialogs */"), page);
+    piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "const moment =") + piece("let menuButton", "function environmentMenu(") + piece("function drawWho(", "function waitingPage(") +
+    piece("/* Admin pages", "/* `ploceus login`") + piece("/* Values that somebody", "/* Small dialogs */"), page);
   const all = e => !e || typeof e === "string" ? [] : [e, ...(e.children || []).flatMap(all)];
   const panel = async () => {
-    nodes.drawer ||= page.$("drawer");
-    const shown = vm.runInContext("panels.settings()", page);
+    nodes.app ||= page.$("app");
+    page.adminPage();
     await new Promise(r => setTimeout(r, 0));
-    nodes.infra = shown[2];
-    return shown[1];
+    nodes.pages = nodes.app.children.length > 1 ? nodes.app.children[0] : null; // the menu of the admin pages
+    nodes.page = nodes.app.children.at(-1);
+    nodes.infra = nodes.page.children[1];
+    return nodes.page;
   };
   const read = form => all(form).flatMap(e => [e.textContent, ...(e.children || []).filter(c => typeof c === "string")]).filter(Boolean).join("|");
   const field = (form, name) => all(form).find(e => e.tag === "input" && e.name === name);
@@ -1954,13 +2138,14 @@ const settingsPage = (answers = {}, me = { admin: true }) => {
 // be cancelled, a failure without its reason, and an install or a cancel that sends something else than what is typed.
 const installed = { version: "1.3.0", components: ["jaeger", "mocks"] };
 const infraPanel = async jobs => {
-  const sp = settingsPage({ policy: {}, shared: installed, jobs });
+  const sp = settingsPage({ policy: {}, shared: installed, jobs }, { admin: true }, "infra");
   await sp.panel();
   await new Promise(r => setTimeout(r, 0));
   return sp;
 };
 let ip = await infraPanel([{ id: "d0-1", kind: "deploy", running: true }]);
 assert.match(ip.read(ip.nodes.infra), /Version 1\.3\.0 runs: jaeger, mocks\..*Version, empty: the newest.*Install/);
+assert.equal(texts(ip.nodes.page).filter(t => t === "Shared infra").length, 1, "the page says its name once, not twice");
 assert.deepEqual(ip.followed, [], "the deploy of an environment is no install");
 ip.type(ip.nodes.infra, "version", " 1.4.0 ");
 await ip.save(ip.nodes.infra);
@@ -1984,13 +2169,34 @@ for (const [answers, says, not] of [
   [{ jobs: [{ id: "d1-1", kind: "shared", running: false, failed: true, cancelled: true, cancelledBy: "bea" }] }, /The install was cancelled by bea\./, /failed/],
   [{ shared: () => { throw new Error("no answer"); } }, /The shared infra can't be shown: no answer/, /Install/],
 ]) {
-  const sp = settingsPage({ policy: {}, shared: installed, ...answers });
+  const sp = settingsPage({ policy: {}, shared: installed, ...answers }, { admin: true }, "infra");
   await sp.panel();
   await new Promise(r => setTimeout(r, 0));
   assert.match(sp.read(sp.nodes.infra), says);
   assert.doesNotMatch(sp.read(sp.nodes.infra), not);
 }
 const conflict = () => { throw Object.assign(new Error("changed meanwhile"), { status: 409 }); };
+// Catches: an install that is followed from the other admin page, or after that page is left.
+const running = { policy: {}, shared: installed, jobs: [{ id: "d1-1", kind: "shared", running: true, by: "bea" }] };
+const shown = settingsPage(running, { admin: true }, "settings");
+await shown.panel();
+assert.deepEqual(shown.followed, [], "a page that shows no install follows none");
+const lives = [];
+let letGo;
+const follow = settingsPage(running, { admin: true }, "infra");
+follow.page.deployLogs = async (pane, ns, node, live) => { pane.isConnected = true; follow.followed.push(node.job.id); lives.push(live); await new Promise(r => { letGo = r; }); };
+await follow.panel();
+assert.deepEqual(follow.followed, ["d1-1"], "the install that runs is followed");
+assert.equal(lives[0](), true, "and it goes on while that page stands");
+letGo(); // the log of one install ends
+await new Promise(r => setTimeout(r, 0));
+assert.deepEqual(follow.followed, ["d1-1", "d1-1"], "asked again while the page stands");
+follow.page.at = "settings"; // the address moves on
+assert.equal(lives.at(-1)(), false, "and followed no more");
+letGo();
+await new Promise(r => setTimeout(r, 0));
+assert.equal(follow.followed.length, 2, "no third look");
+
 const policyNow = { sleepAfter: "8h", deleteAfter: "7d", warning: "3d" };
 const soon = { deletions: [{ name: "old-env", at: new Date(now + 36e5).toISOString(), anyway: false }, { name: "done-env", at: "2020-01-01T00:00:00Z", anyway: true }], unknown: 2 };
 
@@ -2187,7 +2393,7 @@ assert(!sp.read(form).includes("Save this policy") && sp.read(form).includes("ch
 
 // Catches: limits sent as text, an empty field sent as 0 or "", what isn't a number dropped, a body without what the
 // dialog was filled with, and limits of before the dialog was opened.
-const teamNow = { name: "blue", limits: { environments: 3, sleepAfter: "8h" } };
+const teamNow = { name: "blue", members: [{ key: "me", name: "me", role: "admin" }], limits: { environments: 3, sleepAfter: "8h" } };
 sp = settingsPage({ teams: [teamNow] });
 sp.page.state.teams = [teamNow];
 sp.page.requests = async () => {};
@@ -2342,23 +2548,36 @@ sp.type(sp.nodes.dialog, "sleepAfter", "1h30m");
 sp.type(sp.nodes.dialog, "deleteAfter", "never");
 assert(sp.read(sp.nodes.dialog).includes("at the earliest, and is never deleted by itself."), sp.read(sp.nodes.dialog));
 
-// Catches: "Settings" shown to who is no global admin, or a request for the policy that they cause; a button that stays,
-// or a panel that stays open, for who is a global admin no more; and a poll that draws over what is typed.
+// Catches: an admin page that stands for who is no global admin, and the policy they would ask for; a page that stays
+// for who is a global admin no more; a frame drawn again over what somebody typed; and the panel of an environment page
+// left open over an admin page.
 for (const me of [{ adminOf: ["blue"] }, { teams: ["blue"] }]) {
   sp = settingsPage({ teams: [], people: [], "people/decided": [] }, me);
-  sp.page.$("setting").hidden = true; // as index.html has it
   await sp.page.requests();
-  assert.equal(sp.nodes.setting.hidden, true);
+  assert.match(sp.read(await sp.panel()), /Only for admins/, JSON.stringify(me));
   assert(!sp.sent.some(s => s.startsWith("policy")), sp.sent.join());
 }
 const rights = { teams: [teamNow], people: [], "people/decided": [], policy: { ...policyNow } };
 sp = settingsPage(rights);
 await sp.page.requests();
-assert.equal(sp.nodes.setting.hidden, false);
 form = await sp.panel();
-sp.nodes.drawer.dataset.panel = "settings";
+// Catches: no way to the admin pages from the name, or one for who may not have them.
+const person = sp.nodes.who.children[0].children[0]; // #who is drawn by the list of who waits
+person.onclick();
+assert.deepEqual(sp.nodes.who.children[0].children[1].children.map(e => e.textContent), ["Admin", "Sign out"], "the menu under the name");
+assert.equal(sp.nodes.who.children[0].children[1].children[0].href, "#/admin");
+assert.equal(person["aria-expanded"], "true");
+assert.deepEqual(sp.nodes.pages.children.map(e => e.textContent), ["People", "Teams", "Shared infra", "Settings", "Log"], "every page of a global admin, in their order");
+assert.equal(sp.page.nav.hidden, true, "the buttons of the bar go");
+assert.deepEqual([sp.nodes.here.children.map(e => e.textContent), sp.nodes.nshead.children.length, sp.nodes.actions.children.length, "stamp" in sp.nodes.nshead.dataset],
+  [["Admin", "Back to environments"], 0, 0, false], "the head says where you are, and nothing of an environment");
+assert.equal(form.children[0].textContent, "Settings", "the page says which of them it is");
+assert.equal(form.children[0].tag, "h1");
+assert.equal(sp.page.document.title, "Settings - Admin - Ploceus");
+assert.equal(sp.nodes.pages.children.find(e => e["aria-current"] === "page").textContent, "Settings", "the menu says which one is open");
 let drawn = 0;
-sp.nodes.drawer.replaceChildren = () => { drawn++; };
+const frame = sp.nodes.app.replaceChildren; // counting, but still drawing: the page checks what stands there
+sp.nodes.app.replaceChildren = (...all) => { drawn++; frame(...all); };
 sp.type(form, "sleepAfter", "3h");
 sp.page.limitsDialog("blue");
 dlg = sp.nodes.dialog;
@@ -2366,25 +2585,65 @@ sp.type(dlg, "memoryGi", "8");
 rights.people = [{ ...waiter, name: "new" }];
 rights.teams = [{ ...teamNow, limits: {} }];
 await sp.page.requests();
+sp.page.adminPage(); // what a poll draws again
 assert.deepEqual([drawn, sp.field(form, "sleepAfter").value, sp.field(dlg, "memoryGi").value], [0, "3h", "8"]);
+// Catches: the right going, and the page and the menu of the pages going with it.
 rights.people = () => { throw Object.assign(new Error("no"), { status: 403 }); };
 sp.page.state.me = { admin: true, adminOf: [] };
 await sp.page.requests();
-assert.deepEqual([sp.nodes.setting.hidden, sp.nodes.drawer.dataset.panel], [true, undefined]);
-// Catches: the same for who still leads a team.
+sp.page.adminPage();
+assert.equal(drawn, 1, "drawn once more, for the right");
+assert(/Only for admins/.test(sp.read(sp.nodes.app)) && !sp.read(sp.nodes.app).includes("Shared infra"), sp.read(sp.nodes.app));
+// Catches: an address of an admin page that isn't one.
+sp = settingsPage(rights, { admin: true }, "nonsense");
+assert.match(sp.read(await sp.panel()), /This page doesn't exist/);
+// Catches: a panel of an environment page that stays open over an admin page, and an environment that is drawn anew there.
+sp = settingsPage(rights);
+sp.page.$("drawer").dataset.panel = "infra";
+sp.page.$("here").replaceChildren("as it was");
+sp.page.$("nshead").dataset.stamp = "as it was";
+sp.page.$("nshead").replaceChildren("the environment");
+sp.page.adminPage();
+assert.deepEqual([sp.nodes.drawer.dataset.panel, sp.nodes.nshead.children.length, "stamp" in sp.nodes.nshead.dataset], [undefined, 0, false]);
+assert.deepEqual(sp.nodes.here.children.map(e => e.textContent), ["Admin", "Back to environments"], "and the head is drawn anew");
+// Catches: the way to Admin that who leads a team hasn't got, or has although they are nothing at all; and the pages
+// that aren't theirs, of which they see none.
 sp = settingsPage({ teams: [teamNow], people: [], "people/decided": [] }, { adminOf: ["blue"] });
-sp.page.state.notAdmin = true;
-sp.page.$("drawer").dataset.panel = "settings";
-sp.page.$("setting").hidden = false;
 await sp.page.requests();
-assert.deepEqual([sp.nodes.setting.hidden, sp.nodes.drawer.dataset.panel], [true, undefined]);
+assert.match(sp.read(await sp.panel()), /Only for admins/, "the settings of the server are for global admins only");
+assert.deepEqual(sp.nodes.pages.children.map(e => e.textContent), ["People", "Teams", "Log"], "the pages of an admin of a team");
+assert.deepEqual(underTheName(sp), ["Admin", "Sign out"], "Admin for who leads a team");
+sp.page.state.me = {};
+await sp.page.requests(); // the right goes while the page stands
+assert.deepEqual(underTheName(sp), ["Sign out"], "no Admin for who is none at all");
+await sp.panel(); // what the next poll draws
+assert.deepEqual([sp.nodes.pages, sp.read(sp.nodes.app).includes("Teams")], [null, false], "and no page of Admin");
+// Catches: #/admin alone that goes to no page, or to one that who looks may not see.
+sp = settingsPage(rights, { admin: true }, "");
+assert.match(sp.read(await sp.panel()), /People\|Reading the list\.\.\./, "the first page that fits a global admin");
+assert(sp.sent.includes("address #/admin/people"), sp.sent.join());
+sp = settingsPage({ teams: [teamNow], people: [], "people/decided": [] }, { adminOf: ["blue"] }, "");
+await sp.page.requests();
+assert.match(sp.read(await sp.panel()), /People\|You decide who asks for team blue.*\|Waiting\|Nobody is waiting\./);
+assert(!/Everybody else/.test(sp.read(await sp.panel())), "no Everybody else for who decides for their teams only");
+assert(sp.sent.includes("address #/admin/people"), sp.sent.join());
+// Catches: the settings of the server on a laptop, which never had them, and a page that is no admin page at all.
+for (const [cluster, me, part, says, menu] of [[false, { admin: true }, "settings", /Only for admins/, false], [false, { admin: true }, "nonsense", /This page doesn't exist/, false],
+  [false, { adminOf: ["blue"] }, "settings", /Only for admins/, false], [true, { adminOf: ["blue"] }, "", /Reading the list\.\.\./, true],
+  [true, { admin: true }, "nonsense", /This page doesn't exist/, true]]) {
+  sp = settingsPage(rights, me, part);
+  sp.page.state.cluster = cluster;
+  assert.match(sp.read(await sp.panel()), says, part);
+  assert.equal(sp.nodes.pages !== null, menu, "the menu of the pages that are theirs to see");
+  assert(!sp.sent.some(s => s.startsWith("policy") || s.startsWith("shared")), sp.sent.join());
+}
 
 // Catches: no button for the limits of a team, or one for who may not set them.
 for (const [admin, offered] of [[true, true], [false, false]]) {
   const teamsPanel = waitingFor({ admin, adminOf: ["blue"] }, { teams: leading(), "people/decided": [{ ...me_, admin }] });
   await teamsPanel.page.requests();
   const labels = e => [e?.["aria-label"], ...(e?.children || []).flatMap(labels)];
-  assert.equal(vm.runInContext("panels.teams()", teamsPanel.page).flatMap(labels).includes("Limits of blue"), offered);
+  assert.equal(vm.runInContext("teamsPage()", teamsPanel.page).flatMap(labels).includes("Limits of blue"), offered);
 }
 
 }
@@ -2398,9 +2657,12 @@ for (const name of odd) {
   await wp.page.requests();
   assert.equal(isolated(wp.panel(), name), 2, "who waits and everybody else");
   assert(wp.said().includes(`${name}|Account number 666, team blue`), wp.said());
+  // Catches: a notice of the bell that lets the name turn the line around.
+  assert.deepEqual(Array.from(vm.runInContext("notices()", wp.page), n => n.text),
+    [`\u2068${name.replace(/[\u2066-\u2069]/g, "")}\u2069 asks to be let in for team blue`], "what the bell says");
   wp.page.state.envs = [{ name: "old", team: "blue", cantExpire: "it has no record" }, { name: "fine", team: "blue" }, { name: "other", team: "red", cantExpire: "it has no record" }];
-  const teams = vm.runInContext("panels.teams()", wp.page);
-  // Catches: a panel of the teams that says nothing of one that can't expire, or names it under another team.
+  const teams = vm.runInContext("teamsPage()", wp.page);
+  // Catches: a page of teams that says nothing of one that can't expire, or names it under another team.
   const drawnRows = [...wp.page.state.rows].map(([team, at]) => `${team}: ${texts(at).join("|")}`).join();
   assert.equal(drawnRows.match(/can't expire: it has no record/g).length, 1, drawnRows); // there is no team red
   assert.match(drawnRows, /\|old\|[^|]*can't expire: it has no record/);
@@ -2420,28 +2682,30 @@ for (const name of odd) {
   assert.equal(isolated(opened.content, name), 1, "who it is shared with");
 }
 
-// Catches: no "Log" for one kind of admin, a button or a panel that stays for who is none any more, or a poll that asks
+// Catches: no page of the log for one kind of admin, a page that stays for who is none any more, or a poll that asks
 // for the log or draws over what is typed.
 const entry = { at: "2026-01-02T03:04:05Z", who: "<b>x</b>", checked: true, action: "sleep", env: "alpha", team: "blue", what: "web", outcome: "done" };
 let answer = { entries: [entry, { ...entry, who: "old\u202E", checked: false, at: "once" }, { ...entry, who: "", checked: false }] };
 const logAsked = () => wp.sent.filter(s => s.startsWith("audit"));
-const logPage = async me => {
+const logPageFor = async me => {
   const p = waitingFor(me, { teams: leading(), "people/decided": [{ ...me_, admin: !!me.admin }], "audit?": () => answer,
     "audit?environment=alpha&person=a%20%26b&since=7d": () => answer });
+  p.page.route = () => ({ page: "admin", ns: "log" });
   await p.page.requests();
   return p;
 };
-const opened_ = async () => { const panel = vm.runInContext("panels.log()", wp.page); await new Promise(r => setTimeout(r, 0)); return panel; };
+const opened_ = async () => { const page = vm.runInContext("logPage()", wp.page); await new Promise(r => setTimeout(r, 0)); return page; };
 for (const me of [{ admin: true }, { adminOf: ["blue"] }]) {
-  wp = await logPage(me);
-  assert.deepEqual([wp.nodes.logging.hidden, logAsked()], [false, []]);
+  wp = await logPageFor(me);
+  assert.deepEqual([wp.sent.filter(s => s === "teams").length, logAsked()], [1, []], "a poll asks for the teams, never for the log");
 }
-let panel_ = await opened_();
-const [, , filters, found] = panel_, shownLog = () => found.children.flatMap(texts).join("|");
-wp.nodes.drawer = { dataset: { panel: "log" }, replaceChildren: () => assert.fail("a poll draws over the log") };
-wp.page.state.requestsStamp = "";
+wp = await logPageFor({ admin: true });
+let panel_ = await opened_(); // the page of the log, which reads it once
+const [, filters, found] = panel_, shownLog = () => found.children.flatMap(texts).join("|");
+assert.deepEqual(logAsked(), ["audit?"], logAsked().join());
+wp.page.state.requestsStamp = ""; // what a poll asks, with nothing changed about the people
 await wp.page.requests();
-assert.deepEqual(logAsked(), ["audit?"]);
+assert.deepEqual(logAsked(), ["audit?"], "a poll never reads the log again, nor draws over what is typed");
 // Catches: a name read as markup or one that turns the rest around, "(not checked)" at a name that was checked, at none,
 // or missing at one that wasn't, and a time that can't be read shown as "Invalid Date".
 const rows_ = found.children[0].children.map(row => row.children[0]);
@@ -2476,18 +2740,23 @@ await new Promise(r => setTimeout(r, 0));
 late({ entries: [entry] });
 await new Promise(r => setTimeout(r, 0));
 assert.equal(shownLog(), "The log can't be shown: period is such as 8h");
-// Catches: the log of everything left open by who is only an admin of a team now, or closed by every poll of a team admin.
-for (const [first, then_, open] of [[{ admin: true, adminOf: ["blue"] }, { adminOf: ["blue"] }, undefined], [{ adminOf: ["blue"] }, { adminOf: ["blue"] }, "log"]]) {
-  const p = await logPage(first);
-  p.nodes.drawer = { dataset: { panel: "log" } };
+// Catches: the log of everything that stands on the page of who is only an admin of a team now, and one that is drawn
+// anew for their teams.
+for (const [first, then_, times] of [[{ admin: true, adminOf: ["blue"] }, { adminOf: ["blue"] }, 2], [{ adminOf: ["blue"] }, { adminOf: ["blue"] }, 1]]) {
+  const p = await logPageFor(first);
+  await p.page.adminPage(); // the log that stands there
   Object.assign(p.page.state, { me: then_, notAdmin: !then_.admin });
+  p.page.state.requestsStamp = "";
   await p.page.requests();
-  assert.equal(p.nodes.drawer.dataset.panel, open);
+  assert.equal(p.sent.filter(s => s.startsWith("audit")).length, times, p.sent.join());
 }
-wp.nodes.drawer = { dataset: { panel: "log" } };
+const askedBefore = logAsked().length;
 Object.assign(wp.page.state, { me: { teams: ["blue"] }, notAdmin: false });
 await wp.page.requests();
-assert.deepEqual([wp.nodes.logging.hidden, wp.nodes.drawer.dataset.panel], [true, undefined]);
+assert.deepEqual(bellOf(wp), ["no bell", ""], "no bell for who decides nothing");
+wp.page.adminPage(); // what the next poll draws
+assert(wp.drawn().includes("Only for admins"), wp.drawn());
+assert.equal(logAsked().length, askedBefore, "and no log asked for by who may not read one");
 
 // The environments under each team in "Teams", by app.js itself.
 const inTeams = (me, envs, limits = {}) => {
@@ -2495,7 +2764,8 @@ const inTeams = (me, envs, limits = {}) => {
   const answers = { people: [], "people/decided": [{ key: "me", name: "me", number: "1", state: "approved", you: true, ...(me.admin && { admin: true }) }],
     teams: [{ name: "blue", members: [{ key: "me", name: "me", role: "admin" }], limits }, { name: "red", members: [] }], environments: envs, jobs: [] };
   const page = vm.createContext({
-    state: { cluster: true, me, envs }, rule: {}, el: element, document: {}, history: { replaceState() {} }, location: { hash: "" }, localStorage: { getItem: () => null }, fail: () => {}, guarded: f => f,
+    state: { cluster: true, me, envs }, rule: {}, el: element, document: { querySelector: () => nodes.nav ||= { hidden: null }, title: "" }, history: { replaceState() {} }, location: { hash: "" }, localStorage: { getItem: () => null }, fail: () => {}, guarded: f => f,
+    policySettings: () => {}, sharedSettings: () => {},
     button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
     panelHead: title => element("h1", { textContent: title }), closePanel: () => {}, emptyPage: () => {}, last: () => undefined,
     openDialog: ns => opened.push("open " + ns), giveDialog: ns => opened.push("give " + ns),
@@ -2503,9 +2773,9 @@ const inTeams = (me, envs, limits = {}) => {
     api: async path => (sent.push(path), answers[path]),
   });
   vm.runInContext(piece("const later =", "function route(") + piece("function route(", "const go =") + piece("const ending =", "function drawEnding(") +
-    piece("/* Model", "/* Namespace page */") + saying + piece("const environments =", "function formDialog(") + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar'), page);
+    piece("/* Model", "/* Namespace page */") + saying + piece("const environments =", "function formDialog(") + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let menuButton", "function environmentMenu(") + piece("function drawWho(", "function waitingPage(") + piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar') + piece("const environmentBar", "function takeSignIn(") + piece("/* Admin pages", "/* Routing and polling */"), page);
   vm.runInContext(`Date.now = () => ${now}`, page); // the clock of the checks
-  const panel = () => vm.runInContext("panels.teams()", page);
+  const panel = () => vm.runInContext("teamsPage()", page);
   const at = team => page.state.rows.get(team);
   const all = e => [e, ...e.children?.filter(c => c && typeof c === "object").flatMap(all) || []];
   const names = team => all(at(team)).filter(e => e.tag === "b").map(e => e.textContent);
@@ -2570,22 +2840,36 @@ await t.page.requests();
 t.panel();
 assert.deepEqual([...t.page.state.rows.keys()], ["blue"]);
 assert.deepEqual(t.buttons("blue"), ["Take over left"]);
-// Catches: a member who sees the environments of the team in "Teams".
+// Catches: a member who has no page of teams, and no request for the teams that go with it.
 t = inTeams({ teams: ["blue"] }, theList);
 await t.page.requests();
-assert.deepEqual([t.nodes.teaming.hidden, t.sent], [true, []]);
+t.page.adminPage(); // what the address of an admin page draws for them
+assert.deepEqual([t.sent, texts(t.nodes.app).join("|")], [[], "Only for admins|Back to environments"], "no page of teams for a member");
+// Catches: the page of teams that stays for who leads a team no more.
+t = inTeams({ adminOf: ["blue"] }, [environment_("e", {})]);
+t.page.location.hash = "#/admin/teams";
+await t.page.requests();
+await t.page.adminPage();
+assert.deepEqual(t.names("blue"), ["e"], t.read("blue"));
+t.answers.teams = [{ name: "blue", members: [{ key: "me", name: "me", role: "member" }] }];
+await t.page.requests(); // the poll that hears it
+assert(texts(t.nodes.app).join("|").includes("Only for admins"), texts(t.nodes.app).join("|"));
 // Catches: the list that stays as it was after "Take over" or "Give", as the numbers are read before the environments;
 // a poll that draws the panel over a name that is being typed, or rows that are drawn anew although they read the same;
 // and a button that loses the focus, or is left without it when its environment went.
 t = inTeams({ admin: true }, [environment_("e", { goes: inDays(3) })]);
+t.page.location.hash = "#/admin/teams";
 await t.page.requests();
-const shown_first = t.panel(), field_ = shown_first.find(e => e.onsubmit).children[0];
+await t.page.adminPage(); // the page of teams, as the address opens it
+const shown_first = t.nodes.app.children[1], field_ = shown_first.children.find(e => e.onsubmit).children[0];
 field_.value = "half a na";
 const at_ = t.at("blue");
-t.nodes.drawer = { dataset: { panel: "teams" }, focus: () => t.opened.push("focus drawer"), replaceChildren: () => assert.fail("a poll draws the panel over what is typed") };
+const drew = [], frame_ = t.nodes.app.replaceChildren; // counting, but still drawing: the page checks what stands there
+t.nodes.app.replaceChildren = (...all) => { drew.push(all); frame_(...all); };
 const before_rows = at_.children;
 t.answers.environments = [environment_("e", { goes: inDays(3), lastUse: inDays(-2) })];
 await t.page.refresh();
+assert.deepEqual(drew, [], "a poll doesn't draw the page over what is typed");
 assert.equal(at_.children, before_rows);
 const focused = [];
 at_.contains = () => true;
@@ -2596,7 +2880,69 @@ await t.page.refresh();
 assert.deepEqual([t.names("blue"), field_.value, focused], [["e", "new"], "half a na", ["Give e to somebody"]]);
 t.answers.environments = [environment_("new", {})];
 await t.page.refresh();
-assert.deepEqual([t.names("blue"), t.opened], [["new"], ["focus drawer"]]);
+assert.deepEqual([t.names("blue"), t.opened], [["new"], ["focus adminmain"]]);
+// Catches: somebody new who waits, which mustn't empty a name that is being typed, and a team that is new, which is shown.
+const polled = async () => { await t.page.refresh(); await new Promise(r => setTimeout(r, 0)); }; // the poll of the people finishes after the page was drawn
+t.answers.people = [{ key: "gi", name: "gil", number: "22", state: "pending" }];
+await polled();
+assert.deepEqual(drew, [], "somebody new who waits leaves the page where it is");
+t.answers.teams = [...t.answers.teams, { name: "green", members: [] }];
+await polled();
+assert.equal(drew.length, 1, "a team that is new draws the page anew");
+assert(texts(t.nodes.app.children[1]).join("|").includes("green"), texts(t.nodes.app.children[1]).join("|"));
+// Catches: the page of teams opened by address before the first answer about them: the answer draws it, also one that is
+// as an earlier one.
+const early = inTeams({ adminOf: ["blue"] }, [environment_("e", {})]);
+early.page.location.hash = "#/admin/teams";
+await early.page.adminPage(); // nothing was heard from the server yet
+assert.equal(texts(early.nodes.app.children[1]).join("|"), "Teams|Reading the teams...", texts(early.nodes.app.children[1]).join("|"));
+await early.page.requests();
+assert.deepEqual(early.names("blue"), ["e"], early.read("blue"));
+early.page.location.hash = "#/admin/settings"; // away, and back to a page that hasn't read the teams
+await early.page.adminPage();
+early.page.location.hash = "#/admin/teams";
+early.page.state.teams = undefined; // as before the first answer, with the answer of before still in hand
+await early.page.adminPage();
+assert(texts(early.nodes.app).join("|").includes("Reading the teams"), texts(early.nodes.app).join("|"));
+await early.page.requests();
+assert(!texts(early.nodes.app).join("|").includes("Reading the teams"), texts(early.nodes.app).join("|"));
+assert.deepEqual(early.names("blue"), ["e"], early.read("blue"));
+// Catches: an address of an admin page that is sent to an environment instead, and the buttons of the bar left showing there.
+const onAdmin = inTeams({ admin: true }, [environment_("sam-dev", {})]);
+onAdmin.page.last = () => "sam-dev";
+const went = [];
+onAdmin.page.history = { replaceState: (_, __, url) => { went.push(url); onAdmin.page.location.hash = url; } };
+onAdmin.page.location.hash = "#/admin/infra";
+await onAdmin.page.refresh();
+assert.deepEqual(went, [], "no address of an environment");
+assert.equal(onAdmin.nodes.app.className, "admin", "the frame of an admin page");
+assert.deepEqual(onAdmin.nodes.app.children.map(e => e.tag), ["nav", "main"], "the menu of the pages and the page itself");
+assert.deepEqual(onAdmin.nodes.app.children[0].children.map(e => e.textContent), ["People", "Teams", "Shared infra", "Settings", "Log"]);
+assert.equal(onAdmin.nodes.app.children[1].children[0].textContent, "Shared infra", "the page says which of them it is");
+assert.equal(onAdmin.nodes.nav.hidden, true, "the buttons of the bar go");
+assert(onAdmin.sent.includes("environments"), "the poll of the environments went as usual");
+// Catches: an environment page without the buttons of its bar after an admin page.
+onAdmin.page.last = () => undefined;
+onAdmin.page.location.hash = "#/";
+await onAdmin.page.refresh();
+assert.equal(onAdmin.nodes.nav.hidden, false);
+// Catches: the question of a terminal under the bar of Admin.
+onAdmin.page.location.hash = "#/admin/settings";
+await onAdmin.page.refresh();
+assert.deepEqual([onAdmin.nodes.nav.hidden, onAdmin.nodes.here.children.length], [true, 2]);
+onAdmin.page.location.hash = "#/terminal/" + "ABCDEFGH".padEnd(52, "2") + "/4711/laptop";
+await onAdmin.page.refresh();
+assert.deepEqual([onAdmin.nodes.nav.hidden, onAdmin.nodes.here.children.length], [false, 0]);
+// Catches: the name and its menu back on the sign-in page, drawn by a list that was still on its way at "Sign out".
+const slow = inTeams({ admin: true }, []);
+let sendTeams;
+const teamsThen = slow.answers.teams;
+slow.answers.teams = new Promise(r => { sendTeams = r; });
+const asking_ = slow.page.requests();
+slow.page.state.signedOut = true; // as "Sign out" leaves it: nothing in #who, and no stamp of it
+sendTeams(teamsThen);
+await asking_;
+assert.deepEqual(slow.nodes.who?.children || [], []);
 // Catches: a head or an empty environment drawn anew by every poll, as times change all the time, so that an open choice
 // of environments closes by itself.
 const moving = lastUse => ({ name: "a", may: ["own"], lastUse, goes: lastUse, memoryGi: lastUse.length });
@@ -2612,14 +2958,38 @@ rights.drawHead("a");
 rights.detail("a");
 assert.deepEqual([spot.nshead.children === head_, spot.detail.children === empty_], [true, true]);
 
-// Catches: a button of the bar without its panel, or the one for who waits gone.
+// Catches: an environment left with half its head and its buttons when you come back from an admin page.
+rights.route = () => ({ page: "admin", ns: "settings" });
+rights.adminPage();
+assert.deepEqual([spot.nshead.children.length, spot.actions.children.length, "stamp" in spot.nshead.dataset, "stamp" in spot.actions.dataset],
+  [0, 0, false, false], "nothing of the environment is left in the head");
+rights.route = () => ({ key: "" });
+rights.drawHead("a");
+rights.drawActions("a");
+assert(spot.nshead.children.length && spot.actions.children.length, "the whole environment is drawn again: " + [...texts(spot.nshead), ...texts(spot.actions)].join("|"));
+
+// Catches: a button of the bar without its panel, a bell in the bar that nothing draws, and the panel of who waits come back.
 const html = read("../internal/ui/static/index.html");
 const named = [...html.matchAll(/data-panel="(\w+)"/g)].map(m => m[1]);
 assert.deepEqual(named.filter(n => typeof vm.runInContext("panels", model)[n] !== "function"), []);
-assert(named.includes("waiting") && /id="asking"[^>]*data-panel="waiting"/.test(html), html);
-assert(named.indexOf("settings") === named.indexOf("teams") + 1 && /id="setting"[^>]*data-panel="settings"[^>]*hidden/.test(html), html);
-assert(named.includes("teams") && /id="teaming"[^>]*data-panel="teams"[^>]*hidden/.test(html), html);
-assert(named.includes("log") && /id="logging"[^>]*data-panel="log"[^>]*hidden/.test(html), html);
+assert(!named.includes("waiting") && !/id="asking"/.test(html), "who waits is a page of Admin now, and opens no panel");
+const bar_ = html.slice(html.indexOf('<header id="bar">'), html.indexOf("</header>"));
+assert(/<div id="bell"><\/div>/.test(bar_), "the bar has a place for the bell");
+assert(bar_.indexOf('data-panel="help"') < bar_.indexOf('id="bell"') && bar_.indexOf('id="bell"') < bar_.indexOf('id="who"'), "the bell stands between the panels and the name");
+assert(!named.includes("settings") && !/id="setting"/.test(html), "the panel of settings is gone with its button");
+assert(/<div id="here"><\/div>/.test(html), "the bar has a place for where you are");
+// Catches: a name in the middle of a bar without panel buttons, such as that of an admin page.
+assert(read("../internal/ui/static/style.css").includes("#bar nav[hidden]~#who{margin-left:auto}"));
+// Catches: an admin page with no height of its own to scroll in, or a menu of the pages that stands beside the contents
+// where there is no room for it.
+const css = read("../internal/ui/static/style.css");
+assert(/\.page\{height:100%;overflow:auto/.test(css), "the page scrolls by itself");
+assert(/#app\.admin\{display:grid/.test(css) && /\.pages\{/.test(css), "the menu of the pages stands beside them");
+const narrow = css.slice(css.indexOf("@media(max-width:860px)"));
+assert(/#app\.admin\{display:block/.test(narrow) && /\.pages\{display:flex;flex-wrap:wrap/.test(narrow), "under 860px the menu stands above, in a row that wraps");
+// Catches: a button in the bar that opens what is a page of Admin now, and one that is left without its panel.
+assert(!named.includes("teams") && !named.includes("log"), "the teams and the log open no panel");
+assert(!/id="(teaming|logging)"/.test(html), html);
 // Catches: a demo that makes an environment whose name ends another one, or refuses one that only ends like another.
 const make = async (name, body) => (await fetch("/api/environments/" + name, { method: "POST", body: JSON.stringify({ action: "create", ...body }) })).ok;
 assert.deepEqual([await make("dev", { owner: "sam" }), await make("x-sam-dev", { team: "blue" }), await make("samdev", { owner: "sam" }), await make("sam-dev", { owner: "sam" })], [false, false, true, true]);

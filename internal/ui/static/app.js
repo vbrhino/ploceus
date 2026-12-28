@@ -9,7 +9,7 @@ function el(tag, props = {}, ...children) {
   node.append(...children.flat().filter(c => c !== null && c !== undefined && c !== false && c !== ""));
   return node;
 }
-const shapes = { search: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5 21 21", more: "M5 12h.01M12 12h.01M19 12h.01", close: "M6 6l12 12M18 6 6 18" };
+const shapes = { search: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5 21 21", more: "M5 12h.01M12 12h.01M19 12h.01", close: "M6 6l12 12M18 6 6 18", bell: "M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0" };
 function icon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), path = document.createElementNS("http://www.w3.org/2000/svg", "path");
   svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true"); path.setAttribute("d", shapes[name]);
@@ -50,6 +50,10 @@ const guarded = action => async event => {
   fail(null);
   try { await action(event); } catch (e) { $("dialog").close(); $("sheet").close(); fail(e); } finally { if (b) b.disabled = false; }
 };
+// The bar of an environment page: its panel buttons show, and nothing of Admin is left in it. Not to signing in, to waiting, to a page that knows nothing of the server, or to Admin itself.
+const environmentBar = on => { document.querySelector("#bar nav").hidden = !on; $("here").replaceChildren(); };
+// One page at a time in #app; the class is the frame an admin page brings with it.
+const drawPage = (frame, ...all) => { $("app").className = frame; $("app").replaceChildren(...all); };
 
 /* Signing in, on the server. The session is kept here and goes along with every question; there are no cookies. */
 // What comes back from GitHub stands in the address: it is taken out before anything else happens with the page.
@@ -66,11 +70,13 @@ function signedOut(why) {
   turn++; // what is still on its way draws nothing
   closePanel();
   for (const id of ["dialog", "sheet"]) $(id).close();
-  $("menu")?.remove();
-  for (const id of ["nshead", "actions", "who"]) $(id).replaceChildren();
+  closeMenu();
+  for (const id of ["nshead", "actions", "bell", "who"]) $(id).replaceChildren();
+  state.whoStamp = ""; // the name is drawn again for whoever signs in next
+  state.bellStamp = ""; // and the bell for whoever signs in next
   delete $("nshead").dataset.stamp;
   $("stale").hidden = true; // nothing on this page came from a poll
-  document.querySelector("#bar nav").hidden = true;
+  environmentBar(false);
   const said = el("p", { textContent: why, role: "status" });
   const signIn = async () => {
     try {
@@ -81,7 +87,7 @@ function signedOut(why) {
       location.assign(url);
     } catch (e) { said.textContent = e.message; }
   };
-  $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: "Ploceus" }), said,
+  drawPage("", el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: "Ploceus" }), said,
     button("Sign in", "", signIn, { className: "primary" }))));
 }
 // Whether the page may go on. A code without the key of this tab is a link that somebody else made: nothing is sent.
@@ -113,11 +119,7 @@ async function approved() {
   for (;;) {
     try {
       state.me = await api("me");
-      $("who").replaceChildren(el("span", { className: "soft", textContent: state.me.login }), button("Sign out", "", guarded(async () => {
-        await api("signout", {});
-        localStorage.removeItem("session");
-        signedOut("");
-      })));
+      drawWho();
       if (!state.me.state) break;
       waitingPage();
     } catch (e) {
@@ -131,11 +133,49 @@ async function approved() {
     state.waiting = false;
     state.waitingStamp = "";
     state.heard = ""; // what stands here now came from no poll
-    document.querySelector("#bar nav").hidden = false;
-    $("app").replaceChildren();
+    environmentBar(true);
+    drawPage("");
   }
   return true;
 }
+// The name at the right of the bar: one button, and in its menu the way to Admin and the way out.
+function drawWho() {
+  if (state.signedOut) return; // an answer that was still on its way brings no name back to the sign-in page
+  const stamp = JSON.stringify([state.me?.login, adminHere()]);
+  if (state.whoStamp === stamp) return;
+  state.whoStamp = stamp;
+  closeMenu(); // the menu that stood here goes along with the button it stood under
+  const at = button(state.me.login, "", () => toggleMenu(at, ...whoMenu()), { id: "person", "aria-expanded": "false" });
+  $("who").replaceChildren(el("div", { className: "menuwrap" }, at));
+}
+const whoMenu = () => [adminHere() && el("a", { href: "#/admin", textContent: "Admin", onclick: closeMenu }),
+  button("Sign out", "", guarded(async () => {
+    await api("signout", {});
+    localStorage.removeItem("session");
+    signedOut("");
+  }))];
+// What waits for who looks, as the bell sees it: a line of text and where it goes. The next card adds to this one
+// function; the bell and the page it opens read nothing else.
+function notices() {
+  return (state.requests || []).map(p => ({ text: `${named(p.name)} asks to be let in${p.team ? ` for team ${p.team}` : ""}`, href: "#/admin/people" }));
+}
+// The bell in the bar, for who may decide a request: the number that waits beside it, and a menu of the ways to them.
+// It is drawn in place and takes the focus back, so that a poll takes none away, and it decides nothing itself.
+function drawBell() {
+  if (state.signedOut) return; // an answer that was still on its way brings no bell back to the sign-in page
+  const here = adminHere(), list = here ? notices() : [];
+  const stamp = JSON.stringify([here, list]);
+  if (state.bellStamp === stamp) return;
+  state.bellStamp = stamp;
+  const focused = $("bell").contains?.(document.activeElement); // asked first: a link in the menu goes with the menu
+  if (menuButton?.id === "notices") closeMenu(); // the menu that stood here goes along with the button it stood under
+  if (!here) return $("bell").replaceChildren();
+  const at = button("", "bell", () => toggleMenu(at, ...bellMenu(list)), { id: "notices", "aria-label": `Notifications, ${list.length || "none"}`, "aria-expanded": "false" });
+  $("bell").replaceChildren(el("div", { className: "menuwrap" }, at, list.length > 0 && el("span", { className: "count", textContent: String(list.length) })));
+  if (focused) at.focus();
+}
+const bellMenu = list => list.length ? list.map(n => el("a", { href: n.href, className: "notice", textContent: n.text, onclick: closeMenu }))
+  : [el("p", { textContent: "Nothing waits for you." })];
 // Drawn again only when something changed, or the choice of a team closes under somebody's hand.
 function waitingPage() {
   const { login, state: standing, since, team, teams } = state.me;
@@ -161,8 +201,8 @@ function waitingPage() {
   }
   state.waiting = true;
   $("stale").hidden = true; // nothing on this page came from a poll
-  document.querySelector("#bar nav").hidden = true;
-  $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: standing === "waiting" ? "Waiting for approval" : "Not approved" }), el("p", { textContent: text, role: "status" }),
+  environmentBar(false);
+  drawPage("", el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: standing === "waiting" ? "Waiting for approval" : "Not approved" }), el("p", { textContent: text, role: "status" }),
     choice && el("label", {}, "The team you ask for", choice))));
 }
 
@@ -283,7 +323,7 @@ const find = (nodes, key) => nodes.flatMap(n => [n, ...(n.children || [])]).find
 function namespacePage(ns) {
   if (!$("ns") || $("ns").dataset.ns !== ns) {
     state.filter = "";
-    $("app").replaceChildren(el("div", { id: "ns", "data-ns": ns },
+    drawPage("", el("div", { id: "ns", "data-ns": ns },
       el("section", { id: "tree", "aria-label": "Repos and resources" }, searchBox("Filter", q => { state.filter = q; drawTree(ns); }), el("div", { id: "rows" })),
       el("section", { id: "right" }, el("div", { id: "ending", role: "status", hidden: true }), el("div", { id: "wake", role: "status", hidden: true }), el("article", { id: "detail" }))));
     $("nshead").dataset.stamp = "";
@@ -305,7 +345,7 @@ function drawActions(ns) {
   if ($("actions").dataset.stamp === stamp) return;
   $("actions").dataset.stamp = stamp;
   $("actions").replaceChildren(...[opens(ns) && button("Open", "", () => openDialog(ns), { className: "primary" }), deployButton(ns),
-    el("div", { className: "menuwrap" }, button("", "more", () => toggleMenu(ns), { id: "more", "aria-label": "Environment actions", "aria-expanded": "false" }))].filter(Boolean));
+    el("div", { className: "menuwrap" }, button("", "more", () => environmentMenu(ns), { id: "more", "aria-label": "Environment actions", "aria-expanded": "false" }))].filter(Boolean));
 }
 
 /* The ending band warns before an environment is deleted, also when that is not the one on screen. */
@@ -352,7 +392,7 @@ function closedPage(ns, why) {
   if ($("app").firstChild?.getAttribute?.("data-closed") === ns) return;
   $("nshead").replaceChildren(envSelect(ns));
   $("actions").replaceChildren();
-  $("app").replaceChildren(el("main", { className: "page", "data-closed": ns }, el("div", { className: "empty" }, el("h2", { textContent: ns }), el("p", { textContent: why }))));
+  drawPage("", el("main", { className: "page", "data-closed": ns }, el("div", { className: "empty" }, el("h2", { textContent: ns }), el("p", { textContent: why }))));
 }
 
 function drawHead(ns) {
@@ -402,20 +442,34 @@ function drawTree(ns) {
   if (focus) [...$("rows").querySelectorAll(".pick")].find(b => b.dataset.key === focus)?.focus();
 }
 
-function toggleMenu(ns) {
-  const close = () => { $("menu")?.remove(); $("more")?.setAttribute("aria-expanded", "false"); };
-  if ($("menu")) return close();
+/* The menu under a button: the one of an environment, and the one at the name. A click elsewhere and Escape close it. */
+let menuButton = null, menuNode = null; // the button the menu stands under, to give the focus back to it
+function closeMenu() {
+  if (!menuNode) return;
+  menuNode.remove();
+  menuButton.setAttribute("aria-expanded", "false");
+  menuButton = menuNode = null;
+}
+function toggleMenu(at, ...items) {
+  const open = menuButton; // one that was drawn away along with its button counts for nothing
+  closeMenu();
+  if (open === at) return;
+  menuButton = at;
+  menuNode = el("div", { id: "menu" }, ...items);
+  at.setAttribute("aria-expanded", "true");
+  at.after(menuNode);
+  setTimeout(() => document.addEventListener("click", e => { if (!e.target.closest(".menuwrap")) closeMenu(); }, { once: true }));
+}
+function environmentMenu(ns) {
   const info = state.envs.find(e => e.name === ns), asleep = state.view.workloads.some(w => w.asleep);
-  const run = action => guarded(async () => { close(); await act(ns, { action }); await refresh(); });
-  $("more").setAttribute("aria-expanded", "true");
-  const admin = () => [state.cluster && may(ns, "own") && button("Share", "", () => { close(); shareDialog(ns); }), state.cluster && may(ns, "times") && button("Times", "", () => { close(); timesDialog(ns); }), may(ns, "times") && (info.persistent ? button("Stop keeping", "", run("unpersist")) : !info.noKeep && button("Keep forever", "", run("persist"))),
-    givable(ns) && button("Give to somebody", "", () => { close(); giveDialog(ns); }, { className: "danger" }),
-    state.cluster && may(ns, "own") && !info.cleanup && button("Clean up", "", () => { close(); cleanDialog(ns); }, { className: "danger" }),
-    button("New environment", "", () => { close(); newDialog(); }), may(ns, "own") && button("Delete environment", "", () => { close(); deleteDialog(ns); }, { className: "danger" })];
-  $("more").after(el("div", { id: "menu" }, works(ns) && (asleep ? button("Wake", "", run("wake")) : button("Sleep", "", run("sleep"))),
+  const run = action => guarded(async () => { closeMenu(); await act(ns, { action }); await refresh(); });
+  const admin = () => [state.cluster && may(ns, "own") && button("Share", "", () => { closeMenu(); shareDialog(ns); }), state.cluster && may(ns, "times") && button("Times", "", () => { closeMenu(); timesDialog(ns); }), may(ns, "times") && (info.persistent ? button("Stop keeping", "", run("unpersist")) : !info.noKeep && button("Keep forever", "", run("persist"))),
+    givable(ns) && button("Give to somebody", "", () => { closeMenu(); giveDialog(ns); }, { className: "danger" }),
+    state.cluster && may(ns, "own") && !info.cleanup && button("Clean up", "", () => { closeMenu(); cleanDialog(ns); }, { className: "danger" }),
+    button("New environment", "", () => { closeMenu(); newDialog(); }), may(ns, "own") && button("Delete environment", "", () => { closeMenu(); deleteDialog(ns); }, { className: "danger" })];
+  toggleMenu($("more"), works(ns) && (asleep ? button("Wake", "", run("wake")) : button("Sleep", "", run("sleep"))),
     admin(),
-    el("p", { className: "soft", textContent: lifetime(info) })));
-  setTimeout(() => document.addEventListener("click", e => { if (!e.target.closest(".menuwrap")) close(); }, { once: true }));
+    el("p", { className: "soft", textContent: lifetime(info) }));
 }
 
 /* Detail panel */
@@ -733,11 +787,11 @@ async function policySettings(box) {
 
 /* The shared infra, for a global admin: what runs, and the Job that installs or upgrades it. */
 async function sharedSettings(box) {
-  const head = el("h2", { textContent: "Shared infra" }), again = () => sharedSettings(box);
+  const again = () => sharedSettings(box);
   let infra, job;
   try {
     [infra, job] = await Promise.all([api("shared"), api("jobs").then(all => all.findLast(j => j.kind === "shared"))]);
-  } catch (e) { return box.replaceChildren(head, el("p", { className: "why", role: "alert", textContent: `The shared infra can't be shown: ${e.message}` })); }
+  } catch (e) { return box.replaceChildren(el("p", { className: "why", role: "alert", textContent: `The shared infra can't be shown: ${e.message}` })); }
   const version = el("input", { name: "version", autocomplete: "off", placeholder: "the newest" });
   const install = el("form", { className: "values", onsubmit: guarded(async () => {
     const wanted = version.value.trim();
@@ -748,14 +802,14 @@ async function sharedSettings(box) {
     el("p", { textContent: "Helm finishes what it is doing. Before that, nothing changes." }));
   const going = () => job.cancelled ? `Stopping. Cancelled by ${job.cancelledBy}.` : job.waiting ? `It ${job.waiting}.` : `Installing, by ${job.by}.`;
   const output = el("div", {});
-  box.replaceChildren(...[head,
+  box.replaceChildren(...[
     el("p", { textContent: infra.version ? `Version ${infra.version} runs: ${infra.components.join(", ")}.` : "No shared infra is installed." }),
     job?.running ? el("div", {}, el("p", { role: "status", textContent: going() }), !job.cancelled && button("Cancel", "", stop)) : install,
     job?.failed && el("p", { className: "why", role: "alert", textContent: job.cancelled ? `The install was cancelled by ${job.cancelledBy}.` : `The install failed: ${job.reason}` }),
     job && output].filter(Boolean));
   if (!job) return;
-  // One that is drawn again, or a panel that was closed, is followed no more.
-  const live = () => output.isConnected && $("drawer").dataset.panel === "settings";
+  // One that is drawn again, or a page that was left, is followed no more.
+  const live = () => output.isConnected && route().page === "admin" && route().ns === "infra";
   deployLogs(output, "", { name: "", job }, live).then(() => job.running && live() && again()).catch(fail);
 }
 
@@ -1090,81 +1144,6 @@ function showPanel(name) {
 }
 const panelHead = title => el("div", { className: "top" }, el("h1", { textContent: title }), button("", "close", closePanel, { className: "round", "aria-label": "Close" }));
 const panels = {
-  settings() {
-    const body = el("div", {}, el("p", { className: "soft", textContent: "Reading the policy..." })), infra = el("div", {});
-    policySettings(body);
-    sharedSettings(infra);
-    return [panelHead("Settings"), body, infra];
-  },
-  waiting() {
-    const all = isAdmin(), mine = state.me?.adminOf || [];
-    const rows = (state.requests || []).map(p => personRow(p, [`Account number ${p.number}`, p.team && `team ${p.team}`, `asked ${moment(p.since)}`].filter(Boolean).join(", "),
-      button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name, team: p.team }); }), { className: "primary", "aria-label": "Approve " + p.name }),
-      decisionButton("Refuse", p), all && decisionButton("Block", p)));
-    const others = (all && state.others || []).map(p => personRow(p, [p.admin ? "global admin" : p.state, `number ${p.number}`, p.team && `team ${p.team}`, p.state !== "approved" && Date.parse(p.since) && `since ${moment(p.since)}`].filter(Boolean).join(", "),
-      p.state === "refused" && button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name, team: p.team }); }), { "aria-label": "Approve " + p.name }),
-      p.state === "approved" && decisionButton(p.admin ? "Take away global admin" : "Make global admin", p),
-      p.state === "blocked" ? decisionButton("Unblock", p) : !p.you && decisionButton("Block", p)));
-    const who = all ? "Whoever is approved sees the environments of their teams, and changes their own and those shared with them; a team admin changes all of their team."
-      : `You decide who asks for ${mine.length > 1 ? "teams" : "team"} ${mine.join(", ")}; a global admin decides about the rest.`;
-    return [panelHead("Waiting"), el("p", { className: "soft", textContent: who + " A name can look like that of somebody else: check the number." }),
-      all && state.said && toldBox(state.said),
-      all && el("div", { className: "buttons" }, button("Let somebody in", "", addDialog)),
-      rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is waiting." }),
-      others.length && el("h2", { textContent: "Everybody else" }), others.length && el("div", { className: "list" }, others)].filter(Boolean);
-  },
-  teams() {
-    const all = isAdmin(), approved = (state.others || []).filter(p => p.state === "approved");
-    const choice = (label, people) => el("select", { "aria-label": label }, people.map(p => el("option", { value: p.key, textContent: named(p.name, p.number) })));
-    const chosen = select => approved.find(p => p.key === select.value);
-    const name = el("input", { ...rule, placeholder: "name of a new team", "aria-label": "Name of the new team" });
-    const first = choice("First admin of the new team", approved);
-    const change = (team, body) => guarded(async () => { (await changeTeam(team, body))?.(); }); // of oneself, the answer is a dialog
-    const make = guarded(async () => { const p = chosen(first); await changeTeam(name.value, { action: "make", person: p.key, login: p.name }); });
-    state.counts = new Map(); // by team, to draw the numbers again without the panel
-    state.periods = new Map(); // and the limits on memory and time
-    state.rows = new Map(); // and the environments; under "", those of no team
-    const environmentsOf = team => { const at = el("div", {}); state.rows.set(team, at); return at; };
-    const nobody = all && environmentsOf("");
-    const teams = (state.teams || []).flatMap(t => {
-      const count = el("p", {});
-      state.counts.set(t.name, count);
-      drawCount(count, t);
-      const periods = el("div", {});
-      state.periods.set(t.name, periods);
-      drawPeriods(periods, t);
-      const rows = t.members.map(m => el("div", { className: "item" }, el("div", {}, el("b", { dir: "auto", textContent: named(m.name, state.others?.find(p => p.key === m.key)?.number) }), el("span", { textContent: m.blocked ? "blocked, " + m.role : m.role })), el("div", { className: "buttons" },
-        m.blocked ? "" : m.role === "admin" ? button("Make member", "", change(t.name, { action: "member", person: m.key, login: m.name }), { "aria-label": `Make ${m.name} a member of ${t.name}` })
-          : button("Make admin", "", change(t.name, { action: "admin", person: m.key, login: m.name }), { "aria-label": `Make ${m.name} an admin of ${t.name}` }),
-        button("Remove", "", () => dropDialog(t.name, m), { "aria-label": `Remove ${m.name} from ${t.name}` }))));
-      const outside = all ? approved.filter(p => !t.members.some(m => m.key === p.key)) : [];
-      const added = choice("Somebody to add to " + t.name, outside);
-      return [el("h2", { textContent: t.name }),
-        !t.members.some(m => m.role === "admin" && !m.blocked) && el("p", { className: "soft", textContent: "No admin: make somebody one." }),
-        rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is in it." }),
-        count, periods, environmentsOf(t.name),
-        outside.length > 0 && el("div", { className: "buttons" }, added,
-          button("Add as member", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "member", person: p.key, login: p.name }); }), { "aria-label": "Add a member to " + t.name }),
-          button("Add as admin", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "admin", person: p.key, login: p.name }); }), { "aria-label": "Add an admin to " + t.name })),
-        all && el("div", { className: "buttons" }, button("Limits", "", () => limitsDialog(t.name), { "aria-label": "Limits of " + t.name }),
-          button("Remove team", "", () => removalDialog(t.name), { className: "danger", "aria-label": "Remove team " + t.name }))];
-    });
-    drawEnvironments();
-    return [panelHead("Teams"), el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one: only that team sees it, and its owner, the team admins and who it is shared with change it." }),
-      !all && el("p", { className: "soft", textContent: "A global admin adds people and makes teams." }),
-      state.said && toldBox(state.said),
-      all && el("form", { className: "buttons", onsubmit: make }, name, first, el("button", { type: "submit", className: "primary", textContent: "Make team" })),
-      nobody, ...teams].filter(Boolean);
-  },
-  log() {
-    const field = (name, placeholder) => el("input", { name, placeholder, "aria-label": placeholder, autocomplete: "off" });
-    const fields = [field("environment", "environment"), field("person", "name of a person"), field("since", "period, such as 7d")];
-    const found = el("div", {}), read = auditReader(found, fields);
-    read();
-    return [panelHead("Log"), el("p", { className: "soft", textContent: isAdmin() ? "Who asked the server for which change, newest first."
-      : "Who asked the server for which change in your teams, newest first." }),
-      el("form", { className: "buttons", onsubmit: e => { e.preventDefault(); read(); } }, fields, el("button", { type: "submit", textContent: "Show" })), found];
-  },
   catalog() {
     const list = el("div", { className: "list" }), count = el("p", { className: "soft" });
     const draw = q => {
@@ -1231,8 +1210,10 @@ const panels = {
 // their teams only. Who is told that they are neither any more isn't asked about it again.
 const isAdmin = () => !!state.me?.admin && !state.notAdmin;
 const leadsATeam = () => !state.notLead && state.me?.adminOf?.length > 0;
+// Whose the pages of the server itself are: a global admin all of them, an admin of a team those about their teams.
+const adminHere = () => state.cluster && (isAdmin() || leadsATeam());
 async function requests() {
-  if (!state.cluster) return;
+  if (!state.cluster || state.signedOut) return;
   const admin = isAdmin();
   if (!admin && !leadsATeam()) return noRequests();
   let list, others, teams;
@@ -1246,6 +1227,7 @@ async function requests() {
     state.notAdmin = true; // they were one when they signed in
     return requests();
   }
+  if (state.signedOut) return; // signed out while this was asked: nothing is drawn over the page that asks to sign in
   // Who is a global admin no more but still an admin of a team is refused nothing: only their own row tells.
   if (admin && others.some(p => p.you && !p.admin)) {
     state.me = await api("me");
@@ -1259,25 +1241,26 @@ async function requests() {
     if (!leadsATeam()) return noRequests();
     teams = teams.filter(t => state.me.adminOf.includes(t.name)); // also a member of others, which aren't theirs to change
   }
-  $("asking").hidden = $("teaming").hidden = $("logging").hidden = false;
-  $("setting").hidden = !admin;
-  if (!admin && $("drawer").dataset.panel === "settings") closePanel();
-  // The log that is open is that of everything: who is admin of a team now opens theirs.
-  if (!admin && state.ledAll && $("drawer").dataset.panel === "log") closePanel();
+  drawWho(); // "Admin" stands in the menu only while the right does
+  // The log that stands there is that of everything: who leads a team now reads that of their teams, so the page goes.
+  if (!admin && state.ledAll && route().page === "admin" && route().ns === "log") redrawAdmin();
   state.ledAll = admin;
-  $("asking").textContent = list.length ? `Waiting (${list.length})` : "Waiting";
   // The numbers are drawn in place and stay out of the stamps: a redraw would empty a name that is being typed.
   const still = teams.map(({ environments, limits, standard, ...team }) => team);
   state.teams = teams;
   for (const t of teams) if (state.counts?.has(t.name)) { drawCount(state.counts.get(t.name), t); drawPeriods(state.periods.get(t.name), t); }
   drawEnvironments();
   const stamp = JSON.stringify([list, others, still, state.said, admin, state.me.adminOf]);
-  if (stamp === state.requestsStamp) return;
-  Object.assign(state, { requests: list, others, requestsStamp: stamp });
   // The teams only for what they show: somebody new who waits mustn't empty a name that is being typed.
-  const shown = JSON.stringify([others, still, state.said]), open = $("drawer").dataset.panel;
-  if (open === "waiting" || open === "teams" && shown !== state.teamsStamp) $("drawer").replaceChildren(...panels[open]());
+  const shown = JSON.stringify([others, still, state.said]);
+  if (stamp !== state.requestsStamp) {
+    Object.assign(state, { requests: list, others, requestsStamp: stamp });
+    if (route().page === "admin" && route().ns === "people") redrawAdmin(); // the page of People goes with the list
+  }
+  // The page of teams goes with them; one that still reads them goes with the first answer, also one as an earlier one.
+  if (route().page === "admin" && route().ns === "teams" && shown !== state.teamsStamp) redrawAdmin();
   state.teamsStamp = shown;
+  drawBell();
 }
 // How many environments a team has, and of how many it may. A lower limit than it has takes none away.
 function drawCount(at, { environments: has, limits = {} }) {
@@ -1339,12 +1322,13 @@ function drawEnvironments() {
     at.drawn = stamp;
     const focus = at.contains?.(document.activeElement) && document.activeElement.getAttribute("aria-label");
     at.replaceChildren(...parts);
-    if (focus) ([...at.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === focus) || $("drawer")).focus();
+    if (focus) ([...at.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === focus) || $("adminmain"))?.focus();
   });
 }
 function noRequests() {
-  $("asking").hidden = $("teaming").hidden = $("setting").hidden = $("logging").hidden = true;
-  if (["waiting", "teams", "settings", "log"].includes($("drawer").dataset.panel)) closePanel();
+  drawWho();
+  drawBell();
+  if (route().page === "admin") adminPage(); // the pages of Admin go with the right that opened them
 }
 // Reads the log into found, by what the filters say now. Only the answer to the last question is shown.
 function auditReader(found, fields) {
@@ -1520,8 +1504,128 @@ function addedText({ result, role }, who, team) {
   return role ? `${first} In team ${team}: ${role}.` : first;
 }
 function emptyPage() {
-  $("app").replaceChildren(el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: "No environments yet" }),
+  drawPage("", el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: "No environments yet" }),
     el("p", { textContent: "An environment is your own place to run repos together." }), button("New environment", "", newDialog, { className: "primary" }))));
+}
+
+/* Admin pages. The frame stands until the address or the right changes; a poll never draws over what somebody typed. */
+// Who waits, and everybody else who is known: for a global admin all of them, for an admin of a team only who asks for
+// one of their teams. What a decision didn't reach stands here until the next one.
+function peoplePage() {
+  // Opened by address before the first answer about who waits: the answer draws it, also one that is as an earlier one.
+  if (!state.requests) { state.requestsStamp = ""; return [el("p", { className: "soft", textContent: "Reading the list..." })]; }
+  const all = isAdmin(), mine = state.me?.adminOf || [];
+  const rows = (state.requests || []).map(p => personRow(p, [`Account number ${p.number}`, p.team && `team ${p.team}`, `asked ${moment(p.since)}`].filter(Boolean).join(", "),
+    button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name, team: p.team }); }), { className: "primary", "aria-label": "Approve " + p.name }),
+    decisionButton("Refuse", p), all && decisionButton("Block", p)));
+  const others = (all && state.others || []).map(p => personRow(p, [p.admin ? "global admin" : p.state, `number ${p.number}`, p.team && `team ${p.team}`, p.state !== "approved" && Date.parse(p.since) && `since ${moment(p.since)}`].filter(Boolean).join(", "),
+    p.state === "refused" && button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name, team: p.team }); }), { "aria-label": "Approve " + p.name }),
+    p.state === "approved" && decisionButton(p.admin ? "Take away global admin" : "Make global admin", p),
+    p.state === "blocked" ? decisionButton("Unblock", p) : !p.you && decisionButton("Block", p)));
+  const who = all ? "Whoever is approved sees the environments of their teams, and changes their own and those shared with them; a team admin changes all of their team."
+    : `You decide who asks for ${mine.length > 1 ? "teams" : "team"} ${mine.join(", ")}; a global admin decides about the rest.`;
+  return [el("p", { className: "soft", textContent: who + " A name can look like that of somebody else: check the number." }),
+    all && state.said && toldBox(state.said),
+    all && el("div", { className: "buttons" }, button("Let somebody in", "", addDialog)),
+    el("h2", { textContent: "Waiting" }),
+    rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is waiting." }),
+    others.length && el("h2", { textContent: "Everybody else" }), others.length && el("div", { className: "list" }, others)].filter(Boolean);
+}
+// The teams with their people, numbers, limits and environments. Numbers, limits and environments are drawn in place,
+// so a name that is being typed stays.
+function teamsPage() {
+  // Opened by address before the first answer about the teams: the answer draws it, also one that is as an earlier one.
+  if (!state.teams) { state.teamsStamp = ""; return [el("p", { className: "soft", textContent: "Reading the teams..." })]; }
+  const all = isAdmin(), approved = (state.others || []).filter(p => p.state === "approved");
+  const choice = (label, people) => el("select", { "aria-label": label }, people.map(p => el("option", { value: p.key, textContent: named(p.name, p.number) })));
+  const chosen = select => approved.find(p => p.key === select.value);
+  const name = el("input", { ...rule, placeholder: "name of a new team", "aria-label": "Name of the new team" });
+  const first = choice("First admin of the new team", approved);
+  const change = (team, body) => guarded(async () => { (await changeTeam(team, body))?.(); }); // of oneself, the answer is a dialog
+  const make = guarded(async () => { const p = chosen(first); await changeTeam(name.value, { action: "make", person: p.key, login: p.name }); });
+  state.counts = new Map(); // by team, to draw the numbers again without the page
+  state.periods = new Map(); // and the limits on memory and time
+  state.rows = new Map(); // and the environments; under "", those of no team
+  const environmentsOf = team => { const at = el("div", {}); state.rows.set(team, at); return at; };
+  const nobody = all && environmentsOf("");
+  const teams = (state.teams || []).flatMap(t => {
+    const count = el("p", {});
+    state.counts.set(t.name, count);
+    drawCount(count, t);
+    const periods = el("div", {});
+    state.periods.set(t.name, periods);
+    drawPeriods(periods, t);
+    const rows = t.members.map(m => el("div", { className: "item" }, el("div", {}, el("b", { dir: "auto", textContent: named(m.name, state.others?.find(p => p.key === m.key)?.number) }), el("span", { textContent: m.blocked ? "blocked, " + m.role : m.role })), el("div", { className: "buttons" },
+      m.blocked ? "" : m.role === "admin" ? button("Make member", "", change(t.name, { action: "member", person: m.key, login: m.name }), { "aria-label": `Make ${m.name} a member of ${t.name}` })
+        : button("Make admin", "", change(t.name, { action: "admin", person: m.key, login: m.name }), { "aria-label": `Make ${m.name} an admin of ${t.name}` }),
+      button("Remove", "", () => dropDialog(t.name, m), { "aria-label": `Remove ${m.name} from ${t.name}` }))));
+    const outside = all ? approved.filter(p => !t.members.some(m => m.key === p.key)) : [];
+    const added = choice("Somebody to add to " + t.name, outside);
+    return [el("h2", { textContent: t.name }),
+      !t.members.some(m => m.role === "admin" && !m.blocked) && el("p", { className: "soft", textContent: "No admin: make somebody one." }),
+      rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is in it." }),
+      count, periods, environmentsOf(t.name),
+      outside.length > 0 && el("div", { className: "buttons" }, added,
+        button("Add as member", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "member", person: p.key, login: p.name }); }), { "aria-label": "Add a member to " + t.name }),
+        button("Add as admin", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "admin", person: p.key, login: p.name }); }), { "aria-label": "Add an admin to " + t.name })),
+      all && el("div", { className: "buttons" }, button("Limits", "", () => limitsDialog(t.name), { "aria-label": "Limits of " + t.name }),
+        button("Remove team", "", () => removalDialog(t.name), { className: "danger", "aria-label": "Remove team " + t.name }))];
+  });
+  drawEnvironments();
+  return [el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one: only that team sees it, and its owner, the team admins and who it is shared with change it." }),
+    !all && el("p", { className: "soft", textContent: "A global admin adds people and makes teams." }),
+    state.said && toldBox(state.said),
+    all && el("form", { className: "buttons", onsubmit: make }, name, first, el("button", { type: "submit", className: "primary", textContent: "Make team" })),
+    nobody, ...teams].filter(Boolean);
+}
+// Who asked the server for which change. Read once for the filters that stand, never by a poll.
+function logPage() {
+  const field = (name, placeholder) => el("input", { name, placeholder, "aria-label": placeholder, autocomplete: "off" });
+  const fields = [field("environment", "environment"), field("person", "name of a person"), field("since", "period, such as 7d")];
+  const found = el("div", {}), read = auditReader(found, fields);
+  read();
+  return [el("p", { className: "soft", textContent: isAdmin() ? "Who asked the server for which change, newest first."
+    : "Who asked the server for which change in your teams, newest first." }),
+    el("form", { className: "buttons", onsubmit: e => { e.preventDefault(); read(); } }, fields, el("button", { type: "submit", textContent: "Show" })), found];
+}
+const adminPages = {
+  people: { title: "People", may: adminHere, nodes: peoplePage },
+  teams: { title: "Teams", may: adminHere, nodes: teamsPage },
+  infra: { title: "Shared infra", may: () => state.cluster && isAdmin(), nodes: () => { const at = el("div", {}); sharedSettings(at); return [at]; } },
+  settings: { title: "Settings", may: () => state.cluster && isAdmin(), nodes: () => { const at = el("div", {}); policySettings(at); return [at]; } },
+  log: { title: "Log", may: adminHere, nodes: logPage },
+};
+let adminShown = null; // what stands there: the part, the pages that are theirs to see, and the node that was drawn
+// What stands there is drawn of what was known before; after the right or the teams changed under it, it goes anew.
+// The page that is drawn anew stays where it was read to.
+const redrawAdmin = () => {
+  const top = $("adminmain")?.scrollTop;
+  adminShown = null;
+  adminPage();
+  if (top && $("adminmain")) $("adminmain").scrollTop = top;
+};
+function adminPage() {
+  const seen = Object.keys(adminPages).filter(name => adminPages[name].may());
+  let part = route().ns;
+  if (!part && seen.length) { part = seen[0]; history.replaceState(null, "", "#/admin/" + part); } // #/admin alone goes to the first page that fits
+  // An address without a part asks for the first page, also for who may see none of them.
+  const asked = part || Object.keys(adminPages)[0];
+  const page = Object.hasOwn(adminPages, asked) ? adminPages[asked] : null, right = seen.join();
+  if (adminShown && adminShown.at === (part || "") && adminShown.right === right && $("app").children[0] === adminShown.node) return;
+  environmentBar(false);
+  closePanel();
+  for (const id of ["nshead", "actions"]) { $(id).replaceChildren(); delete $(id).dataset.stamp; } // the environment is drawn anew when you go back
+  $("here").replaceChildren(el("b", { textContent: "Admin" }), el("a", { href: "#/", textContent: "Back to environments" }));
+  const may = !!page && page.may();
+  // The page takes the focus back when a button under it goes away; see drawEnvironments.
+  const main = may ? el("main", { className: "page admin", id: "adminmain", tabIndex: -1 }, el("h1", { textContent: page.title }), ...page.nodes())
+    : el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: page ? "Only for admins" : "This page doesn't exist" }),
+      el("a", { href: "#/", textContent: "Back to environments" })));
+  const pages = el("nav", { className: "pages", "aria-label": "Admin" },
+    seen.map(name => el("a", { href: "#/admin/" + name, textContent: adminPages[name].title, ...(name === part && { "aria-current": "page" }) })));
+  drawPage(seen.length ? "admin" : "", ...(seen.length ? [pages, main] : [main]));
+  adminShown = { at: part || "", right, node: seen.length ? pages : main };
+  document.title = (may ? `${page.title} - Admin` : "Admin") + " - Ploceus";
 }
 
 /* `ploceus login` asks through the address of this page whether a terminal may act for you. */
@@ -1546,7 +1650,8 @@ function terminalQuestion() {
   const node = el("main", { className: "page" }, el("div", { className: "empty" },
     valid ? question() : el("p", { textContent: "This isn't an address of ploceus login." })));
   for (const id of ["nshead", "actions"]) { $(id).replaceChildren(); delete $(id).dataset.stamp; }
-  $("app").replaceChildren(node);
+  environmentBar(true);
+  drawPage("", node);
   state.question = { at: location.hash, node };
   document.title = "ploceus login - Ploceus";
 }
@@ -1569,10 +1674,16 @@ async function refresh() {
   if (mine !== turn) return;
   Object.assign(state, { envs, jobs });
   drawEnvironments();
+  if (page === "admin") {
+    drawnPage = page; // the ordinary page is drawn anew afterwards
+    adminPage();
+    return fresh();
+  }
   if (page !== "ns" || !envs.some(e => e.name === ns)) {
     if (last()) { history.replaceState(null, "", "#/ns/" + encodeURIComponent(last())); return refresh(); }
     history.replaceState(null, "", "#/");
   }
+  environmentBar(true);
   const at = route();
   if (at.page === "ns") {
     let view;
@@ -1593,7 +1704,11 @@ async function refresh() {
 
 for (const b of document.querySelectorAll("#bar [data-panel]")) b.onclick = () => openPanel(b.dataset.panel);
 $("scrim").onclick = closePanel;
-document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("dialog").open && !$("sheet").open) closePanel(); });
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if ($("menu")) { const back = menuButton; closeMenu(); back.focus(); return; }
+  if (!$("dialog").open && !$("sheet").open) closePanel();
+});
 window.onhashchange = () => { if (route().page === "ns" && state.view && $("ns")?.dataset.ns === route().ns) { drawTree(route().ns); detail(route().ns); } refresh().catch(fail); };
 // The page of a server that doesn't answer, and "Try again". It stands where nothing was drawn, and the first answer draws over it.
 function noServer(why) {
@@ -1606,7 +1721,7 @@ function noServer(why) {
     el("h2", { textContent: "The server doesn't answer" }), said,
     button("Try again", "", guarded(() => start()), { className: "primary" })));
   state.noAnswer = { page, said };
-  $("app").replaceChildren(page);
+  drawPage("", page);
 }
 // A poll that fails leaves what stands there and says in the bar how old it is; with nothing heard yet, it says that instead.
 function stale(error) {
@@ -1621,7 +1736,7 @@ const poll = () => refresh().catch(e => {
   fail(e);
   if (state.nowhere) return; // asked before "Try again": the page is that of "place" now
   if (!e.status || e.status >= 500) stale(e);
-  else if (unanswered()) $("app").replaceChildren(); // it answers after all
+  else if (unanswered()) drawPage(""); // it answers after all
 });
 async function start() {
   state.starting = true; // signing in takes a while: a poll meanwhile would ask without a session
@@ -1636,11 +1751,11 @@ async function start() {
       state.heard = "";
       $("stale").hidden = true;
       closePanel();
-      document.querySelector("#bar nav").hidden = true;
+      environmentBar(false);
       noServer(e.message);
       return;
     }
-    if (state.nowhere) document.querySelector("#bar nav").hidden = false; // the pages to sign in and to wait hide them again by themselves
+    if (state.nowhere) environmentBar(true); // the pages to sign in and to wait hide them again by themselves
     state.nowhere = false;
     Object.assign(state, { cluster: place.cluster, noDeploys: !place.deploys });
     if (state.cluster && !await signedIn()) return;
