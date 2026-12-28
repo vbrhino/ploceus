@@ -1,8 +1,12 @@
 package catalog
 
 import (
+	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 // Catches: an entry that reaches another key or a local file, a password that the page shows, or a good entry refused.
@@ -35,6 +39,75 @@ func TestCatalogEntries(t *testing.T) {
 	open.Repository, open.Insecure = "http://git.example/shop", true
 	if err := open.Problem(); err != nil {
 		t.Error(err)
+	}
+}
+
+// Catches: a credential that names a Secret that something else put beside the repository, and a good one refused.
+func TestCredentialOfAnEntry(t *testing.T) {
+	entry := func(credential string) Entry {
+		return Entry{Name: "shop", Repository: "https://git.example/shop", Credential: credential, Teams: []string{"blue"}}
+	}
+	for _, credential := range []string{"git-shop", "git-9", "git-a-b", "git-" + strings.Repeat("x", 52)} {
+		if err := entry(credential).Problem(); err != nil {
+			t.Errorf("%s: %v", credential, err)
+		}
+	}
+	for _, credential := range []string{"git-", "git--x", "git-shop-", "Git-shop", "git-shop.key", "xgit-shop", "git-" + strings.Repeat("x", 53)} {
+		if err := entry(credential).Problem(); err == nil {
+			t.Errorf("%q: nothing is said about it", credential)
+		}
+	}
+}
+
+// Catches: an entry with a typo half-read, so that a page links to a repository that was never read as a whole.
+func TestAnEntryWithATypoIsNotHalfRead(t *testing.T) {
+	e := read("shop", "repository: https://git.example/shop\ncolour: blue\n")
+	if e.Link() != "" {
+		t.Errorf("a page would link to %q", e.Link())
+	}
+	if err := e.Problem(); err == nil || !strings.Contains(err.Error(), "can't be read") {
+		t.Error(err)
+	}
+}
+
+// Catches: the catalog read from another namespace, an error of the API server taken for no catalog, a list that comes
+// in another order to every reader.
+func TestReadingTheCatalog(t *testing.T) {
+	// fake puts a kubectl on the PATH that logs what it was asked and runs the body given.
+	fake := func(body string) (kube.Cluster, func() string) {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(dir+"/kubectl", []byte("#!/bin/sh\necho \"$*\" >> "+dir+"/calls\n"+body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir)
+		t.Setenv("KUBERNETES_SERVICE_HOST", "")
+		return kube.Cluster{}, func() string { b, _ := os.ReadFile(dir + "/calls"); return string(b) }
+	}
+	k, calls := fake("printf '%s' " +
+		`'` + `{"data":{"beta":"repository: https://git.example/beta\nteams: [blue]","alpha":"repository: https://git.example/alpha\nteams: [blue]"}}` + `'`)
+	entries, err := Read(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name)
+	}
+	if !slices.Equal(names, []string{"alpha", "beta"}) {
+		t.Error(names)
+	}
+	if said := calls(); !strings.Contains(said, "-n ploceus-system get -o json configmap ploceus-catalog") {
+		t.Error(said)
+	}
+	// No catalog is no error; the API server refusing one is.
+	k, _ = fake("echo 'Error from server (NotFound): configmaps \"ploceus-catalog\" not found' >&2; exit 1")
+	if entries, err := Read(k); err != nil || len(entries) != 0 {
+		t.Error(err, entries)
+	}
+	k, _ = fake("echo 'Error from server (Forbidden): no right to read configmaps' >&2; exit 1")
+	if entries, err := Read(k); err == nil {
+		t.Error(err, entries)
 	}
 }
 

@@ -520,7 +520,10 @@ Y
   cause lacking missing_infra "infra that doesn't exist"
   cause no-image image "a wrong image"
   cause full no_room "a full node"
-  cause crash crash "a crash"
+  # the cause can show before the line does: ask until one answer has both
+  local crashed='.problems[]|select(.of=="crash")'
+  until_call "$crashed"'|"\(.cause) \(.log.outside_text|tostring|test("fatal: no table orders"))"' "crash true" explain namespace "$ns"
+  is "explain names a crash" "$(get "$crashed|.cause")" crash
   is "with the line that tells, in a limited size" "$(get '.problems[]|select(.of=="crash").log.outside_text' | grep -c 'fatal: no table orders') $([ ${#A} -le 12000 ] && echo ok)" "1 ok"
   is "a log can't leave its field" "$(get 'del(.. | .outside_text?) | tojson' | grep -c 'fatal\|outside_text')" 0
   call explain namespace "$ns" workload hello

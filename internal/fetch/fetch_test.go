@@ -533,3 +533,108 @@ func TestFetchDoesNotRepeatASlowTry(t *testing.T) {
 		t.Errorf("%d tries, err %v", fetches(), err)
 	}
 }
+
+// Catches: a branch of three letters read as a commit number cut short, a commit number of the longer kind read as a
+// branch, a name that is none, an address that is not one address.
+func TestARequestIsReadRight(t *testing.T) {
+	files(t)
+	repo, _ := repository(t, "one")
+	f := folders(t)
+	for ref, want := range map[string]string{
+		"abc":                   "branch abc doesn't exist",
+		strings.Repeat("0", 64): "commit not found, or the server doesn't give single commits",
+	} {
+		if err := f.Run(context.Background(), io.Discard, Request{Name: "shop", Address: "file://" + repo, Ref: ref}); errorText(err) != want {
+			t.Errorf("%s: %v", ref, err)
+		}
+	}
+	if err := f.Run(context.Background(), io.Discard, Request{Name: "Shop/x", Address: "file://" + repo, Ref: "main"}); errorText(err) != "that is no name of a repository" {
+		t.Errorf("a name that is none: %v", err)
+	}
+	for _, address := range []string{"https://-shop.example/x", "https://shop.example/a\u0080b", "https://shop.example/a b"} {
+		if err := CheckAddress(address, true); err == nil {
+			t.Errorf("%q: nothing against it", address)
+		}
+	}
+	if err := CheckAddress("https://shop.example/x", false); err != nil {
+		t.Errorf("a right address: %v", err)
+	}
+}
+
+// Catches: a guard of the command of git that goes away quietly: the whole history, a tag, a hook, a submodule, a
+// repository of the wrong shape, an address that reads as an option, a helper of the machine, another protocol, or a
+// server that stalls.
+func TestGitIsAskedWithItsGuards(t *testing.T) {
+	files(t)
+	repo, _ := repository(t, "one")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write(t, dir+"/git", "#!/bin/sh\necho \"$*\" >> '"+dir+"/calls'\nexec '"+git+"' \"$@\"\n", 0o700)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	if err := folders(t).Run(context.Background(), io.Discard, Request{Name: "shop", Address: "file://" + repo, Ref: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	asked := read(dir + "/calls")
+	for _, want := range []string{"--template=", "--depth 1", "--no-tags", "--no-recurse-submodules", "core.hooksPath=/dev/null", "FETCH_HEAD^{commit}", "--verify", "--force", "-- file://" + repo, "-- .",
+		"credential.helper= -c", "protocol.allow=never", "http.lowSpeedLimit=1000", "http.lowSpeedTime=60", "ls-tree -r -z --full-tree "} {
+		if !strings.Contains(asked, want) {
+			t.Errorf("git was never asked %q:\n%s", want, asked)
+		}
+	}
+}
+
+// Catches: a setting of the machine or of the pod that reaches git: a global configuration, a system one, a question
+// git would ask on the terminal.
+func TestGitReadsNoSettingOfTheMachine(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir+"/git", "#!/bin/sh\nenv | grep -E '^(GIT_|HOME=)' >> '"+dir+"/env'\nexit 1\n", 0o700)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("GIT_CONFIG_GLOBAL", dir+"/hostile")
+	t.Setenv("GIT_SSH_COMMAND", "hostile") // one that the code doesn't set over
+	if err := folders(t).Run(context.Background(), io.Discard, Request{Name: "shop", Address: "https://git.example/team/shop", Ref: "main"}); err == nil {
+		t.Fatal("nothing against a git that fails")
+	}
+	env := read(dir + "/env")
+	for _, want := range []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "HOME=/tmp"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("git was started without %q:\n%s", want, env)
+		}
+	}
+	if strings.Contains(env, "hostile") {
+		t.Errorf("the setting of the machine came through:\n%s", env)
+	}
+}
+
+// Catches: a key of more than one line, a key given when git asked something else, a key of nothing, a line ending
+// left in the key.
+func TestTheCredentialHelperAnswersGit(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir+"/token", "s3cret\r\n", 0o600)
+	var out strings.Builder
+	if err := Credential(&out, dir, "get"); err != nil || out.String() != "username=x-access-token\npassword=s3cret\n" {
+		t.Errorf("err %v, answer %q", err, out.String())
+	}
+	write(t, dir+"/username", "bot\n", 0o600)
+	out.Reset()
+	if err := Credential(&out, dir, "get"); err != nil || out.String() != "username=bot\npassword=s3cret\n" {
+		t.Errorf("with a name: err %v, answer %q", err, out.String())
+	}
+	write(t, dir+"/token", "one\ntwo\n", 0o600)
+	out.Reset()
+	if err := Credential(&out, dir, "get"); err == nil || out.Len() > 0 {
+		t.Errorf("a key of two lines: err %v, answer %q", err, out.String())
+	}
+	for _, action := range []string{"store", "erase"} {
+		out.Reset()
+		if err := Credential(&out, dir, action); err != nil || out.Len() > 0 {
+			t.Errorf("%s: err %v, answer %q", action, err, out.String())
+		}
+	}
+	out.Reset()
+	if err := Credential(&out, t.TempDir(), "get"); err != nil || out.Len() > 0 {
+		t.Errorf("without a key: err %v, answer %q", err, out.String())
+	}
+}

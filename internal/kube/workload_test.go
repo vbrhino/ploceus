@@ -56,3 +56,36 @@ esac`
 		}
 	}
 }
+
+// Catches: an empty or blank log of the run before taken for the answer, so that a crash shows no log, and the log of now
+// shown instead of the one that tells why the container ended.
+func TestCrashLogSkipsAnEmptyRunBefore(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+  *jsonpath=*server*) printf https://127.0.0.1:1;;
+  *" logs empty "*--previous*) ;;
+  *" logs blank "*--previous*) printf ' \n\t\n';;
+  *" logs both "*--previous*) echo before;;
+  *" logs none "*) ;;
+  *" logs "*) echo now;;
+esac`
+	const none = "#!/bin/sh\nexit 1\n" // nothing is started for real
+	for name, text := range map[string]string{"kubectl": script, "helm": none, "docker": none, "alpha.yaml": ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("PLOCEUS_HOME", dir)
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	k, err := kube.Developer("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for pod, want := range map[string]string{"empty": "now\n", "blank": "now\n", "both": "before\n", "none": ""} {
+		if got := k.CrashLog(pod, "c"); got != want {
+			t.Errorf("%s: %q, want %q", pod, got, want)
+		}
+	}
+}

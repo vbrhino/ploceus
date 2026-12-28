@@ -525,6 +525,10 @@ type step struct {
 // typed is what a terminal shows of sign-in.sh, and at its end the status and whether the terminal echoes again.
 func typed(t *testing.T, dir string, steps ...step) string {
 	t.Helper()
+	// A sandbox can refuse every terminal. CI never passes over this.
+	if exec.Command("python3", "-I", "-c", "import pty; pty.openpty()").Run() != nil && os.Getenv("CI") == "" {
+		t.Skip("no terminal can be opened here")
+	}
 	var list [][]any
 	for _, s := range steps {
 		list = append(list, []any{s.words, s.typed, s.hidden})
