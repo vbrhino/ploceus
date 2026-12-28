@@ -154,28 +154,46 @@ const whoMenu = () => [adminHere() && el("a", { href: "#/admin", textContent: "A
     localStorage.removeItem("session");
     signedOut("");
   }))];
-// What waits for who looks, as the bell sees it: a line of text and where it goes. The next card adds to this one
-// function; the bell and the page it opens read nothing else.
+// Whether a name that the server gives is who looks here. The page knows no key of a person, so this decides only what
+// the bell shows, never a right. A Job names who started it by their login; the name on an environment is that login as
+// the server writes it for a label: in lower case, what isn't a letter or a digit a hyphen, at most 40 of them.
+const asLabel = login => login.toLowerCase().replace(/[^a-z0-9]/g, "-").slice(0, 40).replace(/^-+|-+$/g, "");
+const ownLogin = login => !!login && !!state.me?.login && login.toLowerCase() === state.me.login.toLowerCase();
+const ownName = name => !!name && !!state.me?.login && asLabel(name) === asLabel(state.me.login);
+const toNs = ns => "#/ns/" + encodeURIComponent(ns); // the way to an environment, as "go" writes it
+// What waits for who looks, as the bell sees it: a line of text and where it goes. The bell and the page it opens read
+// nothing else: only what the page already has, so the bell asks nothing by itself and keeps nothing. A deploy started
+// on a laptop is not among the Jobs, so its line stays until a deploy goes from this page or the Job is gone.
 function notices() {
-  return (state.requests || []).map(p => ({ text: `${named(p.name)} asks to be let in${p.team ? ` for team ${p.team}` : ""}`, href: "#/admin/people" }));
+  const asks = adminHere() ? (state.requests || []).map(p => ({ text: `${named(p.name)} asks to be let in${p.team ? ` for team ${p.team}` : ""}`, href: "#/admin/people" })) : [];
+  const ends = state.envs.filter(e => e.deleteAt && ownName(e.owner)).map(e => ({ text: `${named(e.name)} will be deleted ${ending(e)}`, href: toNs(e.name) }));
+  const latest = new Map(); // the newest Job of every repository in every environment, as the page reads them: old first
+  for (const j of state.jobs) latest.set(`${j.ns}/${j.repo}`, j);
+  const deploys = [...latest.values()].filter(j => j.kind === "deploy" && j.failed && !j.cancelled && ownLogin(j.by))
+    .map(j => ({ text: `Deploying ${named(j.repo)} in ${named(j.ns)} failed`, href: toNs(j.ns) }));
+  return [...asks, ...ends, ...deploys];
 }
-// The bell in the bar, for who may decide a request: the number that waits beside it, and a menu of the ways to them.
-// It is drawn in place and takes the focus back, so that a poll takes none away, and it decides nothing itself.
+// The bell in the bar, for everybody signed in on the server: the number of what waits for them beside it, and a menu
+// of the ways to them. It is drawn in place and takes the focus back, so that a poll takes none away, and it decides
+// nothing itself.
 function drawBell() {
-  if (state.signedOut) return; // an answer that was still on its way brings no bell back to the sign-in page
-  const here = adminHere(), list = here ? notices() : [];
-  const stamp = JSON.stringify([here, list]);
+  if (state.signedOut || !state.cluster) return; // an answer that was still on its way brings no bell back to the sign-in page; a page on your own machine knows nobody's name
+  const list = notices(), unread = !!adminHere() && !state.requests; // then nobody can say that nobody waits
+  // Without a line, the bell says something only once the environments and the Jobs were read, and the list of who waits
+  // was read or couldn't be: an answer still on its way is neither "nothing waits" nor a failure.
+  const claims = list.length > 0 || !!state.polled && (!unread || !!state.unheard);
+  const stamp = JSON.stringify([claims, unread, list]);
   if (state.bellStamp === stamp) return;
   state.bellStamp = stamp;
   const focused = $("bell").contains?.(document.activeElement); // asked first: a link in the menu goes with the menu
   if (menuButton?.id === "notices") closeMenu(); // the menu that stood here goes along with the button it stood under
-  if (!here) return $("bell").replaceChildren();
-  const at = button("", "bell", () => toggleMenu(at, ...bellMenu(list)), { id: "notices", "aria-label": `Notifications, ${list.length || "none"}`, "aria-expanded": "false" });
+  if (!claims) return $("bell").replaceChildren();
+  const at = button("", "bell", () => toggleMenu(at, ...bellMenu(list, unread)), { id: "notices", "aria-label": `Notifications, ${list.length || (unread ? "who waits can't be read yet" : "none")}`, "aria-expanded": "false" });
   $("bell").replaceChildren(el("div", { className: "menuwrap" }, at, list.length > 0 && el("span", { className: "count", textContent: String(list.length) })));
   if (focused) at.focus();
 }
-const bellMenu = list => list.length ? list.map(n => el("a", { href: n.href, className: "notice", textContent: n.text, onclick: closeMenu }))
-  : [el("p", { textContent: "Nothing waits for you." })];
+const bellMenu = (list, unread) => list.length ? list.map(n => el("a", { href: n.href, className: "notice", textContent: n.text, onclick: closeMenu }))
+  : [el("p", { textContent: unread ? "Who waits can't be read yet." : "Nothing waits for you." })];
 // Drawn again only when something changed, or the choice of a team closes under somebody's hand.
 function waitingPage() {
   const { login, state: standing, since, team, teams } = state.me;
@@ -1222,7 +1240,11 @@ async function requests() {
     others = await api("people/decided");
     teams = await api("teams");
   } catch (e) {
-    if (e.status !== 403) throw e;
+    if (e.status !== 403) {
+      state.unheard = true; // the bell says so, rather than that nobody waits
+      drawBell();
+      throw e;
+    }
     if (!admin) state.notLead = true;
     state.notAdmin = true; // they were one when they signed in
     return requests();
@@ -1672,7 +1694,8 @@ async function refresh() {
   }
   const [envs, jobs] = await Promise.all([api("environments"), api("jobs")]);
   if (mine !== turn) return;
-  Object.assign(state, { envs, jobs });
+  Object.assign(state, { envs, jobs, polled: true });
+  drawBell(); // what the bell says of these two is read again with them, also on a page of Admin
   drawEnvironments();
   if (page === "admin") {
     drawnPage = page; // the ordinary page is drawn anew afterwards

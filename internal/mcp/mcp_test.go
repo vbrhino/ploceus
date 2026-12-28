@@ -188,8 +188,31 @@ func connect(t *testing.T, readOnly bool) *client {
 	if err != nil || wrong != nil {
 		t.Fatal(err, wrong)
 	}
-	go func() { _ = Serve(in, out, readOnly); out.Close() }()
-	t.Cleanup(func() { toServer.Close(); _, _ = io.Copy(io.Discard, fromServer) })
+	s, err := newServer(readOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = s.serve(in, out); out.Close() }()
+	t.Cleanup(func() {
+		toServer.Close()
+		_, _ = io.Copy(io.Discard, fromServer)
+		s.mu.Lock()
+		runs := slices.Collect(maps.Values(s.runs))
+		s.mu.Unlock()
+		for _, r := range runs {
+			_ = r.hold.Close()
+		}
+		// A deploy is a process of its own that writes in the TempDir of cluster, which is removed after this cleanup.
+		deadline := time.After(30 * time.Second)
+		for _, r := range runs {
+			select {
+			case <-r.ended:
+			case <-deadline:
+				t.Errorf("a deploy still runs 30 seconds after its test")
+				return
+			}
+		}
+	})
 	return &client{t: t, in: toServer, r: bufio.NewReader(fromServer), limit: fromServer.SetReadDeadline}
 }
 
@@ -408,7 +431,7 @@ func TestReadOnlyChangesNothing(t *testing.T) {
 			t.Errorf("not a read: %s", line)
 		}
 	}
-	if started, _ := filepath.Glob(filepath.Join(os.Getenv("PLOCEUS_HOME"), "started-*")); len(started) != 0 {
+	if locks() != 0 {
 		t.Error("a deploy ran")
 	}
 }

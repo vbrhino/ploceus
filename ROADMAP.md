@@ -180,7 +180,7 @@ sign in with GitHub ──► waiting ──► approved ──► member of a t
 | 3.3.3 | Environments per team: use, age, date of deletion | 3.2.2 | ✓ |
 | 3.3.4 | Settings for sleep, deletion and limits | 3.2.5 | ✓ |
 | 3.3.5 | The audit log | 2.1.4 | ✓ |
-| 3.3.6 | Admin on pages of its own, and a bell that says what waits for you | 3.3.2 | – |
+| 3.3.6 | Admin on pages of its own, and a bell that says what waits for you | 3.3.2 | ✓ |
 
 ### 4. Every day
 

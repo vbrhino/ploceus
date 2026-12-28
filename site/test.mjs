@@ -506,7 +506,7 @@ assert.equal(v.steps.filter(s => s.startsWith("address")).length, 1, v.steps.joi
 // What `ploceus login` asks, by app.js itself.
 const asking = hash => {
   const nodes = {}, went = [], sent = [], location = { hash, replace: url => went.push(url) };
-  const page = vm.createContext({ state: { cluster: true }, location, el: element, requests: async () => {}, drawEnvironments: () => {}, guarded: f => f, document: { querySelector: () => ({ hidden: false }) }, fail: () => {},
+  const page = vm.createContext({ state: { cluster: true }, location, el: element, requests: async () => {}, drawEnvironments: () => {}, drawBell: () => {}, guarded: f => f, document: { querySelector: () => ({ hidden: false }) }, fail: () => {},
     button: (text, _, onclick) => Object.assign(element("button", { textContent: text }), { onclick }),
     $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {} }), history: { replaceState: (_, __, url) => sent.push("address " + url) },
     api: async (path, body) => { sent.push(path + (body ? " " + JSON.stringify(body) : "")); return path === "terminal" ? { code: "key.a b" } : []; },
@@ -582,7 +582,7 @@ const boot = async (search, key, answers = {}) => {
     static now() { return at; }
   };
   Object.assign(v.page, { Date: clock, document: { hidden: false, querySelector: () => v.nav }, $: id => id === "menu" ? null : Object.defineProperty(nodes(id), "childNodes", { get() { return this.children; }, configurable: true }),
-    route: () => ({ page: "" }), last: () => undefined, requests: async () => { lists++; }, emptyPage: () => { drawn++; nodes("app").replaceChildren("the page of environments"); }, namespacePage() {}, history: { replaceState() {} }, window: {}, drawTree() {}, detail() {}, drawEnvironments() {},
+    route: () => ({ page: "" }), last: () => undefined, requests: async () => { lists++; }, emptyPage: () => { drawn++; nodes("app").replaceChildren("the page of environments"); }, namespacePage() {}, history: { replaceState() {} }, window: {}, drawTree() {}, detail() {}, drawEnvironments() {}, drawBell() {},
     setInterval: f => { tick = f; } });
   vm.runInContext(piece("function ago(", "function route(") + piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar') + piece("window.onhashchange", "function noServer(") + app.slice(app.indexOf("function noServer(")), v.page);
   await settle();
@@ -1409,7 +1409,7 @@ let teams_ = [];
 const envsOf = [{ name: "amys", person: "1".repeat(20), team: "blue" }, { name: "amy-red", person: waiter.key, team: "red" },
   { name: "gils", person: "2".repeat(20), team: "blue" }, { name: "gil-shut", person: "2".repeat(20), team: "blue", closed: true }, { name: "gil-red", person: "2".repeat(20), team: "red" }];
 const adminPage = vm.createContext({
-  state: { cluster: true, me: { admin: true }, envs: envsOf }, may: ns => ns !== "not-mine", opens: () => false, givable: () => false, cleanUpOf: ns => posted.push(["clean", ns]), rule: {}, el: element, closePanel: () => closed.push("closed"), button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
+  state: { cluster: true, me: { admin: true }, envs: envsOf, jobs: [], polled: true }, may: ns => ns !== "not-mine", opens: () => false, givable: () => false, cleanUpOf: ns => posted.push(["clean", ns]), rule: {}, el: element, closePanel: () => closed.push("closed"), button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
   panelHead: title => element("h1", { textContent: title }), guarded: f => f, fail: () => {}, setTimeout: () => 0, clearTimeout() {}, route: () => ({ page: "admin", ns: "teams" }), history: { replaceState: (_, __, url) => posted.push(["address", url]) }, document: { title: "", querySelector: () => nav_ },
   $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {}, replaceChildren: (...all) => { if (id === "app" || id === "drawer") drawer = all; if (id === "bell") bell = all; } }),
   dialog: (title, submit, onsubmit, ...content) => { asked_to = { title, submit: onsubmit, said: content.flatMap(texts).join("|"), typed: content.at(-1).children.at(-1) }; },
@@ -1789,7 +1789,7 @@ listed_ = async () => { throw Object.assign(new Error("no"), { status: 403 }); }
 posted.length = 0;
 await adminPage.requests();
 // Catches: the page of teams left standing for who lost the right of admin, and drawn as one that isn't theirs.
-assert.deepEqual(bellSays(), ["no bell", ""], "no bell for who may decide nothing");
+assert.deepEqual(bellSays(), ["Notifications, none", ""], "the bell counts no request for who may decide nothing");
 adminPage.adminPage(); // what the next poll draws
 assert.match(drawer.flatMap(texts).join("|"), /Only for admins/, "the page of teams stays for who may not see it");
 await adminPage.requests();
@@ -1804,7 +1804,7 @@ for (const me of [{}, undefined]) {
   Object.assign(adminPage.state, { me });
   posted.length = 0;
   await adminPage.requests();
-  assert.deepEqual([bellSays(), closed.at(-1), posted], [["no bell", ""], "closed", []]);
+  assert.deepEqual([bellSays(), closed.at(-1), posted], [["Notifications, none", ""], "closed", []]);
 }
 // The page of who waits, for whoever is here, by app.js itself. The API answers from "answers"; a function there may throw.
 const waitingFor = (me, answers) => {
@@ -1812,7 +1812,7 @@ const waitingFor = (me, answers) => {
   let drawer = [], app = [];
   const box_ = id => { const n = Object.assign(element("div"), { dataset: {}, close() {} }), fill = n.replaceChildren; return Object.assign(n, { replaceChildren: (...all) => { fill(...all); drawer = all; if (id === "app") app = all; } }); };
   const page = vm.createContext({
-    state: { cluster: true, me, envs: [] }, rule: {}, el: element, clearTimeout() {}, setTimeout: () => 0, may: () => false, opens: () => false, givable: () => false,
+    state: { cluster: true, me, envs: [], jobs: [], polled: true }, rule: {}, el: element, clearTimeout() {}, setTimeout: () => 0, may: () => false, opens: () => false, givable: () => false,
     route: () => ({ page: "", ns: "" }), document: { title: "", querySelector: () => ({ hidden: null }) }, history: { replaceState() {} },
     button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
     panelHead: title => element("h1", { textContent: title }), closePanel: () => { closed.push("closed"); if (nodes.drawer) delete nodes.drawer.dataset.panel; },
@@ -1861,24 +1861,42 @@ assert(wp.said().includes("teams blue, red;"), wp.said());
 for (const me of [{ teams: ["blue"] }, { adminOf: [] }]) {
   wp = waitingFor(me, { people: [asker] });
   await wp.page.requests();
-  assert.deepEqual([wp.sent, bellOf(wp)[0]], [[], "no bell"]);
+  assert.deepEqual([wp.sent, bellOf(wp)], [[], ["Notifications, none", ""]], "the bell of a member, and nothing asked about people");
 }
-// Catches: a bell that stays after a 403, or a page that goes on asking.
+// Catches: a bell that still counts who waits after a 403, or a page that goes on asking.
 wp = waitingFor({ adminOf: ["blue"] }, { people: forbidden });
 await wp.page.requests();
 await wp.page.requests();
-assert.deepEqual([wp.sent, bellOf(wp)[0], wp.closed], [["people"], "no bell", []]);
-// Catches: a bell that says "none" before the list of who waits was ever read, though somebody may wait.
-for (const [list, label] of [[[asker], "Notifications, 1"], [[], "Notifications, none"]]) {
-  const answers = { me: { admin: true }, people: () => { throw new Error("no answer"); } };
+assert.deepEqual([wp.sent, bellOf(wp)[0], wp.closed], [["people"], "Notifications, none", []]);
+// Catches: a bell that says "none" or "Nothing waits for you" to who may decide while the list of who waits was never
+// read, one that hides their other lines or counts the unread list as one, and one that goes on saying it after the first
+// answer.
+for (const [me, list, label, says] of [[{ admin: true }, [asker], "Notifications, 2", "asks to be let in"],
+  [{ adminOf: ["blue"] }, [], "Notifications, none", "Nothing waits for you."]]) {
+  const answers = { me: { ...me, login: "me" }, people: () => { throw new Error("no answer"); } };
   wp = waitingFor(undefined, answers);
   vm.runInContext(piece("async function approved(", "// The name at the right"), wp.page);
+  const all = e => [e, ...(e.children || []).flatMap(all)];
+  const menu = () => {
+    wp.page.closeMenu();
+    all(wp.nodes.bell).find(e => e.tag === "button").onclick();
+    const said = all(wp.nodes.bell).find(e => e.id === "menu").children.map(e => e.textContent).join("|");
+    wp.page.closeMenu();
+    return said;
+  };
   assert.equal(await wp.page.approved(), true);
   await assert.rejects(wp.page.requests(), /no answer/);
-  assert.equal(bellOf(wp)[0], "no bell", "no bell while the list was never read");
+  wp.page.drawBell(); // the poll of the environments draws it, whatever came of the list
+  assert.deepEqual([bellOf(wp), menu()], [["Notifications, who waits can't be read yet", ""], "Who waits can't be read yet."]);
+  if (list.length) {
+    wp.page.state.jobs = [{ ns: "a", repo: "shop", kind: "deploy", failed: true, by: "me" }];
+    wp.page.drawBell();
+    assert.deepEqual([bellOf(wp), menu()], [["Notifications, 1", "1"], "Deploying \u2068shop\u2069 in \u2068a\u2069 failed"], "their other lines");
+  }
   answers.people = list;
   await wp.page.requests();
-  assert.equal(bellOf(wp)[0], label, "the bell comes with the first answer");
+  assert.equal(bellOf(wp)[0], label, "the first answer takes over");
+  assert(menu().includes(says), menu());
 }
 // Catches: a global admin who is one no more losing the button, though they are an admin of a team.
 let refusals = 1;
@@ -1919,7 +1937,7 @@ Object.assign(wp.page, { may: () => false, dialog: (title, submit, onsubmit, ...
 const then = await wp.page.decide({ ...own(true), name: "me" }, { action: "dismiss", login: "me", confirm: "me" });
 await then();
 assert.match(gone_, /no global admin any more\|You are no global admin any more\.\|pods go on\|Being cleaned up by themselves: mine\./);
-assert.deepEqual([bellOf(wp)[0], wp.page.state.me.admin], ["no bell", undefined]);
+assert.deepEqual([bellOf(wp)[0], wp.page.state.me.admin], ["Notifications, none", undefined]);
 
 // Catches: an answer that comes after signing out, drawn as a page of Admin over the one that asks to sign in.
 for (const [me, late] of [[{ admin: true }, "teams"], [{ adminOf: ["blue"] }, "teams"], [{ admin: true }, "people"]]) {
@@ -1993,10 +2011,10 @@ lead.sent.length = 0;
 await lead.page.requests();
 assert(lead.said().includes("team green;") && !lead.teams().flatMap(texts).includes("blue"), lead.said());
 assert.deepEqual(lead.sent, ["people", "people/decided", "teams"]);
-// Catches: the bell kept by who leads no team any more, while the server still refuses nothing.
+// Catches: the bell counting a request for who leads no team any more, while the server still refuses nothing.
 lead.answers.teams = leading("member");
 await lead.page.requests();
-assert.deepEqual(bellOf(lead), ["no bell", ""], "no bell for who leads nothing");
+assert.deepEqual(bellOf(lead), ["Notifications, none", ""], "no request counted for who leads nothing");
 lead.page.adminPage(); // what the next poll draws
 assert(lead.drawn().includes("Only for admins"), "the page of teams stays for who leads nothing");
 
@@ -2039,7 +2057,7 @@ for (const [label, first, meFails] of [["Make me a member of blue", "You are a m
     await (await lead.asked().submit())();
   }
   assert(lead.asked().said.startsWith(`${first}|What you started goes on, which you may have copied: their-ns`), lead.asked().said);
-  assert.deepEqual(bellOf(lead), ["no bell", ""], "no bell for who leads nothing");
+  assert.deepEqual(bellOf(lead), ["Notifications, none", ""], "no request counted for who leads nothing");
   lead.page.adminPage(); // what the next poll draws
   assert(lead.drawn().includes("Only for admins"), lead.drawn());
   assert.deepEqual([lead.page.state.envs.map(e => e.name), lead.nodes.error?.textContent || ""], [["fresh"], meFails ? "me fails" : ""]);
@@ -2096,7 +2114,7 @@ const settingsPage = (answers = {}, me = { admin: true }, part = "settings") => 
     return e;
   };
   const page = vm.createContext({
-    state: { cluster: true, me, envs: [], teams: [] }, el: make, URLSearchParams, clearTimeout() {}, setTimeout: () => 0, guarded: f => f, sent, rule: {}, named: (name, number) => `${name}${number === undefined ? "" : ", number " + number}`, auditReader: () => () => {},
+    state: { cluster: true, me, envs: [], jobs: [], teams: [] }, el: make, URLSearchParams, clearTimeout() {}, setTimeout: () => 0, guarded: f => f, sent, rule: {}, named: (name, number) => `${name}${number === undefined ? "" : ", number " + number}`, auditReader: () => () => {},
     nav: { hidden: null },
     button: (text, _, onclick, props = {}) => Object.assign(make("button", { textContent: text, ...props }), { onclick }),
     panelHead: title => make("h1", { textContent: title }), closePanel: () => { delete (nodes.drawer ||= page.$("drawer")).dataset.panel; },
@@ -2753,7 +2771,7 @@ for (const [first, then_, times] of [[{ admin: true, adminOf: ["blue"] }, { admi
 const askedBefore = logAsked().length;
 Object.assign(wp.page.state, { me: { teams: ["blue"] }, notAdmin: false });
 await wp.page.requests();
-assert.deepEqual(bellOf(wp), ["no bell", ""], "no bell for who decides nothing");
+assert.deepEqual(bellOf(wp), ["Notifications, none", ""], "no request counted for who decides nothing");
 wp.page.adminPage(); // what the next poll draws
 assert(wp.drawn().includes("Only for admins"), wp.drawn());
 assert.equal(logAsked().length, askedBefore, "and no log asked for by who may not read one");
@@ -2764,7 +2782,7 @@ const inTeams = (me, envs, limits = {}) => {
   const answers = { people: [], "people/decided": [{ key: "me", name: "me", number: "1", state: "approved", you: true, ...(me.admin && { admin: true }) }],
     teams: [{ name: "blue", members: [{ key: "me", name: "me", role: "admin" }], limits }, { name: "red", members: [] }], environments: envs, jobs: [] };
   const page = vm.createContext({
-    state: { cluster: true, me, envs }, rule: {}, el: element, document: { querySelector: () => nodes.nav ||= { hidden: null }, title: "" }, history: { replaceState() {} }, location: { hash: "" }, localStorage: { getItem: () => null }, fail: () => {}, guarded: f => f,
+    state: { cluster: true, me, envs, jobs: [], polled: true }, rule: {}, setTimeout: () => 0, el: element, document: { querySelector: () => nodes.nav ||= { hidden: null }, title: "" }, history: { replaceState() {} }, location: { hash: "" }, localStorage: { getItem: () => null }, fail: () => {}, guarded: f => f,
     policySettings: () => {}, sharedSettings: () => {},
     button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
     panelHead: title => element("h1", { textContent: title }), closePanel: () => {}, emptyPage: () => {}, last: () => undefined,
@@ -2943,6 +2961,112 @@ slow.page.state.signedOut = true; // as "Sign out" leaves it: nothing in #who, a
 sendTeams(teamsThen);
 await asking_;
 assert.deepEqual(slow.nodes.who?.children || [], []);
+
+// What the bell says of what waits for who looks themselves: an environment of their own that will be deleted, and a
+// deploy of their own that failed. It reads only what the poll of the environments and the Jobs already brought.
+const dueAt = inDays(2);
+const bellEnv = (name, more) => ({ name, owner: "ada-l", team: "blue", person: "me", may: ["own"], created: inDays(-10), lastUse: inDays(-2), deleteAt: dueAt, ...more });
+const bellJob = (more) => ({ id: "d1", uid: "u1", ns: "sam-dev", repo: "shop", kind: "deploy", running: false, failed: true, began: true, started: inDays(-1), by: "Ada.L", ...more });
+const bellFor = (me, envs, jobs) => { const b = inTeams(me, envs); b.answers.jobs = jobs; return b; };
+const polled_ = async b => { await b.page.refresh(); await new Promise(r => setTimeout(r, 0)); }; // the poll of the people finishes after the page was drawn
+const saidBy = b => Array.from(vm.runInContext("notices()", b.page), n => [n.text, n.href]);
+// The same moment the band above an environment gives.
+const onDate = stamp => new Date(stamp).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+// Catches: a bell that says nothing of an environment that will be deleted, or of a deploy of your own that failed; one
+// that takes the name of an owner as it stands, where the server writes it from a login in another case and with other
+// characters; and one that names what waits in another order than requests, deletions, deploys.
+let bn = bellFor({ admin: true, login: "Ada.L" }, [bellEnv("mine"), bellEnv("theirs", { owner: "bea" }), bellEnv("nobodys", { owner: "" })],
+  [bellJob(), bellJob({ id: "d2", repo: "orders", by: "bea" })]);
+bn.answers.people = [{ key: "gi".padEnd(20, "0"), name: "gil", number: "22", state: "waiting", since: inDays(-1), team: "blue" }];
+await polled_(bn);
+assert.deepEqual(bellOf(bn), ["Notifications, 3", "3"], "one of each kind, and nobody else's");
+assert.deepEqual(saidBy(bn), [
+  ["\u2068gil\u2069 asks to be let in for team blue", "#/admin/people"],
+  [`\u2068mine\u2069 will be deleted on ${onDate(dueAt)}`, "#/ns/mine"],
+  ["Deploying \u2068shop\u2069 in \u2068sam-dev\u2069 failed", "#/ns/sam-dev"]], "what the bell says, in order, and the way each leads");
+bn.page.closeMenu();
+const under = e => [e, ...(e.children || []).flatMap(under)];
+under(bn.nodes.bell).find(e => e.tag === "button").onclick();
+assert.deepEqual(under(bn.nodes.bell).find(e => e.id === "menu").children.map(e => [e.tag, e.href, e.textContent]),
+  saidBy(bn).map(([text, href]) => ["a", href, text]), "the menu is a way to each, and decides nothing");
+bn.page.closeMenu();
+// Catches: a bell that keeps an environment whose deletion was called off, or one that is gone.
+bn.answers.environments = [bellEnv("mine", { deleteAt: "" })]; // "Extend", and the server gives no date any more
+await polled_(bn);
+assert.deepEqual(saidBy(bn).map(n => n[1]), ["#/admin/people", "#/ns/sam-dev"], "an extended one is gone at the next poll");
+bn.answers.environments = [];
+await polled_(bn);
+assert.deepEqual(bellOf(bn), ["Notifications, 2", "2"], "and a deleted one");
+// Catches: a bell that counts a cancelled deploy, a removal, a removal that came after the deploy, one that runs again,
+// one that a later deploy followed, or one that somebody else started.
+for (const [jobs, shown] of [[[], false], [[bellJob()], true], [[bellJob({ cancelled: true, cancelledBy: "ada-l" })], false],
+  [[bellJob({ kind: "destroy", reason: "a finalizer holds it" })], false], [[bellJob(), bellJob({ id: "d3", kind: "destroy", failed: true, reason: "a finalizer holds it" })], false],
+  [[bellJob(), bellJob({ id: "d2", running: true, failed: false })], false],
+  [[bellJob(), bellJob({ id: "d2", failed: false })], false], [[bellJob({ by: "bea" })], false], [[bellJob({ by: "ADA.L" })], true],
+  [[bellJob({ by: "ada-l" })], false], [[bellJob(), bellJob({ id: "d2", ns: "other", failed: false })], true]]) {
+  bn.answers.jobs = jobs;
+  await polled_(bn);
+  assert.equal(saidBy(bn).some(n => n[0].includes("Deploying")), shown, JSON.stringify(jobs));
+}
+// Catches: a bell only for who may decide a request, so who looks at their own environments hears nothing of them; and
+// a bell that asks the server after people, or about the environments again, to fill itself.
+const member = bellFor({ login: "Ada.L" }, [bellEnv("mine")], [bellJob()]);
+await polled_(member);
+assert.deepEqual([member.sent, bellOf(member)], [["environments", "jobs"], ["Notifications, 2", "2"]], "the bell of a member, with nothing asked for it");
+member.page.location.hash = "#/admin/people";
+await polled_(member);
+assert.deepEqual(bellOf(member), ["Notifications, 2", "2"], "the bell holds on a page of Admin, where these two are read too");
+// Catches: a bell that says "none" or "Nothing waits for you" before the environments and the Jobs were read: on the
+// page of `ploceus login`, which reads neither, or while the server can't give the Jobs; and one that never comes after.
+for (const [envs, jobs, label] of [[[bellEnv("mine")], [bellJob()], "Notifications, 2"], [[], [], "Notifications, none"]]) {
+  const fresh_ = bellFor({ login: "Ada.L" }, envs, jobs);
+  Object.assign(fresh_.page.state, { envs: [], polled: false }); // as the page starts
+  fresh_.page.location.hash = "#/terminal/x";
+  await polled_(fresh_);
+  assert.equal(bellOf(fresh_)[0], "no bell", "the page of ploceus login");
+  fresh_.page.location.hash = "";
+  fresh_.answers.jobs = Promise.reject(new Error("the server can't say"));
+  await assert.rejects(fresh_.page.refresh(), /can't say/);
+  fresh_.page.drawBell();
+  assert.equal(bellOf(fresh_)[0], "no bell", "the Jobs were never read");
+  fresh_.answers.jobs = jobs;
+  await polled_(fresh_);
+  assert.equal(bellOf(fresh_)[0], label, "the bell comes with the first poll");
+}
+// Catches: who waits hidden until a poll, and their number left standing once nothing is known to wait.
+const unread_ = bellFor({ admin: true, login: "Ada.L" }, [], []);
+Object.assign(unread_.page.state, { polled: false });
+unread_.page.location.hash = "#/terminal/x";
+unread_.answers.people = [{ key: "gi".padEnd(20, "0"), name: "gil", number: "22", state: "waiting", since: inDays(-1), team: "blue" }];
+await polled_(unread_);
+assert.deepEqual(bellOf(unread_), ["Notifications, 1", "1"]);
+unread_.answers.people = [];
+await polled_(unread_);
+assert.deepEqual(bellOf(unread_), ["no bell", ""]);
+// Catches: a bell that says the list of who waits can't be read while it is only on its way, as on every ordinary load.
+const slow_ = bellFor({ admin: true, login: "Ada.L" }, [], []);
+Object.assign(slow_.page.state, { polled: false });
+let sendPeople;
+slow_.answers.people = new Promise(r => { sendPeople = r; });
+await polled_(slow_);
+assert.deepEqual(bellOf(slow_), ["no bell", ""], "the list is still on its way");
+sendPeople([]);
+await new Promise(r => setTimeout(r, 0));
+assert.equal(bellOf(slow_)[0], "Notifications, none", "the bell comes with the list");
+// Catches: a list that can't be read and is only said at the next poll, as it fails after the environments came.
+const failed_ = bellFor({ admin: true, login: "Ada.L" }, [], []);
+let failPeople;
+failed_.answers.people = new Promise((_, r) => { failPeople = r; });
+await polled_(failed_);
+failPeople(new Error("no answer"));
+await new Promise(r => setTimeout(r, 0));
+assert.equal(bellOf(failed_)[0], "Notifications, who waits can't be read yet");
+// Catches: a bell on a page of your own machine, which knows nobody's name and has no server that could decide anything.
+const laptop = bellFor({ login: "Ada.L" }, [bellEnv("mine")], [bellJob()]);
+laptop.page.state.cluster = false;
+await polled_(laptop);
+assert.deepEqual([laptop.sent, bellOf(laptop)], [["environments", "jobs"], ["no bell", ""]]);
+
 // Catches: a head or an empty environment drawn anew by every poll, as times change all the time, so that an open choice
 // of environments closes by itself.
 const moving = lastUse => ({ name: "a", may: ["own"], lastUse, goes: lastUse, memoryGi: lastUse.length });

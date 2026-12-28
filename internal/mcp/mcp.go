@@ -67,13 +67,21 @@ type protocolError struct {
 // Serve answers until in ends. Only calls of tools run beside each other; the rest is answered at once, so a client
 // never waits for a slow call to learn that the server is alive.
 func Serve(in io.Reader, out io.Writer, readOnly bool) error {
-	exe, err := os.Executable()
+	s, err := newServer(readOnly)
 	if err != nil {
 		return err
 	}
+	return s.serve(in, out)
+}
+
+func newServer(readOnly bool) (*server, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
 	s := &server{exe: exe, readOnly: readOnly, running: map[string]context.CancelFunc{}, slots: make(chan struct{}, callsAtOnce), runs: map[string]*run{}, left: make(chan struct{})}
 	s.tools = s.allTools()
-	return s.serve(in, out)
+	return s, nil
 }
 
 func (s *server) serve(in io.Reader, out io.Writer) error {
