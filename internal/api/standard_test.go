@@ -69,11 +69,11 @@ func TestTheStandardTimesHold(t *testing.T) {
 		values, body, said string
 		code               int
 	}{
-		"keep":                {`"team-sleep-after":"8h"`, keep, "nothing in it is kept for ever", 409},
+		"keep":                {`"team-sleep-after":"8h"`, keep, "nothing in it is made persistent", 409},
 		"too long":            {`"team-sleep-after":"8h"`, longer, "allows sleep after 8h at most", 409},
-		"keep, wrong values":  {`"team-sleep-after":"soon"`, keep, "nothing new is kept in it; teamLimits.sleepAfter in the values", 409},
+		"keep, wrong values":  {`"team-sleep-after":"soon"`, keep, "nothing in it is made persistent; teamLimits.sleepAfter in the values", 409},
 		"times, wrong values": {`"team-sleep-after":"soon"`, longer, "no times are set in it; teamLimits.sleepAfter in the values", 409},
-		"no limit on time":    {`"team-memory-gi":"x"`, keep, "nothing new is kept", 0},
+		"no limit on time":    {`"team-memory-gi":"x"`, keep, "nothing in it is made persistent", 0},
 	} {
 		s, calls := timed(t, limitedBlue(people.Limits{}), alphaNow(keys["owner"], "blue", ""))
 		put(t, "defaults", `{"data":{`+c.values+`}}`)

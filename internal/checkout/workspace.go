@@ -39,13 +39,15 @@ func (w *Workspace) Catalog() ([]api.Item, error) {
 	return items, nil
 }
 
-// Branches are those of the checkout of a repository in the catalog.
-func (w *Workspace) Branches(repo string) ([]string, error) {
+// KnowsRef says whether git knows that name in the checkout of a repository of the catalog: as a branch or commit
+// here, else as one of its remote.
+func (w *Workspace) KnowsRef(repo, ref string) error {
 	item, err := find(repo)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return Branches(item.Dir), nil
+	_, err = KnowsRef(item.Dir, ref)
+	return err
 }
 
 // DeployLog is what the last deploy of a repository printed, when this machine ran it.

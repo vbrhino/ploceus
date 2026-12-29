@@ -18,7 +18,7 @@ apps   shared     21 beside
 apps   wake       13 beside
 apps   laptop      8 beside
 apps   replace    22 beside
-apps   ui         35 beside
+apps   ui         36 beside
 apps   mcp        31 beside
 apps   registry    9 beside
 apps   fetch       6 first
@@ -906,15 +906,16 @@ ui() {
   port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'); base=http://127.0.0.1:$port
   { cat "$PLOCEUS_CONFIG"; echo "catalogs: [$T/ui-$R/catalog.yaml]"; } > "$T/ui-$R/config.yaml"
   PLOCEUS_CONFIG=$T/ui-$R/config.yaml $P ui --addr "127.0.0.1:$port" >/dev/null 2>&1 & pid=$!
-  until_is "catalog shows needed infra and why a repo is blocked" \
-    "curl -s $base/api/catalog | jq -r '[.[]|\"\(.name):\(.needs|join(\",\")):\(.blocker)\"]|join(\" \")'" "shop:redis: gone::Not checked out locally" 10
+  until_is "catalog shows needed infra, the branch it proposes and why a repo is blocked" \
+    "curl -s $base/api/catalog | jq -r '[.[]|\"\(.name):\(.needs|join(\",\")):\(.branch // \"\"):\(.blocker)\"]|join(\" \")'" "shop:redis:main: gone:::Not checked out locally" 10
   post() { curl -s -o "$T/ui-$R/reply" -w '%{http_code}' -H 'X-Ploceus: 1' -d "$1" "$base/api/environments/$ns"; }
   is "other websites cannot post" "$(curl -s -o /dev/null -w '%{http_code}' -d '{"action":"create","owner":"x"}' "$base/api/environments/$ns")" 403
   is "foreign host name is refused" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "$base/api/catalog")" 403
   is "UI refuses to listen on the network" "$($P ui --addr 0.0.0.0:0 2>&1 | grep -c 'only listens on 127.0.0.1')" 1
   is "create environment" "$(post '{"action":"create","owner":"alice"}')" 200
   is "blocked repo is refused" "$(post '{"action":"deploy","repo":"gone"}')" 409
-  is "unknown branch is refused" "$(post '{"action":"deploy","repo":"shop","ref":"--output=x"}')" 400
+  is "a ref that would be an option of git is refused" "$(post '{"action":"deploy","repo":"shop","ref":"--output=x"}')" 400
+  is "a ref that git doesn't know is refused, by the name typed" "$(post '{"action":"deploy","repo":"shop","ref":"feature/nothing"}') $(cat "$T/ui-$R/reply") $(curl -s $base/api/jobs | jq -r '[.[]|select(.repo=="shop" and .running)]|length')" "400 unknown ref feature/nothing 0"
   deploy_ui() { post "$1" >/dev/null; id=$(jq -r .id "$T/ui-$R/reply"); until_is "$2" "curl -s $base/api/jobs/$id | jq -r '\"\(.running) \(.failed)\"'" "false false" 180; }
   host=http://demo-api-$ns.ploceus.localhost:18088/
   deploy_ui '{"action":"deploy","repo":"shop","ref":"main"}' "deploy a branch"

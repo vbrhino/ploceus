@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -298,7 +299,12 @@ type laptop struct{ asked []string }
 func (l *laptop) Catalog() ([]Item, error) {
 	return []Item{{Name: "shop"}, {Name: "stuck", Blocker: "Not checked out locally"}}, nil
 }
-func (l *laptop) Branches(string) ([]string, error) { return []string{"main"}, nil }
+func (l *laptop) KnowsRef(_, ref string) error {
+	if ref == "main" || ref == "feature/x" {
+		return nil
+	}
+	return errors.New("unknown ref " + ref)
+}
 func (l *laptop) Local(ns string) Local {
 	return Local{On: true, Ports: map[string]int{ns + ":6379": 4}}
 }
@@ -331,10 +337,16 @@ func TestTheLaptopIsAskedWhatTheActionSays(t *testing.T) {
 			t.Errorf("%s: %d %s", body, res.Code, res.Body)
 		}
 	}
-	// Catches: a branch or a repository that can't be deployed reaches the laptop.
-	for body, status := range map[string]int{`{"action":"deploy","repo":"shop","ref":"other"}`: 400, `{"action":"deploy","repo":"stuck"}`: 409} {
-		if res := ask(&Service{Laptop: l}, "POST", "/api/environments/alpha", body); res.Code != status {
-			t.Errorf("%s: %d %s", body, res.Code, res.Body)
+	// Catches: a branch that git doesn't know, or a repository that can't be deployed, reaching the laptop: no job starts,
+	// and what is said names what was typed.
+	for _, c := range []struct {
+		body   string
+		status int
+		said   string
+	}{{`{"action":"deploy","repo":"shop","ref":"other"}`, 400, "unknown ref other"},
+		{`{"action":"deploy","repo":"stuck"}`, 409, "Not checked out locally"}} {
+		if res := ask(&Service{Laptop: l}, "POST", "/api/environments/alpha", c.body); res.Code != c.status || !strings.Contains(res.Body.String(), c.said) {
+			t.Errorf("%s: %d %s", c.body, res.Code, res.Body)
 		}
 	}
 	if want := []string{"alpha true", "alpha false", "alpha shop destroy[]", "alpha shop deploy[--ref main]", "alpha false"}; !slices.Equal(l.asked, want) {

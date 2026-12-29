@@ -1,5 +1,5 @@
-// Package checkout is a repository on this machine and what is done with it: its place in the catalog, its branches and
-// the deploy of one of its commits.
+// Package checkout is a repository on this machine and what is done with it: its place in the catalog, the branch it
+// proposes for itself, and the deploy of one of its commits.
 package checkout
 
 import (
@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -45,35 +46,48 @@ func send(dir, ns, ref, name string, build bool) error {
 	return run(source, ns)
 }
 
-// Branches lists what is already fetched; it does not contact the remote.
-func Branches(dir string) []string {
-	out, err := exec.Command("git", "-C", dir, "for-each-ref", "--sort=-committerdate", "--count=40",
-		"--format=%(refname:short)", "refs/heads", "refs/remotes/origin").Output()
-	list := []string{}
-	if err != nil {
-		return list
+// KnowsRef is what git makes of a name in this checkout: the commit it stands for, or why there is none. A name that
+// is no branch here is tried as that of the remote, so one that was only fetched goes by the name it was typed with.
+func KnowsRef(dir, ref string) (string, error) {
+	if strings.HasPrefix(ref, "-") { // it would be an option of git
+		return "", errors.New("invalid ref")
 	}
-	for _, b := range strings.Fields(string(out)) {
-		if b != "origin" && b != "origin/HEAD" {
-			list = append(list, b)
+	if dir == "" { // git and Abs would both take the current folder
+		return "", errors.New("missing project directory")
+	}
+	for _, name := range []string{ref, "origin/" + ref} {
+		if raw, err := git(dir, "rev-parse", "--verify", "--quiet", name+"^{commit}"); err == nil {
+			return raw, nil
 		}
 	}
-	return list
+	return "", errors.New("unknown ref " + ref)
+}
+
+// mainBranch is the branch that a checkout proposes for itself, for a catalog file that names none: what the remote has
+// as its own, else the first of main and master that is here, else what is checked out, else HEAD. Nothing of it asks
+// the remote.
+func mainBranch(dir string) string {
+	if at, err := git(dir, "symbolic-ref", "--short", "--quiet", "refs/remotes/origin/HEAD"); err == nil && at != "" {
+		return strings.TrimPrefix(at, "origin/")
+	}
+	here, _ := git(dir, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+	for _, name := range []string{"main", "master"} {
+		if slices.Contains(strings.Fields(here), name) {
+			return name
+		}
+	}
+	if at, err := git(dir, "rev-parse", "--abbrev-ref", "HEAD"); err == nil && at != "" && at != "HEAD" {
+		return at
+	}
+	return "HEAD"
 }
 
 // checkout unpacks a ref next to the state, so the working copy of the user is never touched.
 func checkout(dir, ref string) (path, commit string, err error) {
-	if strings.HasPrefix(ref, "-") {
-		return "", "", errors.New("invalid ref")
-	}
-	if dir == "" { // git and Abs would both take the current folder
-		return "", "", errors.New("missing project directory")
-	}
-	raw, err := exec.Command("git", "-C", dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}").Output()
+	commit, err = KnowsRef(dir, ref)
 	if err != nil {
-		return "", "", errors.New("unknown ref " + ref)
+		return "", "", err
 	}
-	commit = strings.TrimSpace(string(raw))
 	parent, err := os.MkdirTemp(config.Home(), "src-")
 	if err != nil {
 		return "", "", err

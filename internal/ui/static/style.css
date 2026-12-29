@@ -2,7 +2,7 @@
   --accent:#F5B83D;--on-accent:#221803;--ok:#93D06C;--bad:#FF8C7A;--wait:#8DBBFF;--sans:system-ui,-apple-system,"Segoe UI",sans-serif;--mono:ui-monospace,"SF Mono",Menlo,monospace}
 *{box-sizing:border-box}[hidden]{display:none!important}
 html,body{height:100%}
-body{margin:0;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);background:var(--ground);color:var(--text);font:400 14px/1.45 var(--sans)}
+body{margin:0;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);background:var(--ground);color:var(--text);font:400 14px/1.45 var(--sans)}
 svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 h1,h2,h3,p{margin:0;overflow-wrap:anywhere}h1{font-size:24px;font-weight:700}h2{font-size:18px;font-weight:650}
 a{color:var(--accent)}
@@ -21,21 +21,49 @@ input::placeholder{color:var(--soft)}
 .dot{flex:none;width:9px;height:9px;border-radius:3px;transform:rotate(45deg);background:var(--soft)}.dot.ok{background:var(--ok)}.dot.bad{background:var(--bad)}.dot.wait{background:var(--wait);animation:pulse 1s infinite alternate}
 @keyframes pulse{to{opacity:.25}}
 .pill{display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border-radius:12px;background:var(--hover);font-size:13px;white-space:nowrap}
-/* top bar */
-#bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 20px;padding:12px 24px;background:var(--raised);border-bottom:1px solid var(--line)}
-.logo{display:flex;align-items:center;gap:10px;color:var(--text);font-size:18px;font-weight:700;text-decoration:none}
-#nshead{display:flex;align-items:center;gap:10px;min-width:0;max-width:100%}#nshead select{font-weight:600;max-width:min(340px,100%)}
-#here{display:flex;align-items:center;gap:10px;color:var(--soft)}#here a{white-space:nowrap}
-#here:empty,#nshead:empty,#actions:empty{display:none}
-#bar nav{display:flex;gap:4px;margin-left:auto}#bar nav button{border-color:transparent;background:none;color:var(--soft)}#bar nav button:hover{color:var(--text)}#bar nav button[aria-expanded=true]{color:var(--text);background:var(--sel)}
-#actions{display:flex;gap:8px}#who{display:flex;align-items:center;gap:8px}#who:empty,#bar nav[hidden]{display:none}#bar nav[hidden]~#who{margin-left:auto}
-#bell{display:flex;align-items:center;gap:8px}#bell:empty{display:none}#bell .count{color:var(--soft);font-weight:600}
-#bar nav[hidden]~#bell:not(:empty){margin-left:auto}#bar nav[hidden]~#bell:not(:empty)+#who{margin-left:0}
-#stale{color:var(--bad);font-size:13px;overflow-wrap:anywhere}
-.menuwrap{position:relative}#menu p{max-width:200px;margin:4px 0 0;padding:8px 12px 4px;border-top:1px solid var(--line);font-size:12px}
+/* top bar: one row at every width. The choice of the environment gives way, down to 90px; what follows it stays whole. */
+#bar{display:flex;align-items:center;gap:12px;padding:12px 24px;background:var(--raised);border-bottom:1px solid var(--line)}
+.logo{flex:none;display:flex;align-items:center;gap:10px;color:var(--text);font-size:18px;font-weight:700;text-decoration:none}
+#nshead{display:flex;align-items:center;gap:12px;min-width:90px}#nshead .menuwrap{min-width:0}
+#nshead .choice{display:block;position:relative;padding-right:34px;line-height:36px;text-align:left;text-overflow:ellipsis;font-weight:600;max-width:min(340px,100%);overflow:hidden}
+#nshead .choice::after{position:absolute;right:15px;top:50%;margin-top:-4px}
+#here{display:flex;align-items:center;gap:10px;min-width:0;color:var(--soft)}#here a{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;outline-offset:-2px}
+#here:empty,#nshead:empty,#actions:empty,#who:empty{display:none}
+#actions{display:flex;flex:none;margin-left:auto}#who{flex:none;margin-left:auto}#actions:not(:empty)~#who{margin-left:0}
+#person .name{max-width:160px;overflow:hidden;text-overflow:ellipsis}#person .count{color:var(--soft);font-weight:600}
+#stale{grid-area:2/1;padding:6px 24px;color:var(--bad);font-size:13px;overflow-wrap:anywhere;background:var(--raised);border-bottom:1px solid var(--line)}
+/* "Can't expire", and its reason, which hangs under the tag with no gap for the pointer to fall in */
+.tagwrap{position:relative;flex:none}button.tag{min-height:28px;padding:0 11px;font-size:13px;color:var(--accent);border-color:var(--accent);background:var(--sel)}
+.tip{display:none;position:absolute;top:calc(100% + 6px);z-index:6;width:max-content;max-width:min(320px,calc(100vw - 16px));padding:10px 14px;background:var(--deep);border:1px solid var(--accent);border-radius:10px;font-size:13px;overflow-wrap:anywhere}
+.tip::before{content:"";position:absolute;left:0;right:0;bottom:100%;height:8px}.tagwrap.open .tip{display:block}
+@media(max-width:600px){.logo span,#nshead .tagwrap{display:none}}
+/* between the narrow and the wide screen a long name gives way, and the choice never goes under the tag */
+@media(min-width:481px) and (max-width:600px){#person .name{max-width:clamp(90px,100vw - 380px,160px)}}
+@media(min-width:601px){#nshead:has(.tag){min-width:201px}}
+@media(min-width:601px) and (max-width:720px){#bar:has(.tag) .logo span{display:none}#person .name{max-width:clamp(90px,100vw - 485px,160px)}}
+.menuwrap{position:relative}#menu p{max-width:200px;margin:4px 0 0;padding:8px 12px 4px;border-top:1px solid var(--line);font-size:12px}#menu p:first-child{margin:0;border-top:0}
 #menu{position:absolute;right:0;top:calc(100% + 6px);z-index:5;display:grid;min-width:210px;max-width:min(360px,calc(100vw - 32px));max-height:calc(100vh - 140px);overflow:auto;padding:6px;background:var(--raised);border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 30px rgba(0,0,0,.5)}#menu button{border:0;justify-content:flex-start}
-#menu a{display:flex;align-items:center;min-height:38px;padding:0 15px;border-radius:19px;color:var(--text);text-decoration:none;white-space:nowrap}#menu a:hover{background:var(--hover)}
-#menu a.notice{white-space:normal;line-height:1.35;padding:9px 15px;overflow-wrap:anywhere}#menu:has(a.notice){width:min(360px,calc(100vw - 32px))}#menu p:only-child{max-width:none;border-top:0}
+#menu a{display:flex;align-items:center;min-height:38px;padding:0 15px;border-radius:19px;font-weight:550;color:var(--text);text-decoration:none;white-space:nowrap}#menu a:hover{background:var(--hover)}
+#menu a.notice{white-space:normal;line-height:1.35;padding:9px 15px;overflow-wrap:anywhere}#menu:has(a.notice){width:min(360px,calc(100vw - 32px))}
+/* a line under what waits, where something does; drawn apart, as a border would follow the round corners */
+#menu a.notice+:not(.notice){position:relative;margin-top:9px}#menu a.notice+:not(.notice)::before{content:"";position:absolute;left:0;right:0;top:-5px;border-top:1px solid var(--line)}
+/* a choice of the page's own: the list hangs at the left edge of its button, scrolls by itself below its head */
+#person::after,.choice::after{content:"";flex:none;width:8px;height:8px;margin-left:2px;border-right:1.8px solid var(--soft);border-bottom:1.8px solid var(--soft);transform:rotate(45deg) translateY(-3px)}
+#menu.choices{display:flex;flex-direction:column;left:0;right:auto;padding:0;overflow:hidden;width:max-content;min-width:min(max(210px,100%),360px,calc(100vw - 32px));opacity:0;transform:translateY(-4px);transition:opacity .12s,transform .12s}
+#menu.choices.open{opacity:1;transform:none}
+#menu.choices .search{margin:10px 10px 2px}
+#menu.choices .options{display:grid;gap:0;align-content:start;flex:0 1 auto;min-height:0;overflow:auto;margin:2px;padding:4px;border-radius:11px;outline-offset:-2px}
+#menu.choices .row{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;grid-auto-flow:column;align-items:center;gap:10px;min-height:38px;padding:0 14px;color:var(--text);cursor:pointer}
+#menu.choices .row:hover{background:var(--hover)}#menu.choices .row.on{background:var(--sel)}
+#menu.choices .tick{width:18px;color:var(--accent)}
+#menu.choices .name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#menu.choices .note{color:var(--soft);font-size:13px;white-space:nowrap}#menu.choices .note.tag{padding:1px 9px;color:var(--accent);border:1px solid var(--accent);border-radius:10px}
+/* on a narrow screen the notes stand under the name, which would else be squeezed away */
+@media(max-width:600px){#menu.choices .row{grid-template-columns:auto auto minmax(0,1fr);grid-auto-flow:row;row-gap:2px;padding-top:6px;padding-bottom:6px}#menu.choices .note{grid-column:3;justify-self:start;max-width:100%;white-space:normal;overflow-wrap:anywhere}}
+#menu.choices>button{flex:none;justify-content:center;margin:10px 10px 0}
+#menu.choices p{max-width:none;margin:0;padding:10px 14px;border-top:0}
+/* the corners of the menu cut off a square ring */
+#menu.choices>a{flex:none;justify-content:center;border-top:1px solid var(--line);border-radius:0 0 13px 13px;outline-offset:-2px;color:var(--accent)}
 /* environment: cards and detail */
 #ns{display:grid;grid-template-columns:minmax(290px,26%) minmax(0,1fr);height:100%;min-height:0}
 #tree{padding:20px 12px 24px 24px;overflow:auto}
@@ -67,16 +95,34 @@ input::placeholder{color:var(--soft)}
 .run pre{margin:0 0 10px;padding:10px 14px;background:var(--ground);border-radius:9px;font:13px/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:#DDD5C6}
 .empty{margin:auto;padding:40px 24px;text-align:center;color:var(--soft);display:grid;gap:14px;justify-items:center;max-width:46ch}.empty h2{color:var(--text)}.empty form{display:grid;gap:14px;justify-items:center}.empty form input{width:14ch;font:700 1.6rem/1.6 monospace;letter-spacing:.12em;text-align:center;text-transform:uppercase}
 /* panels that slide over the environment */
-#app{grid-area:2/1;min-width:0;min-height:0}
-#scrim{grid-area:2/1;z-index:3;background:rgba(8,6,3,.6);opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s}.panel #scrim{opacity:1;visibility:visible}
-#drawer{grid-area:2/1;z-index:4;justify-self:end;width:min(600px,100%);min-height:0;overflow:auto;overscroll-behavior:contain;padding:22px 24px 40px;background:var(--ground);border-left:1px solid var(--line);outline:0;transform:translateX(100%);visibility:hidden;transition:transform .22s ease-out,visibility .22s}
-.panel #drawer{transform:none;visibility:visible;transition:transform .22s ease-out}#drawer .top{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}#drawer .search+p{margin-top:12px}#drawer .orgs{margin:12px 0}#drawer :is(p,pre,.ports,.switch)+h2{margin-top:24px}
-.round{width:38px;padding:0}
+#app{grid-area:3/1;min-width:0;min-height:0}
+#scrim{grid-area:3/1;z-index:3;background:rgba(8,6,3,.6);opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s}.panel #scrim{opacity:1;visibility:visible}
+#drawer{grid-area:3/1;z-index:4;justify-self:end;width:min(600px,100%);min-height:0;overflow:auto;overscroll-behavior:contain;padding:22px 24px 40px;background:var(--ground);border-left:1px solid var(--line);outline:0;transform:translateX(100%);visibility:hidden;transition:transform .22s ease-out,visibility .22s}
+.panel #drawer{transform:none;visibility:visible;transition:transform .22s ease-out}#drawer .top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}#drawer .search+p{margin-top:12px}#drawer .orgs{margin:12px 0}#drawer :is(p,pre,.ports,.switch)+h2{margin-top:24px}
+.round{width:38px;padding:0;flex:none;align-self:flex-start}
 .list{display:grid;gap:8px;margin-top:14px}
 .item b{unicode-bidi:isolate}
 .buttons{display:flex;flex-wrap:wrap;justify-content:end;gap:6px}
 .item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;width:100%;min-height:0;padding:12px 16px;border:1px solid var(--line);border-radius:12px;background:var(--raised);text-align:left;white-space:normal;line-height:1.45;font-weight:400}
-.item b{font-weight:600;overflow-wrap:anywhere}.item span{display:block;color:var(--soft);font-size:13px;overflow-wrap:anywhere}.item.off{background:none}.item.off b{color:var(--soft)}.item[aria-pressed=true]{background:var(--sel);border-color:var(--accent)}
+.item b{font-weight:600;overflow-wrap:anywhere}.item span{display:block;color:var(--soft);font-size:13px;overflow-wrap:anywhere}.item.off{background:none}.item.off b{color:var(--soft)}.item.open{grid-template-columns:minmax(0,1fr);background:var(--sel);border-color:var(--accent)}
+/* the actions of the environment in the Workspace panel */
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
+/* a field that is off: a dimmed ground and no border that asks for a click */
+select:disabled,input:disabled{color:var(--soft);-webkit-text-fill-color:var(--soft);background:var(--hover);border-color:transparent;opacity:1;cursor:not-allowed}
+input[type=checkbox]:disabled{opacity:.5}dialog label.check:has(input:disabled){color:var(--soft);cursor:not-allowed}
+/* the notes of the panel are as wide as its search field */
+#drawer .why{margin:0}#drawer .why+.search{margin-top:12px}.deploys>h2{margin-bottom:12px}
+/* the row of the Workspace panel that is open: its version, what is prepared first, and the way out */
+#drawer .chosen{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0}
+#drawer .chosen .version{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#drawer .chosen label{display:flex;align-items:center;gap:8px;max-width:100%;min-width:0;white-space:nowrap;color:var(--soft)}
+#drawer .chosen .version>button{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;line-height:36px}
+#drawer .chosen p{margin:0}
+#drawer .chosen .why{margin:0;padding:8px 12px;border-radius:9px}
+/* the branch at rest and the field that changes it stand in the same place: one width for both, which no name and no
+   weight of the text can change, and a long name is cut off there */
+#drawer .chosen .branch,#drawer .chosen label input{width:15rem;max-width:100%;min-width:0}
+#drawer .chosen .branch{justify-content:start;padding:0 12px}#drawer .chosen .branch span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 #drawer pre,.page pre,dialog pre{margin:8px 0 0;padding:12px 16px;background:var(--deep);border:1px solid var(--line);border-radius:10px;font:13px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}dialog pre{margin:0}
 /* admin pages: the menu of them stands beside what is open in it */
 #app.admin{display:grid;grid-template-columns:minmax(190px,20%) minmax(0,1fr)}
@@ -85,21 +131,34 @@ input::placeholder{color:var(--soft)}
 .pages a:hover{color:var(--text);background:var(--hover)}.pages a[aria-current=page]{color:var(--text);background:var(--sel);border-color:var(--line)}
 .page{height:100%;overflow:auto;padding:20px 24px}
 .page.admin{display:grid;gap:16px;align-content:start;padding-left:12px}.page.admin .values{max-width:60ch}
-#drawer .values label,.page .values label{display:grid;gap:6px;color:var(--soft)}
+.page .values label{display:grid;gap:6px;color:var(--soft)}
+/* the page of all environments: search and choices in a row, and each row with its name as the way there */
+.page.found{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);align-content:start;justify-items:start}
+.found .filters{display:flex;flex-wrap:wrap;gap:10px}.found .filters .search{width:18rem;max-width:100%}.found .filters>div:empty{display:none}.found>div:last-child{justify-self:stretch}
+.item .title{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}.item .title .dot{display:block}.item .title a{color:var(--text)}
+.item .title .note.tag{padding:1px 9px;color:var(--accent);border:1px solid var(--accent);border-radius:10px}
+@media(max-width:600px){.found .filters{justify-self:stretch}.found .filters .search{width:100%}}
 /* dialogs */
 dialog{background:var(--ground);color:var(--text);border:1px solid var(--line);border-radius:18px;padding:0}dialog::backdrop{background:rgba(8,6,3,.7)}
-#dialog{width:min(500px,calc(100vw - 32px))}#sheet{width:min(960px,calc(100vw - 32px));height:min(720px,calc(100vh - 48px))}
-dialog form{padding:24px;display:grid;gap:16px;align-content:start}#sheet[open] form{height:100%;grid-template-rows:auto minmax(0,1fr) auto}
+#dialog{width:min(500px,calc(100vw - 32px))}
+dialog form,dialog .window{padding:24px;display:grid;gap:16px;align-content:start}dialog .window form{padding:0}
+dialog .values .list{margin-top:0}dialog .values .add{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;color:var(--soft)}
+dialog .foot .first{margin-right:auto}dialog .stuck{display:flex;align-items:center;gap:12px}dialog .stuck p{flex:1;min-width:0}
+/* a list in a window pushes what follows down, as the window would cut it off */
+#dialog #menu.choices{position:static;width:100%;max-height:min(320px,50vh)!important;margin-top:6px}
 dialog .foot{display:flex;justify-content:flex-end;gap:10px}
 dialog label{display:grid;gap:6px;color:var(--soft)}dialog label.check{display:flex;gap:10px;align-items:start;color:var(--text)}dialog label.check input{margin-top:2px}
-.two{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px;min-height:0}.choose{display:flex;flex-direction:column;min-height:0}.choose .list{overflow:auto;align-content:start;padding:2px}.options{display:grid;gap:16px;align-content:start;overflow:auto;padding:2px}
-@media(max-width:860px){body{display:block;overflow:auto}#scrim{position:fixed;inset:0}#drawer{position:fixed;inset:0 0 0 auto}#ns{display:block;height:auto}#tree{padding:16px;overflow:visible}#right{padding:0 16px 24px}#detail{min-height:70vh}.scroll{flex-basis:420px}#bar{padding:12px 16px}#bar nav{order:3;margin:0;width:100%}#actions{margin-left:auto}.two{grid-template-columns:1fr;overflow:auto}.choose .list{max-height:42vh}
+@media(max-width:860px){body{display:block;overflow:auto}#scrim{position:fixed;inset:0}#drawer{position:fixed;inset:0 0 0 auto}#ns{display:block;height:auto}#tree{padding:16px;overflow:visible}#right{padding:0 16px 24px}#detail{min-height:70vh}.scroll{flex-basis:420px}#bar{padding:12px 16px}#stale{padding:6px 16px}
   #app.admin{display:block}.pages{display:flex;flex-wrap:wrap;padding:16px}.page{height:auto;padding:16px}
-  .page.admin{grid-template-columns:minmax(0,1fr)}.page.admin .item{grid-template-columns:minmax(0,1fr)}.page.admin .buttons{justify-content:start}}
+  .page.admin{grid-template-columns:minmax(0,1fr)}.page.admin .item,.found .item{grid-template-columns:minmax(0,1fr)}.page.admin .buttons,.found .buttons{justify-content:start}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+#trouble{display:grid;gap:12px;padding:14px 22px;background:var(--raised);border:1px solid var(--bad);border-radius:14px}#trouble .line{display:flex;flex-wrap:wrap;align-items:center;gap:10px 20px}#trouble .line div{flex:1 1 260px;min-width:0}#trouble b,#trouble span{display:block;overflow-wrap:anywhere}
 #wake,#ending{display:flex;flex-wrap:wrap;align-items:center;gap:10px 20px;padding:14px 22px;background:var(--sel);border:1px solid var(--accent);border-radius:14px}#wake div,#ending div{flex:1 1 260px;min-width:0}#wake b,#wake span,#ending b,#ending span{display:block;overflow-wrap:anywhere}
 #ending{background:var(--raised);border-color:var(--bad)}#ending p{flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:var(--soft)}#ending p button{min-height:30px;padding:4px 12px;font-size:13px;white-space:normal}
 .switch{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding:16px 18px;background:var(--raised);border:1px solid var(--line);border-radius:14px}.switch div{flex:1 1 260px;min-width:0}.switch b,.switch span{display:block;overflow-wrap:anywhere}
 .ports{margin:12px 0 0;border:1px solid var(--line);border-radius:14px;overflow:hidden}.ports div{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;padding:8px 10px 8px 18px}.ports div+div{border-top:1px solid var(--line)}.ports dt{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}.ports dd{display:flex;align-items:center;gap:12px;margin:0}.ports code{font:13px var(--mono);color:var(--accent)}.ports button{min-height:30px;padding:0 12px;font-size:13px}
 .times{border-collapse:collapse;font:13px var(--mono)}.times th,.times td{padding:4px 14px 4px 0;text-align:right;font-weight:400}.times th:first-child{text-align:left}.times thead th{color:var(--soft)}.times tfoot{border-top:1px solid var(--line)}
 .values{display:grid;gap:16px}.values label span:empty{display:none}.values .why{margin:0}.values .foot{display:flex;justify-content:flex-end;gap:10px}.values ul{margin:8px 0;padding-left:20px}
+/* a phone: less room between and in what stands in the bar; on the narrowest ones the choice and the name give more */
+@media(max-width:480px){#menu.choices .row{column-gap:6px;padding-left:8px;padding-right:8px}#bar{gap:8px;padding:10px 8px}#nshead .choice,#workspace,#person{padding:0 8px;gap:4px;font-size:13px}.logo img{width:26px;height:26px}#nshead{min-width:80px}#nshead .choice{padding-right:24px}#nshead .choice::after{right:9px}#person .name{max-width:90px}#stale{padding:6px 8px}}
+@media(max-width:380px){#nshead{min-width:60px}#person .name{max-width:50px}}

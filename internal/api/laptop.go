@@ -3,7 +3,9 @@ package api
 // Laptop is what only the machine of the person who asks can do. The server has none.
 type Laptop interface {
 	Catalog() ([]Item, error) // with why one can't be deployed from here
-	Branches(repo string) ([]string, error)
+	// KnowsRef says whether git on this machine knows that name in the checkout of that repository. It answers before a
+	// job starts, so what nobody can deploy is refused without one.
+	KnowsRef(repo, ref string) error
 	Local(ns string) Local
 	Connect(ns string, on bool) error
 	// Start runs a deploy or a destroy of a repository in a process of its own, with extra arguments. It gives the id of the job.
@@ -23,7 +25,7 @@ type Item struct {
 	Repository  string   `json:"repository"`
 	Needs       []string `json:"needs"`
 	Version     string   `json:"version"`
-	Branch      string   `json:"branch,omitempty" doc:"the one that the catalog of the server proposes"`
+	Branch      string   `json:"branch,omitempty" doc:"the branch to deploy when nobody names one: that of the catalog of the server, else what the checkout has as its own"`
 	Blocker     string   `json:"blocker"`
 	Teams       []string `json:"teams,omitempty" doc:"on the server: the teams that may deploy it, or all; who is no global admin gets all and their own"`
 }

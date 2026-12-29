@@ -9,7 +9,7 @@ function el(tag, props = {}, ...children) {
   node.append(...children.flat().filter(c => c !== null && c !== undefined && c !== false && c !== ""));
   return node;
 }
-const shapes = { search: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5 21 21", more: "M5 12h.01M12 12h.01M19 12h.01", close: "M6 6l12 12M18 6 6 18", bell: "M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0" };
+const shapes = { search: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5 21 21", share: "M18 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 22a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM8.6 13.5l6.8 4M15.4 6.5l-6.8 4", close: "M6 6l12 12M18 6 6 18", check: "M4 12.5 9.5 18 20 6.5", pencil: "M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" };
 function icon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), path = document.createElementNS("http://www.w3.org/2000/svg", "path");
   svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true"); path.setAttribute("d", shapes[name]);
@@ -56,10 +56,13 @@ const guarded = action => async event => {
   const b = event?.submitter || (event?.currentTarget?.tagName === "BUTTON" ? event.currentTarget : null);
   if (b) b.disabled = true;
   fail(null);
-  try { await action(event); } catch (e) { $("dialog").close(); $("sheet").close(); fail(e); } finally { if (b) b.disabled = false; }
+  try { await action(event); } catch (e) { $("dialog").close(); fail(e); } finally { if (b) b.disabled = false; }
 };
-// The bar of an environment page: its panel buttons show, and nothing of Admin is left in it. Not to signing in, to waiting, to a page that knows nothing of the server, or to Admin itself.
-const environmentBar = on => { document.querySelector("#bar nav").hidden = !on; $("here").replaceChildren(); };
+// Nothing of Admin is left in the bar. "Workspace" is of an environment: signing in, waiting, a page that knows nothing of the server and Admin take it away.
+const environmentBar = on => {
+  if (!on) { $("actions").replaceChildren(); delete $("actions").dataset.stamp; }
+  $("here").replaceChildren();
+};
 // One page at a time in #app; the class is the frame an admin page brings with it.
 const drawPage = (frame, ...all) => { $("app").className = frame; $("app").replaceChildren(...all); };
 // The page that stands where nothing could be drawn: what the server said, and what to do about it. The first answer
@@ -128,11 +131,10 @@ function signedOut(why) {
   state.signedOut = true;
   turn++; // what is still on its way draws nothing
   closePanel();
-  for (const id of ["dialog", "sheet"]) $(id).close();
+  $("dialog").close();
   closeMenu();
-  for (const id of ["nshead", "actions", "bell", "who"]) $(id).replaceChildren();
+  for (const id of ["nshead", "who"]) $(id).replaceChildren();
   state.whoStamp = ""; // the name is drawn again for whoever signs in next
-  state.bellStamp = ""; // and the bell for whoever signs in next
   delete $("nshead").dataset.stamp;
   $("stale").hidden = true; // nothing on this page came from a poll
   environmentBar(false);
@@ -201,15 +203,27 @@ async function approved() {
   }
   return true;
 }
-// The name at the right of the bar: one button, and in its menu the way to Admin and the way out.
+// The name at the right of the bar: one button with the number of what waits for who looks, and their menu. On your own
+// machine nobody has a name, and the button is "Menu". It is drawn in place and takes the focus back, so that a poll takes
+// none away, and it decides nothing itself.
 function drawWho() {
-  if (state.signedOut) return; // an answer that was still on its way brings no name back to the sign-in page
-  const stamp = JSON.stringify([state.me?.login, adminHere()]);
+  // An answer that was still on its way brings no name back to the sign-in page; before "place" nobody knows where the page runs.
+  if (state.signedOut || state.cluster === undefined) return;
+  const waits = state.cluster && !state.me?.state;
+  const list = waits ? notices() : [];
+  // While the list of who waits was never read, nobody can say that nobody waits. An answer still on its way is no failure.
+  const unreadYet = waits && !list.length && !!adminHere() && !state.requests && !!state.polled && !!state.unheard;
+  const name = state.cluster ? state.me?.login : "Menu";
+  const stamp = JSON.stringify([state.cluster, name, state.me?.state, !!adminHere(), unreadYet, list]);
   if (state.whoStamp === stamp) return;
   state.whoStamp = stamp;
-  closeMenu(); // the menu that stood here goes along with the button it stood under
-  const at = button(state.me.login, "", () => toggleMenu(at, ...whoMenu()), { id: "person", "aria-expanded": "false" });
+  const focused = $("who").contains?.(document.activeElement); // asked first: a line of the menu goes with the menu
+  if (menuButton?.id === "person") closeMenu(); // the menu that stood here goes along with the button it stood under
+  const label = list.length ? `${name}, ${list.length} ${list.length === 1 ? "notification" : "notifications"}` : name;
+  const at = el("button", { type: "button", id: "person", title: name, "aria-label": label, "aria-expanded": "false", onclick: () => toggleMenu(at, ...whoMenu(list, unreadYet)) },
+    el("span", { className: "name", textContent: name }), list.length > 0 && el("span", { className: "count", textContent: String(list.length) }));
   $("who").replaceChildren(el("div", { className: "menuwrap" }, at));
+  if (focused) at.focus();
 }
 // The way out, which works without knowing who is signed in.
 const signOutButton = () => button("Sign out", "", guarded(async () => {
@@ -217,16 +231,35 @@ const signOutButton = () => button("Sign out", "", guarded(async () => {
   localStorage.removeItem("session");
   signedOut("");
 }));
-const whoMenu = () => [adminHere() && el("a", { href: "#/admin", textContent: "Admin", onclick: closeMenu }), signOutButton()];
+// Local and Help slide out over the page. The line goes with the menu, so the button under it has the focus first: the
+// panel gives it back there when it closes.
+const panelLine = (name, title) => button(title, "", () => {
+  const at = menuButton, again = $("drawer").dataset.panel === name;
+  closeMenu();
+  closePanel();
+  at.focus();
+  if (!again) openPanel(name);
+}, { "data-panel": name, "aria-expanded": String($("drawer").dataset.panel === name), "aria-controls": "drawer" });
+// What waits for who looks, the way to Admin, what the page says of your own machine and of itself, and the way out.
+// Who isn't approved yet has the way out only.
+function whoMenu(list, unreadYet) {
+  if (state.me?.state) return [signOutButton()];
+  return [...list.map(n => el("a", { href: n.href, className: "notice", textContent: n.text, onclick: closeMenu })),
+    unreadYet && el("p", { textContent: "Who waits can't be read yet." }),
+    adminHere() && el("a", { href: "#/admin", textContent: "Admin", onclick: closeMenu }),
+    panelLine("local", "Local"), panelLine("help", "Help"), state.cluster && signOutButton()];
+}
 // Whether a name that the server gives is who looks here. The page knows no key of a person, so this decides only what
-// the bell shows, never a right. A Job names who started it by their login; the name on an environment is that login as
+// the menu of the name shows, never a right. A Job names who started it by their login; the name on an environment is that login as
 // the server writes it for a label: in lower case, what isn't a letter or a digit a hyphen, at most 40 of them.
 const asLabel = login => login.toLowerCase().replace(/[^a-z0-9]/g, "-").slice(0, 40).replace(/^-+|-+$/g, "");
 const ownLogin = login => !!login && !!state.me?.login && login.toLowerCase() === state.me.login.toLowerCase();
 const ownName = name => !!name && !!state.me?.login && asLabel(name) === asLabel(state.me.login);
 const toNs = ns => "#/ns/" + encodeURIComponent(ns); // the way to an environment, as "go" writes it
-// What waits for who looks, as the bell sees it: a line of text and where it goes. The bell and the page it opens read
-// nothing else: only what the page already has, so the bell asks nothing by itself and keeps nothing. A deploy started
+// The page of all environments, with what is chosen on it: the team, and behind it the state.
+const toFound = (team, is) => "#/environments" + (team || is ? "/" + encodeURIComponent(team || "") : "") + (is ? "/" + is : "");
+// What waits for who looks, as the menu of their name shows it: a line of text and where it goes. It is made of what the
+// page already has, so it asks nothing by itself and keeps nothing. A deploy started
 // on a laptop is not among the Jobs, so its line stays until a deploy goes from this page or the Job is gone.
 function notices() {
   const asks = adminHere() ? (state.requests || []).map(p => ({ text: `${named(p.name)} asks to be let in${p.team ? ` for team ${p.team}` : ""}`, href: "#/admin/people" })) : [];
@@ -237,27 +270,6 @@ function notices() {
     .map(j => ({ text: `Deploying ${named(j.repo)} in ${named(j.ns)} failed`, href: toNs(j.ns) }));
   return [...asks, ...ends, ...deploys];
 }
-// The bell in the bar, for everybody signed in on the server: the number of what waits for them beside it, and a menu
-// of the ways to them. It is drawn in place and takes the focus back, so that a poll takes none away, and it decides
-// nothing itself.
-function drawBell() {
-  if (state.signedOut || !state.cluster) return; // an answer that was still on its way brings no bell back to the sign-in page; a page on your own machine knows nobody's name
-  const list = notices(), unread = !!adminHere() && !state.requests; // then nobody can say that nobody waits
-  // Without a line, the bell says something only once the environments and the Jobs were read, and the list of who waits
-  // was read or couldn't be: an answer still on its way is neither "nothing waits" nor a failure.
-  const claims = list.length > 0 || !!state.polled && (!unread || !!state.unheard);
-  const stamp = JSON.stringify([claims, unread, list]);
-  if (state.bellStamp === stamp) return;
-  state.bellStamp = stamp;
-  const focused = $("bell").contains?.(document.activeElement); // asked first: a link in the menu goes with the menu
-  if (menuButton?.id === "notices") closeMenu(); // the menu that stood here goes along with the button it stood under
-  if (!claims) return $("bell").replaceChildren();
-  const at = button("", "bell", () => toggleMenu(at, ...bellMenu(list, unread)), { id: "notices", "aria-label": `Notifications, ${list.length || (unread ? "who waits can't be read yet" : "none")}`, "aria-expanded": "false" });
-  $("bell").replaceChildren(el("div", { className: "menuwrap" }, at, list.length > 0 && el("span", { className: "count", textContent: String(list.length) })));
-  if (focused) at.focus();
-}
-const bellMenu = (list, unread) => list.length ? list.map(n => el("a", { href: n.href, className: "notice", textContent: n.text, onclick: closeMenu }))
-  : [el("p", { textContent: unread ? "Who waits can't be read yet." : "Nothing waits for you." })];
 // Drawn again only when something changed, or the choice of a team closes under somebody's hand.
 function waitingPage() {
   const { login, state: standing, since, team, teams } = state.me;
@@ -311,8 +323,10 @@ function route() {
 const go = (ns, key = "") => { location.hash = "#/ns/" + encodeURIComponent(ns) + (key && "/" + key.split("/").map(encodeURIComponent).join("/")); };
 // The server in the cluster can't do what needs a laptop: the page says which command does, there.
 const deployAway = ns => `Deploy from your machine: ploceus deploy <folder> -n ${ns}`;
-const deployButton = ns => works(ns) ? button("Deploy repo", "", () => deploySheet(ns), { className: "primary", ...(state.noDeploys && { disabled: true, title: deployAway(ns) }) }) : "";
-const last = () => { const n = localStorage.getItem("ns"); return state.envs.some(e => e.name === n) ? n : state.envs[0]?.name; };
+// The way to the Workspace panel stands on the page of every environment: it also shows what can't be deployed, and why.
+const deployButton = (ns, props) => button("Workspace", "", () => openWorkspace(ns),
+  { className: "primary", "data-panel": "workspace", "aria-expanded": String($("drawer").dataset.panel === "workspace"), "aria-controls": "drawer", ...props });
+const last = () => { const n = localStorage.getItem("ns"), own = state.envs.filter(mine); return own.some(e => e.name === n) ? n : own[0]?.name; };
 
 /* Model: the tree on the left */
 // The list without what changes by itself, for what is drawn anew only when something else did: an open choice closes.
@@ -324,6 +338,13 @@ const may = (ns, what) => !state.cluster || !!state.envs.find(e => e.name === ns
 const shut = ns => !!state.envs.find(e => e.name === ns)?.closed;
 const works = ns => may(ns, "change") && !shut(ns);
 const teamOf = ns => state.envs.find(e => e.name === ns)?.team;
+// Whether it stands in the list of who looks: what is theirs or shared with them. Who leads its team may change everything
+// there, so for them the names tell. A name of an owner is a label: this only decides what is shown, never a right.
+const mine = e => {
+  if (!state.cluster) return true;
+  const leads = isAdmin() || leadsATeam() && state.me.adminOf.includes(e.team);
+  return leads ? ownName(e.owner) || !!e.shared?.some(s => ownLogin(s.name)) : may(e.name, "change");
+};
 // Whether the catalog lets that environment get that repository. On a laptop there are no teams.
 const takes = (ns, item) => !state.cluster || !!teamOf(ns) && !!item.teams?.some(t => t === "all" || t === teamOf(ns));
 // How far a clean-up is. A cluster admin closes without one.
@@ -407,33 +428,61 @@ function namespacePage(ns) {
     state.filter = "";
     drawPage("", el("div", { id: "ns", "data-ns": ns },
       el("section", { id: "tree", "aria-label": "Repos and resources" }, searchBox("Filter", q => { state.filter = q; drawTree(ns); }), el("div", { id: "rows" })),
-      el("section", { id: "right" }, el("div", { id: "ending", role: "status", hidden: true }), el("div", { id: "wake", role: "status", hidden: true }), el("article", { id: "detail", tabIndex: -1 }))));
+      el("section", { id: "right" }, el("div", { id: "trouble", role: "status", hidden: true }), el("div", { id: "ending", role: "status", hidden: true }), el("div", { id: "wake", role: "status", hidden: true }), el("article", { id: "detail", tabIndex: -1 }))));
     $("nshead").dataset.stamp = "";
+    delete $("nshead").dataset.ns; // another page may have filled the bar: nothing that stands in it is of this one
     delete $("actions").dataset.stamp;
     detail.shown = "";
   }
   drawActions(ns);
   drawHead(ns);
   if ($("drawer").dataset.panel === "local" && localStamp() !== $("drawer").dataset.stamp) redrawLocal();
+  // The panel is of the environment it was opened for: another one on the page closes it, with what was typed in it.
+  if ($("drawer").dataset.panel !== "workspace") workspace = null;
+  else if (workspace?.ns !== ns) {
+    closePanel();
+    $("workspace")?.focus(); // what opened it can be of the environment before
+  } else drawWorkspace();
+  drawTrouble(ns);
   drawEnding(ns);
   drawWake(ns);
   drawTree(ns);
   detail(ns);
 }
 
-// Drawn anew when the right to change comes or goes, and when it is closed or opened.
+// "Workspace" is of the environment on screen; only another one draws it anew.
 function drawActions(ns) {
-  const stamp = JSON.stringify([ns, works(ns), opens(ns)]);
-  if ($("actions").dataset.stamp === stamp) return;
-  $("actions").dataset.stamp = stamp;
-  $("actions").replaceChildren(...[opens(ns) && button("Open", "", () => openDialog(ns), { className: "primary" }), deployButton(ns),
-    el("div", { className: "menuwrap" }, button("", "more", () => environmentMenu(ns), { id: "more", "aria-label": "Environment actions", "aria-expanded": "false" }))].filter(Boolean));
+  if ($("actions").dataset.stamp === ns) return;
+  $("actions").dataset.stamp = ns;
+  $("actions").replaceChildren(deployButton(ns, { id: "workspace" }));
+}
+
+// What reports a problem with the environment stands above its content, a line for each.
+function drawTrouble(ns) {
+  const info = state.envs.find(e => e.name === ns) || {}, open = !!opens(ns);
+  const lines = [
+    info.closed && [cleanups[info.cleanup] || "Closed", "Nothing is made or changed in it until it is open again." + (info.cleanedBy ? ` Cleaned up ${cleanedBy(info.cleanedBy)}.` : ""), open],
+    info.left && ["Not clean yet", info.left],
+    info.notOpen && ["You can't open it", info.notOpen],
+    // More memory or time than the team is allowed: it keeps it until somebody who may changes it.
+    info.aboveLimit && ["Above the limit", "Because " + info.aboveLimit],
+  ].filter(Boolean);
+  const band = $("trouble"), stamp = JSON.stringify([ns, lines]);
+  if (band.dataset.stamp === stamp) return;
+  const focused = band.contains(document.activeElement);
+  band.dataset.stamp = stamp;
+  band.hidden = !lines.length;
+  band.replaceChildren(...lines.map(([title, text, opening]) => el("div", { className: "line" },
+    el("div", {}, el("b", { textContent: title }), el("span", { className: "soft", textContent: text })),
+    opening ? button("Open", "", () => openDialog(ns), { className: "primary" }) : "")));
+  // The button that had the focus can be gone, after "Open".
+  if (focused) (band.querySelector("button") || $("workspace"))?.focus();
 }
 
 /* The ending band warns before an environment is deleted, also when that is not the one on screen. */
 const ending = e => new Date(e.deleteAt) < new Date() ? "any moment now" : "on " + later(e.deleteAt, 0);
 function drawEnding(ns) {
-  const here = state.envs.find(e => e.name === ns && e.deleteAt), others = state.envs.filter(e => e.name !== ns && e.deleteAt);
+  const here = state.envs.find(e => e.name === ns && e.deleteAt), others = state.envs.filter(e => e.name !== ns && e.deleteAt && mine(e));
   const title = here && `${ns} will be deleted ${ending(here)}`, change = may(ns, "change");
   const text = here && `It has not been used for a long time. ${here.later ? "That date is later than the policy gives. " : ""}${here.volumes ? `Its ${here.volumes === 1 ? "volume" : here.volumes + " volumes"} and all data in ${here.volumes === 1 ? "it" : "them"} will be lost. ` : ""}${change ? "Extend to start its idle time again." : ""}`;
   const band = $("ending"), stamp = JSON.stringify([title, text, change, others.map(e => [e.name, ending(e)])]);
@@ -443,9 +492,9 @@ function drawEnding(ns) {
   band.dataset.stamp = stamp;
   band.hidden = !here && !others.length;
   band.replaceChildren(...(here ? [el("div", {}, el("b", { textContent: title }), el("span", { className: "soft", textContent: text })),
-      change ? button("Extend", "", guarded(async () => { await act(ns, { action: "extend" }); await refresh(); $("more").focus(); }), { className: "primary", "data-env": ns, "aria-label": "Extend " + ns }) : ""] : []),
+      change ? button("Extend", "", guarded(async () => { await act(ns, { action: "extend" }); await refresh(); $("workspace")?.focus(); }), { className: "primary", "data-env": ns, "aria-label": "Extend " + ns }) : ""] : []),
     ...(others.length ? [el("p", {}, here ? "Also:" : "Will be deleted:", others.map(e => button(`${e.name} ${ending(e)}`, "", () => { state.toEnding = e.name; go(e.name); }, { "data-env": e.name })))] : []));
-  if (focus) ([...band.querySelectorAll("button")].find(b => b.dataset.env === focus) || $("more")).focus();
+  if (focus) ([...band.querySelectorAll("button")].find(b => b.dataset.env === focus) || $("workspace"))?.focus();
 }
 
 /* The wake band says what an environment waits for, until everything runs. */
@@ -465,46 +514,159 @@ function drawWake(ns) {
   $("wake").replaceChildren(...(title ? [el("div", {}, el("b", { textContent: title }), el("span", { className: "soft", textContent: text })), change ? button_ : ""] : []));
 }
 
-const envSelect = ns => el("select", { "aria-label": "Environment", onchange: e => e.target.value === "+" ? (e.target.value = ns, newDialog()) : go(e.target.value) },
-  state.envs.map(e => el("option", { value: e.name, textContent: e.name + (e.deleteAt ? " (will be deleted)" : ""), selected: e.name === ns })), el("option", { value: "+", textContent: "New environment..." }));
+/* A choice the page makes itself: one button that opens a list of its own rows under it. The focus stays on one element
+ * — the search field from 8 rows on, else the list itself — and that element names the row the arrows stand on, so who
+ * reads the page hears one row at a time and not the whole list. What closes the list, and what the poll does while it
+ * stands, are those of every menu of the bar. */
+let rowIds = 0; // the list and every row get a name, so that one row can be the one the arrows stand on
+function chooser({ label, value, rows, onpick, head, foot, prefix }) {
+  const chosen = rows.find(r => r.value === value)?.text || value; // a value can be a key that means nothing to who reads
+  const at = button(chosen ? prefix ? `${label}: ${chosen}` : chosen : label, "", () => open(),
+    { className: "choice", title: chosen || label, "aria-haspopup": "listbox", "aria-expanded": "false", "aria-label": chosen ? `${label}, ${chosen}` : label });
+  at.onkeydown = e => { if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); open(e.key); } };
+  if (head) { // as every row: the list closes and the button has the focus back, also for a dialog the line opens
+    const was = head.onclick;
+    head.onclick = () => { closeMenu(); at.focus(); was?.(); };
+  }
+  if (foot) foot.onclick = () => { closeMenu(); at.focus(); }; // a link: the browser follows it
+  // The list is gone and the button has the focus back before anything is chosen: what onpick draws can take the page away.
+  const pick = row => { closeMenu(); at.focus(); if (row.value !== value) onpick?.(row.value); };
+  const open = arrow => {
+    let shown = rows, line = [], on = 0, typed = "", anew;
+    const list = el("div", { className: "options", id: "list" + (++rowIds), role: "listbox", "aria-label": label, tabIndex: rows.length >= 8 ? -1 : 0 }); // beside a search field it is no tab stop of its own
+    // From 8 rows the list is longer than one looks through: there what one types takes rows away instead of jumping in it.
+    const search = rows.length >= 8 && searchBox(`Search ${label.toLowerCase()}`, text => rest(text));
+    const field = search && search.querySelector("input");
+    const stays = field || list; // the one element the focus stays on
+    if (field) for (const [k, v] of Object.entries({ role: "combobox", "aria-expanded": "true", "aria-controls": list.id })) field.setAttribute(k, v);
+    const row = r => el("div", { className: "row", role: "option", id: "row" + (++rowIds), "aria-selected": String(r.value === value),
+        title: r.text, onclick: () => pick(r) },
+      // The tick stands in a room every row has, so that the names of the rows begin in one line.
+      el("span", { className: "tick" }, r.value === value && icon("check")), r.kind === null ? el("span") : dot(r.kind || ""), // null: nothing that has a state
+      el("span", { className: "name", textContent: r.text }), r.note && el("span", { className: r.tag ? "note tag" : "note", textContent: r.note }),
+      r.stuck && el("span", { className: "note tag", textContent: "Can't expire" }));
+    // The row the arrows stand on: the focused element names it, and nothing else takes the focus.
+    const move = to => {
+      on = Math.max(0, Math.min(shown.length - 1, to));
+      for (const l of line) l.className = "row";
+      stays.setAttribute("aria-activedescendant", line[on]?.id || "");
+      if (line[on]) line[on].className = "row on";
+      line[on]?.scrollIntoView?.({ block: "nearest" });
+    };
+    const draw = () => {
+      line = shown.map(row);
+      list.replaceChildren(...line, shown.length ? "" : el("p", { className: "soft", textContent: rows.length ? "Nothing matches." : "You have no environment." }));
+      move(on);
+    };
+    // What was typed only takes rows away: the arrows stay on their row, or go to the first of what is left.
+    const rest = text => {
+      const was = shown[on]?.value;
+      shown = rows.filter(r => r.text.toLowerCase().includes(text));
+      on = Math.max(0, shown.findIndex(r => r.value === was));
+      draw();
+    };
+    // Without a search field, letters go to the next row that begins with them; 700 ms of rest begins them anew.
+    const type = key => {
+      clearTimeout(anew);
+      typed += key.toLowerCase();
+      anew = setTimeout(() => { typed = ""; }, 700);
+      // One letter goes on from this row; a longer word may be the name of this very row, so it begins here.
+      for (let i = typed.length > 1 ? 0 : 1; i <= shown.length; i++) {
+        const to = (on + i) % shown.length;
+        if (shown[to].text.toLowerCase().startsWith(typed)) return move(to);
+      }
+    };
+    const keys = e => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); move(on + (e.key === "ArrowDown" ? 1 : -1)); }
+      else if (e.key === "Home" || e.key === "End") { if (!field?.value) { e.preventDefault(); move(e.key === "Home" ? 0 : shown.length - 1); } }
+      else if (e.key === "Enter") { e.preventDefault(); if (shown[on]) pick(shown[on]); }
+      else if (!field && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) type(e.key);
+    };
+    stays.addEventListener("keydown", keys);
+    on = arrow === "ArrowUp" ? rows.length - 1 : rows.findIndex(r => r.value === value);
+    draw();
+    toggleMenu(at, head, search, list, foot);
+    stays.focus();
+  };
+  return el("div", { className: "menuwrap" }, at);
+}
+// How each environment stands, from the list the page already has: the bands, the menu of the name, this choice and the
+// page of all environments say the same.
+const envRows = envs => envs.map(e => ({ value: e.name, text: e.name,
+  stuck: !!e.cantExpire && !!(e.deleteAt || e.closed), // another note stands there, and a narrow bar has no tag
+  ...(e.deleteAt ? { kind: "bad", note: "Will be deleted" }
+    : e.closed ? { note: cleanups[e.cleanup] || "Closed" }
+    : e.cantExpire ? { kind: "wait", note: "Can't expire", tag: true }
+    : e.persistent ? { kind: "ok", note: "Persistent" }
+    : { kind: "ok" }) }));
+// One's own, and last the one on screen when it is somebody else's. "more": there are environments that the list lacks.
+function envList(ns) {
+  const own = state.envs.filter(mine), here = state.envs.find(e => e.name === ns && !mine(e));
+  const other = here ? [{ ...envRows([here])[0], note: "of " + (here.owner ? named(here.owner) : "nobody"), tag: false, stuck: !!here.cantExpire }] : [];
+  return { rows: [...envRows(own), ...other], more: own.length + other.length < state.envs.length };
+}
+const envSelect = ns => {
+  const { rows, more } = envList(ns);
+  return chooser({ label: "Environment", value: ns, rows, onpick: go,
+    head: button("New environment", "", () => newDialog(), { className: "primary" }),
+    foot: more && el("a", { href: toFound(), textContent: "All environments" }) });
+};
 
 // An environment that the server may not look into still has the choice of the others, and says what to do.
 function closedPage(ns, why) {
   localStorage.setItem("ns", ns);
   if ($("app").firstChild?.getAttribute?.("data-closed") === ns) return;
+  // The page stops being that of the environment the panel was opened for, here and wherever else that happens.
+  const panel = $("drawer").dataset.panel === "workspace";
+  const had = panel || !!document.activeElement && $("nshead").contains(document.activeElement);
+  if (panel) closePanel();
   $("nshead").replaceChildren(envSelect(ns));
   $("actions").replaceChildren();
   drawPage("", el("main", { className: "page", "data-closed": ns }, el("div", { className: "empty" }, el("h2", { textContent: ns }), el("p", { textContent: why }))));
+  if (had) $("nshead").querySelector(".choice").focus();
+}
+
+// Why an environment is never deleted although nobody decided that: a tag, with the reason in a popover on hover and on
+// focus. A click opens the window that has the reason too, and the way out, also where nothing can hover.
+let tipOf = null; // the tag whose popover stands, for Escape
+function hideTip() {
+  if (tipOf) tipOf.className = "tagwrap";
+  tipOf = null;
+}
+function cantExpireTag(ns, why) {
+  const tip = el("span", { className: "tip", id: "whyexpire", role: "tooltip", textContent: "Because " + why });
+  const show = () => {
+    hideTip();
+    tipOf = wrap;
+    wrap.className = "tagwrap open";
+    tip.style.left = "0px";
+    tip.style.left = Math.min(0, innerWidth - 8 - tip.getBoundingClientRect().right) + "px"; // inside the screen
+  };
+  const at = el("button", { type: "button", className: "tag", textContent: "Can't expire", "aria-describedby": tip.id,
+    onfocus: () => { if (at.matches?.(":focus-visible") !== false) show(); }, // the focus of the keyboard, not that of a click
+    onclick: () => {
+    hideTip();
+    // The window gives the focus back to the tag, which may be drawn anew by then, or gone.
+    $("dialog").addEventListener("close", () => ($("nshead").querySelector(".tag") || $("nshead").querySelector(".choice"))?.focus(), { once: true });
+    sleepDialog(ns);
+  } });
+  const wrap = el("span", { className: "tagwrap", onmouseenter: show, onmouseleave: () => { if (document.activeElement !== at) hideTip(); } }, at, tip);
+  at.onblur = () => { if (!wrap.matches?.(":hover")) hideTip(); };
+  return wrap;
 }
 
 function drawHead(ns) {
-  const info = state.envs.find(e => e.name === ns), scaled = state.view.workloads.filter(w => w.wanted || w.asleep);
-  const asleep = scaled.some(w => w.asleep);
-  const unowned = state.cluster && isAdmin() && !!info && !(info.person && info.team);
-  const stamp = JSON.stringify([steady(state.envs), asleep, unowned, givable(ns)]);
+  const why = state.envs.find(e => e.name === ns)?.cantExpire;
+  const stamp = JSON.stringify([ns, envList(ns), why]); // all that stands here
   if ($("nshead").dataset.stamp === stamp) return;
-  $("nshead").dataset.stamp = stamp;
-  $("nshead").replaceChildren(envSelect(ns),
-    info?.closed ? el("span", { className: "pill", textContent: cleanups[info.cleanup] || "Closed", title: "Nothing is made or changed in it until it is open again" }) : "",
-    unowned ? el("p", { className: "soft" }, "Not given to anybody") : "",
-    unowned && givable(ns) ? button("Give to somebody", "", () => giveDialog(ns)) : "",
-    info?.cleanedBy ? el("p", { className: "soft", textContent: "Cleaned up " + cleanedBy(info.cleanedBy) }) : "",
-    info?.left ? el("p", { className: "why", textContent: "Not clean yet: " + info.left }) : "",
-    info?.notOpen ? el("p", { className: "why", textContent: "You can't open it: " + info.notOpen }) : "",
-    asleep ? badge(["", "Sleeping"]) : "", !info?.persistent ? "" : el("span", { className: "pill", textContent: "Kept", title: "Never sleeps and is never deleted automatically" }),
-    ...(info?.cantExpire ? cantExpire(info) : []), ...(info?.aboveLimit ? aboveLimit(info) : []));
-}
-
-// Why an environment is never deleted although nobody decided that, and the way out, for who may change it. With a date
-// the band above has the button.
-function cantExpire({ name, cantExpire: why, noExtend, deleteAt }) {
-  return [el("span", { className: "pill", textContent: "Can't expire" }), el("p", { className: "why", textContent: "Because " + why }),
-    !noExtend && !deleteAt && may(name, "change") ? button("Extend", "", guarded(async () => { await act(name, { action: "extend" }); await refresh(); }), { "aria-label": "Extend " + name }) : ""];
-}
-
-// More memory or time than the team is allowed: it keeps it until somebody who may changes it.
-function aboveLimit({ aboveLimit: why }) {
-  return [el("span", { className: "pill", textContent: "Above the limit" }), el("p", { className: "why", textContent: "Because " + why })];
+  // A poll that was on its way leaves an open list, and the next one draws. The list of another environment goes.
+  if (menuButton && $("nshead").contains(menuButton) && $("nshead").dataset.ns === ns) return;
+  Object.assign($("nshead").dataset, { stamp, ns });
+  // A poll takes nobody away from the choice or the tag.
+  const on = document.activeElement, had = !!on && $("nshead").contains(on) && (on.className === "tag" ? ".tag" : ".choice");
+  hideTip();
+  $("nshead").replaceChildren(envSelect(ns), why ? cantExpireTag(ns, why) : "");
+  if (had) ($("nshead").querySelector(had) || $("nshead").querySelector(".choice"))?.focus();
 }
 
 function drawTree(ns) {
@@ -524,7 +686,7 @@ function drawTree(ns) {
   if (focus) [...$("rows").querySelectorAll(".pick")].find(b => b.dataset.key === focus)?.focus();
 }
 
-/* The menu under a button: the one of an environment, and the one at the name. A click elsewhere, the focus going out of
+/* The menu under a button: a list of choices, and the one at the name. A click elsewhere, the focus going out of
  * it and Escape close it; none of them takes the focus back, except Escape, which gives it to the button. */
 let menuButton = null, menuNode = null; // the button the menu stands under, to give the focus back to it
 // One listener for the whole page: one per menu is used up by a click inside it, and the menu then stands for good, with
@@ -541,28 +703,25 @@ function toggleMenu(at, ...items) {
   closeMenu();
   if (open === at) return;
   menuButton = at;
-  menuNode = el("div", { id: "menu" }, ...items);
+  // A list of the page's own hangs at the left edge of its button and keeps to the right edge of the screen; the other
+  // menus hang at the right edge and keep to the left one. The list glides in from the button once it was measured.
+  const list = at.getAttribute?.("aria-haspopup") === "listbox";
+  menuNode = el("div", { id: "menu", ...(list && { className: "choices" }) }, ...items);
   at.setAttribute("aria-expanded", "true");
   at.after(menuNode);
-  // The bar wraps on a narrow screen, so the button can stand at its left edge while the menu hangs at the right of it.
-  menuNode.style.right = Math.min(0, menuNode.getBoundingClientRect().left - 8) + "px";
+  // The button can stand near the left edge of the screen while the menu hangs at the right of it.
+  let stood = menuNode.getBoundingClientRect();
+  if (list) {
+    // How far down the button stands goes by the window it is in, so the room below it is measured, not assumed.
+    menuNode.style.maxHeight = innerHeight - stood.top - 16 + "px";
+    stood = menuNode.getBoundingClientRect();
+    menuNode.style.left = Math.min(0, innerWidth - 8 - stood.width - stood.left) + "px";
+    menuNode.className = "choices open";
+  } else menuNode.style.right = Math.min(0, stood.left - 8) + "px";
   // Where the focus went can't be told without a relatedTarget: a click on nothing, another window. There the click closes it.
   const left = e => { if (menuButton === at && e.relatedTarget && e.relatedTarget.closest(".menuwrap") !== at.closest(".menuwrap")) closeMenu(); };
   menuNode.addEventListener("focusout", left);
-  at.onblur = left; // the button is no part of the menu; a property, since #more outlives its menus
-}
-function environmentMenu(ns) {
-  const info = state.envs.find(e => e.name === ns), asleep = state.view.workloads.some(w => w.asleep);
-  // The menu stands under its button: every line closes it and leaves the focus there, so that a dialog gives it back.
-  const leave = () => { closeMenu(); $("more")?.focus(); };
-  const run = action => guarded(async () => { leave(); await act(ns, { action }); await refresh(); });
-  const admin = () => [state.cluster && may(ns, "own") && button("Share", "", () => { leave(); shareDialog(ns); }), state.cluster && may(ns, "times") && button("Times", "", () => { leave(); timesDialog(ns); }), may(ns, "times") && (info.persistent ? button("Stop keeping", "", run("unpersist")) : !info.noKeep && button("Keep forever", "", run("persist"))),
-    givable(ns) && button("Give to somebody", "", () => { leave(); giveDialog(ns); }, { className: "danger" }),
-    state.cluster && may(ns, "own") && !info.cleanup && button("Clean up", "", () => { leave(); cleanDialog(ns); }, { className: "danger" }),
-    button("New environment", "", () => { leave(); newDialog(); }), may(ns, "own") && button("Delete environment", "", () => { leave(); deleteDialog(ns); }, { className: "danger" })];
-  toggleMenu($("more"), works(ns) && (asleep ? button("Wake", "", run("wake")) : button("Sleep", "", run("sleep"))),
-    admin(),
-    el("p", { className: "soft", textContent: lifetime(info) }));
+  at.onblur = left; // the button is no part of the menu; a property, since the button outlives its menus
 }
 
 /* Detail panel */
@@ -586,7 +745,7 @@ function detail(ns) {
   detail.key = ns + "/" + node.key + "/" + state.tab + "/" + (node.job?.id || "") + "/" + (node.record?.at || "") + "/" + (node.deploy?.ended || "");
   const w = node.w, env = node.key.startsWith("env/"), busy = node.job?.running || node.deploy?.state === "running", item = env && state.items.find(i => i.name === node.name && takes(ns, i));
   const actions = !change ? [] : env ? [node.job?.running && !node.job.cancelled && button("Cancel", "", () => cancelDialog(ns, node.job)),
-      work && item && !item.blocker && !state.noDeploys && button("Deploy again", "", () => deploySheet(ns, node.name, (node.record || node.deploy)?.ref), { disabled: !!busy }),
+      work && item && !item.blocker && !state.noDeploys && button("Deploy again", "", () => openWorkspace(ns, node.name, (node.record || node.deploy)?.ref), { disabled: !!busy }),
       work && !state.noDeploys && (node.record || node.deploy) && button("Remove", "", () => destroyDialog(ns, node.name), { disabled: !!busy })]
     : work && w && ["Deployment", "StatefulSet"].includes(w.kind) ? [!w.asleep && !w.laptop && button("Restart", "", guarded(async () => { await act(ns, { action: "restart", workload: w.name }); await refresh(); }))] : [];
   const urls = (env ? node.children.map(c => c.w.url) : [w?.url]).filter(Boolean);
@@ -721,10 +880,7 @@ async function workloadLogs(pane, ns, w, live) {
   }
 }
 
-/* Choosing a repo to deploy: the catalog left, its options right */
-const repoRow = (i, props = {}, extra) => el(props.onclick ? "button" : "div", { className: "item" + (i.blocker ? " off" : ""), ...(props.onclick ? { type: "button" } : {}), ...props },
-  el("div", {}, el("b", { textContent: i.name }), i.description && el("span", { textContent: i.description }), i.blocker && el("span", { textContent: i.blocker })), extra || "");
-
+/* The catalog, and what it can go into the environment of the Workspace panel */
 // What the server knows of an organisation whose public repositories are in its catalog.
 function organisationSays(o) {
   // With the date when it isn't today: a list can be days old while GitHub is away.
@@ -740,59 +896,50 @@ function readAgain(then) {
   api("catalog").then(keep("items")).catch(fail);
   api("catalog/organisations").then(keep("organisations")).catch(fail);
 }
-
-function deploySheet(ns, preset, ref) {
-  if (!ns) return newDialog();
-  let chosen = null, query = "";
-  const submit = el("button", { type: "submit", className: "primary", textContent: "Deploy", disabled: true });
-  const list = el("div", { className: "list" }), options = el("div", { className: "options" }, el("p", { className: "soft", textContent: "Choose a repo on the left." }));
-  // The server can't list branches: there it is typed, and the catalog fills in one.
-  const branch = state.cluster ? el("input", { autocomplete: "off" }) : el("select", {});
-  const target = el("select", {}, state.envs.filter(e => works(e.name)).map(e => el("option", { value: e.name, textContent: e.name, selected: e.name === ns })));
-  // Why the list is empty however one searches, or nothing.
-  const none = () => !teamOf(ns) ? `The server deploys only into environments of a team, which ${ns} isn't. On your own machine: ploceus deploy <folder> -n ${ns}`
+// Whether this repository can go into this environment: the panel never jumps to another one.
+const takesHere = (ns, i) => works(ns) && takes(ns, i) && !i.blocker && !state.noDeploys;
+// Two repositories of the catalog can share a name; the address is what a deploy sends, so that is the row.
+const sameRepo = (a, b) => a.name === b.name && a.repository === b.repository;
+// Why nothing at all can be deployed here, said once above the list rather than at every row.
+function nothingToDeploy(ns) {
+  if (shut(ns)) return "It is closed.";
+  if (!may(ns, "change")) return "You may only look here.";
+  if (state.noDeploys) return deployAway(ns) + ".";
+  if (!state.cluster) return "";
+  if (!teamOf(ns)) return `The server deploys only into environments of a team, which ${ns} isn't. On your own machine: ploceus deploy <folder> -n ${ns}`;
+  return state.items.some(i => !i.blocker && takes(ns, i)) ? ""
     : `No repository can be deployed here: the catalog has none ready for team ${teamOf(ns)}. A cluster admin names the teams of a repository in ploceus-catalog, or an organisation in the values of the chart. An admin of the team can choose others on the page of the teams.`;
-  const draw = () => {
-    const ready = state.items.filter(i => !i.blocker && takes(ns, i)), hits = ready.filter(i => (i.name + " " + i.description).toLowerCase().includes(query));
-    list.replaceChildren(...hits.map(i => repoRow(i, { onclick: () => choose(i), "aria-pressed": String(i.name === chosen?.name) })),
-      el("p", { className: "soft", textContent: state.cluster && !ready.length ? none() : `${state.items.filter(i => i.blocker).length} other repos can't be deployed yet. The catalog says why.` }));
-  };
-  const choose = item => {
-    chosen = item; submit.disabled = false;
-    // Only environments that may get it: the choice made before stays when it is one.
-    const to = takes(target.value, item) ? target.value : ns;
-    target.replaceChildren(...state.envs.filter(e => works(e.name) && takes(e.name, item)).map(e => el("option", { value: e.name, textContent: e.name, selected: e.name === to })));
-    draw();
-    if (state.cluster) branch.value = ref || item.branch || "";
-    else {
-      branch.replaceChildren(el("option", { value: "", textContent: "Working copy" }));
-      api("branches?repo=" + encodeURIComponent(item.name)).then(names => { if (chosen === item) branch.append(...names.map(b => el("option", { value: b, textContent: b, selected: b === ref }))); }).catch(fail);
-    }
-    options.replaceChildren(el("h2", { textContent: item.name }), state.cluster && item.repository && el("p", { className: "soft", textContent: item.repository }) || "", el("label", {}, "Environment", target), el("label", {}, state.cluster ? "Branch or commit" : "Version", branch),
-      item.needs.length ? el("p", { className: "soft", textContent: "Prepared first: " + item.needs.join(", ") + (item.version ? ` (${item.version})` : "") }) : "");
-    submit.focus();
-  };
-  $("sheet").replaceChildren(el("form", { onsubmit: guarded(async () => {
-    const to = target.value, name = chosen.name;
-    // The address that the sheet showed: the server refuses when the name is another repository by now.
-    const repository = state.cluster && chosen.repository || undefined; // left out where there is none
-    await act(to, { action: "deploy", repo: name, ref: branch.value, repository });
-    state.tab = "logs";
-    closePanel();
-    $("sheet").close();
-    go(to, "env/" + name);
-    await refresh();
-  }) }, el("h2", { textContent: "Deploy a repo" }), el("div", { className: "two" }, el("div", { className: "choose" }, searchBox("Search repos", q => { query = q; draw(); }), list), options),
-    el("div", { className: "foot" }, button("Cancel", "", () => $("sheet").close()), submit)));
-  draw();
-  $("sheet").showModal();
-  // Once something is chosen it stays, with what was typed beside it.
-  const choosePreset = () => {
-    const item = !chosen && state.items.find(i => i.name === preset && !i.blocker && takes(ns, i));
-    if (item) choose(item);
-  };
-  choosePreset();
-  readAgain(() => { draw(); choosePreset(); });
+}
+// The panel keeps the environment it was opened for: what comes on screen meanwhile changes nothing of what is sent.
+let workspace = null; // of the panel that stands: its environment, the row that is open, and what to draw again
+function openWorkspace(ns, repo = "", ref = "") {
+  workspace = { ns, repo, ref };
+  openPanel("workspace");
+  // A row that "Deploy again" opens is brought into sight and has the focus, also when the catalog only brings it later.
+  if (repo) workspace.wanted?.();
+}
+// "Sleep now" is for what is awake and wanted.
+const sleepsNow = ns => works(ns) && state.view.workloads.some(w => ["Deployment", "StatefulSet"].includes(w.kind) && !w.asleep && w.wanted > 0);
+const actionTitles = { sleep: "Sleep settings", share: "Share", clean: "Clean up", delete: "Delete environment" };
+// What who looks may do to an environment, as the row of the panel offers it. teams: the answer of "teams"; anything
+// else while it isn't read or can't be, and then "Share" stands, so that its form can say why.
+function actionsOf(ns, teams) {
+  const info = state.envs.find(e => e.name === ns) || {}, own = may(ns, "own");
+  const somebody = () => !Array.isArray(teams) || teams.find(t => t.name === info.team)?.members?.some(m => !m.blocked && m.key !== info.person);
+  return ["sleep", // whoever sees an environment may read when it sleeps
+    state.cluster && own && info.team && info.person && (info.shared?.length || somebody()) && "share",
+    state.cluster && own && !info.cleanup && "clean",
+    own && "delete"].filter(Boolean);
+}
+// A poll draws the list anew only when what decides about the buttons did; the open row and what was typed in it stay.
+const workspaceStamp = () => JSON.stringify([works(workspace.ns), shut(workspace.ns), state.noDeploys, teamOf(workspace.ns)]);
+function drawWorkspace() {
+  if (!workspace || $("drawer").dataset.panel !== "workspace") return;
+  workspace.actions();
+  const stamp = workspaceStamp();
+  if (stamp === workspace.stamp) return;
+  workspace.stamp = stamp;
+  workspace.draw();
 }
 
 /* Values that somebody else can change meanwhile. A refusal leaves what was typed; after a 409 the present values stand
@@ -815,6 +962,10 @@ function valueForm({ fields, shown, read, save, typing, about = [], below = [], 
       }
     } catch (e) {
       say(e.message);
+      if (e.written) { // saved before the rest failed
+        shown = own = e.written;
+        for (const beside of present) beside.textContent = "";
+      }
       if (e.status !== 409) return;
       try { shown = await read(); } catch (again) { return say(`${e.message}\nThe present values can't be read: ${again.message}`); }
       fields.forEach((f, i) => {
@@ -826,10 +977,11 @@ function valueForm({ fields, shown, read, save, typing, about = [], below = [], 
   for (const input of inputs) input.oninput = () => typing?.(typed());
   const node = el("form", { className: "values", onsubmit: async event => {
     event.preventDefault();
+    if (!save) return;
     submit.disabled = true;
     await attempt(seen => save(typed(), seen));
     submit.disabled = false;
-  } }, ...about, ...fields.map((f, i) => el("label", {}, f.label, inputs[i], ...(f.note ? [f.note] : []), present[i])), ...below, said, el("div", { className: "foot" }, ...buttons, submit));
+  } }, ...about, ...fields.map((f, i) => el("label", {}, f.label, inputs[i], ...(f.note ? [f.note] : []), present[i])), ...below, said, el("div", { className: "foot" }, ...buttons, save && submit));
   return { node, attempt, typed, submit, inputs };
 }
 // What was left empty isn't sent: the server says what that means.
@@ -1053,41 +1205,128 @@ function earliest(sleepAfter, deleteAfter) {
   if (sleep === Infinity) return "It never sleeps by itself, so it is never deleted by itself.";
   return `Saved now and not used, it sleeps ${at(sleep)} at the earliest, ` + (asleep === Infinity ? "and is never deleted by itself." : `and is deleted ${at(sleep + asleep)} at the earliest.`);
 }
-const timesDialog = guarded(async ns => {
-  const info = state.envs.find(e => e.name === ns);
-  if (!info?.times) return;
-  let policy = info.times.policy, most = "";
-  if (info.team) {
+// A window about one environment: it stands at once and says what it waits for. What answers after it was closed, or
+// after another one took its place, changes no window: only a refusal shows, in the bar of errors.
+function envDialog(title, reading, form) {
+  const body = el("div", { className: "values" }, el("p", { className: "soft", role: "status", textContent: reading }),
+    el("div", { className: "foot" }, button("Close", "", () => $("dialog").close())));
+  const frame = el("div", { className: "window" }, el("h2", { textContent: title }), body);
+  const stands = () => $("dialog").open && $("dialog").children[0] === frame;
+  $("dialog").replaceChildren(frame);
+  $("dialog").addEventListener("close", closeMenu, { once: true }); // a list left open would hold the poll still
+  $("dialog").showModal();
+  form({ stands, close: () => { if (stands()) $("dialog").close(); } }).then(node => {
+    if (!stands()) return;
+    body.replaceChildren(node);
+    node.leave.focus({ preventScroll: true });
+  }).catch(fail);
+}
+const sleepDialog = (ns, unsaved) => envDialog(`Sleep settings of ${ns}`, "Reading what holds now.", at => sleepForm(ns, at, unsaved));
+const shareDialog = (ns, learned = () => {}, answered, reopen, why) =>
+  envDialog(`Share ${ns}`, "Reading who is in the team.", at => shareForm(ns, { ...at, learned, answered, reopen, why }));
+// "Sleep now" is a button of its own; "Save" sends only what changed, as setting times counts as use. Who may set
+// nothing reads the same fields.
+async function sleepForm(ns, { stands, close }, unsaved = {}) {
+  const info = state.envs.find(e => e.name === ns) || {}, sets = may(ns, "times"), server = state.cluster && sets && info.times;
+  const done = async () => { close(); await refresh().catch(fail); };
+  const refused = el("p", { className: "why", role: "alert", hidden: true });
+  // A button that changes something at once; a refusal stays in the window.
+  const now = (text, action, then, props) => button(text, "", async e => {
+    const pressed = e.currentTarget;
+    pressed.disabled = true;
+    refused.hidden = true;
+    try { await act(ns, { action }); } catch (x) {
+      pressed.disabled = false;
+      if (!stands()) return fail(x);
+      return Object.assign(refused, { textContent: x.message, hidden: false });
+    }
+    await then();
+  }, props);
+  const sleep = sleepsNow(ns) && now("Sleep now", "sleep", done, { className: "first" });
+  const extend = info.cantExpire && !info.noExtend && !info.deleteAt && may(ns, "change") &&
+    now("Extend", "extend", async () => {
+      await refresh().catch(fail);
+      // The window is drawn anew: what was typed and not saved goes along.
+      if (stands()) sleepDialog(ns, Object.fromEntries(Object.entries(form.typed()).filter(([name, value]) => value !== String(shown[name] ?? ""))));
+    }, { "aria-label": "Extend " + ns });
+  let policy = server?.policy, most = "";
+  if (server && info.team) {
     try {
       const limits = (await api("teams")).find(t => t.name === info.team)?.limits || {};
       const allows = [limits.sleepAfter && `sleep after ${limits.sleepAfter}`, limits.deleteAfter && `delete after ${limits.deleteAfter}`].filter(Boolean);
       most = limits.why ? `Nothing new in team ${info.team}: ${limits.why}.` : limits.unreadable ? `The limits of team ${info.team} can't be read.` : allows.length ? `Team ${info.team} allows at most: ${allows.join(" and ")}.${isAdmin() ? " A global admin may go above that." : ""}` : `Team ${info.team} has no limit on time.`;
     } catch (e) { most = `What team ${info.team} allows can't be read: ${e.message}`; }
   }
+  let persistent = !!info.persistent; // as the form last showed or said it
+  const kept = !info.persistent && !!info.noKeep;
+  const box = el("input", { type: "checkbox", name: "persistent", checked: !!info.persistent, disabled: !sets || kept });
+  const check = el("label", { className: "check" }, box, el("span", {}, el("b", { textContent: "Persistent" }),
+    el("span", { className: "soft", textContent: " Never sleeps and is never deleted by itself." }),
+    kept ? el("span", { className: "soft", textContent: " The limit of the team doesn't allow it." }) : ""));
   const then = el("p", { className: "soft", role: "status" });
-  const say = values => { then.textContent = info.persistent ? "" : earliest(values.sleepAfter || policy.sleepAfter || "", values.deleteAfter || policy.deleteAfter || ""); };
+  const say = values => { if (server) then.textContent = box.checked ? "" : earliest(values.sleepAfter || policy.sleepAfter || "", values.deleteAfter || policy.deleteAfter || ""); };
   const follows = () => `Empty follows the policy: sleep after ${policy.sleepAfter}, delete after ${policy.deleteAfter}.`;
-  const followed = el("p", { className: "soft", textContent: follows() });
-  const form = valueForm({ fields: [{ name: "sleepAfter", label: "Sleep after, without use", empty: "as the policy says" }, { name: "deleteAfter", label: "Delete after, asleep", empty: "as the policy says" }],
-    shown: info.times.own, typing: say, buttons: [closeButton()], below: [then],
+  const followed = server && el("p", { className: "soft", textContent: follows() });
+  const hint = name => server && policy[name] ? `${policy[name]}, by the policy` : "";
+  const fields = [{ name: "sleepAfter", label: "Sleep after, without use", empty: "as the policy says" }, { name: "deleteAfter", label: "Delete after, asleep", empty: "as the policy says" }]
+    .map(f => ({ ...f, hint: hint(f.name) }));
+  const shown = server ? server.own : { sleepAfter: info.sleepAfter, deleteAfter: info.deleteAfter };
+  // What holds now stands in the fields; in words only where they can't show it.
+  const unshown = !info.cantExpire && fields.some(f => !shown[f.name] && !f.hint) && lifetime(info);
+  const only = !state.cluster ? "The policy says this: ploceus policy set." : sets ? "" : info.team ? "Only an admin of the team can change this." : "Only a global admin can change this.";
+  const leave = button(sets ? "Cancel" : "Close", "", close);
+  const form = valueForm({ fields, shown, typing: say, buttons: [sleep, leave].filter(Boolean),
+    about: [info.cantExpire && el("div", { className: "why stuck" }, el("p", { textContent: `Can't expire: ${info.cantExpire}.` }), extend || ""),
+      unshown && el("p", { className: "soft", textContent: unshown })].filter(Boolean),
+    below: [check, only && el("p", { className: "soft", textContent: only }),
+      ...server ? [then, followed, el("p", { className: "soft", textContent: `${most} ${periods} Saving counts as use: its idle time starts again.${info.persistent ? " It is persistent, so these count once it isn't." : ""}`.trim() })] : [],
+      refused].filter(Boolean),
     read: async () => {
+      if (!server) return shown;
       const times = (await api("environments")).find(e => e.name === ns)?.times;
       if (!times) throw new Error(`the times of ${ns} aren't yours to set any more`);
       policy = times.policy;
       followed.textContent = follows();
+      for (const input of form.inputs) input.placeholder = hint(input.name);
       say(form.typed());
       return times.own;
     },
-    about: [followed, el("p", { className: "soft", textContent: `${most} ${periods} Saving counts as use: its idle time starts again.${info.persistent ? " It is kept, so these count once it isn't." : ""}`.trim() })],
-    save: async (values, seen) => {
-      await act(ns, { action: "times", ...filled(values), shown: seen });
-      $("dialog").close();
-      await refresh().catch(fail);
-    },
+    save: sets && (async (values, seen) => {
+      const changed = !!server && fields.some(f => values[f.name] !== String(seen[f.name] ?? ""));
+      try {
+        // A poll draws no open form anew, so the box is compared with what holds now, not with what it was opened with.
+        const holds = (await api("environments")).find(e => e.name === ns);
+        if (holds && !!holds.persistent !== persistent) {
+          persistent = !!holds.persistent;
+          throw new Error(`Nothing was saved: it ${persistent ? "was made persistent" : "isn't persistent any more"} meanwhile. Another "Save" ${box.checked ? "makes it persistent" : "makes it not persistent"}, as the box says.`);
+        }
+        if (box.checked) {
+          if (!persistent) await act(ns, { action: "persist" });
+        } else {
+          // The times first: it never sleeps by the old ones in between.
+          if (changed) await act(ns, { action: "times", ...filled(values), shown: seen });
+          if (persistent) try { await act(ns, { action: "unpersist" }); } catch (e) {
+            if (!changed) throw e;
+            throw Object.assign(new Error(`The times are saved. It is still persistent: ${e.message.replace(/\.$/, "")}.`), { written: values });
+          }
+        }
+      } catch (e) {
+        if (!stands()) fail(e);
+        throw e;
+      }
+      await done();
+    }),
   });
-  say(form.typed());
-  formDialog(`Times of ${ns}`, form);
-});
+  for (const input of form.inputs) input.value = unsaved[input.name] ?? input.value;
+  const lock = () => {
+    for (const input of form.inputs) input.disabled = !server || box.checked;
+    say(form.typed());
+  };
+  box.onchange = lock;
+  lock();
+  form.node.leave = leave;
+  return form.node;
+}
 
 /* Small dialogs */
 function dialog(title, submit, onsubmit, ...content) {
@@ -1117,10 +1356,28 @@ function deleteDialog(ns) {
 }
 const again = names => names.length ? el("p", { textContent: `Deploy again afterwards: ${names.join(", ")}.` }) : "";
 // From an answer about other environments than the one on the page: its repositories are read first.
-const cleanUpOf = guarded(async ns => cleanDialog(ns, await api(nsPath(ns))));
-function cleanDialog(ns, view = state.view) {
+// stands: whether the window that asked is still there. A later one is left alone, also by a failure.
+// back: what stood there, which returns when the window of "Clean up" closes, however it does, with why it was refused:
+// a window covers the bar of errors.
+const cleanUpOf = async (ns, stands = () => true, back) => {
+  fail(null);
+  try {
+    const view = await api(nsPath(ns));
+    if (stands()) {
+      let refused;
+      cleanDialog(ns, view, e => { refused = e.message; });
+      if (back) $("dialog").addEventListener("close", () => back(refused), { once: true });
+    }
+  } catch (e) {
+    if (back && stands()) return back(e.message);
+    if (stands()) $("dialog").close();
+    fail(e);
+  }
+};
+function cleanDialog(ns, view = state.view, heard) {
   const typed = el("input", { autocomplete: "off", required: true });
-  dialog(`Clean up ${ns}?`, ["Clean up", "danger"], () => act(ns, { action: "clean", confirm: typed.value }),
+  const clean = () => act(ns, { action: "clean", confirm: typed.value }).catch(e => { heard?.(e); throw e; });
+  dialog(`Clean up ${ns}?`, ["Clean up", "danger"], clean,
     el("p", { textContent: `Everything in ${ns} stops, and all keys of before end. Volumes stay.` }),
     el("p", { textContent: "Its Services, network policies, ConfigMaps and Secrets stay too. Who doesn't trust those makes a new environment." }),
     again(known(Object.keys(view.repos))), el("label", {}, `Type ${ns} to confirm`, typed));
@@ -1181,9 +1438,9 @@ function told(first, answer, you) {
   if (answer.moreCould) lines.push(`And ${answer.moreCould} more.`);
   return lines;
 }
-function toldBox(lines) { // lines.well: nothing in it went wrong or is left to do
+function toldBox(lines, stands, back) { // lines.well: nothing in it went wrong or is left to do
   const row = ns => el("div", { className: "item" }, el("b", { textContent: ns }),
-    may(ns, "own") && el("div", { className: "buttons" }, button("Clean up", "", () => cleanUpOf(ns), { "aria-label": "Clean up " + ns })));
+    may(ns, "own") && el("div", { className: "buttons" }, button("Clean up", "", () => cleanUpOf(ns, stands, back), { "aria-label": "Clean up " + ns })));
   return el("div", { className: lines.well ? "why ok" : "why", role: "status" }, lines.map(line => line.ns ? row(line.ns) : el("p", { textContent: line })));
 }
 // About oneself. "They" and "you" take the same verbs, so swapping the words is enough, also in what the server says.
@@ -1201,31 +1458,79 @@ function closing(key, reached = () => true, you) {
   const names = state.envs.filter(e => e.person === key && !e.closed && reached(e)).map(e => e.name);
   return el("p", { textContent: names.length ? `Cleaned up at once, with everything that runs there: ${names.join(", ")}. Volumes stay. What the server can't tell for sure it leaves running, and the answer names it.` : `This page knows of no environment of ${you ? "yours" : "theirs"} that would be cleaned up.` });
 }
-// Who may change it besides its owner and the team admins. What taking that back doesn't reach stays in the dialog.
-async function shareDialog(ns, left) {
-  // Before anything is read again: a read that fails must not take it along.
-  const said = left && toldBox(left);
-  if (said) $("dialog").firstChild.append(said);
-  let envs, teams;
-  try { envs = await api("environments"); teams = await api("teams"); } catch (e) { return fail(e); }
-  const info = envs.find(e => e.name === ns);
-  if (!info) return $("dialog").close();
-  if (!info.team) return dialog(`Share ${ns}`, false, null, el("p", { textContent: `${ns} belongs to nobody, so it can't be shared.` }));
-  const shared = info.shared || [];
-  const others = (teams.find(t => t.name === info.team)?.members || []).filter(m => !m.blocked && m.key !== info.person && !shared.some(s => s.key === m.key));
-  const choice = el("select", { "aria-label": "Share with" }, others.map(m => el("option", { value: m.key, textContent: m.name })));
-  const back = s => button("Take back", "", () => dialog(`Take back ${s.name || s.key}?`, ["Take back", "danger"], async () => {
-    const answer = await act(ns, { action: "unshare", person: s.key, login: s.name });
-    return () => shareDialog(ns, told(`${s.name || s.key} can't change ${ns} by this share any more.`, answer));
-  }, el("p", { textContent: `They can't change ${ns} by this share any more. No environment is cleaned up: what they started there goes on.` })),
-  { "aria-label": "Take back " + (s.name || s.key) });
-  dialog(`Share ${ns}`, others.length > 0 && ["Share", "primary"], async () => {
-    const m = others.find(o => o.key === choice.value);
-    await act(ns, { action: "share", person: m.key, login: m.name });
-  }, el("p", { className: "soft", textContent: "Who it is shared with can change it as you can, but not delete, share or keep it." }),
-    said,
-    shared.length ? el("div", { className: "list" }, shared.map(s => el("div", { className: "item" }, el("b", { dir: "auto", textContent: s.name || s.key }), el("div", { className: "buttons" }, back(s))))) : el("p", { textContent: "It is shared with nobody." }),
-    others.length ? el("label", {}, "Share with", choice) : el("p", { textContent: "There is nobody else in the team to share it with." }));
+// The window "Share": who may change it besides its owner and the team admins. What taking that back
+// doesn't reach stays in the form.
+async function shareForm(ns, { stands, close, learned, answered, reopen, why: notDone }) {
+  const node = el("div", { className: "values" });
+  const leave = node.leave = button("Close", "", close), foot = el("div", { className: "foot" }, leave);
+  const refused = el("p", { className: "why", role: "alert", hidden: !notDone, textContent: notDone || "" });
+  let chosen;
+  // A change the server refused stays in the form with what was chosen.
+  const change = async (pressed, body) => {
+    pressed.disabled = true;
+    refused.hidden = true;
+    try {
+      return await act(ns, body);
+    } catch (e) {
+      pressed.disabled = false;
+      if (stands()) Object.assign(refused, { textContent: e.message, hidden: false });
+      else fail(e);
+    }
+  };
+  const draw = async () => {
+    const said = answered && toldBox(answered, stands, reopen && (why => reopen(answered, why)));
+    let envs, teams;
+    try { envs = await api("environments"); teams = await api("teams"); } catch (e) {
+      learned(e);
+      return node.replaceChildren(...[said, el("p", { className: "why", role: "alert", textContent: `Who it is shared with can't be read: ${e.message}` }), foot].filter(Boolean));
+    }
+    const info = envs.find(e => e.name === ns), why = !info ? `${ns} isn't there any more.` : !info.team ? `${ns} belongs to nobody, so it can't be shared.` : "";
+    learned(teams);
+    if (why) return node.replaceChildren(...[said, el("p", { textContent: why }), foot].filter(Boolean));
+    const shared = info.shared || [];
+    const others = (teams.find(t => t.name === info.team)?.members || []).filter(m => !m.blocked && m.key !== info.person && !shared.some(s => s.key === m.key));
+    const row = s => {
+      const who = s.name || s.key, name = el("b", { dir: "auto", textContent: who });
+      const item = el("div", { className: "item" });
+      const takeBack = button("Take back", "", () => {
+        const no = button("Cancel", "", () => { item.replaceChildren(name, el("div", { className: "buttons" }, takeBack)); takeBack.focus(); });
+        const yes = button("Take back", "", async () => {
+          const answer = await change(yes, { action: "unshare", person: s.key, login: s.name });
+          if (!answer) return;
+          answered = told(`${who} can't change ${ns} by this share any more.`, answer);
+          if (stands()) {
+            await draw();
+            leave.focus({ preventScroll: true }); // the button that was pressed is drawn away
+          }
+          await refresh().catch(fail);
+        }, { className: "danger" });
+        item.replaceChildren(el("div", {}, el("b", { dir: "auto", textContent: `Take back ${who}?` }),
+          el("span", { textContent: `They can't change ${ns} by this share any more. No environment is cleaned up: what they started there goes on.` })),
+        el("div", { className: "buttons" }, no, yes));
+        no.focus();
+      }, { "aria-label": "Take back " + who });
+      item.replaceChildren(name, el("div", { className: "buttons" }, takeBack));
+      return item;
+    };
+    const choice = el("div", { className: "add" });
+    const choose = () => {
+      const pick = chooser({ label: "Share with", value: chosen, rows: others.map(m => ({ value: m.key, text: m.name })), onpick: key => { chosen = key; choose(); choice.querySelector(".choice").focus(); } });
+      const share = button("Share", "", async () => {
+        const m = others.find(o => o.key === chosen);
+        if (!await change(share, { action: "share", person: m.key, login: m.name })) return;
+        close();
+        await refresh().catch(fail);
+      }, { className: "primary" });
+      choice.replaceChildren(el("span", { textContent: "Share with" }), pick, share);
+    };
+    if (!others.some(m => m.key === chosen)) chosen = others[0]?.key;
+    if (others.length) choose();
+    node.replaceChildren(...[el("p", { className: "soft", textContent: "Who it is shared with can change it as you can, but not delete it, share it or make it persistent." }),
+      said, shared.length ? el("div", { className: "list" }, shared.map(row)) : el("p", { textContent: "It is shared with nobody." }),
+      others.length ? choice : el("p", { textContent: "There is nobody else in the team to share it with." }), refused, foot].filter(Boolean));
+  };
+  await draw();
+  return node;
 }
 const rule = { required: true, pattern: "[a-z0-9]([a-z0-9\\-]{0,38}[a-z0-9])?", title: "Lowercase letters, digits and hyphens", autocomplete: "off" };
 // On the server an environment belongs to who signed in and to one of their teams; on a laptop its owner is typed.
@@ -1277,7 +1582,7 @@ function openPanel(name) {
   showPanel(name);
   ($("drawer").querySelector("input") || $("drawer")).focus({ preventScroll: true });
 }
-const localStamp = () => JSON.stringify([route().ns, state.view?.local]);
+const localStamp = () => JSON.stringify([shownEnv(), state.view?.local]);
 function redrawLocal() {
   $("drawer").dataset.stamp = localStamp();
   $("drawer").replaceChildren(...panels.local());
@@ -1287,7 +1592,9 @@ function closePanel() {
   if (!$("drawer").dataset.panel) return;
   delete $("drawer").dataset.panel;
   showPanel("");
-  opener?.focus?.({ preventScroll: true });
+  // What opened it can be drawn anew by now: the same one again, else "Workspace".
+  const back = opener?.isConnected === false ? $(opener.id) || $("workspace") : opener;
+  back?.focus?.({ preventScroll: true });
 }
 function showPanel(name) {
   document.body.classList.toggle("panel", !!name);
@@ -1296,36 +1603,166 @@ function showPanel(name) {
   for (const b of document.querySelectorAll("[data-panel]")) if (b.tagName === "BUTTON") b.setAttribute("aria-expanded", String(b.dataset.panel === name));
 }
 const panelHead = title => el("div", { className: "top" }, el("h1", { textContent: title }), button("", "close", closePanel, { className: "round", "aria-label": "Close" }));
+// The environment on screen: Admin and the question of a terminal have other things in their address.
+const shownEnv = () => ["admin", "environments", "terminal"].includes(route().page) ? undefined : route().ns;
 const panels = {
-  catalog() {
-    const list = el("div", { className: "list" }), count = el("p", { className: "soft" }), organisations = el("div", { className: "orgs" });
-    let query = "";
-    const draw = q => {
-      query = q;
+  workspace() {
+    // What the server answers comes later, when "workspace" can be nothing or that of another panel: this one holds its own.
+    const mine = workspace, ns = mine.ns;
+    const stands = () => workspace === mine && $("drawer").dataset.panel === "workspace";
+    const list = el("div", { className: "list" }), count = el("p", { className: "soft" }), organisations = el("div", { className: "orgs" }), none = el("p", { className: "why", hidden: true });
+    let query = "", open = null; // open: the one row that stands open, with its field and what the server said of a refusal
+    let asked = []; // the repositories whose deploy is on its way: a row that is drawn anew offers no second one
+    const onItsWay = i => asked.some(a => sameRepo(a, i));
+    // The row of actions; each of them opens a window.
+    const bar = el("div", { className: "actions", role: "group", "aria-label": "Environment actions", tabIndex: -1 });
+    let teams, offered = "";
+    const drawBar = () => {
+      const can = actionsOf(ns, teams);
+      if (can.join() === offered) return;
+      offered = can.join();
+      const was = held(bar);
+      bar.replaceChildren(...can.map(a => button(actionTitles[a], a === "share" ? "share" : "", () => press(a),
+        { "data-action": a, ...((a === "clean" || a === "delete") && { className: "danger" }) })));
+      focusAgain(bar, was);
+    };
+    const focusAction = a => ([...bar.children].find(b => b.getAttribute("data-action") === a) || $("drawer")).focus({ preventScroll: true });
+    const press = (action, answered, why) => {
+      // A closed window gives the focus back to its button, which a click doesn't give it in every browser.
+      focusAction(action);
+      $("dialog").addEventListener("close", () => { if (stands()) focusAction(action); }, { once: true });
+      // "Clean up" replaces the window "Share", which comes back with what it told. Not over the page that asks to sign in.
+      if (action === "share") return shareDialog(ns, learned, answered, (told, why) => { if (!state.signedOut && stands()) press("share", told, why); }, why);
+      ({ sleep: sleepDialog, clean: cleanDialog, delete: deleteDialog })[action](ns);
+    };
+    mine.actions = drawBar;
+    const learned = answer => { teams = answer; if (stands()) drawBar(); };
+    // The version: at rest a button with the branch and a pencil, and the same place while it is typed in. What this
+    // person last deployed of this repository is kept in this browser, under a key that names who, what and where.
+    const versionOf = i => i.name === mine.repo ? mine.ref : ""; // "Deploy again" names a version of its own repository only
+    const main = i => i.branch || ""; // without one the repository's own default branch decides, so nothing is named
+    const says = v => v || "default branch";
+    const aRef = /^(?!-)[^\s\p{Cc}]{1,200}$/u; // the store isn't ours; git takes more names than a catalog, such as HEAD~1
+    const keyOf = i => "branch:" + JSON.stringify([state.me?.login || "", i.name, i.repository || ""]); // one person, one repository
+    const lastOf = i => {
+      try { const raw = localStorage.getItem(keyOf(i)); return typeof raw === "string" && aRef.test(raw) ? raw : "" } catch { return "" } // blocked, or something else: the main branch
+    };
+    const keep = (i, ref) => { try { localStorage.setItem(keyOf(i), ref) } catch {} }; // a store that is full or blocked holds nobody up
+    const filled = i => versionOf(i) || lastOf(i) || main(i); // "Deploy again", else what went last, else the branch of the catalog
+    const wantsMain = i => open.value.trim() !== main(i);
+    // At rest: the branch cut off with an ellipsis and whole in its title, with a pencil to change it.
+    const atRest = i => el("button", { type: "button", className: "branch", title: says(open.rest), "aria-label": `Branch or commit, ${says(open.rest)}, change`,
+      onclick: () => { open.editing = true; open.value = open.rest; open.at = null; draw(); open.at?.focus({ preventScroll: true }); open.at?.select?.() } },
+      el("span", { textContent: says(open.rest) }), icon("pencil"));
+    const inField = i => el("input", { "aria-label": "Branch or commit", value: open.value, placeholder: says(main(i)), autocomplete: "off", spellcheck: false,
+      oninput: e => { open.value = e.target.value; if (open.main) open.main.hidden = !wantsMain(i) } }); // the field stays a field when the focus leaves it
+    // Back to the branch of the catalog, or to none; only while something else stands here, in the field by what is typed.
+    const toMain = i => el("button", { type: "button", textContent: says(main(i)), title: says(main(i)), "aria-label": main(i) ? "Use " + main(i) : "Use the default branch", hidden: !wantsMain(i),
+      onclick: () => { open.rest = open.value = main(i); open.editing = false; open.at = null; draw(); open.at?.focus({ preventScroll: true }) } });
+    const choose = i => {
+      open = { item: i, at: null, main: null, said: el("p", { className: "why", role: "alert", hidden: true }), rest: filled(i), value: "", editing: false };
+      open.value = open.rest;
+      draw();
+      mine.wanted = () => { open?.at?.closest(".item")?.scrollIntoView?.({ block: "nearest" }); open?.at?.focus({ preventScroll: true }) };
+    };
+    // Escape in the field puts back what stood at rest and is used up: the panel stays open for the next one.
+    mine.escape = () => {
+      if (!stands() || !open?.editing) return false;
+      open.editing = false; open.value = open.rest; open.at = null;
+      draw();
+      open.at?.focus({ preventScroll: true });
+      return true;
+    };
+    // "Deploy again" names a row before the catalog is read: it opens when the answer brings it, unless another was chosen.
+    const wanted = () => {
+      if (!mine.repo || open) return false;
+      const i = state.items.find(x => x.name === mine.repo && takesHere(ns, x));
+      if (i) choose(i);
+      return !!i;
+    };
+    // Choosing a row is what opens it: the version comes into sight and has the focus, as it does for "Deploy again".
+    const deploy = i => button("Deploy", "", () => { choose(i); mine.wanted(); }, { "aria-label": "Deploy " + i.name, disabled: onItsWay(i) });
+    const row = i => {
+      const shown = open && sameRepo(open.item, i);
+      if (shown) { open.at = open.editing ? inField(i) : atRest(i); open.main = toMain(i); }
+      return el("div", { className: "item" + (i.blocker ? " off" : "") + (shown ? " open" : "") },
+        el("div", {}, el("b", { textContent: i.name }), i.description && el("span", { textContent: i.description }), i.blocker && el("span", { textContent: i.blocker }),
+          ...[state.me?.admin && i.teams && "Teams: " + i.teams.join(", "), i.needs.length && "Infra: " + i.needs.join(", "), state.cluster && i.repository, i.branch && "Branch: " + i.branch,
+            state.cluster && !!teamOf(ns) && !takes(ns, i) && `Not for team ${teamOf(ns)}.`].filter(Boolean).map(t => el("span", { textContent: t }))),
+        shown ? el("form", { className: "chosen", onsubmit: send }, el("div", { className: "version" }, el("label", {}, "Branch or commit", open.at), open.main),
+          i.needs.length ? el("p", { className: "soft", textContent: "Prepared first: " + i.needs.join(", ") + (i.version ? ` (${i.version})` : "") }) : "", open.said,
+          el("div", { className: "buttons" }, button("Cancel", "", () => { open = null; mine.repo = ""; mine.wanted = null; draw(); }), // a catalog that comes later opens no row the user just closed
+          el("button", { type: "submit", className: "primary", textContent: "Deploy", disabled: onItsWay(i) })))
+          : takesHere(ns, i) && deploy(i));
+    };
+    const send = async event => {
+      event.preventDefault();
+      // While the server answers, the row can be closed, another one chosen, or the panel gone.
+      const sent = open, i = sent.item, submit = event.currentTarget.querySelector("button[type=submit]");
+      if (onItsWay(i)) return;
+      asked.push(i);
+      fail(null);
+      Object.assign(sent.said, { textContent: "", hidden: true });
+      submit.disabled = true; // no second one while the first is on its way
+      const ref = sent.value.trim() || main(i) || undefined; // emptied means the branch of the catalog; where there is none, no ref is sent
+      try {
+        // The address the row showed: the server refuses when the name is another repository by now.
+        const repository = (state.cluster && i.repository) || undefined; // left out where there is none
+        await act(ns, { action: "deploy", repo: i.name, ref, repository });
+      } catch (e) {
+        asked = asked.filter(a => a !== i);
+        submit.disabled = false;
+        if (stands()) draw(); // the button that stands now works again
+        // What was typed stays in the row, and so does why the server said no; without the row the bar of errors says it.
+        if (stands() && list.contains(sent.said)) Object.assign(sent.said, { textContent: e.message, hidden: false });
+        else fail(e);
+        return;
+      }
+      keep(i, ref || ""); // what the server took is what the next row fills in, also that nothing was named; what it refused isn't kept
+      // Who closed the panel, or has that of another environment open by now, is not taken away from there.
+      if (stands()) {
+        state.tab = "logs";
+        closePanel();
+        go(ns, "env/" + i.name);
+      }
+      asked = asked.filter(a => a !== i);
+      await refresh().catch(fail);
+    };
+    const draw = () => {
+      const hits = state.items.filter(i => (i.name + " " + i.description + " " + i.needs.join(" ")).toLowerCase().includes(query));
+      // A row that can't be deployed here any more — the environment closed, its team went — loses its open form.
+      const found = open && hits.find(i => sameRepo(open.item, i));
+      if (found && !takesHere(ns, found)) open = null;
+      count.textContent = `${hits.length} of ${state.items.length} repositories` + (state.cluster ? "" : `, ${hits.filter(i => !i.blocker).length} ready to deploy`);
+      const why = nothingToDeploy(ns);
+      Object.assign(none, { textContent: why, hidden: !why });
       if (state.cluster) {
         const some = (state.organisations || []).map(o => el("p", { className: "soft", textContent: organisationSays(o) }));
         organisations.hidden = !some.length; // nothing where there is no organisation to say of
         organisations.replaceChildren(...some);
       }
-      const hits = state.items.filter(i => (i.name + " " + i.description + " " + i.needs.join(" ")).toLowerCase().includes(q));
-      count.textContent = `${hits.length} of ${state.items.length} repositories` + (state.cluster ? "" : `, ${hits.filter(i => !i.blocker).length} ready to deploy`);
-      list.replaceChildren(...hits.map(i => {
-        // On the server: the environment that is looked at when it takes it, else the first that does. On a laptop with
-        // environments and none that takes a deploy, there is nowhere to deploy to.
-        const to = state.cluster && [route().ns || last(), ...state.envs.map(e => e.name)].find(ns => works(ns) && takes(ns, i));
-        const nowhere = state.cluster ? !to : state.envs.length && !state.envs.some(e => works(e.name));
-        const row = repoRow(i, {}, i.blocker || state.noDeploys || nowhere ? "" : button("Deploy", "", () => deploySheet(to || route().ns || last(), i.name), { "aria-label": "Deploy " + i.name }));
-        row.children[0].append(...[state.me?.admin && i.teams && "Teams: " + i.teams.join(", "), i.needs.length && "Infra: " + i.needs.join(", "), state.cluster && i.repository, i.branch && "Branch: " + i.branch].filter(Boolean).map(t => el("span", { textContent: t })));
-        return row;
-      }));
+      const was = held(list); // the list is drawn anew in place: who stands in it, and the row that is open, stay
+      list.replaceChildren(...hits.map(row));
+      focusAgain(list, was);
     };
-    draw("");
-    readAgain(() => draw(query));
-    const away = state.cluster && el("p", { className: "soft", textContent: `An admin lists these in the ConfigMap ploceus-catalog, or names an organisation in the values of the chart, whose public repositories every team can deploy unless its admin chose others.${state.noDeploys ? " " + deployAway(route().ns || "<namespace>") : ""}` });
-    return [panelHead("Catalog"), away, state.cluster && organisations, searchBox("Search repos", draw), count, list].filter(Boolean);
+    const away = state.cluster && el("p", { className: "soft", textContent: `An admin lists these in the ConfigMap ploceus-catalog, or names an organisation in the values of the chart, whose public repositories every team can deploy unless its admin chose others.${state.noDeploys ? " " + deployAway(ns) : ""}` });
+    const rest = el("div", { className: "deploys" }, ...[el("h2", { textContent: "Deploy a repo" }), none, searchBox("Search repos", text => { query = text; draw(); }), count, list,
+      state.cluster && organisations, away].filter(Boolean));
+    drawBar();
+    if (state.cluster && teamOf(ns) && may(ns, "own")) api("teams").then(learned, learned);
+    mine.draw = draw;
+    mine.stamp = workspaceStamp(); // the first poll that changes nothing draws nothing anew
+    wanted();
+    draw();
+    readAgain(() => {
+      const opened = wanted();
+      draw();
+      if (opened && stands()) mine.wanted(); // as for one that opens at once: in sight, with the focus
+    });
+    return [panelHead(`Workspace: ${ns}`), bar, rest];
   },
   local() {
-    const ns = route().ns, view = state.view, title = panelHead("Work on your own machine");
+    const ns = shownEnv(), view = state.view, title = panelHead("Work on your own machine");
     const block = (t, note, c) => [el("h2", { textContent: t }), el("p", { className: "soft", textContent: note }), el("pre", { textContent: c })];
     if (state.cluster) {
       const at = ns || "<namespace>", env = state.envs.find(e => e.name === ns);
@@ -1334,7 +1771,7 @@ const panels = {
       // The commands of a repository never get the key of a global admin, so there is no deploy from their machine.
       const refused = person && isAdmin();
       const deploys = (t, note, c) => refused
-        ? [el("h2", { textContent: t }), el("p", { className: "soft", textContent: `As a global admin you can't do this from your machine, where the commands of the repository would get your key. Use "Deploy repo" on this page.` })]
+        ? [el("h2", { textContent: t }), el("p", { className: "soft", textContent: `As a global admin you can't do this from your machine, where the commands of the repository would get your key. Use "Workspace" on this page.` })]
         : block(t, note, c);
       return [title, el("p", { className: "soft", textContent: "This page comes from the server in the cluster. What follows runs on your own machine." }),
         ...(person
@@ -1358,10 +1795,11 @@ const panels = {
       ...block("Run a service here", "It gets the variables it has in the environment, with localhost addresses. For an IDE, use --env-file <file> instead of a command.", `ploceus run ${service} -n ${ns} -- <command>`),
       ...block("Run it in place of the one in the cluster", "Its traffic comes to your machine and it stops in the cluster until your command ends, so messages are handled once.", `ploceus run ${service} --replace -n ${ns} -- <command>`),
       ...block("Debug it from your IDE", `In place of the one in the cluster too, but your IDE starts the program. Disconnect ${ns} first, and start it with the variables of that file when the command says so. To end, press Ctrl-C and stop the program yourself: Ploceus can't, and a program that still runs can reach the environment when you connect again.`, `ploceus run ${service} --replace -n ${ns} --env-file .env`),
+      ...block("Deploy what isn't committed", "The page deploys a branch or a commit of the catalog. This sends the files as they are, also those that aren't committed.", `ploceus deploy <folder> -n ${ns}`),
       ...block("Send your last commit", "Add --watch to send every new commit. Run it in the folder of the repo.", `ploceus push -n ${ns}`)].filter(Boolean);
   },
   help() {
-    const ns = route().ns || last() || "<namespace>", block = (t, c) => [el("h2", { textContent: t }), el("pre", { textContent: c })];
+    const ns = shownEnv() || last() || "<namespace>", block = (t, c) => [el("h2", { textContent: t }), el("pre", { textContent: c })];
     return [panelHead("Help"), el("p", { className: "soft", textContent: "Everything in this UI is also a command." }),
       ...block("Deploy a repository", `ploceus deploy <folder> -n ${ns}`), ...block("Status", `ploceus status -n ${ns}`),
       ...block("Use it from an AI agent (MCP over stdio)", "ploceus mcp")];
@@ -1417,14 +1855,13 @@ async function requests() {
     if (!leadsATeam()) return noRequests();
     teams = teams.filter(t => state.me.adminOf.includes(t.name)); // also a member of others, which aren't theirs to change
   }
-  drawWho(); // "Admin" stands in the menu only while the right does
   // The log that stands there is that of everything: who leads a team now reads that of their teams, so the page goes.
   if (!admin && state.ledAll && route().page === "admin" && route().ns === "log") redrawAdmin();
   state.ledAll = admin;
   // The numbers are drawn in place and stay out of the stamps: a redraw would empty a name that is being typed.
   const still = teams.map(({ environments, limits, standard, ...team }) => team);
   state.teams = teams;
-  for (const t of teams) if (state.counts?.has(t.name)) { drawCount(state.counts.get(t.name), t); drawPeriods(state.periods.get(t.name), t); }
+  drawTeams();
   drawEnvironments();
   const stamp = JSON.stringify([list, others, still, state.said, admin, state.me.adminOf]);
   // The teams only for what they show: somebody new who waits mustn't empty a name that is being typed.
@@ -1436,26 +1873,32 @@ async function requests() {
   // The page of teams goes with them; one that still reads them goes with the first answer, also one as an earlier one.
   if (route().page === "admin" && route().ns === "teams" && shown !== state.teamsStamp) redrawAdmin();
   state.teamsStamp = shown;
-  drawBell();
+  drawWho(); // the menu of the name says who waits, and has "Admin" only while the right does
 }
-// The bell and the pages of People and Teams say that the list can't be read, rather than that nobody waits.
+// The menu of the name and the pages of People and Teams say that the list can't be read, rather than that nobody waits.
 function cantRead(why) {
   const news = state.unheard !== why;
   state.unheard = why;
   state.requestsStamp = state.teamsStamp = ""; // the first good answer draws, also one that is as the last one
-  drawBell();
+  drawWho();
   // Only the page that stands there, and only for another reason: a reader reads it out.
   if (news && route().page === "admin" && ["people", "teams"].includes(route().ns) && adminShown && $("app").children[0] === adminShown.node) redrawAdmin();
   else if (state.listAge) state.listAge.textContent = listAge();
 }
-// How many environments a team has, and of how many it may. A lower limit than it has takes none away.
-function drawCount(at, { environments: has, limits = {} }) {
+// How many environments a team has, and of how many it may. A lower limit than it has takes none away. The number leads
+// to the page of them, and is drawn anew only when it reads otherwise, so that a poll takes nobody off it.
+function drawCount(at, { name, environments: has, limits = {} }) {
   const max = limits.environments, above = has > max;
   const have = has === undefined ? "Its environments can't be counted now" : max === undefined ? `${has} ${has === 1 ? "environment" : "environments"}` : `${has} of ${max} environments`;
   const limit = limits.why ? `. It gets nothing new: ${limits.why}.` : limits.unreadable ? ". Its limits can't be read: it gets nothing new until a global admin sets them anew."
     : max === undefined ? limits.sleepAfter || limits.memoryGi ? ", no limit on their number." : ", no limit." : has === undefined ? `, its limit is ${max}.` : above ? ": above its limit." : ".";
-  at.textContent = have + limit;
   at.className = above || limits.unreadable ? "why" : "soft";
+  if (at.drawn === have + limit) return;
+  at.drawn = have + limit;
+  const on = !!at.contains?.(document.activeElement);
+  const number = has === undefined ? el("span", { textContent: have }) : el("a", { href: toFound(name), textContent: have, "aria-label": `${have} of team ${name}` });
+  at.replaceChildren(number, el("span", { textContent: limit }));
+  if (on) number.focus?.();
 }
 // The most memory and time that a team is allowed, and which of its environments have more.
 function drawPeriods(at, { name, limits = {} }) {
@@ -1464,8 +1907,12 @@ function drawPeriods(at, { name, limits = {} }) {
   const most = allowed.length && `At most: ${allowed.join(", ")}.`;
   // Said once for the team, not at each number.
   const inherited = [fromValues.includes("environments") && "the number of environments", fromValues.includes("memoryGi") && "memory", fromValues.includes("sleepAfter") && "the times"].filter(Boolean);
+  const theirs = memoryGi ? state.envs.filter(e => e.team === name) : [];
+  const known = theirs.filter(e => e.memoryGi !== undefined), unknown = theirs.length - known.length;
+  const sum = Math.round(known.reduce((all, e) => all + e.memoryGi, 0) * 10) / 10;
   at.replaceChildren(...[most && el("p", { className: "soft", textContent: most }),
     inherited.length > 0 && el("p", { className: "soft", textContent: `From the values of the chart: ${inherited.join(", ")}.` }),
+    theirs.length > 0 && el("p", { className: "soft", textContent: `Memory of all together: ${known.length ? sum + "Gi" : "not known"}, a sum that has no limit.${known.length && unknown ? ` Of ${environments(unknown)} it isn't known.` : ""}` }),
     ...state.envs.filter(e => e.team === name && e.aboveLimit).map(e => el("p", { className: "why", textContent: `${e.name} is above the limit: ${e.aboveLimit}.` }))].filter(Boolean));
 }
 // Nobody owns one without a person or a team, or a clean one whose owner left. Only who may delete it gets the person.
@@ -1473,47 +1920,106 @@ const unowned = e => !e.team || may(e.name, "own") && !e.person || e.cleanup ===
 // When it goes if nobody uses it, or why it doesn't.
 function fate(e) {
   if (e.goes) return `deleted ${ending({ deleteAt: e.goes })} if nobody uses it`;
-  if (e.persistent) return "kept, so never deleted";
+  if (e.persistent) return "persistent, so never deleted";
   if (e.cantExpire) return `can't expire: ${e.cantExpire}`;
   if (e.sleepAfter === "never" || e.deleteAfter === "never") return "never deleted by itself";
   return e.cleanup && e.cleanup !== "clean" ? "being cleaned up" : "when it is deleted can't be told";
 }
+// A team that was removed leaves what it had to nobody. Only a global admin reads every team, so only they can tell.
+const teamGone = e => isAdmin() && !!e.team && !!state.teams && !state.teams.some(t => t.name === e.team);
+const nobodys = e => unowned(e) || teamGone(e);
+// What "State" on the page of all environments offers: the value, the word, and which environments have it.
+const foundStates = [["", "all", () => true], ["ending", "will be deleted", e => !!e.deleteAt], ["closed", "closed", e => !!e.closed],
+  ["persistent", "persistent", e => !!e.persistent], ["stuck", "can't expire", e => !!e.cantExpire], ["nobody", "belongs to nobody", nobodys]];
+const noTeam = "-"; // no team can be called this
 function environmentRow(e, most) {
-  const facts = [e.owner ? "owner " + named(e.owner) : "no owner",
+  const [{ kind, note, tag, stuck }] = envRows([e]);
+  const facts = [e.owner ? "owner " + named(e.owner) : "no owner", teamGone(e) ? `team ${e.team}, which isn't there` : e.team ? "team " + e.team : "no team",
     most && (e.memoryGi === undefined ? "memory not known" : `memory ${e.memoryGi}Gi of ${most}Gi`),
     e.created && "made " + ago(e.created), e.lastUse ? "used " + ago(e.lastUse) : "last use not known", fate(e)];
-  return el("div", { className: "item" }, el("div", {}, el("b", { textContent: e.name }), el("span", { textContent: facts.filter(Boolean).join(", ") })),
+  return el("div", { className: "item" }, el("div", {}, el("div", { className: "title" }, dot(kind || ""), el("b", {}, el("a", { href: toNs(e.name), textContent: e.name })),
+      note ? el("span", { className: tag ? "note tag" : "note", textContent: note }) : "",
+      stuck ? el("span", { className: "note tag", textContent: "Can't expire" }) : ""), el("span", { textContent: facts.filter(Boolean).join(", ") })),
     el("div", { className: "buttons" }, e.takesOver && opens(e.name) ? button("Take over", "", () => openDialog(e.name), { "aria-label": "Take over " + e.name }) : "",
       givable(e.name) ? button("Give to somebody", "", () => giveDialog(e.name), { "aria-label": `Give ${e.name} to somebody` }) : ""));
 }
-// The environments of one team, or under "" of none, which have a heading only when there are any.
-function environmentList(team) {
-  const soonest = e => Date.parse(e.goes) || Infinity;
-  const list = state.envs.filter(e => (e.team || "") === team)
-    .sort((a, b) => unowned(b) - unowned(a) || (soonest(a) > soonest(b)) - (soonest(a) < soonest(b)) || a.name.localeCompare(b.name));
-  if (!list.length) return [];
-  const most = state.teams?.find(t => t.name === team)?.limits?.memoryGi;
-  const known = list.filter(e => e.memoryGi !== undefined), unknown = list.length - known.length;
-  const sum = Math.round(known.reduce((all, e) => all + e.memoryGi, 0) * 10) / 10;
-  return [team ? "" : el("h2", { textContent: "Belongs to nobody" }),
-    most ? el("p", { className: "soft", textContent: `Memory of all together: ${known.length ? sum + "Gi" : "not known"}, a sum that has no limit.${known.length && unknown ? ` Of ${environments(unknown)} it isn't known.` : ""}` }) : "",
-    el("div", { className: "list" }, list.map(e => environmentRow(e, most)))].filter(Boolean);
+// The page that stands: what was typed on it, and the parts that are drawn in place. What is chosen is in the address.
+let found = null;
+function environmentsPage() {
+  if (!found || $("app").children[0] !== found.node) {
+    const at = { text: "", teams: el("div"), states: el("div"), count: el("p", { className: "soft", role: "status" }), list: el("div", { tabIndex: -1 }) };
+    const search = searchBox("Search name or owner", text => { at.text = text; drawEnvironments(); });
+    at.field = search.querySelector("input");
+    at.node = el("main", { className: "page found" }, el("h1", { textContent: "Environments" }), el("div", { className: "filters" }, search, at.teams, at.states), at.count, at.list);
+    found = at;
+    closePanel();
+    environmentBar(false); // "Workspace" is of an environment
+    delete $("nshead").dataset.stamp;
+    drawPage("", at.node);
+  }
+  drawHead(""); // the choice of the environment, with nothing chosen
+  drawEnvironments();
 }
-// In place, as the numbers: a name that is being typed stays. Only what reads otherwise is drawn anew.
+// A choice above the rows, drawn anew only when it offers or says something else; an open one stays.
+function drawFilter(slot, label, value, options, onpick, shown = true) {
+  const stamp = JSON.stringify([shown, value, options]);
+  if (slot.drawn === stamp || menuButton && slot.contains(menuButton)) return;
+  slot.drawn = stamp;
+  const had = slot.contains(document.activeElement);
+  slot.replaceChildren(shown ? chooser({ label, value, prefix: true, onpick, rows: options.map(([value, text]) => ({ value, text, kind: null })) }) : "");
+  if (had) (slot.querySelector(".choice") || found.list).focus();
+}
+const chosenState = () => foundStates.some(([value]) => value === route().key) ? route().key : "";
+const chooseFound = (team, is) => { history.replaceState(null, "", toFound(team, is)); drawEnvironments(); };
+function showAll() {
+  found.text = found.field.value = "";
+  chooseFound("", "");
+  found.field.focus();
+}
+// The rows, in place: a poll draws them anew only when they read otherwise, and what is typed and chosen stays.
 function drawEnvironments() {
-  state.rows?.forEach((at, team) => {
-    const parts = environmentList(team), reads = node => [node.textContent, node["aria-label"], ...Array.from(node.children || [], reads)];
-    const stamp = JSON.stringify(parts.map(reads));
-    if (at.drawn === stamp) return;
-    at.drawn = stamp;
-    const focus = at.contains?.(document.activeElement) && document.activeElement.getAttribute("aria-label");
-    at.replaceChildren(...parts);
-    if (focus) ([...at.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === focus) || $("adminmain"))?.focus();
-  });
+  if (!found || route().page !== "environments" || $("app").children[0] !== found.node) return;
+  const team = route().ns || "", is = chosenState(), teamOfRow = e => e.team || noTeam;
+  const teams = [...new Set(state.envs.map(teamOfRow))].sort((a, b) => (a === noTeam) - (b === noTeam) || a.localeCompare(b));
+  const offered = team && !teams.includes(team) ? [...teams, team] : teams; // one without environments, chosen by address
+  drawFilter(found.teams, "Team", team, [["", "all"], ...offered.map(t => [t, t === noTeam ? "No team" : t])], to => chooseFound(to, chosenState()), teams.length > 1 || !!team);
+  drawFilter(found.states, "State", is, foundStates.map(([value, text]) => [value, text]), to => chooseFound(route().ns || "", to));
+  const [, , has] = foundStates.find(([value]) => value === is);
+  const hits = state.envs.filter(e => (!team || teamOfRow(e) === team) && has(e) && [e.name, e.owner || ""].some(word => word.toLowerCase().includes(found.text)))
+    .map(e => ({ e, nobodys: nobodys(e), soonest: Date.parse(e.goes) || Infinity })) // once each, not at every comparison
+    .sort((a, b) => b.nobodys - a.nobodys || (a.soonest > b.soonest) - (a.soonest < b.soonest) || a.e.name.localeCompare(b.e.name));
+  const count = `${hits.length} of ${environments(state.envs.length)}`;
+  if (found.count.textContent !== count) found.count.textContent = count; // read out only when it changes
+  const limits = new Map((state.teams || []).map(t => [t.name, t.limits?.memoryGi]));
+  const parts = hits.length ? [el("div", { className: "list" }, hits.map(({ e }) => environmentRow(e, limits.get(e.team))))]
+    : [el("p", { textContent: "Nothing matches." }), team || found.text || is ? button("All environments", "", showAll) : ""].filter(Boolean);
+  const reads = node => [node.textContent, node["aria-label"], node.href, node.className, ...Array.from(node.children || [], reads)];
+  const stamp = JSON.stringify(parts.map(reads));
+  if (found.list.drawn === stamp) return;
+  found.list.drawn = stamp;
+  const was = held(found.list);
+  found.list.replaceChildren(...parts);
+  focusAgain(found.list, was);
+}
+// What Admin > Teams says of the environments, in place: a poll brings them and the teams each by itself.
+function drawTeams() {
+  for (const t of state.teams || []) if (state.counts?.has(t.name)) { drawCount(state.counts.get(t.name), t); drawPeriods(state.periods.get(t.name), t); }
+  drawNobodys();
+}
+function drawNobodys() {
+  const at = state.nobodysAt;
+  if (!at) return;
+  const number = isAdmin() ? state.envs.filter(nobodys).length : 0;
+  at.hidden = !number;
+  if (at.drawn === number) return;
+  at.drawn = number;
+  const on = !!at.contains?.(document.activeElement);
+  const link = number > 0 && el("a", { href: toFound("", "nobody"), textContent: `Environments that belong to nobody: ${number}` });
+  at.replaceChildren(link || "");
+  if (on && link) link.focus?.();
 }
 function noRequests() {
   drawWho();
-  drawBell();
   if (route().page === "admin") adminPage(); // the pages of Admin go with the right that opened them
 }
 // Reads the log into found, by what the filters say now. Only the answer to the last question is shown.
@@ -1691,13 +2197,16 @@ function addedText({ result, role }, who, team) {
   return role ? `${first} In team ${team}: ${role}.` : first;
 }
 function emptyPage() {
-  drawPage("", el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: "No environments yet" }),
-    el("p", { textContent: "An environment is your own place to run repos together." }), button("New environment", "", newDialog, { className: "primary" }))));
+  if ($("drawer").dataset.panel === "workspace") closePanel();
+  const others = state.envs.length > 0; // none of them is theirs, or one would be on screen
+  drawPage("", el("main", { className: "page", "data-others": String(others) }, el("div", { className: "empty" }, el("h2", { textContent: "You have no environment yet" }),
+    el("p", { textContent: "An environment is your own place to run repos together." }), button("New environment", "", newDialog, { className: "primary" }),
+    others ? el("a", { href: toFound(), textContent: "All environments" }) : "")));
 }
 
 /* Admin pages. The frame stands until the address or the right changes; a poll never draws over what somebody typed. */
 // What the pages of People and Teams say of the list behind them: while it is on its way, what they are doing; when it
-// can't be read, why, and how old what an earlier answer left standing is. The bell says the same in fewer words.
+// can't be read, why, and how old what an earlier answer left standing is. The menu of the name says the same in fewer words.
 function listSays(reading, stands) {
   state.listAge = null;
   if (!state.unheard) return !stands && el("p", { className: "soft", textContent: reading });
@@ -1729,8 +2238,7 @@ function peoplePage() {
     rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is waiting." }),
     others.length && el("h2", { textContent: "Everybody else" }), others.length && el("div", { className: "list" }, others)].filter(Boolean);
 }
-// The teams with their people, numbers, limits and environments. Numbers, limits and environments are drawn in place,
-// so a name that is being typed stays.
+// The teams with their people, numbers and limits. The numbers are drawn in place, so a name that is being typed stays.
 function teamsPage() {
   // Opened by address before the first answer about the teams: the answer draws it, also one that is as an earlier one.
   if (!state.teams) { state.teamsStamp = ""; return [listSays("Reading the teams...", false)]; }
@@ -1745,9 +2253,7 @@ function teamsPage() {
   const make = guarded(async () => { const p = chosen(first); await changeTeam(name.value, { action: "make", person: p.key, login: p.name }, used); });
   state.counts = new Map(); // by team, to draw the numbers again without the page
   state.periods = new Map(); // and the limits on memory and time
-  state.rows = new Map(); // and the environments; under "", those of no team
-  const environmentsOf = team => { const at = el("div", {}); state.rows.set(team, at); return at; };
-  const nobody = all && environmentsOf("");
+  state.nobodysAt = el("p", { className: "soft" }); // and the way to the environments of nobody
   const teams = (state.teams || []).flatMap(t => {
     const count = el("p", {});
     state.counts.set(t.name, count);
@@ -1764,7 +2270,7 @@ function teamsPage() {
     return [el("h2", { textContent: t.name }),
       !t.members.some(m => m.role === "admin" && !m.blocked) && el("p", { className: "soft", textContent: "No admin: make somebody one." }),
       rows.length ? el("div", { className: "list" }, rows) : el("p", { textContent: "Nobody is in it." }),
-      count, periods, environmentsOf(t.name),
+      count, periods,
       outside.length > 0 && el("div", { className: "buttons" }, added,
         button("Add as member", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "member", person: p.key, login: p.name }); }), { "aria-label": "Add a member to " + t.name }),
         button("Add as admin", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "admin", person: p.key, login: p.name }); }), { "aria-label": "Add an admin to " + t.name })),
@@ -1773,13 +2279,13 @@ function teamsPage() {
         all && button("Limits", "", () => limitsDialog(t.name), { "aria-label": "Limits of " + t.name }),
         all && button("Remove team", "", () => removalDialog(t.name), { className: "danger", "aria-label": "Remove team " + t.name }))];
   });
-  drawEnvironments();
+  drawNobodys();
   return [listSays("", true), el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one: only that team sees it, and its owner, the team admins and who it is shared with change it." }),
     !all && el("p", { className: "soft", textContent: "A global admin adds people and makes teams." }),
     state.said && toldBox(state.said),
     all && !teams.length && el("p", { className: "soft", textContent: "No teams yet. Make one with its first admin." }),
     all && el("form", { className: "buttons", onsubmit: make }, name, first, el("button", { type: "submit", className: "primary", textContent: "Make team" })),
-    nobody, ...teams].filter(Boolean);
+    state.nobodysAt, ...teams].filter(Boolean);
 }
 // Who asked the server for which change. Read once for the filters that stand, never by a poll.
 function logPage() {
@@ -1821,19 +2327,22 @@ function adminPage() {
   const page = Object.hasOwn(adminPages, asked) ? adminPages[asked] : null, right = seen.join();
   if (adminShown && adminShown.at === (part || "") && adminShown.right === right && $("app").children[0] === adminShown.node) return;
   const inPages = document.querySelector(".pages")?.contains?.(document.activeElement);
+  // Coming here closes what slid over the page before; drawing anew leaves "Local" or "Help" that is open on Admin.
+  if (!$("here").firstChild || $("drawer").dataset.panel === "workspace") closePanel();
   environmentBar(false);
-  closePanel();
-  for (const id of ["nshead", "actions"]) { $(id).replaceChildren(); delete $(id).dataset.stamp; } // the environment is drawn anew when you go back
+  $("nshead").replaceChildren(); delete $("nshead").dataset.stamp; // the environment is drawn anew when you go back
   $("here").replaceChildren(el("b", { textContent: "Admin" }), el("a", { href: "#/", textContent: "Back to environments" }));
   const may = !!page && page.may();
-  // The page takes the focus back when a button under it goes away; see drawEnvironments.
+  // The page takes the focus back when a button under it goes away; see redrawAdmin.
   const main = may ? el("main", { className: "page admin", id: "adminmain", tabIndex: -1 }, el("h1", { textContent: page.title }), ...page.nodes())
     : el("main", { className: "page" }, el("div", { className: "empty" },
       el("h2", { textContent: page ? (page.global ? "Only for global admins" : "Only for admins") : "This page doesn't exist" }),
       page && el("p", { textContent: "Ask a global admin." }),
       el("a", { href: "#/", textContent: "Back to environments" })));
   const pages = el("nav", { className: "pages", "aria-label": "Admin" },
-    seen.map(name => el("a", { href: "#/admin/" + name, textContent: adminPages[name].title, ...(name === part && { "aria-current": "page" }) })));
+    // The environments have a page that is everybody's; the menu leads there, so there is no second one.
+    seen.flatMap(name => [el("a", { href: "#/admin/" + name, textContent: adminPages[name].title, ...(name === part && { "aria-current": "page" }) }),
+      name === "teams" && el("a", { href: toFound(), textContent: "Environments" })]));
   drawPage(seen.length ? "admin" : "", ...(seen.length ? [pages, main] : [main]));
   // Who stood in the menu of the pages stands on the page that is open; where none of them stands, nothing takes the focus.
   if (inPages) [...pages.children].find(a => a.getAttribute("aria-current") === "page")?.focus();
@@ -1862,6 +2371,7 @@ function terminalQuestion() {
     el("form", { onsubmit: yes }, typed, wrong, el("button", { type: "submit", className: "primary", textContent: "Yes, give it my rights" }), button("No", "", () => { location.hash = "#/"; }))];
   const node = el("main", { className: "page" }, el("div", { className: "empty" },
     valid ? question() : el("p", { textContent: "This isn't an address of ploceus login." })));
+  if ($("drawer").dataset.panel === "workspace") closePanel();
   for (const id of ["nshead", "actions"]) { $(id).replaceChildren(); delete $(id).dataset.stamp; }
   environmentBar(true);
   drawPage("", node);
@@ -1886,11 +2396,17 @@ async function refresh() {
   const [envs, jobs] = await Promise.all([api("environments"), api("jobs")]);
   if (mine !== turn) return;
   Object.assign(state, { envs, jobs, polled: true });
-  drawBell(); // what the bell says of these two is read again with them, also on a page of Admin
-  drawEnvironments();
+  drawWho(); // what the menu of the name says of these two is read again with them, also on a page of Admin
+  drawTeams();
   if (page === "admin") {
     drawnPage = page; // the ordinary page is drawn anew afterwards
     adminPage();
+    return fresh();
+  }
+  if (page === "environments" && state.cluster) {
+    drawnPage = page;
+    environmentsPage();
+    document.title = "Environments - Ploceus";
     return fresh();
   }
   if (page !== "ns" || !envs.some(e => e.name === ns)) {
@@ -1910,25 +2426,33 @@ async function refresh() {
     state.view = view;
     localStorage.setItem("ns", at.ns);
     namespacePage(at.ns);
-  } else if (drawnPage !== at.page || !$("app").childNodes.length || unanswered()) { $("nshead").replaceChildren(); $("actions").replaceChildren(); emptyPage(); }
+  } else {
+    // The page that says there is none of one's own leads to the others only while there are any.
+    const said = $("app").children?.[0]?.getAttribute?.("data-others");
+    if (drawnPage !== at.page || !$("app").childNodes.length || unanswered() || said && said !== String(envs.length > 0)) {
+      $("nshead").replaceChildren(); $("actions").replaceChildren(); emptyPage();
+    }
+  }
   drawnPage = at.page;
   document.title = (at.ns || "Environments") + " - Ploceus";
   fresh();
 }
 
-for (const b of document.querySelectorAll("#bar [data-panel]")) b.onclick = () => openPanel(b.dataset.panel);
 $("scrim").onclick = closePanel;
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
-  if ($("menu")) { const back = menuButton; closeMenu(); back.focus(); return; }
-  if (!$("dialog").open && !$("sheet").open) closePanel();
+  if (tipOf && tipOf.isConnected !== false) { e.preventDefault?.(); hideTip(); return; }
+  // Else the same Escape would close the window that the list stands in.
+  if ($("menu")) { e.preventDefault?.(); const back = menuButton; closeMenu(); back.focus(); return; }
+  // A version that is being typed is put back first, and that Escape is used up: the panel stays open for the next one.
+  if (!$("dialog").open && !workspace?.escape?.()) closePanel();
 });
 window.onhashchange = () => { if (route().page === "ns" && state.view && $("ns")?.dataset.ns === route().ns) { drawTree(route().ns); detail(route().ns); } refresh().catch(fail); };
 // The page of a server that doesn't answer, and "Try again". It stands where nothing was drawn, and the first answer draws over it.
 function noServer(why) {
   pageSays("The server doesn't answer", why, button("Try again", "", guarded(() => start()), { className: "primary" }));
 }
-// A poll that fails leaves what stands there and says in the bar how old it is; with nothing heard yet, it says that instead.
+// A poll that fails leaves what stands there and says under the bar how old it is; with nothing heard yet, it says that instead.
 function stale(error) {
   if (state.signedOut || state.waiting) return; // a poll that was on its way when that page came
   if (!state.heard) { noServer(error?.message); return; } // an age of nothing would be a lie: nothing stands here
@@ -1964,10 +2488,11 @@ async function start() {
     if (state.nowhere) environmentBar(true); // the pages to sign in and to wait hide them again by themselves
     state.nowhere = false;
     Object.assign(state, { cluster: place.cluster, noDeploys: !place.deploys, signIn: place.signIn });
-    if (state.cluster && !await signedIn()) return;
+    if (!state.cluster) drawWho(); // nobody signs in there
+    else if (!await signedIn()) return;
     state.items = await api("catalog").catch(e => { fail(e); return []; }); // the environments show without it
     await poll(); // the first answer counts as one that came, the first failure is taken as any other
   } finally { state.starting = false; } // "Try again" runs this again: a poll must go on either way
 }
 guarded(start)();
-setInterval(() => { if (!state.starting && !document.hidden && !$("dialog").open && !$("sheet").open && !$("menu")) poll(); }, 3000);
+setInterval(() => { if (!state.starting && !document.hidden && !$("dialog").open && !$("menu")) poll(); }, 3000);

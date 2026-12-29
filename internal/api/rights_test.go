@@ -227,7 +227,7 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 	const one, ns = "/api/environments/{ns}", "POST /api/environments/{ns} "
 	table := map[string]string{
 		"GET /api/catalog": approved, "GET /api/catalog/organisations": approved, "GET /api/teams": approved, "GET /api/environments": approved, "GET /api/jobs": approved,
-		"GET /api/branches": laptop, ns + "connect": laptop, ns + "disconnect": laptop,
+		ns + "connect": laptop, ns + "disconnect": laptop,
 		"GET /api/jobs/{id}": see, "GET " + one: see, "GET " + one + "/logs/{name}": see, "GET " + one + "/yaml/{kind}/{name}": see,
 		"GET " + one + "/deploylog/{repo}": see,
 		ns + "create":                      "403 503 503 503 403 503 403 503 403",
@@ -398,7 +398,6 @@ func TestAListHasNothingOfOthers(t *testing.T) {
 	cases := map[string]func(global, other string) bool{
 		"GET /api/catalog":               same, // the same for everybody
 		"GET /api/catalog/organisations": same, // of the values, the same for everybody with a team
-		"GET /api/branches":              same, // the same for everybody
 		"GET /api/environments":          nothing,
 		"GET /api/jobs":                  nothing,
 		"POST /api/terminal":             alone,

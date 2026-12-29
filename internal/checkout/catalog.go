@@ -73,13 +73,14 @@ func listed() ([]Item, error) {
 				Name       string `json:"name"`
 				Path       string `json:"path"`
 				Repository string `json:"repository"`
+				Branch     string `json:"branch"`
 			} `json:"repos"`
 		}
 		if err := yaml.UnmarshalStrict(raw, &doc); err != nil {
 			return nil, fmt.Errorf("%s: %w", file, err)
 		}
 		for _, r := range doc.Repos {
-			item := Item{Item: api.Item{Name: r.Name, Repository: strings.TrimSuffix(r.Repository, ".git"), Needs: []string{}}}
+			item := Item{Item: api.Item{Name: r.Name, Repository: strings.TrimSuffix(r.Repository, ".git"), Branch: r.Branch, Needs: []string{}}}
 			item.Dir = filepath.Join(config.Current.Repos, filepath.Base(item.Repository))
 			if r.Path != "" {
 				item.Dir = filepath.Join(filepath.Dir(file), r.Path)
@@ -103,6 +104,9 @@ func (i *Item) inspect(logins map[string]bool) {
 		_ = yaml.Unmarshal([]byte(strings.SplitN(string(raw), "\n---", 2)[0]), &info)
 	}
 	i.Description, i.Owner = info.Metadata.Description, filepath.Base("/"+info.Spec.Owner)
+	if i.Branch == "" {
+		i.Branch = mainBranch(i.Dir)
+	}
 	d := deploy.Describe(i.Dir)
 	i.Version = d.Version
 	if d.Needs != nil {

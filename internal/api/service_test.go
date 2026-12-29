@@ -48,7 +48,7 @@ func TestListAndUIShowAnAnnouncedDeletion(t *testing.T) {
 	}
 }
 
-// Catches: a page that sends a team admin to a cluster admin for times they may set again themselves under Times, and a
+// Catches: a page that sends a team admin to a cluster admin for times they may set again themselves under Sleep settings, and a
 // laptop sent to that page it isn't on.
 func TestTheWayOutOfUnreadableTimesFitsWhereItIsShown(t *testing.T) {
 	n := kubetest.Aged(nil, map[string]string{kube.DeleteAnnotation: "yesterday"})
@@ -62,7 +62,7 @@ func TestTheWayOutOfUnreadableTimesFitsWhereItIsShown(t *testing.T) {
 		s    *Service
 		want string
 	}{
-		"the page of the server": {signed(&Service{}), "an admin of the team or a global admin sets them again under Times"},
+		"the page of the server": {signed(&Service{}), "an admin of the team or a global admin sets them again under Sleep settings"},
 		"the page of a laptop": {&Service{Laptop: &laptop{}},
 			"a cluster admin corrects or removes the annotations " + kube.SleepAnnotation + " and " + kube.DeleteAnnotation},
 	} {

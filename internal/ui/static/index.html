@@ -11,24 +11,17 @@
 </head>
 <body>
 <header id="bar">
-  <a class="logo" href="#/"><img src="icon.svg" alt="" width="30" height="30">Ploceus</a>
+  <a class="logo" href="#/" aria-label="Ploceus"><img src="icon.svg" alt="" width="30" height="30"><span>Ploceus</span></a>
   <div id="here"></div>
   <div id="nshead"></div>
-  <nav aria-label="Panels">
-    <button type="button" data-panel="catalog" aria-expanded="false" aria-controls="drawer">Catalog</button>
-    <button type="button" data-panel="local" aria-expanded="false" aria-controls="drawer">Local</button>
-    <button type="button" data-panel="help" aria-expanded="false" aria-controls="drawer">Help</button>
-  </nav>
   <div id="actions"></div>
-  <div id="bell"></div>
   <div id="who"></div>
-  <p id="stale" role="status" hidden></p>
 </header>
+<p id="stale" role="status" hidden></p>
 <div id="app"></div>
 <div id="scrim"></div>
 <aside id="drawer" tabindex="-1" inert></aside>
 <p id="error" role="alert" hidden></p>
 <dialog id="dialog"></dialog>
-<dialog id="sheet"></dialog>
 </body>
 </html>

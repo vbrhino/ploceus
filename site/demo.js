@@ -12,13 +12,13 @@ const repos = [
   repo("shop", "Web shop and its API", ["postgres", "redis", "keycloak"], { "shop-api": 512, "shop-web": 384 }, ["main", "feature/checkout"]),
   repo("orders", "Takes and handles orders", ["postgres", "rabbitmq"], { "orders-api": 512, "orders-worker": 448 }, ["main", "feature/split-delivery"]),
   repo("payments", "Payments and refunds", ["postgres", "rabbitmq"], { payments: 512 }, ["main", "fix/refund-rounding"]),
-  repo("reports", "Daily sales reports", ["postgres"], { reports: 640 }),
+  repo("reports", "Daily sales reports", ["postgres"], { reports: 640 }, ["trunk", "feature/older"]),
   repo("search", "Product search", ["opensearch"], { search: 512 }, ["main", "feature/synonyms"]),
   repo("mail", "Sends mail for the other services", ["rabbitmq"], { mail: 384 }),
 ];
 const blocked = [["warehouse", "Not checked out locally"], ["handbook", "ploceus.yaml has no deploy section"]]
   .map(([name, blocker]) => ({ name, blocker, description: "", owner: "", repository: "", needs: [], version: "" }));
-const catalog = [...repos.map(({ name, description, needs }) => ({ name, description, needs, owner: "", repository: "", version: "", blocker: "" })), ...blocked];
+const catalog = [...repos.map(({ name, description, needs, branches }) => ({ name, description, needs, owner: "", repository: "", version: "", branch: branches[0], blocker: "" })), ...blocked];
 const manifest = r => `name: ${r.name}
 infra:
   needs: [${r.needs.join(", ")}]
@@ -137,8 +137,10 @@ function keepTimes(env, job) {
   remember(list, { at: iso(job.at), steps });
   job.text += [`took ${total(list[0])}${before}`, ...steps.map(s => seconds(s.ms).padStart(8) + "  " + s.name)].join("\n") + "\n";
 }
-function deploy(env, r, ref) {
+function deploy(env, r, ref = "") {
   const mine = w => w.infra || w.repo === r.name;
+  // As internal/checkout on this machine: git decides what a name is, and what it doesn't know is refused before a job.
+  if (ref && !r.branches.includes(ref) && !/^[0-9a-f]{7,40}$/.test(ref)) throw new Error(`unknown ref ${ref}`);
   const away = own(env, r.name).find(w => w.laptop);
   touch(env);
   // A branch doesn't move in the demo, so the same one is the same commit. The working copy ("") may differ.
@@ -298,7 +300,6 @@ function answer(path, query, body) {
   if (root === "place") return { cluster: false, deploys: true }; // the demo is the UI on a laptop
   if (root === "me") return { login: "" }; // where there is nobody to sign in
   if (root === "catalog") return catalog;
-  if (root === "branches") return repos.find(r => r.name === query.get("repo"))?.branches || [];
   if (root === "jobs" && !name) return jobs.map(({ id, uid, repo, ns, kind, running, failed, started, text, cancelled }) => ({ id, uid, repo, ns, kind, running, failed, started, began: text.includes("==> "), cancelled: !!cancelled && (running || failed) }));
   const job = root === "jobs" && jobs[name - 1];
   if (job) return { running: job.running, failed: job.failed, next: job.text.length, text: job.text.slice(Number(query.get("from"))) };
@@ -351,7 +352,7 @@ const payments = dev.workloads.find(w => w.name === "payments");
 Object.assign(payments, { ready: 0, readyAt: Date.now() + 1.5 * minute, trouble: crash, restarts: "6 times, last after exit code 1" });
 Object.assign(dev.deploys.payments, { state: "failed", reason: `deployed, but not running: payments; payments-7d9f6c5b8-${payments.pod} ${crash}` });
 dev.logs.payments = dev.logs.payments.replace(/==> (\S+) Done\n+$/, `error: ${dev.deploys.payments.reason}\nKubernetes keeps trying, so it may still start by itself; ploceus status -n sam-dev tells. Deploy again only when you changed something.\n==> $1 Failed\n`);
-const old = seed("sam-test", 40 * day, 16 * day, [["reports", "main", 16 * day]]);
+const old = seed("sam-test", 40 * day, 16 * day, [["reports", "trunk", 16 * day]]);
 sleep(old);
 old.deleteAt = Date.now() + 2 * day;
 const spike = seed("sam-spike", 60 * day, 30 * day, [["search", "main", 30 * day]]);

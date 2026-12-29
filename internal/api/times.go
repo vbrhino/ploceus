@@ -121,9 +121,9 @@ func limitsFor(d people.Directory, key, issuer, team string) people.Limits {
 func mayKeep(d people.Directory, key, issuer, team string) error {
 	switch limits := limitsFor(d, key, issuer, team); {
 	case limits.Unreadable:
-		return Problem{http.StatusConflict, "the limits of team " + team + " can't be read, so nothing new is kept in it; " + limits.Remedy()}
+		return Problem{http.StatusConflict, "the limits of team " + team + " can't be read, so nothing in it is made persistent; " + limits.Remedy()}
 	case limits.SleepAfter != "":
-		return Problem{http.StatusConflict, "team " + team + " allows " + limits.Most() + " at most, so nothing in it is kept for ever; a global admin can keep it, or raises the limit"}
+		return Problem{http.StatusConflict, "team " + team + " allows " + limits.Most() + " at most, so nothing in it is made persistent; a global admin can make it persistent, or raises the limit"}
 	}
 	return nil
 }

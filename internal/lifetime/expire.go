@@ -162,7 +162,7 @@ const (
 // The way out of unreadable times, which is the one of the place that shows it: on the page an admin of the team or a
 // global admin sets them again, which writes those annotations anew; from a laptop only a cluster admin reaches them.
 const (
-	timesOnServer = "an admin of the team or a global admin sets them again under Times"
+	timesOnServer = "an admin of the team or a global admin sets them again under Sleep settings"
 	timesOnLaptop = "a cluster admin corrects or removes the annotations " + kube.SleepAnnotation + " and " + kube.DeleteAnnotation
 )
 

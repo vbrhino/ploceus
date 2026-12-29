@@ -9,7 +9,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | Runs | Role | Files |
 |---|---|---|
 | On your machine | command line | `cmd/ploceus`, `internal/deploy` (deploy, destroy), `internal/lifetime` |
-| | checkouts | `internal/checkout`: the catalog, branches, deploying a ref, push, the deploys the web UI starts |
+| | checkouts | `internal/checkout`: the catalog and the branch it proposes, deploying a ref, push, the deploys the web UI starts |
 | | web UI, MCP server | `internal/ui` (its page in `static/`; `off.html` is what the server shows while sign-in is off), `internal/mcp` |
 | | API | `internal/api`: every path of [the API](api.md) and what it does; MCP describes its tools with it. The API and MCP read an environment with `internal/view` |
 | | connection to the cluster | `internal/laptop` (connect, run, replace), with its helper processes guard and reaper |

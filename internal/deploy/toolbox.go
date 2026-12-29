@@ -66,7 +66,7 @@ type toolboxKey struct {
 
 // refusedAdmin is why the commands of a repository never get the key of a global admin.
 func refusedAdmin(name string) error {
-	return fmt.Errorf(`%s is a global admin, whose key opens every environment, so the commands of a repository never get it: use "Deploy repo" on the page of the server`, name)
+	return fmt.Errorf(`%s is a global admin, whose key opens every environment, so the commands of a repository never get it: use "Workspace" on the page of the server`, name)
 }
 
 // askAccount gives the key for the commands of a repository, which is never that of a global admin.

@@ -107,6 +107,102 @@ func TestARefWithoutAFolderIsRefused(t *testing.T) {
 	}
 }
 
+// gitAs runs git as somebody with a name of their own, whatever the machine that tests has.
+func gitAs(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// withRemote is a checkout of a repository whose remote knows more than it: feature/x is only fetched, feature/y is
+// here at another commit than at the remote, and origin/HEAD points to main.
+func withRemote(t *testing.T) (dir string, at map[string]string) {
+	t.Helper()
+	top, at := t.TempDir(), map[string]string{}
+	seed := filepath.Join(top, "seed")
+	if err := os.Mkdir(seed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	commit := func(where, text string) string {
+		if err := os.WriteFile(filepath.Join(where, "file"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gitAs(t, where, "add", "-A")
+		gitAs(t, where, "commit", "-qm", text)
+		return gitAs(t, where, "rev-parse", "HEAD")
+	}
+	gitAs(t, seed, "init", "-q", "-b", "main")
+	at["old"] = commit(seed, "first")
+	gitAs(t, seed, "tag", "v1")
+	at["main"] = commit(seed, "second")
+	gitAs(t, top, "clone", "-q", "--bare", "seed", "origin.git")
+	// two branches of the remote, made one after the other so that their commits differ
+	work := filepath.Join(top, "work")
+	gitAs(t, top, "clone", "-q", "origin.git", "work")
+	for _, name := range []string{"feature/x", "feature/y"} {
+		gitAs(t, work, "checkout", "-qb", name)
+		at["remote/"+name] = commit(work, name)
+		gitAs(t, work, "push", "-q", "origin", name)
+	}
+	dir = filepath.Join(top, "here")
+	gitAs(t, top, "clone", "-q", "origin.git", "here")
+	gitAs(t, dir, "checkout", "-qb", "feature/y") // a local branch of the same name, at another commit
+	at["local/feature/y"] = commit(dir, "mine")
+	return dir, at
+}
+
+// Catches: a branch beyond the first 40, a tag or a commit that is refused; a branch that is only at the remote that
+// isn't found; a local one of that name that doesn't win; the name that was typed that isn't the one the environment
+// shows; and what git doesn't know, or what begins with "-", that goes out anyway.
+func TestARefIsWhatGitKnows(t *testing.T) {
+	dir, at := withRemote(t)
+	t.Setenv("PLOCEUS_HOME", t.TempDir())
+	// 150 branches on the first commit: none of them is among the 40 newest of any list.
+	refs := strings.Builder{}
+	for n := range 150 {
+		fmt.Fprintf(&refs, "create refs/heads/b%03d %s\n", n, at["old"])
+	}
+	cmd := exec.Command("git", "-C", dir, "update-ref", "--stdin")
+	cmd.Stdin = strings.NewReader(refs.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git update-ref: %v\n%s", err, out)
+	}
+	var sent []deploy.Source
+	instead(t, func(s deploy.Source, _ string) error {
+		sent = append(sent, s)
+		return nil
+	})
+	for name, want := range map[string]string{
+		"main": at["main"], "v1": at["old"], at["old"]: at["old"], "b000": at["old"], "b149": at["old"],
+		"feature/x": at["remote/feature/x"], "feature/y": at["local/feature/y"], // a name of the remote, and a local one
+	} {
+		if err := Deploy(dir, "alpha", name, false); err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got := sent[len(sent)-1]; got.Commit != want || got.Ref != name {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	// Catches: what git doesn't know, or what would be an option of git, starting a job.
+	for _, c := range []struct{ ref, said string }{{"nope", "unknown ref nope"}, {"-x", "invalid ref"}} {
+		if err := Deploy(dir, "alpha", c.ref, false); err == nil || err.Error() != c.said {
+			t.Errorf("%s: %v", c.ref, err)
+		}
+	}
+	// The remote by its own name goes as well, and nothing else came out of it.
+	if err := Deploy(dir, "alpha", "origin/feature/x", false); err != nil || sent[len(sent)-1].Commit != at["remote/feature/x"] {
+		t.Errorf("origin/feature/x: %v %+v", err, sent[len(sent)-1])
+	}
+	if len(sent) != 8 {
+		t.Errorf("%d deploys", len(sent))
+	}
+}
+
 // locked takes the output of a push while the test reads it.
 type locked struct {
 	mu   sync.Mutex

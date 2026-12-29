@@ -181,7 +181,7 @@ sign in with GitHub ──► waiting ──► approved ──► member of a t
 | 3.3.3 | Environments per team: use, age, date of deletion | 3.2.2 | ✓ |
 | 3.3.4 | Settings for sleep, deletion and limits | 3.2.5 | ✓ |
 | 3.3.5 | The audit log | 2.1.4 | ✓ |
-| 3.3.6 | Admin on pages of its own, and a bell that says what waits for you | 3.3.2 | ✓ |
+| 3.3.6 | Admin on pages of its own, and the menu at your name says what waits for you | 3.3.2 | ✓ |
 
 ### 4. Every day
 
@@ -214,13 +214,21 @@ Off by default. The UI shows what each option costs and saves. When a node gets 
 | 4.6.4 | What sleeping saves, per team and over time | | – |
 | 4.6.5 | A button "Open in Ploceus" for the README of a repository | 2.1.3 | – |
 | 4.6.6 | Variables per person and per team | 3.2.1 | – |
+| 4.6.7 | A page for global admins: how full the machines are, and what uses them | 2.3.3, 3.3.6 | – |
+
+**4.7 A build or test run from the laptop, in the cluster**
+
+| Step | What | Needs | Now |
+|:---|:---|:---|:---|
+| 4.7.1 | One command sends the working copy, also what isn't committed, and runs a build or its tests in an environment: the log as it goes, the exit code, and the reports back | 2.3.3, 3.2, 4.2 | – |
+| 4.7.2 | Follow and stop a run in the UI, in its environment; an agent starts and follows one through MCP | 4.7.1 | – |
 
 ### 5. Automation
 
 | Step | What | Needs |
 |:---|:---|:---|
 | 5.1 · [#18](https://github.com/vbrhino/ploceus/issues/18) | An environment per pull request; code from a fork gets no secrets | 2.3, 3.2.5, 4.2 |
-| 5.2 · [#19](https://github.com/vbrhino/ploceus/issues/19) | Tests in an environment, with the report in the UI | 5.1 |
+| 5.2 · [#19](https://github.com/vbrhino/ploceus/issues/19) | Tests in an environment, with the report in the UI | 5.1, 4.7 |
 
 **5.3 Agents anywhere** · [#20](https://github.com/vbrhino/ploceus/issues/20)
 

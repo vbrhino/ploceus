@@ -353,7 +353,7 @@ No pod of an environment or of [shared infra](#shared-infra) has `NET_RAW`, the 
 
 `run` translates addresses in the variables and in the Spring configuration of the repository to `localhost`. On Java 18 and later, services are also found by their own name.
 
-Without `--ref`, `deploy` sends the files as they are. With it, what isn't committed stays behind, so `--ref HEAD` is the last commit. Nothing is fetched first: for a branch that you only fetched, name `origin/<branch>`.
+Without `--ref`, `deploy` sends the files as they are. With it, what isn't committed stays behind, so `--ref HEAD` is the last commit. Nothing is fetched first, and git decides what a name is: a tag or a branch of the checkout, the tag where both have the name, and else the branch of its remote, so one that you only fetched goes by its short name too. What git doesn't know is refused before anything starts, by the name you typed.
 
 ### With which key
 
@@ -373,7 +373,7 @@ Without `--ref`, `deploy` sends the files as they are. With it, what isn't commi
 `deploy` and `push` run the commands of the repository in a container, which gets a key:
 
 - With the key of your sign-in, those commands get your key, for at most an hour at a time. It opens every environment that you may change, and `deploy` says so before the first command: deploy only what you trust with that. With a file, they get the key in the file, which opens one environment.
-- The key of a **global admin** opens every environment, so it is never handed to the commands of a repository: `deploy` refuses before it builds anything. Use "Deploy repo" on the page of the server, whose key is for one environment. When the server can't say whether you are one, `deploy` refuses too.
+- The key of a **global admin** opens every environment, so it is never handed to the commands of a repository: `deploy` refuses before it builds anything. Use "Workspace" on the page of the server, whose key is for one environment. When the server can't say whether you are one, `deploy` refuses too.
 - The container gets a new key between commands when a deploy takes long. A command that runs past the end of the key it began with, which has at least five minutes left, can be cut off by the API server; the error says so.
 - The key is in a file of its own, readable by you alone, in a folder `deploy-key-…` among the credentials, which goes when the deploy ends, also after a failure or Ctrl-C. Only `kill -9` or a power cut can leave it; the key in it is dead within the hour. Your session is never in the container.
 - A repository that holds the folder of the credentials is refused: set `PLOCEUS_HOME` to a folder outside it.
@@ -405,7 +405,7 @@ Leave out the command and name a file:
 
 ## One address for a team
 
-The same UI also runs in the cluster, as the server. It shows the environments that you [may see](#who-may-do-what), their services, logs and YAML, and can put to sleep, wake, restart and call off a deletion. It makes, keeps and deletes environments too (what it makes belongs to [a person and a team](#environments-of-a-person-and-a-team)), and [deploys and removes repositories](#deploy-from-the-server) of its catalog. The page asks the server again every three seconds. Once it has drawn something, a poll that brings no good answer leaves that page and says in the bar how old it is. As long as it has heard nothing from the server, the page says that the server doesn't answer and has a button "Try again", also when only the environments stay unanswered; the first answer that comes draws over that page. When the server is there and says no to the first question, the page says what it said instead of standing empty, and asks again by itself; the first answer draws over that page too. So does the page when it can't read who is signed in, and "Sign out" stands on it. A question that only reads has 20 seconds to answer, after which the page reads "the server didn't answer within 20 seconds"; a question that changes something is never cut off, because it may have happened anyway. A poll that draws the page you stand on anew leaves you where you were: the same button again, or the page itself when that button is gone, and what you were typing or had chosen in a field that stands for nothing the server knows, with the cursor where you left it. When the chosen person is offered no more, what you typed beside that choice goes too and the focus is on the page, so that nothing is sent with somebody else. A button that can't be pressed by then leaves you on the page too. After a choice in the menu of Admin you stand on that choice. A menu of the bar closes on Escape, on a click beside it, and when the focus goes from it to something outside; while one is open, the page asks nothing.
+The same UI also runs in the cluster, as the server. It shows the environments that you [may see](#who-may-do-what), their services, logs and YAML, and can put to sleep, wake, restart and call off a deletion. It makes and deletes environments too, makes them persistent (what it makes belongs to [a person and a team](#environments-of-a-person-and-a-team)), and [deploys and removes repositories](#deploy-from-the-server) of its catalog. The page asks the server again every three seconds. Once it has drawn something, a poll that brings no good answer leaves that page and says under the bar how old it is. As long as it has heard nothing from the server, the page says that the server doesn't answer and has a button "Try again", also when only the environments stay unanswered; the first answer that comes draws over that page. When the server is there and says no to the first question, the page says what it said instead of standing empty, and asks again by itself; the first answer draws over that page too. So does the page when it can't read who is signed in, and "Sign out" stands on it. A question that only reads has 20 seconds to answer, after which the page reads "the server didn't answer within 20 seconds"; a question that changes something is never cut off, because it may have happened anyway. A poll that draws the page you stand on anew leaves you where you were: the same button again, or the page itself when that button is gone, and what you were typing or had chosen in a field that stands for nothing the server knows, with the cursor where you left it. When the chosen person is offered no more, what you typed beside that choice goes too and the focus is on the page, so that nothing is sent with somebody else. A button that can't be pressed by then leaves you on the page too. After a choice in the menu of Admin you stand on that choice. A menu of the bar closes on Escape, on a click beside it, and when the focus goes from it to something outside; while one is open, the page asks nothing. At the head of the page of an environment, its name is such a menu: it opens a list of your environments. Each row names one, with a dot for how it stands and, at the right, whether it will be deleted, is closed and why, can't expire or is persistent. The one you stand on has a tick. From 8 environments the list has a search field that takes rows away; below that, typing a letter goes to the next name that begins with it. The arrows, Home and End go over the rows (Home and End only while the search field is empty), Enter chooses, Escape closes. Above the rows, "New environment" opens the same dialog as on the page of the server. The list glides in, which a setting that asks for less movement turns off.
 
 > **Who may do what goes by [teams](#who-may-do-what).** Whoever may change an environment can run there what the catalog [gives its team](#repositories-for-the-server), is admin of what it runs and can read its source: approve only people you trust with that.
 
@@ -505,9 +505,22 @@ An environment that was made without the server's rights in it says so on its pa
 kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-environment --serviceaccount=ploceus-system:server
 ```
 
+### The list of environments, and the page of all of them
+
+The choice of the environment in the bar lists your own: those that are yours and those [shared](#environments-of-a-person-and-a-team) with you. The environment on screen, when it is somebody else's, stands last, with "of" and its owner ("of nobody" without one); its dot says how it is. "New environment" stands above the list and, under it, "All environments", only while there are environments that the list doesn't have. Who is an admin of the team of an environment, or a global admin, may change everything there, so for them their own are those with their name, or shared with them; the name of an owner is only shown, and gives no right. On your own machine every environment is in the list.
+
+The page opens with the environment that was last on screen when it is yours, else the first of yours. With none it says "You have no environment yet", with "New environment" and, when there are others, "All environments". The band of announced deletions names yours only, beside the one on screen. The address of any environment that you [may see](#who-may-do-what) opens it.
+
+"All environments", also "Environments" in the menu of [Admin](#global-admins), opens `#/environments`: everything that you may see, and no more. A member sees the environments of their teams, an admin of a team those of theirs, a global admin every one. A laptop has no such page.
+
+- A row has the name, which opens the environment, its state, owner, team, age, last use, and "deleted on … if nobody uses it": the date by the present [policy](#other-times), before it is announced too. Where there is no date it says why: persistent, [can't expire](#cant-expire), never deleted by itself, being cleaned up, or it can't be told. A global admin and an admin of the team also see, where the team has a [limit on memory](#limit-on-memory), the memory limits of the environment beside it.
+- "Take over" opens a clean environment whose owner left, for who may [open it](#clean-up-an-environment). "Give to somebody" [gives it](#give-an-environment-to-somebody), for global admins.
+- Those that belong to nobody stand first: without a person or a team, or clean with an owner who left, and for a global admin also those of a team that was removed, "which isn't there". Then the soonest date, then the name. Above the rows stands how many are shown of how many.
+- The search looks at the name and the owner. "Team" chooses one team or "No team"; `#/environments/<team>` opens the page with that team, and the chosen state stands behind it in the address. "State" chooses those that will be deleted, are closed, persistent, can't expire or belong to nobody. What is typed and chosen stays while the page reads anew.
+
 ### Environments of a person and a team
 
-"New environment" on the page of the server asks for a name and one of your [teams](#teams). The environment belongs to whoever signed in, and to that team: its namespace has the labels `ploceus.dev/person` (their key) and `ploceus.dev/team`. `ploceus.dev/owner` is their name, made to fit a label; it is only shown.
+"New environment", above [the list of environments](#the-list-of-environments-and-the-page-of-all-of-them) in the bar, on the page of the server asks for a name and one of your [teams](#teams). The environment belongs to whoever signed in, and to that team: its namespace has the labels `ploceus.dev/person` (their key) and `ploceus.dev/team`. `ploceus.dev/owner` is their name, made to fit a label; it is only shown.
 
 - It takes a role in the team; a global admin can pick every team. Anybody else who is in no team makes none.
 - A team at [its limit](#the-number-of-environments) gets no new one.
@@ -517,11 +530,11 @@ kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-e
 - A refusal says why in the dialog, and what you typed stays there for the next try.
 - No new environment has a name that ends on a dash and the name of another one, or the reverse: beside `b` there is no `a-b`, since a host ending on `-a-b.<domain>` ends on `-b.<domain>` too. `ab` beside `b` is fine. `ploceus env create` names the other one; the server only says to pick another name. One that exists is never refused for its name. A cluster admin and the server at the very same moment can still make such a pair; [the list](#install-with-the-chart) finds it.
 
-**Sharing.** The owner of an environment, or an admin of its team, lets somebody else of that team change it: "Share" in the menu of the environment, then choose them. "Take back" ends that.
+**Sharing.** The owner of an environment, or an admin of its team, lets somebody else of that team change it: "Share" in the panel [Workspace](#deploy-from-the-server), then choose them. "Take back" ends that.
 
-- Who it is shared with can do with it what [the table](#who-may-do-what) says: not delete it, share it or keep it.
+- Who it is shared with can do with it what [the table](#who-may-do-what) says: not delete it, share it or make it persistent.
 - A share counts while that person has a role in the team. Sharing is refused for who isn't approved, isn't in the team or owns it.
-- "Take back" asks first. It counts from their next request. What they started in the environment goes on, and so do the keys of its pods, which they may have copied: [cleaning it up](#clean-up-an-environment) ends both, and the dialog then offers it. It also works for somebody who left the team.
+- "Take back" asks first. It counts from their next request. What they started in the environment goes on, and so do the keys of its pods, which they may have copied: [cleaning it up](#clean-up-an-environment) ends both, and the window of "Share" then has a button "Clean up" beside the environment, which opens the window of "Clean up"; when that closes, "Share" is back and says the same. It also works for somebody who left the team.
 - It is the annotation `ploceus.dev/shared-with` on the namespace, which only the server writes.
 
 ### What can't be made in an environment with a person
@@ -565,13 +578,13 @@ ploceus people                             # who is on the list, and the days th
 
 ### Asking to be let in
 
-Whoever signs in for the first time waits. Their page shows their name, since when they wait and, when there are [teams](#teams), a choice of the one they ask for, which the output of the server notes. It shows the names of the teams and nothing else of them, and the server answers them nothing else. "Sign out" is in the menu under their name in the bar. The page opens by itself once they are approved, without a new sign-in while their session lasts, which is 12 hours.
+Whoever signs in for the first time waits. Their page shows their name, since when they wait and, when there are [teams](#teams), a choice of the one they ask for, which the output of the server notes. It shows the names of the teams and nothing else of them, and the server answers them nothing else. "Sign out" is in the menu under their name in the bar, and nothing else. The page opens by itself once they are approved, without a new sign-in while their session lasts, which is 12 hours.
 
-Whoever is approved on the server has a bell in the bar (who still waits for approval has none), between the panels and their name: the number of what waits for them stands beside it, and its menu names each of them with a way to it. Three things stand in it, in this order: who asks to be let in, for who may decide a request, to the page of People; an environment of their own that will be deleted, with the same date as the band above its page, to that environment; and a deploy of their own that failed, to its environment. Whether one is their own goes by the name the server shows there and gives no right: the page knows no key of a person. For who may decide, a bell without other lines says that who waits can't be read yet, once reading the list failed and as long as it was never read. Until the page has read the environments and the deploys once, and for who may decide until the list was read or failed, the bell stands only when it has a line to show, so the page of `ploceus login` may have none. The bell asks nothing of its own and keeps nothing, so it says only what the page read anyway. A deploy started from your own machine is not among the Jobs the page reads, so that line stays until a deploy goes from the page or the Job is gone, a week at most. The bell decides nothing itself, and it is drawn in place, so a poll takes nothing away from the page. A page on your own machine has no bell.
+**The menu at your name.** The bar ends in a button with your name. Its menu holds, from the top: a line for each thing that waits for you, "Admin" (for [admins](#global-admins)), "Local" and "Help", which slide out over the page, and "Sign out". The number of what waits stands in the button. Who still waits for approval has "Sign out" only. On your own machine the button is "Menu", with "Local" and "Help". A line stands for, in this order: who asks to be let in, for who may decide a request, to the page of People; an environment of their own that will be deleted, with the same date as the band above its page, to that environment; and a deploy of their own that failed, to its environment. Whether one is their own goes by the name the server shows there and gives no right: the page knows no key of a person. For who may decide, a menu without other lines says that who waits can't be read yet, once reading the list failed and as long as it was never read. The menu asks nothing of its own and keeps nothing, so it says only what the page read anyway. A deploy started from your own machine is not among the Jobs the page reads, so that line stays until a deploy goes from the page or the Job is gone, a week at most. The menu decides nothing itself, and the button is drawn in place, so a poll takes nothing away from the page.
 
 The page of [People](#global-admins), at `#/admin/people`, has "Waiting": everybody who waits, with the number of their account at the provider, and the buttons "Approve", "Refuse" and "Block". Below them stands "Everybody else". A name can be chosen to look like that of somebody else, so check the number. At GitHub the name links to the profile. Opened before the server has answered who waits, the page says "Reading the list...". When the list can't be read, the pages of People and of Teams say why, in the words "The list can't be read: <what the server said>. The page asks again by itself."; when an earlier answer did read it, what it brought stays on the page and the last sentence is "What stands here is from <age>", the age in the same words as the bar gives of what a poll drew.
 
-An admin of a team sees the same page about who asks for one of their teams, with "Approve" and "Refuse"; "Everybody else" and "Block" are for global admins only. For both, the bell counts who waits.
+An admin of a team sees the same page about who asks for one of their teams, with "Approve" and "Refuse"; "Everybody else" and "Block" are for global admins only. For both, the number at the name counts who waits.
 
 The questions and answers of People and "Teams" show the number beside the name. When the person is gone from your list meanwhile, the message says to look at the list again.
 
@@ -621,7 +634,7 @@ A global admin lets in somebody who never signed in. On the page of People, "Let
 
 A global admin may do everything: every environment, every team and all people. Global admins appoint and remove each other on the page of People, under "Everybody else", and one always remains. A team admin does neither.
 
-What is of the server itself stands on pages of their own: under the name, "Admin", at `#/admin`. There are "People" (`#/admin/people`), "Teams" (`#/admin/teams`), "Shared infra" (`#/admin/infra`), "Settings" (`#/admin/settings`) and "Log" (`#/admin/log`), in that order. A global admin sees all five; an admin of a team "People", "Teams" and "Log", and who is neither sees no page of them and no "Admin" under their name. An address of a page that isn't theirs says "Only for global admins" for "Shared infra" and "Settings" and "Only for admins" for the rest, and "Ask a global admin." on every one of them. The buttons of the panels of an environment are hidden there, and "Back to environments" leads back.
+What is of the server itself stands on pages of their own: under the name, "Admin", at `#/admin`. There are "People" (`#/admin/people`), "Teams" (`#/admin/teams`), "Shared infra" (`#/admin/infra`), "Settings" (`#/admin/settings`) and "Log" (`#/admin/log`), in that order; after "Teams", "Environments" leads to [the page of all environments](#the-list-of-environments-and-the-page-of-all-of-them), which is everybody's. A global admin sees all five pages; an admin of a team "People", "Teams" and "Log", and who is neither sees no page of them and no "Admin" under their name. An address of a page that isn't theirs says "Only for global admins" for "Shared infra" and "Settings" and "Only for admins" for the rest, and "Ask a global admin." on every one of them. "Workspace" is hidden there, and "Back to environments" leads back.
 
 | Button | Of whom | Then |
 |---|---|---|
@@ -646,7 +659,7 @@ A team is a list of people with a role each: `member` or `admin`. A person can b
 |---|---|
 | Approves and refuses who waits for the team | Approves who was refused or asks for no team |
 | Gives, changes and takes the roles of who is in the team | Adds somebody to a team, and [lets somebody in by name](#let-somebody-in-by-name) |
-| [Says when its environments sleep and are deleted](#other-times), within the limits, and keeps one where no limit on time is set | Sets the limits on [environments](#the-number-of-environments), [on memory](#limit-on-memory) and [on time](#limits-on-time), and [the policy](#other-times) |
+| [Says when its environments sleep and are deleted](#other-times), within the limits, and makes one persistent where no limit on time is set | Sets the limits on [environments](#the-number-of-environments), [on memory](#limit-on-memory) and [on time](#limits-on-time), and [the policy](#other-times) |
 | Lists who waits for the team and who has a role in it | Blocks, unblocks, makes and removes teams |
 | [Chooses the repositories](#the-choice-of-a-team) of the team | |
 | | [Appoints and removes global admins](#global-admins) |
@@ -662,12 +675,7 @@ A team is a list of people with a role each: `member` or `admin`. A person can b
 
 Each person in a team is listed with the number of their account, so two names that look alike can be told apart.
 
-Under each team stand its environments, each with its owner, age, last use, and "deleted on … if nobody uses it": the date by the present [policy](#other-times), before it is announced too. Where there is no date it says why: kept, [can't expire](#cant-expire), never deleted by itself, being cleaned up, or it can't be told.
-
-- Those that nobody owns stand first: without a person or a team, or clean with an owner who left. Then the soonest date, then the name.
-- Environments without a team stand above the teams as "Belongs to nobody", for global admins.
-- "Take over" opens a clean environment whose owner left, for who may [open it](#clean-up-an-environment). "Give to somebody" [gives it](#give-an-environment-to-somebody), for global admins.
-- Where the team has a [limit on memory](#limit-on-memory), each environment has its memory limits beside the limit, and their sum stands above the list, or "not known" when none of them is. The sum has no limit.
+Under each team stands its number of environments, which leads to them on [the page of all environments](#the-list-of-environments-and-the-page-of-all-of-them), and what is above its limits. Where the team has a [limit on memory](#limit-on-memory), the memory of its environments together stands there, or "not known" when none of theirs is; that sum has no limit. A global admin also has "Environments that belong to nobody", with their number, when there are any.
 
 - A name has lowercase letters, digits and hyphens, at most 40. No new team can be called `all`: in [the catalog](#repositories-for-the-server) that means every team.
 - Only who is approved gets a role. A role with another name, written with `kubectl`, gives nothing.
@@ -688,7 +696,7 @@ The same goes through the [API](api.md):
 
 Post it to `/api/teams/<team>`. It replaces all limits of the team: one that is left out follows the [standard](#standard-limits), and is no limit where there is none; `null` or an empty text is refused. `"noLimit": ["memoryGi", "sleepAfter"]` takes limits off whatever the standard: `environments`, `memoryGi` and `sleepAfter`, which stands for both times, and none that also has a value. `shown` is `limits` as [`GET /api/teams`](api.md) gave it, and is left out when it gave none. When what holds changed since then, also by another standard, the answer is 409: look again.
 
-- Every environment of the team counts: asleep, kept, closed, being cleaned up, one that can't expire, and one that is being deleted until it is gone. Environments without a team count nowhere.
+- Every environment of the team counts: asleep, persistent, closed, being cleaned up, one that can't expire, and one that is being deleted until it is gone. Environments without a team count nowhere.
 - At the limit nobody makes a new one in the team or [gives](#give-an-environment-to-somebody) it one, a global admin included. Making one that exists still finishes it.
 - [`GET /api/teams`](api.md) tells whoever is in a team how many environments it has, and its limits: `fromValues` names those of the standard, `noLimit` those that the team has none of on purpose, and `standard` what the values give.
 - A lower limit deletes and stops nothing. "Teams" shows how many each team has, of how many, and which team is above its limit.
@@ -713,7 +721,7 @@ Each key is optional: environments from 0 to 1000, `memoryGi` from 4 to 1000, th
 The two times are one: a team with a time of its own, or `none` for sleep after, takes neither time of the standard.
 
 - "Teams" shows what each team has, and names the limits "From the values of the chart". Look there before an upgrade: every team without a limit of its own gets the new one.
-- A new standard reaches existing teams. That of memory goes into every environment of such a team, ten at a time, and a pod above it is refused at the next wake or deploy. One of time marks environments that are kept, or have longer times, as above the limit, and deletes and stops nothing.
+- A new standard reaches existing teams. That of memory goes into every environment of such a team, ten at a time, and a pod above it is refused at the next wake or deploy. One of time marks environments that are persistent, or have longer times, as above the limit, and deletes and stops nothing.
 - A standard that the server can't read, or that is wrong, never counts as none: a team that would get anything from it gets nothing new and keeps what it has, its memory included. A team that decides that limit itself isn't touched. The refusal and "Teams" say which value, such as `teamLimits.memoryGi`: correct it in the values and upgrade. `ploceus people` names it too. Nobody is kept from signing in, or from being blocked.
 - A wrong `team-…` key that somebody put in the ConfigMap `ploceus-defaults` by hand, and that the values don't give, stays after an upgrade, because Helm leaves alone what it didn't write: take it out of the ConfigMap in `ploceus-system`.
 
@@ -740,12 +748,12 @@ A global admin also sets the longest times that environments of a team may have,
 | `sleepAfter` | without use before one sleeps, at least `1m` | `never` is refused: `none` takes it off |
 | `deleteAfter` | asleep before one is deleted, at least `1h` | only together with `sleepAfter`, as deletion counts from the sleep |
 
-- A team admin [sets times](#other-times) within them. While a limit on time is set they keep nothing for ever.
-- A global admin may go above them, and keep.
+- A team admin [sets times](#other-times) within them. While a limit on time is set they make nothing persistent.
+- A global admin may go above them, and make one persistent.
 - A new environment gets the limit as its own times where the policy is longer.
-- **A lower limit deletes and stops nothing.** It is asked only when times are set, never by the janitor. Kept environments stay kept, longer times stay, and so do those of one that was [given](#give-an-environment-to-somebody) from another team. The page marks them "Above the limit" and says why, and "Teams" lists them.
+- **A lower limit deletes and stops nothing.** It is asked only when times are set, never by the janitor. Persistent environments stay persistent, longer times stay, and so do those of one that was [given](#give-an-environment-to-somebody) from another team. The page says "Above the limit" above the content and why, and "Teams" lists them.
 - When the policy is longer than a limit, environments without times of their own follow it, and are shown as above the limit.
-- "Stop keeping" always works.
+- Unticking "Persistent" always works.
 - `ploceus env create` of a cluster admin is outside the limits.
 
 ### Who may do what
@@ -767,7 +775,7 @@ On the server, in an environment of a person and a team:
 - Somebody without a role in the team sees nothing of it: the page and the API answer as for one that isn't there.
 - Only a global admin gives an environment to somebody.
 - A global admin may do all of this in every environment, but for opening one after a clean-up whose owner is blocked or out of the team: that takes an admin of the team. An environment without a person or a team is for global admins only.
-- A member who owns an environment can't keep it for ever or change its times: ask an admin of the team.
+- A member who owns an environment can't make it persistent or change its times: ask an admin of the team.
 - [`GET /api/teams`](api.md) answers with the teams that you are in, and tells who is blocked there to admins of that team and to global admins. The page of ["Teams"](#teams) is for global admins and for admins of a team.
 - The page shows only the buttons that you may use. Lists leave out what you may not see.
 - The [audit log](#one-address-for-a-team) on the page is for global admins and team admins, the latter of their teams only.
@@ -954,7 +962,7 @@ The server has no checkouts. Its catalog is the ConfigMap `ploceus-catalog` in `
 data:
   shop: |
     repository: https://git.example/team/shop
-    branch: main              # optional
+    branch: main              # optional; what the page fills in to deploy; without it the default branch of the repository
     credential: git-shop      # a Secret in ploceus-builds; without it the repository is public
     description: Web shop     # optional
     teams: [blue, green]      # who may deploy it; [all] for every team
@@ -971,7 +979,7 @@ data:
 Who deploys a repository can read its source, so `teams` says who gets it:
 
 - The team of the environment decides, for a global admin too: an environment of team `blue` gets what names `blue` or `all`. An environment without a team gets nothing from the server.
-- The Catalog panel shows a global admin every entry, its teams and why one is wrong. Others see the entries that name one of their teams, or `all` when they are in a team, and no names of other teams.
+- The Workspace panel shows a global admin every entry, its teams and why one is wrong. Others see the entries that name one of their teams, or `all` when they are in a team, and no names of other teams.
 - A change of `teams` doesn't touch what runs, waits or is being deployed, and "Remove" also takes away what the team may no longer deploy.
 - `ploceus deploy` and the catalogs of your own machine don't ask.
 
@@ -1018,7 +1026,7 @@ catalog: {organisations: [example, other]}
 | Listed | every public repository of the organisation that isn't archived or disabled, also one without `ploceus.yaml`: its deploy then fails. A personal account is no organisation. Of more than 1000 only the first 1000 |
 | The branch | the default branch of the repository |
 | The name | lowercase, with `.` and `_` as `-`. One that doesn't fit the rule for names (at most 40) can't be deployed: list it in `ploceus-catalog` under a name of your own |
-| The same name twice | among what one team gets, from two organisations or from one (`my.app` beside `my-app`): that team can deploy neither until a cluster admin lists one in `ploceus-catalog` under another name, or an admin of the team chooses only one. Other teams aren't touched. When one of the two goes away, or the team chooses another, "Deploy again" brings the other one: the sheet shows the address |
+| The same name twice | among what one team gets, from two organisations or from one (`my.app` beside `my-app`): that team can deploy neither until a cluster admin lists one in `ploceus-catalog` under another name, or an admin of the team chooses only one. Other teams aren't touched. When one of the two goes away, or the team chooses another, "Deploy again" brings the other one: the row of the panel shows the address |
 | An entry of `ploceus-catalog` | wins. One with the same address takes the repository out of the organisation's list, so its `teams` hold. One with the same name hides it from the teams that the entry names, which get the entry instead; an entry that names no team, or can't be read, hides it from every team. A global admin sees why. While an entry has no address that can be read (a typing error in it, no `https://`, or no repository after the server), no repository of an organisation is offered, and the entry says what in it is wrong |
 | How old | a list is read again after 10 minutes at the earliest, later for big organisations. The page says when each list was read, and why one couldn't be |
 | Private | never. No key is used, so GitHub itself refuses what turned private after it was listed |
@@ -1036,7 +1044,7 @@ A team follows the organisations of the values until its admin, or a global admi
 | nothing | `example` | all of `example` |
 | `other` | `example` | all of `other`, nothing of `example` |
 | `example/shop` | `example` | `shop` alone |
-| `example/gone` | any | nothing; the Catalog panel says that `example` has no public `gone`, or that its list was cut off at 1000 |
+| `example/gone` | any | nothing; the Workspace panel says that `example` has no public `gone`, or that its list was cut off at 1000 |
 | `example, other`, both with `shop` | any | neither `shop`; `example, other/web` solves it |
 
 - A choice replaces the default as a whole: a default that is added later doesn't reach the team. The dialog shows the default, or says that the values name none. Empty is the default again.
@@ -1051,7 +1059,18 @@ The catalog on your own machine, and the MCP server, go by their own files and d
 
 ## Deploy from the server
 
-"Deploy repo" on the page of the server takes a repository of the catalog that [the team of the environment may get](#repositories-for-the-server), from `ploceus-catalog` or from [an organisation](#repositories-of-organisations), and a branch or commit; without one it is the branch of the catalog. "Remove" takes one away, also one that left the catalog. A deploy or removal goes on in the cluster, also when the browser closes or the server restarts.
+The yellow button "Workspace" opens a slide-out for the environment you stand on. It lists its whole catalog: what can be deployed here, what can't and why, and for a repository its address, its branch, its infra and, for a global admin, its teams. "Deploy" stands only at what can go into *this* environment: [the team of the environment may get it](#repositories-for-the-server), it has no reason against it, the environment is open and you may change it. Choosing a repository opens its row: the version, what is prepared first, and "Deploy". The version is a branch or a commit; it stands at rest as a button with a pencil, and a click, Enter or space puts a field of the same size in its place with the name selected, with nothing else in the row moving. Enter in the field deploys, as "Deploy" does. Escape puts the button back with the focus and is used up, so a second Escape closes the panel; the field stays a field when the focus leaves it. What is filled in is the first of: the version that "Deploy again" named, what you last deployed of this repository from this browser, and the branch of the catalog. While something else than that branch stands there, a button with its name waits beside the field and fills it in. An emptied field means that branch. Where the catalog names none the row says "default branch" and no version is named, which at the server is the default branch of the repository; while something is filled in there, the button is "default branch" and empties it. On your own machine the catalog names a branch even when its file doesn't: what the remote has as its own, else `main`, else `master`, else what is checked out; so the page there always names a version, and what isn't committed goes only from the command line. A name is a tag or a branch of the checkout, the tag where both have the name, and else the branch of its remote, so one that was only fetched goes by the short name. What is sent is the address the row showed, so a repository of another team that took the name is refused rather than deployed. "Deploy again" on a repository opens the panel on its row with its version filled in. The panel is of the environment it was opened for: another one on screen closes it, and nothing goes to the environment before. "Remove" takes a repository away, also one that left the catalog. A deploy or removal goes on in the cluster, also when the browser closes or the server restarts.
+
+Above the list stands what you can do with the environment. Each button opens a window.
+
+| Button | Its window |
+|---|---|
+| "Sleep settings" | when it sleeps and is deleted, for whoever sees the environment, also a closed one: "Sleep after, without use", "Delete after, asleep" and the box "Persistent" (never sleeps and is never deleted by itself). "Sleep now" while something is awake, for who may change it. For one that [can't expire](#cant-expire) it says why, with "Extend" for who may. Who may [set them](#who-may-do-what) gives it [its own times](#other-times) on the server; an empty field shows what the policy gives. Everybody else reads the times that hold, and who can change them. On your own machine the times are read only, as `ploceus policy set` says them. "Save" sends only what changed, and no times while the box is ticked. When somebody else changed "Persistent" since the window opened, it sends nothing and says so; another "Save" goes by the box |
+| "Share" | who else of the team [may change it](#environments-of-a-person-and-a-team), with "Take back" for each. On the server, for one with a person and a team |
+| "Clean up" | it asks for the name, then [cleans it up](#clean-up-an-environment) |
+| "Delete environment" | it asks for the name, then deletes it |
+
+"Cancel", "Close" or Escape closes a window, and so does a saved change. A refusal stands in the window and keeps what you typed.
 
 | On the page | |
 |---|---|
@@ -1112,16 +1131,16 @@ An environment sleeps after 8 hours without use, and is deleted with its volumes
 
 ### Can't expire
 
-When nobody can tell how long an environment has been unused, it is never deleted by itself. The page, `ploceus env list` and MCP then say that it can't expire, and why, although nobody decided to keep it. An announced deletion is shown with its date as well, and says when that is later than the policy gives.
+When nobody can tell how long an environment has been unused, it is never deleted by itself. The page, `ploceus env list` and MCP then say that it can't expire, and why, although nobody made it persistent. An announced deletion is shown with its date as well, and says when that is later than the policy gives.
 
 | Why | Way out |
 |---|---|
 | it has no record of its last use (the ConfigMap `ploceus-activity`), or that record or the date of its deletion can't be read | "Extend", or `ploceus env extend demo` |
 | its last use is more than an hour ahead of the clock | the same; the next use ends it too, and so does time catching up |
 | its record of use can't be changed (`immutable`), and no deletion is announced | the same: the record is made anew |
-| its own times can't be read | on the server, an admin of the team or a global admin [sets them again](#other-times) under "Times"; else a cluster admin corrects or removes the annotations `ploceus.dev/sleep-after` and `ploceus.dev/delete-after` of the Namespace |
+| its own times can't be read | on the server, an admin of the team or a global admin [sets them again](#other-times) under "Sleep settings"; else a cluster admin corrects or removes the annotations `ploceus.dev/sleep-after` and `ploceus.dev/delete-after` of the Namespace |
 
-"Extend" is for who may change the environment. From a laptop it does what the credentials there allow, and says so when that isn't enough. Who sets the clock of a machine more than an hour ahead sees its environments as can't expire until the next use.
+In the bar, beside the name of the environment, a tag "Can't expire" shows why when you point at it or focus it (Escape closes that), and a click opens "Sleep settings". The row of the environment in the list has the same tag, beside the other note where the environment is closed, will be deleted or is somebody else's; a narrow screen, under 600 pixels, has it there only. "Extend" stands under "Sleep settings", and in the band of an announced deletion, for who may change the environment. Under "Sleep settings" it keeps times that were typed and not saved in their fields. From a laptop it does what the credentials there allow, and says so when that isn't enough. Who sets the clock of a machine more than an hour ahead sees its environments as can't expire until the next use.
 
 ### Close an environment
 
@@ -1135,7 +1154,7 @@ kubectl label namespace demo ploceus.dev/closed-        # open
 | Refused | Goes on |
 |---|---|
 | making and changing anything, by the developer account, by what runs there and by a deploy Job | looking: services, their logs, YAML, how a deploy ended, a port-forward |
-| deploy, remove, sleep, wake and restart, on the page and through the API, which say that it is closed | deleting the environment, keeping it, setting its times, calling off a deletion, sharing, stopping a deploy |
+| deploy, remove, sleep, wake and restart, on the page and through the API, which say that it is closed | deleting the environment, making it persistent, setting its times, calling off a deletion, sharing, stopping a deploy |
 | `ploceus deploy`, `sleep`, `wake`, `restart` and `run --replace`, with the refusal of the API server; `connect` and `run`, and "Connect" on the page, when something sleeps that isn't queued to wake | deleting single objects in it, with `kubectl` |
 | `ploceus env create` and `destroy`, which say that it is closed | the controllers of the cluster, External Secrets, the janitor, which sleeps and deletes as elsewhere, and the waker, which wakes what was queued before the closing, and cluster admins |
 
@@ -1143,18 +1162,18 @@ kubectl label namespace demo ploceus.dev/closed-        # open
 - Every deploy Job of a closed environment is removed, one that waits is never started. The record of its deploy stays as it was.
 - **The logs of its deploys from the server go with those Jobs**, also of deploys that ended, and opening it doesn't bring them back. Copy what you need first. The log of a deploy from your machine stays there.
 - The page marks it "Closed", or says how far a clean-up is, and leaves out the buttons for what is refused.
-- `connect` and `run` work there, but don't count as use: it can still sleep or be deleted while you are connected. `env extend` calls a deletion off, and so does keeping the environment.
+- `connect` and `run` work there, but don't count as use: it can still sleep or be deleted while you are connected. `env extend` calls a deletion off, and so does making the environment persistent.
 - From a laptop, `ploceus env extend` and "Extend" take the credentials of a cluster admin there. On the page of the server, "Extend" works for who may use it elsewhere.
 
 ### Clean up an environment
 
-For an environment that somebody else could change, such as after a key got out or somebody left. It is for the server: the owner or an admin of the team chooses "Clean up" in the menu and types the name. The environment is closed at once, and the server does the rest, also after a restart.
+For an environment that somebody else could change, such as after a key got out or somebody left. It is for the server: the owner or an admin of the team chooses "Clean up" in the panel [Workspace](#deploy-from-the-server) and types the name. The environment is closed at once, and the server does the rest, also after a restart.
 
 | Gone | Stays |
 |---|---|
 | every pod, Job, CronJob, DaemonSet, Deployment, StatefulSet, ReplicaSet and ReplicationController, also what is kept awake | volumes and their data, also those of infra |
 | every ExternalSecret and PushSecret | Services, Ingresses, network policies, ConfigMaps and Secrets of yours |
-| every binding but that of the server, every ServiceAccount, and with them every key and token of before | the environment, whom it is shared with, and whether it is kept |
+| every binding but that of the server, every ServiceAccount, and with them every key and token of before | the environment, whom it is shared with, and whether it is persistent |
 | the records of what was deployed, the times of wakes and the history of the infra | the chart and version of the infra |
 
 **What stays can have been changed by whoever had rights there.** If you don't trust the Services, network policies, ConfigMaps or Secrets, make a new environment instead.
@@ -1163,17 +1182,17 @@ For an environment that somebody else could change, such as after a key got out 
 |---|---|
 | Cleaning up | things are being removed. After five minutes it names what is left: what comes back, is still ending, such as a pod on a node that doesn't answer, is still there, or has a finalizer. A cluster admin takes a finalizer off: nobody of a closed environment can, whoever set it |
 | Almost done | nothing is left; it waits until the last tokens are refused |
-| Clean | "Open" makes it whole again, with nothing running. Then deploy again: the dialog names the repositories. Everything is built anew, and infra takes its volumes back |
+| Clean | "Open", above the content of the environment, makes it whole again, with nothing running. Then deploy again: the dialog names the repositories. Everything is built anew, and infra takes its volumes back |
 
 - Its owner stays its owner, also a global admin without a role in the team. When the owner is blocked or out of the team, an admin of the team opens it and becomes its owner; it is then shared with nobody. When what is kept of the owner or the team can't be read, nobody opens it until a global admin has put that right.
 - The page says who cleaned it up, or that it was done [by itself](#cleaned-up-by-itself).
 - One that a cluster admin closed can be cleaned up too. A value that Ploceus doesn't write, such as `true`, isn't opened by it: clean it up first, or ask a cluster admin.
-- An announced deletion is off, and the idle time starts again. Without a decision it expires as every other; one that is kept for ever waits.
+- An announced deletion is off, and the idle time starts again. Without a decision it expires as every other; a persistent one waits.
 - An environment of which the binding `ploceus-server` is gone, or gives another role or more than the server, is never clean. The page says which commands a cluster admin runs to replace it.
 
 ### Give an environment to somebody
 
-For one that has no person, such as one that `ploceus env create` made, or that is of somebody else or another team. A global admin chooses "Give to somebody" on the page of the server, then a team and somebody who has a role in it, and types the name. The page shows an environment without a person as "Not given to anybody". Nobody has to give one: it goes on as it is.
+For one that has no person, such as one that `ploceus env create` made, or that is of somebody else or another team. A global admin chooses "Give to somebody" beside it on [the page of all environments](#the-list-of-environments-and-the-page-of-all-of-them), then a team and somebody who has a role in it, and types the name. Nobody has to give one: it goes on as it is.
 
 The question first names the Deployments, StatefulSets and Jobs that run there, the infra, the repositories to deploy again and the volumes. Anything else that runs there, such as a CronJob, a DaemonSet or a pod of its own, isn't named and is deleted too. Then:
 
@@ -1183,7 +1202,7 @@ The question first names the Deployments, StatefulSets and Jobs that run there, 
 
 - **Volumes stay with what is in them, and the new owner can read that.** So do Services, network policies, ConfigMaps and Secrets.
 - An announced deletion is off and the idle time starts again, also when it was clean already.
-- Whether it is kept, whether it sleeps and times of its own stay as they are.
+- Whether it is persistent, whether it sleeps and times of its own stay as they are.
 - A team at [its limit](#the-number-of-environments) is given none from another team; to somebody else within its team it can be given. Refused, nothing is closed.
 - A global admin without a role in the team can't get it, nor can who waits or is blocked. To whom has it in that team already it can't be given: that is "Clean up".
 - One that is being cleaned up or is clean can be given. One that a cluster admin closed can't: a cluster admin opens it first.
@@ -1198,7 +1217,7 @@ In doubt nothing is closed: when sign-in is off, when the owner or the team can'
 
 - Unblocking or putting them back doesn't stop a clean-up that began. They, or an admin of the team, open it.
 - An admin of the team who opens one whose owner is out becomes its owner.
-- A kept environment is cleaned up too, and stays kept.
+- A persistent environment is cleaned up too, and stays persistent.
 
 ### Who may have left something
 
@@ -1231,7 +1250,7 @@ policy: {sleepAfter: 4h, deleteAfter: 30d, warning: 3d}   # leave out, or "", wh
 - When somebody else saved meanwhile, the form keeps what you typed and shows what holds now beside each field that changed.
 - A policy that can't be read deletes nothing. "Settings" says why. When the fault is in `ploceus-policy`, saving replaces it, also settings that have no name; a time of the values is repaired there.
 - The page writes the ConfigMap `ploceus-policy`, which the chart makes without data: that is the default. A `helm upgrade` leaves it as it is.
-- On the server, an admin of the team or a global admin gives one environment other times: "Times" in the menu of the environment. An empty field follows the policy. The dialog says what the team allows, and, unless it is kept, when the environment would then sleep and be deleted at the earliest.
+- On the server, an admin of the team or a global admin gives one environment other times: "Sleep settings" in the panel [Workspace](#deploy-from-the-server). An empty field follows the policy. The window says what the team allows, and, unless "Persistent" is ticked, when the environment would then sleep and be deleted at the earliest.
 - Saving times counts as use: its idle time starts again, so shorter times delete nothing at once. An admin of the team stays within [the limits](#limits-on-time).
 - The same through the [API](api.md): post it to `/api/environments/<name>`. Both times are set at once, and one that is left out follows the policy:
 
@@ -1378,7 +1397,7 @@ loginRequired: [registry.example]              # registries that refuse anonymou
 
 In an [environment with a person](#what-cant-be-made-in-an-environment-with-a-person) `secretStore` and the keys of `variables` are the only ones that an ExternalSecret may name. There they are those of the chart's `environments`.
 
-A catalog lists repositories by address, or by a path relative to the catalog:
+A catalog lists repositories by address, or by a path relative to the catalog. A `branch` is what the page fills in to deploy; without it, what the checkout has as its own.
 
 ```yaml
 repos:

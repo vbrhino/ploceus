@@ -636,7 +636,7 @@ func (u Unreads) Of(team string) error {
 
 // held is why the organisations give nothing while an entry of ploceus-catalog has no address that can be read: it can't
 // be told which of their repositories it gives to its teams. Its name is for global admins alone, who see the entry.
-const held = "an entry of ploceus-catalog has no address that can be read, so the repositories of organisations are held back; a global admin sees which one in the Catalog panel"
+const held = "an entry of ploceus-catalog has no address that can be read, so the repositories of organisations are held back; a global admin sees which one in the Workspace panel"
 
 // scp is the other way to write an address for git: user@host:path.
 var scp = regexp.MustCompile(`^[^/:@]+@([^/:]+):(.*)$`)

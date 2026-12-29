@@ -124,7 +124,6 @@ func (s *Service) Routes() []Route {
 			About: "Stop the install of the shared infra: before Helm nothing changes, while Helm works it finishes"}, s.cancelShared),
 		route(get(people.RightEach, "/api/catalog", "Repositories that can be deployed"), s.catalog),
 		route(get(people.RightEach, "/api/catalog/organisations", "The organisations whose public repositories are in the catalog, and when they were read"), s.organisations),
-		route(onLaptop(get(people.RightEach, "/api/branches", "Branches of a repository")), s.branches),
 		route(get(people.RightEach, "/api/environments", "The environments that you may see"), s.environments),
 		route(get(people.RightSee, environment, "What runs in an environment, and whether it is on localhost"), s.environment),
 		route(get(people.RightSee, environment+"/logs/{name}", "Last log lines of a workload"), s.logs),
@@ -217,10 +216,6 @@ func onItsCluster(r Route) Route {
 		return c, nil
 	}
 	return r
-}
-
-type inRepo struct {
-	Repo string `query:"repo" json:"-"`
 }
 
 type inEnvironment struct {
@@ -364,10 +359,6 @@ func (s *Service) findItem(name string) (Item, error) {
 		}
 	}
 	return Item{}, fmt.Errorf("%q is not in the catalog", name)
-}
-
-func (s *Service) branches(_ context.Context, in inRepo) ([]string, error) {
-	return s.Laptop.Branches(in.Repo)
 }
 
 // Listed is an environment in the list, with what who asks may do with it. On a laptop that is everything, and left out.
@@ -708,12 +699,9 @@ func (s *Service) deploy(ctx context.Context, in inDeploy) (Started, error) {
 	}
 	var extra []string
 	if in.Ref != "" {
-		branches, err := s.Laptop.Branches(in.Repo)
-		if err != nil {
-			return Started{}, err
-		}
-		if !slices.Contains(branches, in.Ref) {
-			return Started{}, Problem{http.StatusBadRequest, "unknown branch"}
+		// git decides on this machine, before anything starts: what it doesn't know is said with the name that was typed.
+		if err := s.Laptop.KnowsRef(in.Repo, in.Ref); err != nil {
+			return Started{}, Problem{http.StatusBadRequest, err.Error()}
 		}
 		extra = []string{"--ref", in.Ref}
 	}

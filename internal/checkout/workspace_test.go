@@ -44,24 +44,57 @@ func TestTheCatalogOfTheUIHoldsNoLocalPath(t *testing.T) {
 	}
 }
 
-// Catches: the list of branches of the deploy sheet empty, or of another repository.
-func TestBranchesAreThoseOfTheRepository(t *testing.T) {
-	dir, _ := repository(t)
-	if _, err := git(dir, "branch", "other"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "ploceus.yaml"), []byte("deploy: [echo]"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	twice := catalog(t, "repos: [{name: shop, path: not-there}]")
-	other := filepath.Join(filepath.Dir(dir), "catalog.yaml")
-	if err := os.WriteFile(other, []byte("repos: [{name: shop, path: shop}]"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	config.Current.Catalogs = []string{filepath.Join(twice, "catalog.yaml"), other}
-	got, err := NewWorkspace("").Branches("shop") // twice in the catalog: the one that is checked out counts
-	if err != nil || !slices.Equal(slices.Sorted(slices.Values(got)), []string{"main", "other"}) {
-		t.Errorf("%v %v", got, err)
+// Catches: the branch that the catalog proposes for a checkout taken from the wrong place: what the remote has as its
+// own, else main, else master, else what is checked out, else HEAD; and one that the file names, which wins.
+func TestTheBranchThatTheCatalogProposes(t *testing.T) {
+	for name, c := range map[string]struct {
+		branches      []string
+		own, detached string // the branch that the remote has as its own, and what to stand on without a branch
+		file, want    string // what the catalog file names for itself
+	}{
+		"what the remote has as its own": {branches: []string{"trunk", "main"}, own: "trunk", want: "trunk"},
+		"main":                           {branches: []string{"main", "feature/x"}, want: "main"},
+		"only master":                    {branches: []string{"master"}, want: "master"},
+		"neither":                        {branches: []string{"feature/x"}, want: "feature/x"},
+		"no branch checked out":          {branches: []string{"feature/x"}, detached: "@", want: "HEAD"},
+		"one in the file wins":           {branches: []string{"trunk", "main"}, own: "trunk", file: "chosen", want: "chosen"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := "repos: [{name: shop, path: shop}]"
+			if c.file != "" {
+				file = "repos: [{name: shop, path: shop, branch: " + c.file + "}]"
+			}
+			dir := catalog(t, file)
+			seed := filepath.Join(dir, "seed")
+			if err := os.Mkdir(seed, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			gitAs(t, seed, "init", "-q", "-b", c.branches[0])
+			if err := os.WriteFile(filepath.Join(seed, "file"), []byte("one"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			gitAs(t, seed, "add", "-A")
+			gitAs(t, seed, "commit", "-qm", "one")
+			for _, b := range c.branches[1:] {
+				gitAs(t, seed, "branch", b)
+			}
+			if c.own != "" {
+				gitAs(t, seed, "symbolic-ref", "HEAD", "refs/heads/"+c.own)
+			}
+			gitAs(t, dir, "clone", "-q", "--bare", "seed", "origin.git")
+			gitAs(t, dir, "clone", "-q", "origin.git", "shop")
+			here := filepath.Join(dir, "shop")
+			if c.own == "" { // a remote that was fetched without ever saying which branch is its own
+				gitAs(t, here, "remote", "set-head", "origin", "-d")
+			}
+			if c.detached != "" {
+				gitAs(t, here, "checkout", "-q", "--detach", c.detached)
+			}
+			items, err := Catalog()
+			if err != nil || len(items) != 1 || items[0].Branch != c.want {
+				t.Errorf("%v %+v", err, items)
+			}
+		})
 	}
 }
 

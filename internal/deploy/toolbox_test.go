@@ -150,7 +150,7 @@ func TestAGlobalAdminAndAnUnansweredQuestionGetNoDeploy(t *testing.T) {
 		err   error
 		want  string
 	}{
-		"global admin": {true, nil, `bea is a global admin, whose key opens every environment, so the commands of a repository never get it: use "Deploy repo"`},
+		"global admin": {true, nil, `bea is a global admin, whose key opens every environment, so the commands of a repository never get it: use "Workspace"`},
 		"no answer":    {false, errors.New("can't reach the server"), "can't ask the server whether you are a global admin, so no command gets your key: can't reach the server"},
 	} {
 		t.Run(name, func(t *testing.T) {
