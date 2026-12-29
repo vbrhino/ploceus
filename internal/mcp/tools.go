@@ -153,7 +153,7 @@ func (s *server) allTools() []tool {
 		define("environments", "All environments. Only a person can create or delete one", reads, environments),
 		define("status", "What runs in an environment, at which address, and from which commit", reads, status),
 		define("compare_environments", "What differs between two environments: commits, infra, workloads and which variables, never their values", reads, compareEnvironments),
-		define("explain", "Why something in an environment doesn't run: the causes in order, with what to do and the telling log lines. Ask this first when a deploy fails", reads, explain),
+		define("explain", "Why something in an environment doesn't run: the causes in order, with what to do and the telling log lines. Ask this first when a deploy fails", reads, explained),
 		define("events", "What Kubernetes reports about an environment, newest first", reads, events),
 		define("logs", "Last log lines of a workload, of all its pods", reads, logs),
 		define("deploy", "Build a checkout and roll it out. Answers at once with an id; use follow. Runs the commands in its ploceus.yaml on this machine", renewed, s.deploy),

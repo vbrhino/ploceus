@@ -19,7 +19,7 @@ apps   wake       13 beside
 apps   laptop      8 beside
 apps   replace    22 beside
 apps   ui         36 beside
-apps   mcp        31 beside
+apps   mcp        34 beside
 apps   registry    9 beside
 apps   fetch       6 first
 people people     46 turn
@@ -510,6 +510,9 @@ mcp() {
   # explain that misses a crash, or names it without the line that says why
   ship broken; until_call "$told" "hello crash true" explain namespace "$ns" workload hello
   is "a broken commit is explained by its own log line" "$(get "$told")" "hello crash true"
+  # the same question on the command line: one cluster, the same causes, and the words of a command
+  until_is "the command explains the same crash and names a command to look further" "$P explain -n $ns | grep -c -e 'hello: crash' -e 'with ploceus logs'" 2
+  is "and its json the same problem first, with the telling line" "$($P explain -n $ns --json | jq -r '.problems[0]|"\(.of) \(.cause) \(.log // "" | test("COLOR is missing"))"')" "hello crash true"
   # a rollout that stops the old version before the new one is ready
   is "while the version from before still serves" "$(curl -s -m 5 "$url" | cut -d' ' -f1)" v1
   # a cancelled deploy that still holds its checkout, so that the repair is refused
@@ -519,6 +522,7 @@ mcp() {
   until_is "the repair is served" "echo \"$(get .state) \$(curl -s -m 5 $url | cut -d' ' -f1)\"" "done v2"
   # explain that fails, or still reports the broken version after the repair
   call explain namespace "$ns"; is "and nothing is wrong any more" "$(get '.problems==[]')" true
+  is "the command says that too" "$($P explain -n $ns)" "nothing is wrong in $ns"
   call restart namespace "$ns" workload hello; until_call '.workloads[0].state' running status namespace "$ns"
   call events namespace "$ns" workload hello; is "events of one workload" "$(get '[.events[].object.outside_text|test("hello")]|all and length>0')" true
   call logs namespace "$ns" workload none; is "an error says what to do" "$(get .error | grep -c 'status lists')" 1

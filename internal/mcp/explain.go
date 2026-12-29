@@ -1,17 +1,15 @@
 package mcp
 
 import (
-	"maps"
-	"regexp"
-	"slices"
-	"strings"
+	"errors"
 
-	"github.com/vbrhino/ploceus/internal/kube"
-	"github.com/vbrhino/ploceus/internal/view"
-	"github.com/vbrhino/ploceus/internal/wake"
+	"github.com/vbrhino/ploceus/internal/explain"
 )
 
-const maxExplained = 12_000 // bytes of JSON, about 4000 tokens
+const (
+	maxExplained = 12_000 // bytes of JSON, about 4000 tokens
+	logsRead     = 3      // containers that crashed
+)
 
 type inExplain struct {
 	Namespace string `json:"namespace"`
@@ -24,190 +22,36 @@ type explainAnswer struct {
 }
 
 type problem struct {
-	Cause    string  `json:"cause" enum:"missing_infra,no_room,no_node,refused,image,config,job_failed,crash,not_ready,deploy_failed,queued,asleep"`
-	Of       string  `json:"of" doc:"the workload, or the repository for missing_infra and deploy_failed"`
-	Do       string  `json:"do"`
-	Detail   outside `json:"detail,omitempty"`
-	Log      outside `json:"log,omitempty" doc:"the telling lines of the container that crashed"`
-	forInfra bool
-	ofJob    bool
-	trouble  kube.Trouble
+	Cause  string  `json:"cause" enum:"missing_infra,no_room,no_node,refused,image,config,job_failed,crash,not_ready,deploy_failed,queued,asleep"`
+	Of     string  `json:"of" doc:"the workload, or the repository for missing_infra and deploy_failed"`
+	Do     string  `json:"do"`
+	Detail outside `json:"detail,omitempty"`
+	Log    outside `json:"log,omitempty" doc:"the telling lines of the container that crashed"`
 }
 
-type remedy struct{ cause, do string }
+// words names, for the advice, the tools that an agent has here.
+var words = explain.Words{Logs: "the tool logs", Status: "status"}
 
-// advice is in the order of the chain: what comes first makes the rest fail too.
-var advice = []remedy{
-	{"missing_infra", "Detail says why the infra isn't there. When it names a component or version, correct infra in ploceus.yaml; then deploy again"},
-	{"no_room", "Let an environment sleep that nobody uses, or lower what it requests"},
-	{"no_node", "Detail says why no node takes it: correct the volume, node selector or taint that it names, then deploy again"},
-	{"refused", "Kubernetes makes no pod: ask for less than the limit in detail, or let something else in this environment stop"},
-	{"image", "Correct the name or tag of the image, or log in to its registry, then deploy again"},
-	{"config", "Correct what detail names, such as a missing ConfigMap, Secret or key, or the command or user of the image, then deploy again"},
-	{"job_failed", "Kubernetes gave up on it; events may say why. Correct that, then deploy again"},
-	{"crash", "Find the cause in log, or with the tool logs, and correct it, then deploy again"},
-	{"not_ready", "Detail says what it waits for. When that is a probe: compare it with the port and path that it listens on"},
-	{"deploy_failed", "When detail names a fault, correct it; then deploy again"},
-	{"queued", "Wait; follow it with status"},
-	{"asleep", "Wake it"},
-}
-
-const logsRead = 3 // containers; each takes one or two calls to the cluster
-
-func explain(in inExplain) (explainAnswer, error) {
+func explained(in inExplain) (explainAnswer, error) {
 	k, err := open(in.Namespace)
 	if err != nil {
 		return explainAnswer{}, err
 	}
-	e, err := view.Read(k)
+	all, err := explain.Find(k, in.Workload, words, logsRead)
+	var none explain.Unknown
+	if errors.As(err, &none) {
+		return explainAnswer{}, refusal(none.Error() + "; status lists them")
+	}
 	if err != nil {
 		return explainAnswer{}, err
 	}
-	repo, concerns := "", func(view.Workload) bool { return true }
-	if in.Workload != "" {
-		i := slices.IndexFunc(e.Workloads, func(w view.Workload) bool { return w.Name == in.Workload && w.Kind != "PersistentVolumeClaim" })
-		if i < 0 {
-			return explainAnswer{}, noWorkload(in.Workload)
-		}
-		repo = e.Workloads[i].Repo
-		if concerns, err = concerning(k, e.Workloads, e.Workloads[i]); err != nil {
-			return explainAnswer{}, err
-		}
+	problems := make([]problem, 0, len(all))
+	for _, p := range all {
+		// short is for the texts that can grow: the list of workloads behind one problem that sleeps, and what the
+		// cluster says about one that doesn't run.
+		problems = append(problems, problem{Cause: p.Cause, Of: string(short(p.Of)), Do: p.Do, Detail: short(p.Detail), Log: outside(p.Log)})
 	}
-	all, told := workloadProblems(e.Workloads, concerns)
-	for _, name := range slices.Sorted(maps.Keys(e.Deploys)) {
-		if in.Workload != "" && name != repo {
-			continue
-		}
-		if cause, why := failureOf(e.Deploys[name], told[name]); cause != "" {
-			all = append(all, problem{Cause: cause, Of: name, Detail: short(why)})
-		}
-	}
-	rank(all)
-	addLogs(k, all)
-	return fit(explainAnswer{Problems: all}, maxExplained), nil
-}
-
-// concerning picks a workload and the infra that it depends on.
-func concerning(k kube.Cluster, all []view.Workload, asked view.Workload) (func(view.Workload) bool, error) {
-	use, err := wake.ReadInfraUse(k)
-	if err != nil {
-		return nil, err
-	}
-	object := func(v view.Workload) (w kube.Workload) {
-		w.Kind, w.Metadata.Name = v.Kind, v.Name
-		return w
-	}
-	runs := func(v view.Workload) bool { return v.Kind == "Deployment" || v.Kind == "StatefulSet" }
-	var infra []string
-	for _, v := range all {
-		if v.Infra && runs(v) { // one of another kind belongs to no component, and then all infra would count
-			infra = append(infra, kube.ResourceName(v.Kind, v.Name))
-		}
-	}
-	waits := use.Waits(object(asked), infra)
-	return func(v view.Workload) bool {
-		return v.Name == asked.Name || v.Infra && (!runs(v) || waits(object(v)))
-	}, nil
-}
-
-// workloadProblems also says of which repositories a workload tells what is wrong.
-func workloadProblems(workloads []view.Workload, concerns func(view.Workload) bool) (all []problem, told map[string]bool) {
-	all, told = []problem{}, map[string]bool{}
-	resting := map[string][]view.Workload{}
-	for _, w := range workloads {
-		cause := causeOf(w)
-		sleeps := cause == "queued" || cause == "asleep"
-		if cause != "" && !sleeps && cause != "job_failed" { // these say nothing about why a deploy failed
-			told[w.Repo] = true
-		}
-		switch {
-		case cause == "" || !concerns(w):
-		case sleeps:
-			resting[cause] = append(resting[cause], w)
-		default:
-			detail := w.Trouble.Reason
-			if cause == "job_failed" {
-				detail = "the job failed, and no pod of it says why"
-			}
-			all = append(all, problem{Cause: cause, Of: w.Name, Detail: short(detail), trouble: w.Trouble, forInfra: w.Infra, ofJob: w.Kind == "Job"})
-		}
-	}
-	for _, cause := range slices.Sorted(maps.Keys(resting)) { // one problem for all, because one wake solves it
-		var names []string
-		for _, w := range resting[cause] {
-			names = append(names, w.Name)
-		}
-		all = append(all, problem{Cause: cause, Of: string(short(strings.Join(names, ", "))), Detail: short(resting[cause][0].Queued)})
-	}
-	return all, told
-}
-
-func causeOf(w view.Workload) string {
-	switch t := w.Trouble; {
-	case w.Queued != "":
-		return "queued"
-	case w.Asleep:
-		return "asleep"
-	case t.State == "No node" && t.Why == kube.Shortage:
-		return "no_room"
-	case t.State == "No node":
-		return "no_node"
-	case t.State == "Crashing":
-		return "crash"
-	case t.State == "Not ready":
-		return "not_ready"
-	case t.State == "" && w.Kind == "Job" && w.Phase == "Failed":
-		return "job_failed"
-	case t.State == "":
-		return ""
-	case t.Why == "":
-		return "refused"
-	case strings.Contains(t.Why, "Image"):
-		return "image"
-	}
-	return "config"
-}
-
-// failureOf leaves out a deploy that was applied when a workload of it already says what is wrong.
-func failureOf(d view.Deploy, told bool) (cause, why string) {
-	switch {
-	case d.State == "unfinished":
-		return "deploy_failed", "it began " + d.Started + " and never ended"
-	case d.State != "failed" || d.Applied && told:
-		return "", ""
-	case d.Infra:
-		return "missing_infra", d.Reason
-	}
-	return "deploy_failed", d.Reason
-}
-
-// rank orders by the chain, infra workloads first, and gives each problem its advice.
-func rank(all []problem) {
-	place := func(p problem) int {
-		i := slices.IndexFunc(advice, func(a remedy) bool { return a.cause == p.Cause })
-		if p.forInfra { // a service that lacks its database crashes too
-			return i - len(advice)
-		}
-		return i
-	}
-	slices.SortStableFunc(all, func(a, b problem) int { return place(a) - place(b) })
-	for i := range all {
-		all[i].Do = advice[slices.IndexFunc(advice, func(a remedy) bool { return a.cause == all[i].Cause })].do
-		if all[i].ofJob { // Kubernetes neither runs an unchanged job again nor lets its containers change
-			all[i].Do = strings.Replace(all[i].Do, "then deploy again", "then delete the job with kubectl, because a deploy doesn't run it again, and deploy again", 1)
-		}
-	}
-}
-
-func addLogs(k kube.Cluster, all []problem) {
-	read := 0
-	for i := range all {
-		if t := all[i].trouble; t.Container != "" && read < logsRead {
-			read++
-			all[i].Log = outside(tellingLines(k.CrashLog(t.Pod, t.Container)))
-		}
-	}
+	return fit(explainAnswer{Problems: problems}, maxExplained), nil
 }
 
 // fit cuts from the end: the logs first, then whole problems. The first problem keeps its log the longest.
@@ -225,28 +69,4 @@ func fit(a explainAnswer, most int) explainAnswer {
 		}
 	}
 	return a
-}
-
-var telling = regexp.MustCompile(`(?i)error|fatal|panic|exception|caused by|traceback|refused|denied|not found|no such|cannot|unable|failed`)
-
-// tellingLines keeps the last lines, where a program says why it stops, and before those the lines that name a failure.
-func tellingLines(log string) string {
-	const last, before, longest = 12, 12, 240
-	var lines []string
-	for _, l := range strings.Split(strings.TrimSpace(log), "\n") {
-		if l = strings.TrimSpace(l); len(l) > longest {
-			l = strings.ToValidUTF8(l[:longest], "") + "..."
-		}
-		if l != "" && (len(lines) == 0 || lines[len(lines)-1] != l) {
-			lines = append(lines, l)
-		}
-	}
-	end := max(len(lines)-last, 0)
-	var named []string
-	for _, l := range lines[:end] {
-		if telling.MatchString(l) {
-			named = append(named, l)
-		}
-	}
-	return strings.Join(append(named[max(len(named)-before, 0):], lines[end:]...), "\n")
 }

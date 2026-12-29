@@ -356,6 +356,7 @@ No pod of an environment or of [shared infra](#shared-infra) has `NET_RAW`, the 
 | The same, in place of the one in the cluster | `ploceus run demo-api --replace -n demo -- <command>` |
 | The variables in a file, for an IDE | `ploceus run demo-api -n demo --env-file .env` |
 | In place of the one in the cluster, started by an IDE | `ploceus run demo-api --replace -n demo --env-file .env` |
+| Why something in it doesn't run | `ploceus explain -n demo`: the causes in order, what to do about each, and the telling lines of the log. `--json` gives the same to a script, and a name shows one workload and the infra it needs |
 
 `run` translates addresses in the variables and in the Spring configuration of the repository to `localhost`. On Java 18 and later, services are also found by their own name.
 
@@ -363,7 +364,7 @@ Without `--ref`, `deploy` sends the files as they are. With it, what isn't commi
 
 ### With which key
 
-[`ploceus login`](#signing-in-on-the-command-line) is all that an environment of a person needs: every command above takes its key, and so do `status`, `logs`, `sleep`, `wake`, `restart`, `destroy`, `compare` and `mcp`. It may what you may: change the environments that you [may change](#who-may-do-what).
+[`ploceus login`](#signing-in-on-the-command-line) is all that an environment of a person needs: every command above takes its key, and so do `status`, `explain`, `logs`, `sleep`, `wake`, `restart`, `destroy`, `compare` and `mcp`. It may what you may: change the environments that you [may change](#who-may-do-what).
 
 | The folder of the credentials has | What is used |
 |---|---|
@@ -1394,7 +1395,7 @@ Objects of `ploceus-people` that another tool puts back, such as `kubectl apply`
 |---|---|
 | `catalog`, `check` | which repositories there are, where their checkout is, and whether its `ploceus.yaml` is valid |
 | `compare_environments` | what differs between two environments, as `ploceus compare` says it |
-| `explain` | why something doesn't run: the causes in order, what to do, and the telling log lines, in one answer of at most 12 KB |
+| `explain` | why something doesn't run: the causes in order, what to do, and the telling log lines, in one answer of at most 12 KB; `ploceus explain` says the same on the command line |
 | `environments`, `status`, `events`, `logs` | what exists, what runs at which address, and what Kubernetes and the services say about it |
 | `deploy` | the files of a checkout as they are now, or a branch or commit with `ref`; `HEAD` is the last commit |
 | `follow`, `cancel` | `deploy` answers at once with an id; `follow` gives what is new and how it ended, `cancel` stops it after the step it is in |
@@ -1402,6 +1403,7 @@ Objects of `ploceus-people` that another tool puts back, such as `kubectl apply`
 
 - A list of `status`, `environments` or `check` holds at most 50 entries, and `more` says how many are left out. `ploceus status`, `ploceus env list` and `ploceus check` show the rest.
 - `ploceus status` leaves out jobs: `kubectl get jobs -n <namespace>` shows those, with `KUBECONFIG` set to the [key of the environment](#with-which-key).
+- `explain` reads the log of the first three containers that crashed, and leaves logs and whole problems out once its answer is past 12 KB. `ploceus explain -n <namespace>` shows every problem, each crash with the telling lines of its log, also with `--json`.
 - `wake` and `restart` count as use: the idle time of the environment starts again and an announced deletion is called off.
 
 With `"args": ["mcp", "--read-only"]` an agent can look and change nothing: `deploy`, `follow`, `cancel`, `restart`, `wake` and `sleep` aren't offered, and are refused when it calls them. Each tool also says whether it only reads, so a client can ask you before it calls one that changes something. The limit holds for this server only: an agent with a shell can still run `ploceus` or `kubectl`.

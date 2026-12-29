@@ -73,6 +73,9 @@ const usage = `ploceus <command> [args] [flags]
                                         the file has more for a person, --take puts back a thing such as limits/blue or
                                         catalog/shop. Writes only with --yes
   status | sleep  -n <ns>
+  explain [workload] -n <ns>            why something doesn't run: the causes in order, what to do about each, and
+                                        the telling lines of the log
+      [--json]                          the same as one JSON document, for a script
   compare <a> <b>                       what differs between two environments: commits, infra, workloads and which
                                         variables, never their values
   wake [repo] -n <ns> [--no-wait]       queue what sleeps; infra first, and only while a node has room
@@ -152,6 +155,7 @@ func dispatch(args []string, out io.Writer) error {
 	replace := fs.Bool("replace", false, "")
 	insecure := fs.Bool("insecure", false, "")
 	noBrowser := fs.Bool("no-browser", false, "")
+	asJSON := fs.Bool("json", false, "")
 	admin := fs.Bool("admin", false, "")
 	id := fs.String("id", "", "")
 	issuer := fs.String("issuer", "", "")
@@ -257,6 +261,8 @@ func dispatch(args []string, out io.Writer) error {
 		return runRestore(out, arg(1), give, take, *yes)
 	case "status":
 		return status(out, *ns)
+	case "explain":
+		return explainEnvironment(out, *ns, arg(1), *asJSON)
 	case "compare":
 		return compareEnvironments(out, pos[1:])
 	case "logs":

@@ -35,6 +35,8 @@ In `internal/deploy`: what is read from a repository (manifest), the infra chart
 
 `ploceus compare` and its MCP tool read and compare two environments with `internal/compare`, which only reads and lets no value of a variable out.
 
+`ploceus explain` and its MCP tool say why something doesn't run with `internal/explain`, which only reads and knows nothing of MCP or of a terminal: it gives the causes in the order of the chain, each with what to do, in the words that the caller gives it, and reads as many logs as the caller asks for. `internal/mcp` keeps its own answer, its mark for text that others wrote and its limits of 3 logs and 12 KB; the command line shows every problem, each crash with the telling lines of its log.
+
 A deploy is two halves, prepare (infra and builds) and apply (deploy commands, record, wait), with `Prepared` between them; it holds no values of variables. A laptop calls them after another. `PrepareJob` and `ApplyJob` are the same halves in a pod, where they share the entry in `ploceus-deploys` that carries the name of their Job; the server claims it, and `internal/jobs` looks after it until the pod does.
 
 The shared infra is installed by a Job of its own, which is of no environment: it has no entry in `ploceus-deploys` and no labels of one. It runs `deploy.SharedJob`, the code of `ploceus shared install` with the key of the pod, and waits its turn like every Job. Only global admins see it.

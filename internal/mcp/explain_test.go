@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/vbrhino/ploceus/internal/api"
+	"github.com/vbrhino/ploceus/internal/explain"
 	"reflect"
 	"strings"
 	"testing"
@@ -20,7 +21,7 @@ func TestExplanationHasAFixedSizeAndKeepsTheFirstCause(t *testing.T) {
 	}
 	put(t, "all", `{"items":[`+strings.Join(objects, ",")+`]}`)
 	put(t, "logs", strings.Repeat("Error: "+strings.Repeat("\"\\", 100)+"\nother\n", 100))
-	got, err := explain(inExplain{Namespace: "alpha"})
+	got, err := explained(inExplain{Namespace: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,31 +33,12 @@ func TestExplanationHasAFixedSizeAndKeepsTheFirstCause(t *testing.T) {
 	}
 }
 
-// Catches: a service told before the database that it lacks.
-func TestTheCauseComesBeforeWhatItCauses(t *testing.T) {
-	all := []problem{{Cause: "asleep", Of: "a"}, {Cause: "crash", Of: "shop"}, {Cause: "image", Of: "web"}, {Cause: "crash", Of: "postgres", forInfra: true}, {Cause: "missing_infra", Of: "shop"}}
-	rank(all)
-	got := ""
-	for _, p := range all {
-		got += p.Of + ":" + p.Cause + " "
-	}
-	if got != "postgres:crash shop:missing_infra web:image shop:crash a:asleep " {
-		t.Error(got)
-	}
-}
-
-// Catches: an early "Caused by" lost in a long log, and one line or many failures that fill the answer.
-func TestTellingLines(t *testing.T) {
-	log := "start\nerror 0 " + strings.Repeat("x", 500) + "\nCaused by: no such host db\n"
-	for i := range 20 {
-		log += fmt.Sprintf("error %d\n", i+1)
-	}
-	got := strings.Split(tellingLines(log+strings.Repeat("a\nb\n", 200)+"bye "+strings.Repeat("y", 500)), "\n")
-	if len(got) != 24 || got[0] != "error 9" || got[11] != "error 20" || len(got[23]) != 243 {
-		t.Errorf("%d lines, %q", len(got), got)
-	}
-	if got := tellingLines("Caused by: no such host db\n" + strings.Repeat("a\nb\n", 200)); !strings.HasPrefix(got, "Caused by: no such host db\n") {
-		t.Errorf("%q", got)
+// Catches: advice that points an agent at a command of the terminal, where it has a tool of its own.
+func TestTheAdviceOfTheToolNamesItsTools(t *testing.T) {
+	for _, r := range explain.Advice {
+		if got := words.Do(r.Cause); strings.Contains(got, "ploceus ") || strings.Contains(got, "{{") {
+			t.Errorf("%s: %q", r.Cause, got)
+		}
 	}
 }
 
@@ -107,7 +89,7 @@ func TestExplainNamesTheCauses(t *testing.T) {
 		}
 		return strings.Join(all, ", ")
 	}
-	got, err := explain(inExplain{Namespace: "alpha"})
+	got, err := explained(inExplain{Namespace: "alpha"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +124,7 @@ func TestExplainNamesTheCauses(t *testing.T) {
 	if !strings.Contains(calls(), "logs crash-a-1 -c c --tail=500 --previous") {
 		t.Errorf("not the log from before the crash:\n%s", calls())
 	}
-	one, err := explain(inExplain{"alpha", "fine"})
+	one, err := explained(inExplain{"alpha", "fine"})
 	if s := causes(one); err != nil || s != "crash db" {
 		t.Errorf("for one workload: %v %s", err, s)
 	}
@@ -164,7 +146,7 @@ func TestExplainOfOneWorkloadLeavesOutInfraItDoesNotNeed(t *testing.T) {
 	put(t, "repos", `{"data":{"shop":`+mustJSON(`{"manifest":"infra: {needs: [cache]}","resources":["deployment.apps/hello"]}`)+`}}`)
 	put(t, "infra", `{"data":{"shop":`+mustJSON(`{"needs":["cache"]}`)+`,"_applied":`+
 		mustJSON(`{"workloads":{"cache":["deployment.apps/redis"],"queue":["deployment.apps/kafka"]}}`)+`}}`)
-	got, err := explain(inExplain{"alpha", "hello"})
+	got, err := explained(inExplain{"alpha", "hello"})
 	if err != nil || len(got.Problems) != 2 || got.Problems[0].Of != "setup" || got.Problems[1].Of != "redis" {
 		t.Errorf("%v %+v", err, got.Problems)
 	}
@@ -180,7 +162,7 @@ func TestExplainGivesTheLinesRightAfterACrash(t *testing.T) {
 	}
 	put(t, "all", `{"items":[`+strings.Join(objects, ",")+`]}`)
 	put(t, "logs", "fatal: no table orders\n")
-	got, err := explain(inExplain{Namespace: "alpha"})
+	got, err := explained(inExplain{Namespace: "alpha"})
 	if err != nil || len(got.Problems) != 2 || got.Problems[0].Log != "fatal: no table orders" || got.Problems[1].Log != "" {
 		t.Errorf("%v %+v", err, got.Problems)
 	}
