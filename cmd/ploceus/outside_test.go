@@ -109,7 +109,7 @@ func TestEveryTypedCommandNeedsCredentialsInAPodToo(t *testing.T) {
 			stdin: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{"namespace":"alpha"}}}` + "\n"},
 		"server": role("server"), "janitor": role("janitor"), "waker": role("waker"), "webhook": role("webhook"),
 		"relay": role("relay 1"), "fetch": role("fetch shop address main"), "job prepare": role("job prepare alpha shop main"),
-		"version": none("version"),
+		"version": none("version"), "cluster": none("cluster"), "cluster forget": none("cluster forget"),
 	}
 	names := commandsOfUsage()
 	if len(names) != len(rows) {

@@ -88,6 +88,8 @@ const usage = `ploceus <command> [args] [flags]
                                         run inside the cluster: the files of one commit in /source
   job prepare|apply|destroy <ns> <repo> [ref|seen]
                                         run inside the cluster: the containers of a deploy that the server started
+  cluster                               which cluster the folder of the credentials takes
+  cluster forget                        remove that choice, and the key of the admin who made it
   version                               which build this is`
 
 // printVersion prints what Go stamped on the build: the tag, or a pseudo-version of a checkout.
@@ -228,10 +230,14 @@ func dispatch(args []string, out io.Writer) error {
 		return ""
 	}
 	verb := arg(0)
-	if verb == "env" || verb == "shared" || (verb == "policy" || verb == "server" || verb == "people") && len(pos) > 1 {
+	if verb == "env" || verb == "shared" || (verb == "cluster" && len(pos) > 1) || (verb == "policy" || verb == "server" || verb == "people") && len(pos) > 1 {
 		verb += " " + arg(1)
 	}
 	switch verb {
+	case "cluster":
+		return showCluster(out)
+	case "cluster forget":
+		return forgetCluster(out)
 	case "env create":
 		return lifetime.Create(out, arg(2), *owner, times)
 	case "env delete":

@@ -1,0 +1,184 @@
+package kube
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/vbrhino/ploceus/internal/config"
+)
+
+// Choice is the record of the one cluster that the folder of the credentials belongs to.
+type Choice struct {
+	Version     int    `json:"version"`
+	Server      string `json:"server"`
+	Certificate string `json:"certificate"` // Fingerprint of the certificate authority
+	How         string `json:"how"`         // ByLoginAt or ByAdmin
+	// Login is the address of the server that was signed in to.
+	Login  string    `json:"login,omitempty"`
+	Chosen time.Time `json:"chosen"`
+}
+
+const (
+	ByLoginAt = "login"
+	ByAdmin   = "admin"
+)
+
+const choiceForm = 1
+
+var fingerprint = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// ChoiceFile is where the record of the folder is.
+func ChoiceFile() string { return filepath.Join(config.Home(), "cluster.json") }
+
+// ReadChoice gives the record of the folder, and false when there is none. A record that can't be read is an error,
+// never none; that error doesn't match os.ErrNotExist, which would pass the file over for another.
+func ReadChoice() (Choice, bool, error) {
+	var c Choice
+	file := ChoiceFile()
+	if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
+		return c, false, nil
+	}
+	raw, err := os.ReadFile(file)
+	if err == nil {
+		err = json.Unmarshal(raw, &c)
+	}
+	if err == nil {
+		err = c.check()
+	}
+	if err != nil {
+		return Choice{}, false, fmt.Errorf("can't read which cluster this folder belongs to; remove %s by hand: %s", file, err.Error())
+	}
+	return c, true, nil
+}
+
+func (c Choice) check() error {
+	_, err := comparable(c.Server)
+	switch {
+	case c.Version != choiceForm:
+		return fmt.Errorf("form %d, not %d", c.Version, choiceForm)
+	case err != nil:
+		return fmt.Errorf("server: %w", err)
+	case !fingerprint.MatchString(c.Certificate):
+		return errors.New("no fingerprint of a certificate")
+	case c.How != ByAdmin && c.How != ByLoginAt:
+		return fmt.Errorf("chosen by %q", c.How)
+	case c.How == ByLoginAt && c.Login == "":
+		return errors.New("no address of the sign-in")
+	case c.Chosen.IsZero():
+		return errors.New("no time of the choice")
+	}
+	return nil
+}
+
+// WriteChoice makes or replaces the record, beside the file and renamed.
+func WriteChoice(c Choice) error {
+	c.Version = choiceForm
+	if err := c.check(); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	file := ChoiceFile()
+	f, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".*") // made with 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name()) // nothing is left of it once it is renamed
+	_, err = f.Write(append(raw, '\n'))
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), file)
+}
+
+// RemoveChoice removes the record.
+func RemoveChoice() error { return os.Remove(ChoiceFile()) }
+
+// Elsewhere says whether the folder belongs to a cluster that isn't on this machine.
+func Elsewhere() (bool, error) {
+	c, chosen, err := ReadChoice()
+	return chosen && !Local(c.Server), err
+}
+
+// Fingerprint is the SHA-256 of every certificate of an authority in PEM, so that one more isn't the same authority.
+func Fingerprint(authority []byte) (string, error) {
+	sum, found := sha256.New(), false
+	for block, rest := pem.Decode(authority); block != nil; block, rest = pem.Decode(rest) {
+		if block.Type == "CERTIFICATE" {
+			sum.Write(block.Bytes)
+			found = true
+		}
+	}
+	if !found {
+		return "", errors.New("no certificate")
+	}
+	return "sha256:" + hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// comparable is the address of an API server as two of them are compared. What it can't take isn't quoted: an address
+// can hold a password.
+func comparable(server string) (string, error) {
+	u, err := url.Parse(server)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("not an https address of a host, without a user or a query")
+	}
+	return "https://" + strings.TrimSuffix(strings.ToLower(u.Host), ":443") + strings.TrimSuffix(u.EscapedPath(), "/"), nil
+}
+
+// matches refuses the file of k when it isn't of the cluster of the record. The file holds secrets, so nothing that
+// kubectl says of it, and no error of reading that, goes into an error.
+func (k Cluster) matches(c Choice) error {
+	out, err := k.Run(nil, "config", "view", "--raw", "--minify", "--flatten", "-o", "json")
+	var view struct {
+		Clusters []struct {
+			Cluster struct {
+				Server   string `json:"server"`
+				Data     string `json:"certificate-authority-data"`
+				Insecure bool   `json:"insecure-skip-tls-verify"`
+				Proxy    string `json:"proxy-url"`
+			} `json:"cluster"`
+		} `json:"clusters"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &view) != nil || len(view.Clusters) != 1 {
+		return fmt.Errorf("refusing %s: kubectl can't tell which cluster it is of", k.Config)
+	}
+	cluster := view.Clusters[0].Cluster
+	server, err := comparable(cluster.Server)
+	var authority []byte
+	var certificate string
+	if err == nil {
+		if authority, err = base64.StdEncoding.DecodeString(cluster.Data); err == nil {
+			certificate, err = Fingerprint(authority)
+		}
+		if err != nil {
+			err = errors.New("no certificate authority")
+		}
+	}
+	switch {
+	case cluster.Insecure:
+		err = errors.New("insecure-skip-tls-verify")
+	case cluster.Proxy != "":
+		err = errors.New("a proxy-url")
+	}
+	if err != nil {
+		return fmt.Errorf("refusing %s in a folder that belongs to one cluster: %w", k.Config, err)
+	}
+	if chosen, _ := comparable(c.Server); server != chosen || certificate != c.Certificate {
+		return fmt.Errorf("refusing API server %q with certificate %s of %s: this folder belongs to %q with certificate %s (ploceus cluster); "+
+			"PLOCEUS_HOME names the folder of another", server, certificate, k.Config, chosen, c.Certificate)
+	}
+	return nil
+}

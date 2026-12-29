@@ -124,7 +124,7 @@ func (k Cluster) advice(said string) string {
 	return ""
 }
 
-// open refuses every API server that is not on this machine.
+// open refuses every API server that is not on this machine, or, in a folder with a record, not the one of the record.
 func open(identity, ns string) (Cluster, error) {
 	if InCluster() {
 		k := Cluster{Config: os.Getenv(PodKubeconfig), NS: ns}
@@ -140,6 +140,13 @@ func open(identity, ns string) (Cluster, error) {
 	k := Cluster{Config: filepath.Join(config.Home(), identity+".yaml"), NS: ns}
 	if _, err := os.Stat(k.Config); err != nil {
 		return k, fmt.Errorf("no credentials for %q: %w", identity, err)
+	}
+	choice, chosen, err := ReadChoice()
+	if err != nil {
+		return k, err
+	}
+	if chosen {
+		return k, k.matches(choice)
 	}
 	server, err := k.Run(nil, "config", "view", "--minify", "-o", "jsonpath={.clusters[0].cluster.server}")
 	if err != nil {
