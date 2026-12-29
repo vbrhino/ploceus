@@ -113,6 +113,23 @@ func Elsewhere() (bool, error) {
 	return chosen && !Local(c.Server), err
 }
 
+// OnlyHere refuses command in a folder of a cluster elsewhere: it needs what only the local installation has, and
+// what that takes on a server would reach every environment.
+func OnlyHere(command string) error {
+	if InCluster() {
+		return nil
+	}
+	c, chosen, err := ReadChoice()
+	if err != nil || !chosen || Local(c.Server) {
+		return err
+	}
+	page := "use the page of the server"
+	if c.Login != "" {
+		page += " at " + c.Login
+	}
+	return fmt.Errorf("%s works with a cluster on this machine only; this folder belongs to %s: %s", command, c.Server, page)
+}
+
 // Fingerprint is the SHA-256 of every certificate of an authority in PEM, so that one more isn't the same authority.
 func Fingerprint(authority []byte) (string, error) {
 	sum, found := sha256.New(), false

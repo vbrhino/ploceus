@@ -291,3 +291,20 @@ func TestARecordIsWrittenWholeAndSaysWhere(t *testing.T) {
 		t.Error(chosen, err)
 	}
 }
+
+// Catches: a refusal without the cluster, an empty address of the server, and a command that goes ahead in a folder
+// whose record can't be read.
+func TestOnlyHere(t *testing.T) {
+	folder(t, nil)
+	choose(t, chosenURL)
+	want := "ui works with a cluster on this machine only; this folder belongs to " + chosenURL + ": use the page of the server"
+	if err := OnlyHere("ui"); err == nil || err.Error() != want {
+		t.Error(err)
+	}
+	if err := os.WriteFile(ChoiceFile(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := OnlyHere("ui"); err == nil || !strings.Contains(err.Error(), ChoiceFile()) {
+		t.Error(err)
+	}
+}

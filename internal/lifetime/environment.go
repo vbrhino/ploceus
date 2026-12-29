@@ -24,6 +24,9 @@ var envTemplate string
 // Create makes an environment, or makes it again, and stores the credentials for it on this machine. One with a person
 // gets none: the API server refuses a token there.
 func Create(out io.Writer, ns, owner string, own map[string]string) error {
+	if err := kube.OnlyHere("env create"); err != nil {
+		return err
+	}
 	if !kube.EnvironmentName(ns) || !kube.NamePattern.MatchString(owner) {
 		return errors.New("env create needs a valid <ns> and --owner")
 	}

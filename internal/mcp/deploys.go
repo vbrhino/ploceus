@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 const (
@@ -64,6 +66,9 @@ type followAnswer struct {
 func (s *server) deploy(in inDeploy) (startedAnswer, error) {
 	if !filepath.IsAbs(in.Dir) {
 		return startedAnswer{}, refusal("dir must be an absolute path; catalog lists the checkouts")
+	}
+	if err := kube.OnlyHere("deploy"); err != nil { // the process below would say it only to follow
+		return startedAnswer{}, refusal(err.Error())
 	}
 	if _, err := open(in.Namespace); err != nil {
 		return startedAnswer{}, err

@@ -24,7 +24,12 @@ const (
 var resourceName = regexp.MustCompile(`^` + resource + `$`)
 
 // Destroy removes what the repo's deploys applied, then the infra nobody else needs. Volumes stay.
-func Destroy(out io.Writer, name, ns string) error { return destroy(out, name, ns, nil) }
+func Destroy(out io.Writer, name, ns string) error {
+	if err := kube.OnlyHere("destroy"); err != nil {
+		return err
+	}
+	return destroy(out, name, ns, nil)
+}
 
 // destroy is Destroy. seen, when set, is the ID of the deploy that was on record when the removal was asked for: one that
 // waited removes nothing of a later deploy.

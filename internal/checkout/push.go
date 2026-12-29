@@ -75,6 +75,9 @@ func RepoRoot(dir string) (string, error) {
 
 // Push deploys the last commit of a checkout. With watch it goes on doing that for every new commit.
 func Push(out io.Writer, dir, ns string, watch bool) error {
+	if err := kube.OnlyHere("push"); err != nil {
+		return err
+	}
 	root, err := RepoRoot(dir)
 	if err != nil {
 		return err

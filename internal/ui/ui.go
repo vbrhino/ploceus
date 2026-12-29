@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/api"
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 //go:embed static
@@ -25,6 +26,10 @@ var offPage []byte
 
 // Serve serves until ctx ends.
 func Serve(ctx context.Context, addr string, service *api.Service) error {
+	// This page has no login and uses the key of the admin.
+	if err := kube.OnlyHere("ui"); err != nil {
+		return err
+	}
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil || host != "127.0.0.1" {
 		return fmt.Errorf("the UI only listens on 127.0.0.1, not %q", addr)

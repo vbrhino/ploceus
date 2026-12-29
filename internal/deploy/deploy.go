@@ -81,6 +81,9 @@ func LogFile(ns, repo string) string {
 }
 
 func Run(s Source, ns string) error {
+	if err := kube.OnlyHere("deploy"); err != nil {
+		return err
+	}
 	defer stop.Gently()()
 	defer stop.OvertakenEnded() // after the beat has ended, which can set it
 	watch = &stopwatch{begun: time.Now()}

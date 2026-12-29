@@ -118,6 +118,9 @@ func applyAliases(k kube.Cluster, services []string) error {
 
 // InstallShared is for whoever runs the cluster: it installs everything the chart marks as shareable, once.
 func InstallShared(out io.Writer, version string) error {
+	if err := kube.OnlyHere("shared install"); err != nil {
+		return err
+	}
 	if !versionOK(version) {
 		return fmt.Errorf("invalid version %q; give one such as 1.4.0, or leave it out for the newest", version)
 	}

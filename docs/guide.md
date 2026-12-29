@@ -41,6 +41,17 @@ chmod +x ploceus-linux-amd64
 
 `platform/chart` holds everything that Ploceus runs in a cluster. `local/up.sh` installs it for you, with [local/values.yaml](../local/values.yaml) and the [sign-in settings of that cluster](#the-settings-of-the-local-cluster). A cluster admin installs it from a checkout; it is not published. The command line works with a local cluster only, also in a shell of a pod, where it doesn't take the account of that pod.
 
+The builder, the registry on a port of this machine, the container network and the settings for the secret store are those of this machine alone. The certificate of the builder and the login of the registry reach the builds and images of every environment, so developers don't get them. The folder of the credentials can be recorded as one of a cluster elsewhere, though no command makes such a record yet; `ploceus cluster` says which cluster it belongs to. There, what needs one of these, or the page without a login, is refused:
+
+| Command | In a folder of a cluster elsewhere |
+|---|---|
+| `deploy` (also over [MCP](#coding-agents)), `push` (also `--watch`), `destroy` | no: use the page of the server |
+| `env create`, `shared install` | no: use the page of the server |
+| `ui` | no: its page has no login and uses the key of a cluster admin. `ui --cluster` works |
+| `login` | takes a server whose cluster is at `127.0.0.1` only |
+| every other command that asks the cluster, such as `status`, `logs`, `explain`, `connect`, `run`, `env list` and `backup` | yes, with the rights of the key in the folder |
+| `check`, `version`, `cluster` | need no cluster |
+
 On the local cluster `local/up.sh` also:
 
 - leaves sign-in off until an admin sets it, with [a GitHub App of your own](#a-github-app-of-your-own). The address stays closed until then, and `ploceus ui` shows the environments. It removes a [stand-in for a provider](#the-settings-of-the-local-cluster) that it finds;

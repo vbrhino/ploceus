@@ -13,6 +13,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/deploy"
+	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/stop"
 )
 
@@ -21,6 +22,9 @@ var run = deploy.Run // tests look at what would go out
 // Deploy sends the working copy of a checkout, or a ref of it from a copy that is removed afterwards. With build it
 // builds also when the source is the same.
 func Deploy(dir, ns, ref string, build bool) error {
+	if err := kube.OnlyHere("deploy"); err != nil { // before a ref is unpacked beside the state
+		return err
+	}
 	name := ref
 	if ref == "HEAD" {
 		name = branch(dir)
