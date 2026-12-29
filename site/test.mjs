@@ -321,7 +321,7 @@ assert(catalogWith(repository("theirs", "green", "<b>red</b>")).includes("Teams:
 state.items = [repository("shop", "green")];
 assert(!redrawn().includes("Deploy again"), texts(box).join("|"));
 state.items = [{ ...repository("shop", "green"), repository: "https://git.example/green/shop" }, { ...repository("shop", "blue"), repository: "https://git.example/blue/shop" }];
-assert(redrawn().includes("Deploy again") && texts(box).includes("https://git.example/blue/shop"), texts(box).join("|")); // Catches: the other team's
+assert(redrawn().includes("Deploy again") && texts(box).some(t => t === "https://git.example/blue/shop"), texts(box).join("|")); // Catches: the other team's
 state.items = [repository("shop", "blue")];
 assert(redrawn().includes("Deploy again"), texts(box).join("|"));
 Object.assign(model, { deploySheet: sheetFor, button: buttonFor });
