@@ -73,17 +73,22 @@ func (s *Service) listed(ctx context.Context) ([]Item, error) {
 	})
 }
 
-// withOrganisations adds the repositories of the organisations of the values. The error says why they aren't there yet.
-func (s *Service) withOrganisations(k kube.Cluster, entries []catalog.Entry) ([]catalog.Entry, error) {
+// withOrganisations adds the repositories of the organisations of the values and of the teams. The second answer says
+// which teams get none for now, and why.
+func (s *Service) withOrganisations(k kube.Cluster, entries []catalog.Entry) ([]catalog.Entry, catalog.Unreads) {
 	if s.Organisations == nil {
 		return entries, nil
 	}
 	data, err := lifetime.Defaults(k)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ploceus-defaults can't be read:", err)
-		return entries, catalog.ValuesUnread
+		return entries, catalog.Unreads{"": catalog.ValuesUnread}
 	}
-	return s.Organisations.With(entries, data)
+	d, err := s.directory()
+	if err != nil {
+		return entries, catalog.Unreads{"": catalog.ChoicesUnread}
+	}
+	return s.Organisations.With(entries, data, d.Choices())
 }
 
 // hasTeam says whether who asks hears of the organisations: somebody with a role in a team, or a global admin.
@@ -92,16 +97,52 @@ func hasTeam(ctx context.Context) bool {
 	return len(a.who.Actor.Roles) > 0 || can(ctx, people.RightGlobal, where{}) == nil
 }
 
-// organisations says what the server knows of the organisations of the values: to who has a team, and to global admins.
+// organisations says what the server knows of the organisations: to who has a team those of the values and of their
+// teams, and to global admins all of them, with who chose them.
 func (s *Service) organisations(ctx context.Context, _ None) ([]Organisation, error) {
 	if s.Laptop != nil || !hasTeam(ctx) {
 		return []Organisation{}, nil
 	}
-	return shared(ctx, s, "organisations", s.knownOrganisations)
+	all, err := shared(ctx, s, "organisations", s.knownOrganisations)
+	if err != nil {
+		return nil, err
+	}
+	global := can(ctx, people.RightGlobal, where{}) == nil
+	theirs := func(team string) bool {
+		return can(ctx, people.RightCreate, where{Spot: people.Spot{Team: team}}) == nil
+	}
+	moment := func(t time.Time) string {
+		if t.IsZero() {
+			return ""
+		}
+		return t.UTC().Format(time.RFC3339)
+	}
+	list := []Organisation{}
+	for _, o := range all {
+		if !global && !o.Default && !slices.ContainsFunc(o.Teams, theirs) {
+			continue
+		}
+		one := Organisation{Name: o.Name, Repositories: o.Repositories, ReadAt: moment(o.ReadAt), Problem: o.Problem, NextAt: moment(o.NextAt)}
+		if global {
+			one.Teams = o.Teams
+		}
+		var said []string
+		if one.Problem != "" {
+			said = []string{one.Problem}
+		}
+		for _, team := range o.Teams {
+			if missing := o.Missing[team]; missing != nil && theirs(team) {
+				said = append(said, fmt.Sprintf("team %s chose %s, of which there is no public repository in this list", team, strings.Join(missing, ", ")))
+			}
+		}
+		one.Problem = strings.Join(said, ". ")
+		list = append(list, one)
+	}
+	return list, nil
 }
 
-// knownOrganisations is the same for everybody who hears of them.
-func (s *Service) knownOrganisations(ctx context.Context) ([]Organisation, error) {
+// knownOrganisations is all of them, the same for everybody who hears of some.
+func (s *Service) knownOrganisations(ctx context.Context) ([]catalog.Organisation, error) {
 	k, err := s.admin(ctx)
 	if err != nil {
 		return nil, err
@@ -110,23 +151,19 @@ func (s *Service) knownOrganisations(ctx context.Context) ([]Organisation, error
 	if err != nil {
 		return nil, err
 	}
-	moment := func(t time.Time) string {
-		if t.IsZero() {
-			return ""
-		}
-		return t.UTC().Format(time.RFC3339)
+	d, err := s.directory()
+	if err != nil {
+		return nil, err
 	}
 	entries, err := catalog.Read(k)
 	if err != nil {
 		return nil, err
 	}
-	held := catalog.Held(entries, data)
-	list := []Organisation{}
-	for _, o := range s.Organisations.State(data) {
-		if held != "" { // it isn't GitHub that is waited for
-			o.Problem, o.NextAt = held, time.Time{}
+	list := s.Organisations.State(data, d.Choices())
+	if held := catalog.Held(entries, data, d.Choices()); held != "" {
+		for i := range list { // it isn't GitHub that is waited for
+			list[i].Problem, list[i].NextAt, list[i].Missing = held, time.Time{}, nil
 		}
-		list = append(list, Organisation{o.Name, o.Repositories, moment(o.ReadAt), o.Problem, moment(o.NextAt)})
 	}
 	return list, nil
 }
@@ -163,11 +200,14 @@ func inCatalog(ctx context.Context, e catalog.Entry) bool {
 	return can(ctx, people.RightGlobal, where{}) == nil || teamsOfTheirs(ctx, e.Teams) != nil
 }
 
-// notForTeam says why the server doesn't deploy a repository into an environment of this team.
-func notForTeam(e catalog.Entry, ns, team string) error {
+// notForTeam says why the server doesn't deploy a repository into an environment of this team. listed says whether it is
+// an entry of ploceus-catalog, and not one that another team chose.
+func notForTeam(e catalog.Entry, listed bool, ns, team string) error {
 	switch {
 	case team == "":
 		return Problem{http.StatusConflict, "the server deploys only into environments of a team, which " + ns + " isn't; on your own machine: ploceus deploy <folder> -n " + ns}
+	case !e.Allows(team) && !listed:
+		return Problem{http.StatusConflict, fmt.Sprintf("environment %s is of team %s, which doesn't get %s; an admin of the team chooses its repositories", ns, team, e.Name)}
 	case !e.Allows(team):
 		return Problem{http.StatusConflict, fmt.Sprintf("environment %s is of team %s, which may not deploy %s; a cluster admin adds %s to its teams in the catalog", ns, team, e.Name, team)}
 	}
@@ -322,25 +362,45 @@ func (s *Service) deployHere(ctx context.Context, in inDeploy) (Started, error) 
 	if err != nil {
 		return Started{}, err
 	}
-	entries, unread := s.withOrganisations(k, entries)
-	i := slices.IndexFunc(entries, func(e catalog.Entry) bool { return e.Name == in.Repo })
-	// Who doesn't find it in their catalog hears nothing else about it, so that names can't be guessed. Who has no team
-	// never gets here but as a global admin: without a role in the team of the environment there is no right to it.
-	if i < 0 || !inCatalog(ctx, entries[i]) {
-		if unread != nil {
-			return Started{}, Problem{http.StatusServiceUnavailable, unread.Error()}
-		}
-		return Started{}, Problem{http.StatusNotFound, fmt.Sprintf("%q is not in the catalog", in.Repo)}
-	}
-	if problem := entries[i].Problem(); problem != nil {
-		return Started{}, Problem{http.StatusConflict, problem.Error()}
-	}
 	// Like the rest of the change, it goes on when the page is closed.
 	team, err := teamOf(k, in.NS)
 	if err != nil {
 		return Started{}, err
 	}
-	if err := notForTeam(entries[i], in.NS, team); err != nil {
+	inFile := slices.Clone(entries)
+	entries, unread := s.withOrganisations(k, entries)
+	// First the team of the environment, then the entry of that name that it gets: the same name can be another
+	// repository for another team.
+	named := func(more func(catalog.Entry) bool) int {
+		return slices.IndexFunc(entries, func(e catalog.Entry) bool { return e.Name == in.Repo && more(e) })
+	}
+	same := func(e catalog.Entry) bool { return in.Repository == "" || catalog.Same(in.Repository, e.Repository) }
+	i := named(func(e catalog.Entry) bool { return e.Allows(team) && same(e) })
+	if i < 0 {
+		i = named(func(e catalog.Entry) bool { return e.Allows(team) })
+	}
+	if i < 0 {
+		// Who doesn't find it in their catalog hears nothing else about it, so that names can't be guessed. Who has no
+		// team never gets here but as a global admin: without a role in the team of the environment there is no right to
+		// it.
+		// While the team gets nothing from its organisations, what another team gets from one says nothing about it.
+		held := unread.Of(team)
+		if i = named(func(e catalog.Entry) bool {
+			return inCatalog(ctx, e) && (held == nil || slices.ContainsFunc(inFile, func(f catalog.Entry) bool { return f.Name == e.Name && f.Repository == e.Repository }))
+		}); i < 0 {
+			if err := held; err != nil {
+				return Started{}, Problem{http.StatusServiceUnavailable, err.Error()}
+			}
+			return Started{}, Problem{http.StatusNotFound, fmt.Sprintf("%q is not in the catalog", in.Repo)}
+		}
+	} else if address := entries[i].Link(); address != "" && !same(entries[i]) {
+		return Started{}, Problem{http.StatusConflict, fmt.Sprintf("%s is another repository now: %s; look at it again", in.Repo, address)}
+	}
+	if problem := entries[i].Problem(); problem != nil {
+		return Started{}, Problem{http.StatusConflict, problem.Error()}
+	}
+	listed := slices.ContainsFunc(inFile, func(e catalog.Entry) bool { return e.Name == entries[i].Name && e.Repository == entries[i].Repository })
+	if err := notForTeam(entries[i], listed, in.NS, team); err != nil {
 		return Started{}, err
 	}
 	ref := cmp.Or(in.Ref, entries[i].Branch)

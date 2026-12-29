@@ -108,6 +108,9 @@ func storedAs(t *testing.T, d people.Directory) string {
 			}
 			entries["limits"] = string(raw)
 		}
+		if chosen := team.Choice.Repositories; chosen != nil {
+			entries["catalog"] = strings.Join(chosen, ", ")
+		}
 		items = append(items, object("team-"+name, "team", entries))
 	}
 	raw, err := json.Marshal(map[string]any{"items": items})
@@ -190,14 +193,15 @@ func bodyOf(r Route) string {
 		"give":    `,"person":"` + keys["member"] + `","login":"member","team":"blue","confirm":"alpha"`,
 		"approve": `,"login":"eve","team":"blue"`, "refuse": `,"login":"eve"`, "block": `,"login":"eve","confirm":"eve"`, "unblock": `,"login":"eve"`,
 		"add": `,"login":"eve","number":"1"`, "appoint": `,"login":"eve","confirm":"eve"`, "dismiss": `,"login":"eve","confirm":"eve"`,
-		"set": `,"sleepAfter":"8h","deleteAfter":"7d","warning":"3d","shown":{"sleepAfter":"8h","deleteAfter":"7d","warning":"3d"}`,
+		"catalog": `,"repositories":[]`,
+		"set":     `,"sleepAfter":"8h","deleteAfter":"7d","warning":"3d","shown":{"sleepAfter":"8h","deleteAfter":"7d","warning":"3d"}`,
 	}[r.Action]
 	switch {
 	case r.Action == "share" || r.Action == "unshare":
 		fields = `,"person":"` + keys["member"] + `","login":"member"`
 	case strings.HasPrefix(r.Path, "/api/teams/") && r.Action == people.Make:
 		fields = `,"person":"` + keys["eve"] + `","login":"eve"`
-	case strings.HasPrefix(r.Path, "/api/teams/") && r.Action != people.Remove && r.Action != people.Limit: // somebody who is in the team
+	case strings.HasPrefix(r.Path, "/api/teams/") && r.Action != people.Remove && r.Action != people.Limit && r.Action != people.Catalog: // somebody who is in the team
 		fields = `,"person":"` + keys["member"] + `","login":"member"`
 	}
 	return `{"action":"` + r.Action + `"` + fields + `}`
@@ -240,7 +244,7 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 		"POST /api/people/{key} unblock": global,
 		"POST /api/people/{key} appoint": global, "POST /api/people/{key} dismiss": global,
 		"POST /api/teams/{team} make": global, "POST /api/teams/{team} admin": teammate, "POST /api/teams/{team} member": teammate,
-		"POST /api/teams/{team} drop": teammate, "POST /api/teams/{team} remove": global, "POST /api/teams/{team} limit": global,
+		"POST /api/teams/{team} drop": teammate, "POST /api/teams/{team} remove": global, "POST /api/teams/{team} limit": global, "POST /api/teams/{team} catalog": teammate,
 		// Of the session of a page and of a terminal in turn: the other kind gets 403, see below.
 		"POST /api/terminal": approved, "POST /api/key": approved,
 	}

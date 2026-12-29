@@ -49,3 +49,25 @@ func TestAuditShowsWhatWasAskedFor(t *testing.T) {
 		t.Errorf("err %v, out %q", err, out.String())
 	}
 }
+
+// Catches: a long choice of repositories that is cut, or that pads every other line of the log to its width.
+func TestAuditShowsALongChoiceWhole(t *testing.T) {
+	kubetest.Kubectl(t, kubetest.Environment("alice"))
+	what := strings.Repeat("example/repository, ", 20) + "stranger/tool"
+	list := `{"items":[{"metadata":{"name":"ploceus-audit-0"},"data":{` +
+		`"20010101T000000.000Z-a":"{\"action\":\"catalog\",\"team\":\"blue\",\"what\":\"` + what + `\",\"outcome\":\"done\"}",` +
+		`"20000101T000000.000Z-b":"{\"action\":\"sleep\",\"outcome\":\"done\"}"}}]}`
+	dir := os.Getenv("PLOCEUS_HOME")
+	script := "#!/bin/sh\ncase \"$*\" in\n*ploceus-clock*) printf 2001-01-01T00:00:00Z;;\n*jsonpath=*) printf https://127.0.0.1:1;;\n*ploceus-audit-15*) cat '" + filepath.Join(dir, "list") + "';;\n*) exit 1;;\nesac\n"
+	for name, text := range map[string]string{"kubectl": script, "list": list} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out strings.Builder
+	err := dispatch([]string{"audit"}, &out)
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if err != nil || len(lines) != 2 || !strings.HasSuffix(lines[0], "  "+what) || len(lines[1]) > 150 {
+		t.Errorf("err %v, out %q", err, out.String())
+	}
+}

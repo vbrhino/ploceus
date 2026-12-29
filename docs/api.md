@@ -37,6 +37,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/teams/{team}` | `member` | path `team`; body `person`, `login` | [Reach](#reach) | changes, team admin | Make somebody a member of a team; a team admin only who is in it |
 | `POST /api/teams/{team}` | `drop` | path `team`; body `person`, `login` | [Reach](#reach) | changes, team admin | Take somebody out of a team; a team admin only who is in it |
 | `POST /api/teams/{team}` | `remove` | path `team` | empty object | changes, global admin | Remove a team that has no environments |
+| `POST /api/teams/{team}` | `catalog` | path `team`; body `repositories` (array), `shown` (array) (may be left out) | empty object | changes, team admin | Choose the organisations and repositories of a team, in place of those of the values of the chart; an empty list takes the choice away. 409 when the own choice isn't what the list showed |
 | `POST /api/teams/{team}` | `limit` | path `team`; body `environments` (integer) (may be left out), `memoryGi` (integer) (may be left out), `sleepAfter` (may be left out), `deleteAfter` (may be left out), `noLimit` (array) (may be left out), `shown` (object) (may be left out) | empty object | changes, global admin | Set the limits of a team, all of them at once: what is left out follows the standard of the values of the chart, and has no limit where there is none; noLimit takes one off whatever the standard. 409 when what holds isn't what the list showed |
 | `GET /api/policy` |  |  | [PolicyValues](#policyvalues) | global admin | The policy: when an environment without times of its own sleeps and is deleted |
 | `GET /api/policy/deletions` |  | query `sleepAfter`, `deleteAfter`, `warning` | [PolicyDeletions](#policydeletions) | global admin | The environments that would be deleted within 72 hours if these three values were the policy from now on |
@@ -62,7 +63,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/environments/{ns}` | `restart` | path `ns`; body `workload` | [Output](#output) | changes, shared with them | Restart a workload |
 | `POST /api/environments/{ns}` | `connect` | path `ns` | empty object | changes, laptop, shared with them | Put every service on localhost |
 | `POST /api/environments/{ns}` | `disconnect` | path `ns` | empty object | changes, laptop, shared with them | Take its services off localhost again |
-| `POST /api/environments/{ns}` | `deploy` | path `ns`; body `repo`, `ref` (may be left out) | [Started](#started) | changes, shared with them | Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job |
+| `POST /api/environments/{ns}` | `deploy` | path `ns`; body `repo`, `ref` (may be left out), `repository` (may be left out) | [Started](#started) | changes, shared with them | Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job |
 | `POST /api/environments/{ns}` | `destroy` | path `ns`; body `repo`, `confirm` | [Started](#started) | changes, shared with them | Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job |
 | `POST /api/environments/{ns}` | `cancel` | path `ns`; body `job`, `uid` (may be left out) | empty object | changes, shared with them | Stop a deploy or a removal that runs, after the step it is in, or one that waits |
 | `POST /api/environments/{ns}` | `delete` | path `ns`; body `confirm` | [Output](#output) | changes, owner | Delete the environment; confirm repeats its name |
@@ -198,6 +199,9 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `limits` | [Limits](#limits) | may be left out; what holds for it; left out: no limit |
 | `standard` | [Limits](#limits) | may be left out; what the values of the chart give a team that decides nothing itself; left out: nothing |
 | `members` | list of [Teammate](#teammate) | those who are approved, and for who decides about the team those who are blocked, by name |
+| `repositories` | list of string | may be left out; the organisations, and repositories as organisation/name, that the team chose; left out: none of its own |
+| `standardRepositories` | list of string | may be left out; the organisations of the values of the chart, which a team without a choice follows; left out: none, or they can't be read |
+| `repositoriesProblem` | string | may be left out; why the team gets nothing from any organisation: its choice can't be read |
 
 ### PolicyValues
 
@@ -257,6 +261,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `readAt` | string | may be left out; when that list was read |
 | `problem` | string | may be left out |
 | `nextAt` | string | may be left out; when it is asked again |
+| `teams` | list of string | may be left out; for a global admin: the teams that chose it, or repositories of it |
 
 ### Listed
 

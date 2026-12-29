@@ -283,7 +283,7 @@ function answer(path, query, body) {
   }
   if (root === "teams") { // nor is there a team
     if (!body) return [];
-    if (!["make", "admin", "member", "drop", "remove", "limit"].includes(body.action)) throw new Error("unknown action");
+    if (!["make", "admin", "member", "drop", "remove", "limit", "catalog"].includes(body.action)) throw new Error("unknown action");
     return {};
   }
   if (root === "shared") { // the demo is a laptop: the page doesn't offer it there

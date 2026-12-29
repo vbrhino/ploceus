@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/people"
 )
 
 // gitHub answers like the list of the repositories of an organisation.
@@ -92,7 +94,7 @@ func start() (*Organisations, *clock) {
 // step looks once for each of so many organisations.
 func step(o *Organisations, data map[string]string, times int) {
 	for range times {
-		o.Step(context.Background(), data)
+		o.Step(context.Background(), data, nil)
 	}
 }
 
@@ -111,8 +113,8 @@ func given(entries []Entry, web string) []string {
 
 func with(t *testing.T, o *Organisations, entries []Entry, data map[string]string) []Entry {
 	t.Helper()
-	all, err := o.With(entries, data)
-	if err != nil {
+	all, unread := o.With(entries, data, nil)
+	if err := unread.Of(""); err != nil {
 		t.Fatal(err)
 	}
 	return all
@@ -209,7 +211,7 @@ func TestAFailureKeepsTheListOfBefore(t *testing.T) {
 		}
 		c.t = c.t.Add(2 * time.Hour)
 		step(o, data, 1)
-		got := o.State(data)[0]
+		got := o.State(data, nil)[0]
 		if n := len(with(t, o, nil, data)); n != 150 || got.Problem != broken.want || !got.ReadAt.Equal(read) || !got.NextAt.Equal(c.t.Add(5*time.Minute)) {
 			t.Errorf("%s: %d repositories, %+v", name, n, got)
 		}
@@ -223,7 +225,7 @@ func TestAFailureKeepsTheListOfBefore(t *testing.T) {
 	g.answer = nil
 	c.t = c.t.Add(time.Hour)
 	step(o, data, 1)
-	if got := o.State(data)[0]; len(with(t, o, nil, data)) != 120 || got.Problem != "" || got.Repositories != 120 || !got.ReadAt.Equal(c.t) {
+	if got := o.State(data, nil)[0]; len(with(t, o, nil, data)) != 120 || got.Problem != "" || got.Repositories != 120 || !got.ReadAt.Equal(c.t) {
 		t.Errorf("%+v", got)
 	}
 }
@@ -238,7 +240,7 @@ func TestARedirectIsNotFollowed(t *testing.T) {
 	other.repos["example"] = many("example", 1)
 	o, _ := start()
 	step(o, g.values("example"), 1)
-	if got := o.State(g.values("example"))[0]; other.count() != 0 || got.Problem != "GitHub answers with status 301" {
+	if got := o.State(g.values("example"), nil)[0]; other.count() != 0 || got.Problem != "GitHub answers with status 301" {
 		t.Error(other.count(), got.Problem)
 	}
 }
@@ -252,7 +254,7 @@ func TestAtMostAThousandRepositories(t *testing.T) {
 		o, _ := start()
 		data := g.values("example")
 		step(o, data, 1)
-		if got := o.State(data)[0]; got.Repositories != min(n, 1000) || got.Problem != want || g.count() != 10 {
+		if got := o.State(data, nil)[0]; got.Repositories != min(n, 1000) || got.Problem != want || g.count() != 10 {
 			t.Errorf("%d: %+v after %d questions", n, got, g.count())
 		}
 	}
@@ -265,7 +267,7 @@ func TestNoSuchOrganisationIsAnAnswer(t *testing.T) {
 	o, _ := start()
 	data := g.values("nobody,example")
 	step(o, data, 2)
-	got := o.State(data)[0]
+	got := o.State(data, nil)[0]
 	if got.Repositories != 0 || got.Problem != "GitHub shows no organisation of this name; a personal account isn't one" || got.ReadAt.IsZero() {
 		t.Errorf("%+v", got)
 	}
@@ -347,7 +349,7 @@ func TestWhichOrganisationIsNext(t *testing.T) {
 		"older ones don't":               {pace{asked: slices.Repeat([]time.Time{ago(60)}, 40)}, []*organisation{read("a", 60, 1)}, "a"},
 	} {
 		got := ""
-		if o := next(now, c.p, c.all); o != nil {
+		if o := next(now, c.p, c.all, false); o != nil {
 			got = o.name
 		}
 		if got != c.want {
@@ -430,7 +432,7 @@ func TestNoHalfListWhenTheCountRunsLow(t *testing.T) {
 	o, _ := start()
 	data := g.values("a")
 	step(o, data, 1)
-	if got := o.State(data)[0]; got.Repositories != 0 || got.Problem != noMore || g.count() != 1 {
+	if got := o.State(data, nil)[0]; got.Repositories != 0 || got.Problem != noMore || g.count() != 1 {
 		t.Errorf("%+v after %d", got, g.count())
 	}
 }
@@ -452,7 +454,7 @@ func TestOneThatIsAlwaysRefusedDoesNotStarveTheOthers(t *testing.T) {
 		c.t = c.t.Add(time.Minute)
 		step(o, g.values("a,b"), 1)
 	}
-	if got := o.State(g.values("a,b"))[0]; c.t.Sub(got.ReadAt) > 20*time.Minute {
+	if got := o.State(g.values("a,b"), nil)[0]; c.t.Sub(got.ReadAt) > 20*time.Minute {
 		t.Errorf("a was read %v ago", c.t.Sub(got.ReadAt))
 	}
 }
@@ -497,11 +499,12 @@ func TestAnEntryThatCanNotBeReadStillWins(t *testing.T) {
 		"teams: [blue]",
 	} {
 		own := []Entry{read("shop-of-blue", text)}
-		got, err := o.With(own, data)
-		if len(got) != 1 || err == nil || err.Error() != held || Held(own, data) != held {
+		got, unread := o.With(own, data, nil)
+		err := unread.Of("")
+		if len(got) != 1 || err == nil || err.Error() != held || Held(own, data, nil) != held {
 			t.Errorf("%q: %v, %q", text, err, given(got, g.url))
 		}
-		if got, err := new(Organisations).With(own, g.values("")); len(got) != 1 || err != nil {
+		if got, unread := new(Organisations).With(own, g.values(""), nil); len(got) != 1 || unread.Of("") != nil {
 			t.Errorf("%q without an organisation: %v", text, err)
 		}
 	}
@@ -547,16 +550,17 @@ func TestTheLimitSaysWhyAndWhen(t *testing.T) {
 	}
 	data := g.values("a,b")
 	step(o, data, 2)
-	got := o.State(data)
+	got := o.State(data, nil)
 	if got[0].Problem != noMore || !got[0].NextAt.Equal(reset) || got[1].Problem != noMore || !got[1].NextAt.Equal(reset) {
 		t.Errorf("%+v", got)
 	}
-	if _, err := o.With(nil, data); err == nil || err.Error() != "the repositories of b aren't read yet (b: "+noMore+", asked again at 13:00 UTC)" {
+	_, unread := o.With(nil, data, nil)
+	if err := unread.Of(""); err == nil || err.Error() != "the repositories of b aren't read yet (b: "+noMore+", asked again at 13:00 UTC)" {
 		t.Error(err)
 	}
 	// Also a list that is overdue says why it is old.
 	c.t = c.t.Add(20 * time.Minute)
-	if got := o.State(data); got[0].Problem != noMore || !got[0].NextAt.Equal(reset) {
+	if got := o.State(data, nil); got[0].Problem != noMore || !got[0].NextAt.Equal(reset) {
 		t.Errorf("overdue: %+v", got[0])
 	}
 }
@@ -566,9 +570,9 @@ func TestTheOwnLimitSaysWhyToo(t *testing.T) {
 	g := fakeGitHub(t)
 	o, c := start()
 	data := g.values("a")
-	o.follow(data)
+	o.follow(data, nil, false)
 	o.pace.asked = slices.Repeat([]time.Time{c.t}, perHour)
-	if got := o.State(data)[0]; got.Problem != noMore || !got.NextAt.Equal(c.t.Add(time.Hour)) {
+	if got := o.State(data, nil)[0]; got.Problem != noMore || !got.NextAt.Equal(c.t.Add(time.Hour)) {
 		t.Errorf("%+v", got)
 	}
 }
@@ -586,7 +590,7 @@ func TestRequestsBesideTheLoop(t *testing.T) {
 		defer close(done)
 		for range 300 {
 			hours.Add(2)
-			o.Step(context.Background(), data)
+			o.Step(context.Background(), data, nil)
 		}
 	}()
 	for {
@@ -594,8 +598,8 @@ func TestRequestsBesideTheLoop(t *testing.T) {
 		case <-done:
 			return
 		default:
-			o.State(data)
-			_, _ = o.With(nil, data)
+			o.State(data, nil)
+			_, _ = o.With(nil, data, nil)
 		}
 	}
 }
@@ -613,14 +617,16 @@ func TestAnEntryOfTheCatalogWins(t *testing.T) {
 	o, _ := start()
 	data := g.values("Example")
 	step(o, data, 1)
-	got := given(with(t, o, []Entry{
+	all, _ := o.With([]Entry{
 		entry("shop-of-blue", strings.ToUpper(g.url)+"/example/SHOP.git/", "blue"),
 		entry("www", g.url+"/Example/web.git", "blue"),
 		entry("front", g.url+"/Example/api/", "blue"),
 		entry("docs", "http://elsewhere.example/docs", "secret"),
-	}, data), g.url)
+	}, data, map[string]people.Choice{"blue": {}, "secret": {}})
+	got := given(all, g.url)
 	want := []string{
 		"docs http://elsewhere.example/docs  secret",
+		"docs /Example/docs main blue",
 		"docs /Example/docs main  ! ploceus-catalog has another repository under this name; to deploy this one too, list it there under a name of its own",
 		"front /Example/api/  blue",
 		"shop-of-blue " + strings.ToUpper(g.url) + "/example/SHOP.git/  blue",
@@ -640,7 +646,7 @@ func TestNamesOfTheRepositories(t *testing.T) {
 	o, _ := start()
 	data := g.values("one,two")
 	step(o, data, 2)
-	const same = " have the same name here; a cluster admin gives one of them another name in ploceus-catalog"
+	const same = " have the same name here; a cluster admin gives one of them another name in ploceus-catalog, or an admin of the team chooses only one"
 	const unfit = " ! its name can't be one here; list it in ploceus-catalog under a name of your own"
 	want := []string{
 		"-x /one/-x main all" + unfit,
@@ -675,7 +681,8 @@ func TestTheCatalogWaitsOnlyAtTheStart(t *testing.T) {
 	o, c := start()
 	data, own := g.values("a,b"), []Entry{entry("mine", "http://git.example/mine", "all")}
 	names := func(data map[string]string) string {
-		entries, err := o.With(own, data)
+		entries, unread := o.With(own, data, nil)
+		err := unread.Of("")
 		got := ""
 		for _, e := range entries {
 			got += e.Name + " "
@@ -708,6 +715,11 @@ func TestTheCatalogWaitsOnlyAtTheStart(t *testing.T) {
 	if got := names(g.values("c")); got != "mine third " {
 		t.Error("a left the values:", got)
 	}
+	// Only the loop forgets: a request can know the choices of a moment ago.
+	if got := names(g.values("a,c")); got != "mine r0000 third " {
+		t.Error("a request forgot a list:", got)
+	}
+	step(o, g.values("c"), 1)
 	if got := names(g.values("a,c")); got != "mine third " {
 		t.Error("a is back and not read yet:", got)
 	}
@@ -731,15 +743,14 @@ func TestNothingWaitsForGitHub(t *testing.T) {
 		step(o, data, 1)
 	}()
 	<-asked
-	o.State(data)
-	if _, err := o.With(nil, data); err == nil {
+	o.State(data, nil)
+	if _, unread := o.With(nil, data, nil); unread.Of("") == nil {
 		t.Error("given before it was read")
 	}
-	gone := g.values("")
-	with(t, o, nil, gone)
+	step(o, g.values(""), 1)
 	close(answer)
 	<-done
-	if got := o.State(data); len(with(t, o, nil, data)) != 0 || got[0].Repositories != 0 {
+	if got := o.State(data, nil); len(with(t, o, nil, data)) != 0 || got[0].Repositories != 0 {
 		t.Errorf("%+v", got)
 	}
 }

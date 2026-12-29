@@ -32,7 +32,7 @@ func TestWhoIsNotLetInMayNothing(t *testing.T) {
 		"blocked": {State: Blocked, Issuer: "i"}, "elsewhere": {State: Approved, Issuer: "other"}} {
 		d.People[key], d.Admins[key], d.Teams["blue"].Roles[key] = p, true, TeamAdmin
 	}
-	all := []Right{RightNone, RightOpen, RightEach, RightCreate, RightSee, RightChange, RightOwn, RightTimes, RightPeople, RightPeopleList, RightGlobal}
+	all := []Right{RightNone, RightOpen, RightEach, RightCreate, RightSee, RightChange, RightOwn, RightTimes, RightPeople, RightPeopleList, RightCatalog, RightGlobal}
 	at := Spot{Person: "waits", Team: "blue", Shared: []string{"waits"}}
 	for _, key := range []string{"waits", "refused", "blocked", "elsewhere", "nobody"} {
 		for _, right := range all {

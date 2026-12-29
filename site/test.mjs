@@ -286,6 +286,16 @@ open.pick("ours");
 assert.deepEqual(open.targets(), ["sam-dev"]);
 open.pick("everybodys");
 assert.deepEqual(open.targets(), ["sam-dev", "green-dev", "red-dev"]);
+// Catches: a deploy without the address that the sheet showed, or with that of the repository of another team.
+state.items = [{ ...repository("shop", "green"), repository: "https://git.example/green/shop" }, { ...repository("shop", "blue"), repository: "https://git.example/blue/shop" }];
+{
+  const bodies = [], was = { act: model.act, closePanel: model.closePanel, go: model.go, refresh: model.refresh };
+  Object.assign(model, { act: async (ns, body) => bodies.push([body.repo, body.repository]), closePanel() {}, go() {}, refresh: async () => {} });
+  openSheet("sam-dev", "shop");
+  await made.find(e => e.tagName === "form").onsubmit({ preventDefault() {} });
+  assert.deepEqual(bodies, [["shop", "https://git.example/blue/shop"]]);
+  Object.assign(model, was);
+}
 // Catches: an empty sheet without a word on why and who changes that, or a name of a team read as markup.
 state.items = [repository("theirs", "green")];
 assert.match(openSheet("red-dev").says(), /none ready for team <b>red<\/b>\. A cluster admin names the teams/);
@@ -310,6 +320,8 @@ state.me = { admin: true };
 assert(catalogWith(repository("theirs", "green", "<b>red</b>")).includes("Teams: green, <b>red</b>"));
 state.items = [repository("shop", "green")];
 assert(!redrawn().includes("Deploy again"), texts(box).join("|"));
+state.items = [{ ...repository("shop", "green"), repository: "https://git.example/green/shop" }, { ...repository("shop", "blue"), repository: "https://git.example/blue/shop" }];
+assert(redrawn().includes("Deploy again") && texts(box).includes("https://git.example/blue/shop"), texts(box).join("|")); // Catches: the other team's
 state.items = [repository("shop", "blue")];
 assert(redrawn().includes("Deploy again"), texts(box).join("|"));
 Object.assign(model, { deploySheet: sheetFor, button: buttonFor });
@@ -695,7 +707,7 @@ const boot = async (search, key, answers = {}) => {
     constructor(...once) { super(...(once.length ? once : [at])); }
     static now() { return at; }
   };
-  Object.assign(v.page, { Date: clock, document: { hidden: false, querySelector: () => v.nav }, $: id => id === "menu" ? null : Object.defineProperty(nodes(id), "childNodes", { get() { return this.children; }, configurable: true }),
+  Object.assign(v.page, { Date: clock, document: { hidden: false, addEventListener() {}, querySelector: () => v.nav }, $: id => id === "menu" ? null : Object.defineProperty(nodes(id), "childNodes", { get() { return this.children; }, configurable: true }),
     route: () => ({ page: "" }), last: () => undefined, requests: async () => { lists++; }, emptyPage: () => { drawn++; nodes("app").replaceChildren("the page of environments"); }, namespacePage() {}, history: { replaceState() {} }, window: {}, drawTree() {}, detail() {}, drawEnvironments() {}, drawBell() {},
     setInterval: f => { tick = f; } });
   vm.runInContext(piece("function ago(", "function route(") + piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar') + piece("window.onhashchange", "function noServer(") + app.slice(app.indexOf("function noServer(")), v.page);
@@ -1117,7 +1129,7 @@ assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(app), "tex
 assert.equal(app.match(/\bfetch\(/g).length, 1, "app.js must only fetch in api()");
 await ask("environments/sam-dev", { action: "deploy", repo: "shop", ref: "main" });
 const w = { kind: "Deployment", name: "shop-web" };
-const sample = { ns: "sam-dev", p: { key: "0123456789abcdef0123", name: "sam" }, w, node: { name: "shop", job: { id: 1 } }, item: { name: "shop" }, at: { ns: "sam-dev" }, from: 0, body: undefined, job: { id: "1" }, wanted: "", name: { value: "sam" }, who: { number: "1", login: "sam" }, team: "blue", choice: { value: "blue" }, encodeURIComponent };
+const sample = { ns: "sam-dev", p: { key: "0123456789abcdef0123", name: "sam" }, w, node: { name: "shop", job: { id: 1 } }, item: { name: "shop" }, at: { ns: "sam-dev" }, from: 0, body: undefined, job: { id: "1" }, wanted: "", name: { value: "sam" }, who: { number: "1", login: "sam" }, team: "blue", choice: { value: "blue" }, repositories: [], now: { chosen: [] }, encodeURIComponent };
 sample.nsPath = (name, rest = "") => "environments/" + name + rest;
 let calls = 0;
 for (const { index } of app.matchAll(/(?<!function )\bapi\(/g)) {
@@ -1157,7 +1169,7 @@ for (const action of [...actions].filter(a => !last.includes(a) && a !== "cancel
     await ask("people", { action, number: "1001", login: "eve", team: "blue" });
     continue;
   }
-  const person = ["approve", "refuse", "block", "unblock", "appoint", "dismiss"].includes(action), team = ["make", "admin", "member", "drop", "remove", "limit"].includes(action);
+  const person = ["approve", "refuse", "block", "unblock", "appoint", "dismiss"].includes(action), team = ["make", "admin", "member", "drop", "remove", "limit", "catalog"].includes(action);
   await ask(person ? "people/0123456789abcdef0123" : team ? "teams/blue" : "environments/showcase", { action, owner: "sam", repo: "search", ref: "", workload: "search", confirm: action === "delete" ? "showcase" : "search" });
   await pass(90, async () => (await ask("jobs")).every(j => !j.running));
 }
@@ -1385,16 +1397,16 @@ assert.match(dialogs[1], /all keys of before end\. Volumes stay.*Services, netwo
 // Catches: Escape that closes the panel instead of the menu, or leaves the focus on the menu it took away; and a menu
 // that was drawn away along with its button and still counts as open, for the next click or for Escape.
 {
-  const said = [], bar = element("div", {});
+  const said = [], on = [], bar = element("div", {}); // what the page did, and what it put on the page to listen
   const find = (e, id) => e.id === id ? e : e.children?.map(c => find(c, id)).find(Boolean) || null;
   const keys = vm.createContext({
     state: {}, el: element, closePanel: () => said.push("panel"), setTimeout: () => 0,
     $: id => id === "menu" ? find(bar, id) : Object.assign(element("div"), { open: false }),
-    document: { addEventListener: (_, at) => said.push(at), querySelector: () => ({ hidden: false }) },
+    document: { addEventListener: (what, at) => on.push([what, at]), querySelector: () => ({ hidden: false }) },
   });
   vm.runInContext(piece("let menuButton", "function environmentMenu(") + piece('document.addEventListener("keydown"', "window.onhashchange"), keys);
-  const press = e => said.filter(f => typeof f === "function").at(-1)(e);
-  const heard = () => said.filter(s => typeof s === "string");
+  // Of what the page put there, Escape is heard by the one for the keyboard; a click beside a menu is the other one.
+  const press = e => on.filter(([what]) => what === "keydown").at(-1)[1](e);
   const drawn = id => {
     const at = Object.assign(element("button", { id }), { focus: () => said.push("focus " + id) });
     bar.replaceChildren(element("div", {}, at)); // the menu stands beside the button that opened it
@@ -1403,9 +1415,9 @@ assert.match(dialogs[1], /all keys of before end\. Volumes stay.*Services, netwo
   let at = drawn("more");
   keys.toggleMenu(at, element("button", { textContent: "Sleep" }));
   press({ key: "Escape" });
-  assert.deepEqual([at["aria-expanded"], at.parent.children.length, heard()], ["false", 1, ["focus more"]], said.join("|"));
+  assert.deepEqual([at["aria-expanded"], at.parent.children.length, said], ["false", 1, ["focus more"]], said.join("|"));
   press({ key: "Escape" });
-  assert.deepEqual(heard(), ["focus more", "panel"], said.join("|"));
+  assert.deepEqual(said, ["focus more", "panel"], said.join("|"));
   keys.toggleMenu(at);
   at = drawn("person");
   keys.toggleMenu(at);
@@ -1415,7 +1427,7 @@ assert.match(dialogs[1], /all keys of before end\. Volumes stay.*Services, netwo
   keys.toggleMenu(at);
   drawn("more");
   press({ key: "Escape" });
-  assert.deepEqual(heard(), ["focus more", "panel", "panel"], said.join("|"));
+  assert.deepEqual(said, ["focus more", "panel", "panel"], said.join("|"));
 }
 // Catches: a menu that hangs off the left edge of the screen, because the bar wrapped and its button stands at the left.
 {
@@ -1486,6 +1498,51 @@ assert.match(dialogs[1], /all keys of before end\. Volumes stay.*Services, netwo
   page.toggleMenu(more, element("button", { textContent: "Sleep" }));
   leaves(at, other);
   assert.equal(more["aria-expanded"], "true", "the focus leaving a button closes its own menu only");
+}
+// Catches: a click beside an open menu that closes nothing, because a click inside the menu used up the listener that
+// menu had; a listener that closes the menu at a click inside it; a listener for every menu that is opened; and a button
+// drawn outside a .menuwrap, whose menu the click that opens it closes again.
+{
+  let heard = []; // what stands on the document, as a browser keeps it
+  const waits = []; // what the page put off with setTimeout
+  const top = element("div"), places = {};
+  const find = (e, id) => e.id === id ? e : e.children?.map(c => find(c, id)).find(Boolean) || null;
+  const line = element("p", { textContent: "Nothing waits for you." }), beside = element("div", { id: "app" }); // out of every wrap
+  const place = () => { const e = element("div"); e.dataset = {}; top.append(e); return e; }; // a part of the bar, as the page has them
+  const page = vm.createContext({
+    state: { cluster: true, polled: true, me: { login: "sam" }, jobs: [], envs: [] }, el: element, setTimeout: next => waits.push(next),
+    button: (textContent, _, onclick, props = {}) => Object.assign(element("button", { textContent, ...props }), { onclick }),
+    $: id => id === "menu" ? find(top, id) : places[id] ||= place(),
+    adminHere: () => false, whoMenu: () => [line], notices: () => [], works: () => true, opens: () => false, deployButton: () => null,
+    environmentMenu: () => page.toggleMenu(find(top, "more"), line),
+    document: { addEventListener: (what, at, opts) => heard.push({ what, at, once: !!opts?.once }) },
+  });
+  vm.runInContext(piece("let menuButton", "function environmentMenu(") + piece("function drawWho(", "// The way out") +
+    piece("// The bell in the bar", "// Drawn again only when") + piece("function drawActions", "/* The ending band"), page);
+  page.drawWho();
+  page.drawBell();
+  page.drawActions("a");
+  const stands = () => find(top, "menu");
+  // As a browser does: what was clicked answers first, then every listener of the document, and those with "once" go.
+  const click = target => {
+    target.onclick?.();
+    for (const l of heard.filter(l => l.what === "click")) l.at({ target });
+    heard = heard.filter(l => !(l.what === "click" && l.once));
+    for (const next of waits.splice(0)) next();
+  };
+  for (const id of ["person", "notices", "more"]) {
+    const at = find(top, id);
+    for (let i = 0; i < 3; i++) { // open and close three times
+      click(at);
+      assert(stands(), id + ": the click that opens a menu stands in its .menuwrap and closes nothing");
+      click(stands().children[0]);
+      assert(stands(), id + ": a click inside the menu closes nothing and uses up nothing");
+      click(beside);
+      assert.equal(stands(), null, id + ": and the next click beside it closes it");
+      assert.equal(at["aria-expanded"], "false", id + ": and its button says so");
+    }
+  }
+  assert.equal(heard.filter(l => l.what === "click").length, 1, "one listener for the whole page, not one for every menu");
 }
 // Catches: every line of the menu of an environment closes the menu and leaves the focus on the button it stood under, so
 // that a dialog that opens or closes gives it back; and a line that breaks when that button is gone.
@@ -1738,7 +1795,7 @@ const envsOf = [{ name: "amys", person: "1".repeat(20), team: "blue" }, { name: 
   { name: "gils", person: "2".repeat(20), team: "blue" }, { name: "gil-shut", person: "2".repeat(20), team: "blue", closed: true }, { name: "gil-red", person: "2".repeat(20), team: "red" }];
 const adminPage = vm.createContext({
   state: { cluster: true, me: { admin: true }, envs: envsOf, jobs: [], polled: true }, may: ns => ns !== "not-mine", opens: () => false, givable: () => false, cleanUpOf: ns => posted.push(["clean", ns]), rule: {}, el: element, closePanel: () => closed.push("closed"), button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
-  panelHead: title => element("h1", { textContent: title }), guarded: f => f, fail: () => {}, setTimeout: () => 0, clearTimeout() {}, route: () => ({ page: "admin", ns: "teams" }), history: { replaceState: (_, __, url) => posted.push(["address", url]) }, document: { title: "", querySelector: () => nav_ },
+  panelHead: title => element("h1", { textContent: title }), guarded: f => f, fail: () => {}, setTimeout: () => 0, clearTimeout() {}, route: () => ({ page: "admin", ns: "teams" }), history: { replaceState: (_, __, url) => posted.push(["address", url]) }, document: { title: "", addEventListener() {}, querySelector: () => nav_ },
   $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {}, replaceChildren: (...all) => { if (id === "app" || id === "drawer") drawer = all; if (id === "bell") bell = all; } }),
   dialog: (title, submit, onsubmit, ...content) => { asked_to = { title, submit: onsubmit, said: content.flatMap(texts).join("|"), typed: content.at(-1).children.at(-1) }; },
   api: async (path, body) => { posted.push([path, body && JSON.stringify(body)]); return body ? body.action === "block" ? { left: ["keys stay"], teams: ["team blue has no admin"] } : {} : path === "teams" ? teams_ : listed_(path); },
@@ -2141,7 +2198,7 @@ const waitingFor = (me, answers) => {
   const box_ = id => { const n = Object.assign(element("div"), { dataset: {}, close() {} }), fill = n.replaceChildren; return Object.assign(n, { replaceChildren: (...all) => { fill(...all); drawer = all; if (id === "app") app = all; } }); };
   const page = vm.createContext({
     state: { cluster: true, me, envs: [], jobs: [], polled: true }, rule: {}, el: element, clearTimeout() {}, setTimeout: () => 0, may: () => false, opens: () => false, givable: () => false,
-    route: () => ({ page: "", ns: "" }), document: { title: "", querySelector: () => ({ hidden: null }) }, history: { replaceState() {} },
+    route: () => ({ page: "", ns: "" }), document: { title: "", addEventListener() {}, querySelector: () => ({ hidden: null }) }, history: { replaceState() {} },
     button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),
     panelHead: title => element("h1", { textContent: title }), closePanel: () => { closed.push("closed"); if (nodes.drawer) delete nodes.drawer.dataset.panel; },
     $: id => nodes[id] ||= box_(id),
@@ -2454,7 +2511,7 @@ const settingsPage = (answers = {}, me = { admin: true }, part = "settings") => 
     nav: { hidden: null },
     button: (text, _, onclick, props = {}) => Object.assign(make("button", { textContent: text, ...props }), { onclick }),
     panelHead: title => make("h1", { textContent: title }), closePanel: () => { delete (nodes.drawer ||= page.$("drawer")).dataset.panel; },
-    route: () => ({ page: "admin", ns: page.at }), at: part, history: { replaceState: (_, __, url) => sent.push("address " + url) }, location: { hash: "" }, document: { title: "", querySelector: () => page.nav },
+    route: () => ({ page: "admin", ns: page.at }), at: part, history: { replaceState: (_, __, url) => sent.push("address " + url) }, location: { hash: "" }, document: { title: "", addEventListener() {}, querySelector: () => page.nav },
     $: id => nodes[id] ||= Object.assign(make("div"), { dataset: {}, shut: 0, showModal() { this.shut = 0; }, close() { this.shut++; } }),
     api: async (path, body) => {
       (/^(shared|jobs)\b/.test(path) ? infra : sent).push(body ? `${path} ${JSON.stringify(body)}` : path); // the shared infra is checked on its own
@@ -2657,6 +2714,25 @@ sp.page.limitsDialog("blue");
 await sp.save(sp.nodes.dialog);
 sp.page.limitsDialog("blue");
 assert.equal(sp.field(sp.nodes.dialog, "environments").value, "5");
+// Catches: a second admin of a team who overwrites the first, a 409 that doesn't show what holds now beside what was
+// typed, a choice sent as one text, markup read as markup, and a catalog that stays as it was after a save.
+const picked = { people: [], "people/decided": [], teams: [{ name: "blue", repositories: ["<b>x</b>"], standardRepositories: ["example"] }], catalog: [], "catalog/organisations": [], "post teams/blue": conflict };
+sp = settingsPage(picked);
+await sp.page.requests();
+const reread = [];
+sp.page.readAgain = () => reread.push(true);
+sp.page.repositoriesDialog("blue");
+assert.deepEqual([sp.field(sp.nodes.dialog, "repositories").value, sp.field(sp.nodes.dialog, "repositories").placeholder], ["<b>x</b>", "example, the default"]);
+sp.type(sp.nodes.dialog, "repositories", "  other, example/shop  ");
+picked.teams = [{ name: "blue", repositories: ["third"] }];
+await sp.save(sp.nodes.dialog);
+assert.equal(sp.sent.find(t => t.includes('"catalog"')), 'teams/blue {"action":"catalog","repositories":["other","example/shop"],"shown":["<b>x</b>"]}');
+assert(sp.read(sp.nodes.dialog).includes("Now: third") && sp.field(sp.nodes.dialog, "repositories").value.includes("other, example/shop"), sp.read(sp.nodes.dialog));
+assert.equal(reread.length, 0);
+picked["post teams/blue"] = {};
+await sp.save(sp.nodes.dialog);
+assert(sp.sent.filter(t => t.includes('"catalog"')).at(-1).endsWith('"shown":["third"]}'), sp.sent.join("\n"));
+assert.equal(reread.length, 1);
 const owning = own => ({ name: "a", may: ["times"], times: { own, policy: { sleepAfter: "8h", deleteAfter: "7d" } } });
 const kept_ = { environments: [owning({ sleepAfter: "4h" })], "post environments/a": () => { kept_.environments = [owning({ sleepAfter: "2h" })]; return {}; } };
 sp = settingsPage(kept_);
@@ -2997,12 +3073,14 @@ for (const [cluster, me, part, says, menu] of [[false, { admin: true }, "setting
   assert(!sp.sent.some(s => s.startsWith("policy") || s.startsWith("shared")), sp.sent.join());
 }
 
-// Catches: no button for the limits of a team, or one for who may not set them.
+// Catches: no button for the limits of a team, or one for who may not set them; and a team admin without the one that
+// opens their choice of repositories.
 for (const [admin, offered] of [[true, true], [false, false]]) {
   const teamsPanel = waitingFor({ admin, adminOf: ["blue"] }, { teams: leading(), "people/decided": [{ ...me_, admin }] });
   await teamsPanel.page.requests();
   const labels = e => [e?.["aria-label"], ...(e?.children || []).flatMap(labels)];
-  assert.equal(vm.runInContext("teamsPage()", teamsPanel.page).flatMap(labels).includes("Limits of blue"), offered);
+  const shown = vm.runInContext("teamsPage()", teamsPanel.page).flatMap(labels);
+  assert.deepEqual([shown.includes("Repositories of blue"), shown.includes("Limits of blue")], [true, offered]);
 }
 
 }
@@ -3123,7 +3201,7 @@ const inTeams = (me, envs, limits = {}) => {
   const answers = { people: [], "people/decided": [{ key: "me", name: "me", number: "1", state: "approved", you: true, ...(me.admin && { admin: true }) }],
     teams: [{ name: "blue", members: [{ key: "me", name: "me", role: "admin" }], limits }, { name: "red", members: [] }], environments: envs, jobs: [] };
   const page = vm.createContext({
-    state: { cluster: true, me, envs, jobs: [], polled: true }, rule: {}, setTimeout: () => 0, el: element, document: { title: "", activeElement: null,
+    state: { cluster: true, me, envs, jobs: [], polled: true }, rule: {}, setTimeout: () => 0, el: element, document: { title: "", activeElement: null, addEventListener() {},
       querySelector: sel => sel === "#bar nav" ? (nodes.nav ||= { hidden: null }) : beneath(nodes.app || {}).slice(1).find(e => e.className === "pages") || null }, history: { replaceState() {} }, location: { hash: "" }, localStorage: { getItem: () => null }, fail: () => {}, guarded: f => f,
     policySettings: () => {}, sharedSettings: () => {},
     button: (text, _, onclick, props = {}) => Object.assign(element("button", { textContent: text, ...props }), { onclick }),

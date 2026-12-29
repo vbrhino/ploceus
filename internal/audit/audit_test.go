@@ -519,3 +519,67 @@ func TestAnEntryThatCantBeTakenOutSaysSo(t *testing.T) {
 		t.Errorf("%v, %d counted", err, l.filled)
 	}
 }
+
+// longest is the longest choice of repositories that a team can make.
+func longest() string {
+	var all []string
+	for i := range 200 {
+		all = append(all, fmt.Sprintf("%s%d/%s%03d", strings.Repeat("o", 38), i%10, strings.Repeat("r", 97), i))
+	}
+	return strings.Join(all, ", ")
+}
+
+// Catches: a choice of repositories that is cut in the ring, in the output or where it is shown, so that no entry says
+// who was added at its end; and one that was refused, which anybody signed in can ask for, kept as long.
+func TestAChoiceIsKeptWhole(t *testing.T) {
+	installed(t)
+	var out strings.Builder
+	l := New(&out)
+	what := longest()
+	e := Entry{Who: "bea", Action: "catalog", Team: "blue", What: what}
+	key, err := l.Begin(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Outcome = "done"
+	l.End(key, e)
+	got, _, err := Read(admin(t))
+	if err != nil || len(got) != 1 || got[0].What != what || got[0].Shown().What != what || strings.Count(out.String(), what) != 2 {
+		t.Fatalf("%d entries, %v", len(got), err)
+	}
+	l.Refused(e)
+	got, _, err = Read(admin(t))
+	if err != nil || len(got) != 2 || len(got[0].What) > 60 || len(got[0].Shown().What) > 100 {
+		t.Errorf("refused: %d entries, %v", len(got), err)
+	}
+}
+
+// Catches: long entries that fill a ConfigMap over what the API server takes, after which nothing could be changed; also
+// after a start of the server, which finds the part half full.
+func TestLongEntriesMoveTheRingOn(t *testing.T) {
+	r := installed(t)
+	e := Entry{Who: "bea", Action: "catalog", What: longest()}
+	for range 2 { // two servers, one after the other
+		l := New(io.Discard)
+		for range 20 {
+			if _, err := l.Begin(e); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	all := 0
+	for i := range Ring {
+		o, _ := load(r.dir, Name(i))
+		held := 0
+		for key, line := range o.Data {
+			held += len(key) + len(line)
+		}
+		all += len(o.Data)
+		if held > roomy {
+			t.Errorf("%s holds %d bytes", Name(i), held)
+		}
+	}
+	if all != 40 || r.entries(0) < 20 || r.entries(1) == 0 {
+		t.Errorf("%d entries, %d in the first part", all, r.entries(0))
+	}
+}

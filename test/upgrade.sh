@@ -39,6 +39,9 @@ main() { # bash reads a function as a whole, so the checkout can replace this fi
   git checkout -q --detach "$1"; ./local/up.sh
   for ns in runs sleeps; do ./ploceus env create "$ns" --owner alice; ./ploceus deploy local/demo/demo-api -n "$ns"; app "$ns"; done
   ./ploceus policy set --delete-after 30d
+  # A team with a choice of repositories: an entry that the version before passes over.
+  kubectl -n ploceus-people create configmap team-chose --from-literal=catalog='ploceus-upgrade-test, ploceus-upgrade-other/shop' >/dev/null
+  kubectl -n ploceus-people label configmap team-chose ploceus.dev/people=team >/dev/null
   ./ploceus sleep -n sleeps
   for _ in $(seq 60); do [ -z "$(kubectl -n sleeps get pods -o name)" ] && break; sleep 1; done
   # A route that isn't there yet is not an interruption by the upgrade.
@@ -57,6 +60,7 @@ main() { # bash reads a function as a whole, so the checkout can replace this fi
   is "environments and policy are untouched, and the builder unless its settings changed" "$(diff "$tmp/before" "$tmp/after" | grep '^<' || true)" ""
   is "a running service answered all the time" "$(grep -c '^200$' "$tmp/answers" | sed 's/^[1-9][0-9]*$/yes/') $(grep -vc '^200$' "$tmp/answers" || true)" "yes 0"
   is "the policy still counts" "$(./ploceus policy | grep -c 30d)" 1
+  is "the choice of a team stays" "$(kubectl -n ploceus-people get configmap team-chose -o jsonpath='{.data.catalog}')" "ploceus-upgrade-test, ploceus-upgrade-other/shop"
   ./ploceus wake -n sleeps >/dev/null; kubectl -n sleeps rollout status sts/db --timeout=120s >/dev/null
   is "a sleeping environment wakes with its data" "$(kubectl -n sleeps exec db-0 -- cat /d/x)" kept
   is "an environment of before takes a deploy" "$(./ploceus deploy local/demo/demo-api -n runs >/dev/null 2>&1; echo $?)" 0

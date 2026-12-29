@@ -13,7 +13,7 @@ import (
 var rightMarks = map[people.Right]string{
 	people.RightEach: "each", people.RightCreate: "member", people.RightSee: "member", people.RightChange: "shared with them",
 	people.RightOwn: "owner", people.RightTimes: "team admin", people.RightPeople: "team admin", people.RightPeopleList: "team admin",
-	people.RightGlobal: "global admin",
+	people.RightCatalog: "team admin", people.RightGlobal: "global admin",
 }
 
 // Describe gives the routes and their answers as Markdown, for docs/api.md.

@@ -527,6 +527,9 @@ function drawTree(ns) {
 /* The menu under a button: the one of an environment, and the one at the name. A click elsewhere, the focus going out of
  * it and Escape close it; none of them takes the focus back, except Escape, which gives it to the button. */
 let menuButton = null, menuNode = null; // the button the menu stands under, to give the focus back to it
+// One listener for the whole page: one per menu is used up by a click inside it, and the menu then stands for good, with
+// the poll waiting while it does. No setTimeout to wait the click that opens a menu out: that button is in a .menuwrap too.
+document.addEventListener("click", e => { if (!e.target.closest(".menuwrap")) closeMenu(); });
 function closeMenu() {
   if (!menuNode) return;
   menuNode.remove();
@@ -547,7 +550,6 @@ function toggleMenu(at, ...items) {
   const left = e => { if (menuButton === at && e.relatedTarget && e.relatedTarget.closest(".menuwrap") !== at.closest(".menuwrap")) closeMenu(); };
   menuNode.addEventListener("focusout", left);
   at.onblur = left; // the button is no part of the menu; a property, since #more outlives its menus
-  setTimeout(() => document.addEventListener("click", e => { if (!e.target.closest(".menuwrap")) closeMenu(); }, { once: true }));
 }
 function environmentMenu(ns) {
   const info = state.envs.find(e => e.name === ns), asleep = state.view.workloads.some(w => w.asleep);
@@ -582,9 +584,9 @@ function detail(ns) {
     return;
   }
   detail.key = ns + "/" + node.key + "/" + state.tab + "/" + (node.job?.id || "") + "/" + (node.record?.at || "") + "/" + (node.deploy?.ended || "");
-  const w = node.w, env = node.key.startsWith("env/"), busy = node.job?.running || node.deploy?.state === "running", item = env && state.items.find(i => i.name === node.name);
+  const w = node.w, env = node.key.startsWith("env/"), busy = node.job?.running || node.deploy?.state === "running", item = env && state.items.find(i => i.name === node.name && takes(ns, i));
   const actions = !change ? [] : env ? [node.job?.running && !node.job.cancelled && button("Cancel", "", () => cancelDialog(ns, node.job)),
-      work && item && !item.blocker && takes(ns, item) && !state.noDeploys && button("Deploy again", "", () => deploySheet(ns, node.name, (node.record || node.deploy)?.ref), { disabled: !!busy }),
+      work && item && !item.blocker && !state.noDeploys && button("Deploy again", "", () => deploySheet(ns, node.name, (node.record || node.deploy)?.ref), { disabled: !!busy }),
       work && !state.noDeploys && (node.record || node.deploy) && button("Remove", "", () => destroyDialog(ns, node.name), { disabled: !!busy })]
     : work && w && ["Deployment", "StatefulSet"].includes(w.kind) ? [!w.asleep && !w.laptop && button("Restart", "", guarded(async () => { await act(ns, { action: "restart", workload: w.name }); await refresh(); }))] : [];
   const urls = (env ? node.children.map(c => c.w.url) : [w?.url]).filter(Boolean);
@@ -728,7 +730,8 @@ function organisationSays(o) {
   // With the date when it isn't today: a list can be days old while GitHub is away.
   const at = stamp => new Date(stamp).toLocaleString("en-GB", { ...(new Date(stamp).toDateString() !== new Date().toDateString() && { day: "numeric", month: "short" }), hour: "2-digit", minute: "2-digit" });
   const read = o.readAt ? `${o.repositories} ${o.repositories === 1 ? "repository" : "repositories"}, read at ${at(o.readAt)}` : "not read yet";
-  return `${o.name}: ${read}` + (o.problem ? `. ${o.problem}${o.nextAt ? "; asked again at " + at(o.nextAt) : ""}` : "");
+  const chose = o.teams ? ` (chosen by team ${o.teams.join(", ")})` : ""; // only a global admin hears it
+  return `${o.name}${chose}: ${read}` + (o.problem ? `. ${o.problem}${o.nextAt ? "; asked again at " + at(o.nextAt) : ""}` : "");
 }
 // The catalog of the server changes by itself: it is read again when it is looked at. A failure keeps what was there.
 function readAgain(then) {
@@ -748,7 +751,7 @@ function deploySheet(ns, preset, ref) {
   const target = el("select", {}, state.envs.filter(e => works(e.name)).map(e => el("option", { value: e.name, textContent: e.name, selected: e.name === ns })));
   // Why the list is empty however one searches, or nothing.
   const none = () => !teamOf(ns) ? `The server deploys only into environments of a team, which ${ns} isn't. On your own machine: ploceus deploy <folder> -n ${ns}`
-    : `No repository can be deployed here: the catalog has none ready for team ${teamOf(ns)}. A cluster admin names the teams of a repository in ploceus-catalog, or an organisation in the values of the chart, whose public repositories every team can deploy.`;
+    : `No repository can be deployed here: the catalog has none ready for team ${teamOf(ns)}. A cluster admin names the teams of a repository in ploceus-catalog, or an organisation in the values of the chart. An admin of the team can choose others on the page of the teams.`;
   const draw = () => {
     const ready = state.items.filter(i => !i.blocker && takes(ns, i)), hits = ready.filter(i => (i.name + " " + i.description).toLowerCase().includes(query));
     list.replaceChildren(...hits.map(i => repoRow(i, { onclick: () => choose(i), "aria-pressed": String(i.name === chosen?.name) })),
@@ -771,7 +774,9 @@ function deploySheet(ns, preset, ref) {
   };
   $("sheet").replaceChildren(el("form", { onsubmit: guarded(async () => {
     const to = target.value, name = chosen.name;
-    await act(to, { action: "deploy", repo: name, ref: branch.value });
+    // The address that the sheet showed: the server refuses when the name is another repository by now.
+    const repository = state.cluster && chosen.repository || undefined; // left out where there is none
+    await act(to, { action: "deploy", repo: name, ref: branch.value, repository });
     state.tab = "logs";
     closePanel();
     $("sheet").close();
@@ -996,6 +1001,39 @@ function limitsDialog(team) {
     },
   });
   formDialog(`Limits of team ${team}`, form);
+}
+
+/* The organisations and repositories that a team chose in place of those of the values. */
+function repositoriesDialog(team) {
+  const teamIn = teams => {
+    const found = teams?.find(t => t.name === team);
+    if (!found) throw new Error(`there is no team ${team}`);
+    return { chosen: found.repositories || [], standard: (found.standardRepositories || []).join(", "), problem: found.repositoriesProblem };
+  };
+  let now;
+  try { now = teamIn(state.teams); } catch (e) { return fail(e); }
+  const own = () => ({ ...(now.chosen.length && { repositories: now.chosen.join(", ") }), ...(now.problem && { unreadable: true }) });
+  const hint = () => now.standard ? `${now.standard}, the default` : "the default";
+  const fault = () => now.problem ? `Nothing from any organisation: ${now.problem}.` : "";
+  const broken = el("p", { className: "why", textContent: fault() });
+  const field = { name: "repositories", label: "Organisations and repositories", hint: hint(), empty: hint() };
+  const form = valueForm({ fields: [field], shown: own(), buttons: [closeButton()],
+    read: async () => {
+      now = teamIn(await api("teams"));
+      broken.textContent = fault();
+      return own();
+    },
+    about: [el("p", { className: "soft", textContent: `What the team can deploy from public repositories at GitHub: organisations, or organisation/repository, separated by commas. What is chosen replaces the default as a whole; empty is the default.` }),
+      el("p", { className: "soft", textContent: `Who deploys a repository can read its source, and its code runs as admin of the environment. Only public repositories come this way. Nothing that runs is touched; "Deploy again" brings the repository that has the name then.` }), broken],
+    save: async values => {
+      const repositories = values.repositories.split(/[\s,]+/).filter(Boolean);
+      await api("teams/" + encodeURIComponent(team), { action: "catalog", repositories, shown: now.chosen });
+      $("dialog").close();
+      readAgain(() => {});
+      await requests().catch(fail);
+    },
+  });
+  formDialog(`Repositories of team ${team}`, form);
 }
 
 /* The times of one environment, within the limits of its team. */
@@ -1278,7 +1316,7 @@ const panels = {
     };
     draw("");
     readAgain(() => draw(query));
-    const away = state.cluster && el("p", { className: "soft", textContent: `An admin lists these in the ConfigMap ploceus-catalog, or names an organisation in the values of the chart, whose public repositories every team can deploy.${state.noDeploys ? " " + deployAway(route().ns || "<namespace>") : ""}` });
+    const away = state.cluster && el("p", { className: "soft", textContent: `An admin lists these in the ConfigMap ploceus-catalog, or names an organisation in the values of the chart, whose public repositories every team can deploy unless its admin chose others.${state.noDeploys ? " " + deployAway(route().ns || "<namespace>") : ""}` });
     return [panelHead("Catalog"), away, state.cluster && organisations, searchBox("Search repos", draw), count, list].filter(Boolean);
   },
   local() {
@@ -1725,8 +1763,10 @@ function teamsPage() {
       outside.length > 0 && el("div", { className: "buttons" }, added,
         button("Add as member", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "member", person: p.key, login: p.name }); }), { "aria-label": "Add a member to " + t.name }),
         button("Add as admin", "", guarded(async () => { const p = chosen(added); await changeTeam(t.name, { action: "admin", person: p.key, login: p.name }); }), { "aria-label": "Add an admin to " + t.name })),
-      all && el("div", { className: "buttons" }, button("Limits", "", () => limitsDialog(t.name), { "aria-label": "Limits of " + t.name }),
-        button("Remove team", "", () => removalDialog(t.name), { className: "danger", "aria-label": "Remove team " + t.name }))];
+      el("div", { className: "buttons" },
+        button("Repositories", "", () => repositoriesDialog(t.name), { "aria-label": "Repositories of " + t.name }),
+        all && button("Limits", "", () => limitsDialog(t.name), { "aria-label": "Limits of " + t.name }),
+        all && button("Remove team", "", () => removalDialog(t.name), { className: "danger", "aria-label": "Remove team " + t.name }))];
   });
   drawEnvironments();
   return [listSays("", true), el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one: only that team sees it, and its owner, the team admins and who it is shared with change it." }),

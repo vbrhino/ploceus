@@ -1,5 +1,5 @@
 // Package catalog is the repositories that the server in the cluster lists: a ConfigMap that an admin writes, a key per
-// repository, and the public repositories of the organisations of the values.
+// repository, and the public repositories of the organisations of the values or of those that a team chose.
 package catalog
 
 import (

@@ -20,11 +20,16 @@ import (
 )
 
 const (
-	// Ring is the number of ConfigMaps, each of which holds up to size entries.
-	Ring      = 16
-	size      = 500
-	namespace = "ploceus-system"
-	maxAge    = 90 * 24 * time.Hour
+	// Ring is the number of ConfigMaps, each of which holds up to size entries, and fewer when they are long.
+	Ring = 16
+	size = 500
+	// roomy is how many bytes of keys and entries one of them takes: the API server refuses more than 1 MiB.
+	roomy = 768 << 10
+	// choiceSize holds the longest choice of repositories that a team can make, as a whole: nothing else says who was
+	// let in.
+	choiceSize = 32 << 10
+	namespace  = "ploceus-system"
+	maxAge     = 90 * 24 * time.Hour
 	// manyRefusals within an hour are written down one by one; what follows is only counted.
 	manyRefusals = 100
 	stamp        = "20060102T150405.000Z"
@@ -52,9 +57,22 @@ type Entry struct {
 // Shown is the entry as it is shown: one can have been written by hand, so one line each, and cut.
 func (e Entry) Shown() Entry {
 	for _, field := range []*string{&e.At, &e.Who, &e.Action, &e.Env, &e.Team, &e.What, &e.Detail, &e.Outcome} {
-		*field = kube.OneLine(*field, 100)
+		room := 100
+		if field == &e.What {
+			room = e.room(room)
+		}
+		*field = kube.OneLine(*field, room)
 	}
 	return e
+}
+
+// room is how much of What is kept. A choice of repositories stays whole, but not one that was refused: whoever is
+// signed in can ask for that, and would push the ring on.
+func (e Entry) room(otherwise int) int {
+	if e.Action == "catalog" && e.Outcome != "refused" {
+		return choiceSize
+	}
+	return otherwise
 }
 
 // Filter narrows what is read; what is left empty lets everything through.
@@ -82,6 +100,7 @@ type Log struct {
 	loaded  bool
 	current int // the ConfigMap that gets the next entry
 	filled  int // entries in it
+	held    int // and their bytes
 
 	refusals sync.Mutex
 	since    time.Time // of the hour that refused counts
@@ -188,6 +207,7 @@ func (l *Log) Drop(begun string, e Entry) error {
 	l.mu.Lock()
 	if l.current == at {
 		l.filled--
+		l.held -= length(key, clean(e, moment(key, now)))
 	}
 	l.mu.Unlock()
 	l.print(clean(e, moment(key, now)))
@@ -304,7 +324,8 @@ func (l *Log) open() (kube.Cluster, time.Time, error) {
 
 // add puts a new entry in the ring and says where. The lock is held to choose the place, not while the entry is written.
 func (l *Log) add(k kube.Cluster, now time.Time, key string, e Entry) (int, error) {
-	at, err := l.place(k, now)
+	n := length(key, e)
+	at, err := l.place(k, now, n)
 	if err != nil {
 		return 0, err
 	}
@@ -313,13 +334,21 @@ func (l *Log) add(k kube.Cluster, now time.Time, key string, e Entry) (int, erro
 		defer l.mu.Unlock()
 		if l.current == at && l.filled > 0 {
 			l.filled-- // or a missing ConfigMap would be passed over after many tries
+			l.held -= n
 		}
 		return 0, err
 	}
 	return at, nil
 }
 
-func (l *Log) place(k kube.Cluster, now time.Time) (int, error) {
+// length is what an entry takes of its ConfigMap.
+func length(key string, e Entry) int {
+	line, _ := json.Marshal(e) // only strings and a bool
+	return len(key) + len(line)
+}
+
+// place chooses the ConfigMap for an entry of n bytes.
+func (l *Log) place(k kube.Cluster, now time.Time, n int) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.loaded {
@@ -327,15 +356,16 @@ func (l *Log) place(k kube.Cluster, now time.Time) (int, error) {
 			return 0, err
 		}
 	}
-	if l.filled >= size {
+	if l.filled >= size || l.held+n > roomy {
 		next := (l.current + 1) % Ring
 		// Not a JSON patch of /data: a ConfigMap that was never used has none.
 		if err := patch(k, next, `{"data":null}`); err != nil {
 			return 0, err
 		}
-		l.current, l.filled = next, 0
+		l.current, l.filled, l.held = next, 0, 0
 	}
 	l.filled++
+	l.held += n
 	return l.current, nil
 }
 
@@ -354,6 +384,9 @@ func (l *Log) tidy(k kube.Cluster, now time.Time) error {
 	current, old := plan(ring, now)
 	if !l.loaded {
 		l.current, l.filled, l.loaded = current, len(ring[current].data), true
+		for key, line := range ring[current].data {
+			l.held += len(key) + len(line)
+		}
 	}
 	for _, i := range old {
 		// With the version that was read: an entry that came in since stays.
@@ -368,7 +401,7 @@ func (l *Log) tidy(k kube.Cluster, now time.Time) error {
 			return err
 		}
 		if i == l.current {
-			l.filled = 0
+			l.filled, l.held = 0, 0
 		}
 	}
 	return nil
@@ -484,7 +517,7 @@ func newKey(now time.Time) string {
 func clean(e Entry, now time.Time) Entry {
 	e.At = now.UTC().Format("2006-01-02T15:04:05.000Z")
 	e.Who, e.ID, e.Env, e.Team = kube.OneLine(e.Who, nameSize), kube.OneLine(e.ID, nameSize), kube.OneLine(e.Env, nameSize), kube.OneLine(e.Team, nameSize)
-	e.What, e.Detail = kube.OneLine(e.What, 60), kube.OneLine(e.Detail, 100)
+	e.What, e.Detail = kube.OneLine(e.What, e.room(60)), kube.OneLine(e.Detail, 100)
 	return e
 }
 

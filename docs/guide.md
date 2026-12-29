@@ -471,7 +471,7 @@ On the page of the server, global admins and team admins read it on the page "Lo
 | In the log | Not in the log |
 |---|---|
 | when, the name, the action, the environment, the [team](#teams) | secrets, variables, output, why something failed |
-| the repository, workload or Job that the action is about, the person who asked or was decided about, the new limits of a team, the new times of an environment, or the new policy | what can't happen on the server: wrong input, an environment that isn't there, what needs a laptop |
+| the repository, workload or Job that the action is about, the person who asked or was decided about, the new limits of a team, the [repositories that a team chose](#the-choice-of-a-team), whole, the new times of an environment, or the new policy | what can't happen on the server: wrong input, an environment that isn't there, what needs a laptop |
 | `asked`, `done`, `refused` or `failed` | what is done with a key of your own: `deploy`, `kubectl`, the other commands. The audit log of Kubernetes covers that |
 | | what the commands of a repository do in a deploy from the server |
 | | what the janitor and the waker do by themselves |
@@ -490,7 +490,7 @@ On the page of the server, global admins and team admins read it on the page "Lo
 - An entry has no team when there is none: about an environment from before, a first request, somebody who picked no team, somebody who is approved, who can be in several, and the entry that counts refusals.
 - The name is the one somebody signed in with. An entry that says `(not checked)` holds a name that nobody checked, on the page too.
 - When the log can't be written, the server changes nothing and says why. An entry that stays on `asked` is a change that the server didn't see the end of, or didn't start because the log gave no answer in time. So does a change whose write to the cluster got no answer within 30 seconds: the page reads "the cluster didn't answer in time; the change may have arrived, so look before you ask again".
-- It outlives the environment. It keeps at least the last 7500 entries, unless they are old: once a day, a part of the log whose newest entry is older than 90 days is emptied.
+- It outlives the environment. It keeps at least the last 7500 entries, unless they are old or long: a part of the log is also full at 768 KiB, which is about 27 of the longest choices of repositories. A refused choice is cut short; `ploceus audit` writes a long one behind the outcome. Entries go when they are old: once a day, a part of the log whose newest entry is older than 90 days is emptied.
 - After 100 refused changes within an hour, one entry counts the rest.
 - A change that is refused for too many requests at once is `failed`, and takes one entry an hour for each person: further ones within the hour aren't kept.
 - One person has at most 20 changes in progress that the log records. One more reads "you have 20 changes in progress, the most at once; try again when one has ended": nothing is changed, the log gets no entry, and the output of the server gets a line, counted like those below. On your own machine there is no such limit.
@@ -647,6 +647,7 @@ A team is a list of people with a role each: `member` or `admin`. A person can b
 | Gives, changes and takes the roles of who is in the team | Adds somebody to a team, and [lets somebody in by name](#let-somebody-in-by-name) |
 | [Says when its environments sleep and are deleted](#other-times), within the limits, and keeps one where no limit on time is set | Sets the limits on [environments](#the-number-of-environments), [on memory](#limit-on-memory) and [on time](#limits-on-time), and [the policy](#other-times) |
 | Lists who waits for the team and who has a role in it | Blocks, unblocks, makes and removes teams |
+| [Chooses the repositories](#the-choice-of-a-team) of the team | |
 | | [Appoints and removes global admins](#global-admins) |
 
 | To | On the page |
@@ -655,7 +656,8 @@ A team is a list of people with a role each: `member` or `admin`. A person can b
 | Put somebody in it | a global admin: choose them, "Add as member" or "Add as admin" |
 | Change a role | a global admin or an admin of the team: "Make admin", "Make member" |
 | Take somebody out | a global admin or an admin of the team: "Remove", which asks first. Their environments in that team are [cleaned up](#cleaned-up-by-itself) |
-| Remove the team | a global admin: "Remove team". Refused while it has environments, also one that is being deleted |
+| Choose its repositories | a global admin or an admin of the team: "Repositories", see [the choice of a team](#the-choice-of-a-team) |
+| Remove the team | a global admin: "Remove team". Refused while it has environments, also one that is being deleted. Its choice of repositories goes with it |
 
 Each person in a team is listed with the number of their account, so two names that look alike can be told apart.
 
@@ -758,6 +760,7 @@ On the server, in an environment of a person and a team:
 | [Clean it up](#clean-up-an-environment) and open it | no | no | yes | yes | nobody |
 | Never sleep or delete it, undo that, and say when it sleeps and is deleted | no | no | no | yes, within [the limits](#limits-on-time) | nobody |
 | [Give it](#give-an-environment-to-somebody) to somebody | no | no | no | no | nobody |
+| [Choose the repositories](#the-choice-of-a-team) of the team | no | no | no | yes | nobody |
 
 - The owner is the person on its label, and only while they have a role in its team.
 - Somebody without a role in the team sees nothing of it: the page and the API answer as for one that isn't there.
@@ -768,7 +771,7 @@ On the server, in an environment of a person and a team:
 - The page shows only the buttons that you may use. Lists leave out what you may not see.
 - The [audit log](#one-address-for-a-team) on the page is for global admins and team admins, the latter of their teams only.
 - A right that ends counts from the next request, also for a change that waits its turn. In an environment of somebody else, nothing that began ends when a right goes: a deploy that runs, or a Job that waits, goes on. See [who may have left something](#who-may-have-left-something).
-- Which repositories can be deployed into an environment goes by its team, as [the catalog](#repositories-for-the-server) names them.
+- Which repositories can be deployed into an environment goes by its team, as [the catalog](#repositories-for-the-server) names them and as [the team chose](#the-choice-of-a-team).
 - On your own machine there are no rights: the page does what your credentials can.
 
 #### In Kubernetes
@@ -944,7 +947,7 @@ The name that is shown is `preferred_username` in the ID token, up to the first 
 
 ## Repositories for the server
 
-The server has no checkouts. Its catalog is the ConfigMap `ploceus-catalog` in `ploceus-system`, a key per repository, together with the [public repositories of the organisations](#repositories-of-organisations) that the values of the chart name. The ConfigMap is what a cluster admin edits with `kubectl -n ploceus-system edit configmap ploceus-catalog`:
+The server has no checkouts. Its catalog is the ConfigMap `ploceus-catalog` in `ploceus-system`, a key per repository, together with the [public repositories of the organisations](#repositories-of-organisations) that the values of the chart name, or that [a team chose](#the-choice-of-a-team). The ConfigMap is what a cluster admin edits with `kubectl -n ploceus-system edit configmap ploceus-catalog`:
 
 ```yaml
 data:
@@ -1001,7 +1004,7 @@ A server that wants a certain user name with it gets a second file, `--from-lite
 
 ### Repositories of organisations
 
-The values of the chart name up to 10 organisations at github.com. The server lists their public repositories by itself, without a key, and every team with an environment can deploy them. A repository needs no entry, and there is nothing to make in the cluster:
+The values of the chart name up to 10 organisations at github.com. The server lists their public repositories by itself, without a key, and every team with an environment can deploy them, unless its admin [chose others](#the-choice-of-a-team). A repository needs no entry, and there is nothing to make in the cluster:
 
 ```yaml
 catalog: {organisations: [example, other]}
@@ -1014,14 +1017,34 @@ catalog: {organisations: [example, other]}
 | Listed | every public repository of the organisation that isn't archived or disabled, also one without `ploceus.yaml`: its deploy then fails. A personal account is no organisation. Of more than 1000 only the first 1000 |
 | The branch | the default branch of the repository |
 | The name | lowercase, with `.` and `_` as `-`. One that doesn't fit the rule for names (at most 40) can't be deployed: list it in `ploceus-catalog` under a name of your own |
-| The same name twice | in two organisations or in one (`my.app` beside `my-app`): neither can be deployed until a cluster admin lists one in `ploceus-catalog` under another name. When one of the two goes away, "Deploy again" brings the other: the sheet shows the address |
-| An entry of `ploceus-catalog` | wins. One with the same address takes the repository out of the organisation's list, so its `teams` hold. One with the same name hides the repository from everybody but global admins. While an entry has no address that can be read (a typing error in it, or no `https://`), no repository of an organisation is offered |
+| The same name twice | among what one team gets, from two organisations or from one (`my.app` beside `my-app`): that team can deploy neither until a cluster admin lists one in `ploceus-catalog` under another name, or an admin of the team chooses only one. Other teams aren't touched. When one of the two goes away, or the team chooses another, "Deploy again" brings the other one: the sheet shows the address |
+| An entry of `ploceus-catalog` | wins. One with the same address takes the repository out of the organisation's list, so its `teams` hold. One with the same name hides it from the teams that the entry names, which get the entry instead; an entry that names no team, or can't be read, hides it from every team. A global admin sees why. While an entry has no address that can be read (a typing error in it, or no `https://`), no repository of an organisation is offered |
 | How old | a list is read again after 10 minutes at the earliest, later for big organisations. The page says when each list was read, and why one couldn't be |
 | Private | never. No key is used, so GitHub itself refuses what turned private after it was listed |
 
-Without a key GitHub answers 60 questions an hour for an address. The server asks at most 40, one for each 100 repositories, and none while GitHub says that 20 or fewer are left; the rest is for the lookup of accounts. Ten organisations of a thousand repositories therefore take hours to read. After a start of the server, the repositories of organisations appear when each of them has answered once; until then a deploy of one is refused with why, and entries of `ploceus-catalog` work.
+Without a key GitHub answers 60 questions an hour for an address. The server asks at most 40, one for each 100 repositories, and none while GitHub says that 20 or fewer are left; the rest is for the lookup of accounts. Ten organisations of a thousand repositories therefore take hours to read. After a start of the server, a team gets the repositories of its organisations when each of them has answered once; until then a deploy of one is refused with why. Other teams aren't held up, and entries of `ploceus-catalog` work.
 
-**Rename an organisation in the values first.** At GitHub its old name is free for anybody, and their code would then be offered in your catalog.
+**Rename an organisation in the values first.** At GitHub its old name is free for anybody, and their code would then be offered in your catalog. The same holds for the choice of a team.
+
+#### The choice of a team
+
+A team follows the organisations of the values until its admin, or a global admin, chooses others with "Repositories" on the page of [the teams](#teams): organisations, or single repositories as `organisation/repository`, such as `example, other/shop`. Public repositories only, read without a key, as those of the values.
+
+| Team blue chose | Values | Blue gets |
+|---|---|---|
+| nothing | `example` | all of `example` |
+| `other` | `example` | all of `other`, nothing of `example` |
+| `example/shop` | `example` | `shop` alone |
+| `example/gone` | any | nothing; the Catalog panel says that `example` has no public `gone`, or that its list was cut off at 1000 |
+| `example, other`, both with `shop` | any | neither `shop`; `example, other/web` solves it |
+
+- A choice replaces the default as a whole: a default that is added later doesn't reach the team. The dialog shows the default. Empty is the default again.
+- At most 10 organisations and 200 repositories. `example` beside `example/shop` is refused.
+- Entries of `ploceus-catalog` that name the team stay, whatever it chose. An entry there still decides about its repository for every team, also one that chose it.
+- An organisation that leaves the values stays for a team that chose it by name.
+- It is the entry `catalog` of the ConfigMap `team-<name>`: `example, other/shop`. One that can't be read, or that a later version wrote in a form this one doesn't know, gives the team nothing from any organisation, not the default. The dialog under "Repositories" says so, and saving anew repairs it.
+- It touches nothing that runs. A team that goes from `example` to `other`, both with a `shop`, gets the other one at its next "Deploy again".
+- A new name is asked at GitHub within 15 seconds, within the limit above. Saving doesn't ask whether it is there.
 
 The catalog on your own machine, and the MCP server, go by their own files and don't have these.
 

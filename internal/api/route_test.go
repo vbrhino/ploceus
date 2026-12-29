@@ -180,6 +180,7 @@ func TestEveryActionOfThePageIsAccepted(t *testing.T) {
 	sent := []string{`{"action":"create","owner":"alice"}`, `{"action":"create","team":"blue"}`, `{"action":"restart","workload":"demo-api"}`, `{"action":"delete","confirm":"alpha"}`,
 		`{"action":"destroy","repo":"shop","confirm":"shop"}`, `{"action":"deploy","repo":"shop","ref":"main"}`,
 		`{"action":"deploy","repo":"shop","ref":""}`, `{"action":"deploy","repo":"shop"}`,
+		`{"action":"deploy","repo":"shop","repository":"http://git.example/shop"}`, `{"action":"catalog","repositories":[],"shown":["example"]}`,
 		// What the forms of the page send, with every field that they can fill in.
 		`{"action":"limit","environments":1,"memoryGi":4,"sleepAfter":"8h","deleteAfter":"1d","shown":{"unreadable":true}}`,
 		`{"action":"limit","noLimit":["environments"],"shown":{"fromValues":["memoryGi"],"noLimit":["sleepAfter"],"why":"x"}}`,
@@ -201,8 +202,12 @@ func TestEveryActionOfThePageIsAccepted(t *testing.T) {
 			name, _, _ := strings.Cut(field, ":")
 			switch name = strings.TrimSpace(name); {
 			case strings.HasPrefix(name, "..."):
+			case name == "shown" && m[1] == "catalog":
+				body += `,"shown":[]`
 			case name == "shown": // what a form was filled with is an object
 				body += `,"shown":{}`
+			case name == "repositories":
+				body += `,"repositories":["x"]`
 			default:
 				body += `,"` + name + `":"x"`
 			}

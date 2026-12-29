@@ -103,7 +103,17 @@ When the janitor can't read one of the two, it does nothing. It reads both and t
 
 ## The catalog of the organisations
 
-A loop of the server looks every 15 seconds which organisation of `ploceus-defaults` (`catalog-organisations`) is due: one that was never read first, else the one whose last read or try is longest ago. A list stands for 10 minutes, or 90 seconds for each question of the last full round when that is longer. A list takes the place of the one before only when all its pages came.
+A loop of the server looks every 15 seconds which organisation is due, among those of `ploceus-defaults` (`catalog-organisations`) and those that teams chose (the entry `catalog` of `team-<name>`), each once:
+
+| Turn | |
+|---|---|
+| First | one that was never asked, of the values before those of teams |
+| Then | the one whose last read or try is longest ago |
+| After a new one of a team | a due one of the values, so that new choices can't keep the default from being read |
+
+A list stands for 10 minutes, or 90 seconds for each question of the last full round when that is longer. Where teams chose others, a list of the values stands as long as half of the limit allows. A list takes the place of the one before only when all its pages came. One that nobody names any more is forgotten.
+
+What a team gets is worked out at each question: the entries of `ploceus-catalog` that name it, and its choice or the default. Names are judged among those, so the same name can be two repositories for two teams. A deploy takes the entry that the team of the environment gets; the page sends the address it showed, and the server refuses another one.
 
 | Limit | Value |
 |---|---|
@@ -136,7 +146,7 @@ On the local cluster the address is open while [local/address.yaml](../local/add
 
 ## The audit log
 
-The server writes an entry before a change and writes it again with the outcome, and without the first write nothing changes. Each call that writes or tidies the log ends after 30 seconds: a first write without an answer counts as none, though its entry can stand there on `asked`. One person has at most 20 such changes in progress: one more gets no entry and changes nothing, so that what one person asks at once can't move the ring on. The entries are keys in a ring of sixteen ConfigMaps in `ploceus-system`, 500 in each, and the next one is emptied when the current one is full. A ConfigMap whose newest entry is older than 90 days is emptied too. Each entry also goes to the output of the server.
+The server writes an entry before a change and writes it again with the outcome, and without the first write nothing changes. Each call that writes or tidies the log ends after 30 seconds: a first write without an answer counts as none, though its entry can stand there on `asked`. One person has at most 20 such changes in progress: one more gets no entry and changes nothing, so that what one person asks at once can't move the ring on. The entries are keys in a ring of sixteen ConfigMaps in `ploceus-system`, 500 in each, or fewer when they pass 768 KiB, and the next one is emptied when the current one is full. A choice of repositories stands in its entry as a whole, up to 32 KiB, unless it was refused. A ConfigMap whose newest entry is older than 90 days is emptied too. Each entry also goes to the output of the server.
 
 The page reads the ring in one call for everybody who asks at that moment. The server lets each entry through by the right of who asks, then filters and cuts, so an answer never tells how many entries it leaves out for want of a right.
 

@@ -5,6 +5,7 @@ package people
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -21,8 +22,8 @@ const (
 	TeamAdmin = "admin"
 )
 
-// The actions on a team: to make, to remove and to limit one is up to global admins, the rest also to an admin of the team. Those
-// that give a role are named after it.
+// The actions on a team: to make, to remove and to limit one is up to global admins, the rest also to an admin of the
+// team. Those that give a role are named after it.
 const (
 	Make       = "make"
 	MakeAdmin  = TeamAdmin
@@ -30,6 +31,7 @@ const (
 	Drop       = "drop"
 	Remove     = "remove"
 	Limit      = "limit"
+	Catalog    = "catalog"
 )
 
 // All is no name of a new team: in the teams of an entry of the catalog it means every team.
@@ -54,6 +56,7 @@ type Team struct {
 	Roles   map[string]string // by key, Member or TeamAdmin; only of who is approved
 	Blocked map[string]string // the roles of who is blocked, which count again after an unblock
 	Limits  Limits
+	Choice  Choice
 	entries map[string]string // as the object holds them, also those that count for nothing
 	version string
 }
@@ -86,6 +89,16 @@ func (d *Directory) addTeam(o object) {
 	}
 	// Also beside limits that can't be read: else saving those anew would take away what was chosen here.
 	t.Limits.NoLimit = noneOf(o.Data[noLimitEntry], t.Limits)
+	if raw, is := o.Data[catalogEntry]; is {
+		t.Choice, err = readChoice(raw)
+		if name == All {
+			t.Choice, err = Choice{Unreadable: true}, errors.New(`a team that is called "all" can't choose`)
+		}
+		if t.Choice.Unreadable {
+			// Not in unread either: who may deploy what says nothing about who is in the team.
+			d.Problems = append(d.Problems, fmt.Sprintf("configmap %s%s in %s: its repositories can't be read, so it gets nothing from any organisation: %v", teamPrefix, name, Namespace, err))
+		}
+	}
 	d.Teams[name] = t
 }
 
@@ -192,10 +205,11 @@ func (d Directory) leave(key, but string) []Write {
 
 // TeamChange is what an admin does with a team. Key and Login are of the person it is about, as the admin saw them,
 // By the key of the admin, and Issuer the provider that signs in now. A removal is about no person, and nor are limits:
-// Limits are those to set, Shown those that the admin saw.
+// Limits are those to set, Shown those that the admin saw. Repositories and ShownRepositories are the same of a choice.
 type TeamChange struct {
 	Action, Team, Key, Login, By, Issuer string
 	Limits, Shown                        Limits
+	Repositories, ShownRepositories      []string
 	environments                         []string // of the team, read inside the lock: see usedBy
 	going                                bool     // every one of them is being deleted
 }
@@ -209,10 +223,30 @@ func (d Directory) mayChange(c TeamChange, t Team) error {
 		if !May(a, RightGlobal, Spot{}) {
 			return Denial(OnlyAdmins)
 		}
+	case c.Action == Catalog: // about the team, not about a person
+		if !May(a, RightCatalog, Spot{Team: c.Team}) {
+			return NoRight(OnlyAdminsOrTeam)
+		}
 	case !May(a, RightPeople, Spot{Team: c.Team}):
 		return NoRight(OnlyAdminsOrTeam)
 	case !May(a, RightGlobal, Spot{}) && !t.Has(c.Key):
 		return NoPerson(NotThere(c.Team))
+	}
+	return nil
+}
+
+// nameFor says why the action can't be about a team of this name.
+func nameFor(c TeamChange, exists bool) error {
+	switch {
+	case !TeamName(c.Team):
+		return Denial(fmt.Sprintf("%q: %s", c.Team, TeamNameRule))
+	// Only here: a team of that name that is there is read, changed and removed like any other.
+	case c.Action == Make && c.Team == All:
+		return Denial(`no new team is called "` + All + `": in the catalog that means every team`)
+	case c.Action == Make && exists:
+		return Denial("there is a team " + c.Team + " already")
+	case c.Action != Make && !exists:
+		return Denial("there is no team " + c.Team)
 	}
 	return nil
 }
@@ -223,20 +257,16 @@ func planTeam(d Directory, c TeamChange, now time.Time) ([]Write, error) {
 	if err := d.mayChange(c, t); err != nil {
 		return nil, err
 	}
+	if err := nameFor(c, exists); err != nil {
+		return nil, err
+	}
 	switch {
-	case !TeamName(c.Team):
-		return nil, Denial(fmt.Sprintf("%q: %s", c.Team, TeamNameRule))
-	// Only here: a team of that name that is there is read, changed and removed like any other.
-	case c.Action == Make && c.Team == All:
-		return nil, Denial(`no new team is called "` + All + `": in the catalog that means every team`)
-	case c.Action == Make && exists:
-		return nil, Denial("there is a team " + c.Team + " already")
-	case c.Action != Make && !exists:
-		return nil, Denial("there is no team " + c.Team)
 	case c.Action == Remove:
 		return removeTeam(c, t)
 	case c.Action == Limit:
 		return limitTeam(c, t, now)
+	case c.Action == Catalog:
+		return chooseTeam(c, t)
 	case c.Action == Make && len(c.environments) > 0:
 		// Only a team that was lost leaves these: with one admin in it again, their owners would be out of it.
 		return nil, Denial(fmt.Sprintf("team %s was lost, but open environments still belong to it: %s; "+

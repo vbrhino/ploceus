@@ -20,7 +20,7 @@ import (
 func organised(t *testing.T, organisations string, repos map[string][]string) (s *Service, data map[string]string, read func(), calls func() string) {
 	calls = world(t, `*"get -o json configmap ploceus-catalog"*) cat "$PLOCEUS_HOME/catalog";;`,
 		`*"get -o json configmap ploceus-defaults"*) if [ -e "$PLOCEUS_HOME/broken" ]; then echo 'MARK: gone' >&2; exit 1; fi; cat "$PLOCEUS_HOME/defaults";;`,
-		`*"create -f -"*) cat > /dev/null;;`,
+		`*"create -f -"*) cat >> "$PLOCEUS_HOME/made";;`,
 		`*"get -o json configmap ploceus-deploys"*) echo '{"metadata":{"resourceVersion":"1"}}';;`,
 		`*"--dry-run=server"*) printf 2030-01-01T00:00:00Z;;`)
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +42,13 @@ func organised(t *testing.T, organisations string, repos map[string][]string) (s
 	put(t, "job", "")
 	s = signed(&Service{Audit: &notes{}, Organisations: &catalog.Organisations{}})
 	s.People = &people.Cache{Load: func() (people.Directory, error) { return everybody(), nil }}
-	return s, data, func() { s.Organisations.Step(context.Background(), data) }, calls
+	return s, data, func() {
+		d, err := s.People.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Organisations.Step(context.Background(), data, d.Choices())
+	}, calls
 }
 
 // valued writes ploceus-defaults.
@@ -102,20 +108,23 @@ func TestAnEntryKeepsItsTeamsFromTheOrganisation(t *testing.T) {
 
 // Catches: a member who can tell from the list or a refusal that an entry which isn't theirs has the name.
 func TestAHiddenEntryStaysHidden(t *testing.T) {
-	answers := map[bool]string{}
-	for _, held := range []bool{true, false} {
-		repos := []string{"other"}
-		if held {
-			repos = append(repos, "shop")
+	for _, organisation := range [][]string{{"other"}, {"other", "shop"}} {
+		answers := map[bool]string{}
+		for _, hidden := range []bool{true, false} {
+			s, _, read, _ := organised(t, "example", map[string][]string{"example": organisation})
+			if hidden {
+				listing(t, map[string]string{"shop": "teams: [secret]"})
+			}
+			read()
+			code, said := deploys(s, "owner", "alpha", "shop")
+			if code == http.StatusOK {
+				said = "a job"
+			}
+			answers[hidden] = names(t, s, "owner") + " " + http.StatusText(code) + " " + said
 		}
-		s, _, read, _ := organised(t, "example", map[string][]string{"example": repos})
-		listing(t, map[string]string{"shop": "teams: [secret]"})
-		read()
-		code, said := deploys(s, "owner", "alpha", "shop")
-		answers[held] = names(t, s, "owner") + " " + http.StatusText(code) + " " + said
-	}
-	if answers[true] != answers[false] || !strings.Contains(answers[true], "Not Found") {
-		t.Error(answers)
+		if answers[true] != answers[false] || strings.Contains(answers[true], "Not Found") != (len(organisation) == 1) {
+			t.Error(organisation, answers)
+		}
 	}
 }
 

@@ -141,6 +141,8 @@ func changes(t *testing.T) (map[string]change, func() string) {
 		switch r.Action {
 		case "create":
 			body = `{"action":"create","team":"blue"}`
+		case "catalog":
+			body = `{"action":"catalog","repositories":["example"]}`
 		case "limit":
 			body = `{"action":"limit","environments":2}`
 		case "times":
@@ -342,6 +344,9 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 				want.What, want.Detail = "environments: 2", ""
 			}
 		}
+		if action == people.Catalog {
+			want.What, want.Detail = "example", ""
+		}
 		if c.path == "/api/shared" {
 			want.Env, want.What = "", "shared infra newest"
 		}
@@ -428,12 +433,16 @@ func TestAnEntryHoldsOnlyWhatIsTagged(t *testing.T) {
 			rows = append(rows, r)
 		}
 	}
-	chosen := []string{"owner", "repo", "workload", "ref", "job", "login", "team", "person", "sleepAfter", "deleteAfter", "warning", "version"}
+	chosen := []string{"owner", "repo", "workload", "ref", "job", "login", "team", "person", "sleepAfter", "deleteAfter", "warning", "version", "repositories"}
 	var seen []string
 	for _, r := range rows {
 		body := `{"action":"` + r.Action + `"`
 		for name := range fields(r.in) {
-			if name != "environments" && name != "memoryGi" && name != "shown" && name != "noLimit" { // no text
+			switch name {
+			case "environments", "memoryGi", "shown", "noLimit": // no text
+			case "repositories":
+				body += `,"repositories":["mark-repositories"]`
+			default:
 				body += `,"` + name + `":"mark-` + name + `"`
 			}
 		}

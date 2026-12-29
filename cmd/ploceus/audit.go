@@ -46,8 +46,13 @@ func showAudit(out, problems io.Writer, ns, person, since string) error {
 		if !e.Checked && e.Who != "" {
 			who += " (not checked)"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", at.Local().Format(time.DateTime), who,
-			show(e.Action), show(e.Env), show(e.Team), show(e.What), show(e.Detail), show(e.Outcome))
+		// A long choice of repositories would widen its column in every line: whole behind the last one, which has none.
+		what, whole := kube.OneLine(e.What, 60), ""
+		if what != e.What {
+			whole = "\t" + e.What
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s%s\n", at.Local().Format(time.DateTime), who,
+			show(e.Action), show(e.Env), show(e.Team), show(what), show(e.Detail), show(e.Outcome), whole)
 	}
 	if unreadable == 1 {
 		fmt.Fprintln(problems, "1 entry can't be read")

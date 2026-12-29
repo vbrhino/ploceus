@@ -52,7 +52,7 @@ func TestEveryRowPassesAllowed(t *testing.T) {
 			}
 			body += "}"
 		}
-		if r.Path == "/api/policy" && r.Method == http.MethodPost {
+		if r.Path == "/api/policy" && r.Method == http.MethodPost || r.Action == people.Catalog {
 			body = bodyOf(r)
 		}
 		ns := ""

@@ -30,7 +30,7 @@ rights rights     20 turn
 rights leaving    12 turn
 server giving     3  turn
 server machine    7  beside
-jobs   jobs       40 turn
+jobs   jobs       46 turn
 jobs   openid      5 alone
 jobs   switching   6 alone
 apps   room        5 alone
@@ -2694,12 +2694,12 @@ null" 180
 
   # The public repositories of an organisation of the values, at the Git server in place of github.com. "listed" is
   # public; "locked" is listed as public and asks for a key, as one that turned private.
-  local org=e2e-$R listed=listed-$R locked=locked-$R own=org-$R was mays member
+  local org=e2e-$R org2=e2e-own-$R listed=listed-$R locked=locked-$R own=org-$R was mays member leads lead
   mkdir -p "$d/$listed"
   printf 'deploy:\n  - kubectl create configmap from-org --dry-run=client -o yaml | kubectl apply -f -\n' > "$d/$listed/ploceus.yaml"
   repo "$listed" "$listed"
   cp "$d/bundles/$listed.bundle" "$d/bundles/$locked.bundle"; echo nobody-has-this > "$d/bundles/$locked.token"
-  echo "$listed $locked" > "$d/bundles/$org.org"
+  echo "$listed $locked" > "$d/bundles/$org.org"; echo "$listed $locked" > "$d/bundles/$org2.org" # a second one, for a team
   kubectl delete ns "$gns" >/dev/null; gitserver "$gns" "$image" "$d/bundles"
   $P people add "may-$R" --id "96$R" --issuer http://login.ploceus.localhost:18088 --yes >/dev/null || bad "people add"
   member=$(begin "$base"); mays=$(redeem "$base" "$member" "$(approved "$member" "may-$R:96$R")" | jq -r .session)
@@ -2721,13 +2721,29 @@ configmap/from-org" 300
   member_does "{\"action\":\"deploy\",\"repo\":\"$locked\"}" >/dev/null
   until_is "one that is listed as public and asks for a key fails, and says what to do" \
     "ns=$own ended $locked | grep -c '^true .*private or gone; a private one needs an entry in ploceus-catalog with a credential'" 1 180
+  # The team chooses one repository of another organisation in place of the default. Its admin is no global one.
+  $P people add "boss-$R" --id "97$R" --issuer http://login.ploceus.localhost:18088 --yes >/dev/null || bad "people add"
+  lead=$(begin "$base"); leads=$(redeem "$base" "$lead" "$(approved "$lead" "boss-$R:97$R")" | jq -r .session)
+  got -o /dev/null -H 'X-Ploceus: 1' -d "{\"action\":\"admin\",\"person\":\"${leads%%.*}\",\"login\":\"boss-$R\"}" "$base/api/teams/e2e-jobs-$R"
+  # chooses <session> <repositories as JSON> <shown as JSON>
+  chooses() { curl -s -o "$d/reply" -w '%{http_code}' -H "Authorization: Bearer $1" -H 'X-Ploceus: 1' -d "{\"action\":\"catalog\",\"repositories\":$2,\"shown\":$3}" "$base/api/teams/e2e-jobs-$R"; }
+  from_either() { by_member "$base/api/catalog" | jq -r --arg a "/$org/" --arg b "/$org2/" '[.[]|.repository|select(contains($a) or contains($b))|sub("^http://[^/]*";"")]|join(";")'; }
+  is "a member can't choose the repositories of their team, its admin can" "$(chooses "$mays" "[\"$org2/$listed\"]" '[]') $(chooses "$leads" "[\"$org2/$listed\"]" '[]')" "403 200"
+  until_is "the member sees that one repository and nothing of the default" from_either "/$org2/$listed" 90
+  kubectl -n "$own" delete cm from-org >/dev/null
+  is "and deploys it" "$(member_does "{\"action\":\"deploy\",\"repo\":\"$listed\",\"repository\":\"http://git.$gns:8080/$org2/$listed\"}")" 200
+  until_is "which is applied" "kubectl -n $own get cm from-org -o name" configmap/from-org 300
+  is "the choice is in the audit log" "$($P audit --since 1h | grep -c "boss-$R  *catalog  .*e2e-jobs-$R .*$org2/$listed .*done\$")" 1
+  chooses "$leads" '[]' "[\"$org2/$listed\"]" >/dev/null
+  until_is "without a choice the team follows the default again" from_either "/$org/$listed;/$org/$locked" 60
+
   values_back; trap - EXIT
   until_is "out of the values it leaves the catalog" from_org "" 60
   is "what runs of it goes on, and it can't be deployed any more" \
     "$(kubectl -n "$own" get cm from-org -o name) $(member_does "{\"action\":\"deploy\",\"repo\":\"$listed\"}")" "configmap/from-org 404"
   member_does "{\"action\":\"destroy\",\"repo\":\"$listed\",\"confirm\":\"$listed\"}" >/dev/null
   until_is "and it is removed" "kubectl -n $own get cm from-org --ignore-not-found -o name | wc -l | tr -d ' '" 0 180
-  $P env delete "$own" --yes >/dev/null; kubectl -n ploceus-people delete configmap "person-${mays%%.*}" >/dev/null
+  $P env delete "$own" --yes >/dev/null; kubectl -n ploceus-people delete configmap "person-${mays%%.*}" "person-${leads%%.*}" >/dev/null
 
   # Last, as they fill the queue of the server: no other group uses it.
   for i in 1 2 3 4; do ns=$other start_of "wait$i-$R" >/dev/null; done

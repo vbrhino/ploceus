@@ -24,6 +24,7 @@ const (
 	RightTimes                   // decide when it sleeps and is deleted, and whether it is kept
 	RightPeople                  // decide about the people of a team
 	RightPeopleList              // see who is let in
+	RightCatalog                 // choose the repositories of a team
 	RightGlobal                  // what is up to global admins
 )
 
@@ -58,7 +59,7 @@ func May(a Actor, right Right, at Spot) bool {
 		return a.Key != ""
 	case right == RightCreate:
 		return role != ""
-	case right == RightPeople:
+	case right == RightPeople, right == RightCatalog:
 		return role == TeamAdmin
 	case right == RightPeopleList:
 		return slices.Contains(slices.Collect(maps.Values(a.Roles)), TeamAdmin)

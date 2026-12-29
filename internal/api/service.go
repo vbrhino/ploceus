@@ -40,7 +40,7 @@ type Service struct {
 	Cluster func() (address, authority string, err error)
 	// Limit is the longest that one call of a change may take; zero, as on a laptop, is no limit.
 	Limit time.Duration
-	// Organisations is what the server knows of the organisations of the values; nil on a laptop.
+	// Organisations is what the server knows of the organisations of the values and of the teams; nil on a laptop.
 	Organisations *catalog.Organisations
 	signIns       signIns
 	picks         atomic.Int32
@@ -111,6 +111,7 @@ func (s *Service) Routes() []Route {
 		route(teamed(people.RightPeople, people.MakeMember, "Make somebody a member of a team; a team admin only who is in it"), s.changeTeam(people.MakeMember)),
 		route(teamed(people.RightPeople, people.Drop, "Take somebody out of a team; a team admin only who is in it"), s.changeTeam(people.Drop)),
 		route(teamed(people.RightGlobal, people.Remove, "Remove a team that has no environments"), s.removeTeam),
+		choiceInput(route(teamed(people.RightCatalog, people.Catalog, "Choose the organisations and repositories of a team, in place of those of the values of the chart; an empty list takes the choice away. 409 when the own choice isn't what the list showed"), s.chooseRepositories)),
 		limitsInput(route(teamed(people.RightGlobal, people.Limit, "Set the limits of a team, all of them at once: what is left out follows the standard of the values of the chart, and has no limit where there is none; noLimit takes one off whatever the standard. 409 when what holds isn't what the list showed"), s.limitTeam)),
 		route(get(people.RightGlobal, "/api/policy", "The policy: when an environment without times of its own sleeps and is deleted"), s.policy),
 		route(get(people.RightGlobal, "/api/policy/deletions", "The environments that would be deleted within 72 hours if these three values were the policy from now on"), s.policyDeletions),
@@ -280,6 +281,8 @@ type inDeploy struct {
 	inEnvironment
 	Repo string `json:"repo" audit:"what"`
 	Ref  string `json:"ref,omitempty" audit:"detail"`
+	// Repository is the address that the page showed; without it the name alone says which one.
+	Repository string `json:"repository,omitempty" doc:"on the server: the address that the catalog showed; 409 when the name is another repository now"`
 }
 
 type inDestroy struct {
