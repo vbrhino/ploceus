@@ -132,13 +132,30 @@ func (s *Service) organisations(ctx context.Context, _ None) ([]Organisation, er
 		}
 		for _, team := range o.Teams {
 			if missing := o.Missing[team]; missing != nil && theirs(team) {
-				said = append(said, fmt.Sprintf("team %s chose %s, of which there is no public repository in this list", team, strings.Join(missing, ", ")))
+				said = append(said, notHere(team, missing))
 			}
 		}
 		one.Problem = strings.Join(said, ". ")
 		list = append(list, one)
 	}
 	return list, nil
+}
+
+// notHere is what a team chose that this list has no public repository of, with what to do about it.
+func notHere(team string, names []string) string {
+	are := "which isn't a public repository of this list"
+	if len(names) > 1 {
+		are = "which aren't public repositories of this list"
+	}
+	return fmt.Sprintf("team %s chose %s, %s; an admin of the team corrects it with %q on the page of the teams", team, and(names), are, "Repositories")
+}
+
+// and names them as words say them: "a", "a and b", "a, b and c".
+func and(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // knownOrganisations is all of them, the same for everybody who hears of some.

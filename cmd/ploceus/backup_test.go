@@ -88,3 +88,32 @@ func TestBackupIsForClusterAdmins(t *testing.T) {
 		t.Errorf("%v %q", err, out.String())
 	}
 }
+
+// Catches: the command not wired, --give not passed on, or a restore without a file or without the rights.
+func TestRestore(t *testing.T) {
+	backupCluster(t, "none", noPolicy)
+	file := filepath.Join(t.TempDir(), "backup.yaml")
+	text := "backup: {list: 6f0c, made: \"2026-12-29T10:00:00Z\", version: 1}\n" +
+		"people: [{name: alice, number: \"1\", provider: https://github.com, state: approved}]\n# end of the backup\n"
+	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := dispatch([]string{"restore", file, "--give", "nobody"}, &out); err == nil || !strings.Contains(err.Error(), `--give "nobody"`) {
+		t.Error(err)
+	}
+	for _, row := range []struct {
+		says string
+		args []string
+	}{{"needs the file", nil}, {"no such file", []string{file + "x"}}} {
+		if err := dispatch(append([]string{"restore"}, row.args...), &out); err == nil || !strings.Contains(err.Error(), row.says) {
+			t.Error(row.says, err)
+		}
+	}
+	if err := os.Remove(filepath.Join(os.Getenv("PLOCEUS_HOME"), "admin.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := dispatch([]string{"restore", file}, &out); err == nil || !strings.Contains(err.Error(), "a restore is for cluster admins") {
+		t.Error(err)
+	}
+}

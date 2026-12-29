@@ -84,6 +84,11 @@ func (e Entry) Problem() error {
 	if err := fetch.CheckAddress(e.Repository, e.Insecure); err != nil {
 		return err
 	}
+	// An address of a server alone is one that git can use, but it names no repository: such an entry holds every
+	// organisation back without saying anything of itself.
+	if _, ok := e.addressKey(); !ok {
+		return errors.New("the address of the repository names a server but no repository")
+	}
 	if e.Branch != "" {
 		if err := fetch.CheckRef(e.Branch); err != nil {
 			return err

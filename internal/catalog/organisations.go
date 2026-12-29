@@ -669,7 +669,7 @@ func Same(a, b string) bool {
 	return ok && too && one == other
 }
 
-// address is that of an entry, also of one that can't be read.
+// addressKey is that of an entry, also of one that can't be read.
 func (e Entry) addressKey() (string, bool) { return same(cmp.Or(e.Repository, e.address)) }
 
 // Held says why the organisations give nothing whatever GitHub answered; empty when nothing does.

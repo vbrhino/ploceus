@@ -35,7 +35,7 @@ type Organisation struct {
 	ReadAt       string `json:"readAt,omitempty" doc:"when that list was read"`
 	Problem      string `json:"problem,omitempty"`
 	NextAt       string `json:"nextAt,omitempty" doc:"when it is asked again"`
-	// Who else than a global admin doesn't hear which team chose what.
+	// Only a global admin hears which team chose what.
 	Teams []string `json:"teams,omitempty" doc:"for a global admin: the teams that chose it, or repositories of it"`
 }
 

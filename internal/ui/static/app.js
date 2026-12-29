@@ -1013,8 +1013,9 @@ function repositoriesDialog(team) {
   let now;
   try { now = teamIn(state.teams); } catch (e) { return fail(e); }
   const own = () => ({ ...(now.chosen.length && { repositories: now.chosen.join(", ") }), ...(now.problem && { unreadable: true }) });
-  const hint = () => now.standard ? `${now.standard}, the default` : "the default";
-  const fault = () => now.problem ? `Nothing from any organisation: ${now.problem}.` : "";
+  const hint = () => now.standard ? `${now.standard}, the default` : "none: the values name no organisation, or can't be read";
+  // The server says the whole of what is wrong and what to do; the dialog only makes it a sentence of its own.
+  const fault = () => now.problem ? now.problem[0].toUpperCase() + now.problem.slice(1) + "." : "";
   const broken = el("p", { className: "why", textContent: fault() });
   const field = { name: "repositories", label: "Organisations and repositories", hint: hint(), empty: hint() };
   const form = valueForm({ fields: [field], shown: own(), buttons: [closeButton()],
@@ -1297,11 +1298,15 @@ function showPanel(name) {
 const panelHead = title => el("div", { className: "top" }, el("h1", { textContent: title }), button("", "close", closePanel, { className: "round", "aria-label": "Close" }));
 const panels = {
   catalog() {
-    const list = el("div", { className: "list" }), count = el("p", { className: "soft" }), organisations = el("div", {});
+    const list = el("div", { className: "list" }), count = el("p", { className: "soft" }), organisations = el("div", { className: "orgs" });
     let query = "";
     const draw = q => {
       query = q;
-      if (state.cluster) organisations.replaceChildren(...(state.organisations || []).map(o => el("p", { className: "soft", textContent: organisationSays(o) })));
+      if (state.cluster) {
+        const some = (state.organisations || []).map(o => el("p", { className: "soft", textContent: organisationSays(o) }));
+        organisations.hidden = !some.length; // nothing where there is no organisation to say of
+        organisations.replaceChildren(...some);
+      }
       const hits = state.items.filter(i => (i.name + " " + i.description + " " + i.needs.join(" ")).toLowerCase().includes(q));
       count.textContent = `${hits.length} of ${state.items.length} repositories` + (state.cluster ? "" : `, ${hits.filter(i => !i.blocker).length} ready to deploy`);
       list.replaceChildren(...hits.map(i => {

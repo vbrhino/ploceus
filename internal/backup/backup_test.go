@@ -26,6 +26,7 @@ type cluster struct {
 	people                    []any // the ConfigMaps of ploceus-people
 	catalog, policy, defaults data  // nil: there is no such ConfigMap
 	noUID                     bool
+	environments              []any // the namespaces of the environments
 }
 
 func object(name, kind string, d data) any {
@@ -91,6 +92,7 @@ func fake(t *testing.T, c cluster, failing string) (calls func() string) {
 		}
 	}
 	write("people", map[string]any{"items": c.people})
+	write("namespaces", map[string]any{"items": append([]any{}, c.environments...)})
 	meta := data{"name": people.Namespace, "uid": "6f0c-list"}
 	if c.noUID {
 		delete(meta, "uid")
@@ -108,6 +110,9 @@ func fake(t *testing.T, c cluster, failing string) (calls func() string) {
 	script := "#!/bin/sh\ncd '" + dir + "'\necho \"$*\" >> calls\n" + fail + `case "$*" in
   *ploceus-clock*) printf 2026-12-29T10:00:00Z;;
   *"json namespace ploceus-people"*) cat namespace;;
+  *"json namespaces "*) cat namespaces;;
+  *" create -f -"*|*" patch configmap "*) cat >/dev/null;;
+  *" delete --raw "*) echo "Error from server (NotFound)" >&2; exit 1;;
   *"json configmaps "*) cat people;;
   *"json configmap "*) for last; do :; done; cat "$last" 2>/dev/null || { echo "Error from server (NotFound)" >&2; exit 1; };;
   *) echo "not faked: $*" >&2; exit 1;;

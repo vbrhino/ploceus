@@ -168,6 +168,34 @@ func TestAChoiceIsOfOneTeam(t *testing.T) {
 	}
 }
 
+// Catches: a choice of what the list has no public repository of that says one text for one name and several for more,
+// or that never says where to put the choice right.
+func TestAChoiceOfWhatIsNotInTheList(t *testing.T) {
+	const right = `; an admin of the team corrects it with "Repositories" on the page of the teams`
+	for name, c := range map[string]struct {
+		chose, want string
+	}{
+		"one":   {"example/gone", `team blue chose gone, which isn't a public repository of this list` + right},
+		"two":   {"example/gone example/away", "team blue chose gone and away, which aren't public repositories of this list" + right},
+		"three": {"example/gone example/away example/off", "team blue chose gone, away and off, which aren't public repositories of this list" + right},
+	} {
+		s, _, _ := choosing(t, threeShops, map[string]people.Choice{"blue": {Repositories: strings.Fields(c.chose)}})
+		var list []Organisation
+		if err := json.Unmarshal(as(s, "member", "GET", "/api/catalog/organisations", "").Body.Bytes(), &list); err != nil {
+			t.Fatal(name, err)
+		}
+		said := []string{}
+		for _, o := range list {
+			if o.Name == "example" {
+				said = append(said, o.Problem)
+			}
+		}
+		if len(said) != 1 || said[0] != c.want {
+			t.Errorf("%s: %q, want %q", name, said, c.want)
+		}
+	}
+}
+
 // Catches: the environment of one team that gets the repository of that name of another team, also for a global admin,
 // and a page of before that deploys another repository than the one it showed.
 func TestTheNameIsThatOfTheTeamOfTheEnvironment(t *testing.T) {

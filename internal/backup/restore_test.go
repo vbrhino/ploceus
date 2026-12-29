@@ -1,0 +1,241 @@
+package backup
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/vbrhino/ploceus/internal/kube"
+)
+
+func firstFile(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/v1.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// changed is the file of version 1 with one piece replaced.
+func changed(t *testing.T, old, with string) string {
+	t.Helper()
+	text := firstFile(t)
+	if !strings.Contains(text, old) {
+		t.Fatal("not in the file:", old)
+	}
+	return strings.Replace(text, old, with, 1)
+}
+
+// Catches: a file that is cut off and read all the same.
+func TestACutOffFileIsRefused(t *testing.T) {
+	lines := strings.SplitAfter(firstFile(t), "\n")
+	for n := range len(lines) - 2 { // the last is empty, the one before it the last line
+		if _, err := parse([]byte(strings.Join(lines[:n], ""))); err == nil || !strings.Contains(err.Error(), "no last line") {
+			t.Error(n, err)
+		}
+	}
+	if _, err := parse([]byte("---\n" + firstFile(t) + "\n\n")); err != nil {
+		t.Error(err)
+	}
+}
+
+// Catches: a file that is read in part, or that makes somebody else of a person.
+func TestRefusedAsAWhole(t *testing.T) {
+	for says, text := range map[string]string{
+		"more than one":     changed(t, "catalog:\n", "---\ncatalog:\n"),
+		"one YAML document": changed(t, foot, "...\npeople: []\n"+foot),
+		"can't be read: ya": changed(t, "catalog:\n", "a: [\ncatalog:\n"),
+		"already set":       changed(t, "  version: 1\n", "  version: 1\n  version: 1\n"),
+		"newer Ploceus":     changed(t, "  version: 1\n", "  version: 2\n  surprise: yes\n"),
+		"no version":        changed(t, "  version: 1\n", "  version: 0\n"),
+		"no list":           changed(t, "  list: 6f0c-list\n", "  list: \"\"\n"),
+		"no head":           changed(t, "backup:\n", "packup:\n"),
+		"in it twice":       changed(t, `  number: "1005"`, `  number: "1001"`),
+		"is written":        changed(t, "  provider: https://github.com\n", "  provider: https://GitHub.com/\n"),
+		"not the number":    changed(t, `  number: "1005"`, `  number: ""`),
+		"lowercase letters": changed(t, "  green: {}\n", "  Green: {}\n"),
+		"limits of team":    changed(t, "environments: 5\n", "environments: -1\n"),
+		"doesn't have":      changed(t, "    blue: admin\n", "    red: admin\n"),
+		"can't be read":     changed(t, "- admin: true\n", "- admin: often\n"),
+		"larger than":       strings.Repeat("#", mostBytes) + "\n" + foot,
+	} {
+		if _, err := parse([]byte(text)); err == nil || !strings.Contains(err.Error(), says) {
+			t.Error(says, err)
+		}
+	}
+}
+
+// Catches: a field, state or role that isn't known and is passed over in silence, or read as one that is.
+func TestWhatIsntKnownIsNamed(t *testing.T) {
+	for name, row := range map[string]struct {
+		old, with, named    string
+		doubtPerson, doubts bool
+	}{
+		"at the top":        {"backup:\n", "extra: 1\nbackup:\n", `the file: the field "extra"`, false, false},
+		"in the head":       {"  version: 1\n", "  version: 1\n  by: x\n", `backup: the field "by"`, false, false},
+		"of a person":       {"- admin: true\n", "- admin: true\n  until: x\n", `person 1 of the file: the field "until"`, true, false},
+		"by another case":   {"- admin: true\n", "- Admin: true\n", `the field "Admin"`, true, false},
+		"of a team":         {"    repositories:", "    only: x\n    repositories:", `team blue: the field "only"`, false, true},
+		"of limits":         {"      environments: 5\n", "      environments: 5\n      cpus: 1\n", `the limits of team blue: the field "cpus"`, false, true},
+		"a state":           {"  state: approved\n", "  state: asleep\n", `the state "asleep"`, false, false},
+		"a role":            {"    blue: admin\n", "    blue: owner\n", `the role "owner"`, false, false},
+		"nothing is amiss":  {"  version: 1\n", "  version: 1\n  missing: [x]\n", "", false, false},
+		"a doubt of no one": {"  green: {}\n", "  green: {}\n  red: {}\n", "", false, false},
+	} {
+		f, err := parse([]byte(changed(t, row.old, row.with)))
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		r, unknown := f.putting(true, nil)
+		if said := strings.Join(unknown, "; "); row.named == "" && said != "" || !strings.Contains(said, row.named) {
+			t.Error(name, said)
+		}
+		if (r.People[0].Doubt != "") != row.doubtPerson || r.Teams["blue"].Doubt != row.doubts {
+			t.Error(name, r.People[0].Doubt, r.Teams["blue"].Doubt)
+		}
+		if name == "by another case" && r.People[0].Admin {
+			t.Error("read as admin")
+		}
+		if name == "a role" && len(r.People[0].Teams) != 0 {
+			t.Error(r.People[0].Teams)
+		}
+	}
+}
+
+func restore(t *testing.T, c cluster, text string, yes bool, give ...string) (out string, writes int, err error) {
+	t.Helper()
+	calls := fake(t, c, "")
+	var said strings.Builder
+	err = Restore(&said, kube.Cluster{}, []byte(text), give, yes)
+	for _, call := range strings.Split(calls(), "\n") {
+		if strings.Contains(call, " create -f -") && !strings.Contains(call, "--dry-run") || strings.Contains(call, " patch configmap ") {
+			writes++
+		}
+	}
+	return said.String(), writes, err
+}
+
+// Catches: a write without --yes or beside a refusal, and an output that doesn't say what would happen.
+func TestRestore(t *testing.T) {
+	// The file is of the list 6f0c-list, as the fake is. Its catalog and times are here.
+	full := everything()
+	empty := cluster{catalog: full.catalog, policy: full.policy}
+	out, writes, err := restore(t, empty, firstFile(t), false)
+	for _, part := range []string{"made on 2026-12-29T10:00:00Z, 0 days ago, and is of this list", "people of https://github.com in the file: 3",
+		"blocked again:\n  bob, number 1002 at https://github.com: blocked; not given: the roles of the file: member of blue",
+		"only with --give:\n  alice, number 1001 at https://github.com; here: not on the list; the file: let in, admin of blue, global admin"} {
+		if !strings.Contains(out, part) {
+			t.Error(part, out)
+		}
+	}
+	if err == nil || !strings.Contains(err.Error(), "repeat with --yes") || writes != 0 || strings.Contains(out, "gets in") {
+		t.Error(err, writes, out)
+	}
+	out, writes, err = restore(t, empty, firstFile(t), true)
+	if err != nil || writes != 1 || !strings.HasSuffix(out, "put back\n") {
+		t.Error(err, writes, out)
+	}
+	if out, writes, err = restore(t, empty, firstFile(t), true, "alice"); err == nil || writes != 0 || !strings.Contains(err.Error(), "give the number") {
+		t.Error(err, writes, out)
+	}
+	if out, writes, err = restore(t, empty, firstFile(t), true, "1002"); err == nil || writes != 0 || !strings.Contains(out, "refused:\n  --give bob") {
+		t.Error(err, writes, out)
+	}
+	// Another list.
+	other := changed(t, "  list: 6f0c-list\n", "  list: gone\n")
+	out, writes, err = restore(t, cluster{}, other, true)
+	for _, part := range []string{"of another list", "isn't known to this file and gets in again", "gets in:\n  alice, number 1001 at https://github.com: let in, admin of blue, global admin",
+		"teams made anew:\n  blue\n  green", "the time sleep-after: 4h in the file", "the catalog entry shop"} {
+		if !strings.Contains(out, part) {
+			t.Error(part, out)
+		}
+	}
+	if err != nil || writes == 0 {
+		t.Error(err, writes, out)
+	}
+}
+
+// Catches: a restore that has nothing left and says nothing of it, or ends badly.
+func TestEverythingIsHere(t *testing.T) {
+	out, writes, err := restore(t, everything(), firstFile(t), true)
+	if err != nil || writes != 0 || !strings.HasSuffix(out, "everything of the file is here\n") {
+		t.Error(err, writes, out)
+	}
+}
+
+// Catches: an output without what stays, what needs --give or what is cleaned up.
+func TestWhatStaysAndWhatIsCleanedUp(t *testing.T) {
+	c := everything()
+	text := changed(t, "    blue: admin\n", "    blue: member\n")
+	out, writes, err := restore(t, c, text, true)
+	if err != nil || writes != 0 || !strings.Contains(out, "stays as it is here:\n  alice, number 1001 at https://github.com: approved here, with more than the file has: admin of blue") {
+		t.Error(err, writes, out)
+	}
+	text = changed(t, "    blue: admin\n", "    blue: admin\n    green: member\n")
+	out, writes, err = restore(t, c, text, true)
+	if err != nil || writes != 0 || !strings.HasSuffix(out, "nothing to write: what the file has more needs --give\n") {
+		t.Error(err, writes, out)
+	}
+	// bob waits here and has an environment; the file blocks them.
+	c = everything()
+	c.people[1] = person("1002", "bob", "waiting", nil)
+	c.environments = []any{map[string]any{"metadata": map[string]any{"name": "mine",
+		"labels": data{"ploceus.dev/env": "true", "ploceus.dev/team": "blue", "ploceus.dev/person": key("1002")}}}}
+	out, _, err = restore(t, c, firstFile(t), false)
+	if !strings.Contains(out, "will be cleaned up:\n  mine of bob") {
+		t.Error(err, out)
+	}
+}
+
+// Catches: a right that is cut off a long line, or hidden behind a long name.
+func TestNothingOfTheRightsIsCut(t *testing.T) {
+	name := strings.Repeat("n", 500)
+	teams, in := "", ""
+	for i := range 8 {
+		team := fmt.Sprintf("t%d-%s", i, strings.Repeat("x", 37))
+		teams, in = teams+"  "+team+": {}\n", in+"    "+team+": admin\n"
+	}
+	text := "backup: {list: gone, made: \"2026-12-29T10:00:00Z\", version: 1}\npeople:\n- admin: true\n  name: " + name +
+		"\n  number: \"7\"\n  provider: https://github.com\n  state: approved\n  teams:\n" + in + "teams:\n" + teams + foot
+	out, _, err := restore(t, cluster{}, text, false)
+	if !strings.Contains(out, "number 7 at https://github.com: let in, admin of t0-") || !strings.Contains(out, "admin of t7-"+strings.Repeat("x", 37)+", global admin\n") || strings.Contains(out, name) {
+		t.Error(err, out)
+	}
+}
+
+// Catches: repositories that are dropped without a word; and "everything is here" beside what differs.
+func TestWhatIsNotTakenIsSaid(t *testing.T) {
+	out, _, err := restore(t, cluster{}, changed(t, "example, other/shop", "not a choice!"), false)
+	if !strings.Contains(out, "team blue: its repositories can't be read") {
+		t.Error(err, out)
+	}
+	out, _, err = restore(t, cluster{}, changed(t, "    repositories:", "    only: x\n    repositories:"), false)
+	if !strings.Contains(out, "team blue: its repositories aren't taken") {
+		t.Error(err, out)
+	}
+	out, _, err = restore(t, cluster{}, changed(t, "  green: {}\n", "  all: {repositories: example}\n  green: {}\n"), false)
+	if !strings.Contains(out, "team all: its repositories aren't taken, as a team of that name can't choose") {
+		t.Error(err, out)
+	}
+	c := everything()
+	c.catalog = data{}
+	out, writes, err := restore(t, c, firstFile(t), true)
+	if err != nil || writes != 0 || !strings.HasSuffix(out, "everything of the file is here, but for what is named above\n") {
+		t.Error(err, writes, out)
+	}
+}
+
+// Catches: control characters of the file in the terminal.
+func TestNoControlCharacters(t *testing.T) {
+	text := changed(t, "  name: alice\n", "  name: \"al\\e[31mice\\nroot\"\n")
+	text = strings.Replace(text, "  version: 1\n", "  version: 1\n  missing: [\"a\\e[2Jb\"]\n  \"x\\ey\": 1\n", 1)
+	out, _, _ := restore(t, cluster{}, text, false)
+	if strings.Contains(out, "\x1b") || strings.Contains(out, "\nroot") || !strings.Contains(out, "al[31mice root, number 1001") {
+		t.Errorf("%q", out)
+	}
+	if _, _, err := restore(t, cluster{}, text, false, "\x1b[31m"); err == nil || strings.Contains(err.Error(), "\x1b") {
+		t.Errorf("%v", err)
+	}
+}

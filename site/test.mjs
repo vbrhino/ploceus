@@ -358,6 +358,15 @@ state.items = [];
   assert(said.includes(`example: 42 repositories, read at ${clock("2030-01-01T12:05:00Z")}`), said.join("|"));
   assert(said.includes(`other: not read yet. GitHub answers with status 500; asked again at ${clock("2030-01-01T12:20:00Z")}`), said.join("|"));
   assert(said.includes("tool") && !said.includes("shop"), "the search: " + said.join("|"));
+  // Catches: the organisations of the panel that stand without room, or that are there while they have nothing to say.
+  const orgs = panel.flatMap(e => beneath(e)).filter(e => e.className === "orgs");
+  assert.equal(orgs.length, 1, said.join("|"));
+  assert(!orgs[0].hidden, "there is something of the organisations to read");
+  state.organisations = [];
+  search("to");
+  assert(orgs[0].hidden, "nothing where there is no organisation");
+  state.organisations = organisations;
+  search("to");
   asked.length = 0, made = [];
   answers.catalog = [{ ...shop }, { ...tool }];
   model.deploySheet("sam-dev", "shop");
@@ -2733,6 +2742,16 @@ picked["post teams/blue"] = {};
 await sp.save(sp.nodes.dialog);
 assert(sp.sent.filter(t => t.includes('"catalog"')).at(-1).endsWith('"shown":["third"]}'), sp.sent.join("\n"));
 assert.equal(reread.length, 1);
+// Catches: the dialog of the choice that says again what the text of the server says, and one that promises a default
+// the values name none of.
+const choiceFault = { people: [], "people/decided": [], teams: [{ name: "blue", repositoriesProblem: "its choice of repositories can't be read, so it gets nothing from any organisation; choose them anew" }], catalog: [], "catalog/organisations": [] };
+sp = settingsPage(choiceFault);
+await sp.page.requests();
+sp.page.repositoriesDialog("blue");
+const faultText = sp.read(sp.nodes.dialog);
+assert(faultText.includes("Its choice of repositories can't be read, so it gets nothing from any organisation; choose them anew."), faultText);
+assert(!faultText.includes("Nothing from any organisation"), faultText);
+assert.equal(sp.field(sp.nodes.dialog, "repositories").placeholder, "none: the values name no organisation, or can't be read");
 const owning = own => ({ name: "a", may: ["times"], times: { own, policy: { sleepAfter: "8h", deleteAfter: "7d" } } });
 const kept_ = { environments: [owning({ sleepAfter: "4h" })], "post environments/a": () => { kept_.environments = [owning({ sleepAfter: "2h" })]; return {}; } };
 sp = settingsPage(kept_);

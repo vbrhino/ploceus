@@ -28,6 +28,9 @@ type KeptTeam struct {
 	Repositories string  `json:"repositories,omitempty"`
 }
 
+// unreadableChoice stands in a file for a choice that can't be read: no reader takes it, so it gives nothing.
+const unreadableChoice = "?"
+
 // The keys that this version writes. Any other one can be a decision of a later version, so it is named.
 var (
 	personKeys = []string{"issuer", "subject", "login", "state", "asked", "decided", "by", "team", "sessions"}
@@ -104,8 +107,9 @@ func (t Team) kept(object string) (team KeptTeam, missing []string) {
 		team.Limits = &limits
 	}
 	if raw, is := t.entries[catalogEntry]; is {
-		// An unreadable one is left out: it may hold anything.
+		// An unreadable one may hold anything, so not its text: but not nothing, which is the default of the values.
 		if t.Choice.Unreadable {
+			team.Repositories = unreadableChoice
 			cannot("its %s can't be read", catalogEntry)
 		} else {
 			team.Repositories = raw

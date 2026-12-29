@@ -46,6 +46,8 @@ type cluster struct {
 	Persons       map[string]string // of those in Used: the key of the person
 	Shut          []string          // those of them that are closed
 	Values        map[string]string // what the values of the chart give; nil: there is no such object
+	// Every environment, by name: the key of its person and its team.
+	Environments map[string][2]string
 }
 
 // The test binary is the fake: linked as kubectl, helm or docker.
@@ -228,7 +230,16 @@ func fakeKubectl(dir string, args []string) int {
 		return 0
 	}
 	if strings.HasSuffix(all, " get -o json namespaces -l "+kube.EnvLabel+"=true") {
-		fmt.Print(`{"items":[]}`)
+		c := load(dir)
+		if c.Broken == "namespaces" {
+			return refuse("InternalError", "no namespaces")
+		}
+		items := []any{}
+		for _, name := range slices.Sorted(maps.Keys(c.Environments)) {
+			labels := map[string]string{kube.EnvLabel: "true", kube.PersonLabel: c.Environments[name][0], kube.TeamLabel: c.Environments[name][1]}
+			items = append(items, map[string]any{"metadata": map[string]any{"name": name, "labels": labels}})
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"items": items})
 		return 0
 	}
 	if team, is := strings.CutPrefix(all, " get -o json namespaces -l "+kube.TeamLabel+"="); is {

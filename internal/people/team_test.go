@@ -602,7 +602,7 @@ func TestATeamIsNotMadeOverOpenEnvironments(t *testing.T) {
 		if (err == nil) != c.made || (state().Writes == 1) != c.made {
 			t.Error(name, err, state().Writes)
 		}
-		if name == "of another" && !strings.Contains(err.Error(), "open environments still belong to it: alpha; making it anew would clean them up") {
+		if name == "of another" && (!strings.Contains(err.Error(), "open environments still belong to it: alpha; making it anew would clean them up") || !strings.Contains(err.Error(), "put it back with: ploceus restore")) {
 			t.Error(err)
 		}
 	}

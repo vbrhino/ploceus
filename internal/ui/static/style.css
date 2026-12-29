@@ -70,7 +70,7 @@ input::placeholder{color:var(--soft)}
 #app{grid-area:2/1;min-width:0;min-height:0}
 #scrim{grid-area:2/1;z-index:3;background:rgba(8,6,3,.6);opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s}.panel #scrim{opacity:1;visibility:visible}
 #drawer{grid-area:2/1;z-index:4;justify-self:end;width:min(600px,100%);min-height:0;overflow:auto;overscroll-behavior:contain;padding:22px 24px 40px;background:var(--ground);border-left:1px solid var(--line);outline:0;transform:translateX(100%);visibility:hidden;transition:transform .22s ease-out,visibility .22s}
-.panel #drawer{transform:none;visibility:visible;transition:transform .22s ease-out}#drawer .top{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}#drawer .search+p{margin-top:12px}#drawer :is(p,pre,.ports,.switch)+h2{margin-top:24px}
+.panel #drawer{transform:none;visibility:visible;transition:transform .22s ease-out}#drawer .top{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}#drawer .search+p{margin-top:12px}#drawer .orgs{margin:12px 0}#drawer :is(p,pre,.ports,.switch)+h2{margin-top:24px}
 .round{width:38px;padding:0}
 .list{display:grid;gap:8px;margin-top:14px}
 .item b{unicode-bidi:isolate}

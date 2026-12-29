@@ -479,7 +479,8 @@ func TestOneThatComesTwiceIsOne(t *testing.T) {
 }
 
 // Catches: a typing error in an entry of ploceus-catalog that gives its repository to every team, also one that leaves no
-// address to go by, and organisations that stay away after it is corrected, or without any to hold back.
+// address to go by, or one that names a server without a repository, and organisations that stay away after it is
+// corrected, or without any to hold back.
 func TestAnEntryThatCanNotBeReadStillWins(t *testing.T) {
 	g := fakeGitHub(t)
 	g.repos["a"] = []map[string]any{public("a", "shop")}
@@ -496,6 +497,8 @@ func TestAnEntryThatCanNotBeReadStillWins(t *testing.T) {
 		"repository: [" + address + "]\nteams: [blue]",
 		"repo: " + address + "\nteams: [blue]",
 		"repository: github.com\nteams: [blue]",
+		"repository: https://github.com\nteams: [blue]",
+		"repository: https://git.example/\nteams: [blue]",
 		"teams: [blue]",
 	} {
 		own := []Entry{read("shop-of-blue", text)}
@@ -503,6 +506,10 @@ func TestAnEntryThatCanNotBeReadStillWins(t *testing.T) {
 		err := unread.Of("")
 		if len(got) != 1 || err == nil || err.Error() != held || Held(own, data, nil) != held {
 			t.Errorf("%q: %v, %q", text, err, given(got, g.url))
+		}
+		// Whoever is told that the organisations are held back also sees what in the entry is wrong.
+		if problem := own[0].Problem(); problem == nil {
+			t.Errorf("%q: the entry itself says nothing", text)
 		}
 		if got, unread := new(Organisations).With(own, g.values(""), nil); len(got) != 1 || unread.Of("") != nil {
 			t.Errorf("%q without an organisation: %v", text, err)

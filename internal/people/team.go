@@ -270,8 +270,8 @@ func planTeam(d Directory, c TeamChange, now time.Time) ([]Write, error) {
 	case c.Action == Make && len(c.environments) > 0:
 		// Only a team that was lost leaves these: with one admin in it again, their owners would be out of it.
 		return nil, Denial(fmt.Sprintf("team %s was lost, but open environments still belong to it: %s; "+
-			"making it anew would clean them up. Clean them up first, or ask a cluster admin to restore configmap team-%s in %s",
-			c.Team, strings.Join(c.environments, ", "), c.Team, Namespace))
+			"making it anew would clean them up. Clean them up first, or ask a cluster admin to put it back with: ploceus restore",
+			c.Team, strings.Join(c.environments, ", ")))
 	}
 	p, known := d.People[c.Key]
 	switch {

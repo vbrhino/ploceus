@@ -24,7 +24,7 @@ apps   registry    9 beside
 apps   fetch       6 first
 people people     46 turn
 people flood       1 alone
-people backup      3 alone
+people backup      9 alone
 people teams      38 turn
 server operate    51 turn
 rights rights     20 turn
@@ -1821,7 +1821,47 @@ backup() {
     "$(diff <(grep -v '^  made: ' "$first") <(grep -v '^  made: ' "$again") >/dev/null && echo same) $(tail -n 1 "$first")" "same # end of the backup"
   rm "$first" "$again"
   kubectl -n ploceus-people delete configmap "team-$blue" >/dev/null
-  server_teardown
+  puts_back
+}
+
+# Catches: a restore that gives back what was taken without --give, or one into an empty list that doesn't bring back
+# everybody, cleans up an environment, lets a blocked one in, or changes what a backup says.
+puts_back() {
+  local file=$T/restore-$R after=$T/restore-after-$R work=back-$R gus=83$R carol=84$R guss carols had
+  # Restored at the end: the groups after this one find the people as they were.
+  had=$(kubectl -n ploceus-people get cm -l ploceus.dev/people -o json |
+    jq 'del(.items[].metadata.resourceVersion, .items[].metadata.uid, .items[].metadata.creationTimestamp, .items[].metadata.managedFields)')
+  guss=$(session "gus-$R" "$gus"); carols=$(session "carol-$R" "$carol")
+  decision approve "$guss" "gus-$R" >/dev/null; decision approve "$carols" "carol-$R" >/dev/null
+  teamed "$token" "$blue" make "$token" alice >/dev/null; teamed "$token" "$green" make "$token" alice >/dev/null
+  teamed "$token" "$blue" member "$guss" "gus-$R" >/dev/null; teamed "$token" "$green" member "$guss" "gus-$R" >/dev/null
+  making "$guss" "$work" >/dev/null
+  decision block "$carols" "carol-$R" >/dev/null
+  # role <team>: that of gus there.
+  role() { kubectl -n ploceus-people get cm "team-$1" -o json | jq -r --arg k "${guss%%.*}" '.data[$k]//"{}"|fromjson.role//"none"'; }
+  # shut: "false" while the environment is there and not closed.
+  shut() { kubectl get ns "$work" -o json | jq '.metadata.labels|has("ploceus.dev/closed")'; }
+  (umask 077; $P backup > "$file")
+  teamed "$token" "$green" drop "$guss" "gus-$R" >/dev/null
+  $P restore "$file" --yes > "$T/restore-$R.log" 2>&1
+  is "a restore gives nothing back that was taken here" "$? $(role "$green") $(grep -c 'nothing to write: what the file has more needs --give' "$T/restore-$R.log")" "0 none 1"
+  $P restore "$file" --give "$gus" --yes > "$T/restore-$R.log" 2>&1
+  is "but with --give" "$? $(role "$green")" "0 member"
+  cp "$file" "$after"; edit 's/^  list: .*/  list: another-list/' "$after"
+  kubectl -n ploceus-people delete configmap -l ploceus.dev/people >/dev/null
+  $P restore "$after" --yes > "$T/restore-$R.log" 2>&1
+  is "into an empty list everybody comes back" "$? $(role "$blue") $(role "$green")" "0 member member"
+  until_is "who was blocked can't sign in" "enter carol-$R $carol" "You have no access"
+  guss=$(session "gus-$R" "$gus")
+  until_is "who came back signs in and sees the environment, which stays open" "echo \"\$(listed $guss | grep -c $work) \$(shut)\"" "1 false"
+  (umask 077; $P backup > "$after")
+  is "and a new backup differs in the head only" \
+    "$(diff <(grep -v '^  made: ' "$file") <(grep -v '^  made: ' "$after") >/dev/null && echo same)" same
+  rm "$file" "$after"
+  server_teardown "$work"
+  kubectl -n ploceus-people delete configmap -l ploceus.dev/people >/dev/null
+  kubectl create -f - <<<"$had" >/dev/null
+  kubectl -n ploceus-people delete serviceaccount "person-${guss%%.*}" "person-${carols%%.*}" --ignore-not-found >/dev/null
 }
 
 # Teams and rights: who sees and changes what.

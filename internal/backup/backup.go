@@ -1,4 +1,5 @@
-// Package backup is one plain file with what people decided about an installation. It only reads, and never a Secret.
+// Package backup is one plain file with what people decided about an installation, and putting it back. It never reads
+// a Secret.
 package backup
 
 import (
@@ -54,18 +55,15 @@ type header struct {
 
 // Make reads everything and gives the whole file, with what couldn't be put in it. build is the version of this program.
 func Make(k kube.Cluster, build string) (text []byte, missing []string, err error) {
-	var list kube.Namespace
-	if err := k.In("").Get(&list, "namespace", people.Namespace); err != nil {
+	list, err := listUID(k)
+	if err != nil {
 		return nil, nil, err
-	}
-	if list.Metadata.UID == "" {
-		return nil, nil, errors.New("namespace " + people.Namespace + " has no UID")
 	}
 	d, err := people.Read(k)
 	if err != nil {
 		return nil, nil, err
 	}
-	f := file{Backup: header{List: list.Metadata.UID, Ploceus: build, Version: version}, Secrets: []string{}}
+	f := file{Backup: header{List: list, Ploceus: build, Version: version}, Secrets: []string{}}
 	var lost []string
 	f.People, f.Teams, f.Backup.Missing = d.Kept()
 	if f.People == nil {
@@ -92,6 +90,18 @@ func Make(k kube.Cluster, build string) (text []byte, missing []string, err erro
 		return nil, nil, err
 	}
 	return slices.Concat([]byte(head), body, []byte(foot)), f.Backup.Missing, nil
+}
+
+// listUID tells one list of people from another.
+func listUID(k kube.Cluster) (string, error) {
+	var list kube.Namespace
+	if err := k.In("").Get(&list, "namespace", people.Namespace); err != nil {
+		return "", err
+	}
+	if list.Metadata.UID == "" {
+		return "", errors.New("namespace " + people.Namespace + " has no UID")
+	}
+	return list.Metadata.UID, nil
 }
 
 // marshal refuses a file that wouldn't be read as what went into it: the library writes some characters so.

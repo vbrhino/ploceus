@@ -55,9 +55,10 @@ teamLimits: {}
 # infraChart. Without infraChart it is oci://registry.local:5000/demo/demo-infra.
 environments: {}
 
-# Organisations at github.com, at most 10, such as [example]: every team can deploy their public repositories, unless its
-# admin chose others, beside those of the ConfigMap ploceus-catalog. The server lists them without a key. Whoever can push to one of them decides
-# what runs as admin of an environment; take a renamed organisation out first, as its old name is free for anybody.
+# Organisations at github.com, at most 10, such as [example]: every team can deploy their public repositories, unless
+# its admin chose others, beside those of the ConfigMap ploceus-catalog. The server lists them without a key. Whoever
+# can push to one of them decides what runs as admin of an environment; take a renamed organisation out first, as its
+# old name is free for anybody.
 catalog: {organisations: []}
 
 # How people sign in; without it the server answers nobody. clientID of a GitHub App, address of the page as the browser

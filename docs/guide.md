@@ -653,7 +653,7 @@ A team is a list of people with a role each: `member` or `admin`. A person can b
 
 | To | On the page |
 |---|---|
-| Make a team | a global admin: a name, its first admin, "Make team". Refused when it would clean up open environments of others, as after the team was lost: [clean them up](#clean-up-an-environment) first, or ask a cluster admin to restore the team |
+| Make a team | a global admin: a name, its first admin, "Make team". Refused when it would clean up open environments of others, as after the team was lost: [clean them up](#clean-up-an-environment) first, or ask a cluster admin to [put it back](#back-up-and-put-back) from a backup with `ploceus restore` |
 | Put somebody in it | a global admin: choose them, "Add as member" or "Add as admin" |
 | Change a role | a global admin or an admin of the team: "Make admin", "Make member" |
 | Take somebody out | a global admin or an admin of the team: "Remove", which asks first. Their environments in that team are [cleaned up](#cleaned-up-by-itself) |
@@ -1019,7 +1019,7 @@ catalog: {organisations: [example, other]}
 | The branch | the default branch of the repository |
 | The name | lowercase, with `.` and `_` as `-`. One that doesn't fit the rule for names (at most 40) can't be deployed: list it in `ploceus-catalog` under a name of your own |
 | The same name twice | among what one team gets, from two organisations or from one (`my.app` beside `my-app`): that team can deploy neither until a cluster admin lists one in `ploceus-catalog` under another name, or an admin of the team chooses only one. Other teams aren't touched. When one of the two goes away, or the team chooses another, "Deploy again" brings the other one: the sheet shows the address |
-| An entry of `ploceus-catalog` | wins. One with the same address takes the repository out of the organisation's list, so its `teams` hold. One with the same name hides it from the teams that the entry names, which get the entry instead; an entry that names no team, or can't be read, hides it from every team. A global admin sees why. While an entry has no address that can be read (a typing error in it, or no `https://`), no repository of an organisation is offered |
+| An entry of `ploceus-catalog` | wins. One with the same address takes the repository out of the organisation's list, so its `teams` hold. One with the same name hides it from the teams that the entry names, which get the entry instead; an entry that names no team, or can't be read, hides it from every team. A global admin sees why. While an entry has no address that can be read (a typing error in it, no `https://`, or no repository after the server), no repository of an organisation is offered, and the entry says what in it is wrong |
 | How old | a list is read again after 10 minutes at the earliest, later for big organisations. The page says when each list was read, and why one couldn't be |
 | Private | never. No key is used, so GitHub itself refuses what turned private after it was listed |
 
@@ -1039,7 +1039,7 @@ A team follows the organisations of the values until its admin, or a global admi
 | `example/gone` | any | nothing; the Catalog panel says that `example` has no public `gone`, or that its list was cut off at 1000 |
 | `example, other`, both with `shop` | any | neither `shop`; `example, other/web` solves it |
 
-- A choice replaces the default as a whole: a default that is added later doesn't reach the team. The dialog shows the default. Empty is the default again.
+- A choice replaces the default as a whole: a default that is added later doesn't reach the team. The dialog shows the default, or says that the values name none. Empty is the default again.
 - At most 10 organisations and 200 repositories. `example` beside `example/shop` is refused.
 - Entries of `ploceus-catalog` that name the team stay, whatever it chose. An entry there still decides about its repository for every team, also one that chose it.
 - An organisation that leaves the values stays for a team that chose it by name.
@@ -1260,16 +1260,16 @@ wake: {maxNodes: 5}   # all nodes count, those of the control plane and those th
 
 ## Back up and put back
 
-A cluster admin gets what people decided as one plain file:
+A cluster admin gets what people decided as one plain file, and [puts people and teams back](#put-back) from it:
 
 ```bash
 umask 077                                                # only you may read the file
 ploceus backup > ploceus-backup-$(date +%F).yaml
 ```
 
-The command only reads, and never a Secret. Like every command it takes a cluster on this machine only. There is no command that puts a file back yet.
+The command only reads, and never a Secret. Like every command it takes a cluster on this machine only.
 
-The file holds names of people. Keep it away from the cluster that it came from, and let only those change it who may decide who gets in: that is what it says.
+The file holds names of people. Keep it away from the cluster that it came from: whoever changes the file decides who gets in where it is put back.
 
 In the file:
 
@@ -1289,8 +1289,46 @@ What can't be read, or means nothing, or isn't known to this version is never pa
 Nothing is written, and the command ends with 1, when:
 
 - a read of the cluster fails;
-- an entry of the ConfigMap `admins` in `ploceus-people` can't be read, as it is no JSON: who is a global admin isn't known then. The error names the entry; correct or remove it with `kubectl -n ploceus-people edit configmap admins`;
+- an entry of the ConfigMap `admins` in `ploceus-people` can't be read, as it is no JSON or JSON of another form, such as `[]` or `{"by":1}`: who is a global admin isn't known then. The error names the entry; correct or remove it with `kubectl -n ploceus-people edit configmap admins`;
 - a text that can't be left out holds a character that the file can't keep, such as the number of a person.
+
+### Put back
+
+```bash
+ploceus restore ploceus-backup-2026-12-29.yaml                       # says what would happen, writes nothing
+ploceus restore ploceus-backup-2026-12-29.yaml --yes                 # writes it
+ploceus restore ploceus-backup-2026-12-29.yaml --give octocat --yes  # also what the file has more for them
+```
+
+It is for cluster admins and puts back people and teams. **What holds here wins; the file only adds.**
+
+- **On a new cluster:** [install](#install-with-the-chart), make the Secrets that `secrets` names and those of the chart, put back, then set up sign-in.
+- **On this cluster:** run it without `--yes`, read, then repeat.
+
+The command tells by `list` whether the file is of this list of people. Of this list, who isn't here was removed. Of another list (a new cluster, or a list that was lost with its namespace), this list never decided about them. A request or refusal that is over counts as not here.
+
+| Here | The file says `approved` | The file says `blocked` |
+|---|---|---|
+| not on the list, or waits; another list | let in, with roles and global admin | blocked |
+| not on the list, or waits; this list | only with `--give` | blocked |
+| refused | only with `--give` | blocked |
+| approved | what the file has more (a role, global admin) only with `--give`; what it has less isn't taken | stays approved |
+| somebody that `ploceus people add` named; another list | as above, but a role in a team that isn't here comes back without `--give` | stays approved |
+| blocked | stays blocked; unblock them on the page first | nothing |
+
+Somebody whose state means nothing, or whose object is passed over, refuses the whole run and says what to correct. A block of the file on another list brings the roles along, which count after an unblock; on this list only the block is written. It never makes a global admin.
+
+- `--give` takes a name or number of the file and may be repeated; a name that two have asks for the number. It gives all that the file has for that person: to give less, take it out of the file. There is no "everybody".
+- A team that isn't here is made with its limits, its repositories and the roles that are given: on this list only when somebody that `--give` names is in it, on another list always. Of a team that is here only roles are added; limits or repositories that differ are named and left.
+- Nothing is written when it would clean up an environment whose owner the file doesn't block: give the owner too; where the file has no role for them in that team, write one into the file; or delete the environment. A block of the file cleans up, and the output says which. Nor when the environments can't be listed, or anything is refused.
+- Stopped anywhere, each person is wholly in or not at all, and the same command finishes it.
+- What it writes has `by: restore`, so it shows where a right came from. Like every command of a cluster admin it has no entry in the [audit log](#one-address-for-a-team).
+- Times, the catalog and the values of the chart aren't put back: the output names what differs.
+- The file may be edited by hand. It is refused as a whole when it has no last line, a key or a person twice, a newer `version`, a provider written in another way, or a wrong number, team name or limit. A field, state or role that this version doesn't know is named; a person with such a field gets nothing. A team with such a field, with repositories that can't be read, or called `all` with repositories, is made so that it gets nothing from any organisation until somebody [chooses its repositories](#the-choice-of-a-team). A backup writes a choice that can't be read as `repositories: "?"`, which is put back the same way, and ends with 1 until somebody chooses.
+- People of another provider than sign-in uses go back too, and count for nothing there.
+- On another list, who was blocked or taken out after the file was made gets in again: look through the list first.
+
+Objects of `ploceus-people` that another tool puts back, such as `kubectl apply` of a copy, pass over all of these rules.
 
 ## Coding agents
 
