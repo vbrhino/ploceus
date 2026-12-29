@@ -441,7 +441,7 @@ assert.deepEqual([created.open, created.went, created.read], [false, ["sam-dev"]
 // Signing in, by app.js itself, in a page that only keeps what it is told.
 const visit = async (search, { session, key, back, hash = "#/ns/a", answer = {}, held, wait = () => {} } = {}) => {
   const kept = map => ({ getItem: k => map.get(k) ?? null, setItem: (k, v) => map.set(k, v), removeItem: k => map.delete(k) });
-  const local = new Map(session ? [["session", session]] : []), tab = new Map([["key", key], ["back", back]].filter(e => e[1])), nodes = {}, sent = [], steps = [];
+  const local = new Map(session ? [["session", session]] : []), tab = new Map([["key", key], ["back", back]].filter(e => e[1])), nodes = {}, sent = [], steps = [], cut = [];
   const nav = {}, closed = { panel: 0 }, page = vm.createContext({
     state: { cluster: true }, turn: 0, URLSearchParams, Error, el: element, button: (text, _, onclick) => Object.assign(element("button", { textContent: text }), { onclick }),
     $: id => id === "menu" ? null : nodes[id] ||= Object.assign(element("div"), { dataset: {}, close() {} }), document: { querySelector: () => nav, addEventListener() {} }, closePanel: () => { closed.panel++; }, clearTimeout() {},
@@ -451,7 +451,7 @@ const visit = async (search, { session, key, back, hash = "#/ns/a", answer = {},
     history: { replaceState: (_, __, url) => steps.push("address " + url) },
     fetch: async (path, init) => {
       steps.push("ask " + path);
-      sent.push([path, init.headers.Authorization, init.body]);
+      sent.push([path, init.headers.Authorization, init.body, !!init.signal]);
       if (held && path === "/api/session") await held;
       const usual = { place: { cluster: true, deploys: true }, catalog: [], jobs: [], environments: [], people: [] }[path.slice(5)] || { login: "bea", session: "new", url: "https://gh.test", key: "k2" };
       const needs = ["environments", "jobs"].includes(path.slice(5)) && !init.headers.Authorization;
@@ -461,13 +461,15 @@ const visit = async (search, { session, key, back, hash = "#/ns/a", answer = {},
       const [status, body] = given || (needs ? [401, "sign in first"] : [200, usual]);
       return { ok: status === 200, status, json: async () => body, text: async () => String(body) };
     },
+    // The page's own limit for a question that never ends: a check says which questions got one, and what the limit is.
+    AbortSignal: { timeout: ms => { cut.push(ms); return { addEventListener() {} }; } },
   });
   vm.runInContext(piece("async function api(", "const nsPath") + piece("let errorTimer", "const guarded") + piece("const guarded", "/* Signing in") + piece("/* Signing in", "const later =") +
     piece("const isAdmin", "async function requests(") + piece("let menuButton", "function environmentMenu("), page);
   const said = () => [nodes.app, nodes.who].flatMap(e => e ? texts(e) : []).join("|");
   const on = held !== undefined || await page.signedIn().catch(() => false);
   const menu = () => { page.closeMenu(); const all = e => [e, ...(e.children || []).flatMap(all)], at = all(nodes.who).find(e => e.tag === "button"); at.onclick(); return all(nodes.who).find(e => e.id === "menu"); };
-  return { page, on, sent, steps, local, tab, nav, nodes, said, closed, menu };
+  return { page, on, sent, steps, local, tab, nav, nodes, said, closed, menu, cut };
 };
 // Catches: a code that stays in the address, or is still there when the page asks something.
 let v = await visit("?code=c&state=s", { key: "k" });
@@ -494,20 +496,21 @@ assert(!v.on && v.said().includes("bea isn't approved|Sign in") && !v.local.size
 v = await visit("", { session: "old", answer: { me: [401, "sign in first"] } });
 assert.deepEqual([v.on, v.local.size, v.page.state.signedOut, v.page.turn], [false, 0, true, 1]);
 assert(v.said().includes("Sign in"), v.said());
-// Catches: a button that doesn't go to GitHub, or forgets the key that this tab needs when it comes back.
+// The button of the page that asks to sign in, and a press of it.
+const signInButton = v => v.nodes.app.children[0].children[0].children.at(-1);
+const pressSignIn = v => signInButton(v).onclick();
+// Catches: a button that doesn't go to the provider, or forgets the key that this tab needs when it comes back.
 v = await visit("");
-const signIn = v.nodes.app.children[0].children[0].children.at(-1);
-assert.equal(signIn.textContent, "Sign in"); // whatever the provider is
-await signIn.onclick();
+assert.equal(signInButton(v).textContent, "Sign in"); // "place" names no provider, so the button names nothing
+await pressSignIn(v);
 assert.deepEqual([v.steps, v.tab.get("key")], [["ask /api/login", "to https://gh.test"], "k2"]);
 // Catches: a page at another address that says nothing when asked to sign in.
 v = await visit("", { answer: { login: [409, "sign in at http://there"] } });
-await v.nodes.app.children[0].children[0].children.at(-1).onclick();
+await pressSignIn(v);
 assert(v.said().includes("sign in at http://there"), v.said());
 // Catches: the address of a terminal that is lost over a sign-in, that comes back a second time, or that a second try
 // after a refusal forgets; and another address touched when none was kept.
 const terminal = "#/terminal/" + "ABCDEFGH".padEnd(52, "2") + "/4711/laptop";
-const pressSignIn = v => v.nodes.app.children[0].children[0].children.at(-1).onclick();
 v = await visit("", { hash: terminal });
 await pressSignIn(v);
 assert.equal(v.tab.get("back"), terminal);
@@ -518,6 +521,41 @@ await pressSignIn(v);
 assert.equal(v.tab.get("back"), terminal);
 v = await visit("?code=c&state=s", { hash: "", key: "k" });
 assert.equal(v.steps.filter(s => s.startsWith("address")).length, 1, v.steps.join());
+
+// Catches: a question that never ends leaving the page still for ever, one that says only the browser's own words for
+// it, and a change that is cut off although it may have happened.
+{
+  v = await visit("", { session: "s" });
+  assert.deepEqual(v.sent.map(s => [s[0], s[3]]), [["/api/me", true]], "a question that only reads gets a limit");
+  const cut = [];
+  Object.assign(v.page, {
+    AbortSignal: {
+      timeout: ms => {
+        const s = { end: null };
+        s.addEventListener = (_, at) => { s.end = at; };
+        cut.push({ ms, stop: () => s.end(Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" })) });
+        return s;
+      },
+    },
+    fetch: (path, init) => new Promise((yes, no) => {
+      if (init.signal) init.signal.addEventListener("abort", why => no(why));
+      else yes({ ok: true, status: 200, json: async () => ({ done: true }), text: async () => "" });
+    }),
+  });
+  const never = v.page.api("environments");
+  assert.equal(cut.length, 1, "a question that never ends isn't cut off");
+  assert.equal(cut[0].ms, 20000, "the limit isn't what the page says");
+  cut[0].stop();
+  assert.equal(await never.then(() => "an answer", e => e.message), "the server didn't answer within 20 seconds");
+  assert.deepEqual(await v.page.api("environments/a", { action: "wake" }), { done: true }, "a change waits as long as the server takes");
+  assert.equal(cut.length, 1, "a change is cut off, though it may have happened");
+  // Catches: the browser's own words for an answer that starts and then stops.
+  v.page.fetch = async () => ({ ok: true, status: 200, json: async () => { throw Object.assign(new Error("signal timed out"), { name: "TimeoutError" }); } });
+  await assert.rejects(v.page.api("environments"), /^Error: the server didn't answer within 20 seconds$/);
+  // Catches: an error without a text, as over HTTP/2, taken for no error at all.
+  v.page.fetch = async () => ({ ok: false, status: 502, statusText: "", text: async () => "" });
+  await assert.rejects(v.page.api("people"), { message: "the server answered with error 502", status: 502 });
+}
 
 // What `ploceus login` asks, by app.js itself.
 const asking = hash => {
@@ -665,6 +703,30 @@ b.v.nodes.app.children[0].children[0].children.at(-1).onclick(); // "Try again"
 await b.tick();
 assert(b.v.said().includes("Sign in"), b.v.said());
 assert.equal(b.v.nav.hidden, true, "the panel buttons come back on the page that asks to sign in");
+// What "place" says of sign-in is kept before who is signed in is asked, and every page that asks to sign in reads it there.
+const atGithub = [200, { cluster: true, deploys: true, signIn: "github" }];
+// Catches: "place" naming github while the button still reads "Sign in", because "start" keeps the field where the page
+// that asks to sign in can't read it, or keeps it only after that page was drawn.
+b = await boot("", undefined, { place: atGithub });
+assert.equal(signInButton(b.v).textContent, "Sign in with GitHub", b.v.said());
+// Catches: the button with the name in it starting nothing: no "/api/login", and no address of the provider.
+await pressSignIn(b.v);
+assert.deepEqual(b.v.sent.map(s => s[0]), ["/api/place", "/api/login"], b.v.steps.join());
+assert.deepEqual([b.v.steps.at(-1), b.v.tab.get("key")], ["to https://gh.test", "k2"], b.v.steps.join());
+// Catches: github named for another provider, and the server's own text taken for a name and put in the button.
+for (const named of [{}, { signIn: "<b>x</b>" }, { signIn: "gitlab" }]) {
+  b = await boot("", undefined, { place: [200, { cluster: true, deploys: true, ...named }] });
+  assert.equal(signInButton(b.v).textContent, "Sign in", JSON.stringify(named));
+}
+// Catches: the name gone from the page after "Sign out", or after a session that ended while the page asked who is signed in.
+b = await boot("?code=c&state=s", "k", { place: atGithub });
+await b.tick();
+await b.release();
+await b.v.menu().children[0].onclick(); // "Sign out"
+assert.equal(signInButton(b.v).textContent, "Sign in with GitHub", b.v.said());
+b = await boot("?code=c&state=s", "k", { place: atGithub, me: [401, "sign in first"] });
+await b.release();
+assert.equal(signInButton(b.v).textContent, "Sign in with GitHub", b.v.said());
 // Catches: the polls that asked nothing while "place" stayed unanswered counted as an answer, so the first failure
 // after "Try again" gives an age of nothing instead of saying that nothing came.
 b = await boot("?code=c&state=s", "k", { place: new Error("no answer"), environments: new Error("no answer") });
@@ -790,6 +852,33 @@ b = await boot("?code=c&state=s", "k", { environments: [403, "no"] });
 await b.release();
 assert(!b.v.said().includes("The server doesn't answer"), b.v.said());
 assert.deepEqual([b.v.nodes.error.textContent, b.shown()], ["no", false], "an answer that says no is taken as no answer");
+// Catches: a first question that is refused leaving an empty page, one that says the server doesn't answer when it is
+// there and only said no, one without the reason, and one that stops asking once the server answers.
+for (const path of ["environments", "jobs"]) {
+  b = await boot("?code=c&state=s", "k", { [path]: [403, "you aren't approved for this installation"] });
+  await b.release();
+  assert.equal(b.drawn(), 0, `the empty page stands when ${path} is refused`);
+  assert(b.v.said().includes("The page can't be drawn|you aren't approved for this installation|The page asks again by itself"), b.v.said());
+  assert(!b.v.said().includes("The server doesn't answer"), b.v.said());
+  assert.equal(b.v.nodes.error.textContent, "you aren't approved for this installation", `the reason of the refused ${path}`);
+  assert.equal(b.shown(), false, `the bar gives an age for a page that ${path} left undrawn`);
+  delete b.answers[path]; // the server answers after all: one poll goes by, nobody clicks anything
+  await b.tick();
+  assert.equal(b.drawn(), 1, `the first answer doesn't draw over the page ${path} refused`);
+  assert(!b.v.said().includes("can't be drawn"), b.v.said());
+}
+// Catches: a poll that is refused only after signing out, drawing its page over the one that asks to sign in.
+b = await boot("?code=c&state=s", "k", { environments: new Error("no answer") });
+await b.release();
+assert(b.v.said().includes("The server doesn't answer"), b.v.said());
+let refuse;
+b.answers.environments = () => new Promise(r => { refuse = r; });
+await b.tick(); // on its way
+b.v.page.signedOut("");
+refuse([403, "no"]);
+await b.release();
+assert(!b.v.said().includes("can't be drawn"), b.v.said());
+assert(b.v.said().includes("Sign in"), b.v.said());
 // Catches: a first answer that the page doesn't count as one, so the poll after it says the server doesn't answer over
 // the page it drew itself.
 b = await boot("?code=c&state=s", "k");
@@ -906,6 +995,29 @@ assert(v.said().includes("You have no access|Sign in"), v.said());
 v = await visit("", { session: "s", answer: { me: [200, { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z" }] },
   wait: (next, ms, { page }) => { if (ms === 10000) { page.signedOut(""); next(); } } });
 assert.deepEqual([v.on, v.sent.length, v.nav.hidden], [false, 1, true]);
+// Catches: "me" that says no or nothing leaving an empty page that goes on asking, one that says only the browser's own
+// words, one that gives no way out, and one that can't be left without a new sign-in.
+for (const [no, why] of [[[403, "the list of people can't be read"], "the list of people can't be read"], [[500, "no pod"], "no pod"], [new Error("no answer"), "no answer"]]) {
+  const said_ = [], answers_ = { me: no };
+  v = await visit("", { session: "s", answer: answers_, wait: (next, ms, { said }) => { if (ms !== 10000) return; said_.push(said()); answers_.me = [200, { login: "bea" }]; next(); } });
+  assert(said_[0].includes(`Who you are can't be read|${why}|The page asks again by itself.|Sign out`), `${why}: ${said_[0]}`);
+  assert.deepEqual(v.sent.map(s => s[0]), ["/api/me", "/api/me"], "the page doesn't ask again by itself");
+  assert(v.said().includes("bea"), "the page goes on by itself once the server can say who is here");
+}
+// Catches: a way out that isn't there, one that needs to know who is signed in, and an answer that was still on its way
+// drawing that page back over the one that asks to sign in.
+let out_;
+v = await visit("", { session: "s", answer: { me: [503, "no pod"] }, wait: (next, ms, { page }) => {
+  if (ms !== 10000) return;
+  const all = e => [e, ...(e.children || []).flatMap(all)];
+  out_ = all(page.$("app")).find(e => e.textContent === "Sign out");
+  out_.onclick();
+  next();
+} });
+assert(out_, "the page gives a way out");
+assert.deepEqual(v.sent.find(s => s[0] === "/api/signout").slice(1, 3), ["Bearer s", "{}"], "signing out without knowing who it is");
+assert.deepEqual([v.on, v.local.size], [false, 0], "the session is gone from the browser");
+assert(v.said().includes("Sign in") && !v.said().includes("Who you are can't be read"), v.said());
 // Catches: a choice of teams that isn't there, sends nothing or another team, or is drawn anew at every look, so that it
 // closes under somebody's hand; and one that doesn't show what holds after it changed elsewhere.
 const picking = { login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z", teams: ["blue", "green"] };
@@ -1979,7 +2091,7 @@ const waitingFor = (me, answers) => {
       return typeof answer === "function" ? answer() : answer ?? [];
     },
   });
-  vm.runInContext(piece("let errorTimer", "/* Signing in") + saying + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let menuButton", "function environmentMenu(") + piece("function drawWho(", "function waitingPage(") + piece("/* Admin pages", "/* `ploceus login`"), page);
+  vm.runInContext(piece("const later =", "function route(") + piece("let errorTimer", "/* Signing in") + saying + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let menuButton", "function environmentMenu(") + piece("function drawWho(", "function waitingPage(") + piece("/* Admin pages", "/* `ploceus login`"), page);
   const panel = () => vm.runInContext("peoplePage()", page);
   const teams = () => vm.runInContext("teamsPage()", page);
   return { page, nodes, sent, closed, panel, teams, all: () => app, said: () => panel().flatMap(texts).join("|"),
@@ -2959,7 +3071,7 @@ const inTeams = (me, envs, limits = {}) => {
     openDialog: ns => opened.push("open " + ns), giveDialog: ns => opened.push("give " + ns),
     // As getElementById: the node that stands in the page, not one kept aside.
     $: id => beneath(nodes.app || {}).slice(1).find(e => e.id === id) || (nodes[id] ||= Object.assign(element("div"), { dataset: {}, childNodes: [], close() {}, focus: () => opened.push("focus " + id) })),
-    api: async path => (sent.push(path), answers[path]),
+    api: async path => (sent.push(path), typeof answers[path] === "function" ? answers[path]() : answers[path]),
   });
   vm.runInContext(piece("const later =", "function route(") + piece("function route(", "const go =") + piece("const ending =", "function drawEnding(") +
     piece("/* Model", "/* Namespace page */") + saying + piece("const environments =", "function formDialog(") + piece("const panels = {", "  catalog() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let menuButton", "function environmentMenu(") + piece("function drawWho(", "function waitingPage(") + piece("function signedOut(", "// Whether the page may go on") + piece("let turn = 0", 'for (const b of document.querySelectorAll("#bar') + piece("const environmentBar", "function takeSignIn(") + piece("/* Admin pages", "/* Routing and polling */"), page);
@@ -3029,6 +3141,110 @@ await t.page.requests();
 t.panel();
 assert.deepEqual([...t.page.state.rows.keys()], ["blue"]);
 assert.deepEqual(t.buttons("blue"), ["Take over left"]);
+// The pages of People and Teams as they stand, drawn by the poll: nothing here asks for a page to be made.
+const listPage = async part => {
+  const t = inTeams({ admin: true }, []), clock = { at: now };
+  t.page.Date = class extends Date { constructor(...once) { super(...(once.length ? once : [clock.at])); } static now() { return clock.at; } };
+  const waits = { key: "w", name: "eve", number: "666", state: "waiting", since: new Date(now).toISOString() };
+  t.answers.people = [waits];
+  t.page.emptyPage = () => t.page.$("app").replaceChildren(element("main")); // another page draws over this one
+  const settle = () => new Promise(r => setImmediate(r));
+  const poll = async () => { await t.page.refresh(); await settle(); };
+  const open = async hash => { t.page.location.hash = hash; await poll(); };
+  const shown = () => texts(t.nodes.app || element("div")).join("|");
+  const main = () => t.page.$("adminmain"), alert_ = () => beneath(t.nodes.app).find(e => e.role === "alert");
+  return { ...t, clock, poll, open, settle, shown, main, alert_, hash: "#/admin/" + part };
+};
+const noPod = () => { throw new Error("no pod"); };
+const cantRead = /The list can't be read: no pod\./;
+for (const [part, reading, stands] of [["people", "Reading the list...", "eve"], ["teams", "Reading the teams...", "blue"]]) {
+  // Catches: a page that stays at "Reading..." when the list fails while it is open.
+  let l = await listPage(part);
+  const list = l.answers.people;
+  let release;
+  l.answers.people = () => new Promise((_, no) => { release = no; });
+  await l.open(l.hash);
+  assert(l.shown().includes(reading), l.shown());
+  release(new Error("no pod"));
+  await l.settle();
+  assert.match(l.shown(), /The list can't be read: no pod\.\| The page asks again by itself\./, l.shown());
+  assert(!l.shown().includes(reading), l.shown());
+  // Catches: old data that looks current, a line whose age stands still, and a page that is drawn anew, and so read out
+  // again, at every poll with the same reason.
+  l = await listPage(part);
+  await l.open(l.hash);
+  l.answers.people = noPod;
+  await l.poll();
+  assert.match(l.shown(), cantRead, l.shown());
+  assert.match(l.shown(), /What stands here is from just now\./, l.shown());
+  assert(l.shown().includes(stands), "what was read stays: " + l.shown());
+  const before = [l.main(), l.alert_()];
+  l.clock.at += 5 * 60e3;
+  await l.poll();
+  assert.match(l.shown(), /What stands here is from 5 minutes ago\./, l.shown());
+  assert(l.main() === before[0] && l.alert_() === before[1], "drawn anew for the same reason");
+  assert(!texts(l.alert_()).join("").includes("What stands here"), "an age that is read out at every minute");
+  // Catches: a line that keeps saying it after a good answer with the same list as before.
+  l.answers.people = list;
+  await l.poll();
+  assert(!l.shown().includes("can't be read"), l.shown());
+  assert(l.shown().includes(stands), l.shown());
+  // Catches: the same, on a page that was opened while the list failed.
+  await l.open("#/");
+  l.answers.people = noPod;
+  await l.poll();
+  await l.open(l.hash);
+  assert.match(l.shown(), cantRead, l.shown());
+  l.answers.people = list;
+  await l.poll();
+  assert(!l.shown().includes("can't be read"), l.shown());
+  // Catches: rounds that are slower than the poll, of which none is ever drawn.
+  l = await listPage(part);
+  const rounds = [];
+  l.answers.people = () => new Promise((yes, no) => rounds.push({ yes, no }));
+  await l.open(l.hash);
+  await l.poll();
+  rounds[0].yes(list);
+  await l.settle();
+  assert(l.shown().includes(stands) && !l.shown().includes(reading), l.shown());
+  // Catches: an older round that fails, or answers, after a newer one and overrules it.
+  await l.poll();
+  rounds[2].yes(list);
+  await l.settle();
+  const good = l.shown();
+  rounds[1].no(new Error("no pod"));
+  await l.settle();
+  assert.deepEqual([l.shown(), l.page.state.unheard], [good, ""]);
+  await l.poll();
+  await l.poll();
+  rounds[4].no(new Error("no pod"));
+  await l.settle();
+  rounds[3].yes(list);
+  await l.settle();
+  assert.match(l.shown(), cantRead, "an older answer takes away what a newer one said");
+  // Catches: a round that fails after signing out and is still taken in.
+  await l.poll();
+  l.page.state.signedOut = true;
+  l.page.state.unheard = "";
+  rounds[5].no(new Error("no pod"));
+  await l.settle();
+  assert.equal(l.page.state.unheard, "");
+}
+// Catches: a list that fails drawing its page over the one that says the server doesn't answer.
+{
+  const l = await listPage("people");
+  let release;
+  l.answers.people = () => new Promise((_, no) => { release = no; });
+  l.answers.environments = () => { throw new Error("no answer"); };
+  l.page.location.hash = l.hash;
+  await assert.rejects(l.page.refresh(), /no answer/);
+  vm.runInContext(piece("function noServer(", "// Below 500"), l.page);
+  l.page.stale(new Error("no answer"));
+  assert(l.shown().includes("The server doesn't answer"), l.shown());
+  release(new Error("no pod"));
+  await l.settle();
+  assert(l.shown().includes("The server doesn't answer"), l.shown());
+}
 // Catches: a member who has no page of teams, and no request for the teams that go with it.
 t = inTeams({ teams: ["blue"] }, theList);
 await t.page.requests();
@@ -3237,6 +3453,41 @@ slow.page.state.signedOut = true; // as "Sign out" leaves it: nothing in #who, a
 sendTeams(teamsThen);
 await asking_;
 assert.deepEqual(slow.nodes.who?.children || [], []);
+// Catches: an answer to an older question about people drawing its list, its bell and its page over a newer answer's.
+{
+  const two = inTeams({ admin: true }, [environment_("e", {})]);
+  two.page.location.hash = "#/admin/people";
+  let older, newer;
+  const first = new Promise(yes => { older = yes; });
+  const last = new Promise(yes => { newer = yes; });
+  two.answers.people = first;
+  const askingOld = two.page.requests();
+  two.answers.people = last;
+  const askingNew = two.page.requests();
+  newer([{ name: "amy", state: "waiting", since: "2026-01-02T03:04:05Z" }]);
+  await askingNew;
+  older([{ name: "gil", state: "waiting", since: "2026-01-02T03:04:05Z" }]);
+  await askingOld;
+  const shown = texts(two.nodes.app).join("|");
+  assert(shown.includes("amy") && !shown.includes("gil"), shown);
+  assert.equal(bellOf(two)[0], "Notifications, 1", "the bell of the newer answer stands");
+}
+// Catches: an answer about who is signed in that comes after signing out, drawing the page of who waits over the one
+// that asks to sign in.
+{
+  const late = inTeams({ admin: true }, []);
+  vm.runInContext(piece("async function approved(", "// The name at the right") + piece("function waitingPage(", "const later ="), late.page);
+  let tell;
+  late.answers.me = new Promise(yes => { tell = yes; });
+  const asking = late.page.approved();
+  late.page.signedOut(""); // the way out is taken while the answer is on its way
+  tell({ login: "bea", state: "waiting", since: "2026-01-02T03:04:05Z" });
+  await new Promise(yes => setTimeout(yes, 0)); // the answer is in: what did it draw?
+  const shown = texts(late.nodes.app).join("|");
+  assert(shown.includes("Sign in") && !shown.includes("Waiting for approval"), shown);
+  assert.deepEqual(late.nodes.who?.children || [], [], "no name comes back");
+  assert.equal(await asking, false);
+}
 
 // What the bell says of what waits for who looks themselves: an environment of their own that will be deleted, and a
 // deploy of their own that failed. It reads only what the poll of the environments and the Jobs already brought.

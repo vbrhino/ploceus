@@ -24,13 +24,21 @@ const searchBox = (placeholder, oninput, id = "") => el("div", { className: "sea
 async function api(path, body) {
   const session = state.cluster && localStorage.getItem("session");
   const headers = { ...(body && { "X-Ploceus": "1" }), ...(session && { Authorization: "Bearer " + session }) };
-  const res = await fetch("/api/" + path, { headers, ...(body && { method: "POST", body: JSON.stringify(body) }) });
-  if (res.status === 401) {
-    if (localStorage.getItem("session") === session) localStorage.removeItem("session"); // not one that came since
-    if (!state.signedOut) signedOut("");
+  // A read that stops answering would hold the page still for ever. A change is never cut off: it may have happened.
+  const limit = 20000;
+  try {
+    const res = await fetch("/api/" + path, { headers, ...(body && { method: "POST", body: JSON.stringify(body) }), ...(!body && { signal: AbortSignal.timeout(limit) }) });
+    if (res.status === 401) {
+      if (localStorage.getItem("session") === session) localStorage.removeItem("session"); // not one that came since
+      if (!state.signedOut) signedOut("");
+    }
+    if (!res.ok) throw Object.assign(new Error((await res.text()).trim() || res.statusText || `the server answered with error ${res.status}`), { status: res.status });
+    return await res.json(); // awaited here: the limit also cuts off a body that stops coming
+  } catch (e) {
+    // What the browser calls a cut-off question says nothing to who reads it.
+    if (!body && ["TimeoutError", "AbortError"].includes(e.name)) throw new Error(`the server didn't answer within ${limit / 1000} seconds`);
+    throw e;
   }
-  if (!res.ok) throw Object.assign(new Error((await res.text()).trim() || res.statusText), { status: res.status });
-  return res.json();
 }
 const nsPath = (ns, rest = "") => "environments/" + encodeURIComponent(ns) + rest;
 const act = (ns, body) => api(nsPath(ns), body);
@@ -54,6 +62,21 @@ const guarded = action => async event => {
 const environmentBar = on => { document.querySelector("#bar nav").hidden = !on; $("here").replaceChildren(); };
 // One page at a time in #app; the class is the frame an admin page brings with it.
 const drawPage = (frame, ...all) => { $("app").className = frame; $("app").replaceChildren(...all); };
+// The page that stands where nothing could be drawn: what the server said, and what to do about it. The first answer
+// draws over it; a poll leaves its button alone and doesn't read the same reason out again.
+function pageSays(title, why, ...rest) {
+  const stood = state.noAnswer;
+  if (stood && stood.title === title && $("app").children[0] === stood.page) {
+    if (stood.said.textContent !== why) stood.said.textContent = why;
+    return;
+  }
+  const said = el("p", { textContent: why, role: "status" });
+  const page = el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: title }), said, ...rest));
+  state.noAnswer = { page, said, title };
+  drawPage("", page);
+}
+// Said where the page does its own asking, so nobody has to press anything.
+const asksAgain = () => el("p", { textContent: "The page asks again by itself.", role: "status" });
 
 /* A part that is drawn anew keeps who stands in it: that one again, known by what names it — its aria-label, else its
  * text, and by the account of the row it stands in, so that two of the same name don't take each other's place.
@@ -123,8 +146,9 @@ function signedOut(why) {
       location.assign(url);
     } catch (e) { said.textContent = e.message; }
   };
+  // Only a provider the page has a name for gives its name in the button; what the server calls the rest is no text to show.
   drawPage("", el("main", { className: "page" }, el("div", { className: "empty" }, el("h2", { textContent: "Ploceus" }), said,
-    button("Sign in", "", signIn, { className: "primary" }))));
+    button(state.signIn === "github" ? "Sign in with GitHub" : "Sign in", "", signIn, { className: "primary" }))));
 }
 // Whether the page may go on. A code without the key of this tab is a link that somebody else made: nothing is sent.
 async function signedIn() {
@@ -155,12 +179,15 @@ async function approved() {
   for (;;) {
     try {
       state.me = await api("me");
+      if (state.signedOut) return false; // an answer that came after signing out brings no name back
       drawWho();
       if (!state.me.state) break;
       waitingPage();
     } catch (e) {
+      if (state.signedOut) return false; // an answer that came after signing out draws no page over the one that asks to sign in
       if (e.status === 401) return false; // the page asks to sign in by now
-      fail(e);
+      // The server is there and says no, or says nothing: the page says which, and gives the way out.
+      pageSays("Who you are can't be read", e.message, asksAgain(), signOutButton());
     }
     await new Promise(r => setTimeout(r, 10000));
     if (state.signedOut) return false;
@@ -184,12 +211,13 @@ function drawWho() {
   const at = button(state.me.login, "", () => toggleMenu(at, ...whoMenu()), { id: "person", "aria-expanded": "false" });
   $("who").replaceChildren(el("div", { className: "menuwrap" }, at));
 }
-const whoMenu = () => [adminHere() && el("a", { href: "#/admin", textContent: "Admin", onclick: closeMenu }),
-  button("Sign out", "", guarded(async () => {
-    await api("signout", {});
-    localStorage.removeItem("session");
-    signedOut("");
-  }))];
+// The way out, which works without knowing who is signed in.
+const signOutButton = () => button("Sign out", "", guarded(async () => {
+  await api("signout", {});
+  localStorage.removeItem("session");
+  signedOut("");
+}));
+const whoMenu = () => [adminHere() && el("a", { href: "#/admin", textContent: "Admin", onclick: closeMenu }), signOutButton()];
 // Whether a name that the server gives is who looks here. The page knows no key of a person, so this decides only what
 // the bell shows, never a right. A Job names who started it by their login; the name on an environment is that login as
 // the server writes it for a label: in lower case, what isn't a letter or a digit a hyphen, at most 40 of them.
@@ -1278,26 +1306,37 @@ const isAdmin = () => !!state.me?.admin && !state.notAdmin;
 const leadsATeam = () => !state.notLead && state.me?.adminOf?.length > 0;
 // Whose the pages of the server itself are: a global admin all of them, an admin of a team those about their teams.
 const adminHere = () => state.cluster && (isAdmin() || leadsATeam());
+// A round of questions about people can take longer than a poll: its answer counts, unless that of a newer one did already.
+let peopleTurn = 0, peopleTaken = 0;
+// Whether this round's answer counts: not after signing out, nor after the answer to a newer one.
+const takePeople = mine => {
+  if (state.signedOut || mine < peopleTaken) return false;
+  peopleTaken = mine;
+  return true;
+};
 async function requests() {
   if (!state.cluster || state.signedOut) return;
   const admin = isAdmin();
   if (!admin && !leadsATeam()) return noRequests();
+  const mine = ++peopleTurn;
   let list, others, teams;
   try {
     list = await api("people");
     others = await api("people/decided");
     teams = await api("teams");
   } catch (e) {
+    if (!takePeople(mine)) return;
     if (e.status !== 403) {
-      state.unheard = true; // the bell says so, rather than that nobody waits
-      drawBell();
+      cantRead(e.message);
       throw e;
     }
     if (!admin) state.notLead = true;
     state.notAdmin = true; // they were one when they signed in
     return requests();
   }
-  if (state.signedOut) return; // signed out while this was asked: nothing is drawn over the page that asks to sign in
+  if (!takePeople(mine)) return;
+  state.unheard = ""; // what stands here came from the server again
+  state.listened = new Date().toISOString(); // the age of what the pages of People and Teams leave standing
   // Who is a global admin no more but still an admin of a team is refused nothing: only their own row tells.
   if (admin && others.some(p => p.you && !p.admin)) {
     state.me = await api("me");
@@ -1331,6 +1370,16 @@ async function requests() {
   if (route().page === "admin" && route().ns === "teams" && shown !== state.teamsStamp) redrawAdmin();
   state.teamsStamp = shown;
   drawBell();
+}
+// The bell and the pages of People and Teams say that the list can't be read, rather than that nobody waits.
+function cantRead(why) {
+  const news = state.unheard !== why;
+  state.unheard = why;
+  state.requestsStamp = state.teamsStamp = ""; // the first good answer draws, also one that is as the last one
+  drawBell();
+  // Only the page that stands there, and only for another reason: a reader reads it out.
+  if (news && route().page === "admin" && ["people", "teams"].includes(route().ns) && adminShown && $("app").children[0] === adminShown.node) redrawAdmin();
+  else if (state.listAge) state.listAge.textContent = listAge();
 }
 // How many environments a team has, and of how many it may. A lower limit than it has takes none away.
 function drawCount(at, { environments: has, limits = {} }) {
@@ -1580,11 +1629,22 @@ function emptyPage() {
 }
 
 /* Admin pages. The frame stands until the address or the right changes; a poll never draws over what somebody typed. */
+// What the pages of People and Teams say of the list behind them: while it is on its way, what they are doing; when it
+// can't be read, why, and how old what an earlier answer left standing is. The bell says the same in fewer words.
+function listSays(reading, stands) {
+  state.listAge = null;
+  if (!state.unheard) return !stands && el("p", { className: "soft", textContent: reading });
+  const why = el("span", { role: "alert", textContent: `The list can't be read: ${state.unheard}.` });
+  if (!stands) return el("p", { className: "why" }, why, el("span", { textContent: " The page asks again by itself." }));
+  state.listAge = el("span", { textContent: listAge() }); // apart from the reason, so that growing older isn't read out
+  return el("p", { className: "why" }, why, state.listAge);
+}
+const listAge = () => ` What stands here is from ${ago(state.listened)}.`;
 // Who waits, and everybody else who is known: for a global admin all of them, for an admin of a team only who asks for
 // one of their teams. What a decision didn't reach stands here until the next one.
 function peoplePage() {
   // Opened by address before the first answer about who waits: the answer draws it, also one that is as an earlier one.
-  if (!state.requests) { state.requestsStamp = ""; return [el("p", { className: "soft", textContent: "Reading the list..." })]; }
+  if (!state.requests) { state.requestsStamp = ""; return [listSays("Reading the list...", false)]; }
   const all = isAdmin(), mine = state.me?.adminOf || [];
   const rows = (state.requests || []).map(p => personRow(p, [`Account number ${p.number}`, p.team && `team ${p.team}`, `asked ${moment(p.since)}`].filter(Boolean).join(", "),
     button("Approve", "", guarded(async () => { await decide(p, { action: "approve", login: p.name, team: p.team }); }), { className: "primary", "aria-label": "Approve " + p.name }),
@@ -1595,7 +1655,7 @@ function peoplePage() {
     p.state === "blocked" ? decisionButton("Unblock", p) : !p.you && decisionButton("Block", p)));
   const who = all ? "Whoever is approved sees the environments of their teams, and changes their own and those shared with them; a team admin changes all of their team."
     : `You decide who asks for ${mine.length > 1 ? "teams" : "team"} ${mine.join(", ")}; a global admin decides about the rest.`;
-  return [el("p", { className: "soft", textContent: who + " A name can look like that of somebody else: check the number." }),
+  return [listSays("", true), el("p", { className: "soft", textContent: who + " A name can look like that of somebody else: check the number." }),
     all && state.said && toldBox(state.said),
     all && el("div", { className: "buttons" }, button("Let somebody in", "", addDialog)),
     el("h2", { textContent: "Waiting" }),
@@ -1606,7 +1666,7 @@ function peoplePage() {
 // so a name that is being typed stays.
 function teamsPage() {
   // Opened by address before the first answer about the teams: the answer draws it, also one that is as an earlier one.
-  if (!state.teams) { state.teamsStamp = ""; return [el("p", { className: "soft", textContent: "Reading the teams..." })]; }
+  if (!state.teams) { state.teamsStamp = ""; return [listSays("Reading the teams...", false)]; }
   const all = isAdmin(), approved = (state.others || []).filter(p => p.state === "approved");
   const choice = (label, people) => el("select", { "aria-label": label }, people.map(p => el("option", { value: p.key, textContent: named(p.name, p.number) })));
   const chosen = select => approved.find(p => p.key === select.value);
@@ -1645,7 +1705,7 @@ function teamsPage() {
         button("Remove team", "", () => removalDialog(t.name), { className: "danger", "aria-label": "Remove team " + t.name }))];
   });
   drawEnvironments();
-  return [el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one: only that team sees it, and its owner, the team admins and who it is shared with change it." }),
+  return [listSays("", true), el("p", { className: "soft", textContent: "A team is a list of people and their role in it. An environment that is made here belongs to one: only that team sees it, and its owner, the team admins and who it is shared with change it." }),
     !all && el("p", { className: "soft", textContent: "A global admin adds people and makes teams." }),
     state.said && toldBox(state.said),
     all && !teams.length && el("p", { className: "soft", textContent: "No teams yet. Make one with its first admin." }),
@@ -1744,7 +1804,7 @@ function terminalQuestion() {
 let turn = 0, drawnPage = "";
 // What the page last heard from the server: empty means nothing of it was drawn.
 function fresh() { state.heard = new Date().toISOString(); $("stale").hidden = true; }
-const unanswered = () => !!state.noAnswer && $("app").children[0] === state.noAnswer.page; // the page of noServer stands
+const unanswered = () => !!state.noAnswer && $("app").children[0] === state.noAnswer.page; // the page that says what the server said stands
 async function refresh() {
   if (state.signedOut || state.waiting || state.nowhere) return;
   requests().catch(fail);
@@ -1797,16 +1857,7 @@ document.addEventListener("keydown", e => {
 window.onhashchange = () => { if (route().page === "ns" && state.view && $("ns")?.dataset.ns === route().ns) { drawTree(route().ns); detail(route().ns); } refresh().catch(fail); };
 // The page of a server that doesn't answer, and "Try again". It stands where nothing was drawn, and the first answer draws over it.
 function noServer(why) {
-  if (unanswered()) { // a poll mustn't take the button away, nor have the same reason read out again
-    if (state.noAnswer.said.textContent !== why) state.noAnswer.said.textContent = why;
-    return;
-  }
-  const said = el("p", { textContent: why, role: "status" });
-  const page = el("main", { className: "page" }, el("div", { className: "empty" },
-    el("h2", { textContent: "The server doesn't answer" }), said,
-    button("Try again", "", guarded(() => start()), { className: "primary" })));
-  state.noAnswer = { page, said };
-  drawPage("", page);
+  pageSays("The server doesn't answer", why, button("Try again", "", guarded(() => start()), { className: "primary" }));
 }
 // A poll that fails leaves what stands there and says in the bar how old it is; with nothing heard yet, it says that instead.
 function stale(error) {
@@ -1819,8 +1870,9 @@ function stale(error) {
 // Below 500 the server is there and said no, such as 403. From 500 on it can be what stands in front of a server that is away.
 const poll = () => refresh().catch(e => {
   fail(e);
-  if (state.nowhere) return; // asked before "Try again": the page is that of "place" now
+  if (state.nowhere || state.signedOut) return; // asked before "Try again" or "Sign out": the page is that of "place", or that of signing in, now
   if (!e.status || e.status >= 500) stale(e);
+  else if (!state.heard && e.status !== 401) pageSays("The page can't be drawn", e.message, asksAgain()); // the first question: nothing stands here to keep
   else if (unanswered()) drawPage(""); // it answers after all
 });
 async function start() {
@@ -1842,7 +1894,7 @@ async function start() {
     }
     if (state.nowhere) environmentBar(true); // the pages to sign in and to wait hide them again by themselves
     state.nowhere = false;
-    Object.assign(state, { cluster: place.cluster, noDeploys: !place.deploys });
+    Object.assign(state, { cluster: place.cluster, noDeploys: !place.deploys, signIn: place.signIn });
     if (state.cluster && !await signedIn()) return;
     state.items = await api("catalog").catch(e => { fail(e); return []; }); // the environments show without it
     await poll(); // the first answer counts as one that came, the first failure is taken as any other
