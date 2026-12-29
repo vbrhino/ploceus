@@ -33,6 +33,7 @@ func (t *text) String() string {
 func forwardsTo(t *testing.T, script string, files ...string) (calls func() string) {
 	dir := t.TempDir()
 	kubectl := `#!/bin/sh
+trap 'case "$*" in *"patch configmap ploceus-activity "*"-o json"*) echo "{}";; esac' EXIT
 cd "` + dir + `"
 case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1; exit;;

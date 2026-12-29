@@ -1137,8 +1137,11 @@ When nobody can tell how long an environment has been unused, it is never delete
 |---|---|
 | it has no record of its last use (the ConfigMap `ploceus-activity`), or that record or the date of its deletion can't be read | "Extend", or `ploceus env extend demo` |
 | its last use is more than an hour ahead of the clock | the same; the next use ends it too, and so does time catching up |
-| its record of use can't be changed (`immutable`), and no deletion is announced | the same: the record is made anew |
+| its record of use can't be changed (`immutable`) | the same: the record is made anew |
+| its last use is from more than an hour before the environment was made | the same |
 | its own times can't be read | on the server, an admin of the team or a global admin [sets them again](#other-times) under "Sleep settings"; else a cluster admin corrects or removes the annotations `ploceus.dev/sleep-after` and `ploceus.dev/delete-after` of the Namespace |
+
+Once the janitor began to delete an environment, the page says "Being deleted", and extending, waking, deploying, restarting, connecting, "Persistent", new times and giving it away are refused: make a new environment once it is gone. If the deletion fails, the environment stays and can be used again, usually at once and after an hour at the latest; unused, it is announced anew before anything is deleted.
 
 In the bar, beside the name of the environment, a tag "Can't expire" shows why when you point at it or focus it (Escape closes that), and a click opens "Sleep settings". The row of the environment in the list has the same tag, beside the other note where the environment is closed, will be deleted or is somebody else's; a narrow screen, under 600 pixels, has it there only. "Extend" stands under "Sleep settings", and in the band of an announced deletion, for who may change the environment. Under "Sleep settings" it keeps times that were typed and not saved in their fields. From a laptop it does what the credentials there allow, and says so when that isn't enough. Who sets the clock of a machine more than an hour ahead sees its environments as can't expire until the next use.
 

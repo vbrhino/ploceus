@@ -107,13 +107,13 @@ func TestTheJanitorFollowsTheTimesOfTheValues(t *testing.T) {
 	} {
 		calls := kubetest.Expiring(t, plain, "true", due)
 		stored(t, "defaults", c.defaults)
-		if err := Janitor(io.Discard); (err != nil) != c.fails || strings.Contains(calls(), "delete namespace alpha") != c.deleted {
+		if err := Janitor(io.Discard); (err != nil) != c.fails || strings.Contains(calls(), "delete --raw /api/v1/namespaces/alpha ") != c.deleted {
 			t.Errorf("%s through the janitor: err %v\n%s", name, err, calls())
 		}
 		// Only the look right before deleting gives this.
 		calls = kubetest.Expiring(t, plain, "true", due)
 		stored(t, "defaults", c.defaults)
-		if err := tend(io.Discard, kube.Cluster{NS: "alpha"}, DefaultPolicy, plain); (err != nil) != c.fails || strings.Contains(calls(), "delete namespace alpha") != c.deleted {
+		if err := tend(io.Discard, kube.Cluster{NS: "alpha"}, DefaultPolicy, plain); (err != nil) != c.fails || strings.Contains(calls(), "delete --raw /api/v1/namespaces/alpha ") != c.deleted {
 			t.Errorf("%s right before deleting: err %v\n%s", name, err, calls())
 		}
 	}

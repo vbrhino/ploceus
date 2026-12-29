@@ -394,6 +394,10 @@ func (f *laptopCluster) answer(args []string, in []byte, pid int) (string, error
 		before := fmt.Sprint(o["spec"])
 		merge(o, p)
 		f.bump(o, before)
+		if flags["-o"] == "json" {
+			raw, err := json.Marshal(o)
+			return string(raw), err
+		}
 		return "", nil
 	case "create", "replace":
 		if len(rest) == 3 && rest[2] == "ploceus-clock" {

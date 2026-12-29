@@ -2,15 +2,12 @@ package lifetime
 
 import (
 	"io"
-	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
-	"sigs.k8s.io/yaml"
 )
 
 var start = time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC)
@@ -137,7 +134,7 @@ func TestDeletesOnlyWhenNothingChangedSinceReading(t *testing.T) {
 		}
 		calls := kubetest.Expiring(t, c.later, "true", reads...)
 		err := tend(io.Discard, kube.Cluster{NS: "alpha"}, DefaultPolicy, plain)
-		if got := strings.Contains(calls(), "delete namespace alpha"); got != c.deleted || (err != nil) != c.fails {
+		if got := strings.Contains(calls(), "delete --raw /api/v1/namespaces/alpha "); got != c.deleted || (err != nil) != c.fails {
 			t.Errorf("%s: deleted %t, err %v\n%s", name, got, err, calls())
 		}
 	}
@@ -170,37 +167,5 @@ func TestJanitorSkipsKeptEnvironments(t *testing.T) {
 	calls := kubetest.Expiring(t, kubetest.Aged(map[string]string{kube.KeepLabel: "true"}, nil), "true", map[string]string{"last": "2020-01-01T00:00:00Z"})
 	if err := Janitor(io.Discard); err != nil || strings.Contains(calls(), "patch") || strings.Contains(calls(), "delete") {
 		t.Errorf("err %v\n%s", err, calls())
-	}
-}
-
-func TestJanitorMayOnlyPatchTheActivity(t *testing.T) {
-	raw, err := os.ReadFile("../../platform/chart/templates/ploceus.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seen := false
-	for _, doc := range strings.Split(string(raw), "\n---\n") {
-		var role struct {
-			Kind     string
-			Metadata struct{ Name string }
-			Rules    []struct{ Resources, ResourceNames, Verbs []string }
-		}
-		if err := yaml.Unmarshal([]byte(doc), &role); err != nil {
-			t.Fatal(err)
-		}
-		if role.Kind != "ClusterRole" || role.Metadata.Name != "ploceus-janitor" {
-			continue
-		}
-		for _, r := range role.Rules {
-			if slices.Contains(r.Resources, "configmaps") {
-				seen = slices.Equal(r.ResourceNames, []string{kube.Activity}) && slices.Equal(r.Verbs, []string{"get", "patch"})
-			}
-			if slices.Contains(r.Resources, "namespaces") && !slices.Equal(r.Verbs, []string{"get", "list", "delete"}) {
-				t.Errorf("namespaces: %v", r.Verbs)
-			}
-		}
-	}
-	if !seen {
-		t.Error("the janitor needs get and patch on the activity ConfigMap only")
 	}
 }

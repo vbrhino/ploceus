@@ -178,7 +178,7 @@ func TestAListAsksNoMoreForFiftyEnvironments(t *testing.T) {
 	last := kubetest.Stamp(now.Add(-time.Hour))
 	var namespaces, records []string
 	for i := range 50 {
-		name, created, used := fmt.Sprintf("e%02d", i), "2030-01-02T03:04:05Z", last
+		name, created, used := fmt.Sprintf("e%02d", i), "2020-01-02T03:04:05Z", last
 		if i == 1 {
 			created, used = "<b>", "<b>"
 		}
@@ -206,7 +206,7 @@ esac`
 		t.Fatal(err, len(list))
 	}
 	goes := kubetest.Stamp(now.Add(-time.Hour + 7*kubetest.Day + 8*time.Hour))
-	if e := list[0]; e.Created != "2030-01-02T03:04:05Z" || e.LastUse != last || e.Goes != goes {
+	if e := list[0]; e.Created != "2020-01-02T03:04:05Z" || e.LastUse != last || e.Goes != goes {
 		t.Errorf("%+v", e)
 	}
 	if e := list[1]; e.Created != "" || e.LastUse != "" || e.Goes != "" {

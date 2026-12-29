@@ -258,6 +258,7 @@ case "$*" in
   ` + strings.Join(cases, "\n") + `
   *"get -o json configmap ploceus-defaults"*) cat "$PLOCEUS_HOME/defaults" 2>/dev/null || { echo 'Error from server (NotFound): configmaps "ploceus-defaults" not found' >&2; exit 1; };;
   *"get -o json namespace alpha"*) echo '{"metadata":{"name":"alpha","uid":"1234abcd-0000","labels":{"` + kube.EnvLabel + `":"true"}}}';;
+  *"patch configmap ploceus-activity"*) echo '{}';;
   *) echo '{"items":[]}';;
 esac`
 	for name, text := range map[string]string{"kubectl": script, "alpha.yaml": "", "admin.yaml": ""} {

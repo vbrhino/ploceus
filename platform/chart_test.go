@@ -1162,3 +1162,22 @@ func TestTheJanitorHasADeadline(t *testing.T) {
 		t.Error("the deadline is", got)
 	}
 }
+
+// Catches: a janitor that may make or delete ConfigMaps in every environment. A claim needs no more than a patch.
+func TestTheJanitorMayOnlyGetAndPatchTheRecordOfUse(t *testing.T) {
+	var got []string
+	for key, o := range render(t) {
+		if !strings.HasSuffix(key, "/ploceus-janitor") || o["kind"] != "ClusterRole" {
+			continue
+		}
+		for _, rule := range at(o, "rules").([]any) {
+			if said := text(t, rule); strings.Contains(said, `"configmaps"`) || strings.Contains(said, `"*"`) {
+				got = append(got, said)
+			}
+		}
+	}
+	want := `{"apiGroups":[""],"resourceNames":["ploceus-activity"],"resources":["configmaps"],"verbs":["get","patch"]}`
+	if !slices.Equal(got, []string{want}) {
+		t.Errorf("on ConfigMaps: %v", got)
+	}
+}

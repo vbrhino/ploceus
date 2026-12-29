@@ -149,8 +149,20 @@ func note(k kube.Cluster, n kube.Namespace, now time.Time) error {
 }
 
 func renewActivity(k kube.Cluster, stamp string) error {
-	if err := k.Drop(kube.Activity); err != nil {
+	var cm struct {
+		Metadata struct{ UID, ResourceVersion string }
+		Data     map[string]string
+	}
+	if err := optional(k, &cm, "configmap", kube.Activity); err != nil {
 		return err
+	}
+	if kube.Claim(cm.Data, time.Now()) { // the janitor's claim isn't taken away
+		return kube.Deleting{NS: k.NS}
+	}
+	if cm.Metadata.UID != "" { // only as it was read: a claim since then keeps it
+		if err := k.DropRead(kube.Activity, cm.Metadata.UID, cm.Metadata.ResourceVersion); err != nil {
+			return err
+		}
 	}
 	_, err := k.Run(nil, "create", "configmap", kube.Activity, "--from-literal=last="+stamp)
 	return err

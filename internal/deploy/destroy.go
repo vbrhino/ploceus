@@ -103,7 +103,12 @@ func destroy(out io.Writer, name, ns string, seen *string) error {
 		p.hide(slices.Collect(maps.Values(vars)))
 	}
 	vars["PLOCEUS_NAMESPACE"] = ns
-	if err := errors.Join(k.Touch(), applyInfra(k, name, nil, vars, unnoted)); err != nil {
+	used := k.Touch()
+	var gone kube.Deleting
+	if errors.As(used, &gone) { // no infra is installed there any more
+		return used
+	}
+	if err := errors.Join(used, applyInfra(k, name, nil, vars, unnoted)); err != nil {
 		return err
 	}
 	if err := k.RecordTimes(name, nil); err != nil {

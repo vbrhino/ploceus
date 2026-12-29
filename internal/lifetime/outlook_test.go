@@ -52,7 +52,7 @@ func TestThePageSaysWhatTheJanitorWillDo(t *testing.T) {
 		"own times unreadable":      {annotations: map[string]string{kube.DeleteAnnotation: "x"}, record: record(old, ""), want: Outlook{Stays: timesWhy, NoExtend: true}},
 		"unchangeable":              {record: fixed(record(old, "")), janitor: verdict{sleep: true, announce: now.Add(72 * time.Hour)}, want: Outlook{Stays: fixedWhy}},
 		"unchangeable, stale date":  {record: fixed(record(old, at(-30*kubetest.Day))), janitor: verdict{sleep: true, announce: now.Add(72 * time.Hour)}, want: Outlook{Stays: fixedWhy}},
-		"unchangeable, announced":   {record: fixed(record(old, at(-time.Hour))), janitor: verdict{delete: true}, want: Outlook{At: now.Add(-time.Hour)}},
+		"unchangeable, announced":   {record: fixed(record(old, at(-time.Hour))), janitor: verdict{delete: true}, want: Outlook{Stays: fixedWhy}},
 		"date as the policy gives":  {record: record(old, at(73*time.Hour)), janitor: verdict{sleep: true}, want: Outlook{At: now.Add(73 * time.Hour)}},
 		"date later than that":      {record: record(old, at(73*time.Hour+time.Second)), janitor: verdict{sleep: true}, want: Outlook{At: now.Add(73*time.Hour + time.Second), Later: true}},
 	} {
@@ -211,6 +211,7 @@ func TestExtendMakesTheRecordAnew(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			script := `#!/bin/sh
+trap 'case "$*" in *"patch configmap ploceus-activity "*"-o json"*) echo "{}";; esac' EXIT
 cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
   *"patch configmap"*) [ -e writable ] && exit 0; [ -s record ] && { echo 'the server is away, or data: Forbidden: field is immutable' >&2; exit 1; }

@@ -2,7 +2,10 @@ package kube
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
+	"time"
 )
 
 const (
@@ -102,13 +105,101 @@ func (k Cluster) Environments() ([]Namespace, error) {
 	return l.Items, err
 }
 
-// Touch records activity: idle time counts from here and an announced deletion is off.
+// Touch records activity: idle time counts from here and an announced deletion is off. An environment that the janitor
+// claimed for deletion takes none, nor does one that is going and has no record any more: the error is a Deleting. The
+// claim is looked for in the answer to the write itself, as only the API server knows which of the two came first.
 func (k Cluster) Touch() error {
-	_, err := k.Run(nil, "patch", "configmap", Activity, "--type=merge", "-p", `{"data":{"last":"`+Now()+`","`+DeleteAtKey+`":null}}`)
+	var cm struct {
+		Metadata struct{ ResourceVersion string }
+		Data     map[string]string
+	}
+	for try := 0; ; try++ {
+		out, err := k.Run(nil, "patch", "configmap", Activity, "--type=merge", "-o", "json", "-p", `{"data":{"last":"`+Now()+`","`+DeleteAtKey+`":null}}`)
+		if err != nil {
+			// A record that can't be changed refuses the write, so only a look can tell why.
+			var gone Deleting
+			switch unread := k.Get(&cm, "configmap", Activity); {
+			case unread == nil:
+				if claimed := k.claimed(cm.Data); errors.As(claimed, &gone) {
+					return claimed
+				}
+			// The record goes long before the namespace that waits for its pods.
+			case (strings.Contains(unread.Error(), "(NotFound)") || Forbidden(unread)) && k.going():
+				return Deleting{k.NS}
+			}
+			return err
+		}
+		if err := json.Unmarshal([]byte(out), &cm); err != nil {
+			return fmt.Errorf("the answer to the record of use of %s can't be read: %w", k.NS, err)
+		}
+		if _, ok := cm.Data[DeletingKey]; !ok {
+			return nil
+		}
+		if err := k.claimed(cm.Data); err != nil {
+			return err
+		}
+		// A claim that counts no more goes, but not one that was written since.
+		_, err = k.Run(nil, "patch", "configmap", Activity, "--type=merge", "-p", `{"metadata":{"resourceVersion":"`+cm.Metadata.ResourceVersion+`"},"data":{"`+DeletingKey+`":null}}`)
+		if err == nil || try == 2 || !strings.Contains(err.Error(), "(Conflict)") {
+			return err
+		}
+		cm.Data = nil // the next answer is read into it
+	}
+}
+
+// claimed is a Deleting when data holds a claim that counts by the clock of the cluster.
+func (k Cluster) claimed(data map[string]string) error {
+	if _, ok := data[DeletingKey]; !ok {
+		return nil
+	}
+	now, err := k.Time()
+	switch {
+	case err == nil && Claim(data, now):
+		return Deleting{k.NS}
+	// Asking takes a create, which a namespace that is going refuses.
+	case err != nil && k.going():
+		return Deleting{k.NS}
+	}
 	return err
 }
 
-const DeleteAtKey = "delete-at"
+// going says whether the namespace is being deleted; no when that can't be told.
+func (k Cluster) going() bool {
+	var n Namespace
+	return k.Get(&n, "namespace", k.NS) == nil && n.Metadata.DeletionTimestamp != nil
+}
+
+// The keys of the activity record beside "last": the announced deletion, and the claim of the janitor that deletes now,
+// with the time of it.
+const (
+	DeleteAtKey = "delete-at"
+	DeletingKey = "deleting"
+)
+
+// claimLasts is how long a claim counts, on either side of the clock. The janitor's deletion ends long before; an older
+// claim, or one that can't be read, would only keep people out.
+const claimLasts = time.Hour
+
+// claimRuns is how long after its claim a run of the janitor can still be deleting: well above what its calls take.
+const claimRuns = 2 * time.Minute
+
+// Claim says whether the data of an activity record hold a claim that counts at now.
+func Claim(data map[string]string, now time.Time) bool { return claimedWithin(data, now, claimLasts) }
+
+// Running says whether the run of the janitor that wrote the claim can still be deleting at now.
+func Running(data map[string]string, now time.Time) bool { return claimedWithin(data, now, claimRuns) }
+
+func claimedWithin(data map[string]string, now time.Time, d time.Duration) bool {
+	at, err := time.Parse(time.RFC3339, data[DeletingKey])
+	return err == nil && !at.Before(now.Add(-d)) && !at.After(now.Add(d))
+}
+
+// Deleting is what who comes too late is told.
+type Deleting struct{ NS string }
+
+func (d Deleting) Error() string {
+	return "environment " + d.NS + " is being deleted; make a new one once it is gone"
+}
 
 const (
 	SharedNS   = "ploceus-shared"
@@ -122,8 +213,21 @@ func (h HeldRecord) Error() string { return "configmap " + h.Name + " " + Held(h
 
 // Drop deletes a record and doesn't wait for it: whoever was admin there can have held it, and the server may not read
 // all of them. The answer to the deletion is the object while something holds it.
-func (k Cluster) Drop(name string) error {
-	out, err := k.Run(nil, "delete", "--raw", "/api/v1/namespaces/"+k.NS+"/configmaps/"+name)
+func (k Cluster) Drop(name string) error { return k.DropRead(name, "", "") }
+
+// DropRead is Drop of the object only while it has this UID and resourceVersion, and of any with the name when they are
+// empty.
+func (k Cluster) DropRead(name, uid, version string) error {
+	args := []string{"delete", "--raw", "/api/v1/namespaces/" + k.NS + "/configmaps/" + name}
+	var options []byte
+	if uid != "" {
+		var err error
+		if options, err = DeleteOptions(map[string]string{"uid": uid, "resourceVersion": version}); err != nil {
+			return err
+		}
+		args = append(args, "-f", "-")
+	}
+	out, err := k.Run(options, args...)
 	if err != nil {
 		if strings.Contains(err.Error(), "(NotFound)") {
 			return nil
@@ -138,4 +242,9 @@ func (k Cluster) Drop(name string) error {
 		return HeldRecord{name, o.Metadata.Finalizers[0]}
 	}
 	return nil
+}
+
+// DeleteOptions lets a raw delete through only while the object is as the preconditions say.
+func DeleteOptions(preconditions map[string]string) ([]byte, error) {
+	return json.Marshal(map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": preconditions})
 }

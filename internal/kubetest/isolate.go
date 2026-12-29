@@ -20,6 +20,9 @@ var realTools = []string{"kubectl", "helm", "docker"}
 // gone, with or without its fake, there is no real cluster to reach. A test that starts its own binary again passes its
 // fakes on: that child is left as it is.
 func Run(m *testing.M) int {
+	if url := os.Getenv(fakeCluster); url != "" {
+		return asKubectl(url)
+	}
 	cleanup, err := isolate()
 	if err != nil {
 		panic(err)

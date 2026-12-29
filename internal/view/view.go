@@ -32,6 +32,7 @@ type Summary struct {
 	Later       bool   `json:"later,omitempty" doc:"the announced date is later than the policy gives"`
 	CantExpire  string `json:"cantExpire,omitempty" doc:"why it is never deleted by itself, although nobody decided that"`
 	NoExtend    bool   `json:"noExtend,omitempty" doc:"extending doesn't end that"`
+	Deleting    bool   `json:"deleting,omitempty" doc:"the janitor is deleting it"`
 	Closed      bool   `json:"closed" doc:"nobody in it makes or changes anything until it is open again"`
 	// Of a clean-up: how far it is, empty of one that a cluster admin closed, what is left of it, and what ran there.
 	Cleanup string   `json:"cleanup,omitempty" doc:"of a clean-up: cleaning, settling or clean"`
@@ -84,7 +85,7 @@ func environments(k kube.Cluster, onServer bool) ([]Summary, error) {
 		}
 		end := ends[e.Name]
 		e.Created, e.LastUse, e.Goes = created(n), stamp(end.LastUse), stamp(end.Goes)
-		e.CantExpire, e.NoExtend, e.Later = end.Stays, end.NoExtend, end.Later
+		e.CantExpire, e.NoExtend, e.Later, e.Deleting = end.Stays, end.NoExtend, end.Later, end.Deleting
 		if way := end.WayOut(onServer); way != "" {
 			e.CantExpire += "; " + way
 		}

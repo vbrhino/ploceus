@@ -4039,10 +4039,11 @@ for (const [more, said] of [[{ persistent: true }, "persistent, so never deleted
 }
 // Catches: a state of an environment that the page shows otherwise than the choice of the environment does.
 {
-  const states = inTeams({ admin: true }, [environment_("ending", { deleteAt: inDays(1) }), environment_("kept", { persistent: true }), environment_("stuck", { cantExpire: "no record" })]);
+  const states = inTeams({ admin: true }, [environment_("ending", { deleteAt: inDays(1) }), environment_("kept", { persistent: true }), environment_("stuck", { cantExpire: "no record" }),
+    environment_("going", { deleting: true, deleteAt: inDays(-1), persistent: true })]);
   await states.page.requests();
   await states.visit();
-  for (const [name, dot, note] of [["ending", "bad", "Will be deleted"], ["kept", "ok", "Persistent"], ["stuck", "wait", "Can't expire"]]) {
+  for (const [name, dot, note] of [["ending", "bad", "Will be deleted"], ["kept", "ok", "Persistent"], ["stuck", "wait", "Can't expire"], ["going", "bad", "Being deleted"]]) {
     const item = states.all(states.found().list).find(e => e.className === "item" && texts(e).includes(name));
     assert(states.all(item).some(e => e.className === "dot " + dot) && texts(item).includes(note), name + ": " + texts(item).join("|"));
   }
@@ -5306,6 +5307,7 @@ const shutSays = "Nothing is made or changed in it until it is open again.";
 for (const [env, lines] of [
   [{}, []], [{ closed: true }, [`Closed|${shutSays}`]], [{ closed: true, cleanup: "settling", cleanedBy: "bea" }, [`Almost done|${shutSays} Cleaned up by bea.`]],
   [{ left: "pod web comes back" }, ["Not clean yet|pod web comes back"]], [{ notOpen: "an admin of team x opens it" }, ["You can't open it|an admin of team x opens it"]],
+  [{ deleting: true }, ["Being deleted|Nothing can be done in it any more. Make a new one once it is gone."]],
   [{ aboveLimit: "it is kept for ever" }, ["Above the limit|Because it is kept for ever"]],
   [{ closed: true, left: "l", notOpen: "n", aboveLimit: "w" }, [`Closed|${shutSays}`, "Not clean yet|l", "You can't open it|n", "Above the limit|Because w"]],
 ]) assert.deepEqual(troubles(env), lines, JSON.stringify(env));

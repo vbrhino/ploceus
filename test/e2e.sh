@@ -11,7 +11,7 @@ table() {
   cat <<'T'
 apps   service    28 beside
 apps   lifecycle  21 beside
-apps   expiry     36 beside
+apps   expiry     38 beside
 apps   infra      15 beside
 apps   pins        8 beside
 apps   shared     21 beside
@@ -102,6 +102,10 @@ line_in() {
 }
 replicas() { kubectl -n "$1" get deploy,sts -o jsonpath='{range .items[*]}{.metadata.name}={.spec.replicas} {end}'; }
 idle_since() { kubectl -n "$1" patch cm ploceus-activity --type=merge -p "{\"data\":{\"last\":\"$2\"}}" >/dev/null; }
+# A last use from before the environment means nothing: this, 59 minutes before it was made, is the oldest that counts.
+long_ago() { kubectl get ns "$1" -o json | jq -r '.metadata.creationTimestamp|fromdate - 3540|todate'; }
+# aged <namespace> <seconds>: waits until it is older than that.
+aged() { for _ in $(seq 90); do [ "$(kubectl get ns "$1" -o json | jq "now - (.metadata.creationTimestamp|fromdate) > $2")" = true ] && return; sleep 2; done; bad "$1 did not get $2 seconds old"; }
 delete_at() { kubectl -n "$1" get cm ploceus-activity -o jsonpath='{.data.delete-at}'; }
 announced() { kubectl -n "$1" patch cm ploceus-activity --type=merge -p "{\"data\":{\"last\":\"$2\",\"delete-at\":\"$3\"}}" >/dev/null; }
 janitor_can() { kubectl auth can-i "$1" "$2" -n "$3" --as=system:serviceaccount:ploceus-system:janitor 2>/dev/null; }
@@ -308,7 +312,7 @@ Y
 
 lifecycle() {
   G=lifecycle; local ns=life-$R other=other-$R
-  $P env create "$ns" --owner alice --sleep-after 1h >/dev/null; $P env create "$other" --owner bob >/dev/null
+  $P env create "$ns" --owner alice --sleep-after 30m >/dev/null; $P env create "$other" --owner bob >/dev/null
   local dev="kubectl --kubeconfig .state/$ns.yaml"
   is "developer can deploy in own namespace" "$($dev auth can-i create deployments -n "$ns")" yes
   is "developer cannot read a colleague's secrets" "$($dev auth can-i get secrets -n "$other" 2>/dev/null)" no
@@ -347,7 +351,7 @@ Y
   is "storage class is enforced" "$(kubectl -n "$ns" get pvc -o jsonpath='{.items[0].spec.storageClassName}')" ploceus
   kubectl -n "$ns" exec db-0 -- sh -c 'echo survived > /d/x'
   run_janitor "active-$R" "$ns"; is "active environment stays awake" "$(replicas "$ns")" "keep=1 two=2 zero=0 db=1 "
-  idle_since "$ns" "$(jq -nr 'now - 7200 | todate')"
+  idle_since "$ns" "$(jq -nr 'now - 3000 | todate')"
   run_janitor "sleep-$R" "$ns"; is "idle environment sleeps, persistent workload stays" "$(replicas "$ns")" "keep=1 two=0 zero=0 db=0 "
   run_janitor "again-$R" "$ns"; $P wake -n "$ns" >/dev/null
   is "wake restores exact counts, also after a second sleep run" "$(replicas "$ns")" "keep=1 two=2 zero=0 db=1 "
@@ -602,16 +606,19 @@ times_of_the_values() {
   is "ploceus policy set refuses it, and says where it is set" "$($P policy set --delete-after 25d 2>&1 | grep -c 'change policy.deleteAfter there') $(stored delete-after)" "1 20d"
   is "the server still sets the other times" "$(asks 9h 40d) $(stored sleep-after) $(stored delete-after)" "200 9h 20d"
   is "and ploceus policy set does" "$($P policy set --sleep-after 10h | grep -c 'sleep after 10h without use, delete after 40d asleep') $(stored sleep-after) $(stored delete-after)" "1 10h 20d"
-  idle_since "follows-$R" "$(jq -nr 'now - 2592000 | todate')"
+  # By the stored time it would stay announced: only the one of the values calls that off.
+  kubectl -n ploceus-system patch cm ploceus-policy --type=merge -p '{"data":{"delete-after":"1h"}}' >/dev/null
+  idle_since "follows-$R" "$(long_ago "follows-$R")"
   run_janitor "values-$R" "follows-$R"
   is "the janitor follows the values" "$(delete_at "follows-$R")" ""
+  kubectl -n ploceus-system patch cm ploceus-policy --type=merge -p '{"data":{"delete-after":"20d"}}' >/dev/null
   is "neither the server nor the janitor may patch them" \
     "$(kubectl auth can-i patch configmaps/ploceus-defaults -n ploceus-system --as=system:serviceaccount:ploceus-system:server 2>/dev/null)$(janitor_can patch configmaps/ploceus-defaults ploceus-system)" nono
   puts "$had"
   is "without them the time of the page holds again" "$(got "$base/api/policy" | jq -c '[.deleteAfter,.managed]')" '["20d",null]'
 }
 
-# A global admin sets the policy through the server, while it says "delete after 30d" and follows-$R is 10 days idle. A
+# A global admin sets the policy through the server, while it says "delete after 30d" and follows-$R is idle. A
 # server of this group alone: server_setup would take away the people of the groups that run in turn.
 policy_of_the_page() {
   local polly=polly-$R team=e2e-policy-$R base=$page token start pollys key shown
@@ -644,20 +651,22 @@ policy_of_the_page() {
 
 expiry() {
   G=expiry; local old=old-$R broken=broken-$R foreign=foreign-$R
-  $P env create "$old" --owner alice >/dev/null; $P env create "$broken" --owner bob >/dev/null; kubectl create ns "$foreign" >/dev/null
-  $P env create "kept-$R" --owner alice >/dev/null; $P env persist "kept-$R" >/dev/null; janitors_ended; idle_since "kept-$R" 2020-01-01T00:00:00Z
-  idle_since "$old" 2020-01-01T00:00:00Z; idle_since "$broken" nonsense
+  local soon="--sleep-after 1m --delete-after 1h" # announced after a minute without use
+  $P env create "$old" --owner alice $soon >/dev/null; $P env create "$broken" --owner bob >/dev/null; kubectl create ns "$foreign" >/dev/null
+  $P env create "kept-$R" --owner alice $soon >/dev/null; $P env persist "kept-$R" >/dev/null; janitors_ended; idle_since "kept-$R" "$(long_ago "kept-$R")"
+  idle_since "$old" "$(long_ago "$old")"; idle_since "$broken" nonsense
   kubectl -n "$foreign" create cm ploceus-activity --from-literal=last=2020-01-01T00:00:00Z >/dev/null
   run_janitor "announce-$R" "$old"
   is "expired environment is announced, not deleted" "$(kubectl get ns "$old" -o jsonpath='{.status.phase}')$(delete_at "$old" | grep -c '^20')" Active1
   is "env list says how to keep it" "$($P env list | grep "^$old" | grep -c "will be deleted after .*ploceus env extend $old")" 1
   is "persistent environment is never announced" "$(delete_at "kept-$R")" ""
   local before; before=$(kubectl -n ploceus-system get cm ploceus-policy -o json | jq -c '.data // {}')
-  $P env create "follows-$R" --owner alice >/dev/null; $P env create "own-$R" --owner alice --delete-after 3d >/dev/null
-  is "an admin sets when environments are deleted" "$($P policy set --delete-after 30d | grep -c 'delete after 30d asleep')" 1
-  for n in follows own; do idle_since "$n-$R" "$(jq -nr 'now - 864000 | todate')"; done
-  run_janitor "policy-$R" "own-$R"
-  is "environments follow that at once, except with own times" "$(delete_at "follows-$R")$(delete_at "own-$R" | grep -c '^20')" 1
+  $P env create "follows-$R" --owner alice --sleep-after 1m >/dev/null; $P env create "own-$R" --owner alice --sleep-after 1m --delete-after 30d >/dev/null
+  is "an admin sets when environments are deleted" "$($P policy set --delete-after 1h | grep -c 'delete after 1h asleep')" 1
+  for n in follows own; do idle_since "$n-$R" "$(long_ago "$n-$R")"; done
+  run_janitor "policy-$R" "follows-$R"
+  is "environments follow that at once, except with own times" "$(delete_at "follows-$R" | grep -c '^20')$(delete_at "own-$R")" 1
+  $P policy set --delete-after 30d >/dev/null
   policy_of_the_page
   # The object stays: the chart made it, and the server can't. A function: bash 3.2 would brace-expand the data.
   restore_policy() { kubectl -n ploceus-system patch cm ploceus-policy --type=json -p "[{\"op\":\"add\",\"path\":\"/data\",\"value\":$before}]" >/dev/null; }
@@ -666,12 +675,13 @@ expiry() {
   is "a developer can't change the policy or their own times" "$(kubectl --kubeconfig ".state/own-$R.yaml" auth can-i patch cm/ploceus-policy -n ploceus-system 2>/dev/null)$(kubectl --kubeconfig ".state/own-$R.yaml" auth can-i patch "namespace/own-$R" 2>/dev/null)" nono
   $P env delete "follows-$R" --yes >/dev/null & $P env delete "own-$R" --yes >/dev/null & wait
   $P env extend "$old" >/dev/null; is "extend calls the deletion off" "$?$(delete_at "$old")" 0
-  announced "$old" 2020-06-01T00:00:00Z 2020-02-01T00:00:00Z
+  announced "$old" "$(long_ago "$old")" 2020-02-01T00:00:00Z
   run_janitor "stale-$R" "$old"; is "an announcement from before the last activity doesn't count" "$(kubectl get ns "$old" -o jsonpath='{.status.phase}')$(delete_at "$old" | grep -c '^2020')" Active0
   is "janitor may change activity and nothing else" "$(janitor_can patch configmaps/ploceus-activity "$old")$(janitor_can patch configmaps/ploceus-repos "$old")$(janitor_can patch "namespaces/$old" "$old")" yesnono
-  announced "$old" 2020-01-01T00:00:00Z nonsense
+  announced "$old" "$(long_ago "$old")" nonsense
   run_janitor "garbled-$R" nobody; is "unreadable announcement never deletes" "$(kubectl get ns "$old" -o jsonpath='{.status.phase}')$(delete_at "$old")" Activenonsense
-  announced "$old" 2020-01-01T00:00:00Z 2020-02-01T00:00:00Z
+  aged "$old" 125 # a warning that is over began after the environment was made
+  announced "$old" "$(long_ago "$old")" "$(jq -nr 'now - 1 | todate')"
   kubectl -n ploceus-system create job "expire-$R" --from=cronjob/janitor >/dev/null
   until_is "expired environment is deleted once its warning period is over" "kubectl get ns $old --no-headers 2>&1 | grep -c NotFound" 1 60
   is "persistent environment is never deleted" "$(kubectl get ns "kept-$R" -o jsonpath='{.status.phase}')" Active
@@ -687,7 +697,7 @@ expiry() {
   for n in "$ahead" "$gone" "$fixed"; do $P env create "$n" --owner alice >/dev/null; done; janitors_ended
   idle_since "$ahead" "$(jq -nr 'now + 7200 | todate')"
   kubectl -n "$gone" delete cm ploceus-activity >/dev/null
-  kubectl -n "$fixed" patch cm ploceus-activity --type=merge -p '{"immutable":true,"data":{"last":"2020-01-01T00:00:00Z"}}' >/dev/null
+  kubectl -n "$fixed" patch cm ploceus-activity --type=merge -p "{\"immutable\":true,\"data\":{\"last\":\"$(long_ago "$fixed")\"}}" >/dev/null
   run_janitor "stuck-$R" nobody; listing=$($P env list)
   # stays <namespace> <why>: it is there, nothing was announced, and "env list" says why it can't expire.
   stays() { echo "$(kubectl get ns "$1" -o jsonpath='{.status.phase}')$(delete_at "$1" 2>/dev/null)$(grep "^$1" <<<"$listing" | grep -c "can't expire: $2")"; }
@@ -695,6 +705,22 @@ expiry() {
   is "a record that is gone never deletes, and env list says why" "$(stays "$gone" "it has no record of its last use")" Active1
   is "an old record that can't be changed never deletes, and env list says why" "$(stays "$fixed" "its record of use can't be changed")" Active1
   for n in "$ahead" "$gone" "$fixed"; do $P env delete "$n" --yes >/dev/null & done; wait
+  # A record as the janitor claims it right before it deletes.
+  local claimed=claimed-$R late; $P env create "$claimed" --owner alice >/dev/null; janitors_ended
+  # Of ten minutes ago, as a janitor that stopped leaves it. One that runs for another group may give it back before the
+  # extend, so a few tries.
+  local code
+  for _ in 1 2 3 4 5; do
+    kubectl -n "$claimed" patch cm ploceus-activity --type=merge -p "{\"data\":{\"deleting\":\"$(jq -nr 'now - 600 | todate')\"}}" >/dev/null
+    late=$($P env extend "$claimed" 2>&1); code=$?
+    [ "$code" = 0 ] || break
+  done
+  is "who extends after the claim is told that it is too late" "$code $(grep -c 'is being deleted' <<<"$late")" "1 1"
+  run_janitor "giveback-$R" "$claimed"
+  late=$($P env extend "$claimed" 2>&1)
+  is "a janitor gives a claim back: the environment is there and can be extended" \
+    "$? $(kubectl get ns "$claimed" -o jsonpath='{.status.phase}')$(kubectl -n "$claimed" get cm ploceus-activity -o jsonpath='{.data.deleting}')" "0 Active"
+  $P env delete "$claimed" --yes >/dev/null
   local reply; reply=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
     '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
     "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"wake\",\"arguments\":{\"namespace\":\"$broken\"}}}" | $P mcp)
@@ -1356,10 +1382,9 @@ team_times() {
   is "a team admin sets times within the limit of the team and not above it, can't keep one, and a member can't" \
     "$(set_times "$lead" ',"sleepAfter":"2h"') $(set_times "$lead" ',"sleepAfter":"1m","deleteAfter":"1h"') $(does "$lead" "$env" persist) $(set_times "$member" ',"sleepAfter":"1m"') $(set_times "$lead" '') $(own "$env")" \
     "409 200 409 403 409 1m 1h"
-  # A day without use: by the policy nothing is announced that early.
+  # An hour without use: by the policy nothing is announced that early.
   janitors_ended
-  local yesterday; yesterday=$(jq -nr 'now - 86400 | todate')
-  idle_since "$env" "$yesterday"; idle_since "$kept" "$yesterday"
+  idle_since "$env" "$(long_ago "$env")"; idle_since "$kept" "$(long_ago "$kept")"
   run_janitor "times-$R" "$env"
   is "the janitor announces the deletion by the times that a team admin set" "$(delete_at "$env" | grep -c .)" 1
   is "one that was kept stays kept, is not announced and is shown as above the limit" \

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -23,18 +24,58 @@ type activityMap struct {
 // without anybody having decided that.
 const clockSlack = time.Hour
 
+// claimed tells whether the record holds a claim, whether or not it still counts.
+func (cm activityMap) claimed() bool {
+	_, claimed := cm.Data[kube.DeletingKey]
+	return claimed
+}
+
 // lifetime is what decides about sleeping and deleting. A zero deleteAt means that deletion was not announced.
 type lifetime struct {
 	last, deleteAt                     time.Time
 	sleepAfter, announceAfter, warning time.Duration
 	kept                               bool
+	neverSleeps, neverDeleted          bool // decided by the times, before any sum
+	fixed                              bool // the record can't be changed, so nothing is announced, claimed or deleted
+}
+
+// lastUse reads the time of the last use. One from before there was an environment says nothing about it.
+func lastUse(n kube.Namespace, text string) (time.Time, error) {
+	last, err := time.Parse(time.RFC3339, text)
+	if err == nil && last.IsZero() {
+		err = errors.New(lastWhy)
+	}
+	if made := n.Metadata.CreationTimestamp; err == nil && made != "" {
+		var since time.Time
+		if since, err = time.Parse(time.RFC3339, made); err == nil && last.Before(since.Add(-clockSlack)) {
+			err = errors.New(lastWhy)
+		}
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return last, nil
+}
+
+// readRecord is readLifetime of a record of use as it is in the cluster.
+func readRecord(p Policy, n kube.Namespace, cm activityMap) (lifetime, error) {
+	data := cm.Data
+	if cm.claimed() { // an announcement goes with the claim when the janitor gives the record back
+		data = maps.Clone(data)
+		delete(data, kube.DeleteAtKey)
+	}
+	l, err := readLifetime(p, n, data)
+	l.fixed = cm.Immutable
+	return l, err
 }
 
 func readLifetime(p Policy, n kube.Namespace, data map[string]string) (lifetime, error) {
 	l := lifetime{kept: n.Metadata.Labels[kube.KeepLabel] == "true"}
 	var errs [3]error
-	l.last, errs[0] = time.Parse(time.RFC3339, data["last"])
+	l.last, errs[0] = lastUse(n, data["last"])
 	p, errs[1] = p.Of(n)
+	l.neverSleeps = errs[1] == nil && p.SleepAfter == never
+	l.neverDeleted = l.neverSleeps || errs[1] == nil && p.DeleteAfter == never // deletion counts from the sleep
 	l.sleepAfter, l.warning = p.SleepAfter, min(p.warning, p.DeleteAfter)
 	l.announceAfter = p.SleepAfter + p.DeleteAfter - l.warning
 	if text, ok := data[kube.DeleteAtKey]; ok {
@@ -45,7 +86,7 @@ func readLifetime(p Policy, n kube.Namespace, data map[string]string) (lifetime,
 
 // announced tells whether deleteAt belongs to the current idle time. An older one gave no warning about this one.
 func (l lifetime) announced() bool {
-	return !l.kept && !l.deleteAt.IsZero() && !l.deleteAt.Before(l.last.Add(l.announceAfter+l.warning))
+	return !l.kept && !l.neverDeleted && !l.fixed && !l.deleteAt.IsZero() && !l.deleteAt.Before(l.last.Add(l.announceAfter+l.warning))
 }
 
 // ahead tells whether the last use lies too far in the future to say how long ago it was.
@@ -61,9 +102,10 @@ func (l lifetime) next(now time.Time) verdict {
 		return verdict{}
 	}
 	idle := now.Sub(l.last)
-	s := verdict{sleep: idle > l.sleepAfter}
+	s := verdict{sleep: !l.neverSleeps && idle > l.sleepAfter}
 	switch {
-	case idle <= l.announceAfter:
+	case l.fixed:
+	case l.neverDeleted || idle <= l.announceAfter:
 		s.withdraw = !l.deleteAt.IsZero()
 	case !l.announced():
 		s.announce = now.Add(l.warning)
@@ -73,12 +115,66 @@ func (l lifetime) next(now time.Time) verdict {
 	return s
 }
 
-func tend(out io.Writer, k kube.Cluster, p Policy, n kube.Namespace) error {
+// reclaim reads the record of use. A claim that it finds was left by a janitor that stopped, or wasn't its own: the
+// record is given back before anything is decided by it. One that another run can still be deleting on is left, as giving
+// it back would let a use in; so is one on a record that can't be changed, which is never deleted.
+func reclaim(out io.Writer, k kube.Cluster, n kube.Namespace) (activityMap, error) {
 	var cm activityMap
-	if err := k.Get(&cm, "configmap", kube.Activity); err != nil {
+	if err := k.Get(&cm, "configmap", kube.Activity); err != nil || !cm.claimed() || cm.Immutable {
+		return cm, err
+	}
+	if kube.Running(cm.Data, time.Now()) {
+		fmt.Fprintf(out, "keep %s: it was claimed for deletion a moment ago\n", k.NS)
+		return cm, nil
+	}
+	fmt.Fprintf(out, "keep %s: it was claimed for deletion and is still there\n", k.NS)
+	if err := giveBack(k, n); err != nil {
+		return cm, err
+	}
+	var again activityMap
+	err := k.Get(&again, "configmap", kube.Activity)
+	return again, err
+}
+
+// giveBack takes the claim and the announcement off the record, and leaves the last use as it stands. Nothing is written
+// for a namespace that is being deleted, or isn't the one that was read.
+func giveBack(k kube.Cluster, n kube.Namespace) error {
+	var there kube.Namespace
+	switch err := k.In("").Get(&there, "namespace", k.NS); {
+	case err != nil && strings.Contains(err.Error(), "NotFound"):
+		return nil
+	case err != nil:
+		return err
+	case there.Metadata.UID != n.Metadata.UID || there.Metadata.DeletionTimestamp != nil:
+		return nil
+	}
+	for try := 0; ; try++ {
+		var cm activityMap
+		if err := k.Get(&cm, "configmap", kube.Activity); err != nil || !cm.claimed() || cm.Immutable {
+			return err
+		}
+		err := patchRecord(k, cm, map[string]any{"data": map[string]any{kube.DeletingKey: nil, kube.DeleteAtKey: nil}})
+		if try == 2 || !errors.Is(err, kube.ErrChanged) {
+			return err
+		}
+	}
+}
+
+func tend(out io.Writer, k kube.Cluster, p Policy, n kube.Namespace) error {
+	cm, err := reclaim(out, k, n)
+	if err == nil && cm.claimed() && !cm.Immutable { // nothing is decided over a claim
+		return nil
+	}
+	if n.Metadata.Labels[kube.KeepLabel] == "true" {
+		if err != nil && strings.Contains(err.Error(), "NotFound") {
+			return nil
+		}
 		return err
 	}
-	l, err := readLifetime(p, n, cm.Data)
+	if err != nil {
+		return err
+	}
+	l, err := readRecord(p, n, cm)
 	if err != nil {
 		return err
 	}
@@ -116,6 +212,8 @@ func tend(out io.Writer, k kube.Cluster, p Policy, n kube.Namespace) error {
 }
 
 // expire reads everything again right before deleting: somebody may have come back, or decided to keep the environment.
+// Then it claims the record, which tells every later use that it is too late, and deletes the namespace only as it was
+// read before that.
 func expire(k kube.Cluster, out io.Writer, seen activityMap, idle time.Duration) error {
 	var n kube.Namespace
 	var cm activityMap
@@ -123,22 +221,69 @@ func expire(k kube.Cluster, out io.Writer, seen activityMap, idle time.Duration)
 	if err := errors.Join(err, k.In("").Get(&n, "namespace", k.NS), k.Get(&cm, "configmap", kube.Activity)); err != nil {
 		return err
 	}
-	l, err := readLifetime(p, n, cm.Data)
+	l, err := readRecord(p, n, cm)
 	if err != nil {
 		return err
 	}
-	if cm.Metadata.ResourceVersion != seen.Metadata.ResourceVersion || !n.Managed() || !l.next(time.Now()).delete {
-		fmt.Fprintf(out, "keep %s: changed in the meantime\n", k.NS)
+	changed := func() { fmt.Fprintf(out, "keep %s: changed in the meantime\n", k.NS) }
+	if cm.Metadata.ResourceVersion != seen.Metadata.ResourceVersion || !n.Managed() || n.Metadata.DeletionTimestamp != nil || !l.next(time.Now()).delete {
+		changed()
 		return nil
 	}
+	err = patchRecord(k, cm, map[string]any{"data": map[string]any{kube.DeletingKey: kube.Now()}})
+	if errors.Is(err, kube.ErrChanged) {
+		changed()
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	fmt.Fprintf(out, "delete %s (idle %s)\n", k.NS, idle)
-	_, err = k.In("").Run(nil, "delete", "namespace", k.NS, "--wait=false")
+	err = deleteRead(k, n)
+	if err == nil {
+		return nil
+	}
+	// No answer doesn't say that nothing happened.
+	// A timeout that the API server tells of doesn't either: the request can still be under way there.
+	said := err.Error()
+	answered := strings.Contains(said, "Error from server") && !strings.Contains(said, "Timeout") && !strings.Contains(said, "timed out")
+	var there kube.Namespace
+	switch unread := k.In("").Get(&there, "namespace", k.NS); {
+	case unread != nil && strings.Contains(unread.Error(), "NotFound"):
+		return nil
+	case unread != nil: // the claim stays for the next round
+		return errors.Join(err, unread)
+	case there.Metadata.UID != n.Metadata.UID || there.Metadata.DeletionTimestamp != nil:
+		return nil
+	case !answered: // the call can still arrive, so nobody is let in before the next round
+		return err
+	}
+	if strings.Contains(err.Error(), "(Conflict)") {
+		changed()
+		err = nil
+	}
+	return errors.Join(err, giveBack(k, n))
+}
+
+// deleteRead deletes the namespace only while it is as it was read.
+func deleteRead(k kube.Cluster, n kube.Namespace) error {
+	options, err := kube.DeleteOptions(map[string]string{"uid": n.Metadata.UID, "resourceVersion": n.Metadata.ResourceVersion})
+	if err != nil {
+		return err
+	}
+	_, err = k.In("").Run(options, "delete", "--raw", "/api/v1/namespaces/"+k.NS, "-f", "-")
 	return err
 }
 
 // setDeleteAt changes nothing when there was activity since cm was read.
 func setDeleteAt(k kube.Cluster, cm activityMap, at any) error {
-	raw, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": cm.Metadata.ResourceVersion}, "data": map[string]any{kube.DeleteAtKey: at}})
+	return patchRecord(k, cm, map[string]any{"data": map[string]any{kube.DeleteAtKey: at}})
+}
+
+// patchRecord writes on the record as it was read; kube.ErrChanged when somebody else wrote since.
+func patchRecord(k kube.Cluster, cm activityMap, patch map[string]any) error {
+	patch["metadata"] = map[string]any{"resourceVersion": cm.Metadata.ResourceVersion}
+	raw, err := json.Marshal(patch)
 	if err != nil {
 		return err
 	}
@@ -172,6 +317,7 @@ type Outlook struct {
 	Later    bool      // At is later than the policy gives
 	Stays    string    // why it can't expire; empty when it can, or when somebody decided that it stays
 	NoExtend bool      // extending doesn't end that
+	Deleting bool      // the janitor claimed it
 
 	LastUse time.Time // zero when it can't be read
 	// Goes is when the janitor deletes it if nobody uses it from now on, announced or not; zero when it can't be told or
@@ -193,22 +339,23 @@ func (o Outlook) WayOut(onServer bool) string {
 
 // outlook judges one environment by the same reading as next. A nil record is one that isn't there.
 func outlook(p Policy, n kube.Namespace, record *activityMap, now time.Time) Outlook {
-	var data map[string]string
+	var cm activityMap
 	if record != nil {
-		data = record.Data
+		cm = *record
 	}
-	l, err := readLifetime(p, n, data)
+	l, err := readRecord(p, n, cm)
 	var o Outlook
+	claimed := kube.Claim(cm.Data, now)
 	if err == nil && l.announced() {
 		o.At, o.Later = l.deleteAt, l.deleteAt.After(now.Add(l.warning+clockSlack))
 	}
-	times, wrong := p.Of(n)
-	_, lastErr := time.Parse(time.RFC3339, data["last"])
+	_, wrong := p.Of(n)
+	_, lastErr := lastUse(n, cm.Data["last"])
 	switch {
 	case l.kept:
 	case wrong != nil:
 		o.Stays, o.NoExtend = timesWhy, true
-	case times.SleepAfter == never || times.DeleteAfter == never:
+	case l.neverDeleted:
 	case record == nil:
 		if n.Metadata.Labels[kube.ClosedLabel] != kube.Cleaning { // a clean-up is replacing it
 			o.Stays = missingWhy
@@ -219,8 +366,10 @@ func outlook(p Policy, n kube.Namespace, record *activityMap, now time.Time) Out
 		o.Stays = announcedWhy
 	case l.ahead(now):
 		o.Stays = aheadWhy
-	case record.Immutable && !l.announced():
+	case l.fixed:
 		o.Stays = fixedWhy
+	case claimed: // last: the janitor claims none of the above
+		o.Deleting = true
 	}
 	return o
 }
@@ -231,25 +380,27 @@ func whenDeleted(p Policy, n kube.Namespace, record *activityMap, now time.Time)
 	if n.Metadata.DeletionTimestamp != nil || n.Metadata.Labels[kube.KeepLabel] == "true" {
 		return time.Time{}, nil
 	}
-	if record == nil {
-		return time.Time{}, errors.New(missingWhy)
+	var cm activityMap
+	if record != nil {
+		cm = *record
 	}
-	l, err := readLifetime(p, n, record.Data)
+	l, err := readRecord(p, n, cm)
 	switch {
+	case l.neverDeleted:
+		return time.Time{}, nil
+	case record == nil:
+		return time.Time{}, errors.New(missingWhy)
 	case err != nil:
 		return time.Time{}, err
 	case l.ahead(now):
 		return time.Time{}, errors.New(aheadWhy)
-	case record.Immutable && !l.announced(): // it can't be announced
-		return time.Time{}, nil
-	}
-	if times, _ := p.Of(n); times.SleepAfter == never || times.DeleteAfter == never { // read above without an error
+	case l.fixed, kube.Claim(cm.Data, now): // claimed: it goes now, or the janitor gives the record back and announces anew
 		return time.Time{}, nil
 	}
 	due := now.Sub(l.last) > l.announceAfter
 	switch {
-	// An announcement of an environment that isn't due is withdrawn, but not from a record that can't be changed.
-	case l.announced() && (due || record.Immutable):
+	// An announcement of an environment that isn't due is withdrawn.
+	case l.announced() && due:
 		if l.deleteAt.Before(now) {
 			return now, nil
 		}
@@ -336,7 +487,8 @@ func Deletions(k kube.Cluster, p Policy, envs []kube.Namespace) (map[string]Outl
 		name := n.Metadata.Name
 		o := outlook(p, n, records[name], now)
 		// The clock of a laptop can be far behind: what looks ahead by it is judged again by that of the cluster.
-		if (o.Later || o.Stays == aheadWhy) && !asked {
+		claim := records[name] != nil && records[name].claimed()
+		if (o.Later || o.Stays == aheadWhy || claim) && !asked {
 			asked = true
 			var theirs time.Time
 			if theirs, clock = k.Time(); clock == nil {
@@ -352,7 +504,7 @@ func Deletions(k kube.Cluster, p Policy, envs []kube.Namespace) (map[string]Outl
 		}
 		if record := records[name]; record != nil {
 			// What can't be read is zero, and left out.
-			o.LastUse, _ = time.Parse(time.RFC3339, record.Data["last"])
+			o.LastUse, _ = lastUse(n, record.Data["last"])
 		}
 		o.Goes, _ = whenDeleted(p, n, records[name], now)
 		found[name] = o
@@ -390,6 +542,8 @@ func ExtendIn(out io.Writer, k kube.Cluster) error {
 // none, which deletes nothing, and the next time makes it.
 func renew(k kube.Cluster) error {
 	err := k.Touch()
+	var gone kube.Deleting
+	late := errors.As(err, &gone)
 	if kube.RefusedAsClosed(err) {
 		return err
 	}
@@ -397,6 +551,16 @@ func renew(k kube.Cluster) error {
 	// a record that can't be changed.
 	var cm activityMap
 	switch wrong := k.Get(&cm, "configmap", kube.Activity); {
+	case late: // only a record that can't be changed, on which no run can be deleting any more, is made anew all the same
+		if wrong != nil || !cm.Immutable {
+			return err
+		}
+		if now, unknown := k.Time(); unknown != nil || kube.Running(cm.Data, now) {
+			return err
+		}
+		if err := k.Drop(kube.Activity); err != nil {
+			return notEnough(k.NS, err)
+		}
 	case wrong != nil && strings.Contains(wrong.Error(), "NotFound"):
 	case wrong != nil:
 		return cmp.Or(err, wrong)
@@ -408,8 +572,11 @@ func renew(k kube.Cluster) error {
 		}
 	}
 	_, err = k.Run(nil, "create", "configmap", kube.Activity, "--from-literal=last="+kube.Now())
-	if err != nil && strings.Contains(err.Error(), "already exists") { // made meanwhile
+	switch {
+	case err != nil && strings.Contains(err.Error(), "already exists"): // made meanwhile
 		return k.Touch()
+	case err != nil && strings.Contains(err.Error(), "because it is being terminated"): // deleted meanwhile
+		return kube.Deleting{NS: k.NS}
 	}
 	return notEnough(k.NS, err)
 }

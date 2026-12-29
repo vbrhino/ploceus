@@ -44,8 +44,12 @@ func reply(w http.ResponseWriter, v any, err error) {
 	if err != nil {
 		status := http.StatusBadGateway
 		var p Problem
-		if errors.As(err, &p) {
+		var gone kube.Deleting
+		switch {
+		case errors.As(err, &p):
 			status = p.Status
+		case errors.As(err, &gone):
+			status = http.StatusConflict
 		}
 		http.Error(w, err.Error(), status)
 		return

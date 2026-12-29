@@ -84,6 +84,7 @@ func Expiring(t *testing.T, now kube.Namespace, patch string, activities ...map[
 	write("namespaces", map[string]any{"items": []any{map[string]any{"metadata": meta}}})
 	write("configmaps", map[string]any{"items": []any{item(0)}})
 	script := `#!/bin/sh
+trap 'case "$*" in *"patch configmap ploceus-activity "*"-o json"*) echo "{}";; esac' EXIT
 cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1;;

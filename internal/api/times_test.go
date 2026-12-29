@@ -40,7 +40,7 @@ func timed(t *testing.T, d people.Directory, alpha string) (s *Service, calls fu
 	read := world(t, `*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`,
 		`*"get -o json configmap ploceus-policy"*) echo '{"data":{}}';;`,
 		`*"get -o json configmap ploceus-activity"*) if [ -e "$PLOCEUS_HOME/gone" ]; then echo 'Error from server (NotFound)' >&2; exit 1; fi; echo '{}';;`,
-		`*"patch configmap ploceus-activity"*) if [ -e "$PLOCEUS_HOME/gone" ]; then echo 'Error from server (NotFound)' >&2; exit 1; fi;;`,
+		`*"patch configmap ploceus-activity"*) if [ -e "$PLOCEUS_HOME/gone" ]; then echo 'Error from server (NotFound)' >&2; exit 1; fi; echo '{}';;`,
 		`*"create configmap ploceus-activity"*) ;;`,
 		`*"patch namespace alpha"*) if [ -e "$PLOCEUS_HOME/meanwhile" ]; then mv "$PLOCEUS_HOME/meanwhile" "$PLOCEUS_HOME/alpha"; echo 'Error from server (Conflict): the object has been modified' >&2; exit 1; fi;;`)
 	put(t, "people", storedAs(t, d))

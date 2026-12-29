@@ -583,7 +583,7 @@ func (s *Service) cancel(ctx context.Context, in inCancel) (Empty, error) {
 func output(do func(io.Writer) error) (Output, error) {
 	var out bytes.Buffer
 	if err := do(&out); err != nil {
-		return Output{}, errors.New(out.String() + err.Error())
+		return Output{}, fmt.Errorf("%s%w", out.String(), err)
 	}
 	return Output{out.String()}, nil
 }

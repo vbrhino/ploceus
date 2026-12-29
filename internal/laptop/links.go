@@ -55,6 +55,9 @@ func (l *Links) Connect(ns string, on bool) error {
 	if err != nil {
 		return err
 	}
+	if err := use(k); err != nil {
+		return err
+	}
 	if _, err := wake.Request(k, ""); err != nil {
 		return err
 	}

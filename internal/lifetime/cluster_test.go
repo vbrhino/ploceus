@@ -28,6 +28,7 @@ func server(t *testing.T, namespace, refused, reason string) (calls, applied fun
 	t.Helper()
 	dir := t.TempDir()
 	script := `#!/bin/sh
+trap 'case "$*" in *"patch configmap ploceus-activity "*"-o json"*) echo "{}";; esac' EXIT
 cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
   *"get -o json namespaces "*) echo '{"items":[]}';;
@@ -166,6 +167,7 @@ func TestClaim(t *testing.T) {
 			t.Run(name+map[bool]string{true: ", meanwhile"}[late], func(t *testing.T) {
 				dir := t.TempDir()
 				script := `#!/bin/sh
+trap 'case "$*" in *"patch configmap ploceus-activity "*"-o json"*) echo "{}";; esac' EXIT
 cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
   *"get -o json namespaces "*) echo '{"items":[]}';;
@@ -316,6 +318,7 @@ func TestNoNewEnvironmentBesideOneItsNameClashesWith(t *testing.T) {
 			t.Run(name+" "+how, func(t *testing.T) {
 				calls, _, dir := server(t, absent, "0", "")
 				script := `#!/bin/sh
+trap 'case "$*" in *"patch configmap ploceus-activity "*"-o json"*) echo "{}";; esac' EXIT
 cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
   *"get -o json namespaces "*) if [ -f late ]; then rm late; echo '{"items":[]}'; elif [ -f list ]; then cat list; else echo 'Unable to connect to the server' >&2; exit 1; fi;;
@@ -397,7 +400,7 @@ func TestANewEnvironmentIsClosedToTheMachineBeforeItsFirstPod(t *testing.T) {
 func TestTheNameOfTheSharedInfraIsTaken(t *testing.T) {
 	for ns, taken := range map[string]bool{"shared": true, "x-ploceus-shared": true, "ploceus": false, "share": false} {
 		calls, _, dir := server(t, absent, "0", "")
-		script := "#!/bin/sh\ncd \"" + dir + "\"; echo \"$*\" >> calls\ncase \"$*\" in\n*\"get -o json namespaces \"*) echo '{\"items\":[]}';;\n" +
+		script := "#!/bin/sh\ntrap 'case \"$*\" in *\"patch configmap ploceus-activity \"*\"-o json\"*) echo \"{}\";; esac' EXIT\ncd \"" + dir + "\"; echo \"$*\" >> calls\ncase \"$*\" in\n*\"get -o json namespaces \"*) echo '{\"items\":[]}';;\n" +
 			"*\"get -o json namespace \"*) echo 'Error from server (NotFound): not found' >&2; exit 1;;\n*) cat >/dev/null;;\nesac\n"
 		if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {
 			t.Fatal(err)

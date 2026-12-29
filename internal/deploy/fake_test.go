@@ -328,7 +328,11 @@ func (f fake) kubectl(args []string) {
 		if args[2] == kube.TimesState && f.flagged("unwritable") {
 			fail("Error from server (Forbidden)")
 		}
-		f.patch(args[2], args[3], args[5])
+		f.patch(args[2], args[3], args[len(args)-1])
+		if slices.Contains(args, "-o") { // the answer is the object
+			cm, _ := f.load(args[2])
+			_ = json.NewEncoder(os.Stdout).Encode(cm)
+		}
 	default:
 		fail("unexpected: " + line)
 	}

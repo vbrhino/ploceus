@@ -303,6 +303,7 @@ function waitingPage() {
 const later = (iso, h) => new Date(new Date(iso).getTime() + h * 36e5).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const spell = p => p.replace(/^(\d+)([dhm])$/, (_, n, unit) => `${n} ${{ d: "day", h: "hour", m: "minute" }[unit]}${n === "1" ? "" : "s"}`);
 function lifetime(e) {
+  if (e?.deleting) return "Being deleted.";
   if (e?.persistent) return "Never sleeps, never deleted.";
   if (e?.cantExpire && !e.deleteAt) return `Can't expire: ${e.cantExpire}.`;
   if (!e?.sleepAfter) return "";
@@ -461,6 +462,7 @@ function drawActions(ns) {
 function drawTrouble(ns) {
   const info = state.envs.find(e => e.name === ns) || {}, open = !!opens(ns);
   const lines = [
+    info.deleting && ["Being deleted", "Nothing can be done in it any more. Make a new one once it is gone."],
     info.closed && [cleanups[info.cleanup] || "Closed", "Nothing is made or changed in it until it is open again." + (info.cleanedBy ? ` Cleaned up ${cleanedBy(info.cleanedBy)}.` : ""), open],
     info.left && ["Not clean yet", info.left],
     info.notOpen && ["You can't open it", info.notOpen],
@@ -594,7 +596,8 @@ function chooser({ label, value, rows, onpick, head, foot, prefix }) {
 // page of all environments say the same.
 const envRows = envs => envs.map(e => ({ value: e.name, text: e.name,
   stuck: !!e.cantExpire && !!(e.deleteAt || e.closed), // another note stands there, and a narrow bar has no tag
-  ...(e.deleteAt ? { kind: "bad", note: "Will be deleted" }
+  ...(e.deleting ? { kind: "bad", note: "Being deleted" }
+    : e.deleteAt ? { kind: "bad", note: "Will be deleted" }
     : e.closed ? { note: cleanups[e.cleanup] || "Closed" }
     : e.cantExpire ? { kind: "wait", note: "Can't expire", tag: true }
     : e.persistent ? { kind: "ok", note: "Persistent" }
@@ -1919,6 +1922,7 @@ function drawPeriods(at, { name, limits = {} }) {
 const unowned = e => !e.team || may(e.name, "own") && !e.person || e.cleanup === "clean" && !!e.ownerLeft;
 // When it goes if nobody uses it, or why it doesn't.
 function fate(e) {
+  if (e.deleting) return "being deleted";
   if (e.goes) return `deleted ${ending({ deleteAt: e.goes })} if nobody uses it`;
   if (e.persistent) return "persistent, so never deleted";
   if (e.cantExpire) return `can't expire: ${e.cantExpire}`;
@@ -1929,7 +1933,7 @@ function fate(e) {
 const teamGone = e => isAdmin() && !!e.team && !!state.teams && !state.teams.some(t => t.name === e.team);
 const nobodys = e => unowned(e) || teamGone(e);
 // What "State" on the page of all environments offers: the value, the word, and which environments have it.
-const foundStates = [["", "all", () => true], ["ending", "will be deleted", e => !!e.deleteAt], ["closed", "closed", e => !!e.closed],
+const foundStates = [["", "all", () => true], ["ending", "will be deleted", e => !!(e.deleteAt || e.deleting)], ["closed", "closed", e => !!e.closed],
   ["persistent", "persistent", e => !!e.persistent], ["stuck", "can't expire", e => !!e.cantExpire], ["nobody", "belongs to nobody", nobodys]];
 const noTeam = "-"; // no team can be called this
 function environmentRow(e, most) {

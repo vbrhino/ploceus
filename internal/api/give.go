@@ -108,6 +108,11 @@ func (s *Service) give(ctx context.Context, in inGive) (Output, error) {
 		case !there:
 			return Problem{http.StatusConflict, "the server can't clean environment " + in.NS + " up; " + kube.Rebind(in.NS)}
 		}
+		// A use, before it is closed for a clean-up. Any other fault of it shows again where the deletion is called off.
+		var claimed kube.Deleting
+		if err := callOff(k.In(in.NS)); errors.As(err, &claimed) {
+			return err
+		}
 		begun := clean.Started(n)
 		if !begun {
 			if err := clean.Start(k, n, a.who.Login); err != nil {
@@ -142,7 +147,11 @@ func (s *Service) give(ctx context.Context, in inGive) (Output, error) {
 	if err != nil {
 		why := "it couldn't be written"
 		var p Problem
-		if errors.As(err, &p) {
+		var gone kube.Deleting
+		switch {
+		case errors.As(err, &gone):
+			return Output{}, gone
+		case errors.As(err, &p):
 			why = p.Text
 		}
 		// Not in the answer: it can name what only an admin of the cluster may see.

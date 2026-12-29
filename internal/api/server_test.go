@@ -290,7 +290,7 @@ func TestAChangeGoesOnAndItsCallsEndInTime(t *testing.T) {
 		"restart": "rollout restart deployment/web", "extend": "patch configmap " + kube.Activity,
 		"persist": "patch namespace alpha", "delete": "delete namespace alpha"} {
 		calls := cluster(t, `*"get -o json deployments,statefulsets") : > "$PLOCEUS_HOME/began"; sleep 0.3; echo '`+workloads+`';;`,
-			`*"patch configmap"*) : > "$PLOCEUS_HOME/began"; sleep 0.3;;`, `*"delete namespace"*) : > "$PLOCEUS_HOME/began"; sleep 0.3;;`,
+			`*"patch configmap"*) : > "$PLOCEUS_HOME/began"; sleep 0.3; echo '{}';;`, `*"delete namespace"*) : > "$PLOCEUS_HOME/began"; sleep 0.3;;`,
 			`*"get -o json configmaps -l ploceus.dev/people"*) echo '`+blueList("bea", "approved", "")+`';;`)
 		body := `{"action":"` + action + `"}`
 		if action == "delete" {

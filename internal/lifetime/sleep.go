@@ -75,9 +75,14 @@ func RestartIn(out io.Writer, k kube.Cluster, name string) error {
 	}
 	for _, w := range all {
 		if w.Metadata.Name == name {
+			used := k.Touch() // first: nothing starts in an environment that is being deleted
+			var gone kube.Deleting
+			if errors.As(used, &gone) {
+				return used
+			}
 			text, err := k.Run(nil, "rollout", "restart", strings.ToLower(w.Kind)+"/"+name)
 			fmt.Fprint(out, text)
-			return errors.Join(err, k.Touch())
+			return errors.Join(err, used)
 		}
 	}
 	return fmt.Errorf("no workload %q in %s", name, k.NS)
@@ -98,18 +103,21 @@ func janitor(out io.Writer, k kube.Cluster) error {
 	if err != nil {
 		return err
 	}
-	p, err := ReadPolicy(k)
-	if err != nil {
-		return err
-	}
+	p, unread := ReadPolicy(k)
 	var failures []error
 	for _, n := range envs {
-		if n.Metadata.DeletionTimestamp != nil || n.Metadata.Labels[kube.KeepLabel] == "true" {
+		if n.Metadata.DeletionTimestamp != nil {
 			continue
 		}
-		if err := tend(out, k.In(n.Metadata.Name), p, n); err != nil {
+		var err error
+		if unread == nil {
+			err = tend(out, k.In(n.Metadata.Name), p, n)
+		} else { // nothing is decided by it, and a claim is given back all the same
+			_, err = reclaim(out, k.In(n.Metadata.Name), n)
+		}
+		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", n.Metadata.Name, err))
 		}
 	}
-	return errors.Join(failures...)
+	return errors.Join(append(failures, unread)...)
 }

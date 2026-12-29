@@ -168,6 +168,7 @@ func TestExtendInAClosedEnvironment(t *testing.T) {
 			calls := kubetest.Kubectl(t, kubetest.Environment("alice"))
 			dir := os.Getenv("PLOCEUS_HOME")
 			script := `#!/bin/sh
+trap 'case "$*" in *"patch configmap ploceus-activity "*"-o json"*) echo "{}";; esac' EXIT
 case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1;;
   *"patch configmap ploceus-activity"*) echo "$KUBECONFIG $*" >> "` + dir + `/calls"

@@ -42,6 +42,7 @@ func TestTheJanitorGoesOnAfterAnEnvironmentThatHangs(t *testing.T) {
 	} {
 		dir := t.TempDir()
 		script := `#!/bin/sh
+trap 'case "$*" in *"patch configmap ploceus-activity "*"-o json"*) echo "{}";; esac' EXIT
 cd "` + dir + `"; echo "$*" >> calls
 case "$*" in ` + c.hangs + `) echo x >> seen; if [ $(grep -c x seen) -ge ` + strconv.Itoa(c.nth) + ` ]; then sleep 300 & echo $! >> children; wait; fi;; esac
 case "$*" in
@@ -91,7 +92,7 @@ esac`
 
 // Catches: the wait for the variables of a new environment cut off at the limit of a call, or without any.
 func TestTheWaitForTheVariablesKeepsItsOwnTime(t *testing.T) {
-	dir := kubetest.Hanging(t, `case "$*" in *" wait --for=condition=Ready "*) if [ -f hold ]; then hang; fi;; esac`)
+	dir := kubetest.Hanging(t, `case "$*" in *" wait --for=condition=Ready "*) if [ -f hold ]; then hang; fi;; *"patch configmap ploceus-activity "*) echo '{}';; esac`)
 	was, wait := config.Current.Variables, variablesWait
 	t.Cleanup(func() { config.Current.Variables, variablesWait = was, wait })
 	config.Current.Variables = map[string]string{"TOKEN": "token"}

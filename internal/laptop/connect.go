@@ -398,8 +398,7 @@ func Open(k kube.Cluster, ctx context.Context, out io.Writer, here map[string]in
 	if c := ReadConnection(k.NS); c.Alive() {
 		return c, func() {}, nil // somebody on this machine already keeps it open
 	}
-	// A closed environment takes no record of activity, and can still be reached.
-	if err := k.Touch(); err != nil && !kube.RefusedAsClosed(err) {
+	if err := use(k); err != nil {
 		return Connection{}, nil, err
 	}
 	all, err := endpoints(k)
@@ -455,7 +454,10 @@ func Open(k kube.Cluster, ctx context.Context, out io.Writer, here map[string]in
 				fmt.Fprintln(out, "connection:", said)
 			}
 			if time.Since(touched) > 10*time.Minute { // working against an environment is using it
-				_ = following.Touch()
+				var gone kube.Deleting
+				if err := following.Touch(); errors.As(err, &gone) {
+					fmt.Fprintln(out, "connection:", err)
+				}
 				touched = time.Now()
 			}
 		}
@@ -468,7 +470,18 @@ func Open(k kube.Cluster, ctx context.Context, out io.Writer, here map[string]in
 	}, nil
 }
 
+// use records that somebody is here. A closed environment takes no record of that, and can still be reached.
+func use(k kube.Cluster) error {
+	if err := k.Touch(); !kube.RefusedAsClosed(err) {
+		return err
+	}
+	return nil
+}
+
 func wakeAll(k kube.Cluster, out io.Writer) error {
+	if err := use(k); err != nil { // before anything is started there
+		return err
+	}
 	n, err := wake.Request(k, "")
 	if err != nil || n == 0 {
 		return err

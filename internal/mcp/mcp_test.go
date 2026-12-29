@@ -101,6 +101,7 @@ func cluster(t *testing.T) (calls func() string) {
 			`{"name":`+h+`,"value":"s3cr3t"},{"name":"BROKEN","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]}]}}}}]}`
 	files["zeta.yaml"], files["zeta.secrets"] = "", `{"metadata":{"name":"s"},"data":{"k":"s3cr3t!"}}`
 	files["kubectl"] = `#!/bin/sh
+trap 'case "$*" in *"patch configmap ploceus-activity "*"-o json"*) echo "{}";; esac' EXIT
 cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1;;
@@ -658,7 +659,7 @@ func TestAnErrorKeepsOutsideTextInItsField(t *testing.T) {
 	}
 	check("check", `{"dir":"`+home+`/broken"}`, "yaml", "fix the file")
 	// Once the cluster is reached, kubectl fails, and quotes a message of ours.
-	script := "#!/bin/sh\ncase \"$*\" in *jsonpath=*server*) printf https://127.0.0.1:1;; *\"get -o json\"*) cat \"" + home + "/logs\" >&2; echo 'is not deployed in' >&2; exit 1;; esac\n"
+	script := "#!/bin/sh\ntrap 'case \"$*\" in *\"patch configmap ploceus-activity \"*\"-o json\"*) echo \"{}\";; esac' EXIT\ncase \"$*\" in *jsonpath=*server*) printf https://127.0.0.1:1;; *\"get -o json\"*) cat \"" + home + "/logs\" >&2; echo 'is not deployed in' >&2; exit 1;; esac\n"
 	if err := os.WriteFile(filepath.Join(home, "kubectl"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

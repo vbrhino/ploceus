@@ -50,6 +50,11 @@ func Create(out io.Writer, ns, owner string, own map[string]string) error {
 	case err == nil && existing.Closed(): // a cluster admin is let through by the API server
 		return errors.New(kube.ClosedWhy(ns))
 	}
+	if existing.Metadata.Name != "" { // a use, before its times and its rights are written
+		if err := k.In(ns).Touch(); err != nil && !strings.Contains(err.Error(), "NotFound") {
+			return err
+		}
+	}
 	p, err := ReadPolicy(k)
 	if err != nil {
 		return err
@@ -215,6 +220,10 @@ func CreateIn(out io.Writer, k kube.Cluster, n kube.Namespace, p Policy) error {
 	ns, owner := n.Metadata.Name, n.Metadata.Labels[kube.OwnerLabel]
 	p, err := p.with(ownTimes(n))
 	if err != nil {
+		return err
+	}
+	// A use, before anything is written. A new one has no record, or no right of the server in it, yet.
+	if err := k.In(ns).Touch(); err != nil && !strings.Contains(err.Error(), "NotFound") && !kube.Forbidden(err) {
 		return err
 	}
 	_, person := n.Metadata.Labels[kube.PersonLabel]
@@ -457,6 +466,9 @@ func List(out io.Writer) error {
 // warning is what "env list" adds about an environment: its announced deletion, and why it can't expire.
 func (o Outlook) warning(ns string) string {
 	text := ""
+	if o.Deleting {
+		text = "\tbeing deleted"
+	}
 	if !o.At.IsZero() {
 		text = fmt.Sprintf("\twill be deleted after %s; to keep it: ploceus env extend %s", o.At.Local().Format("2006-01-02 15:04"), ns)
 		if o.Later {

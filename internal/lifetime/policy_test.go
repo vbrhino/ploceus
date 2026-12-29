@@ -82,14 +82,14 @@ func TestJanitorHoldsBackWithoutAClearPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := Janitor(io.Discard); (err != nil) != c.fails || strings.Contains(calls(), "delete namespace alpha") != c.deleted {
+		if err := Janitor(io.Discard); (err != nil) != c.fails || strings.Contains(calls(), "delete --raw /api/v1/namespaces/alpha ") != c.deleted {
 			t.Errorf("%s through the janitor: err %v\n%s", name, err, calls())
 		}
 		calls = kubetest.Expiring(t, plain, "true", due) // it changes between reading the list and deleting
 		if c.policy != "" {
 			_ = os.WriteFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "policy"), []byte(c.policy), 0o600)
 		}
-		if err := tend(io.Discard, kube.Cluster{NS: "alpha"}, DefaultPolicy, plain); (err != nil) != c.fails || strings.Contains(calls(), "delete namespace alpha") != c.deleted {
+		if err := tend(io.Discard, kube.Cluster{NS: "alpha"}, DefaultPolicy, plain); (err != nil) != c.fails || strings.Contains(calls(), "delete --raw /api/v1/namespaces/alpha ") != c.deleted {
 			t.Errorf("%s right before deleting: err %v\n%s", name, err, calls())
 		}
 	}
