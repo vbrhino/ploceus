@@ -24,13 +24,13 @@ func TestACleanUpLeavesAClaimedRecord(t *testing.T) {
 func TestACleanUpDeletesOnlyTheRecordThatItRead(t *testing.T) {
 	c := kubetest.Fake(t)
 	c.Environment("alpha", time.Hour, map[string]string{"last": kube.Now()})
-	c.Before = func(args string) string {
+	c.Before(func(args string) string {
 		if strings.Contains(args, "delete --raw") {
-			c.Before = nil
+			c.Before(nil)
 			c.Change("alpha", kube.Activity, func(o *kubetest.Object) { o.Data[kube.DeletingKey] = kube.Now() })
 		}
 		return ""
-	}
+	})
 	err := renewActivity(kube.Cluster{NS: "alpha"}, kube.Now())
 	if r := c.Record("alpha"); err == nil || r == nil || r.Data[kube.DeletingKey] == "" {
 		t.Error(err, r)

@@ -70,15 +70,16 @@ func TestAUseAndAClaimInEveryOrder(t *testing.T) {
 		for at := 1; ; at++ {
 			c := used(t, before)
 			calls, claimed := 0, false
-			c.Before = func(string) string {
+			c.Before(func(string) string {
 				if calls++; calls == at {
 					// As the janitor: one patch on the version that it read.
 					claimed = true
 					c.Change("alpha", kube.Activity, func(o *kubetest.Object) { o.Data[kube.DeletingKey] = kube.Now() })
 				}
 				return ""
-			}
+			})
 			err := alpha.Touch()
+			c.Before(nil)
 			if !claimed {
 				break
 			}
@@ -100,16 +101,16 @@ func TestAUseReadsTheAnswerToItsWrite(t *testing.T) {
 // Catches: a clock of a laptop that is off and takes away a claim that counts by that of the cluster.
 func TestTheClockOfTheClusterJudgesAClaim(t *testing.T) {
 	c := used(t, kube.Now())
-	c.Before = func(args string) string {
+	c.Before(func(args string) string {
 		if strings.Contains(args, "--dry-run=server") {
 			return "Error from server (InternalError): the server is away"
 		}
 		return ""
-	}
+	})
 	if err := alpha.Touch(); err == nil || c.Record("alpha").Data[kube.DeletingKey] == "" {
 		t.Error("without the clock:", err, c.Record("alpha"))
 	}
-	c.Before = nil
+	c.Before(nil)
 	// By our own clock: no question to the cluster.
 	if err := (kube.Cluster{NS: "alpha", OwnClock: true}).Touch(); !late(err) {
 		t.Error(err)
@@ -123,7 +124,7 @@ func TestAClockThatIsOffChangesNoAnswer(t *testing.T) {
 		counts  bool
 	}{"just written": {0, true}, "two hours old": {-2 * time.Hour, false}} {
 		fake := used(t, kubetest.Stamp(time.Now().Add(3*time.Hour+c.written)))
-		fake.Ahead = 3 * time.Hour
+		fake.Ahead(3 * time.Hour)
 		if err := alpha.Touch(); late(err) != c.counts || !c.counts && err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -154,7 +155,7 @@ func TestAUseOfAnEnvironmentThatIsGoingIsTold(t *testing.T) {
 		}
 		fake.Change("alpha", "", func(o *kubetest.Object) { o.Deleting = c.going })
 		if c.going {
-			fake.Before = refusedAsTerminating
+			fake.Before(refusedAsTerminating)
 		}
 		if err := alpha.Touch(); err == nil || late(err) != c.late {
 			t.Errorf("%s: %v", name, err)

@@ -66,13 +66,9 @@ type Object struct {
 
 // Cluster is a fake that keeps state. What a test reads or writes of it goes through its methods.
 type Cluster struct {
-	// Before runs ahead of every call, outside the lock, so it may call the cluster itself. What it returns is the
-	// error of the call, which then changes nothing.
-	Before func(args string) string
-	// Ahead is how far the clock of the cluster is ahead of ours.
-	Ahead time.Duration
-
 	mu         sync.Mutex
+	before     func(args string) string
+	ahead      time.Duration
 	namespaces map[string]*Object
 	records    map[string]*Object // by "<namespace>/<name>"
 	workloads  string
@@ -106,6 +102,21 @@ func Fake(t *testing.T) *Cluster {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
 	t.Setenv(kube.PodKubeconfig, "")
 	return c
+}
+
+// Before has do run ahead of every call from here on, outside the lock, so it may call the cluster itself. What it
+// returns is the error of the call, which then changes nothing. What do wrote can be read after another method.
+func (c *Cluster) Before(do func(args string) string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.before = do
+}
+
+// Ahead sets how far the clock of the cluster is ahead of ours.
+func (c *Cluster) Ahead(by time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ahead = by
 }
 
 func (c *Cluster) next() string {
@@ -207,15 +218,16 @@ func (c *Cluster) serve(in call) answer {
 	said := strings.Join(in.Args, " ")
 	c.mu.Lock()
 	c.calls = append(c.calls, said)
-	before := c.Before
+	before, refused := c.before, ""
 	c.mu.Unlock()
 	if before != nil {
-		if refused := before(said); refused != "" {
-			return answer{Err: refused}
-		}
+		refused = before(said)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if refused != "" {
+		return answer{Err: refused}
+	}
 	ns, args := "", in.Args
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		if args[0] == "-n" {
@@ -364,7 +376,7 @@ func (c *Cluster) delete(path string, stdin []byte) answer {
 
 func (c *Cluster) create(ns, name string, flags []string) answer {
 	if slices.Contains(flags, "--dry-run=server") {
-		return answer{Out: Stamp(time.Now().Add(c.Ahead))}
+		return answer{Out: Stamp(time.Now().Add(c.ahead))}
 	}
 	if c.namespaces[ns] == nil {
 		return notFound("namespaces", ns)

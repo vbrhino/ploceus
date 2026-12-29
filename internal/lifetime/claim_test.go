@@ -81,16 +81,17 @@ func TestWhatIsAcceptedWhileTheJanitorDeletesStays(t *testing.T) {
 				c := due(t)
 				calls, ran := 0, false
 				var refused error
-				c.Before = func(string) string {
+				c.Before(func(string) string {
 					if calls++; calls == at && !ran {
-						ran, c.Before = true, nil // what the actor calls isn't counted
+						ran = true
+						c.Before(nil) // what the actor calls isn't counted
 						refused = do(t, c)
-						c.Before = func(string) string { calls++; return "" }
+						c.Before(func(string) string { calls++; return "" })
 					}
 					return ""
-				}
+				})
 				wrong := round(t)
-				c.Before = nil
+				c.Before(nil)
 				if !ran {
 					if at < 6 {
 						t.Fatalf("only %d calls", at-1)
@@ -122,16 +123,16 @@ func TestTheClaimedEnvironmentIsDeleted(t *testing.T) {
 
 // whenClaimed runs do as soon as the janitor asks for the deletion of the namespace, which then fails with said.
 func whenClaimed(c *kubetest.Cluster, said string, do func()) {
-	c.Before = func(args string) string {
+	c.Before(func(args string) string {
 		if !strings.Contains(args, "delete --raw /api/v1/namespaces/alpha ") {
 			return ""
 		}
-		c.Before = nil
+		c.Before(nil)
 		if do != nil {
 			do()
 		}
 		return said
-	}
+	})
 }
 
 const broken = "Error from server (InternalError): the server is away"
@@ -186,12 +187,12 @@ func later(c *kubetest.Cluster) {
 // Catches: a record that stays claimed for ever when giving back failed too.
 func TestWhatCouldNotBeGivenBackIsGivenBackLater(t *testing.T) {
 	c := due(t)
-	c.Before = func(args string) string {
+	c.Before(func(args string) string {
 		if strings.Contains(args, "delete --raw /api/v1/namespaces/alpha ") || patches(args, "null") {
 			return broken
 		}
 		return ""
-	}
+	})
 	if err := round(t); err == nil {
 		t.Fatal("not reported")
 	}
@@ -199,7 +200,7 @@ func TestWhatCouldNotBeGivenBackIsGivenBackLater(t *testing.T) {
 	if err := alpha().Touch(); !errors.As(err, &gone) {
 		t.Fatal(err)
 	}
-	c.Before = nil
+	c.Before(nil)
 	later(c)
 	// The use that was refused stays, so the idle time counts from there and nothing is announced.
 	if err := round(t); err != nil || c.Namespace("alpha") == nil || len(c.Record("alpha").Data) != 1 {
@@ -211,16 +212,16 @@ func TestWhatCouldNotBeGivenBackIsGivenBackLater(t *testing.T) {
 func TestGivingBackReadsAgainAfterAUse(t *testing.T) {
 	c := due(t)
 	used := kubetest.Stamp(time.Now())
-	c.Before = func(args string) string {
+	c.Before(func(args string) string {
 		if strings.Contains(args, "delete --raw /api/v1/namespaces/alpha ") {
 			return broken
 		}
 		if patches(args, "null") {
-			c.Before = nil
+			c.Before(nil)
 			c.Change("alpha", kube.Activity, func(o *kubetest.Object) { o.Data["last"] = used })
 		}
 		return ""
-	}
+	})
 	if err := round(t); err == nil {
 		t.Fatal("not reported")
 	}
@@ -296,31 +297,31 @@ func TestAJanitorThatStoppedAfterItsClaim(t *testing.T) {
 			c.Change("alpha", "", func(o *kubetest.Object) { o.Labels[kube.KeepLabel] = "true" })
 		},
 		"no policy since": func(c *kubetest.Cluster) {
-			c.Before = func(args string) string {
+			c.Before(func(args string) string {
 				if strings.Contains(args, "ploceus-policy") {
 					return broken
 				}
 				return ""
-			}
+			})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := due(t)
 			stopped := false
-			c.Before = func(args string) string {
+			c.Before(func(args string) string {
 				stopped = stopped || strings.Contains(args, "delete --raw /api/v1/namespaces/alpha ")
 				if stopped {
 					return broken
 				}
 				return ""
-			}
+			})
 			if err := round(t); err == nil {
 				t.Fatal("not reported")
 			}
 			if r := c.Record("alpha"); r == nil || r.Immutable || r.Data[kube.DeletingKey] == "" {
 				t.Fatalf("no claim: %+v", r)
 			}
-			c.Before = nil
+			c.Before(nil)
 			later(c)
 			since(c)
 			_ = round(t)
@@ -512,12 +513,12 @@ func TestWhoComesAfterTheRecordIsGoneIsTold(t *testing.T) {
 		if !meanwhile {
 			c.Change("alpha", "", func(o *kubetest.Object) { o.Deleting = true })
 		}
-		c.Before = func(args string) string {
+		c.Before(func(args string) string {
 			if strings.Contains(args, "create configmap") {
 				return terminating
 			}
 			return ""
-		}
+		})
 		var gone kube.Deleting
 		if err := do(); !errors.As(err, &gone) {
 			t.Errorf("%s: %v", name, err)
