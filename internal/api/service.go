@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/audit"
+	"github.com/vbrhino/ploceus/internal/catalog"
 	"github.com/vbrhino/ploceus/internal/clean"
 	"github.com/vbrhino/ploceus/internal/jobs"
 	"github.com/vbrhino/ploceus/internal/kube"
@@ -38,18 +39,20 @@ type Service struct {
 	// that signs in.
 	Cluster func() (address, authority string, err error)
 	// Limit is the longest that one call of a change may take; zero, as on a laptop, is no limit.
-	Limit   time.Duration
-	signIns signIns
-	picks   atomic.Int32
-	picking sync.Map // the keys of who picks a team right now
-	recent  recent
-	kept    jobs.Logs // the logs of ended containers of the Jobs
-	making  recent    // only its slots: a new environment may wait minutes for its variables
-	closing sync.Once
-	closer  *clean.Closer
-	writing sync.Once
-	writer  *rights.Writer
-	repeats audit.Repeats // of what strangers can cause in the output
+	Limit time.Duration
+	// Organisations is what the server knows of the organisations of the values; nil on a laptop.
+	Organisations *catalog.Organisations
+	signIns       signIns
+	picks         atomic.Int32
+	picking       sync.Map // the keys of who picks a team right now
+	recent        recent
+	kept          jobs.Logs // the logs of ended containers of the Jobs
+	making        recent    // only its slots: a new environment may wait minutes for its variables
+	closing       sync.Once
+	closer        *clean.Closer
+	writing       sync.Once
+	writer        *rights.Writer
+	repeats       audit.Repeats // of what strangers can cause in the output
 	// Who has an entry of the audit log for a change that got no turn.
 	turnedAway lately
 	running    running
@@ -119,6 +122,7 @@ func (s *Service) Routes() []Route {
 		route(Route{Method: http.MethodPost, Path: "/api/shared", Action: "cancel", Changes: true, Right: people.RightGlobal,
 			About: "Stop the install of the shared infra: before Helm nothing changes, while Helm works it finishes"}, s.cancelShared),
 		route(get(people.RightEach, "/api/catalog", "Repositories that can be deployed"), s.catalog),
+		route(get(people.RightEach, "/api/catalog/organisations", "The organisations whose public repositories are in the catalog, and when they were read"), s.organisations),
 		route(onLaptop(get(people.RightEach, "/api/branches", "Branches of a repository")), s.branches),
 		route(get(people.RightEach, "/api/environments", "The environments that you may see"), s.environments),
 		route(get(people.RightSee, environment, "What runs in an environment, and whether it is on localhost"), s.environment),

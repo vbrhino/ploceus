@@ -723,6 +723,21 @@ async function workloadLogs(pane, ns, w, live) {
 const repoRow = (i, props = {}, extra) => el(props.onclick ? "button" : "div", { className: "item" + (i.blocker ? " off" : ""), ...(props.onclick ? { type: "button" } : {}), ...props },
   el("div", {}, el("b", { textContent: i.name }), i.description && el("span", { textContent: i.description }), i.blocker && el("span", { textContent: i.blocker })), extra || "");
 
+// What the server knows of an organisation whose public repositories are in its catalog.
+function organisationSays(o) {
+  // With the date when it isn't today: a list can be days old while GitHub is away.
+  const at = stamp => new Date(stamp).toLocaleString("en-GB", { ...(new Date(stamp).toDateString() !== new Date().toDateString() && { day: "numeric", month: "short" }), hour: "2-digit", minute: "2-digit" });
+  const read = o.readAt ? `${o.repositories} ${o.repositories === 1 ? "repository" : "repositories"}, read at ${at(o.readAt)}` : "not read yet";
+  return `${o.name}: ${read}` + (o.problem ? `. ${o.problem}${o.nextAt ? "; asked again at " + at(o.nextAt) : ""}` : "");
+}
+// The catalog of the server changes by itself: it is read again when it is looked at. A failure keeps what was there.
+function readAgain(then) {
+  if (!state.cluster) return;
+  const keep = key => answer => { state[key] = answer; then(); };
+  api("catalog").then(keep("items")).catch(fail);
+  api("catalog/organisations").then(keep("organisations")).catch(fail);
+}
+
 function deploySheet(ns, preset, ref) {
   if (!ns) return newDialog();
   let chosen = null, query = "";
@@ -733,10 +748,10 @@ function deploySheet(ns, preset, ref) {
   const target = el("select", {}, state.envs.filter(e => works(e.name)).map(e => el("option", { value: e.name, textContent: e.name, selected: e.name === ns })));
   // Why the list is empty however one searches, or nothing.
   const none = () => !teamOf(ns) ? `The server deploys only into environments of a team, which ${ns} isn't. On your own machine: ploceus deploy <folder> -n ${ns}`
-    : `No repository can be deployed here: the catalog has none ready for team ${teamOf(ns)}. A cluster admin names the teams of a repository there.`;
+    : `No repository can be deployed here: the catalog has none ready for team ${teamOf(ns)}. A cluster admin names the teams of a repository in ploceus-catalog, or an organisation in the values of the chart, whose public repositories every team can deploy.`;
   const draw = () => {
     const ready = state.items.filter(i => !i.blocker && takes(ns, i)), hits = ready.filter(i => (i.name + " " + i.description).toLowerCase().includes(query));
-    list.replaceChildren(...hits.map(i => repoRow(i, { onclick: () => choose(i), "aria-pressed": String(i === chosen) })),
+    list.replaceChildren(...hits.map(i => repoRow(i, { onclick: () => choose(i), "aria-pressed": String(i.name === chosen?.name) })),
       el("p", { className: "soft", textContent: state.cluster && !ready.length ? none() : `${state.items.filter(i => i.blocker).length} other repos can't be deployed yet. The catalog says why.` }));
   };
   const choose = item => {
@@ -750,7 +765,7 @@ function deploySheet(ns, preset, ref) {
       branch.replaceChildren(el("option", { value: "", textContent: "Working copy" }));
       api("branches?repo=" + encodeURIComponent(item.name)).then(names => { if (chosen === item) branch.append(...names.map(b => el("option", { value: b, textContent: b, selected: b === ref }))); }).catch(fail);
     }
-    options.replaceChildren(el("h2", { textContent: item.name }), el("label", {}, "Environment", target), el("label", {}, state.cluster ? "Branch or commit" : "Version", branch),
+    options.replaceChildren(el("h2", { textContent: item.name }), state.cluster && item.repository && el("p", { className: "soft", textContent: item.repository }) || "", el("label", {}, "Environment", target), el("label", {}, state.cluster ? "Branch or commit" : "Version", branch),
       item.needs.length ? el("p", { className: "soft", textContent: "Prepared first: " + item.needs.join(", ") + (item.version ? ` (${item.version})` : "") }) : "");
     submit.focus();
   };
@@ -766,8 +781,13 @@ function deploySheet(ns, preset, ref) {
     el("div", { className: "foot" }, button("Cancel", "", () => $("sheet").close()), submit)));
   draw();
   $("sheet").showModal();
-  const item = state.items.find(i => i.name === preset && !i.blocker && takes(ns, i));
-  if (item) choose(item);
+  // Once something is chosen it stays, with what was typed beside it.
+  const choosePreset = () => {
+    const item = !chosen && state.items.find(i => i.name === preset && !i.blocker && takes(ns, i));
+    if (item) choose(item);
+  };
+  choosePreset();
+  readAgain(() => { draw(); choosePreset(); });
 }
 
 /* Values that somebody else can change meanwhile. A refusal leaves what was typed; after a 409 the present values stand
@@ -1239,8 +1259,11 @@ function showPanel(name) {
 const panelHead = title => el("div", { className: "top" }, el("h1", { textContent: title }), button("", "close", closePanel, { className: "round", "aria-label": "Close" }));
 const panels = {
   catalog() {
-    const list = el("div", { className: "list" }), count = el("p", { className: "soft" });
+    const list = el("div", { className: "list" }), count = el("p", { className: "soft" }), organisations = el("div", {});
+    let query = "";
     const draw = q => {
+      query = q;
+      if (state.cluster) organisations.replaceChildren(...(state.organisations || []).map(o => el("p", { className: "soft", textContent: organisationSays(o) })));
       const hits = state.items.filter(i => (i.name + " " + i.description + " " + i.needs.join(" ")).toLowerCase().includes(q));
       count.textContent = `${hits.length} of ${state.items.length} repositories` + (state.cluster ? "" : `, ${hits.filter(i => !i.blocker).length} ready to deploy`);
       list.replaceChildren(...hits.map(i => {
@@ -1254,8 +1277,9 @@ const panels = {
       }));
     };
     draw("");
-    const away = state.cluster && el("p", { className: "soft", textContent: `An admin lists these in the ConfigMap ploceus-catalog.${state.noDeploys ? " " + deployAway(route().ns || "<namespace>") : ""}` });
-    return [panelHead("Catalog"), away, searchBox("Search repos", draw), count, list].filter(Boolean);
+    readAgain(() => draw(query));
+    const away = state.cluster && el("p", { className: "soft", textContent: `An admin lists these in the ConfigMap ploceus-catalog, or names an organisation in the values of the chart, whose public repositories every team can deploy.${state.noDeploys ? " " + deployAway(route().ns || "<namespace>") : ""}` });
+    return [panelHead("Catalog"), away, state.cluster && organisations, searchBox("Search repos", draw), count, list].filter(Boolean);
   },
   local() {
     const ns = route().ns, view = state.view, title = panelHead("Work on your own machine");

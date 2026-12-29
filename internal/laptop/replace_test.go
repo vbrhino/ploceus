@@ -849,6 +849,28 @@ func replaceAndGiveBack(t *testing.T, kind string) {
 	}
 }
 
+// Catches: the command of a session started while pods of the original are still stopping, so two versions take the same traffic.
+func TestReplaceWaitsUntilNoPodOfTheOriginalIsLeft(t *testing.T) {
+	f := newFakeCluster(t, "Deployment")
+	f.mu.Lock()
+	f.linger = 4 * time.Second // the pods of the original outlive the steady rounds of the wait, so a wait that gives up early is seen
+	f.mu.Unlock()
+	s := f.replace(t, false)
+	kubetest.Eventually(t, "answer from the laptop", func() bool { return f.ask("you") == "local hi you" })
+	if n := f.running("shop"); n != 0 {
+		t.Errorf("two versions: the command runs while %d pods of the original are left", n)
+	}
+	_ = s.cmd.Process.Signal(os.Interrupt)
+	select {
+	case err := <-s.done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(40 * time.Second):
+		t.Fatal("it doesn't end")
+	}
+}
+
 func TestAKilledSessionStopsItsCommandAndTheWakerGivesBack(t *testing.T) {
 	f := newFakeCluster(t, "Deployment")
 	s := f.replace(t, false)

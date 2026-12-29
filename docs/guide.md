@@ -80,6 +80,7 @@ environments:
   infraChart: oci://registry.example:443/infra/chart
 policy: {deleteAfter: 14d}   # optional: the times that git decides, see "Other times"
 teamLimits: {environments: 5}   # optional: the limits of every team, see "Standard limits"
+catalog: {organisations: [example]}   # optional: their public repositories, see "Repositories of organisations"
 ```
 
 ```bash
@@ -943,7 +944,7 @@ The name that is shown is `preferred_username` in the ID token, up to the first 
 
 ## Repositories for the server
 
-The server has no checkouts. Its catalog is the ConfigMap `ploceus-catalog` in `ploceus-system`, a key per repository, which a cluster admin edits with `kubectl -n ploceus-system edit configmap ploceus-catalog`:
+The server has no checkouts. Its catalog is the ConfigMap `ploceus-catalog` in `ploceus-system`, a key per repository, together with the [public repositories of the organisations](#repositories-of-organisations) that the values of the chart name. The ConfigMap is what a cluster admin edits with `kubectl -n ploceus-system edit configmap ploceus-catalog`:
 
 ```yaml
 data:
@@ -998,9 +999,35 @@ A server that wants a certain user name with it gets a second file, `--from-lite
 | A moved repository | is refused with the new address, so that the key doesn't go there |
 | Network of `ploceus-builds` | nothing comes in. Out: DNS, the builder, what is outside the cluster (not `169.254.0.0/16`, not IPv6, not the port of `network.machine`), and a Git server inside the cluster whose namespace has the label `ploceus.dev/git: "true"`. The cluster has to enforce network policies |
 
+### Repositories of organisations
+
+The values of the chart name up to 10 organisations at github.com. The server lists their public repositories by itself, without a key, and every team with an environment can deploy them. A repository needs no entry, and there is nothing to make in the cluster:
+
+```yaml
+catalog: {organisations: [example, other]}
+```
+
+`helm upgrade` with them; the server reads them at every question and isn't restarted. What leaves the values leaves the catalog at once. What runs, waits or is deployed goes on, and "Remove" works.
+
+| | |
+|---|---|
+| Listed | every public repository of the organisation that isn't archived or disabled, also one without `ploceus.yaml`: its deploy then fails. A personal account is no organisation. Of more than 1000 only the first 1000 |
+| The branch | the default branch of the repository |
+| The name | lowercase, with `.` and `_` as `-`. One that doesn't fit the rule for names (at most 40) can't be deployed: list it in `ploceus-catalog` under a name of your own |
+| The same name twice | in two organisations or in one (`my.app` beside `my-app`): neither can be deployed until a cluster admin lists one in `ploceus-catalog` under another name. When one of the two goes away, "Deploy again" brings the other: the sheet shows the address |
+| An entry of `ploceus-catalog` | wins. One with the same address takes the repository out of the organisation's list, so its `teams` hold. One with the same name hides the repository from everybody but global admins. While an entry has no address that can be read (a typing error in it, or no `https://`), no repository of an organisation is offered |
+| How old | a list is read again after 10 minutes at the earliest, later for big organisations. The page says when each list was read, and why one couldn't be |
+| Private | never. No key is used, so GitHub itself refuses what turned private after it was listed |
+
+Without a key GitHub answers 60 questions an hour for an address. The server asks at most 40, one for each 100 repositories, and none while GitHub says that 20 or fewer are left; the rest is for the lookup of accounts. Ten organisations of a thousand repositories therefore take hours to read. After a start of the server, the repositories of organisations appear when each of them has answered once; until then a deploy of one is refused with why, and entries of `ploceus-catalog` work.
+
+**Rename an organisation in the values first.** At GitHub its old name is free for anybody, and their code would then be offered in your catalog.
+
+The catalog on your own machine, and the MCP server, go by their own files and don't have these.
+
 ## Deploy from the server
 
-"Deploy repo" on the page of the server takes a repository of the catalog that [the team of the environment may get](#repositories-for-the-server), and a branch or commit; without one it is the branch of the catalog. "Remove" takes one away, also one that left the catalog. A deploy or removal goes on in the cluster, also when the browser closes or the server restarts.
+"Deploy repo" on the page of the server takes a repository of the catalog that [the team of the environment may get](#repositories-for-the-server), from `ploceus-catalog` or from [an organisation](#repositories-of-organisations), and a branch or commit; without one it is the branch of the catalog. "Remove" takes one away, also one that left the catalog. A deploy or removal goes on in the cluster, also when the browser closes or the server restarts.
 
 | On the page | |
 |---|---|

@@ -2,7 +2,7 @@
 
 The web UI asks it: on your machine on `127.0.0.1` only, and at the server at its [address](guide.md#the-address-of-the-server), or through `ploceus ui --cluster` while that is closed; the code is [internal/api](../internal/api).
 A POST carries the header `X-Ploceus: 1` and a JSON body whose `action` picks the row; a field that the row does not list is refused.
-An error is its reason as plain text: 400 for a request that is refused, 403 without the header, for another host, for an environment that the server in the cluster may not look into, or for what the row's right doesn't give who asks, 404 for a job, a repository to deploy or, on the server, a person or an environment that is not there or that who asks may not see, or, for a global admin, a team that is not there, 409 for what is blocked or busy, or what the server can't do and somebody does on their own machine (marked `laptop`), 429 when too many requests of one person wait to be written down, so that nothing was done and asking again in a moment is the way, or when one person has 20 changes in progress, or when too many sign-ins or requests of one place came in, 501 when the server can't tell a command line where the cluster is, so that waiting doesn't help and its code stays good, 503 when too many sign in at once, or when the server in the cluster can't write its audit log, so that it changes nothing, 504 when the cluster didn't answer a change in time, so that the change may have arrived, and 502 for everything else.
+An error is its reason as plain text: 400 for a request that is refused, 403 without the header, for another host, for an environment that the server in the cluster may not look into, or for what the row's right doesn't give who asks, 404 for a job, a repository to deploy or, on the server, a person or an environment that is not there or that who asks may not see, or, for a global admin, a team that is not there, 409 for what is blocked or busy, or what the server can't do and somebody does on their own machine (marked `laptop`), 429 when too many requests of one person wait to be written down, so that nothing was done and asking again in a moment is the way, or when one person has 20 changes in progress, or when too many sign-ins or requests of one place came in, 501 when the server can't tell a command line where the cluster is, so that waiting doesn't help and its code stays good, 503 when too many sign in at once, or when the server in the cluster can't write its audit log, so that it changes nothing, or when it doesn't know the repositories of the [organisations](guide.md#repositories-of-organisations) yet, 504 when the cluster didn't answer a change in time, so that the change may have arrived, and 502 for everything else.
 That last one is a failed cluster or tool, but also some mistakes of who asks, such as an unknown repository in `branches` or a malformed namespace when an environment or its logs are read.
 On the server, every change of a row marked `changes` is in the [audit log](guide.md#one-address-for-a-team).
 On the server, the marks of a row name who has the right that it takes, as [the table in the guide](guide.md#who-may-do-what) calls them: the first of its columns that has it, and `each` for whoever is approved, about what they may see. `may.go` in [internal/people](../internal/people) decides it. On your own machine, rows take none.
@@ -45,6 +45,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/shared` | `install` | body `version` (may be left out) | [Started](#started) | changes, global admin | Install or upgrade the shared infra in a Job, one at a time; the chart and its values are those of the settings. Answers with the job |
 | `POST /api/shared` | `cancel` | body `job`, `uid` (may be left out) | [sharedCancelled](#sharedcancelled) | changes, global admin | Stop the install of the shared infra: before Helm nothing changes, while Helm works it finishes |
 | `GET /api/catalog` |  |  | list of [Item](#item) | each | Repositories that can be deployed |
+| `GET /api/catalog/organisations` |  |  | list of [Organisation](#organisation) | each | The organisations whose public repositories are in the catalog, and when they were read |
 | `GET /api/branches` |  | query `repo` | list of string | laptop, each | Branches of a repository |
 | `GET /api/environments` |  |  | list of [Listed](#listed) | each | The environments that you may see |
 | `GET /api/environments/{ns}` |  | path `ns` | [Environment](#environment) | member | What runs in an environment, and whether it is on localhost |
@@ -246,6 +247,16 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `branch` | string | may be left out; the one that the catalog of the server proposes |
 | `blocker` | string |  |
 | `teams` | list of string | may be left out; on the server: the teams that may deploy it, or all; who is no global admin gets all and their own |
+
+### Organisation
+
+| Field | Type | |
+|---|---|---|
+| `name` | string |  |
+| `repositories` | integer | how many the last list had |
+| `readAt` | string | may be left out; when that list was read |
+| `problem` | string | may be left out |
+| `nextAt` | string | may be left out; when it is asked again |
 
 ### Listed
 

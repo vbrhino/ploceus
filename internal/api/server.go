@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/catalog"
 	"github.com/vbrhino/ploceus/internal/fetch"
@@ -55,6 +56,8 @@ func (s *Service) listed(ctx context.Context) ([]Item, error) {
 		if err != nil {
 			return nil, err
 		}
+		// What keeps the organisations away only empties their part.
+		entries, _ = s.withOrganisations(k, entries)
 		items := []Item{}
 		for _, e := range entries {
 			item := Item{Name: e.Name, Description: e.Description, Repository: e.Link(), Branch: e.Branch, Needs: []string{}, Teams: e.Teams}
@@ -68,6 +71,64 @@ func (s *Service) listed(ctx context.Context) ([]Item, error) {
 		}
 		return items, nil
 	})
+}
+
+// withOrganisations adds the repositories of the organisations of the values. The error says why they aren't there yet.
+func (s *Service) withOrganisations(k kube.Cluster, entries []catalog.Entry) ([]catalog.Entry, error) {
+	if s.Organisations == nil {
+		return entries, nil
+	}
+	data, err := lifetime.Defaults(k)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ploceus-defaults can't be read:", err)
+		return entries, catalog.ValuesUnread
+	}
+	return s.Organisations.With(entries, data)
+}
+
+// hasTeam says whether who asks hears of the organisations: somebody with a role in a team, or a global admin.
+func hasTeam(ctx context.Context) bool {
+	a, _ := ctx.Value(askedKey{}).(asked)
+	return len(a.who.Actor.Roles) > 0 || can(ctx, people.RightGlobal, where{}) == nil
+}
+
+// organisations says what the server knows of the organisations of the values: to who has a team, and to global admins.
+func (s *Service) organisations(ctx context.Context, _ None) ([]Organisation, error) {
+	if s.Laptop != nil || !hasTeam(ctx) {
+		return []Organisation{}, nil
+	}
+	return shared(ctx, s, "organisations", s.knownOrganisations)
+}
+
+// knownOrganisations is the same for everybody who hears of them.
+func (s *Service) knownOrganisations(ctx context.Context) ([]Organisation, error) {
+	k, err := s.admin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	data, err := lifetime.Defaults(k)
+	if err != nil {
+		return nil, err
+	}
+	moment := func(t time.Time) string {
+		if t.IsZero() {
+			return ""
+		}
+		return t.UTC().Format(time.RFC3339)
+	}
+	entries, err := catalog.Read(k)
+	if err != nil {
+		return nil, err
+	}
+	held := catalog.Held(entries, data)
+	list := []Organisation{}
+	for _, o := range s.Organisations.State(data) {
+		if held != "" { // it isn't GitHub that is waited for
+			o.Problem, o.NextAt = held, time.Time{}
+		}
+		list = append(list, Organisation{o.Name, o.Repositories, moment(o.ReadAt), o.Problem, moment(o.NextAt)})
+	}
+	return list, nil
 }
 
 // teamsOfTheirs are those of the teams of an entry that who asks hears of: their own, and all when they have a team.
@@ -261,9 +322,14 @@ func (s *Service) deployHere(ctx context.Context, in inDeploy) (Started, error) 
 	if err != nil {
 		return Started{}, err
 	}
+	entries, unread := s.withOrganisations(k, entries)
 	i := slices.IndexFunc(entries, func(e catalog.Entry) bool { return e.Name == in.Repo })
-	// Who doesn't find it in their catalog hears nothing else about it, so that names can't be guessed.
+	// Who doesn't find it in their catalog hears nothing else about it, so that names can't be guessed. Who has no team
+	// never gets here but as a global admin: without a role in the team of the environment there is no right to it.
 	if i < 0 || !inCatalog(ctx, entries[i]) {
+		if unread != nil {
+			return Started{}, Problem{http.StatusServiceUnavailable, unread.Error()}
+		}
 		return Started{}, Problem{http.StatusNotFound, fmt.Sprintf("%q is not in the catalog", in.Repo)}
 	}
 	if problem := entries[i].Problem(); problem != nil {

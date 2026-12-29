@@ -30,7 +30,7 @@ rights rights     20 turn
 rights leaving    12 turn
 server giving     3  turn
 server machine    7  beside
-jobs   jobs       33 turn
+jobs   jobs       40 turn
 jobs   openid      5 alone
 jobs   switching   6 alone
 apps   room        5 alone
@@ -2691,6 +2691,43 @@ null" 180
   until_is "the account of before may do nothing in the new one, that of a new deploy may" "echo \"\$(may $uid) \$(may $new)\"" "no yes"
   $P env delete "$ns" --yes >/dev/null
   until_is "what a laptop deletes, the server cleans up" "of $new" 0 60
+
+  # The public repositories of an organisation of the values, at the Git server in place of github.com. "listed" is
+  # public; "locked" is listed as public and asks for a key, as one that turned private.
+  local org=e2e-$R listed=listed-$R locked=locked-$R own=org-$R was mays member
+  mkdir -p "$d/$listed"
+  printf 'deploy:\n  - kubectl create configmap from-org --dry-run=client -o yaml | kubectl apply -f -\n' > "$d/$listed/ploceus.yaml"
+  repo "$listed" "$listed"
+  cp "$d/bundles/$listed.bundle" "$d/bundles/$locked.bundle"; echo nobody-has-this > "$d/bundles/$locked.token"
+  echo "$listed $locked" > "$d/bundles/$org.org"
+  kubectl delete ns "$gns" >/dev/null; gitserver "$gns" "$image" "$d/bundles"
+  $P people add "may-$R" --id "96$R" --issuer http://login.ploceus.localhost:18088 --yes >/dev/null || bad "people add"
+  member=$(begin "$base"); mays=$(redeem "$base" "$member" "$(approved "$member" "may-$R:96$R")" | jq -r .session)
+  got -o /dev/null -H 'X-Ploceus: 1' -d "{\"action\":\"member\",\"person\":\"${mays%%.*}\",\"login\":\"may-$R\"}" "$base/api/teams/e2e-jobs-$R"
+  by_member() { curl -s -H "Authorization: Bearer $mays" -H 'X-Ploceus: 1' "$@"; }
+  [ "$(by_member -o "$d/reply" -w '%{http_code}' -d "$create" "$base/api/environments/$own")" = 200 ] || bad "a member makes $own: $(cat "$d/reply")"
+  member_does() { by_member -o "$d/reply" -w '%{http_code}' -d "$1" "$base/api/environments/$own"; }
+  from_org() { by_member "$base/api/catalog" | jq -r --arg o "/$org/" '[.[]|select(.repository|contains($o))|"\(.name) \(.branch) \(.blocker)"]|join(";")'; }
+  # Only these two keys, and in one patch: the server never asks github.com for the organisation of this run.
+  was=$(kubectl -n ploceus-system get cm ploceus-defaults -o json | jq -c '{data:{"catalog-organisations":.data["catalog-organisations"],"catalog-github":.data["catalog-github"]}}')
+  [ -n "$was" ] || bad "the values can't be read"
+  values_back() { kubectl -n ploceus-system patch cm ploceus-defaults --type=merge -p "$was" >/dev/null; }
+  trap values_back EXIT
+  kubectl -n ploceus-system patch cm ploceus-defaults --type=merge -p "{\"data\":{\"catalog-organisations\":\"$org\",\"catalog-github\":\"http://git.$gns:8080\"}}" >/dev/null
+  until_is "a member sees the public repositories of an organisation of the values" from_org "$listed main ;$locked main " 90
+  is "and deploys one, without an entry of the catalog" "$(member_does "{\"action\":\"deploy\",\"repo\":\"$listed\"}")" 200
+  until_is "which is recorded and applied" "ns=$own ended $listed; kubectl -n $own get cm from-org -o name" "true null
+configmap/from-org" 300
+  member_does "{\"action\":\"deploy\",\"repo\":\"$locked\"}" >/dev/null
+  until_is "one that is listed as public and asks for a key fails, and says what to do" \
+    "ns=$own ended $locked | grep -c '^true .*private or gone; a private one needs an entry in ploceus-catalog with a credential'" 1 180
+  values_back; trap - EXIT
+  until_is "out of the values it leaves the catalog" from_org "" 60
+  is "what runs of it goes on, and it can't be deployed any more" \
+    "$(kubectl -n "$own" get cm from-org -o name) $(member_does "{\"action\":\"deploy\",\"repo\":\"$listed\"}")" "configmap/from-org 404"
+  member_does "{\"action\":\"destroy\",\"repo\":\"$listed\",\"confirm\":\"$listed\"}" >/dev/null
+  until_is "and it is removed" "kubectl -n $own get cm from-org --ignore-not-found -o name | wc -l | tr -d ' '" 0 180
+  $P env delete "$own" --yes >/dev/null; kubectl -n ploceus-people delete configmap "person-${mays%%.*}" >/dev/null
 
   # Last, as they fill the queue of the server: no other group uses it.
   for i in 1 2 3 4; do ns=$other start_of "wait$i-$R" >/dev/null; done

@@ -97,9 +97,22 @@ The list of environments reads the namespaces, the policy, the times of the valu
 
 When this happens is a policy in the ConfigMap `ploceus-policy`, which a cluster admin writes with `ploceus policy set`, and the server for a global admin, on the `resourceVersion` that it read. The server can't make it: the chart does, without data, which is the default.
 
-The times that the values of the chart give are in the ConfigMap `ploceus-defaults`, which only the chart writes. Each wins over the one in `ploceus-policy`, before anything is read of that one. The same object holds the [standard limits of the teams](guide.md#standard-limits), which the server reads beside the people. Without the object the values give nothing. A name in it that this version doesn't know is passed over. The server and `ploceus policy set` write only the other times, with the same merge patch.
+The times that the values of the chart give are in the ConfigMap `ploceus-defaults`, which only the chart writes. Each wins over the one in `ploceus-policy`, before anything is read of that one. The same object holds the [standard limits of the teams](guide.md#standard-limits), which the server reads beside the people, and the [organisations of the catalog](#the-catalog-of-the-organisations). Without the object the values give nothing. A name in it that this version doesn't know is passed over. The server and `ploceus policy set` write only the other times, with the same merge patch.
 
 When the janitor can't read one of the two, it does nothing. It reads both and the activity again right before it deletes.
+
+## The catalog of the organisations
+
+A loop of the server looks every 15 seconds which organisation of `ploceus-defaults` (`catalog-organisations`) is due: one that was never read first, else the one whose last read or try is longest ago. A list stands for 10 minutes, or 90 seconds for each question of the last full round when that is longer. A list takes the place of the one before only when all its pages came.
+
+| Limit | Value |
+|---|---|
+| Questions to GitHub | at most 40 in any hour |
+| `x-ratelimit-remaining` of 20 or less, a 403 or a 429 | nothing is asked until `x-ratelimit-reset` or `retry-after`, at least a minute, at most an hour |
+| Another failure | that organisation again after 5 minutes; 404 is an answer: an empty list |
+| Pages | 10 of 100 repositories, each at most 8 MiB and 20 seconds; no redirect is followed |
+
+The lists and the count of questions are in memory only, so a restart forgets both; what GitHub says it has left is what holds then. No request waits for GitHub. Only the address `https://github.com/<organisation>/<name>` is ever made, never one of the answer.
 
 ## The limits of the server
 

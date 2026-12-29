@@ -28,6 +28,15 @@ type Item struct {
 	Teams       []string `json:"teams,omitempty" doc:"on the server: the teams that may deploy it, or all; who is no global admin gets all and their own"`
 }
 
+// Organisation is one of those whose public repositories the server lists in the catalog.
+type Organisation struct {
+	Name         string `json:"name"`
+	Repositories int    `json:"repositories" doc:"how many the last list had"`
+	ReadAt       string `json:"readAt,omitempty" doc:"when that list was read"`
+	Problem      string `json:"problem,omitempty"`
+	NextAt       string `json:"nextAt,omitempty" doc:"when it is asked again"`
+}
+
 // Local says which services are on localhost, and whether this UI or a command in a terminal keeps them there.
 type Local struct {
 	On    bool           `json:"on"`

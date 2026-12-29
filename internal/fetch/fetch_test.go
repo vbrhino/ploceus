@@ -281,7 +281,7 @@ func TestTheTokenIsNowhere(t *testing.T) {
 	for _, c := range []struct{ token, want string }{
 		{token + "\n", ""},
 		{"another", "the key of shop doesn't open it; check the Secret that the catalog names"},
-		{"", "it asks for a key, and there is none for shop"},
+		{"", "it is private or gone; a private one needs an entry in ploceus-catalog with a credential"},
 	} {
 		f := folders(t)
 		if c.token != "" {
@@ -312,6 +312,18 @@ func errorText(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// Catches: a repository of an organisation, which has no key, sent to a Secret that no entry of its own names.
+func TestWithoutAKeyWhatIsGoneMayBePrivate(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+	program(t)
+	address := server.URL + "/other.git"
+	want := "there is no repository at " + address + ": it is private or gone; a private one needs an entry in ploceus-catalog with a credential"
+	if err := folders(t).Run(context.Background(), io.Discard, Request{Name: "shop", Address: address, Ref: "main", Insecure: true}); errorText(err) != want {
+		t.Error(err)
+	}
 }
 
 // Catches: a right address called moved, because the server sends who isn't git to a page to log in, or a server that
@@ -346,7 +358,7 @@ func TestARedirectGetsNoToken(t *testing.T) {
 	f := folders(t)
 	write(t, f.Credential+"/token", token, 0o400)
 	err := f.Run(context.Background(), io.Discard, Request{Name: "shop", Address: server.URL + "/shop.git", Ref: "main", Insecure: true})
-	if want := server.URL + "/shop.git moved to " + elsewhere.URL + "/new.git: correct the address in the catalog"; errorText(err) != want || asked.Load() != 0 {
+	if want := server.URL + "/shop.git moved to " + elsewhere.URL + "/new.git: correct its entry, or wait until its organisation is read again"; errorText(err) != want || asked.Load() != 0 {
 		t.Errorf("err %v, the other server was asked %d times", err, asked.Load())
 	}
 }

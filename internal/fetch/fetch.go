@@ -212,15 +212,15 @@ func (f Folders) why(ctx context.Context, r Request, said string) error {
 	// Only when git was sent on: a server may send any other visitor to a page to log in.
 	if redirected.MatchString(said) {
 		if to := moved(ctx, r.Address); to != "" {
-			return fmt.Errorf("%s moved to %s: correct the address in the catalog", r.Address, to)
+			return fmt.Errorf("%s moved to %s: correct its entry, or wait until its organisation is read again", r.Address, to)
 		}
 	}
 	switch {
 	case unreachable.MatchString(said):
 		return fmt.Errorf("can't reach %s: the Git server doesn't answer; check the address in the catalog, and whether pods in ploceus-builds may reach it", r.Address)
 	case has("Authentication failed", "could not read Username", "could not read Password", "returned error: 403"):
-		if _, err := os.Stat(filepath.Join(f.Credential, "token")); err != nil {
-			return fmt.Errorf("no access to %s: it asks for a key, and there is none for %s; name a Secret as credential in the catalog, or make the one it names", r.Address, r.Name)
+		if !f.keyed() {
+			return fmt.Errorf("no access to %s: %s", r.Address, needsEntry)
 		}
 		return fmt.Errorf("no access to %s: the key of %s doesn't open it; check the Secret that the catalog names", r.Address, r.Name)
 	case has("not our ref", "unadvertised object") || commitPattern.MatchString(r.Ref) && has("couldn't find remote ref"):
@@ -230,9 +230,21 @@ func (f Folders) why(ctx context.Context, r Request, said string) error {
 	case has("couldn't find remote ref"):
 		return fmt.Errorf("branch %s doesn't exist", r.Ref)
 	case has("not found", "returned error: 404"):
+		if !f.keyed() {
+			return fmt.Errorf("there is no repository at %s: %s", r.Address, needsEntry)
+		}
 		return fmt.Errorf("there is no repository at %s, or the key of %s doesn't open it", r.Address, r.Name)
 	}
 	return fmt.Errorf("can't fetch %s: see the log", r.Address)
+}
+
+// Without a key there is no telling the two apart.
+const needsEntry = "it is private or gone; a private one needs an entry in ploceus-catalog with a credential"
+
+// keyed says whether this fetch has a key.
+func (f Folders) keyed() bool {
+	_, err := os.Stat(filepath.Join(f.Credential, "token"))
+	return err == nil
 }
 
 // moved is where an address leads that has moved, and empty for one that hasn't. git doesn't say, and following it would

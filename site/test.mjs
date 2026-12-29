@@ -247,6 +247,7 @@ const listed = { name: "shop", description: "", needs: [], repository: "https://
 Object.assign(state, { cluster: true, noDeploys: true, items: [listed, { ...listed, name: "typo", repository: "", branch: "", blocker: "the entry can't be read" }] });
 vm.runInContext(piece("const repoRow", "function deploySheet("), model);
 model.deployAway = ns => "ploceus deploy <folder> -n " + ns;
+Object.assign(model, { api: () => new Promise(() => {}), fail: () => {} }); // what the panel reads again is checked below
 const shown = vm.runInContext("panels.catalog()", model).flatMap(texts).join("|");
 assert(shown.includes(listed.repository) && shown.includes("Branch: main") && shown.includes("the entry can't be read") && !/\|Deploy(\||$)/.test(shown), shown);
 assert(!redrawn().includes("Deploy again"), texts(box).join("|"));
@@ -254,7 +255,7 @@ assert(!redrawn().includes("Deploy again"), texts(box).join("|"));
 const made = [], sheetCalls = [];
 const sheet = { replaceChildren: () => {}, showModal() {}, close() {} };
 const before = { el: model.el, $: model.$ };
-Object.assign(model, { api: async path => { sheetCalls.push(path); return []; }, el: (tag, props, ...children) => { const e = Object.assign(element(tag, props, ...children), { tagName: tag, focus() {} }); made.push(e); return e; },
+Object.assign(model, { api: path => { sheetCalls.push(path); return new Promise(() => {}); }, el: (tag, props, ...children) => { const e = Object.assign(element(tag, props, ...children), { tagName: tag, focus() {} }); made.push(e); return e; },
   $: () => sheet, guarded: f => f, fail: () => {} });
 vm.runInContext(piece("function deploySheet(", "/* Small dialogs */"), model);
 state.noDeploys = false;
@@ -262,7 +263,7 @@ const envsOfBefore = state.envs;
 state.envs = [{ name: "sam-dev", team: "blue", may: ["change"] }];
 listed.teams = ["blue"];
 model.deploySheet("sam-dev", "shop");
-assert.deepEqual(sheetCalls, []);
+assert.deepEqual(sheetCalls, ["catalog", "catalog/organisations"]);
 assert.equal(made.find(e => e.tagName?.toLowerCase() === "input")?.value, "main", "the branch of the catalog");
 // Catches: the sheet offering what only another team may deploy, or an environment of another team for what is chosen.
 const environment = (name, team) => ({ name, team, may: ["change"] }), repository = (name, ...teams) => ({ ...listed, name, teams });
@@ -319,6 +320,65 @@ Object.assign(state, { cluster: false, noDeploys: false });
 assert(redrawn().includes("Deploy again"), "the laptop keeps Deploy again"); // or the check above proves nothing
 assert(vm.runInContext("panels.catalog()", model).flatMap(texts).includes("Deploy"), "the laptop keeps Deploy");
 state.items = [];
+// Catches: a server's page that says nothing of the organisations or reads nothing anew, one on a laptop that asks what
+// only the server has, a search that is lost when the answer comes, a sheet without the address, or a choice and what
+// was typed beside it that the answer takes away.
+{
+  const asked = [], answers = {}, was = { el: model.el, $: model.$, api: model.api, searchBox: model.searchBox, fail: model.fail, guarded: model.guarded };
+  const answered = () => new Promise(next => setTimeout(next, 0));
+  let search, made = [];
+  const organisations = [{ name: "example", repositories: 42, readAt: "2030-01-01T12:05:00Z", nextAt: "2030-01-01T12:15:00Z" },
+    { name: "other", repositories: 0, problem: "GitHub answers with status 500", nextAt: "2030-01-01T12:20:00Z" }];
+  const clock = momentOf; // of another day, so with its date
+  Object.assign(model, { fail: e => { throw e; }, guarded: f => f, $: () => ({ replaceChildren() {}, showModal() {}, close() {} }),
+    api: path => { asked.push(path); return Promise.resolve(answers[path] || []); },
+    searchBox: (_, oninput) => { search = oninput; return element("div"); },
+    el: (tag, props, ...children) => { const e = Object.assign(element(tag, props, ...children), { tagName: tag, focus() {} }); made.push(e); return e; } });
+  const shop = repository("shop", "all"), tool = repository("tool", "all");
+  Object.assign(state, { cluster: true, me: {}, items: [shop], organisations: undefined, envs: [environment("sam-dev", "blue")] });
+  answers.catalog = [shop, tool];
+  answers["catalog/organisations"] = organisations;
+  const panel = vm.runInContext("panels.catalog()", model);
+  search("to");
+  await answered();
+  const said = panel.flatMap(texts);
+  assert.deepEqual(asked, ["catalog", "catalog/organisations"]);
+  assert(said.includes(`example: 42 repositories, read at ${clock("2030-01-01T12:05:00Z")}`), said.join("|"));
+  assert(said.includes(`other: not read yet. GitHub answers with status 500; asked again at ${clock("2030-01-01T12:20:00Z")}`), said.join("|"));
+  assert(said.includes("tool") && !said.includes("shop"), "the search: " + said.join("|"));
+  asked.length = 0, made = [];
+  answers.catalog = [{ ...shop }, { ...tool }];
+  model.deploySheet("sam-dev", "shop");
+  const branch = made.find(e => e.tagName === "input"), options = made.find(e => e.className === "options");
+  branch.value = "typed";
+  await answered();
+  assert.deepEqual(asked, ["catalog", "catalog/organisations"]);
+  assert(texts(options).includes(shop.repository), texts(options).join("|"));
+  assert.equal(branch.value, "typed");
+  // One that the answer brings for the first time is chosen then.
+  asked.length = 0, made = [];
+  state.items = [];
+  model.deploySheet("sam-dev", "tool");
+  await answered();
+  assert(texts(made.find(e => e.className === "options")).includes(tool.repository));
+  const today = new Date(now).toISOString();
+  assert.equal(model.organisationSays({ name: "example", repositories: 1, readAt: today }), `example: 1 repository, read at ${momentOf(today).split(", ")[1]}`);
+  // The organisations that can't be asked keep the catalog that can.
+  state.items = [];
+  model.fail = () => {};
+  model.api = path => path === "catalog" ? Promise.resolve([tool]) : Promise.reject(new Error("away"));
+  vm.runInContext("panels.catalog()", model);
+  await answered();
+  assert.deepEqual(state.items, [tool]);
+  model.api = path => { asked.push(path); return Promise.resolve(answers[path] || []); };
+  asked.length = 0;
+  Object.assign(state, { cluster: false });
+  vm.runInContext("panels.catalog()", model);
+  model.deploySheet("sam-dev", "shop");
+  assert.deepEqual(asked.filter(p => p.startsWith("catalog")), []);
+  Object.assign(model, was);
+  Object.assign(state, { items: [], organisations: undefined, me: undefined });
+}
 
 // Catches: a page that doesn't heed where it comes from, so the server's offers to deploy and asks nobody to sign in, or
 // holds back what the server can do: make, keep and delete.
@@ -1064,7 +1124,7 @@ for (const { index } of app.matchAll(/(?<!function )\bapi\(/g)) {
   let end = index + 4;
   for (let depth = 1; depth; end++) depth += { "(": 1, ")": -1 }[app[end]] || 0;
   const args = app.slice(index + 4, end - 1);
-  if (/^"(login|session|signout|terminal|policy|audit)\b/.test(args)) continue; // the server's page only: the demo is the UI on a laptop
+  if (/^"(login|session|signout|terminal|policy|audit|catalog\/organisations)\b/.test(args)) continue; // the server's page only: the demo is the UI on a laptop
   let path;
   try { [path] = vm.runInNewContext(`[${args}]`, sample); } catch (e) { assert.fail(`can't check api(${args}): ${e.message}`); }
   await ask(path);
@@ -1185,7 +1245,7 @@ const spot = {}, shown_ = () => ({ dataset: {}, children: [], contains: () => fa
   replaceChildren(...all) { assert(all.every(c => typeof c === "object" || typeof c === "string"), "drawn: " + all); this.children = all; }, after(menu) { this.menu = menu; } });
 const rights = vm.createContext({ state: {}, last: () => "a", el: element, button: (textContent, _, onclick, props = {}) => ({ textContent, ...props, children: [] }),
   $: id => id === "menu" ? null : spot[id] ||= shown_(), document: { addEventListener() {}, title: "", querySelector: () => spot.nav ||= shown_() }, setTimeout: () => 0, guarded: f => f, dot: () => "", badge: () => "", closePanel: () => {},
-  deployLogs: async () => {}, workloadLogs: async () => {}, searchBox: () => element("div"), panelHead: () => element("div") });
+  deployLogs: async () => {}, workloadLogs: async () => {}, searchBox: () => element("div"), panelHead: () => element("div"), api: () => new Promise(() => {}), fail: () => {} });
 vm.runInContext(piece("const later =", "function route(") + piece("const deployAway", "const last =") + piece("const isAdmin", "async function requests(") + piece("/* Model", "/* Namespace page */") +
   piece("function drawActions", "// An environment that the server may not") + piece("function drawHead(", "function drawTree(") + piece("let menuButton", "async function showText") + piece("const repoRow", "function deploySheet(") +
   piece("const environmentBar", "function takeSignIn(") + piece("/* Admin pages", "/* `ploceus login`") +

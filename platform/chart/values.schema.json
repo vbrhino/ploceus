@@ -111,6 +111,13 @@
         "warning": {"type": "string", "pattern": "^(|[1-9][0-9]{0,4}h|[1-9][0-9]{0,3}d)$"}
       }
     },
+    "catalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "organisations": {"type": "array", "maxItems": 10, "items": {"type": "string", "pattern": "^[A-Za-z0-9-]{1,39}$"}}
+      }
+    },
     "teamLimits": {
       "type": "object",
       "additionalProperties": false,

@@ -483,6 +483,42 @@ func TestTheStandardLimitsArrive(t *testing.T) {
 	}
 }
 
+// Catches: organisations that don't arrive or arrive under another name, an object without data when they alone are
+// given, a server that restarts for them, and a name or a list that the server would pass over.
+func TestTheOrganisationsOfTheCatalogArrive(t *testing.T) {
+	const key, server = "ConfigMap ploceus-system/ploceus-defaults", "StatefulSet ploceus-system/server"
+	for name, c := range map[string]struct {
+		flags []string
+		want  string
+	}{
+		"none":       {[]string{"--set", "catalog.organisations=null"}, "null"},
+		"taken away": {[]string{"--set", "catalog=null"}, "null"},
+		"one":        {[]string{"--set", "catalog.organisations={example}"}, `{"catalog-organisations":"example"}`},
+		"two":        {[]string{"--set", "catalog.organisations={example,Other-2}"}, `{"catalog-organisations":"example, Other-2"}`},
+		"beside a time": {[]string{"--set", "catalog.organisations={example},policy.warning=1d"},
+			`{"catalog-organisations":"example","warning":"1d"}`},
+	} {
+		data, has := render(t, c.flags...)[key]["data"]
+		if got := text(t, data); got != c.want || has && c.want == "null" {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+	before, after := render(t), render(t, "--set", "catalog.organisations={example}")
+	if before[server] == nil || !reflect.DeepEqual(before[server], after[server]) {
+		t.Error("the server differs")
+	}
+	ten := "a,b,c,d,e,f,g,h,i,j"
+	if _, err := helm(t, "--set", "catalog.organisations={"+ten+"}"); err != nil {
+		t.Error("ten:", err)
+	}
+	for _, wrong := range []string{"catalog.organisations={" + ten + ",k}", "catalog.organisations={a/b}", "catalog.organisations={" + strings.Repeat("a", 40) + "}",
+		"catalog.organisations=example", "catalog.organisation={example}"} {
+		if said, err := helm(t, "--set", wrong); err == nil {
+			t.Errorf("%s is taken: %s", wrong, said)
+		}
+	}
+}
+
 // Catches: an upgrade that empties the audit log or the catalog or writes over the policy of the page, also when the values
 // give times, and an uninstall that deletes
 // namespaces with keys and shared infra.

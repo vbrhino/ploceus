@@ -1,14 +1,19 @@
 # A file of its own: a change of config.yaml restarts the server, which reads this at every question.
 # The times that the values give: the janitor, the page and the command line follow them, and none of them writes this.
-# And the standard limits of the teams, which the server reads beside the people.
+# And the standard limits of the teams, which the server reads beside the people, and the organisations whose public
+# repositories are in its catalog.
 {{- $times := .Values.policy | default dict }}
 {{- $team := .Values.teamLimits | default dict }}
+{{- $organisations := (.Values.catalog | default dict).organisations }}
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: ploceus-defaults, namespace: ploceus-system}
 {{- /* 0 environments is a limit, and if and with take 0 for absent: ask whether the key is there */}}
-{{- if or $times.sleepAfter $times.deleteAfter $times.warning (hasKey $team "environments") (hasKey $team "memoryGi") $team.sleepAfter $team.deleteAfter }}
+{{- if or $times.sleepAfter $times.deleteAfter $times.warning (hasKey $team "environments") (hasKey $team "memoryGi") $team.sleepAfter $team.deleteAfter $organisations }}
 data:
+  {{- with $organisations }}
+  catalog-organisations: {{ join ", " . | quote }}
+  {{- end }}
   {{- with $times.sleepAfter }}
   sleep-after: {{ . | quote }}
   {{- end }}

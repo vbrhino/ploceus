@@ -1,5 +1,5 @@
 // Package catalog is the repositories that the server in the cluster lists: a ConfigMap that an admin writes, a key per
-// repository.
+// repository, and the public repositories of the organisations of the values.
 package catalog
 
 import (
@@ -32,6 +32,8 @@ type Entry struct {
 	// Who deploys a repository can read its source: so none, until it names them.
 	Teams      []string `json:"teams,omitempty"`
 	unreadable bool
+	address    string // of one that can't be read: it still takes its repository away from the organisations
+	blocker    string // why a repository of an organisation can't be deployed
 }
 
 // Allows says whether an environment of this team may get the repository. One without a team never may.
@@ -56,7 +58,9 @@ func Read(k kube.Cluster) ([]Entry, error) {
 func read(name, text string) Entry {
 	var e Entry
 	if err := yaml.UnmarshalStrict([]byte(text), &e); err != nil {
-		e = Entry{unreadable: true}
+		var lenient struct{ Repository string }
+		_ = yaml.Unmarshal([]byte(text), &lenient)
+		e = Entry{unreadable: true, address: lenient.Repository}
 	}
 	e.Name = name
 	return e
@@ -65,6 +69,8 @@ func read(name, text string) Entry {
 // Problem says why the repository of an entry can't be fetched; nil when nothing is wrong with the entry.
 func (e Entry) Problem() error {
 	switch {
+	case e.blocker != "":
+		return errors.New(e.blocker)
 	case !kube.NamePattern.MatchString(e.Name):
 		return errors.New("a name is lowercase letters, digits and hyphens, at most 40")
 	case e.unreadable:

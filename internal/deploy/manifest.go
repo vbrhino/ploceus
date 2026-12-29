@@ -56,7 +56,7 @@ func loadInside(dir, name string) (*manifest, error) {
 	}
 	m, err := read(tree{dir: dir, root: root}, name)
 	if err == nil && m.name != name {
-		err = fmt.Errorf("ploceus.yaml calls itself %s, the catalog says %s", m.name, name)
+		err = fmt.Errorf("ploceus.yaml calls itself %s, the catalog says %s: leave name out of it, or make it %s", m.name, name, name)
 	}
 	if err != nil {
 		_ = root.Close()

@@ -248,7 +248,7 @@ func TestALaptopBuildsFromAFolderAboveTheRepository(t *testing.T) {
 // that of the folder in the pod.
 func TestAJobGoesByTheNameInTheCatalog(t *testing.T) {
 	for name, c := range map[string]struct{ text, refused string }{
-		"another name": {"name: other\ndeploy: [echo]\n", "ploceus.yaml calls itself other, the catalog says shop"},
+		"another name": {"name: other\ndeploy: [echo]\n", "ploceus.yaml calls itself other, the catalog says shop: leave name out of it, or make it shop"},
 		"no name":      {"deploy: [echo]\n", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
