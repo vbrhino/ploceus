@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -77,6 +78,27 @@ func TestJavaOnlyLearnsNamesThatKeptTheirPort(t *testing.T) {
 	}
 }
 
+// varsOfWorkload reads what the container of "shop" gets from a cluster that answers with these variables; it gives
+// back what was read and what reading it said.
+func varsOfWorkload(t *testing.T, env string) (vars map[string]string, said string) {
+	t.Helper()
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+  *deployments,statefulsets*) echo '{"items":[{"metadata":{"name":"shop"},"spec":{"template":{"spec":{"containers":[{"env":[` + env + `]}]}}}}]}';;
+esac`
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	var out strings.Builder
+	vars, _, err := environmentOf(&out, kube.Cluster{NS: "alpha"}, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return vars, out.String()
+}
+
 // A variable may refer to one that the container takes from a ConfigMap as a whole, so those come first.
 func TestVariablesOfAWorkload(t *testing.T) {
 	dir := t.TempDir()
@@ -91,9 +113,83 @@ esac`
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	vars, skipped, err := environmentOf(kube.Cluster{NS: "alpha"}, "shop")
+	vars, skipped, err := environmentOf(io.Discard, kube.Cluster{NS: "alpha"}, "shop")
 	if want := map[string]string{"DB_HOST": "db", "URL": "http://db"}; err != nil || !maps.Equal(vars, want) || !slices.Equal(skipped, []string{"POD"}) {
 		t.Errorf("%v %v %v", vars, skipped, err)
+	}
+}
+
+// Catches: the environment deciding which program and which libraries run on the machine of whoever works on it.
+func TestACommandKeepsTheMachineOfTheLaptop(t *testing.T) {
+	vars, _ := varsOfWorkload(t, `{"name":"PATH","value":"/from/the/workload"},{"name":"LD_PRELOAD","value":"/from/the/workload.so"},{"name":"DB_HOST","value":"db"}`)
+	where := filepath.Join(t.TempDir(), "environ")
+	if err := runWith(context.Background(), nil, []string{"sh", "-c", `env > "$0"`, where}, vars); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(where)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(string(raw), "\n")
+	if !slices.Contains(got, "PATH="+os.Getenv("PATH")) || slices.ContainsFunc(got, func(l string) bool { return strings.HasPrefix(l, "LD_") }) {
+		t.Errorf("the machine of the laptop:\n%s", raw)
+	}
+	if !slices.Contains(got, "DB_HOST=db") {
+		t.Errorf("what the workload has on purpose:\n%s", raw)
+	}
+}
+
+// Catches: the machine of the laptop standing in the file that an IDE reads.
+func TestTheEnvFileKeepsTheMachineOfTheLaptop(t *testing.T) {
+	vars, _ := varsOfWorkload(t, `{"name":"PATH","value":"/from/the/workload"},{"name":"LD_PRELOAD","value":"/evil.so"},{"name":"DYLD_INSERT_LIBRARIES","value":"/evil.dylib"},{"name":"DB_HOST","value":"db"}`)
+	file := filepath.Join(t.TempDir(), "shop.env")
+	if err := writeEnvFile(&strings.Builder{}, file, vars); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil || string(raw) != "DB_HOST=db\n" {
+		t.Errorf("%q %v", raw, err)
+	}
+}
+
+// Catches: a name or a prefix gone from the list.
+func TestEveryVariableOfTheMachineIsLeftOut(t *testing.T) {
+	for _, name := range []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR", "IFS", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS",
+		"LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "BASH_FUNC_ls%%"} {
+		if !ofTheMachine(name) {
+			t.Error(name)
+		}
+	}
+}
+
+// Catches: a name that only looks like one of the machine, and a word about nothing.
+func TestVariablesThatOnlyLookLikeTheMachineStay(t *testing.T) {
+	vars, said := varsOfWorkload(t, `{"name":"LDAP_URL","value":"ldap://here"},{"name":"PATH_PREFIX","value":"/p"},{"name":"HOMEPAGE","value":"http://h"},{"name":"JAVA_TOOL_OPTIONS","value":"-Dof.workload"}`)
+	for _, name := range []string{"LDAP_URL", "PATH_PREFIX", "HOMEPAGE", "JAVA_TOOL_OPTIONS"} {
+		if _, ok := vars[name]; !ok {
+			t.Errorf("%s left out of %v", name, vars)
+		}
+	}
+	if said != "" {
+		t.Errorf("said %q", said)
+	}
+}
+
+// Catches: a value of the environment in the terminal, and a name of the machine missed by its case.
+func TestWhatIsLeftOutIsNamedWithoutItsValue(t *testing.T) {
+	for _, of := range []struct{ env, want string }{
+		{`{"name":"PATH","value":"/where/the/secrets/are"},{"name":"LD_PRELOAD","value":"/the/evil/so"},{"name":"DYLD_INSERT_LIBRARIES","value":"/the/other/so"}`,
+			"left out, as they belong to this machine: DYLD_INSERT_LIBRARIES, LD_PRELOAD, PATH\n"},
+		{`{"name":"home","value":"/here"},{"name":"Ld_Something","value":"/there"}`,
+			"left out, as they belong to this machine: Ld_Something, home\n"},
+	} {
+		vars, said := varsOfWorkload(t, of.env)
+		if said != of.want {
+			t.Errorf("said %q, want %q", said, of.want)
+		}
+		if len(vars) != 0 {
+			t.Errorf("left: %v", vars)
+		}
 	}
 }
 

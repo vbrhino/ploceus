@@ -362,6 +362,8 @@ No pod of an environment or of [shared infra](#shared-infra) has `NET_RAW`, the 
 
 `run` translates addresses in the variables and in the Spring configuration of the repository to `localhost`. On Java 18 and later, services are also found by their own name.
 
+The variables of the workload come over as it has them, except those that belong to the machine the command runs on: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `PWD`, `TMPDIR`, `IFS`, `ENV`, `BASH_ENV`, `SHELLOPTS`, `BASHOPTS` and everything that begins with `LD_`, `DYLD_` or `BASH_FUNC_`, in any case. Others that steer a program, such as `JAVA_TOOL_OPTIONS` and `NODE_OPTIONS`, do come over, as a workload has them on purpose; they can make your program load code, so run only with an environment that you trust. `run` names the ones it leaves out, never their values. The same holds for the file of `--env-file` and for `--replace`.
+
 Without `--ref`, `deploy` sends the files as they are. With it, what isn't committed stays behind, so `--ref HEAD` is the last commit. Nothing is fetched first, and git decides what a name is: a tag or a branch of the checkout, the tag where both have the name, and else the branch of its remote, so one that you only fetched goes by its short name too. What git doesn't know is refused before anything starts, by the name you typed.
 
 ### With which key

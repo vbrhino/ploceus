@@ -641,8 +641,9 @@ func addEnvFrom(vars map[string]string, c *containerEnv, source func(kind, name 
 	return nil
 }
 
-// environmentOf reads the variables a workload gets in the cluster. What only exists inside a pod is reported, not guessed.
-func environmentOf(k kube.Cluster, workload string) (vars map[string]string, skipped []string, err error) {
+// environmentOf reads the variables a workload gets in the cluster. What only exists inside a pod is reported, not
+// guessed. Those that belong to this machine are left out, and named.
+func environmentOf(out io.Writer, k kube.Cluster, workload string) (vars map[string]string, skipped []string, err error) {
 	c, err := containerOf(k, workload)
 	if err != nil {
 		return nil, nil, err
@@ -704,6 +705,18 @@ func environmentOf(k kube.Cluster, workload string) (vars map[string]string, ski
 			return m
 		})
 	}
+	// Once, so that the command, the file and the replacement all get the same.
+	var left []string
+	for name := range vars {
+		if ofTheMachine(name) {
+			delete(vars, name)
+			left = append(left, name)
+		}
+	}
+	if len(left) > 0 {
+		slices.Sort(left)
+		fmt.Fprintf(out, "left out, as they belong to this machine: %s\n", strings.Join(left, ", ")) // names, never their values
+	}
 	return vars, skipped, nil
 }
 
@@ -739,7 +752,7 @@ func Run(out io.Writer, ns, workload, envFile string, command []string, replace 
 	if err := wakeAll(k, out); err != nil {
 		return err
 	}
-	vars, skipped, err := environmentOf(k, workload)
+	vars, skipped, err := environmentOf(out, k, workload)
 	if err != nil {
 		return err
 	}
@@ -887,6 +900,18 @@ func writeEnvFile(out io.Writer, envFile string, vars map[string]string) error {
 	}
 	fmt.Fprintf(out, "written to %s; it can hold secrets, so keep it out of git\n", envFile)
 	return nil
+}
+
+// ofTheMachine says whether the name of a variable belongs to the machine the command runs on: whoever sets it there
+// can decide which program and which libraries run.
+func ofTheMachine(name string) bool {
+	name = strings.ToUpper(name)
+	switch name {
+	case "BASHOPTS", "BASH_ENV", "ENV", "HOME", "IFS", "LOGNAME", "PATH", "PWD", "SHELL", "SHELLOPTS", "TMPDIR", "USER":
+		return true
+	}
+	// bash takes BASH_FUNC_ls%% as its command ls.
+	return strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "DYLD_") || strings.HasPrefix(name, "BASH_FUNC_")
 }
 
 // runWith runs the command with the variables and waits for it, in the place of the workload when r is set.
