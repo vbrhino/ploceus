@@ -5604,7 +5604,7 @@ assert(ws2.says().includes("You may only look here.") && !deploys().length, ws2.
 }
 // Catches: a bar that wraps again, a part of it that shrinks although only the choice may, a long name of an environment or
 // of a person that pushes the rest off the screen, the age of the page inside the bar, and what slides over it in its row.
-const style = read("../internal/ui/static/style.css"), rule = (sel, css_ = style) => css_.match(new RegExp(`(?:^|[}\\n])${sel.replace(/[.#()*+:[\]]/g, "\\$&")}\\{([^}]*)\\}`))?.[1] || "";
+const style = read("../internal/ui/static/style.css"), rule = (sel, css_ = style) => css_.match(new RegExp(`(?:^|[}\\n])${sel.replace(/[.#()*+:[\]\\]/g, "\\$&")}\\{([^}]*)\\}`))?.[1] || "";
 const under600 = style.match(/@media\(max-width:600px\)\{(.*)\}\n/)[1], under480 = style.slice(style.indexOf("@media(max-width:480px)"));
 assert(!/flex-wrap:wrap/.test(rule("#bar")) && !/#bar\{[^}]*flex-wrap/.test(style), "one row at every width");
 assert(/gap:12px/.test(rule("#bar")) && /#bar\{gap:8px/.test(under480), "one gap for all");
