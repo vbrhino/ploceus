@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
 )
@@ -19,6 +20,73 @@ func read() (Environment, error) {
 		return Environment{}, err
 	}
 	return Read(k)
+}
+
+// httpPort is what the program has of PLOCEUS_HTTP_PORT: named, so set to port even when that is empty, or not named
+// at all, which config makes the port of the local cluster.
+func httpPort(t *testing.T, port string, named bool) {
+	t.Helper()
+	t.Setenv("PLOCEUS_HTTP_PORT", port)
+	if !named {
+		os.Unsetenv("PLOCEUS_HTTP_PORT") // t.Setenv puts the value back when the test ends
+		port = ":18088"
+	}
+	was := config.HTTPPort
+	config.HTTPPort = port
+	t.Cleanup(func() { config.HTTPPort = was })
+}
+
+// belongs makes the folder of the credentials belong to the cluster at server, or to none without one.
+func belongs(t *testing.T, server string) {
+	t.Helper()
+	if server == "" {
+		return
+	}
+	c := kube.Choice{Server: server, Certificate: "sha256:" + strings.Repeat("a", 64), How: kube.ByAdmin,
+		Chosen: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
+	if err := kube.WriteChoice(c); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Catches: the port of the local cluster in the address of a service in a folder that belongs to a cluster elsewhere,
+// that port gone where it means something, and no address for a service an Ingress leads to.
+func TestAnAddressHasNoPortOfThisMachineElsewhere(t *testing.T) {
+	const (
+		ingress = `{"kind":"Ingress","metadata":{"name":"web"},"spec":{"rules":[{"host":"web-alpha.test","http":{"paths":[{"path":"/","backend":{"service":{"name":"web"}}}]}}]}}`
+		serving = `{"kind":"Deployment","metadata":{"name":"web","uid":"d1"},"status":{"readyReplicas":1}}`
+	)
+	for name, c := range map[string]struct {
+		server, port string
+		named        bool
+		want         string
+	}{
+		"without a record":        {want: "http://web-alpha.test:18088"},
+		"of this machine":         {server: kubetest.HereServer, want: "http://web-alpha.test:18088"},
+		"elsewhere":               {server: kubetest.ThereServer, want: "http://web-alpha.test"},
+		"elsewhere, a port named": {server: kubetest.ThereServer, port: ":2", named: true, want: "http://web-alpha.test:2"},
+	} {
+		dir := t.TempDir()
+		script := `#!/bin/sh
+case "$*" in
+  *"get -o json configmaps"*) echo '{"items":[]}';;
+  *) echo '{"items":[` + ingress + `,` + serving + `]}';;
+esac`
+		for file, text := range map[string]string{"kubectl": script} {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		t.Setenv("PLOCEUS_HOME", dir)
+		t.Setenv("KUBERNETES_SERVICE_HOST", "")
+		belongs(t, c.server)
+		httpPort(t, c.port, c.named)
+		got, err := Read(kube.Cluster{})
+		if err != nil || len(got.Workloads) != 1 || got.Workloads[0].URL != c.want {
+			t.Errorf("%s: %v %+v", name, err, got.Workloads)
+		}
+	}
 }
 
 // Catches: an extra call at every refresh, none when one is needed, or a view that fails without the right to read events.

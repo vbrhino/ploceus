@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/lease"
@@ -38,6 +37,10 @@ func status(out io.Writer, ns string) error {
 	if err != nil {
 		return err
 	}
+	port, err := kube.ShownPort() // asked once for the whole view, not for every address
+	if err != nil {
+		return err
+	}
 	if err := deploy.InfraStatus(k, out); err != nil {
 		return err
 	}
@@ -63,7 +66,7 @@ func status(out io.Writer, ns string) error {
 		}
 		fmt.Fprintf(out, "%s/%s %d/%d%s\n", w.Kind, w.Metadata.Name, w.Status.ReadyReplicas, w.Replicas(), asleep)
 	}
-	hosts, err := k.Run(nil, "get", "ingress", "-o", `jsonpath={range .items[*].spec.rules[*]}http://{.host}`+config.HTTPPort+`{"\n"}{end}`)
+	hosts, err := k.Run(nil, "get", "ingress", "-o", `jsonpath={range .items[*].spec.rules[*]}http://{.host}`+port+`{"\n"}{end}`)
 	fmt.Fprint(out, hosts)
 	return err
 }

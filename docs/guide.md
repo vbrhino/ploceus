@@ -1444,6 +1444,7 @@ Objects of `ploceus-people` that another tool puts back, such as `kubectl apply`
 
 - A list of `status`, `environments` or `check` holds at most 50 entries, and `more` says how many are left out. `ploceus status`, `ploceus env list` and `ploceus check` show the rest.
 - `ploceus status` leaves out jobs: `kubectl get jobs -n <namespace>` shows those, with `KUBECONFIG` set to the [key of the environment](#with-which-key).
+- In a folder that belongs to [a cluster elsewhere](#install-with-the-chart), `ploceus status` and these tools show the address of a service without a port, unless `PLOCEUS_HTTP_PORT` names one.
 - `explain` reads the log of the first three containers that crashed, and leaves logs and whole problems out once its answer is past 12 KB. `ploceus explain -n <namespace>` shows every problem, each crash with the telling lines of its log, also with `--json`.
 - `wake` and `restart` count as use: the idle time of the environment starts again and an announced deletion is called off.
 

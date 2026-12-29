@@ -130,6 +130,21 @@ func OnlyHere(command string) error {
 	return fmt.Errorf("%s works with a cluster on this machine only; this folder belongs to %s: %s", command, c.Server, page)
 }
 
+// ShownPort is the port to put behind the address of a service. The one of this machine means nothing in a folder that
+// belongs to a cluster elsewhere, so there only a port that is named comes with the address.
+func ShownPort() (string, error) {
+	// The server of a cluster names its port, so it needn't read the record of a folder; and a port set to empty is
+	// a setting of its own.
+	if _, named := os.LookupEnv("PLOCEUS_HTTP_PORT"); named {
+		return config.HTTPPort, nil
+	}
+	elsewhere, err := Elsewhere()
+	if err != nil || elsewhere {
+		return "", err
+	}
+	return config.HTTPPort, nil
+}
+
 // Fingerprint is the SHA-256 of every certificate of an authority in PEM, so that one more isn't the same authority.
 func Fingerprint(authority []byte) (string, error) {
 	sum, found := sha256.New(), false

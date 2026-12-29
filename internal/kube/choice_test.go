@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/config"
 )
 
 const (
@@ -131,6 +133,61 @@ func TestAnotherFileIsRefused(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), secret) {
 			t.Errorf("%s shows a secret: %v", name, err)
+		}
+	}
+}
+
+// httpPort is what the program has of PLOCEUS_HTTP_PORT: named, so set to port even when that is empty, or not named
+// at all, which config makes the port of the local cluster.
+func httpPort(t *testing.T, port string, named bool) {
+	t.Helper()
+	t.Setenv("PLOCEUS_HTTP_PORT", port)
+	if !named {
+		os.Unsetenv("PLOCEUS_HTTP_PORT") // t.Setenv puts the value back when the test ends
+		port = ":18088"
+	}
+	was := config.HTTPPort
+	config.HTTPPort = port
+	t.Cleanup(func() { config.HTTPPort = was })
+}
+
+// Catches: the port of the local cluster in a folder that belongs elsewhere, that port gone where it does mean
+// something, a port that is named taken for none, and a record that can't be read passed over for none.
+func TestShownPortNamesAPortOnlyWhereItMeansSomething(t *testing.T) {
+	for name, c := range map[string]struct {
+		server, port  string // server: the record of the folder, port: PLOCEUS_HTTP_PORT
+		named, broken bool
+		want, fails   string
+	}{
+		"nothing named, no record":          {want: ":18088"},
+		"nothing named, this machine":       {server: "https://127.0.0.1:6443", want: ":18088"},
+		"nothing named, elsewhere":          {server: chosenURL, want: ""},
+		"a port named, elsewhere":           {server: chosenURL, port: ":2", named: true, want: ":2"},
+		"a port named empty, elsewhere":     {server: chosenURL, named: true, want: ""},
+		"a port named empty, no record":     {named: true, want: ""},
+		"a port named, a broken record":     {port: ":2", named: true, broken: true, want: ":2"},
+		"a port named empty, broken record": {named: true, broken: true, want: ""},
+		"nothing named, a broken record":    {broken: true, fails: "can't read which cluster"},
+	} {
+		folder(t, nil)
+		if c.server != "" {
+			choose(t, c.server)
+		}
+		if c.broken {
+			if err := os.WriteFile(ChoiceFile(), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		httpPort(t, c.port, c.named)
+		got, err := ShownPort()
+		if c.fails != "" {
+			if err == nil || !strings.Contains(err.Error(), c.fails) || got != "" {
+				t.Errorf("%s: %q %v", name, got, err)
+			}
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Errorf("%s: %q %v, want %q", name, got, err, c.want)
 		}
 	}
 }

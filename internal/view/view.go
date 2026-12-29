@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/lease"
@@ -211,6 +210,10 @@ type clusterObject struct {
 
 // Read gives one environment as a person or an agent wants to see it.
 func Read(k kube.Cluster) (Environment, error) {
+	port, err := kube.ShownPort() // asked once for the whole view, not for every object
+	if err != nil {
+		return Environment{}, err
+	}
 	var closed bool
 	var asked sync.WaitGroup
 	asked.Go(func() { closed, _ = k.Closed() }) // unread: shown as open
@@ -225,7 +228,7 @@ func Read(k kube.Cluster) (Environment, error) {
 	}
 	urls := map[string]string{}
 	for _, raw := range objects {
-		e.read(raw, urls)
+		e.read(raw, urls, port)
 	}
 	// Whoever reads the answer counts on lists and maps, and a record may lack them or be absent.
 	if e.Infra.Components == nil {
@@ -297,7 +300,7 @@ func (e *Environment) record(raw json.RawMessage) {
 }
 
 // read takes one object of the list into the view; urls collects the address of each service.
-func (e *Environment) read(raw json.RawMessage, urls map[string]string) {
+func (e *Environment) read(raw json.RawMessage, urls map[string]string, port string) {
 	var o clusterObject
 	if json.Unmarshal(raw, &o) != nil || o.Metadata.Labels[kube.DevLabel] != "" {
 		return
@@ -312,7 +315,7 @@ func (e *Environment) read(raw json.RawMessage, urls map[string]string) {
 		for _, rule := range o.Spec.Rules {
 			for _, p := range rule.HTTP.Paths {
 				if rule.Host != "" && urls[p.Backend.Service.Name] == "" {
-					urls[p.Backend.Service.Name] = "http://" + rule.Host + config.HTTPPort
+					urls[p.Backend.Service.Name] = "http://" + rule.Host + port
 				}
 			}
 		}
