@@ -158,9 +158,9 @@ func TestWhoComesBack(t *testing.T) {
 		{Refused, Approved, true, false, "", gives},
 		{Refused, Approved, true, true, full + old("approved", true), ""},
 		{Approved, Approved, false, false, "", gives},
-		{Approved, Approved, false, true, "admins{1} team-blue{1=member}", ""},
+		{Approved, Approved, false, true, "admins{1} team-blue{1=member} person-1{}", ""},
 		{Approved, Approved, true, false, "", gives},
-		{Approved, Approved, true, true, "admins{1} team-blue{1=member}", ""},
+		{Approved, Approved, true, true, "admins{1} team-blue{1=member} person-1{}", ""},
 		{Blocked, Approved, false, false, "", "stays"},
 		{Blocked, Approved, true, true, "", refused},
 		{"bloked", Approved, false, false, "", refused},
@@ -224,7 +224,7 @@ func TestTheFirstAdminOfANewList(t *testing.T) {
 	o := holds{}.person("1", Approved, "installation").admins("1").team("blue")
 	r := onList(false, []string{"blue", "lost"}, filed("1", Approved, true, "blue", TeamAdmin, "lost", TeamAdmin), filed("2", Approved, false, "lost", Member))
 	p := planned(t, cluster{Objects: o}, r)
-	want := "team-lost{1=admin 2=member} " + strings.Replace(newAccount("2"), "%s", "approved", 1)
+	want := "team-lost{1=admin 2=member} person-1{} " + strings.Replace(newAccount("2"), "%s", "approved", 1)
 	if got := short(p.writes, "1", "2"); got != want || len(p.Refusals) != 0 {
 		t.Error(got, p.Refusals)
 	}
@@ -291,7 +291,7 @@ func TestOneWriteForEachObject(t *testing.T) {
 	}
 	k, state, _ := fake(t, cluster{Objects: o})
 	put(t, k, giving(onList(true, []string{"blue"}, persons...), give...))
-	if c := state(); c.Writes != 2 || len(c.Objects[kindAdmins].Data) != 12 || len(c.Objects["team-blue"].Data) != 12 {
+	if c := state(); c.Writes != 14 || len(c.Objects[kindAdmins].Data) != 12 || len(c.Objects["team-blue"].Data) != 12 {
 		t.Error(c.Writes)
 	}
 }
@@ -405,7 +405,7 @@ func TestALostTeam(t *testing.T) {
 		t.Error(p.Refusals)
 	}
 	p = planned(t, cluster{Objects: o, Environments: envs}, giving(r, "p1", "p2"))
-	if got := short(p.writes, "1", "2"); got != "team-blue{1=member 2=admin}" || len(p.Refusals) != 0 {
+	if got := short(p.writes, "1", "2"); got != "team-blue{1=member 2=admin} person-1{} person-2{}" || len(p.Refusals) != 0 {
 		t.Error(got, p.Refusals)
 	}
 	if got := planned(t, cluster{Objects: o}, r).writes; len(got) != 0 {
@@ -514,7 +514,11 @@ func TestATeamIsMadeWithWhatWasDecided(t *testing.T) {
 	r = onList(false, nil)
 	r.Teams["blue"], r.Teams["red"] = PuttingTeam{}, PuttingTeam{KeptTeam: KeptTeam{Repositories: "example"}}
 	p, err := Look(k, r, restoreTime)
-	if err != nil || len(p.writes) != 0 || !slices.Equal(p.Differs, []string{"blue", "red"}) {
+	var things []string
+	for _, d := range p.Differs {
+		things = append(things, d.Thing)
+	}
+	if err != nil || len(p.writes) != 0 || !slices.Equal(things, []string{"limits/blue", "repositories/blue", "repositories/red"}) {
 		t.Error(err, p.Differs, short(p.writes))
 	}
 }
@@ -653,5 +657,278 @@ func TestBackUpPutBackBackUp(t *testing.T) {
 	gotPersons, gotTeams := kept()
 	if !reflect.DeepEqual(gotPersons, persons) || !reflect.DeepEqual(gotTeams, teams) {
 		t.Errorf("%+v %+v", gotPersons, gotTeams)
+	}
+}
+
+func taking(r Restoring, things ...string) Restoring {
+	r.Take = map[string]bool{}
+	for _, thing := range things {
+		r.Take[thing] = true
+	}
+	return r
+}
+
+func limited(r Restoring, environments, memory int, repositories string) Restoring {
+	r.Teams["blue"] = PuttingTeam{KeptTeam: KeptTeam{Limits: &Limits{Environments: &environments, MemoryGi: &memory}, Repositories: repositories}}
+	return r
+}
+
+// Catches: two writes of one team for --give and --take; a no-limit that stays beside the limit of the file.
+func TestGiveAndTakeAreOneWrite(t *testing.T) {
+	o := holds{}.person("1", Approved, "x").team("blue")
+	o["team-blue"].Data["no-limit"] = "memoryGi"
+	r := limited(onList(true, []string{"blue"}, filed("1", Approved, false, "blue", Member)), 5, 8, "example")
+	r = taking(giving(r, "1"), "limits/blue", "repositories/blue")
+	p := planned(t, cluster{Objects: o}, r)
+	want := `team-blue{1=member catalog=example limits={"at":"2026-12-29T10:00:00Z","by":"restore","environments":5,"memoryGi":8} -no-limit} person-1{}`
+	if got := short(p.writes, "1"); got != want {
+		t.Error(got)
+	}
+	k, state, _ := fake(t, cluster{Objects: o})
+	put(t, k, r)
+	// The team, and the person beside it so that a block meanwhile ends it.
+	if state().Writes != 2 {
+		t.Error(state().Writes)
+	}
+}
+
+// Catches: a limit or choice that goes back unasked, on either list.
+func TestLimitsAndRepositoriesNeedTake(t *testing.T) {
+	for _, same := range []bool{true, false} {
+		o := holds{}.team("blue")
+		p := planned(t, cluster{Objects: o}, limited(onList(same, nil), 5, 8, "example"))
+		if len(p.writes) != 0 || len(p.Differs) != 2 || p.Differs[0].Taken || p.Differs[0].Why != "" {
+			t.Errorf("%t: %s %+v", same, short(p.writes), p.Differs)
+		}
+	}
+}
+
+// Catches: a --take of what can't be taken that writes, or that isn't refused.
+func TestWhatCantBeTaken(t *testing.T) {
+	o := holds{}.team("blue").team("all")
+	doubt := limited(onList(true, nil), 5, 8, "example")
+	team := doubt.Teams["blue"]
+	team.Doubt = true
+	doubt.Teams["blue"] = team
+	odd := onList(true, nil)
+	odd.Teams["blue"] = PuttingTeam{KeptTeam: KeptTeam{Repositories: "?"}}
+	all := onList(true, nil)
+	all.Teams["all"] = PuttingTeam{KeptTeam: KeptTeam{Repositories: "example"}}
+	gone := limited(onList(true, nil), 5, 8, "")
+	gone.Teams["red"] = gone.Teams["blue"]
+	for says, r := range map[string]Restoring{
+		"isn't known to this version": taking(doubt, "limits/blue"),
+		"can't be read":               taking(odd, "repositories/blue"),
+		"can't choose":                taking(all, "repositories/all"),
+		"isn't here and isn't made":   taking(gone, "limits/red"),
+	} {
+		p := planned(t, cluster{Objects: o}, r)
+		if len(p.writes) != 0 || len(p.Refusals) != 1 || !strings.Contains(p.Refusals[0], says) {
+			t.Error(says, p.Refusals, short(p.writes))
+		}
+	}
+}
+
+// Catches: a second try that overwrites limits or repositories set meanwhile, or that ends on them.
+func TestASecondTryKeepsWhatWasSetMeanwhile(t *testing.T) {
+	for name, meanwhile := range map[string]map[string]string{
+		"limits":       {"limits": `{"environments":1}`},
+		"repositories": {"catalog": "other"},
+		"no limit":     {"no-limit": "environments"},
+	} {
+		o := holds{}.team("blue")
+		r := taking(limited(onList(true, nil), 5, 8, "example"), "limits/blue", "repositories/blue")
+		k, state, _ := fake(t, cluster{Objects: o, Meanwhile: map[int]map[string]stored{1: {"team-blue": {kindTeam, 2, maps.Clone(meanwhile)}}}})
+		put(t, k, r)
+		for entry, value := range meanwhile {
+			if got := state().Objects["team-blue"].Data[entry]; got != value {
+				t.Error(name, got)
+			}
+		}
+	}
+	// A team that is removed meanwhile is no refusal of the second try.
+	o := holds{}.team("blue")
+	r := taking(limited(onList(true, nil), 5, 8, ""), "limits/blue")
+	k, state, _ := fake(t, cluster{Objects: o})
+	first, err := Look(k, r, restoreTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := state()
+	delete(c.Objects, "team-blue")
+	save(os.Getenv("FAKE_CLUSTER"), c)
+	if _, err := PutBack(context.Background(), k, r, first, restoreTime); err != nil {
+		t.Error(err)
+	}
+}
+
+// Catches: a role or a right that stays for who was blocked or refused before the write of the person, and counts after
+// an unblock.
+func TestBlockedMeanwhile(t *testing.T) {
+	for name, row := range map[string]struct {
+		same       bool
+		here, then string
+		give       []string
+	}{
+		"another list, new":         {false, "", Blocked, nil},
+		"another list, waiting":     {false, Waiting, Blocked, nil},
+		"another list, refused":     {false, Waiting, Refused, nil},
+		"the same list, with give":  {true, Waiting, Blocked, []string{"p1"}},
+		"the same list, unanswered": {true, "", Blocked, []string{"p1"}},
+	} {
+		o := holds{}.team("blue").admins()
+		if row.here != "" {
+			o.person("1", row.here, "x")
+		}
+		// admins, team-blue, the person: the last one finds them changed.
+		later := holds{}.person("1", row.then, "page")
+		person := later["person-"+account("1")]
+		person.Version = 9
+		k, state, _ := fake(t, cluster{Objects: o, Meanwhile: map[int]map[string]stored{3: {"person-" + account("1"): person}}})
+		r := giving(onList(row.same, []string{"blue"}, filed("1", Approved, true, "blue", Member)), row.give...)
+		put(t, k, r)
+		c := state()
+		_, role := c.Objects["team-blue"].Data[account("1")]
+		_, admin := c.Objects[kindAdmins].Data[account("1")]
+		if role || admin || c.Objects["person-"+account("1")].Data["state"] != row.then {
+			t.Error(name, c.Objects)
+		}
+	}
+	// A role that somebody else wrote stays.
+	o := holds{}.team("blue").admins()
+	o["team-blue"].Data[account("1")] = `{"role":"member","by":"restore","at":"2001-01-01T00:00:00Z"}`
+	p, err := planRestore(kube.Cluster{}, mustRead(t, o.person("1", Blocked, "page")), onList(false, nil, filed("1", Approved, false)), &Plan{gifts: map[string]bool{"in:" + account("1"): true}}, restoreTime)
+	if err != nil || len(p.writes) != 0 {
+		t.Error(err, short(p.writes, "1"))
+	}
+}
+
+func mustRead(t *testing.T, o holds) Directory {
+	t.Helper()
+	k, _, _ := fake(t, cluster{Objects: o})
+	d, err := Read(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// Catches: a role or right of --give that stays for who is blocked just before the write of the team, and counts after an
+// unblock; an entry that this run didn't write and takes all the same.
+func TestBlockedWhileMoreIsGiven(t *testing.T) {
+	for name, refusal := range map[string]bool{"blocked": false, "blocked, and the rest is refused": true} {
+		t.Run(name, func(t *testing.T) {
+			o := holds{}.person("1", Approved, "x").person("2", Approved, "x").team("blue", "1", Member).team("green").team("red", "1", Member).admins()
+			was := o["team-blue"].Data[account("1")]
+			other := o["team-red"].Data[account("1")]
+			later := holds{}.person("1", Blocked, "page").person("2", "odd", "page")
+			meanwhile := map[string]stored{}
+			one := later["person-"+account("1")]
+			one.Version = 9
+			meanwhile["person-"+account("1")] = one
+			if refusal {
+				two := later["person-"+account("2")]
+				two.Version = 9
+				meanwhile["person-"+account("2")] = two
+			}
+			// The writes: admins, then the first team.
+			k, state, _ := fake(t, cluster{Objects: o, Meanwhile: map[int]map[string]stored{2: meanwhile}})
+			r := giving(onList(true, []string{"blue", "green", "red"}, filed("1", Approved, true, "blue", TeamAdmin, "green", Member, "red", Member), filed("2", Approved, false)), "p1")
+			first, err := Look(k, r, restoreTime)
+			if err != nil || len(first.Refusals) != 0 {
+				t.Fatal(err, first.Refusals)
+			}
+			_, err = PutBack(context.Background(), k, r, first, restoreTime)
+			if refusal != (err != nil) || refusal && !strings.Contains(err.Error(), "nothing more is written") {
+				t.Error(err)
+			}
+			c := state()
+			_, green := c.Objects["team-green"].Data[account("1")]
+			_, admin := c.Objects[kindAdmins].Data[account("1")]
+			if got := c.Objects["team-blue"].Data[account("1")]; got != was || green || admin || c.Objects["team-red"].Data[account("1")] != other {
+				t.Error(got, green, admin, c.Objects["team-red"].Data)
+			}
+			// Unblocked, what was here counts again, and no more.
+			c.Objects["person-"+account("1")].Data["state"] = Approved
+			d := mustRead(t, c.Objects)
+			if d.Teams["blue"].Roles[account("1")] != Member || d.Teams["green"].Roles[account("1")] != "" || d.Admins[account("1")] {
+				t.Error(d.Teams["blue"].Roles, d.Teams["green"].Roles, d.Admins)
+			}
+		})
+	}
+}
+
+// Catches: a write of a person in which nothing changes, after which they have no state for the look at the
+// environments.
+func TestAWriteThatChangesNothing(t *testing.T) {
+	d := mustRead(t, holds{}.person("1", Approved, "x").team("blue", "1", Member).admins("1"))
+	a := d.after([]Write{{Name: "person-" + account("1"), Kind: kindPerson, Fields: map[string]string{}}})
+	if a.People[account("1")].State != Approved || a.Teams["blue"].Roles[account("1")] != Member || !a.Admins[account("1")] {
+		t.Error(a.People, a.Teams["blue"].Roles, a.Admins)
+	}
+}
+
+// Catches: the roles that come along with a block of the file, taken away again by a second try.
+func TestARetryKeepsTheRolesOfWhoTheFileBlocks(t *testing.T) {
+	later := holds{}.person("2", Waiting, "page")
+	two := later["person-"+account("2")]
+	two.Version = 9
+	// team-blue, the blocked one, then who is let in.
+	k, state, _ := fake(t, cluster{Objects: holds{}.team("blue"), Meanwhile: map[int]map[string]stored{3: {"person-" + account("2"): two}}})
+	put(t, k, onList(false, []string{"blue"}, filed("1", Blocked, false, "blue", Member), filed("2", Approved, false)))
+	c := state()
+	_, role := c.Objects["team-blue"].Data[account("1")]
+	if !role || c.Objects["person-"+account("1")].Data["state"] != Blocked || c.Objects["person-"+account("2")].Data["state"] != Approved {
+		t.Error(c.Objects)
+	}
+}
+
+// Catches: an entry that somebody else wrote over one of this run, which the taking back replaces or takes away.
+func TestOnlyWhatThisRunWroteIsTakenBack(t *testing.T) {
+	o := holds{}.team("blue", "1", Member).admins("9")
+	first := &Plan{gifts: map[string]bool{}, had: map[entryAt]string{{"blue", account("1")}: "old"}}
+	d := mustRead(t, o.person("1", Blocked, "page"))
+	back, err := takenBack(d, onList(true, nil, filed("1", Approved, true, "blue", TeamAdmin)), first, restoreTime)
+	if err != nil || len(back) != 0 {
+		t.Error(err, short(back, "1"))
+	}
+}
+
+// Catches: a refusal on the second try that takes from who was refused meanwhile what --give gives them.
+func TestRefusedMeanwhileAndGiven(t *testing.T) {
+	o := holds{}.person("1", Waiting, "x").team("blue").admins()
+	later := holds{}.person("1", Refused, "page")
+	one := later["person-"+account("1")]
+	one.Version = 9
+	// admins, team-blue, the person.
+	k, state, _ := fake(t, cluster{Objects: o, Meanwhile: map[int]map[string]stored{3: {"person-" + account("1"): one}}})
+	put(t, k, giving(onList(true, []string{"blue"}, filed("1", Approved, true, "blue", Member)), "p1"))
+	c := state()
+	_, role := c.Objects["team-blue"].Data[account("1")]
+	_, admin := c.Objects[kindAdmins].Data[account("1")]
+	if !role || !admin || c.Objects["person-"+account("1")].Data["state"] != Approved {
+		t.Error(c.Objects)
+	}
+}
+
+// Catches: --take for a team that this run makes, which writes other than the file says, or is refused.
+func TestTakeForATeamThatIsMade(t *testing.T) {
+	r := onList(false, nil)
+	environments := 5
+	r.Teams["red"] = PuttingTeam{KeptTeam: KeptTeam{Limits: &Limits{Environments: &environments}, Repositories: "example"}}
+	p := planned(t, cluster{}, taking(r, "limits/red", "repositories/red"))
+	want := `team-red{catalog=example limits={"at":"2026-12-29T10:00:00Z","by":"restore","environments":5}}`
+	if got := short(p.writes); got != want || len(p.Refusals) != 0 || len(p.Differs) != 0 {
+		t.Error(got, p.Refusals, p.Differs)
+	}
+}
+
+// Catches: advice to write a role for who the file blocks, which gives none.
+func TestTheAdviceWhereTheFileBlocksTheOwner(t *testing.T) {
+	o := holds{}.person("1", Approved, "x").team("blue")
+	c := cluster{Objects: o, Environments: map[string][2]string{"mine": {account("1"), "blue"}}}
+	p := planned(t, c, onList(false, []string{"blue"}, filed("1", Blocked, false, "blue", Member), filed("2", Approved, true)))
+	if len(p.Refusals) != 1 || !strings.Contains(p.Refusals[0], "change their state in the file") || strings.Contains(p.Refusals[0], "write one") {
+		t.Error(p.Refusals)
 	}
 }

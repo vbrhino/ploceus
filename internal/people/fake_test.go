@@ -214,6 +214,11 @@ func fakeKubectl(dir string, args []string) int {
 	if err != nil {
 		panic(err)
 	}
+	// A patch on stdin is logged as if it were an argument, so that a test reads it in the calls.
+	if i := slices.Index(args, "--patch-file=/dev/stdin"); i >= 0 {
+		body, _ := io.ReadAll(os.Stdin)
+		args = slices.Replace(args, i, i+1, "-p", string(body))
+	}
 	fmt.Fprintln(log, strings.Join(args, " "))
 	log.Close()
 	all := " " + strings.Join(args, " ")

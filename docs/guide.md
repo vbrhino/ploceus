@@ -1279,7 +1279,7 @@ wake: {maxNodes: 5}   # all nodes count, those of the control plane and those th
 
 ## Back up and put back
 
-A cluster admin gets what people decided as one plain file, and [puts people and teams back](#put-back) from it:
+A cluster admin gets what people decided as one plain file, and [puts it back](#put-back):
 
 ```bash
 umask 077                                                # only you may read the file
@@ -1288,7 +1288,7 @@ ploceus backup > ploceus-backup-$(date +%F).yaml
 
 The command only reads, and never a Secret. Like every command it takes a cluster on this machine only.
 
-The file holds names of people. Keep it away from the cluster that it came from: whoever changes the file decides who gets in where it is put back.
+The file holds names of people. Keep it away from the cluster that it came from: whoever changes the file decides who gets in where it is put back, and also from which address source comes and which Secret goes there.
 
 In the file:
 
@@ -1317,9 +1317,10 @@ Nothing is written, and the command ends with 1, when:
 ploceus restore ploceus-backup-2026-12-29.yaml                       # says what would happen, writes nothing
 ploceus restore ploceus-backup-2026-12-29.yaml --yes                 # writes it
 ploceus restore ploceus-backup-2026-12-29.yaml --give octocat --yes  # also what the file has more for them
+ploceus restore ploceus-backup-2026-12-29.yaml --take catalog/shop --take limits/blue --yes   # also these
 ```
 
-It is for cluster admins and puts back people and teams. **What holds here wins; the file only adds.**
+It is for cluster admins. **What holds here wins; the file only adds.** First people and teams:
 
 - **On a new cluster:** [install](#install-with-the-chart), make the Secrets that `secrets` names and those of the chart, put back, then set up sign-in.
 - **On this cluster:** run it without `--yes`, read, then repeat.
@@ -1338,14 +1339,31 @@ The command tells by `list` whether the file is of this list of people. Of this 
 Somebody whose state means nothing, or whose object is passed over, refuses the whole run and says what to correct. A block of the file on another list brings the roles along, which count after an unblock; on this list only the block is written. It never makes a global admin.
 
 - `--give` takes a name or number of the file and may be repeated; a name that two have asks for the number. It gives all that the file has for that person: to give less, take it out of the file. There is no "everybody".
-- A team that isn't here is made with its limits, its repositories and the roles that are given: on this list only when somebody that `--give` names is in it, on another list always. Of a team that is here only roles are added; limits or repositories that differ are named and left.
+- A team that isn't here is made with its limits, its repositories and the roles that are given: on this list only when somebody that `--give` names is in it, on another list always. Of a team that is here roles are added; its limits and repositories need `--take`.
 - Nothing is written when it would clean up an environment whose owner the file doesn't block: give the owner too; where the file has no role for them in that team, write one into the file; or delete the environment. A block of the file cleans up, and the output says which. Nor when the environments can't be listed, or anything is refused.
 - Stopped anywhere, each person is wholly in or not at all, and the same command finishes it.
 - What it writes has `by: restore`, so it shows where a right came from. Like every command of a cluster admin it has no entry in the [audit log](#one-address-for-a-team).
-- Times, the catalog and the values of the chart aren't put back: the output names what differs.
+- The values of the chart aren't in the file.
 - The file may be edited by hand. It is refused as a whole when it has no last line, a key or a person twice, a newer `version`, a provider written in another way, or a wrong number, team name or limit. A field, state or role that this version doesn't know is named; a person with such a field gets nothing. A team with such a field, with repositories that can't be read, or called `all` with repositories, is made so that it gets nothing from any organisation until somebody [chooses its repositories](#the-choice-of-a-team). A backup writes a choice that can't be read as `repositories: "?"`, which is put back the same way, and ends with 1 until somebody chooses.
 - People of another provider than sign-in uses go back too, and count for nothing there.
 - On another list, who was blocked or taken out after the file was made gets in again: look through the list first.
+
+**Times, the catalog, limits and repositories** go back so. A thing is what `--take` names, as the output prints it; it may be repeated, and there is no "everything".
+
+| Thing | Not here | Here, and different or unreadable |
+|---|---|---|
+| `time/sleep-after`, `time/delete-after`, `time/warning` | with `--yes` | with `--take`; a policy that can't be read is repaired first, with `ploceus policy set` |
+| `catalog/<entry>`, another list | with `--yes` | with `--take` |
+| `catalog/<entry>`, this list | with `--take`: it was removed, and gives source away | with `--take` |
+| `limits/<team>`, `repositories/<team>` of a team that is here, either list | with `--take`: having none is a decision too | with `--take` |
+
+- The file never takes away: what only this side has stays. A team's limits are one thing, those that it has none of included. So is its choice of repositories: `--take repositories/<team>` replaces the whole choice, so a repository that only this side has goes.
+- A time that the values of the chart give isn't written. When the new times would delete environments within 72 hours, the output names them. It refuses nothing.
+- An entry is printed as its address, branch, `credential`, `insecure` and teams: read the addresses. One that a backup would leave out is named and not taken.
+- On another list an entry that was removed after the first restore there comes back with `--yes` again: take it out of the file.
+- The Secrets that entries of the file name and that `ploceus-builds` doesn't have are listed, by name. They hold nothing up. Their values are never read.
+- Everything is read before the first write. Written are people and teams, then the policy, then the catalog. When the policy or the catalog changed meanwhile, nothing of that object is written and the command ends with 1: run it again without `--yes`.
+- Stopped anywhere, the same command finishes.
 
 Objects of `ploceus-people` that another tool puts back, such as `kubectl apply` of a copy, pass over all of these rules.
 

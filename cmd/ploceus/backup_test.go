@@ -24,6 +24,8 @@ func backupCluster(t *testing.T, team, policy string) {
 	dir := os.Getenv("PLOCEUS_HOME")
 	script := "#!/bin/sh\ncase \"$*\" in *jsonpath=*server*) printf https://127.0.0.1:1;;\n" +
 		"*ploceus-clock*) printf 2026-12-29T10:00:00Z;;\n" +
+		"*'create -f -'*) cat >/dev/null;;\n" +
+		"*'json namespaces '*) echo '{\"items\":[]}';;\n" +
 		"*'namespace ploceus-people'*) echo '{\"metadata\":{\"uid\":\"6f0c\"}}';;\n" +
 		"*'json configmaps '*) cat \"" + dir + "/list\";;\n" +
 		"*ploceus-policy*) " + policy + ";;\n" +
@@ -115,5 +117,29 @@ func TestRestore(t *testing.T) {
 	}
 	if err := dispatch([]string{"restore", file}, &out); err == nil || !strings.Contains(err.Error(), "a restore is for cluster admins") {
 		t.Error(err)
+	}
+}
+
+// Catches: --take or --yes that isn't passed on.
+func TestRestoreTakes(t *testing.T) {
+	backupCluster(t, "none", `echo '{"data":{"sleep-after":"1h"}}'`)
+	file := filepath.Join(t.TempDir(), "backup.yaml")
+	text := "backup: {list: 6f0c, version: 1}\ntimes: {sleep-after: 4h}\n# end of the backup\n"
+	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		args          []string
+		says, refused string
+	}{
+		{[]string{"--yes"}, "needs --take\n", ""},
+		{[]string{"--take", "time/sleep-after"}, "goes back:", "repeat with --yes"},
+		{[]string{"--take", "time/sleep-after", "--yes"}, "put back\n", ""},
+	} {
+		var out strings.Builder
+		err := dispatch(append([]string{"restore", file}, row.args...), &out)
+		if !strings.Contains(out.String(), row.says) || (err == nil) != (row.refused == "") || err != nil && !strings.Contains(err.Error(), row.refused) {
+			t.Error(row.args, err, out.String())
+		}
 	}
 }

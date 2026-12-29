@@ -148,7 +148,11 @@ func commandCluster(t *testing.T, write string) (calls func() []string) {
 	t.Helper()
 	dir := t.TempDir()
 	script := `#!/bin/sh
-cd "` + dir + `"; echo "$*" >> calls
+cd "` + dir + `"
+case "$*" in
+  *--patch-file=/dev/stdin*) said="$*"; echo "${said%--patch-file=*}-p $(cat)${said#*--patch-file=/dev/stdin}" >> calls;;
+  *) echo "$*" >> calls;;
+esac
 case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1;;
   *"json configmap ploceus-policy"*) cat policy 2>/dev/null || { echo "Error from server (NotFound)" >&2; exit 1; };;

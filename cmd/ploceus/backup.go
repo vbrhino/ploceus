@@ -36,7 +36,7 @@ func runBackup(out, problems io.Writer) error {
 const mostRead = 16 << 20
 
 // runRestore reads the file before it asks the cluster for anything.
-func runRestore(out io.Writer, path string, give []string, yes bool) error {
+func runRestore(out io.Writer, path string, give, take []string, yes bool) error {
 	if path == "" {
 		return errors.New("restore needs the file of ploceus backup")
 	}
@@ -53,5 +53,5 @@ func runRestore(out io.Writer, path string, give []string, yes bool) error {
 	if err != nil {
 		return fmt.Errorf("a restore is for cluster admins: %w", err)
 	}
-	return backup.Restore(out, k, text, give, yes)
+	return backup.Restore(out, k, text, give, take, yes)
 }

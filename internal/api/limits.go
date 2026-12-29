@@ -3,7 +3,6 @@ package api
 // The limits of a team, and the count of its environments that the server holds everybody to.
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -108,34 +107,10 @@ func limitsInput(r Route) Route {
 				return c, Problem{http.StatusBadRequest, "a limit can't be null; leave it out for the standard, or name it in noLimit, where sleepAfter stands for both times"}
 			}
 		}
-		c.what = inWords(to.limits())
+		c.what = to.limits().InWords()
 		return c, nil
 	}
 	return r
-}
-
-// inWords is what the log says of a change. A limit that is left out is none of the team's own, which isn't "no limit":
-// the values of the chart can give one.
-func inWords(l people.Limits) string {
-	var set []string
-	if l.Environments != nil {
-		set = append(set, fmt.Sprintf("environments: %d", *l.Environments))
-	}
-	if l.MemoryGi != nil {
-		set = append(set, fmt.Sprintf("memory: %dGi", *l.MemoryGi))
-	}
-	if l.SleepAfter != "" {
-		set = append(set, "sleep after: "+l.SleepAfter)
-	}
-	if l.DeleteAfter != "" {
-		set = append(set, "delete after: "+l.DeleteAfter)
-	}
-	for _, none := range []struct{ name, said string }{{"environments", "environments"}, {"memoryGi", "memory"}, {"sleepAfter", "sleep after"}} {
-		if slices.Contains(l.NoLimit, none.name) {
-			set = append(set, none.said+": no limit")
-		}
-	}
-	return cmp.Or(strings.Join(set, ", "), "none of its own")
 }
 
 func (s *Service) limitTeam(ctx context.Context, in inLimit) (Empty, error) {

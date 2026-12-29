@@ -1,5 +1,5 @@
-// Package backup is one plain file with what people decided about an installation, and putting it back. It never reads
-// a Secret.
+// Package backup is one plain file with what people decided about an installation, and putting it back. It reads no
+// value of a Secret: putting back lists their names.
 package backup
 
 import (
@@ -25,7 +25,10 @@ import (
 // wrongly.
 const version = 1
 
-const platformNS = "ploceus-system"
+const (
+	platformNS = "ploceus-system"
+	buildsNS   = "ploceus-builds" // where the Secrets of repositories are
+)
 
 const head = `# What people decided in Ploceus. It names people; and who changes it decides who gets in where it is put back.
 # Not in it: values of Secrets, sessions, what the values of the chart set, the audit log, who waits or was refused,
@@ -134,41 +137,44 @@ func exact(text string) bool {
 
 // readCatalog gives the entries as their text, and the Secrets that they name.
 func readCatalog(k kube.Cluster) (entries map[string]string, secrets, missing []string, err error) {
-	var cm struct{ Data map[string]string }
-	err = k.In(platformNS).Get(&cm, "configmap", catalog.Name)
-	if err != nil && !strings.Contains(err.Error(), "NotFound") {
+	cm, err := catalog.Fetch(k)
+	if err != nil {
 		return nil, nil, nil, err
 	}
 	entries, secrets = map[string]string{}, []string{}
 	for _, name := range slices.Sorted(maps.Keys(cm.Data)) {
 		text := cm.Data[name]
-		var e catalog.Entry
-		why := ""
-		// The errors of YAML and of an address quote what they read, so none is passed on.
-		switch {
-		case yaml.UnmarshalStrict([]byte(text), &e) != nil:
-			why = "it can't be read"
-		case holdsUser(text, e.Repository):
-			why = "it holds an address with a user or password, or one that looks so or can't be read"
-		// Either can be a key that was typed where it doesn't belong.
-		case strings.ContainsAny(e.Repository, "?#"):
-			why = "its address has a ? or #, which can hold a key"
-		case e.Credential != "" && !catalog.CredentialName(e.Credential):
-			why = "its credential isn't the name of a Secret: git- and then lowercase letters, digits and hyphens"
-		case !exact(text):
-			why = "it holds a character that the file can't keep"
-		}
+		e, why := readEntry(text)
 		if why != "" {
 			missing = append(missing, fmt.Sprintf("entry %q of configmap %s in %s is left out: %s", name, catalog.Name, platformNS, why))
 			continue
 		}
 		entries[name] = text
 		if e.Credential != "" {
-			secrets = append(secrets, "ploceus-builds/"+e.Credential)
+			secrets = append(secrets, buildsNS+"/"+e.Credential)
 		}
 	}
 	slices.Sort(secrets)
 	return entries, slices.Compact(secrets), missing, nil
+}
+
+// readEntry reads an entry of the catalog, and says why one can't be in a file or come back from it. The errors of YAML
+// and of an address quote what they read, so none is passed on.
+func readEntry(text string) (e catalog.Entry, why string) {
+	switch {
+	case yaml.UnmarshalStrict([]byte(text), &e) != nil:
+		why = "it can't be read"
+	case holdsUser(text, e.Repository):
+		why = "it holds an address with a user or password, or one that looks so or can't be read"
+	// Either can be a key that was typed where it doesn't belong.
+	case strings.ContainsAny(e.Repository, "?#"):
+		why = "its address has a ? or #, which can hold a key"
+	case e.Credential != "" && !catalog.CredentialName(e.Credential):
+		why = "its credential isn't the name of a Secret: git- and then lowercase letters, digits and hyphens"
+	case !exact(text):
+		why = "it holds a character that the file can't keep"
+	}
+	return e, why
 }
 
 // userInText is an address with a user anywhere in the text, such as in a comment. A password can hold a /, and then

@@ -3,6 +3,7 @@
 package catalog
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"regexp"
@@ -17,6 +18,8 @@ import (
 
 // Name is that of the ConfigMap, in ploceus-system.
 const Name = "ploceus-catalog"
+
+const namespace = "ploceus-system"
 
 // Only a Secret made as a key of a repository: an entry can't name one that something else put beside them.
 var credentialPattern = regexp.MustCompile(`^git-[a-z0-9]([a-z0-9-]{0,50}[a-z0-9])?$`)
@@ -44,10 +47,44 @@ func (e Entry) Allows(team string) bool {
 	return team != "" && (slices.Contains(e.Teams, people.All) || slices.Contains(e.Teams, team))
 }
 
+// Stored is the ConfigMap as it was read: the text of every entry.
+type Stored struct {
+	Data    map[string]string
+	Missing bool
+	version string
+}
+
+// Fetch reads the ConfigMap; one that isn't there is no error.
+func Fetch(k kube.Cluster) (Stored, error) {
+	var cm struct {
+		Metadata struct{ ResourceVersion string }
+		Data     map[string]string
+	}
+	err := k.In(namespace).Get(&cm, "configmap", Name)
+	if err != nil && strings.Contains(err.Error(), "NotFound") {
+		return Stored{Missing: true}, nil
+	}
+	return Stored{Data: cm.Data, version: cm.Metadata.ResourceVersion}, err
+}
+
+// Write sets these entries on the ConfigMap as it was read; kube.ErrChanged when somebody else wrote since.
+func (s Stored) Write(k kube.Cluster, entries map[string]string) error {
+	raw, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": s.version}, "data": entries})
+	if err != nil {
+		return err
+	}
+	// On stdin: Linux takes no argument over 128 KiB, and the entries can be larger.
+	_, err = k.In(namespace).Run(raw, "patch", "configmap", Name, "--type=merge", "--patch-file=/dev/stdin")
+	if err != nil && (strings.Contains(err.Error(), "(Conflict)") || strings.Contains(err.Error(), "(NotFound)")) {
+		return kube.ErrChanged
+	}
+	return err
+}
+
 // Read gives the repositories by name; none when the ConfigMap isn't there.
 func Read(k kube.Cluster) ([]Entry, error) {
-	var cm struct{ Data map[string]string }
-	if err := k.In("ploceus-system").Get(&cm, "configmap", Name); err != nil && !strings.Contains(err.Error(), "NotFound") {
+	cm, err := Fetch(k)
+	if err != nil {
 		return nil, err
 	}
 	entries := []Entry{}

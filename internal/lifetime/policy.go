@@ -1,6 +1,7 @@
 package lifetime
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -156,6 +157,64 @@ func (s StoredPolicy) Stored() (times map[string]string, unreadable, unknown []s
 	return times, unreadable, unknown
 }
 
+// InObject is one time as the ConfigMap holds it.
+func (s StoredPolicy) InObject(name string) (string, bool) {
+	text, is := s.data[name]
+	return text, is
+}
+
+// InValues is one time as the values of the chart give it.
+func (s StoredPolicy) InValues(name string) (string, bool) {
+	text, is := s.given[name]
+	return text, is
+}
+
+// Unreadable says what repairs a policy that can't be read, with the flags to give; empty when it can be read. It quotes
+// no value.
+func (s StoredPolicy) Unreadable() string {
+	var inValues wrongValue
+	_, err := s.Policy()
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &inValues):
+		return "correct policy." + inValues.value + " in the values of the chart and upgrade"
+	}
+	_, unreadable, _ := s.Stored()
+	var flags []string
+	other := "" // for keys that are no time: any flag takes those away
+	for _, set := range settings {
+		if _, given := s.given[set.name]; given {
+			continue
+		}
+		if slices.Contains(unreadable, set.name) {
+			flags = append(flags, "--"+set.name)
+		}
+		other = cmp.Or(other, "--"+set.name)
+	}
+	if len(flags) == 0 {
+		flags = []string{cmp.Or(other, "--"+settings[0].name)}
+	}
+	return "ploceus policy set repairs it, with " + strings.Join(flags, " and ")
+}
+
+// Time reads one time of the policy, by the checks of the ConfigMap; an error too for a name that is none.
+func Time(name, text string) (time.Duration, error) {
+	p, err := DefaultPolicy.with(map[string]string{name: text})
+	if err != nil {
+		return 0, err
+	}
+	return *p.Fields()[name], nil
+}
+
+// Write sets these times, and makes the ConfigMap where there is none; kube.ErrChanged as Set gives it.
+func (s StoredPolicy) Write(k kube.Cluster, values map[string]string) error {
+	if s.Missing {
+		return s.create(k, values)
+	}
+	return s.Set(k, values)
+}
+
 // Defaults is what the values of the chart give; nil when there is no such object.
 func Defaults(k kube.Cluster) (map[string]string, error) {
 	data, _, _, err := fetch(k, defaultsName)
@@ -280,7 +339,8 @@ func (s StoredPolicy) Set(k kube.Cluster, values map[string]string) error {
 	if err != nil {
 		return err
 	}
-	_, err = k.In(platformNS).Run(nil, "patch", "configmap", policyName, "--type=merge", "-p", string(raw))
+	// On stdin: an argument has a limit, and nothing bounds how long a time is written.
+	_, err = k.In(platformNS).Run(raw, "patch", "configmap", policyName, "--type=merge", "--patch-file=/dev/stdin")
 	if err != nil && strings.Contains(err.Error(), "(Conflict)") {
 		return kube.ErrChanged
 	}
@@ -392,15 +452,11 @@ func SetPolicy(out io.Writer, changes map[string]string) error {
 	if err != nil {
 		return err
 	}
-	next, err := stored.changed(changes)
+	next, err := stored.With(changes)
 	if err != nil {
 		return err
 	}
-	if stored.Missing {
-		err = stored.create(k, changes)
-	} else {
-		err = stored.Set(k, changes)
-	}
+	err = stored.Write(k, changes)
 	if errors.Is(err, kube.ErrChanged) {
 		return errors.New("the policy changed meanwhile; run it again")
 	}
@@ -410,8 +466,8 @@ func SetPolicy(out io.Writer, changes map[string]string) error {
 	return next.show(out)
 }
 
-// changed is the policy as it would be after these changes, when they are allowed and it can be read then.
-func (s StoredPolicy) changed(changes map[string]string) (StoredPolicy, error) {
+// With is the policy as it would be after these changes, when they are allowed and it can be read then.
+func (s StoredPolicy) With(changes map[string]string) (StoredPolicy, error) {
 	if err := s.Refuse(changes); err != nil {
 		return s, err
 	}

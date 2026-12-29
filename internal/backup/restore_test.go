@@ -3,6 +3,7 @@ package backup
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -104,17 +105,40 @@ func TestWhatIsntKnownIsNamed(t *testing.T) {
 	}
 }
 
-func restore(t *testing.T, c cluster, text string, yes bool, give ...string) (out string, writes int, err error) {
+// ran is one run of the command against the fake.
+type ran struct {
+	out, calls string
+	argv       string   // the calls with their arguments alone
+	writes     []string // every write; of a patch the object and what it sets
+	created    string   // what the last create was given
+	err        error
+}
+
+func run(t *testing.T, c cluster, text string, yes bool, give []string, take ...string) (r ran) {
 	t.Helper()
 	calls := fake(t, c, "")
 	var said strings.Builder
-	err = Restore(&said, kube.Cluster{}, []byte(text), give, yes)
-	for _, call := range strings.Split(calls(), "\n") {
-		if strings.Contains(call, " create -f -") && !strings.Contains(call, "--dry-run") || strings.Contains(call, " patch configmap ") {
-			writes++
+	r.err = Restore(&said, kube.Cluster{}, []byte(text), give, take, yes)
+	r.out, r.calls = said.String(), calls()
+	// The fake keeps it beside itself.
+	raw, _ := os.ReadFile(filepath.Join(strings.Split(os.Getenv("PATH"), ":")[0], "created"))
+	r.created = string(raw)
+	raw, _ = os.ReadFile(filepath.Join(strings.Split(os.Getenv("PATH"), ":")[0], "argv"))
+	r.argv = string(raw)
+	for _, call := range strings.Split(r.calls, "\n") {
+		if _, patch, is := strings.Cut(call, " patch configmap "); is {
+			r.writes = append(r.writes, strings.Replace(patch, " --type=merge -p", "", 1))
+		} else if strings.Contains(call, "create -f -") && !strings.Contains(call, "--dry-run") {
+			r.writes = append(r.writes, "create")
 		}
 	}
-	return said.String(), writes, err
+	return r
+}
+
+func restore(t *testing.T, c cluster, text string, yes bool, give ...string) (out string, writes int, err error) {
+	t.Helper()
+	r := run(t, c, text, yes, give)
+	return r.out, len(r.writes), r.err
 }
 
 // Catches: a write without --yes or beside a refusal, and an output that doesn't say what would happen.
@@ -145,9 +169,9 @@ func TestRestore(t *testing.T) {
 	}
 	// Another list.
 	other := changed(t, "  list: 6f0c-list\n", "  list: gone\n")
-	out, writes, err = restore(t, cluster{}, other, true)
+	out, writes, err = restore(t, cluster{catalog: data{}}, other, true)
 	for _, part := range []string{"of another list", "isn't known to this file and gets in again", "gets in:\n  alice, number 1001 at https://github.com: let in, admin of blue, global admin",
-		"teams made anew:\n  blue\n  green", "the time sleep-after: 4h in the file", "the catalog entry shop"} {
+		"teams made anew:\n  blue\n  green", "goes back:\n  time/delete-after: 14d\n  time/sleep-after: 4h\n", "catalog/shop: https://git.example/shop, teams blue"} {
 		if !strings.Contains(out, part) {
 			t.Error(part, out)
 		}
@@ -222,7 +246,7 @@ func TestWhatIsNotTakenIsSaid(t *testing.T) {
 	c := everything()
 	c.catalog = data{}
 	out, writes, err := restore(t, c, firstFile(t), true)
-	if err != nil || writes != 0 || !strings.HasSuffix(out, "everything of the file is here, but for what is named above\n") {
+	if err != nil || writes != 0 || !strings.HasSuffix(out, "nothing to write: what the file has more needs --take\n") {
 		t.Error(err, writes, out)
 	}
 }

@@ -275,7 +275,7 @@ func write(k kube.Cluster, w Write) error {
 	}
 	meta := map[string]any{"name": w.Name, "labels": map[string]string{label: w.Kind}}
 	change := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": w.Fields}
-	args, stdin := []string{"create", "-f", "-"}, true
+	args := []string{"create", "-f", "-"}
 	if w.version != "" {
 		data := map[string]any{}
 		for name, value := range w.Fields {
@@ -285,14 +285,12 @@ func write(k kube.Cluster, w Write) error {
 			data[name] = nil
 		}
 		change = map[string]any{"metadata": map[string]any{"resourceVersion": w.version}, "data": data}
-		args, stdin = []string{"patch", "configmap", w.Name, "--type=merge", "-p"}, false
+		// On stdin: an argument has a limit, and a team can have very many entries.
+		args = []string{"patch", "configmap", w.Name, "--type=merge", "--patch-file=/dev/stdin"}
 	}
 	raw, err := json.Marshal(change)
 	if err != nil {
 		return err
-	}
-	if !stdin {
-		args, raw = append(args, string(raw)), nil
 	}
 	_, err = k.Run(raw, args...)
 	switch {

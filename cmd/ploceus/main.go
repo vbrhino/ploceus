@@ -68,9 +68,10 @@ const usage = `ploceus <command> [args] [flags]
       [--id id --issuer address]        let somebody in, as global admin with --admin; writes only with --yes.
                                         With --id GitHub isn't asked
   backup                                for cluster admins: what people decided, as one file on stdout; it names people
-  restore <file> [--give name]... [--yes]
-                                        for cluster admins: put people and teams of a backup back; what holds here wins,
-                                        --give adds what the file has more. Writes only with --yes
+  restore <file> [--give name]... [--take thing]... [--yes]
+                                        for cluster admins: put a backup back; what holds here wins. --give adds what
+                                        the file has more for a person, --take puts back a thing such as limits/blue or
+                                        catalog/shop. Writes only with --yes
   status | sleep  -n <ns>
   compare <a> <b>                       what differs between two environments: commits, infra, workloads and which
                                         variables, never their values
@@ -154,8 +155,9 @@ func dispatch(args []string, out io.Writer) error {
 	admin := fs.Bool("admin", false, "")
 	id := fs.String("id", "", "")
 	issuer := fs.String("issuer", "", "")
-	var give []string
+	var give, take []string
 	fs.Func("give", "", func(s string) error { give = append(give, s); return nil })
+	fs.Func("take", "", func(s string) error { take = append(take, s); return nil })
 	ports := map[int]int{}
 	fs.Func("port", "", func(s string) error { return laptop.AddPort(ports, s) })
 	var command []string
@@ -252,7 +254,7 @@ func dispatch(args []string, out io.Writer) error {
 	case "backup":
 		return runBackup(out, os.Stderr)
 	case "restore":
-		return runRestore(out, arg(1), give, *yes)
+		return runRestore(out, arg(1), give, take, *yes)
 	case "status":
 		return status(out, *ns)
 	case "compare":

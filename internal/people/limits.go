@@ -55,6 +55,51 @@ type Limits struct {
 // Remedy is what gets limits that can't be read right again.
 func (l Limits) Remedy() string { return cmp.Or(l.Why, "a global admin sets them anew") }
 
+// None says whether these say nothing: no value, and nothing that there is none of.
+func (l Limits) None() bool {
+	return !l.has(environments) && !l.has(memoryGi) && !l.has(sleepAfter) && len(l.NoLimit) == 0
+}
+
+// InWords says what limits of a team's own are. One that is left out is none of its own, which isn't "no limit": the
+// values of the chart can give one.
+func (l Limits) InWords() string {
+	var set []string
+	if l.Environments != nil {
+		set = append(set, fmt.Sprintf("environments: %d", *l.Environments))
+	}
+	if l.MemoryGi != nil {
+		set = append(set, fmt.Sprintf("memory: %dGi", *l.MemoryGi))
+	}
+	if l.SleepAfter != "" {
+		set = append(set, "sleep after: "+l.SleepAfter)
+	}
+	if l.DeleteAfter != "" {
+		set = append(set, "delete after: "+l.DeleteAfter)
+	}
+	for _, none := range []struct{ name, said string }{{environments, "environments"}, {memoryGi, "memory"}, {sleepAfter, "sleep after"}} {
+		if slices.Contains(l.NoLimit, none.name) {
+			set = append(set, none.said+": no limit")
+		}
+	}
+	if l.Unreadable {
+		set = append([]string{"can't be read"}, set...)
+	}
+	return cmp.Or(strings.Join(set, ", "), "none of its own")
+}
+
+// ownLimits are those that the entries of the team say, without the standard of the values.
+func (t Team) ownLimits() Limits {
+	var l Limits
+	if raw, is := t.entries[limitsEntry]; is {
+		var err error
+		if l, err = parseLimits(raw); err != nil {
+			l = Limits{Unreadable: true}
+		}
+	}
+	l.NoLimit = noneOf(t.entries[noLimitEntry], l)
+	return l
+}
+
 // same leaves Why out: it is the wording of a fault, not a limit.
 func (l Limits) same(other Limits) bool {
 	return l.Unreadable == other.Unreadable && l.SleepAfter == other.SleepAfter && l.DeleteAfter == other.DeleteAfter &&

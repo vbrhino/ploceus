@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -32,12 +33,13 @@ type PuttingTeam struct {
 }
 
 // Restoring is a file that is put back. Same says that it is of this list of people, so that who isn't here was removed.
-// Give are names or numbers of the file.
+// Give are names or numbers of the file. Take is what --take names, such as limits/blue.
 type Restoring struct {
 	Same   bool
 	People []Putting
 	Teams  map[string]PuttingTeam
 	Give   []string
+	Take   map[string]bool
 }
 
 // Fate is what happens to one person of the file. Here is what holds for them now.
@@ -49,14 +51,26 @@ type Fate struct {
 	Stays, NotGiven string // why what holds here stays; what of the file isn't written
 }
 
+// Difference is the limits or the repositories of a team that is here, where the file has another or none.
+type Difference struct {
+	Thing, Here, File string // Thing is what --take names
+	Why               string // why it stays also with --take
+	Taken             bool
+}
+
 // Plan is what a restore would do. With Refusals nothing is written.
 type Plan struct {
 	Fates             []Fate
-	Made, Differs     []string // teams that are made anew; teams that are here with other limits or repositories
+	Made              []string // teams that are made anew
+	Differs           []Difference
 	Cleaned, Refusals []string // environments that a block of the file cleans up; why nothing is written
 	writes            []Write
-	gifts             map[string]bool // who gets something, as the first look had it
+	gifts             map[string]bool    // who gets something, as the first look had it
+	had               map[entryAt]string // the entries of who is approved and gets more, as the first look had them
 }
+
+// entryAt is the entry of one person in a team, or without a team among the global admins.
+type entryAt struct{ team, key string }
 
 // Writes says whether there is anything to write.
 func (p Plan) Writes() bool { return len(p.writes) > 0 }
@@ -66,6 +80,11 @@ func (r Restoring) givesRole(key, team string) bool {
 	return slices.ContainsFunc(r.People, func(p Putting) bool {
 		return Key(p.Provider, p.Number) == key && p.State == Approved && p.Doubt == "" && p.Teams[team] != ""
 	})
+}
+
+// blocksThem says whether the file blocks who has this key.
+func (r Restoring) blocksThem(key string) bool {
+	return slices.ContainsFunc(r.People, func(p Putting) bool { return Key(p.Provider, p.Number) == key && p.State == Blocked })
 }
 
 // without is what a role of the team needs beside it: a file has every team that somebody is in.
@@ -107,12 +126,13 @@ func Look(k kube.Cluster, r Restoring, now time.Time) (Plan, error) {
 }
 
 // PutBack writes what the first look had, and on a conflict less of it, never more. again says that it read and decided
-// more than once.
+// more than once. What a try takes back is written also when the rest is refused.
 func PutBack(ctx context.Context, k kube.Cluster, r Restoring, first Plan, now time.Time) (again bool, err error) {
 	tries := 0
+	var refused error
 	err = Change(ctx, k, Itself, func(d Directory) ([]Write, error) {
 		tries++
-		p, err := planRestore(k, d, r, first.gifts, now)
+		p, err := planRestore(k, d, r, &first, now)
 		for _, cleaned := range p.Cleaned {
 			if !slices.Contains(first.Cleaned, cleaned) {
 				p.Refusals = append(p.Refusals, "a block would now clean up "+cleaned+", which wasn't shown")
@@ -121,16 +141,23 @@ func PutBack(ctx context.Context, k kube.Cluster, r Restoring, first Plan, now t
 		if err == nil && len(p.Refusals) > 0 {
 			err = Denial("nothing more is written: " + strings.Join(p.Refusals, "; "))
 		}
+		refused = nil
+		if err != nil {
+			if back, failed := takenBack(d, r, &first, now); failed == nil && len(back) > 0 {
+				refused = err
+				return back, nil
+			}
+		}
 		return p.writes, err
 	})
-	return tries > 1, err
+	return tries > 1, errors.Join(refused, err)
 }
 
 // restoring collects one write for each object.
 type restoring struct {
 	d       Directory
 	r       Restoring
-	limit   map[string]bool // nil: the first look
+	first   *Plan           // nil: the first look
 	given   map[string]bool // keys
 	now     time.Time
 	plan    Plan
@@ -142,15 +169,37 @@ type restoring struct {
 	blocks  map[string]bool
 }
 
-// planRestore decides what to write. It lists the environments, and changes nothing.
-func planRestore(k kube.Cluster, d Directory, r Restoring, limit map[string]bool, now time.Time) (Plan, error) {
+// newRestoring is a plan in which nothing is decided yet.
+func newRestoring(d Directory, r Restoring, first *Plan, now time.Time) (*restoring, error) {
 	given, err := r.given()
+	if err != nil {
+		return nil, err
+	}
+	return &restoring{d: d, r: r, first: first, given: given, now: now, teams: map[string]*Write{}, made: map[string]*Write{}, blocks: map[string]bool{},
+		admins: Write{Name: kindAdmins, Kind: kindAdmins, version: d.adminsVersion, Fields: map[string]string{}},
+		plan:   Plan{gifts: map[string]bool{}, had: map[entryAt]string{}}}, nil
+}
+
+// takenBack are only the writes that take back: nothing of them gives.
+func takenBack(d Directory, r Restoring, first *Plan, now time.Time) ([]Write, error) {
+	c, err := newRestoring(d, r, first, now)
+	if err != nil {
+		return nil, err
+	}
+	c.takeBack()
+	return c.ordered(), nil
+}
+
+// planRestore decides what to write; first is what was shown, on a try after it. It lists the environments, and changes
+// nothing.
+func planRestore(k kube.Cluster, d Directory, r Restoring, first *Plan, now time.Time) (Plan, error) {
+	c, err := newRestoring(d, r, first, now)
 	if err != nil {
 		return Plan{}, err
 	}
-	c := restoring{d: d, r: r, limit: limit, given: given, now: now, teams: map[string]*Write{}, made: map[string]*Write{}, blocks: map[string]bool{},
-		admins: Write{Name: kindAdmins, Kind: kindAdmins, version: d.adminsVersion, Fields: map[string]string{}},
-		plan:   Plan{gifts: map[string]bool{}}}
+	if first != nil {
+		c.takeBack()
+	}
 	// A team that isn't here is made on another list, with or without people.
 	if !r.Same {
 		for _, name := range slices.Sorted(maps.Keys(r.Teams)) {
@@ -166,7 +215,9 @@ func planRestore(k kube.Cluster, d Directory, r Restoring, limit map[string]bool
 			return Plan{}, err
 		}
 	}
-	c.differs()
+	if err := c.differs(); err != nil {
+		return Plan{}, err
+	}
 	c.plan.writes = c.ordered()
 	for _, w := range c.plan.writes {
 		if d.skipped[w.Name] {
@@ -219,7 +270,7 @@ func (c *restoring) refuse(sentence string, args ...any) {
 
 // may says whether the first look had this.
 func (c *restoring) may(gift string) bool {
-	if c.limit != nil && !c.limit[gift] {
+	if c.first != nil && !c.first.gifts[gift] {
 		return false
 	}
 	c.plan.gifts[gift] = true
@@ -235,10 +286,7 @@ func (c *restoring) person(p Putting) error {
 		c.refuse("%s: configmap %s in %s is passed over; ploceus people says why, correct or remove it", who, object, Namespace)
 		return nil
 	}
-	old, known := c.d.People[key]
-	if !known || old.Gone(c.now) {
-		old.State = ""
-	}
+	old := c.here(key)
 	switch old.State {
 	case "", Waiting, Refused, Approved, Blocked:
 	default:
@@ -249,7 +297,7 @@ func (c *restoring) person(p Putting) error {
 	given := c.given[key]
 	// --give of what can't give anything is a mistake, and only the first look says so.
 	nothing := func(why string) {
-		if given && c.limit == nil {
+		if given && c.first == nil {
 			c.refuse("--give %s: %s", who, why)
 		}
 	}
@@ -271,7 +319,7 @@ func (c *restoring) person(p Putting) error {
 		nothing("the file has no state that gives anything")
 		fate.NotGiven = "everything: the state in the file means nothing"
 	case old.State == Blocked:
-		if given {
+		if given && c.first == nil {
 			c.refuse("--give %s: unblock them on the page first", who)
 		}
 		fate.Stays = "blocked here"
@@ -283,6 +331,15 @@ func (c *restoring) person(p Putting) error {
 		fate.Withheld = append([]string{"let in"}, rights(p.KeptPerson)...)
 	}
 	return nil
+}
+
+// here is the person as they are now; a request or refusal that is over has no state.
+func (c *restoring) here(key string) Person {
+	old, known := c.d.People[key]
+	if !known || old.Gone(c.now) {
+		old.State = ""
+	}
+	return old
 }
 
 // rights are what a file gives beside being let in.
@@ -341,6 +398,7 @@ func (c *restoring) more(p Putting, key string, fate *Fate) error {
 			fate.Withheld = append(fate.Withheld, roleText(role, team))
 			continue
 		}
+		c.note(entryAt{team, key}, c.d.Teams[team].entries)
 		if err := c.role(team, key, role, fate); err != nil {
 			return err
 		}
@@ -352,13 +410,19 @@ func (c *restoring) more(p Putting, key string, fate *Fate) error {
 			fate.Withheld = append(fate.Withheld, "global admin")
 		case c.may("admin:" + key):
 			fate.Gets = append(fate.Gets, "global admin")
+			c.note(entryAt{"", key}, c.d.grants)
 			if err := c.grant(key); err != nil {
 				return err
 			}
 		}
 	}
+	// A block meanwhile must end the write: who gets more has their own object written, after the teams, as it was read.
+	// Nothing in it changes.
+	if len(fate.Gets) > 0 {
+		c.let = append(c.let, Write{Name: "person-" + key, Kind: kindPerson, version: c.d.People[key].version, Fields: map[string]string{}})
+	}
 	// Run again after a stop, who was given has it already: that is no mistake.
-	if given && more == 0 && c.limit == nil && !c.d.wasRestored(key) {
+	if given && more == 0 && c.first == nil && !c.d.wasRestored(key) {
 		c.refuse("--give %s: the file gives them nothing that they don't have", cmp.Or(kube.OneLine(p.Name, 60), p.Number))
 	}
 	if less := c.d.less(p.KeptPerson, key); less != "" {
@@ -494,6 +558,53 @@ func (c *restoring) leave(key string, keeps map[string]string) {
 	}
 }
 
+// note keeps what the first look saw of an entry that is replaced.
+func (c *restoring) note(h entryAt, entries map[string]string) {
+	if raw, is := entries[h.key]; is && c.first == nil {
+		c.plan.had[h] = raw
+	}
+}
+
+// takeBack is for who was let in by the first try and is blocked or refused by now, and for who is blocked by now and
+// was to get more: what this run wrote would count after an unblock.
+func (c *restoring) takeBack() {
+	for _, p := range c.r.People {
+		// Who the file blocks gets their roles with the block, and keeps them: nobody else is let in or given more.
+		if p.State != Approved {
+			continue
+		}
+		key := Key(p.Provider, p.Number)
+		state := c.here(key).State
+		if state == Blocked || state == Refused && !c.given[key] && c.first.gifts["in:"+key] {
+			c.undo(key)
+		}
+	}
+}
+
+// undo puts back what the first look saw where this run wrote for this person: an entry, or none.
+func (c *restoring) undo(key string) {
+	at := c.now.UTC().Format(time.RFC3339)
+	mine := func(raw string) bool {
+		var entry struct{ By, At string }
+		return json.Unmarshal([]byte(raw), &entry) == nil && entry.By == restored && entry.At == at
+	}
+	back := func(w *Write, team string) {
+		if raw, is := c.first.had[entryAt{team, key}]; is {
+			w.Fields[key] = raw
+		} else {
+			w.Null = append(w.Null, key)
+		}
+	}
+	for _, team := range c.d.TeamNames() {
+		if mine(c.d.Teams[team].entries[key]) {
+			back(c.patch(team), team)
+		}
+	}
+	if mine(c.d.grants[key]) {
+		back(&c.admins, "")
+	}
+}
+
 // write is that of a person, new or as read.
 func (c *restoring) write(p Putting, key, state string) Write {
 	old, known := c.d.People[key]
@@ -570,20 +681,127 @@ func (c *restoring) block(p Putting, key string, fate *Fate) error {
 	return nil
 }
 
-// differs names the teams that are here with other limits or repositories than the file has.
-func (c *restoring) differs() {
+// differs compares the limits and repositories of the file with those that are here, and writes those that --take names.
+func (c *restoring) differs() error {
 	for _, name := range slices.Sorted(maps.Keys(c.r.Teams)) {
-		t, there := c.d.Teams[name]
-		if !there {
-			continue
+		if err := c.limits(name); err != nil {
+			return err
 		}
-		here, _ := t.kept(teamPrefix + name)
-		file := c.r.Teams[name].KeptTeam
-		var none Limits
-		if !cmp.Or(here.Limits, &none).same(*cmp.Or(file.Limits, &none)) || here.Repositories != file.Repositories {
-			c.plan.Differs = append(c.plan.Differs, name)
+		if err := c.repositories(name); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// cantTake says why --take can't give anything of this team; the first look refuses it then.
+func (c *restoring) cantTake(thing, name, own string) string {
+	why := own
+	_, there := c.d.Teams[name]
+	switch {
+	case c.r.Teams[name].Doubt:
+		why = "something of team " + name + " isn't known to this version"
+	case !there && c.made[name] == nil:
+		why = "team " + name + " isn't here and isn't made"
+	}
+	// A team that changes or goes meanwhile ends no second try.
+	if why != "" && c.r.Take[thing] && c.first == nil {
+		c.refuse("--take %s: %s", thing, why)
+	}
+	return why
+}
+
+func (c *restoring) limits(name string) error {
+	thing := "limits/" + name
+	why := c.cantTake(thing, name, "")
+	t, there := c.d.Teams[name]
+	if !there {
+		return nil
+	}
+	here, file := t.ownLimits(), *cmp.Or(c.r.Teams[name].Limits, &Limits{})
+	if here.same(file) {
+		return nil
+	}
+	if file.None() {
+		why = "the file has none"
+	}
+	return c.differ(t, Difference{Thing: thing, Here: here.InWords(), File: file.InWords(), Why: why}, []string{limitsEntry, noLimitEntry},
+		func() ([]Write, error) {
+			return limitTeam(TeamChange{Team: name, By: restored, Limits: file, Shown: t.Limits}, t, c.now)
+		})
+}
+
+func (c *restoring) repositories(name string) error {
+	thing, text := "repositories/"+name, c.r.Teams[name].Repositories
+	file, err := readChoice(text)
+	own := ""
+	switch {
+	case text != "" && err != nil:
+		own = "the choice of the file can't be read"
+	case text != "" && name == All:
+		own = `a team that is called "` + All + `" can't choose`
+	}
+	why := c.cantTake(thing, name, own)
+	t, there := c.d.Teams[name]
+	if !there {
+		return nil
+	}
+	raw, is := t.entries[catalogEntry]
+	here, _ := readChoice(raw)
+	words := func(choice Choice, has bool) string {
+		switch {
+		case !has:
+			return "none of its own"
+		case choice.Unreadable:
+			return "can't be read"
+		}
+		return strings.Join(choice.Repositories, ", ")
+	}
+	switch {
+	case !is && text == "":
+		return nil
+	case is && text != "" && here.Unreadable == file.Unreadable && slices.Equal(here.Repositories, file.Repositories):
+		return nil
+	case text == "":
+		why = "the file has none"
+	}
+	d := Difference{Thing: thing, Here: words(here, is), File: words(file, text != ""), Why: why}
+	return c.differ(t, d, []string{catalogEntry}, func() ([]Write, error) {
+		return chooseTeam(TeamChange{Team: name, Repositories: file.Repositories, ShownRepositories: t.Choice.Repositories}, t)
+	})
+}
+
+// differ notes a difference and, when --take names it, merges its write into that of the team. entries are those that it
+// replaces: what somebody sets there meanwhile stays.
+func (c *restoring) differ(t Team, d Difference, entries []string, write func() ([]Write, error)) error {
+	name := d.Thing[strings.Index(d.Thing, "/")+1:]
+	seen := map[string]string{}
+	for _, entry := range entries {
+		if raw, is := t.entries[entry]; is {
+			seen[entry] = raw
+		}
+	}
+	raw, err := json.Marshal(seen)
+	if err != nil {
+		return err
+	}
+	if d.Why == "" && c.r.Take[d.Thing] {
+		if !c.may(d.Thing + ":" + string(raw)) {
+			return nil
+		}
+		writes, err := write()
+		if err != nil {
+			return err
+		}
+		for _, w := range writes {
+			into := c.patch(name)
+			maps.Copy(into.Fields, w.Fields)
+			into.Null = append(into.Null, w.Null...)
+		}
+		d.Taken = true
+	}
+	c.plan.Differs = append(c.plan.Differs, d)
+	return nil
 }
 
 // ordered is the order of the writes: the global admins, the teams, then the people, who is blocked first. The object of
@@ -640,7 +858,7 @@ func (d Directory) after(writes []Write) Directory {
 		case w.Kind == kindPerson:
 			key := strings.TrimPrefix(w.Name, "person-")
 			p := a.People[key]
-			p.Key, p.State = key, w.Fields["state"]
+			p.Key, p.State = key, cmp.Or(w.Fields["state"], p.State)
 			p.Issuer, p.Subject = cmp.Or(w.Fields["issuer"], p.Issuer), cmp.Or(w.Fields["subject"], p.Subject)
 			p.Login = cmp.Or(w.Fields["login"], p.Login)
 			a.People[key] = p
@@ -695,6 +913,10 @@ func (c *restoring) cleanUps(k kube.Cluster) error {
 				continue
 			}
 			team := n.Metadata.Labels[kube.TeamLabel]
+			if then.People[key].State == Approved && c.r.blocksThem(key) {
+				c.refuse("environment %s of %s would be cleaned up, as %s, and the file blocks them, which gives no role: change their state in the file, with a role there, and give them with --give, or delete the environment", name, owner, why)
+				continue
+			}
 			if c.r.givesRole(key, team) {
 				c.refuse("environment %s of %s would be cleaned up, as %s: give %s with --give too, or delete the environment", name, owner, why, owner)
 				continue

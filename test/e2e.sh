@@ -24,7 +24,7 @@ apps   registry    9 beside
 apps   fetch       6 first
 people people     46 turn
 people flood       1 alone
-people backup      9 alone
+people backup     11 alone
 people teams      38 turn
 server operate    51 turn
 rights rights     20 turn
@@ -1838,6 +1838,16 @@ puts_back() {
   teamed "$token" "$blue" member "$guss" "gus-$R" >/dev/null; teamed "$token" "$green" member "$guss" "gus-$R" >/dev/null
   making "$guss" "$work" >/dev/null
   decision block "$carols" "carol-$R" >/dev/null
+  # An entry of the catalog with a Secret that isn't there, and a limit of the team.
+  catalogued() { kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{\"back-$R\":$1}}" >/dev/null; }
+  limited() { kubectl -n ploceus-people patch cm "team-$blue" --type=merge -p "{\"data\":{\"limits\":\"{\\\"environments\\\":$1}\"}}" >/dev/null; }
+  catalogued "\"repository: https://git.example/back\\ncredential: git-none-$R\\nteams: [$blue]\\n\""
+  limited 5
+  # kept: the address of that entry, and the limit of the team.
+  kept() {
+    echo "$(kubectl -n ploceus-system get cm ploceus-catalog -o json | jq -r --arg n "back-$R" '.data[$n]//"none"|split("\n")[0]|ltrimstr("repository: ")')" \
+      "$(kubectl -n ploceus-people get cm "team-$blue" -o json | jq -r '.data.limits//"{}"|fromjson.environments//"none"')"
+  }
   # role <team>: that of gus there.
   role() { kubectl -n ploceus-people get cm "team-$1" -o json | jq -r --arg k "${guss%%.*}" '.data[$k]//"{}"|fromjson.role//"none"'; }
   # shut: "false" while the environment is there and not closed.
@@ -1848,10 +1858,19 @@ puts_back() {
   is "a restore gives nothing back that was taken here" "$? $(role "$green") $(grep -c 'nothing to write: what the file has more needs --give' "$T/restore-$R.log")" "0 none 1"
   $P restore "$file" --give "$gus" --yes > "$T/restore-$R.log" 2>&1
   is "but with --give" "$? $(role "$green")" "0 member"
+  catalogued null; limited 1
+  $P restore "$file" --yes > "$T/restore-$R.log" 2>&1
+  is "nor an entry or a limit, which it names, with the Secret that is missing" \
+    "$? $(kept) $(grep -c "^  catalog/back-$R; here: not there;" "$T/restore-$R.log") $(grep -c "^  limits/$blue; here: environments: 1; the file: environments: 5$" "$T/restore-$R.log") $(grep -c "^  ploceus-builds/git-none-$R, for back-$R$" "$T/restore-$R.log")" \
+    "0 none 1 1 1 1"
+  $P restore "$file" --take "catalog/back-$R" --take "limits/$blue" --yes > "$T/restore-$R.log" 2>&1
+  is "but with --take" "$? $(kept)" "0 https://git.example/back 5"
+  catalogued null
   cp "$file" "$after"; edit 's/^  list: .*/  list: another-list/' "$after"
   kubectl -n ploceus-people delete configmap -l ploceus.dev/people >/dev/null
   $P restore "$after" --yes > "$T/restore-$R.log" 2>&1
-  is "into an empty list everybody comes back" "$? $(role "$blue") $(role "$green")" "0 member member"
+  is "into an empty list everybody comes back, and the entry with them" "$? $(role "$blue") $(role "$green") $(kept)" \
+    "0 member member https://git.example/back 5"
   until_is "who was blocked can't sign in" "enter carol-$R $carol" "You have no access"
   guss=$(session "gus-$R" "$gus")
   until_is "who came back signs in and sees the environment, which stays open" "echo \"\$(listed $guss | grep -c $work) \$(shut)\"" "1 false"
@@ -1859,6 +1878,7 @@ puts_back() {
   is "and a new backup differs in the head only" \
     "$(diff <(grep -v '^  made: ' "$file") <(grep -v '^  made: ' "$after") >/dev/null && echo same)" same
   rm "$file" "$after"
+  catalogued null # other groups use this ConfigMap
   server_teardown "$work"
   kubectl -n ploceus-people delete configmap -l ploceus.dev/people >/dev/null
   kubectl create -f - <<<"$had" >/dev/null

@@ -27,10 +27,14 @@ type cluster struct {
 	catalog, policy, defaults data  // nil: there is no such ConfigMap
 	noUID                     bool
 	environments              []any // the namespaces of the environments
+	activity                  []any
+	secrets                   []string
+	conflict                  string // a patch of this ConfigMap meets another version
+	gone                      string // the object that a patch finds gone
 }
 
 func object(name, kind string, d data) any {
-	return map[string]any{"metadata": map[string]any{"name": name, "labels": data{"ploceus.dev/people": kind}}, "data": d}
+	return map[string]any{"metadata": map[string]any{"name": name, "resourceVersion": "7", "labels": data{"ploceus.dev/people": kind}}, "data": d}
 }
 
 func key(number string) string { return people.Key(people.GitHub, number) }
@@ -55,6 +59,7 @@ const grant = `{"by":"BYMARK","at":"2026-01-02T00:00:00Z"}`
 // everything is a cluster with every key that this version writes, one of each state, and values of the chart.
 func everything() cluster {
 	return cluster{
+		secrets: []string{"git-other"},
 		people: []any{
 			person("1001", "alice", "approved", nil), person("1002", "bob", "blocked", nil),
 			person("1003", "carol", "waiting", nil), person("1004", "dan", "refused", nil),
@@ -100,19 +105,43 @@ func fake(t *testing.T, c cluster, failing string) (calls func() string) {
 	write("namespace", map[string]any{"metadata": meta})
 	for name, d := range map[string]data{"ploceus-catalog": c.catalog, "ploceus-policy": c.policy, "ploceus-defaults": c.defaults} {
 		if d != nil {
-			write(name, map[string]any{"data": d})
+			write(name, map[string]any{"metadata": data{"resourceVersion": "41"}, "data": d})
 		}
 	}
-	fail := ""
-	if failing != "" {
-		fail = `case "$*" in *"` + failing + `"*) echo "Error from server (Forbidden)" >&2; exit 1;; esac` + "\n"
+	write("activity", map[string]any{"items": append([]any{}, c.activity...)})
+	table := ""
+	for _, name := range c.secrets {
+		table += name + "   Opaque   2   5d\n"
 	}
-	script := "#!/bin/sh\ncd '" + dir + "'\necho \"$*\" >> calls\n" + fail + `case "$*" in
+	if err := os.WriteFile(filepath.Join(dir, "secrets"), []byte(table), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fail := ""
+	if c.conflict != "" {
+		fail = `case "$*" in *"patch configmap ` + c.conflict + ` "*) echo "Error from server (Conflict)" >&2; exit 1;; esac` + "\n"
+	}
+	if c.gone != "" {
+		fail += `case "$*" in *"patch configmap ` + c.gone + ` "*) echo "Error from server (NotFound)" >&2; exit 1;; esac` + "\n"
+	}
+	if failing != "" {
+		fail += `case "$*" in *"` + failing + `"*) echo "Error from server (Forbidden)" >&2; exit 1;; esac` + "\n"
+	}
+	// argv has the arguments alone; calls has a patch on stdin as if it were one.
+	log := `printf '%s\n' "$*" >> argv
+case "$*" in
+  *--patch-file=/dev/stdin*) said="$*"; printf '%s\n' "${said%%--patch-file=*}-p $(cat)" >> calls;;
+  *) printf '%s\n' "$*" >> calls;;
+esac
+`
+	script := "#!/bin/sh\ncd '" + dir + "'\n" + log + fail + `case "$*" in
   *ploceus-clock*) printf 2026-12-29T10:00:00Z;;
   *"json namespace ploceus-people"*) cat namespace;;
   *"json namespaces "*) cat namespaces;;
-  *" create -f -"*|*" patch configmap "*) cat >/dev/null;;
+  *"create -f -"*) cat >created;;
+  *" patch configmap "*) ;;
   *" delete --raw "*) echo "Error from server (NotFound)" >&2; exit 1;;
+  *metadata.name=ploceus-activity*) cat activity;;
+  *" get secrets "*) cat secrets;;
   *"json configmaps "*) cat people;;
   *"json configmap "*) for last; do :; done; cat "$last" 2>/dev/null || { echo "Error from server (NotFound)" >&2; exit 1; };;
   *) echo "not faked: $*" >&2; exit 1;;

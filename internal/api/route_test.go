@@ -248,7 +248,11 @@ func cluster(t *testing.T, cases ...string) (calls func() string) {
 	nothing(t)
 	dir := os.Getenv("PLOCEUS_HOME")
 	script := `#!/bin/sh
-echo "$*" >> "$PLOCEUS_HOME/calls"
+# A patch on stdin is logged as if it were an argument. Unquoted, as a test adds its cases to the quoted one below.
+case $* in
+  *--patch-file=/dev/stdin*) said="$*"; echo "${said%--patch-file=*}-p $(cat)${said#*--patch-file=/dev/stdin}" >> "$PLOCEUS_HOME/calls";;
+  *) echo "$*" >> "$PLOCEUS_HOME/calls";;
+esac
 case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1;;
   ` + strings.Join(cases, "\n") + `

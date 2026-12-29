@@ -17,9 +17,13 @@ import (
 )
 
 // Restore says what putting a file back would do, and does it with yes. text is the file, give are names or numbers of
-// it.
-func Restore(out io.Writer, k kube.Cluster, text []byte, give []string, yes bool) error {
+// it, and take names things of it, such as catalog/shop.
+func Restore(out io.Writer, k kube.Cluster, text []byte, give, take []string, yes bool) error {
 	f, err := parse(text)
+	if err != nil {
+		return err
+	}
+	taken, err := f.taking(take)
 	if err != nil {
 		return err
 	}
@@ -32,40 +36,56 @@ func Restore(out io.Writer, k kube.Cluster, text []byte, give []string, yes bool
 		return err
 	}
 	r, unknown := f.putting(list == f.Backup.List, give)
+	r.Take = taken
 	plan, err := people.Look(k, r, now)
 	if err != nil {
 		return err
 	}
-	left, err := notPutBack(k, f.file, plan.Differs)
+	// All is read and planned before the first write.
+	t, err := lookThings(k, f.file, r.Same, taken)
 	if err != nil {
 		return err
 	}
+	t.teams(plan.Differs)
 	printFile(out, f.file, r, unknown, now)
-	withheld, stays := printPlan(out, plan)
-	section(out, "not put back by this command", left)
+	needsGive, stays := printPlan(out, plan, t)
+	refusals := slices.Concat(plan.Refusals, t.refused)
+	writes := plan.Writes() || len(t.times) > 0 || len(t.entries) > 0
+	var needs []string
+	if needsGive {
+		needs = append(needs, "--give")
+	}
+	if len(t.withheld) > 0 {
+		needs = append(needs, "--take")
+	}
 	switch {
-	case len(plan.Refusals) > 0:
-		section(out, "refused", plan.Refusals)
+	case len(refusals) > 0:
+		section(out, "refused", refusals)
 		return errors.New("nothing is written: see what is refused")
-	case !plan.Writes() && !withheld:
+	case !writes && len(needs) == 0:
 		but := ""
-		if stays || len(left) > 0 {
+		if stays {
 			but = ", but for what is named above"
 		}
 		fmt.Fprintln(out, "everything of the file is here"+but)
 		return nil
-	case !plan.Writes():
-		fmt.Fprintln(out, "nothing to write: what the file has more needs --give")
+	case !writes:
+		fmt.Fprintln(out, "nothing to write: what the file has more needs "+strings.Join(needs, " or "))
 		return nil
 	case !yes:
 		return errors.New("nothing is written; repeat with --yes")
 	}
-	again, err := people.PutBack(context.Background(), k, r, plan, now)
-	if err != nil {
-		return err
+	if plan.Writes() {
+		again, err := people.PutBack(context.Background(), k, r, plan, now)
+		if err != nil {
+			return err
+		}
+		if again {
+			fmt.Fprintln(out, "something changed meanwhile, so not all of this may be written: run it again without --yes to see what holds")
+		}
 	}
-	if again {
-		fmt.Fprintln(out, "something changed meanwhile, so not all of this may be written: run it again without --yes to see what holds")
+	if err := t.write(k); err != nil {
+		return err
 	}
 	fmt.Fprintln(out, "put back")
 	return nil
@@ -117,7 +137,7 @@ func printFile(out io.Writer, f file, r people.Restoring, unknown []string, now 
 }
 
 // printPlan says whether something needs --give, and whether something of the file isn't so here without that.
-func printPlan(out io.Writer, plan people.Plan) (withheld, differs bool) {
+func printPlan(out io.Writer, plan people.Plan, t things) (needsGive, differs bool) {
 	var gets, blocked, give, stays []string
 	for _, fate := range plan.Fates {
 		p := fate.Person
@@ -142,37 +162,19 @@ func printPlan(out io.Writer, plan people.Plan) (withheld, differs bool) {
 			stays = append(stays, who+": "+fate.Stays)
 		}
 	}
+	stays = append(stays, t.stays...)
 	section(out, "gets in", gets)
 	section(out, "blocked again", blocked)
 	section(out, "teams made anew", plan.Made)
 	section(out, "only with --give", give)
+	section(out, "goes back", t.back)
+	section(out, "only with --take", t.withheld)
 	section(out, "stays as it is here", stays)
 	section(out, "will be cleaned up", plan.Cleaned)
-	return len(give) > 0, len(stays) > 0
-}
-
-// notPutBack is what the file holds differently, and a restore leaves alone.
-func notPutBack(k kube.Cluster, f file, teams []string) (left []string, err error) {
-	entries, _, _, err := readCatalog(k)
-	if err != nil {
-		return nil, err
+	section(out, "will be deleted within 72 hours by these times", t.deleted)
+	if t.untold > 0 {
+		fmt.Fprintf(out, "\nenvironments of which it can't be told whether these times delete them: %d\n", t.untold)
 	}
-	times, _, err := readTimes(k)
-	if err != nil {
-		return nil, err
-	}
-	for _, name := range slices.Sorted(maps.Keys(f.Times)) {
-		if times[name] != f.Times[name] {
-			left = append(left, fmt.Sprintf("the time %s: %s in the file", name, f.Times[name]))
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(f.Catalog)) {
-		if entries[name] != f.Catalog[name] {
-			left = append(left, "the catalog entry "+name)
-		}
-	}
-	for _, name := range teams {
-		left = append(left, "the limits or repositories of team "+name+", which differ here and aren't changed")
-	}
-	return left, nil
+	section(out, "Secrets that are missing", t.missing)
+	return len(give) > 0, len(stays) > 0 || len(t.missing) > 0
 }
