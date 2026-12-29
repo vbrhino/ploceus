@@ -2,6 +2,9 @@ package laptop
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/pem"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
 )
 
@@ -150,5 +154,68 @@ func TestWithANamedAddressNothingIsForwarded(t *testing.T) {
 	}
 	if strings.Contains(calls(), "port-forward") {
 		t.Errorf("forwards:\n%s", calls())
+	}
+}
+
+// Catches: a sign-in advised in a folder that belongs elsewhere, where login refuses the cluster, and a record that
+// can't be read taken for none.
+func TestElsewhereOnlyClusterUseIsAdvised(t *testing.T) {
+	forwardsTo(t, "exit 1")
+	if err := kube.WriteChoice(kube.Choice{Server: kubetest.ThereServer, Certificate: "sha256:" + strings.Repeat("a", 64), How: kube.ByAdmin,
+		Chosen: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}); err != nil {
+		t.Fatal(err)
+	}
+	want := ": choose the cluster again with ploceus cluster use"
+	err := OpenServer(context.Background(), &text{}, &text{}, "127.0.0.1:18090")
+	if err == nil || !strings.HasSuffix(err.Error(), "which a port-forward needs"+want) {
+		t.Errorf("without a key: %v", err)
+	}
+	if err := errKeyRefused(); !strings.HasSuffix(err.Error(), "key in admin.yaml;"+strings.TrimPrefix(want, ":")) {
+		t.Errorf("a refused key: %v", err)
+	}
+	if err := os.WriteFile(kube.ChoiceFile(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := errKeyRefused(); !strings.Contains(err.Error(), kube.ChoiceFile()) {
+		t.Errorf("a record that can't be read: %v", err)
+	}
+}
+
+// Catches: "ui --cluster" refused like the page without a login in a folder of a cluster elsewhere.
+func TestThePageOfTheServerElsewhereOpens(t *testing.T) {
+	forwardsTo(t, `echo "Forwarding from 127.0.0.1:18090 -> 8080"; exec sleep 20`, "admin.yaml")
+	authority := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("chosen")})
+	certificate, err := kube.Fingerprint(authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.WriteChoice(kube.Choice{Server: kubetest.ThereServer, Certificate: certificate, How: kube.ByAdmin,
+		Chosen: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}); err != nil {
+		t.Fatal(err)
+	}
+	// The fake answers the question about the file from the file.
+	dir := os.Getenv("PLOCEUS_HOME")
+	script, err := os.ReadFile(filepath.Join(dir, "kubectl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in \"config view --raw \"*) cat \"$KUBECONFIG\"; exit;; esac\n%s", script)
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(view), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := fmt.Sprintf(`{"clusters":[{"cluster":{"server":%q,"certificate-authority-data":%q}}]}`,
+		kubetest.ThereServer, base64.StdEncoding.EncodeToString(authority))
+	if err := os.WriteFile(filepath.Join(dir, "admin.yaml"), []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out text
+	ended := make(chan error, 1)
+	go func() { ended <- OpenServer(ctx, &out, &text{}, "127.0.0.1:18090") }()
+	kubetest.Eventually(t, "the page", func() bool { return out.String() == "Ploceus UI: http://127.0.0.1:18090\n" || len(ended) > 0 })
+	cancel()
+	if err := <-ended; err != nil || out.String() == "" {
+		t.Errorf("%v %q", err, out.String())
 	}
 }

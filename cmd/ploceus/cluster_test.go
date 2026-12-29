@@ -1,6 +1,10 @@
 package main
 
 import (
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,32 +15,92 @@ import (
 	"github.com/vbrhino/ploceus/internal/kube"
 )
 
-// kept is a folder with files of others, the file of an admin, and a record chosen this way; no record without one.
-func kept(t *testing.T, how string) (dir string, asked func() bool) {
+const adminServer = "https://api.example.test"
+
+func authority(name string) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte(name)})
+}
+
+type object = map[string]any
+
+// seen is what kubectl says of a file: one cluster with the authority of that name, and one user.
+func seen(server, ca string, cluster, user object) string {
+	c := object{"server": server, "certificate-authority-data": authority(ca)}
+	maps.Copy(c, cluster)
+	raw, _ := json.Marshal(object{"apiVersion": "v1", "kind": "Config", "current-context": "work",
+		"clusters": []any{object{"name": "c", "cluster": c}}, "users": []any{object{"name": "u", "user": user}}})
+	return string(raw)
+}
+
+func adminFile(token string) string { return seen(adminServer, "chosen", nil, object{"token": token}) }
+
+// shows puts a kubectl on the PATH that prints the file that KUBECONFIG names, else that of the home folder. It gives
+// every call with that variable.
+func shows(t *testing.T) (calls func() string) {
 	t.Helper()
-	dir, bin := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte("#!/bin/sh\ntouch \""+bin+"/asked\""), 0o700); err != nil {
+	bin := t.TempDir()
+	script := `#!/bin/sh
+echo "$KUBECONFIG|$*" >> "` + bin + `/calls"
+file="${KUBECONFIG:-$HOME/.kube/config}"
+case "$*" in
+  *"--context nope"*) cat "$file" >&2; exit 1;;
+  "config view "*) if grep -q '^fails' "$file"; then cat "$file" >&2; exit 1; fi; cat "$file";;
+  *) exit 1;;
+esac`
+	if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"admin.yaml", "alpha.yaml", "login_key.yaml", "push.json"} {
-		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	return func() string { b, _ := os.ReadFile(filepath.Join(bin, "calls")); return string(b) }
+}
+
+func put(t *testing.T, dir, name, text string) string {
+	t.Helper()
+	file := filepath.Join(dir, name)
+	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func record(t *testing.T, how, ca string) {
+	t.Helper()
+	certificate, err := kube.Fingerprint(authority(ca))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := kube.Choice{Server: adminServer, Certificate: certificate, How: how, Chosen: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
+	if how == kube.ByLoginAt {
+		c.Login = "https://ui.example.test"
+	}
+	if err := kube.WriteChoice(c); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// kept is a folder with files of others, the file of an admin, and a record chosen this way; no record without one.
+// asked says whether kubectl was called for more than reading a file.
+func kept(t *testing.T, how string) (dir string, asked func() bool) {
+	t.Helper()
+	dir = t.TempDir()
+	calls := shows(t)
+	for name, text := range map[string]string{"admin.yaml": adminFile("t"), "alpha.yaml": "", "push.json": ""} {
+		put(t, dir, name, text)
+	}
 	t.Setenv("PLOCEUS_HOME", dir)
 	t.Setenv("PLOCEUS_CONFIG", filepath.Join(dir, "config.yaml"))
 	if how != "" {
-		c := kube.Choice{Server: "https://api.example.test", Certificate: "sha256:" + strings.Repeat("a", 64), How: how,
-			Chosen: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
-		if how == kube.ByLoginAt {
-			c.Login = "https://ui.example.test"
-		}
-		if err := kube.WriteChoice(c); err != nil {
-			t.Fatal(err)
-		}
+		record(t, how, "chosen")
 	}
-	return dir, func() bool { _, err := os.Stat(filepath.Join(bin, "asked")); return err == nil }
+	return dir, func() bool {
+		for _, call := range strings.Split(strings.TrimSpace(calls()), "\n") {
+			if call != "" && !strings.Contains(call, "|config view ") {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 func files(t *testing.T, dir string) (names []string) {
@@ -59,10 +123,14 @@ func ploceus(args ...string) (string, error) {
 
 // Catches: a record not shown in full, and a folder without one said to have one.
 func TestClusterSaysWhichClusterTheFolderTakes(t *testing.T) {
+	full, err := kube.Fingerprint(authority("chosen"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for how, want := range map[string][]string{
 		"":             {"this folder takes a cluster on this machine only"},
-		kube.ByAdmin:   {"https://api.example.test", "sha256:" + strings.Repeat("a", 64), "by an admin, 2026-01-02T03:04:05Z"},
-		kube.ByLoginAt: {"https://api.example.test", "sha256:", "by signing in at https://ui.example.test, 2026-01-02T03:04:05Z"},
+		kube.ByAdmin:   {"https://api.example.test", full, "by an admin, 2026-01-02T03:04:05Z"},
+		kube.ByLoginAt: {"https://api.example.test", full, "by signing in at https://ui.example.test, 2026-01-02T03:04:05Z"},
 	} {
 		_, asked := kept(t, how)
 		said, err := ploceus("cluster")
@@ -85,7 +153,7 @@ func TestClusterForgetRemovesTheRecordAndTheFileOfItsAdmin(t *testing.T) {
 	if err != nil || said != want || asked() {
 		t.Errorf("%q %v, asked %v", said, err, asked())
 	}
-	if left := files(t, dir); !slices.Equal(left, []string{"alpha.yaml", "login_key.yaml", "push.json"}) {
+	if left := files(t, dir); !slices.Equal(left, []string{"alpha.yaml", "push.json"}) {
 		t.Errorf("left %v", left)
 	}
 
@@ -124,5 +192,370 @@ func TestClusterForgetRemovesNothingElse(t *testing.T) {
 		if after := files(t, dir); !slices.Equal(before, after) || asked() {
 			t.Errorf("%q: %v became %v, asked %v", how, before, after, asked())
 		}
+	}
+}
+
+// admins is a folder that isn't made yet, and the file of an admin elsewhere. The home folder and KUBECONFIG name
+// another cluster.
+func admins(t *testing.T, text string) (dir, file string, calls func() string) {
+	t.Helper()
+	dir, home := filepath.Join(t.TempDir(), "state"), t.TempDir()
+	calls = shows(t)
+	if err := os.MkdirAll(filepath.Join(home, ".kube"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other := put(t, home, ".kube/config", seen("https://other.example.test", "other", nil, object{"token": "t"}))
+	t.Setenv("HOME", home)
+	t.Setenv("KUBECONFIG", other)
+	t.Setenv("PLOCEUS_HOME", dir)
+	t.Setenv("PLOCEUS_CONFIG", filepath.Join(home, "none.yaml"))
+	return dir, put(t, t.TempDir(), "admin.conf", text), calls
+}
+
+func use(file string, more ...string) (string, error) {
+	return ploceus(append([]string{"cluster", "use", "--kubeconfig", file, "--context", "work"}, more...)...)
+}
+
+// Catches: a default for a flag that is left out, and kubectl called before both are given.
+func TestClusterUseNeedsBothFlags(t *testing.T) {
+	dir, file, calls := admins(t, adminFile("t"))
+	for _, args := range [][]string{{}, {"--kubeconfig", file}, {"--context", "work"}} {
+		_, err := ploceus(append([]string{"cluster", "use", "--yes"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "needs --kubeconfig <file> and --context <name>") || calls() != "" {
+			t.Errorf("%v: %v, called %q", args, err, calls())
+		}
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("the folder was made", err)
+	}
+}
+
+// Catches: KUBECONFIG, the file of the home folder or the current context deciding, the cluster asked, and a file that
+// kubectl would join with others.
+func TestClusterUseReadsOnlyTheFileThatIsNamed(t *testing.T) {
+	_, file, calls := admins(t, adminFile("t"))
+	t.Chdir(filepath.Dir(file))
+	said, err := use(filepath.Base(file))
+	if err != nil || !strings.Contains(said, `"https://api.example.test"`) || strings.Contains(said, "other.example.test") {
+		t.Errorf("%q %v", said, err)
+	}
+	here, err := filepath.Abs(filepath.Base(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := here + "|config view --raw --minify --flatten --context work -o json\n"; calls() != want {
+		t.Errorf("called %q, want %q", calls(), want)
+	}
+	before := calls()
+	if _, err := use(file + string(os.PathListSeparator) + os.Getenv("KUBECONFIG")); err == nil || !strings.Contains(err.Error(), "takes one file") || calls() != before {
+		t.Errorf("a list of files: %v, called %q", err, calls())
+	}
+}
+
+// Catches: a file that can't be trusted, or that this folder can't use, taken.
+func TestClusterUseRefuses(t *testing.T) {
+	token := object{"token": "t"}
+	with := func(cluster object) string { return seen(adminServer, "chosen", cluster, token) }
+	as := func(user object) string { return seen(adminServer, "chosen", nil, user) }
+	both := func(more object) string {
+		u := object{"token": "t"}
+		maps.Copy(u, more)
+		return as(u)
+	}
+	for name, c := range map[string]struct{ file, says string }{
+		"insecure":             {with(object{"insecure-skip-tls-verify": true}), "insecure-skip-tls-verify"},
+		"a proxy":              {with(object{"proxy-url": "http://proxy.example.test"}), "a proxy-url"},
+		"http":                 {seen("http://api.example.test", "chosen", nil, token), "not an https address"},
+		"a user in it":         {seen("https://u@api.example.test", "chosen", nil, token), "not an https address"},
+		"a query in it":        {seen(adminServer+"?a=b", "chosen", nil, token), "not an https address"},
+		"no authority":         {with(object{"certificate-authority-data": nil}), "no certificate authority"},
+		"this machine":         {seen("https://127.0.0.1:6443", "chosen", nil, token), "needs no choice"},
+		"a relative program":   {as(object{"exec": object{"command": "./bin/sign-in"}}), "is a relative path"},
+		"a relative tokenFile": {both(object{"tokenFile": "token"}), "tokenFile is a relative path"},
+		"auth-provider":        {both(object{"auth-provider": object{"name": "old"}}), "auth-provider"},
+		"as":                   {both(object{"as": "somebody"}), "acts as somebody else"},
+		"as-uid":               {both(object{"as-uid": "7"}), "acts as somebody else"},
+		"as-groups":            {both(object{"as-groups": []string{"g"}}), "acts as somebody else"},
+		"as-user-extra":        {both(object{"as-user-extra": object{"a": []string{"b"}}}), "acts as somebody else"},
+		"no way to sign in":    {as(object{}), "no way to sign in"},
+		"a certificate only":   {as(object{"client-certificate-data": "Yw=="}), "no way to sign in"},
+		"a name only":          {as(object{"username": "u"}), "no way to sign in"},
+		"no cluster":           {`{"users":[]}`, "kubectl can't read it"},
+		"no JSON":              {"nonsense", "kubectl can't read it"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, file, _ := admins(t, c.file)
+			said, err := use(file, "--yes")
+			if err == nil || !strings.Contains(err.Error(), c.says) || said != "" {
+				t.Errorf("%q %v", said, err)
+			}
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Error("the folder was made", err)
+			}
+		})
+	}
+}
+
+// Catches: a way to sign in that isn't taken, or isn't said.
+func TestClusterUseSaysHowTheFileSignsIn(t *testing.T) {
+	full, err := kube.Fingerprint(authority("chosen"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want, user := range map[string]object{
+		"with a client certificate":               {"client-certificate-data": "Yw==", "client-key-data": "aw=="},
+		"with a token\n":                          {"token": "t"},
+		`with a token from the file "/run/token"`: {"tokenFile": "/run/token"},
+		"with a user name with a password":        {"username": "u", "password": "p"},
+		`with the program "cloud" with 2 arguments and the variables "PROFILE"`: {"exec": object{"command": "cloud", "args": []string{"a", "b"},
+			"env": []any{object{"name": "PROFILE", "value": "v"}}}},
+		`with the program "/opt/sign-in" with 0 arguments`: {"exec": object{"command": "/opt/sign-in"}},
+	} {
+		_, file, _ := admins(t, seen(adminServer, "chosen", object{"tls-server-name": "kube\x1b[2J"}, user))
+		said, err := use(file)
+		if err != nil || !strings.Contains(said, want) || !strings.Contains(said, `tls-server-name  "kube\x1b[2J"`) || !strings.Contains(said, "certificate      "+full+"\n") {
+			t.Errorf("%s: %q %v", want, said, err)
+		}
+	}
+}
+
+// Catches: a value, a token, an argument or what kubectl said in the output or an error.
+func TestClusterUseShowsNoSecret(t *testing.T) {
+	const secret = "s3cret-of-the-file"
+	user := object{"token": secret, "username": "u", "password": secret, "client-certificate-data": []byte(secret), "client-key-data": []byte(secret),
+		"exec": object{"command": "cloud", "args": []string{secret}, "env": []any{object{"name": "A", "value": secret}}}}
+	_, file, _ := admins(t, seen(adminServer, "chosen", nil, user))
+	for _, more := range [][]string{nil, {"--yes"}} {
+		if said, err := use(file, more...); err != nil || strings.Contains(said, secret) {
+			t.Errorf("%q %v", said, err)
+		}
+	}
+	for name, text := range map[string]string{"kubectl fails": "fails " + secret, "no JSON": secret,
+		"refused": seen("https://u:"+secret+"@api.example.test", "chosen", nil, user)} {
+		_, file, _ := admins(t, text)
+		if said, err := use(file, "--yes"); err == nil || strings.Contains(said+err.Error(), secret) {
+			t.Errorf("%s: %q %v", name, said, err)
+		}
+	}
+	_, file, _ = admins(t, secret)
+	if said, err := ploceus("cluster", "use", "--kubeconfig", file, "--context", "nope"); err == nil || strings.Contains(said+err.Error(), secret) ||
+		!strings.Contains(err.Error(), `no context "nope"`) {
+		t.Errorf("%q %v", said, err)
+	}
+}
+
+// Catches: something written, or the folder made, without --yes, and a command to repeat that a shell reads otherwise.
+func TestClusterUseWritesOnlyWithYes(t *testing.T) {
+	dir, _, _ := admins(t, "")
+	file := put(t, t.TempDir(), "it's $HOME.conf", adminFile("t"))
+	said, err := use(file)
+	want := "ploceus cluster use --kubeconfig '" + strings.ReplaceAll(file, "'", `'\''`) + "' --context work --yes\n"
+	if err != nil || !strings.Contains(said, "nothing is written") || !strings.HasSuffix(said, want) {
+		t.Errorf("%q %v, want %q", said, err, want)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("the folder was made", err)
+	}
+}
+
+// Catches: the record or the key not written, not what was read, readable by others, or refused afterwards.
+func TestClusterUseWritesWhatOpenTakes(t *testing.T) {
+	dir, file, calls := admins(t, adminFile("t"))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"admin.yaml", "cluster.json"} {
+		text := adminFile("before")
+		if name == "cluster.json" {
+			record(t, kube.ByAdmin, "chosen")
+			raw, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			text = string(raw)
+		}
+		if err := os.Chmod(put(t, dir, name, text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	said, err := use(file, "--yes")
+	if err != nil || !strings.HasSuffix(said, "wrote "+filepath.Join(dir, "cluster.json")+"\nwrote "+filepath.Join(dir, "admin.yaml")+"\n") {
+		t.Fatalf("%q %v", said, err)
+	}
+	for _, name := range []string{"admin.yaml", "cluster.json"} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err != nil || info.Mode().Perm() != 0o600 {
+			t.Error(name, info.Mode(), err)
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "admin.yaml")); err != nil || string(raw) != adminFile("t") {
+		t.Errorf("admin.yaml %q %v", raw, err)
+	}
+	c, _, err := kube.ReadChoice()
+	if err != nil || c.How != kube.ByAdmin || c.Server != adminServer || time.Since(c.Chosen) > time.Minute {
+		t.Errorf("%+v %v", c, err)
+	}
+	k, err := kube.Admin()
+	if err != nil || k.Config != filepath.Join(dir, "admin.yaml") {
+		t.Errorf("%v after %q", err, calls())
+	}
+}
+
+// Catches: the same command unable to finish a run that was cut off, to put in a new key, or to take over a record
+// that was made by signing in at that cluster.
+func TestClusterUseGoesThroughAgainForTheSameCluster(t *testing.T) {
+	for name, c := range map[string]struct{ how, key string }{
+		"cut off after the record": {how: kube.ByAdmin},
+		"a new key":                {how: kube.ByAdmin, key: adminFile("before")},
+		"chosen by signing in":     {how: kube.ByLoginAt},
+	} {
+		dir, file, _ := admins(t, adminFile("now"))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		record(t, c.how, "chosen")
+		if c.key != "" {
+			put(t, dir, "admin.yaml", c.key)
+		}
+		_, err := use(file, "--yes")
+		raw, _ := os.ReadFile(filepath.Join(dir, "admin.yaml"))
+		chosen, _, _ := kube.ReadChoice()
+		if err != nil || string(raw) != adminFile("now") || chosen.How != kube.ByAdmin {
+			t.Errorf("%s: %v %q %+v", name, err, raw, chosen)
+		}
+	}
+}
+
+func snapshot(t *testing.T, dir string) (all []string) {
+	t.Helper()
+	for _, name := range files(t, dir) {
+		raw, _ := os.ReadFile(filepath.Join(dir, name))
+		all = append(all, name+": "+string(raw))
+	}
+	return all
+}
+
+// Catches: a key of another cluster, or a file that can't be told, in a folder that is then given to this one.
+func TestClusterUseKeepsOneClusterToAFolder(t *testing.T) {
+	other := seen("https://other.example.test", "other", nil, object{"token": "t"})
+	for name, c := range map[string]struct{ file, text, says string }{
+		"a record":                    {file: "cluster.json", says: "belongs to"},
+		"a record that can't be read": {file: "cluster.json", text: "{", says: "can't read which cluster"},
+		"the admin":                   {"admin.yaml", other, "is of another cluster"},
+		"an empty admin":              {"admin.yaml", "", "can't be read"},
+		"the sign-in":                 {"login_key.yaml", other, "is of another cluster"},
+		"an environment":              {"alpha.yaml", other, "is of another cluster"},
+		"the toolbox of the admin":    {"admin.toolbox.yaml", seen("https://ploceus-k3s:6443", "chosen", nil, nil), "is of another cluster"},
+		"its toolbox":                 {"alpha.toolbox.yaml", seen("https://ploceus-k3s:6443", "chosen", nil, nil), "is of another cluster"},
+		"another certificate":         {"alpha.yaml", seen(adminServer, "other", nil, nil), "is of another cluster"},
+		"insecure":                    {"alpha.yaml", seen(adminServer, "chosen", object{"insecure-skip-tls-verify": true}, nil), "insecure-skip-tls-verify"},
+		"no YAML":                     {"alpha.yaml", "{", "can't be read"},
+		"kubectl can't read it":       {"alpha.yaml", "fails: 1\nkind: Config", "can't be read"},
+		"a link to nothing":           {file: "alpha.yaml", says: "can't be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, file, _ := admins(t, adminFile("t"))
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			switch name {
+			case "a record":
+				record(t, kube.ByAdmin, "other")
+			case "a link to nothing":
+				if err := os.Symlink(filepath.Join(dir, "gone"), filepath.Join(dir, c.file)); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				put(t, dir, c.file, c.text)
+			}
+			before := snapshot(t, dir)
+			said, err := use(file, "--yes")
+			if err == nil || said != "" {
+				t.Fatalf("%q %v", said, err)
+			}
+			for _, w := range []string{filepath.Join(dir, c.file), "PLOCEUS_HOME", c.says} {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("no %q in %v", w, err)
+				}
+			}
+			if after := snapshot(t, dir); !slices.Equal(before, after) {
+				t.Errorf("%v became %v", before, after)
+			}
+		})
+	}
+}
+
+// Catches: a sign-in of which only the session is left, under the key of an admin.
+func TestClusterUseAsksToSignOutFirst(t *testing.T) {
+	dir, file, _ := admins(t, adminFile("t"))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	put(t, dir, "login.json", "{}")
+	if _, err := use(file, "--yes"); err == nil || !strings.Contains(err.Error(), "ploceus logout") || !slices.Equal(files(t, dir), []string{"login.json"}) {
+		t.Errorf("%v %v", err, files(t, dir))
+	}
+}
+
+// Catches: a file that is no kubeconfig refused, or one of the chosen cluster.
+func TestClusterUseLeavesOtherFilesAlone(t *testing.T) {
+	dir, file, _ := admins(t, adminFile("t"))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"config.yaml": "repos: /srv/repos\n", "speed.yaml": "{}\n", "empty.yaml": "", "speed.log": "x",
+		"registry.json": "{}", "list.yaml": "- a\n", "word.yaml": "a\n", "alpha.yaml": adminFile("alpha"), "login_key.yaml": adminFile("signed"), "My.Values.yaml": "{"} {
+		put(t, dir, name, text)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "builder"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := use(file, "--yes"); err != nil {
+		t.Error(err)
+	}
+}
+
+// Catches: forget removing a key that isn't of the cluster of its record, or going on beside a sign-in.
+func TestClusterForgetKeepsWhatItCantAnswerFor(t *testing.T) {
+	for name, c := range map[string]struct{ file, text, says string }{
+		"another cluster":     {"admin.yaml", seen("https://other.example.test", "other", nil, nil), "remove it by hand"},
+		"another certificate": {"admin.yaml", seen(adminServer, "other", nil, nil), "remove it by hand"},
+		"can't be read":       {"admin.yaml", "nonsense", "remove it by hand"},
+		"a session":           {"login.json", "{}", "ploceus logout first"},
+		"what logout leaves":  {"login_key.yaml", adminFile("t"), "run ploceus logout, then remove "},
+	} {
+		dir, asked := kept(t, kube.ByAdmin)
+		put(t, dir, c.file, c.text)
+		before := snapshot(t, dir)
+		said, err := ploceus("cluster", "forget")
+		if err == nil || !strings.Contains(err.Error(), c.says) || said != "" || asked() {
+			t.Errorf("%s: %q %v", name, said, err)
+		}
+		if after := snapshot(t, dir); !slices.Equal(before, after) {
+			t.Errorf("%s: %v became %v", name, before, after)
+		}
+	}
+}
+
+// Catches: a command that acts on the cluster of the folder while another one is named with these flags.
+func TestOnlyClusterUseNamesACluster(t *testing.T) {
+	_, asked := kept(t, "")
+	for _, args := range [][]string{{"env", "delete", "alpha", "--yes", "--context", "other"}, {"status", "-n", "alpha", "--kubeconfig="},
+		{"cluster", "forget", "--kubeconfig", "admin.conf"}, {"version", "--context", "other"}} {
+		if said, err := ploceus(args...); err == nil || !strings.Contains(err.Error(), "only ploceus cluster use takes --") || said != "" || asked() {
+			t.Errorf("%v: %q %v", args, said, err)
+		}
+	}
+}
+
+// Catches: a sign-in that such a folder doesn't take advised for an environment without a key.
+func TestWithoutAKeyElsewhereNoSignInIsAdvised(t *testing.T) {
+	_, file, _ := admins(t, adminFile("t"))
+	if _, err := use(file, "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ploceus("status", "-n", "alpha")
+	if err == nil || !strings.Contains(err.Error(), "put alpha.yaml of this cluster into ") || strings.Contains(err.Error(), "ploceus login") ||
+		!errors.Is(err, os.ErrNotExist) {
+		t.Error(err)
 	}
 }

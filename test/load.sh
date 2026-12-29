@@ -3,7 +3,8 @@
 # Most have one small pod; a few have two replicas, one has a large init container, and one has a pod that no node can take.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit
-export KUBECONFIG=$PWD/.state/admin.yaml
+S=$PWD/.state; export KUBECONFIG=$S/admin.yaml
+. local/cluster.sh
 N=${1:-50}; R=$RANDOM; PREFIX=load-$R-
 LIMIT=900 SPARE=30 # seconds until all are awake; pods that stay free for other environments
 NOWHERE=1 TWICE="2 3 4" LARGE_INIT=5 # which environments differ; the first is woken first, and must hold up nobody

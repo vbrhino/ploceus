@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/address"
@@ -89,6 +90,9 @@ const usage = `ploceus <command> [args] [flags]
   job prepare|apply|destroy <ns> <repo> [ref|seen]
                                         run inside the cluster: the containers of a deploy that the server started
   cluster                               which cluster the folder of the credentials takes
+  cluster use --kubeconfig f --context name [--yes]
+                                        for cluster admins: choose a cluster elsewhere, with a copy of their key;
+                                        writes only with --yes
   cluster forget                        remove that choice, and the key of the admin who made it
   version                               which build this is`
 
@@ -172,6 +176,8 @@ func dispatch(args []string, out io.Writer) error {
 	addr := fs.String("addr", "", "")
 	watch := fs.Bool("watch", false, "")
 	cluster := fs.Bool("cluster", false, "")
+	kubeconfig := fs.String("kubeconfig", "", "")
+	kubeContext := fs.String("context", "", "")
 	envFile := fs.String("env-file", "", "")
 	replace := fs.Bool("replace", false, "")
 	insecure := fs.Bool("insecure", false, "")
@@ -195,6 +201,18 @@ func dispatch(args []string, out io.Writer) error {
 	}
 	if !inAPod(pos) {
 		leaveCluster()
+	}
+	// A command that would take them for its cluster would act on that of the folder.
+	if !slices.Equal(pos[:min(len(pos), 2)], []string{"cluster", "use"}) {
+		var given []string
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "kubeconfig" || f.Name == "context" {
+				given = append(given, "--"+f.Name)
+			}
+		})
+		if len(given) > 0 {
+			return fmt.Errorf("only ploceus cluster use takes %s", strings.Join(given, " and "))
+		}
 	}
 	if len(pos) > 0 && pos[0] == "guard" {
 		return laptop.GuardMain(command)
@@ -236,6 +254,8 @@ func dispatch(args []string, out io.Writer) error {
 	switch verb {
 	case "cluster":
 		return showCluster(out)
+	case "cluster use":
+		return useCluster(out, *kubeconfig, *kubeContext, *yes)
 	case "cluster forget":
 		return forgetCluster(out)
 	case "env create":

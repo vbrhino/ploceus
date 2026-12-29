@@ -354,14 +354,30 @@ func TestARecordIsWrittenWholeAndSaysWhere(t *testing.T) {
 func TestOnlyHere(t *testing.T) {
 	folder(t, nil)
 	choose(t, chosenURL)
-	want := "ui works with a cluster on this machine only; this folder belongs to " + chosenURL + ": use the page of the server"
-	if err := OnlyHere("ui"); err == nil || err.Error() != want {
-		t.Error(err)
+	for command, then := range map[string]string{"ui": "use ploceus ui --cluster", "push": "use the page of the server"} {
+		want := command + " works with a cluster on this machine only; this folder belongs to " + chosenURL + ": " + then
+		if err := OnlyHere(command); err == nil || err.Error() != want {
+			t.Error(err)
+		}
 	}
 	if err := os.WriteFile(ChoiceFile(), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := OnlyHere("ui"); err == nil || !strings.Contains(err.Error(), ChoiceFile()) {
 		t.Error(err)
+	}
+}
+
+// Catches: a command that such a folder refuses, or a sign-in that it doesn't take, advised for a refused key.
+func TestARefusedKeyElsewhereNamesThePageOfTheServer(t *testing.T) {
+	folder(t, nil)
+	k := Cluster{Config: "/state/alpha.yaml", developer: "alpha"}
+	if got := k.advice("You must be logged in to the server"); !strings.Contains(got, "ploceus env create alpha") {
+		t.Error(got)
+	}
+	choose(t, chosenURL)
+	want := "\nthe API server refuses /state/alpha.yaml: remove that file, and use the page of the server"
+	if got := k.advice("You must be logged in to the server"); got != want {
+		t.Error(got)
 	}
 }

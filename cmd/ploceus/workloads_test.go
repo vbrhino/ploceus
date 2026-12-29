@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,15 +13,6 @@ import (
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
 )
-
-// authority is PEM for a certificate authority of these names; the record of the folder and its file agree on one.
-func authority(names ...string) []byte {
-	var all []byte
-	for _, name := range names {
-		all = append(all, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte(name)})...)
-	}
-	return all
-}
 
 // belonging is a folder of the credentials of its own that belongs to the cluster at server, or to none without one,
 // with the file of the environment that fits it. It gives every call its kubectl wrote down.

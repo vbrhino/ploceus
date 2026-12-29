@@ -127,12 +127,7 @@ func signed(out io.Writer, dir string, s signedIn) error {
 	if err != nil {
 		return err
 	}
-	if strings.ContainsFunc(path, func(r rune) bool {
-		return !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-", r)
-	}) {
-		path = "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
-	}
-	_, err = fmt.Fprintf(out, "signed in as %s until %s\nexport KUBECONFIG=%s\n", s.Login, clock(s.Until), path)
+	_, err = fmt.Fprintf(out, "signed in as %s until %s\nexport KUBECONFIG=%s\n", s.Login, clock(s.Until), kube.ShellWord(path))
 	return err
 }
 

@@ -91,13 +91,17 @@ func WriteChoice(c Choice) error {
 	if err != nil {
 		return err
 	}
-	file := ChoiceFile()
+	return writeBeside(ChoiceFile(), append(raw, '\n'))
+}
+
+// writeBeside replaces file by one that only its owner reads, beside it and renamed.
+func writeBeside(file string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".*") // made with 0600
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name()) // nothing is left of it once it is renamed
-	_, err = f.Write(append(raw, '\n'))
+	_, err = f.Write(data)
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err
 	}
@@ -109,8 +113,14 @@ func RemoveChoice() error { return os.Remove(ChoiceFile()) }
 
 // Elsewhere says whether the folder belongs to a cluster that isn't on this machine.
 func Elsewhere() (bool, error) {
+	_, there, err := elsewhere()
+	return there, err
+}
+
+// elsewhere is the record, and whether it names a cluster that isn't on this machine.
+func elsewhere() (Choice, bool, error) {
 	c, chosen, err := ReadChoice()
-	return chosen && !Local(c.Server), err
+	return c, chosen && !Local(c.Server), err
 }
 
 // OnlyHere refuses command in a folder of a cluster elsewhere: it needs what only the local installation has, and
@@ -119,13 +129,16 @@ func OnlyHere(command string) error {
 	if InCluster() {
 		return nil
 	}
-	c, chosen, err := ReadChoice()
-	if err != nil || !chosen || Local(c.Server) {
+	c, there, err := elsewhere()
+	if err != nil || !there {
 		return err
 	}
 	page := "use the page of the server"
-	if c.Login != "" {
+	switch {
+	case c.Login != "":
 		page += " at " + c.Login
+	case command == "ui":
+		page = "use ploceus ui --cluster"
 	}
 	return fmt.Errorf("%s works with a cluster on this machine only; this folder belongs to %s: %s", command, c.Server, page)
 }
@@ -170,27 +183,11 @@ func comparable(server string) (string, error) {
 	return "https://" + strings.TrimSuffix(strings.ToLower(u.Host), ":443") + strings.TrimSuffix(u.EscapedPath(), "/"), nil
 }
 
-// matches refuses the file of k when it isn't of the cluster of the record. The file holds secrets, so nothing that
-// kubectl says of it, and no error of reading that, goes into an error.
-func (k Cluster) matches(c Choice) error {
-	out, err := k.Run(nil, "config", "view", "--raw", "--minify", "--flatten", "-o", "json")
-	var view struct {
-		Clusters []struct {
-			Cluster struct {
-				Server   string `json:"server"`
-				Data     string `json:"certificate-authority-data"`
-				Insecure bool   `json:"insecure-skip-tls-verify"`
-				Proxy    string `json:"proxy-url"`
-			} `json:"cluster"`
-		} `json:"clusters"`
-	}
-	if err != nil || json.Unmarshal([]byte(out), &view) != nil || len(view.Clusters) != 1 {
-		return fmt.Errorf("refusing %s: kubectl can't tell which cluster it is of", k.Config)
-	}
-	cluster := view.Clusters[0].Cluster
-	server, err := comparable(cluster.Server)
+// cluster is the address and the fingerprint of the cluster of v, or why it can't be trusted.
+func (v kubeconfigView) cluster() (server, certificate string, err error) {
+	cluster := v.Clusters[0].Cluster
+	server, err = comparable(cluster.Server)
 	var authority []byte
-	var certificate string
 	if err == nil {
 		if authority, err = base64.StdEncoding.DecodeString(cluster.Data); err == nil {
 			certificate, err = Fingerprint(authority)
@@ -205,6 +202,17 @@ func (k Cluster) matches(c Choice) error {
 	case cluster.Proxy != "":
 		err = errors.New("a proxy-url")
 	}
+	return server, certificate, err
+}
+
+// matches refuses the file of k when it isn't of the cluster of the record. The file holds secrets, so nothing that
+// kubectl says of it, and no error of reading that, goes into an error.
+func (k Cluster) matches(c Choice) error {
+	v, _, err := k.view()
+	if err != nil {
+		return fmt.Errorf("refusing %s: kubectl can't tell which cluster it is of", k.Config)
+	}
+	server, certificate, err := v.cluster()
 	if err != nil {
 		return fmt.Errorf("refusing %s in a folder that belongs to one cluster: %w", k.Config, err)
 	}

@@ -26,7 +26,11 @@ func defaultAddress() string { return "http://ui." + config.Domain + config.HTTP
 func forwarding(ctx context.Context) (k kube.Cluster, named string, err error) {
 	k, err = kube.Admin()
 	if errors.Is(err, os.ErrNotExist) {
-		return k, "", fmt.Errorf("no admin.yaml in %s, which a port-forward needs: sign in at the address of the server: ploceus login %s", config.Home(), defaultAddress())
+		again, wrong := getAKey()
+		if wrong != nil {
+			return k, "", wrong
+		}
+		return k, "", fmt.Errorf("no admin.yaml in %s, which a port-forward needs: %s", config.Home(), again)
 	}
 	if err != nil {
 		return k, "", err
@@ -48,7 +52,24 @@ func refusedKey(said string) bool {
 }
 
 func errKeyRefused() error {
-	return fmt.Errorf("the cluster no longer knows the key in admin.yaml; sign in at the address of the server: ploceus login %s", defaultAddress())
+	again, err := getAKey()
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("the cluster no longer knows the key in admin.yaml; %s", again)
+}
+
+// getAKey is what a message says to do without a key that works. For a cluster elsewhere only "cluster use" brings one:
+// "login" takes a cluster on this machine only.
+func getAKey() (string, error) {
+	there, err := kube.Elsewhere()
+	switch {
+	case err != nil:
+		return "", err
+	case there:
+		return "choose the cluster again with ploceus cluster use", nil
+	}
+	return "sign in at the address of the server: ploceus login " + defaultAddress(), nil
 }
 
 // OpenServer keeps a port-forward to the server in the cluster until ctx ends, and makes it again after it broke. The

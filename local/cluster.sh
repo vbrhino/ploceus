@@ -2,6 +2,13 @@
 # What the cluster has of sign-in, of network.machine and of the address of the server, for up.sh, chart.sh and
 # sign-in.sh: sourced from the root of the checkout, with S set to its .state. Nothing here prints a secret or the word of the stand-in.
 # Errexit doesn't reach into "$(...)": call these as a command or as x=$(...), never inside "if" or "||".
+
+# A folder with a record can hold the key of a cluster elsewhere, by "ploceus cluster use", and these scripts would change that one.
+if [ -e "$S/cluster.json" ] || [ -L "$S/cluster.json" ]; then
+  echo "$S belongs to the cluster that ./ploceus cluster names, and this script is for the local one: run ./ploceus cluster forget first" >&2
+  exit 1
+fi
+
 cluster() { KUBECONFIG=$S/admin.yaml kubectl "$@"; }
 
 # pointing says where the sign-in settings of the cluster point: "stand-in", "elsewhere", or "off" when there are none.

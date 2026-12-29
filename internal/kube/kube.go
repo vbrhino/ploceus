@@ -93,11 +93,24 @@ func Developer(ns string) (Cluster, error) {
 	// Only without a file: one that the API server refuses is never passed over for another key.
 	if errors.Is(err, os.ErrNotExist) {
 		if k, err = open(LoginFile, ns); errors.Is(err, os.ErrNotExist) {
-			err = fmt.Errorf("no credentials for %q: run ploceus login: %w", ns, err)
+			err = noKey(ns, err)
 		}
 	}
 	k.developer = ns
 	return k, err
+}
+
+// noKey is the error of an environment without a file and without a sign-in. A folder of a cluster elsewhere takes no
+// sign-in: its server names a cluster that isn't on this machine.
+func noKey(ns string, err error) error {
+	there, unread := Elsewhere()
+	switch {
+	case unread != nil:
+		return unread
+	case there:
+		return fmt.Errorf("no credentials for %q: put %s.yaml of this cluster into %s, or use the page of the server: %w", ns, ns, config.Home(), err)
+	}
+	return fmt.Errorf("no credentials for %q: run ploceus login: %w", ns, err)
 }
 
 // LoginFile is the kubeconfig that "ploceus login" writes, without its ".yaml". No environment can have this name.
@@ -114,6 +127,9 @@ func (k Cluster) advice(said string) string {
 	case k.developer == "":
 	case !k.ByLogin():
 		if strings.Contains(said, "You must be logged in to the server") || strings.Contains(said, "provide credentials") {
+			if there, err := Elsewhere(); err != nil || there {
+				return "\nthe API server refuses " + k.Config + ": remove that file, and use the page of the server"
+			}
 			return "\nthe API server refuses " + k.Config + ": remove that file, so that the key of your sign-in is used, and run ploceus login. " +
 				"An environment without a person gets a new file from a cluster admin: ploceus env create " + k.developer + " --owner <who>"
 		}
@@ -156,6 +172,17 @@ func open(identity, ns string) (Cluster, error) {
 		return k, fmt.Errorf("refusing non-local API server %q", server)
 	}
 	return k, nil
+}
+
+// ShellWord is s as one word of a command for a shell.
+func ShellWord(s string) string {
+	plain := func(r rune) bool {
+		return strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-", r)
+	}
+	if s != "" && !strings.ContainsFunc(s, func(r rune) bool { return !plain(r) }) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // Local tells whether the address of an API server is one on this machine.

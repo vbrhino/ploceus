@@ -39,3 +39,15 @@ func TestMCPRefusesADeployElsewhere(t *testing.T) {
 		})
 	}
 }
+
+// Catches: a command that such a folder refuses, advised for an environment without a key.
+func TestMCPAdvisesThePageOfTheServerElsewhere(t *testing.T) {
+	for server, want := range map[string]string{kubetest.ThereServer: "on the page of the server", kubetest.HereServer: "ploceus env create delta"} {
+		kubetest.Recorded(t, server)
+		r := connect(t, false).call("status", `{"namespace":"delta"}`)
+		said := r.Result.Content[0].Text
+		if !r.Result.IsError || !strings.Contains(said, want) || server == kubetest.ThereServer && strings.Contains(said, "env create") {
+			t.Errorf("%s: %s", server, said)
+		}
+	}
+}

@@ -48,6 +48,27 @@ func ready(t *testing.T) (dir string, calls func() string) {
 	return dir, calls
 }
 
+// Catches: a script for the local cluster that changes the cluster elsewhere whose key "ploceus cluster use" put in the folder,
+// or that writes its own key over that one.
+func TestNoScriptTouchesAClusterElsewhere(t *testing.T) {
+	for _, script := range []string{"bash local/up.sh", "bash local/chart.sh upgrade", "bash local/sign-in.sh stand-in", "bash test/load.sh 2"} {
+		dir, calls := ready(t)
+		folders(t, dir, "test")
+		load, err := os.ReadFile("../test/load.sh")
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(dir, "test/load.sh"), string(load))
+		write(t, filepath.Join(dir, ".state/cluster.json"), "{}")
+		cmd := exec.Command("bash", "-c", script)
+		cmd.Dir, cmd.Env = dir, append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "ploceus cluster forget") || calls() != "" || has(t, dir, ".state/admin.yaml") != "x" {
+			t.Errorf("%s: %v, called %q\n%s", script, err, calls(), out)
+		}
+	}
+}
+
 // Catches: a new cluster without what the stand-in needs, a secret or a word that isn't the one of the cluster, and a
 // second run that makes others, so that other checkouts lose theirs.
 func TestUpMakesTheSecretAndTheWordOnce(t *testing.T) {

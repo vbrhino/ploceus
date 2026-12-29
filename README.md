@@ -46,7 +46,7 @@ There are good tools for parts of this. Ploceus brings the parts together, and *
 
 ## Try it
 
-> **Early.** Ploceus runs against a local cluster only. Signing in is tried with GitHub itself, and with OpenID Connect only with a stand-in. Commands can still change.
+> **Early.** Ploceus is made for a local cluster; a cluster admin can point the command line at [one elsewhere](docs/guide.md#a-cluster-elsewhere), for part of the commands. Signing in is tried with GitHub itself, and with OpenID Connect only with a stand-in. Commands can still change.
 
 You need Docker with about 4 GB of memory, Go, `kubectl`, `helm`, `jq` and `openssl`.
 

@@ -2,6 +2,7 @@
 
 - [Install a release](#install-a-release)
 - [Install with the chart](#install-with-the-chart)
+- [A cluster elsewhere](#a-cluster-elsewhere)
 - [Describe a repository](#describe-a-repository)
 - [When a deploy fails](#when-a-deploy-fails)
 - [The infra chart](#the-infra-chart)
@@ -18,7 +19,7 @@
 
 ## Install a release
 
-There is no release yet; [build it yourself](../CONTRIBUTING.md). A release will have binaries for Linux and macOS on the [releases page](https://github.com/vbrhino/ploceus/releases), and an image at `ghcr.io/vbrhino/ploceus`. The binaries work with a local cluster only; the [chart](#install-with-the-chart) installs the image in [a cluster that has what it needs](#install-with-the-chart).
+There is no release yet; [build it yourself](../CONTRIBUTING.md). A release will have binaries for Linux and macOS on the [releases page](https://github.com/vbrhino/ploceus/releases), and an image at `ghcr.io/vbrhino/ploceus`. The command line in them works with a local cluster, and [in part with one elsewhere](#a-cluster-elsewhere); the [chart](#install-with-the-chart) installs the image in [a cluster that has what it needs](#install-with-the-chart).
 
 Check that a download was built from a tag by the release workflow of this repository, with the [GitHub CLI](https://cli.github.com):
 
@@ -39,18 +40,7 @@ chmod +x ploceus-linux-amd64
 
 ## Install with the chart
 
-`platform/chart` holds everything that Ploceus runs in a cluster. `local/up.sh` installs it for you, with [local/values.yaml](../local/values.yaml) and the [sign-in settings of that cluster](#the-settings-of-the-local-cluster). A cluster admin installs it from a checkout; it is not published. The command line works with a local cluster only, also in a shell of a pod, where it doesn't take the account of that pod.
-
-The builder, the registry on a port of this machine, the container network and the settings for the secret store are those of this machine alone. The certificate of the builder and the login of the registry reach the builds and images of every environment, so developers don't get them. The folder of the credentials can be recorded as one of a cluster elsewhere, though no command makes such a record yet; `ploceus cluster` says which cluster it belongs to. There, what needs one of these, or the page without a login, is refused:
-
-| Command | In a folder of a cluster elsewhere |
-|---|---|
-| `deploy` (also over [MCP](#coding-agents)), `push` (also `--watch`), `destroy` | no: use the page of the server |
-| `env create`, `shared install` | no: use the page of the server |
-| `ui` | no: its page has no login and uses the key of a cluster admin. `ui --cluster` works |
-| `login` | takes a server whose cluster is at `127.0.0.1` only |
-| every other command that asks the cluster, such as `status`, `logs`, `explain`, `connect`, `run`, `env list` and `backup` | yes, with the rights of the key in the folder |
-| `check`, `version`, `cluster` | need no cluster |
+`platform/chart` holds everything that Ploceus runs in a cluster. `local/up.sh` installs it for you, with [local/values.yaml](../local/values.yaml) and the [sign-in settings of that cluster](#the-settings-of-the-local-cluster). A cluster admin installs it from a checkout; it is not published. The command line works with a local cluster, or with [the one that a cluster admin chose](#a-cluster-elsewhere), also in a shell of a pod, where it doesn't take the account of that pod.
 
 On the local cluster `local/up.sh` also:
 
@@ -168,6 +158,46 @@ Without an address it takes `login.address` when that has a name for a host, els
 | the Service of Traefik in `kube-system` | its `externalTrafficPolicy` isn't `Local`, so the server can't tell who asks |
 
 An Ingress in any namespace with a path of other characters than letters, digits and `. _ ~ / -` is in the way too. A policy of your own that opens the way by the machine again isn't named.
+
+## A cluster elsewhere
+
+The folder of the credentials belongs to one cluster: one on this machine, or the one of its record, `cluster.json`. A cluster admin makes that record from a kubeconfig file of their own and one of its contexts:
+
+```bash
+export PLOCEUS_HOME=$HOME/.ploceus/example          # a folder for this cluster alone
+ploceus cluster use --kubeconfig admin.conf --context example          # says what it would do, writes nothing
+ploceus cluster use --kubeconfig admin.conf --context example --yes
+ploceus cluster                                     # which cluster the folder takes
+```
+
+Both flags are needed, only this command takes them, and nothing stands in for one: `KUBECONFIG`, `~/.kube/config` and the current context of the file have no say. The file is read with `kubectl` and the cluster isn't asked. The command shows the address, the fingerprint of the certificate authority, `tls-server-name` and how the file signs in, never a value of it. With `--yes` it writes the record, and then `admin.yaml`: a **copy of that context with its key**, readable by you alone. From then on the folder takes no file of another cluster, by address and certificate authority. A program that the file names to sign in (an exec plugin) runs with your rights at every command.
+
+Refused:
+
+- an address that isn't https, or has a user or a query; `insecure-skip-tls-verify`; a `proxy-url`; no certificate authority;
+- a cluster on this machine, which needs no choice;
+- an exec plugin whose program is a relative path (a name that is looked up in the `PATH` is fine), a relative `tokenFile`, `auth-provider`, `as`, `as-uid`, `as-groups`, `as-user-extra`;
+- a user without a client certificate with its key, a token, a `tokenFile`, a user name with a password or a program;
+- a folder that holds a record or a kubeconfig of another cluster, such as `admin.yaml`, `login_key.yaml`, `<environment>.yaml` or `<environment>.toolbox.yaml`, or one of these that can't be read, or a sign-in without its kubeconfig (`ploceus logout`).
+
+The same command for the same cluster goes through again: that finishes a run that was cut off, and puts a new key in.
+
+What works in such a folder:
+
+| Command | In a folder of a cluster elsewhere |
+|---|---|
+| `env list`, `env persist`, `env delete`, `policy`, `people`, `backup`, `restore`, `audit`, `server check` | yes, with the key of the cluster admin |
+| `ui --cluster` | yes, while the server has no address with a name |
+| `status`, `logs`, `explain`, `compare`, `sleep`, `wake`, `restart`, `env extend`, `connect`, `run` | only with a file `<environment>.yaml` of that cluster in the folder: `cluster use` writes none |
+| [MCP](#coding-agents) | `environments`; of one environment as the row above |
+| `deploy` (also over MCP), `push` (also `--watch`), `destroy`, `env create`, `shared install` | no: use the page of the server |
+| `ui` | no: its page has no login and uses the key of a cluster admin. A page that runs already stops answering |
+| `login` | takes a server whose cluster is at `127.0.0.1` only |
+| `check`, `version`, `cluster` | need no cluster |
+
+The builder, the registry on a port of this machine, the container network and the settings for the secret store are those of this machine alone, and the certificate of the builder and the login of the registry reach the builds and images of every environment: that is why deploys start on the page of the server.
+
+To undo it, `ploceus cluster forget` removes `admin.yaml` and the record. It keeps both, and says why, when `admin.yaml` is of another cluster or can't be read (remove it by hand), or when the folder holds a sign-in: run `ploceus logout`, and remove the `login_key.yaml` that it leaves.
 
 ## Describe a repository
 
@@ -1339,7 +1369,7 @@ umask 077                                                # only you may read the
 ploceus backup > ploceus-backup-$(date +%F).yaml
 ```
 
-The command only reads, and never a Secret. Like every command it takes a cluster on this machine only.
+The command only reads, and never a Secret. Like every command it takes [the cluster of the folder](#a-cluster-elsewhere).
 
 The file holds names of people. Keep it away from the cluster that it came from: whoever changes the file decides who gets in where it is put back, and also from which address source comes and which Secret goes there.
 
@@ -1420,7 +1450,7 @@ Somebody whose state means nothing, or whose object is passed over, refuses the 
 - Everything is read before the first write. Written are people and teams, then the policy, then the catalog. When the policy or the catalog changed meanwhile, nothing of that object is written and the command ends with 1: run it again without `--yes`.
 - Stopped anywhere, the same command finishes.
 
-**Environments and the shared infra are only read.** The output names the environments of the file that aren't here, with whom each is of, its team and which repositories are deployed in it at which commit; and, where the version here isn't the one of the file, what the file says of the [shared infra](#shared-infra). Nothing is made: what runs in an environment and what its volumes hold aren't in the file, and an empty one with the same name would look restored. Make one again with `ploceus env create <name> --owner <who>` and deploy what it had; for the shared infra a global admin runs `ploceus shared install --version <version>`. The command ends with 0 and says "everything of the file is here, but for what is named above".
+**Environments and the shared infra are only read.** The output names the environments of the file that aren't here, with whom each is of, its team and which repositories are deployed in it at which commit; and, where the version here isn't the one of the file, what the file says of the [shared infra](#shared-infra). Nothing is made: what runs in an environment and what its volumes hold aren't in the file, and an empty one with the same name would look restored. Make one again with `ploceus env create <name> --owner <who>` and deploy what it had; for the shared infra a global admin runs `ploceus shared install --version <version>`. In a folder of [a cluster elsewhere](#a-cluster-elsewhere) both are done on the page of the server. The command ends with 0 and says "everything of the file is here, but for what is named above".
 
 Objects of `ploceus-people` that another tool puts back, such as `kubectl apply` of a copy, pass over all of these rules.
 

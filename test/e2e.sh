@@ -16,7 +16,7 @@ apps   infra      15 beside
 apps   pins        8 beside
 apps   shared     21 beside
 apps   wake       13 beside
-apps   laptop      8 beside
+apps   laptop      9 beside
 apps   replace    22 beside
 apps   ui         36 beside
 apps   mcp        34 beside
@@ -924,6 +924,14 @@ laptop() {
     "echo \"\$(grep -c 'so this one stopped' $T/taken-$R.log)\$(kill -0 $pid && echo runs) \$(curl -s -m 2 http://demo-api-$ns.ploceus.localhost:18088/)\"" "1runs demo-api FOURTH" 90
   kill $pid; wait $pid 2>/dev/null
   $P env delete "$ns" --yes >/dev/null; rm -f ".state/connect/$ns.json"
+  # A made-up file and no cluster: only the real kubectl says whether it shows a relative path as it is written.
+  local conf=$T/elsewhere-$R.conf ca
+  ca=$(printf -- '-----BEGIN CERTIFICATE-----\nZHVtbXk=\n-----END CERTIFICATE-----\n' | base64 | tr -d '\n')
+  printf '%s\n' 'apiVersion: v1' 'kind: Config' 'contexts: [{name: work, context: {cluster: c, user: u}}]' \
+    "clusters: [{name: c, cluster: {server: 'https://api.example.test', certificate-authority-data: $ca}}]" \
+    'users: [{name: u, user: {exec: {apiVersion: client.authentication.k8s.io/v1, command: ./bin/sign-in, interactiveMode: Never}}}]' > "$conf"
+  is "a relative program of a file for a cluster elsewhere is refused" \
+    "$(PLOCEUS_HOME=$T/elsewhere-$R $P cluster use --kubeconfig "$conf" --context work 2>&1 | grep -c 'is a relative path')" 1
 }
 
 ui() {

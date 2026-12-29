@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/kubetest"
 )
 
 func firstFile(t *testing.T) string {
@@ -413,5 +414,17 @@ func TestWhatOfAnEnvironmentIsntKnownIsNamed(t *testing.T) {
 		if demo.Owner.Name != "alice" || demo.Repositories["shop"].Ref != "main" || f.SharedInfra == nil || f.SharedInfra.Version != "1.4.0" {
 			t.Error(name, demo, f.SharedInfra)
 		}
+	}
+}
+
+// Catches: "shared install" advised in a folder of a cluster elsewhere, which refuses it.
+func TestTheSharedInfraElsewhere(t *testing.T) {
+	kubetest.Recorded(t, kubetest.ThereServer)
+	c := everything()
+	c.shared = nil
+	r := run(t, c, wholeFile(t), true, nil)
+	want := "\nthe shared infra:\n  1.4.0 in the file, none here: a global admin installs that version on the page of the server\n"
+	if r.err != nil || !strings.Contains(r.out, want) {
+		t.Error(r.err, r.out)
 	}
 }

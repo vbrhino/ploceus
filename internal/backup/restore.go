@@ -135,7 +135,15 @@ func lookEnvironments(k kube.Cluster, f file) (gone, shared []string, err error)
 	case unread:
 		shared = append(shared, version+" in the file; the one here can't be read")
 	case here == "":
-		shared = append(shared, version+" in the file, none here: ploceus shared install --version "+version)
+		there, err := kube.Elsewhere()
+		if err != nil {
+			return nil, nil, err
+		}
+		install := "ploceus shared install --version " + version
+		if there {
+			install = "a global admin installs that version on the page of the server"
+		}
+		shared = append(shared, version+" in the file, none here: "+install)
 	case here != version:
 		shared = append(shared, version+" in the file, "+here+" here; it stays")
 	}

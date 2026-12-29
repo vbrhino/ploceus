@@ -54,7 +54,19 @@ func handler(addr string, service *api.Service) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return guard(known(func(host string) bool { return host == addr || host == "localhost:"+port }), pages), nil
+	return guard(known(func(host string) bool { return host == addr || host == "localhost:"+port }), stillHere(pages)), nil
+}
+
+// stillHere asks at every request: "ploceus cluster use" can give the folder to a cluster elsewhere while the page
+// runs, and the API reads the key of the admin anew each time.
+func stillHere(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := kube.OnlyHere("ui"); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // ClusterHandler is what the server in the cluster serves. A person reaches it through a port-forward, so the port of
