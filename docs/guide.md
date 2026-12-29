@@ -213,6 +213,8 @@ All environments build on one builder in the cluster. It answers only who has it
 
 "Done" means that every service is ready. Kubernetes can only tell with a readiness probe; a container without one counts as ready as soon as it starts. A deploy and the UI name the containers that lack one.
 
+A deploy waits for the Deployments and StatefulSets that its own commands applied in the environment. One that isn't there when it is done ends the deploy, and says which: `deployed, but not there: shop (Deployment)`. Something removed it, or a command applied it in another namespace: `kubectl` doesn't say which one. For another namespace, take it out of the command or manifest. A command that applies nothing in the environment can get `>&2` instead: a deploy reads only stdout, so it neither waits for nor records what that command applied. What the commands took away again themselves is no error, and goes off the record; `ploceus destroy` still removes what is left of it. A workload with 0 replicas is fine, and so is one that sleeps.
+
 ```yaml
 containers:
   - name: service
@@ -276,7 +278,7 @@ A deploy gives up after five crashes or ten minutes. Kubernetes doesn't: it goes
 
 `ploceus destroy` removes what the deploys of a repository applied, also by one that failed, the first one too, and what a later deploy no longer applies. `ploceus status` says how many such objects are still there. It keeps volumes, what another repository applied, and what is part of the infra.
 
-Only what `kubectl` prints is known, such as `deployment.apps/shop created`. So not what `helm` makes, or a command whose output is `-o yaml` or goes to `/dev/null`.
+Only what `kubectl` prints is known, such as `deployment.apps/shop created`, and `deployment.apps "shop" deleted` for what a command took away again. So not what `helm` makes, or a command whose output is `-o yaml` or goes to `/dev/null`.
 
 ## The infra chart
 

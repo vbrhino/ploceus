@@ -3,6 +3,7 @@ package deploy
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -125,5 +126,84 @@ esac`
 	}
 	if strings.Contains(q.Summary, "Kubernetes") || !strings.HasSuffix(q.Summary, "exit code 3") {
 		t.Errorf("kept: %s", q.Summary)
+	}
+}
+
+// lookFast lets awaitReady look again at once, so that a test doesn't wait for the second a deploy takes between looks.
+func lookFast(t *testing.T) {
+	was := lookAgain
+	lookAgain = 10 * time.Millisecond
+	t.Cleanup(func() { lookAgain = was })
+}
+
+// looks gives a cluster whose kubectl answers every look at the workloads with the next of these, the last one for
+// ever, and with no pod at all.
+func looks(t *testing.T, answers ...string) kube.Cluster {
+	t.Helper()
+	dir := t.TempDir()
+	put := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, one := range answers {
+		put(fmt.Sprintf("w%d", i+1), one)
+	}
+	put("w", answers[len(answers)-1])
+	put("kubectl", `#!/bin/sh
+n=0; [ -e "`+dir+`/n" ] && n=$(cat "`+dir+`/n"); n=$((n+1)); echo $n > "`+dir+`/n"
+case "$*" in
+  *"json deployments"*) cat "`+dir+`/w$n" 2>/dev/null || cat "`+dir+`/w";;
+  *"json pods"*) echo '{"items":[]}';;
+esac
+`)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	return kube.Cluster{NS: "alpha"}
+}
+
+// Catches: a deploy that says Done, or names the wrong thing, when a workload it applied was removed after that.
+func TestADeployNamesWhatItAppliedAndIsntThere(t *testing.T) {
+	lookFast(t)
+	const (
+		shop   = `{"kind":"Deployment","metadata":{"name":"shop","uid":"s","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"readyReplicas":1,"updatedReplicas":1}}`
+		db     = `{"kind":"StatefulSet","metadata":{"name":"db","uid":"d","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"readyReplicas":1}}`
+		late   = `{"kind":"StatefulSet","metadata":{"name":"db","uid":"d","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"readyReplicas":0}}`
+		idle   = `{"kind":"Deployment","metadata":{"name":"shop","uid":"s","generation":1},"spec":{"replicas":0},"status":{"observedGeneration":1}}`
+		asleep = `{"kind":"Deployment","metadata":{"name":"shop","uid":"s","generation":1,"annotations":{"ploceus.dev/replicas":"2"}},"spec":{"replicas":0},"status":{"observedGeneration":1}}`
+		both   = "deployment.apps/shop statefulset.apps/db"
+	)
+	here := func(of ...string) string { return `{"items":[` + strings.Join(of, ",") + `]}` }
+	two := strings.Fields(both)
+	for name, c := range map[string]struct {
+		resources []string
+		looks     []string
+		says      string // of the error; nothing when the deploy is to succeed
+	}{
+		"one of two":                      {two, []string{here(db)}, "shop (Deployment)"},
+		"both":                            {two, []string{here()}, "shop (Deployment), db (StatefulSet)"},
+		"a StatefulSet":                   {[]string{"statefulset.apps/db"}, []string{here()}, "db (StatefulSet)"},
+		"gone for one look and back":      {[]string{"deployment.apps/shop"}, []string{here(), here(shop)}, ""},
+		"gone while another still starts": {two, []string{here(late)}, "shop (Deployment)"},
+		"0 replicas":                      {[]string{"deployment.apps/shop"}, []string{here(idle)}, ""},
+		"asleep":                          {[]string{"deployment.apps/shop"}, []string{here(asleep)}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := awaitReady(looks(t, c.looks...), io.Discard, c.resources)
+			if c.says == "" {
+				if err != nil {
+					t.Errorf("%v", err)
+				}
+				return
+			}
+			var q kube.Quoted
+			if !errors.As(err, &q) || q.Summary != "deployed, but not there: "+c.says {
+				t.Fatalf("%v", err)
+			}
+			if !strings.Contains(q.Text, ". Something removed it after it was applied") ||
+				!strings.Contains(q.Text, "another namespace than alpha") || !strings.Contains(q.Text, ">&2") ||
+				!strings.Contains(q.Text, "status -n alpha") {
+				t.Errorf("%s", q.Text)
+			}
+		})
 	}
 }

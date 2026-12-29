@@ -338,16 +338,6 @@ func reasonOf(err error, secrets []string) string {
 	return kube.OneLine(masked(text, hidden(secrets)), reasonSize)
 }
 
-// failedStep finds which command a deploy got to. Only names from the manifest count: the rest of the log is output.
-func (m *manifest) failedStep(log string) string {
-	for _, line := range slices.Backward(strings.Split(log, "\n")) {
-		if at := strings.SplitN(line, " ", 3); at[0] == "==>" && len(at) == 3 && slices.Contains(m.deployNames, at[2]) {
-			return fmt.Sprintf(" %q", at[2])
-		}
-	}
-	return ""
-}
-
 // States says of every attempt how it stands. It asks the cluster for the time only when one has no end.
 func States(k kube.Cluster, all map[string]kube.Attempt) map[string]string {
 	var now time.Time // unknown: then nothing counts as running

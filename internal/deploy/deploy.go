@@ -1,7 +1,6 @@
 package deploy
 
 import (
-	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -239,12 +238,12 @@ func (m *manifest) variables(k kube.Cluster, commit string, a *attempt) (map[str
 
 // apply runs the deploy commands, records them and waits until what they applied runs.
 func (m *manifest) apply(k kube.Cluster, vars map[string]string, a *attempt, p Prepared) error {
-	state, log, err := m.runCommands(k, vars, a, p.Unchecked) // the state is read again: building takes a while
+	state, ran, err := m.runCommands(k, vars, a, p.Unchecked) // the state is read again: building takes a while
 	if err != nil {
 		return err
 	}
 	step("Wait until it runs") // before the record: writing it is no part of the last command
-	created, resources := kube.Now(), appliedResources(log)
+	created, resources := kube.Now(), ran.applied()
 	if known := state.Repos[m.name].Created; known != "" {
 		created = known
 	}
@@ -276,17 +275,19 @@ func (m *manifest) look(k kube.Cluster) (kube.State, error) {
 	return state, lease.RefuseReplaced(state, m.name)
 }
 
-// runCommands runs the deploy section. It returns the environment as it was right before, and what the commands printed.
-func (m *manifest) runCommands(k kube.Cluster, vars map[string]string, a *attempt, unchecked []string) (state kube.State, printed string, err error) {
+// runCommands runs the deploy section. It returns the environment as it was right before, and what the commands made.
+func (m *manifest) runCommands(k kube.Cluster, vars map[string]string, a *attempt, unchecked []string) (
+	state kube.State, ran *collector, err error,
+) {
 	step("Start the deploy commands")
 	if state, err = m.look(k); err != nil {
-		return state, "", err
+		return state, nil, err
 	}
 	if err := a.stillOurs(); err != nil {
-		return state, "", err
+		return state, nil, err
 	}
 	if err := askRegistry(k, unchecked); err != nil {
-		return state, "", err
+		return state, nil, err
 	}
 	args := []string{"bash", "-c", deployScript, "deploy", "/src"}
 	for i, command := range m.deploy {
@@ -294,14 +295,13 @@ func (m *manifest) runCommands(k kube.Cluster, vars map[string]string, a *attemp
 	}
 	given, err := onStdin(vars)
 	if err != nil {
-		return state, "", err
+		return state, nil, err
 	}
-	var log bytes.Buffer
 	cmd := tools.Command(k, map[string]string{"/src": m.dir}, "", args...)
 	cmd.Stdin = strings.NewReader(given)
 	stdout, stderr := piped(output), piped(output)
-	names := collect(a, slices.Concat(state.Repos[m.name].Resources, state.Leftovers[m.name]))
-	cmd.Stdout, cmd.Stderr = io.MultiWriter(stdout, &log, watch, names), stderr
+	names := collect(a, slices.Concat(state.Repos[m.name].Resources, state.Leftovers[m.name]), m.deployNames)
+	cmd.Stdout, cmd.Stderr = io.MultiWriter(stdout, watch, names), stderr
 	watch.step = k.Step
 	err = run(cmd)
 	watch.step = nil
@@ -309,9 +309,9 @@ func (m *manifest) runCommands(k kube.Cluster, vars map[string]string, a *attemp
 	stderr.Close()
 	names.end(err != nil)
 	if err != nil {
-		return state, "", k.CutOff(fmt.Errorf("deploy command%s: %w", m.failedStep(log.String()), err))
+		return state, nil, k.CutOff(fmt.Errorf("deploy command%s: %w", names.failedStep(), err))
 	}
-	return state, log.String(), nil
+	return state, names, nil
 }
 
 // askRegistry looks for the images that couldn't be looked up before. It gets the login of the registry, so it runs in a

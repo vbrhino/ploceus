@@ -296,6 +296,20 @@ func TestAReusedImageKeepsItsAge(t *testing.T) {
 	}
 }
 
+// Catches: "they already run" said when one of what was applied isn't there, and such a deploy ending well.
+func TestADeployDoesNotSayTheyAlreadyRunWhenOneIsGone(t *testing.T) {
+	f := fakeCluster(t)
+	lookFast(t)
+	dir := commands(t, f, `echo "deployment.apps/shop created"; echo "statefulset.apps/db configured"`)
+	f.write(t, "workloads", workload("StatefulSet", "db", 1))
+	err := Run(Source{Dir: dir}, "alpha")
+	log, _ := os.ReadFile(LogFile("alpha", "shop"))
+	if err == nil || !strings.Contains(err.Error(), "deployed, but not there: shop (Deployment)") ||
+		strings.Contains(string(log), "already run") {
+		t.Errorf("%v\n%s", err, log)
+	}
+}
+
 // Catches: the time of unpacking a ref missing from the steps of the deploy.
 func TestCheckingOutIsAStepOfTheDeploy(t *testing.T) {
 	f := fakeCluster(t)

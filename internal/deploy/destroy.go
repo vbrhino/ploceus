@@ -15,23 +15,13 @@ import (
 )
 
 // resource is the name of one as kubectl prints it, such as "deployment.apps/shop".
-const resource = `[a-z][a-z0-9.-]*/[a-z0-9][a-z0-9.-]*`
-
-var (
-	appliedLine  = regexp.MustCompile(`(?m)^(` + resource + `) (?:created|configured|unchanged|serverside-applied)\s*$`)
-	resourceName = regexp.MustCompile(`^` + resource + `$`)
+const (
+	objectName    = `[a-z0-9][a-z0-9.-]*`
+	groupResource = `[a-z][a-z0-9.-]*` // what kind it is, such as deployment.apps
+	resource      = groupResource + `/` + objectName
 )
 
-// appliedResources reads what kubectl reports, such as "deployment.apps/shop created".
-func appliedResources(log string) []string {
-	found := []string{}
-	for _, m := range appliedLine.FindAllStringSubmatch(log, -1) {
-		if !slices.Contains(found, m[1]) {
-			found = append(found, m[1])
-		}
-	}
-	return found
-}
+var resourceName = regexp.MustCompile(`^` + resource + `$`)
 
 // Destroy removes what the repo's deploys applied, then the infra nobody else needs. Volumes stay.
 func Destroy(out io.Writer, name, ns string) error { return destroy(out, name, ns, nil) }

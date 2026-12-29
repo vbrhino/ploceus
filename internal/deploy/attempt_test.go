@@ -417,20 +417,6 @@ func TestRecordStaysSmall(t *testing.T) {
 	}
 }
 
-// Catches: output that looks like a step ends up in the reason.
-func TestFailedStepIsNameFromTheManifest(t *testing.T) {
-	m := &manifest{deployNames: []string{"Set the image", "Apply"}}
-	for log, want := range map[string]string{
-		"==> 2030-01-01T00:00:00Z Set the image\n+ x\n==> 2030-01-01T00:00:01Z Apply\n+ y\n": ` "Apply"`,
-		"==> 2030-01-01T00:00:00Z Set the image\n==> 2030-01-01T00:00:01Z token=hunter22\n":  ` "Set the image"`,
-		"docker: no such image\n": "",
-	} {
-		if got := m.failedStep(log); got != want {
-			t.Errorf("%q: %q", log, got)
-		}
-	}
-}
-
 // Catches: a failing kubectl, Helm or buildx whose output reaches the record.
 func TestReasonOfAFailedToolHoldsNoOutput(t *testing.T) {
 	dir := t.TempDir()

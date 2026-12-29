@@ -1,7 +1,6 @@
 package deploy
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -23,7 +22,7 @@ type stopwatch struct {
 	begun time.Time
 	names []string
 	at    []time.Duration
-	line  []byte
+	line  lines
 	step  func() // told of each step that a command announces
 }
 
@@ -41,22 +40,17 @@ var stepLine = regexp.MustCompile(`^==> (\S+) (.+)$`)
 
 // Write follows the steps that deployScript announces, on the clock of this machine: that of a container can differ.
 func (s *stopwatch) Write(p []byte) (int, error) {
-	s.line = append(s.line, p...)
-	for {
-		line, rest, whole := bytes.Cut(s.line, []byte("\n"))
-		if !whole {
-			return len(p), nil
-		}
-		if m := stepLine.FindSubmatch(line); m != nil {
-			if _, err := time.Parse(time.RFC3339, string(m[1])); err == nil { // Helm and others print arrows too
-				s.begin(string(m[2]), time.Since(s.begun))
+	s.line.write(p, func(line string) {
+		if m := stepLine.FindStringSubmatch(line); m != nil {
+			if _, err := time.Parse(time.RFC3339, m[1]); err == nil { // Helm and others print arrows too
+				s.begin(m[2], time.Since(s.begun))
 				if s.step != nil {
 					s.step()
 				}
 			}
 		}
-		s.line = rest
-	}
+	})
+	return len(p), nil
 }
 
 func (s *stopwatch) steps(end time.Duration) []kube.Step {

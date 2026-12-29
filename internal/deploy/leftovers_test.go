@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -304,6 +305,171 @@ func TestAnEntryThatCantBeReadKeepsNoRecordBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	same(t, "record", f.recorded("shop"), "configmap/a")
+}
+
+// Catches: what the commands print kept in memory, so that a deploy that prints a lot needs more room; a name after a
+// line that never ends never read; and half a name, or one cut off in the middle of a long line, taken for a whole one.
+func TestWhatTheCommandsPrintIsReadAndNotKept(t *testing.T) {
+	f := fakeCluster(t)
+	c := collect(&attempt{k: f.k, repo: "shop"}, nil, nil)
+	c.Write([]byte("configmap/before created\n"))
+	// 200 MB of output, of which one line of 50 MB, in pieces as big as a pipe gives them.
+	piece := strings.Repeat("x", 1<<20)
+	for range 200 {
+		c.Write([]byte(piece + "\n"))
+		if n := len(c.line.buf); n > lineLimit {
+			t.Fatalf("%d bytes of one line kept", n)
+		}
+	}
+	for range 50 {
+		c.Write([]byte(piece))
+		if n := len(c.line.buf); n > lineLimit {
+			t.Fatalf("%d bytes of one line kept", n)
+		}
+	}
+	c.Write([]byte("configmap/hidden created\nconfigmap/after created\nconfigmap/half"))
+	c.end(true)
+	same(t, "list", f.listed("shop"), "configmap/after", "configmap/before")
+}
+
+// Catches: output that looks like a step ending up in the reason, and a step missed because the line before it had no
+// end.
+func TestTheFailedStepIsOneFromTheManifest(t *testing.T) {
+	f := fakeCluster(t)
+	c := collect(&attempt{k: f.k, repo: "shop"}, nil, []string{"Set the image", "Apply"})
+	c.Write([]byte("==> 2030-01-01T00:00:00Z Set the image\n+ kubectl apply -f Apply\n" +
+		"==> 2030-01-01T00:00:01Z Apply\n==> 2030-01-01T00:00:02Z token=hunter22\n==> not a step"))
+	c.end(false)
+	if got := c.failedStep(); got != ` "Apply"` {
+		t.Errorf("%q", got)
+	}
+	// Nothing of the rest named one of the commands.
+	other := collect(&attempt{k: f.k, repo: "shop"}, nil, []string{"Apply"})
+	other.Write([]byte("docker: no such image\n==> 2030-01-01T00:00:00Z Something\n"))
+	other.end(false)
+	if got := other.failedStep(); got != "" {
+		t.Errorf("%q", got)
+	}
+}
+
+// Catches: what the commands took away again staying on the record as one that runs, in any of the words kubectl has
+// for that, and a removal not knowing what is still left of it.
+func TestWhatTheCommandsTookAwayIsNotOnTheRecord(t *testing.T) {
+	for _, said := range []string{`deleted`, `force deleted`, `deleted from alpha namespace`,
+		`force deleted from alpha namespace`} {
+		t.Run(said, func(t *testing.T) {
+			f := fakeCluster(t)
+			lookFast(t)
+			dir := commands(t, f, `echo "deployment.apps/shop created"; echo 'deployment.apps "shop" `+said+`'`)
+			if err := Run(Source{Dir: dir}, "alpha"); err != nil {
+				t.Fatal(err)
+			}
+			same(t, "record", f.recorded("shop"))
+			same(t, "list", f.listed("shop"), "deployment.apps/shop")
+			f.put(kube.InfraState, kube.InfraKey, `{}`) // what destroy goes over last
+			if said, err := destroyed(t); err != nil || !strings.Contains(said, `"deployment.apps/shop" deleted`) {
+				t.Errorf("destroy: %v %q", err, said)
+			}
+		})
+	}
+}
+
+// Catches: a workload that a forced replace made anew counted as taken away, so it isn't waited for and leaves the record.
+func TestAForcedReplaceLeavesWhatWasApplied(t *testing.T) {
+	f := fakeCluster(t)
+	dir := commands(t, f, `echo "deployment.apps/shop created"; echo 'deployment.apps "shop" deleted'; `+
+		`echo "deployment.apps/shop replaced"; echo "service/shop replaced"`)
+	f.write(t, "workloads", workload("Deployment", "shop", 0))
+	if err := Run(Source{Dir: dir}, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	same(t, "record", f.recorded("shop"), "deployment.apps/shop")
+}
+
+// Catches: the output of the commands kept while they run, so that a deploy that prints a lot needs as much memory.
+func TestARunningDeployKeepsNoneOfWhatTheCommandsPrinted(t *testing.T) {
+	const printed = 8 << 20
+	f := fakeCluster(t)
+	dir := commands(t, f, fmt.Sprintf(`head -c %d /dev/zero | LC_ALL=C tr '\0' x | LC_ALL=C fold -w 999; echo; `, printed)+
+		`echo "configmap/after created"; while [ ! -e "`+f.path("go")+`" ]; do sleep 0.05; done`)
+	heap := func() int64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	before := heap()
+	ended := make(chan error, 1)
+	go func() { ended <- Run(Source{Dir: dir}, "alpha") }()
+	defer func() {
+		f.flag("go")
+		if err := <-ended; err != nil {
+			t.Error(err)
+		}
+	}()
+	waitFor(t, func() bool { return slices.Contains(f.listed("shop"), "configmap/after") }) // all before it was read
+	if grown := heap() - before; grown > printed/4 {
+		t.Errorf("%d bytes more in use after %d were printed", grown, printed)
+	}
+}
+
+// Catches: a name that the commands applied again left out of what is waited for, and one they took away waited for.
+func TestWhatIsAppliedAgainIsWaitedForAgain(t *testing.T) {
+	const applies = `echo "deployment.apps/shop created"; echo 'deployment.apps "shop" deleted'; ` +
+		`echo "deployment.apps/shop created"`
+	f := fakeCluster(t)
+	lookFast(t)
+	dir := commands(t, f, applies)
+	err := Run(Source{Dir: dir}, "alpha")
+	if err == nil || !strings.Contains(err.Error(), "deployed, but not there: shop (Deployment)") {
+		t.Errorf("gone after that: %v", err)
+	}
+	// One that is there again is on the record.
+	f = fakeCluster(t)
+	dir = commands(t, f, applies)
+	f.write(t, "workloads", workload("Deployment", "shop", 0))
+	if err := Run(Source{Dir: dir}, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	same(t, "record", f.recorded("shop"), "deployment.apps/shop")
+}
+
+// Catches: a delete in another namespace taken for one here, so that what runs here stops being waited for and leaves
+// the record.
+func TestADeleteSomewhereElseLeavesWhatRunsHere(t *testing.T) {
+	f := fakeCluster(t)
+	dir := commands(t, f, `echo "deployment.apps/shop unchanged"; `+
+		`echo 'deployment.apps "shop" deleted from beta namespace'`)
+	awake(t, f, "shop")
+	if err := Run(Source{Dir: dir}, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	log, _ := os.ReadFile(LogFile("alpha", "shop"))
+	if !strings.Contains(string(log), "no deployment or statefulset changed, and they already run") {
+		t.Errorf("%s", log)
+	}
+	same(t, "record", f.recorded("shop"), "deployment.apps/shop")
+}
+
+// awake puts one settled Deployment of each name in the environment, each with a pod that has been running for a year.
+func awake(t *testing.T, f fake, names ...string) {
+	t.Helper()
+	f.clock("2030-01-01T00:00:00Z")
+	var workloads, pods []string
+	for _, name := range names {
+		workloads = append(workloads, workload("Deployment", name, 1))
+		pods = append(pods, `{"metadata":{"name":"`+name+`-1"},"status":{"containerStatuses":[`+
+			`{"ready":true,"state":{"running":{"startedAt":"2026-01-01T00:00:00Z"}}}]}}`)
+	}
+	f.write(t, "workloads", strings.Join(workloads, ","))
+	f.write(t, "pods", strings.Join(pods, ","))
+}
+
+// workload is one Kubernetes has settled, with the kind, the name and the replicas given.
+func workload(kind, name string, replicas int) string {
+	return fmt.Sprintf(`{"kind":%q,"metadata":{"name":%q,"uid":%q,"generation":1},"spec":{"replicas":%d},`+
+		`"status":{"observedGeneration":1,"replicas":%d,"readyReplicas":%d,"updatedReplicas":%d}}`,
+		kind, name, name, replicas, replicas, replicas, replicas)
 }
 
 // Catches: a deploy that needs a login for the registry although it has no image to look up.
