@@ -20,8 +20,14 @@ import (
 
 var NamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
 
-// InCluster tells whether this program runs in the cluster.
-func InCluster() bool { return os.Getenv("KUBERNETES_SERVICE_HOST") != "" }
+// outside says that this program runs for a person, not as a part of Ploceus in a pod.
+var outside bool
+
+// Outside holds for the rest of the process: a shell in a pod doesn't choose a cluster for a person.
+func Outside() { outside = true }
+
+// InCluster tells whether this program runs in the cluster as a part of Ploceus, so not for a person.
+func InCluster() bool { return !outside && os.Getenv("KUBERNETES_SERVICE_HOST") != "" }
 
 // PodKubeconfig names the setting of a pod that holds the file kubectl reads there.
 const PodKubeconfig = "PLOCEUS_KUBECONFIG"
@@ -256,8 +262,12 @@ func (k Cluster) Environ() []string {
 		}
 		keep = append(keep, kv)
 	}
-	if k.Config != "" {
+	switch {
+	case k.Config != "":
 		keep = append(keep, "KUBECONFIG="+k.Config)
+	case InCluster():
+		// kubectl then takes the account of its pod. Without the variable, a file in a home folder comes first.
+		keep = append(keep, "KUBECONFIG="+os.DevNull)
 	}
 	return keep
 }

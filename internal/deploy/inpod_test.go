@@ -731,3 +731,10 @@ func TestOnlyAnOpenEntryOfTheJobIsRewritten(t *testing.T) {
 		}
 	}
 }
+
+// Catches: the programs of a pod without a file given an empty setting, with which they read the file in their HOME.
+func TestACommandInAPodWithoutAFileReadsNoHomeFolder(t *testing.T) {
+	if env := (inPod{}).Command(kube.Cluster{}, nil, "", "kubectl").Env; !slices.Contains(env, "KUBECONFIG="+os.DevNull) {
+		t.Errorf("%v", env)
+	}
+}

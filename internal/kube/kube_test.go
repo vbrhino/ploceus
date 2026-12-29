@@ -37,3 +37,15 @@ func TestATimeLimitInAPodNeedsItsKubeconfig(t *testing.T) {
 		t.Errorf("a missing file: %v", err)
 	}
 }
+
+// Catches: kubectl in a pod without a file reading the file of a home folder, with a cluster of somebody else.
+func TestAPodWithoutAFileReadsNoHomeFolder(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+	t.Setenv("KUBECONFIG", "/from/outside")
+	for file, want := range map[string]string{"": "KUBECONFIG=" + os.DevNull, "/a/file": "KUBECONFIG=/a/file"} {
+		got := slices.DeleteFunc(Cluster{Config: file}.Environ(), func(kv string) bool { return !strings.HasPrefix(kv, "KUBECONFIG=") })
+		if !slices.Equal(got, []string{want}) {
+			t.Errorf("file %q: %v", file, got)
+		}
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/jobs"
+	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/laptop"
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/mcp"
@@ -117,7 +118,25 @@ func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
+// leaveCluster is called for a command that a person types. Only main sets it: kube.Outside holds for the whole process.
+var leaveCluster = func() {}
+
+// inAPod says whether the command is one that runs as a part of Ploceus in a pod.
+func inAPod(pos []string) bool {
+	if len(pos) == 0 {
+		return false
+	}
+	switch pos[0] {
+	case "server":
+		return len(pos) == 1 // "server check" is typed
+	case "janitor", "waker", "webhook", "relay", "fetch", "credential", "job":
+		return true
+	}
+	return false
+}
+
 func main() {
+	leaveCluster = kube.Outside
 	if err := dispatch(os.Args[1:], os.Stdout); err != nil {
 		var exit *exec.ExitError
 		if len(os.Args) > 1 && os.Args[1] == "guard" && errors.As(err, &exit) { // ploceus itself reports it
@@ -171,6 +190,9 @@ func dispatch(args []string, out io.Writer) error {
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
+	}
+	if !inAPod(pos) {
+		leaveCluster()
 	}
 	if len(pos) > 0 && pos[0] == "guard" {
 		return laptop.GuardMain(command)

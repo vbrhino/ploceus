@@ -39,7 +39,7 @@ chmod +x ploceus-linux-amd64
 
 ## Install with the chart
 
-`platform/chart` holds everything that Ploceus runs in a cluster. `local/up.sh` installs it for you, with [local/values.yaml](../local/values.yaml) and the [sign-in settings of that cluster](#the-settings-of-the-local-cluster). A cluster admin installs it from a checkout; it is not published. The command line works with a local cluster only.
+`platform/chart` holds everything that Ploceus runs in a cluster. `local/up.sh` installs it for you, with [local/values.yaml](../local/values.yaml) and the [sign-in settings of that cluster](#the-settings-of-the-local-cluster). A cluster admin installs it from a checkout; it is not published. The command line works with a local cluster only, also in a shell of a pod, where it doesn't take the account of that pod.
 
 On the local cluster `local/up.sh` also:
 
