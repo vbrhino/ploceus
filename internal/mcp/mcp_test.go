@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/kubetest"
 	"github.com/vbrhino/ploceus/internal/stop"
 	"github.com/vbrhino/ploceus/internal/view"
@@ -134,7 +135,7 @@ esac`
 	for _, name := range []string{"helm", "docker"} { // nothing is started for real
 		files[name] = "#!/bin/sh\nexit 1\n"
 	}
-	files["valid/ploceus.yaml"] = "name: valid\n"
+	files["valid/ploceus.yaml"] = "name: valid\ndeploy: [echo]\n"
 	files["admin.yaml"], files["alpha.yaml"], files["gamma.yaml"] = "", "", ""
 	files["shop/ploceus.yaml"] = "name: shop\n" + `"section ` + hostile + `": 1` + "\n"
 	files["shop/catalog-info.yaml"] = "metadata: {description: " + h + "}\n"
@@ -903,14 +904,14 @@ func TestEveryListSaysHowManyItLeavesOut(t *testing.T) {
 		namespaces = append(namespaces, `{"metadata":{"name":`+mustJSON(fmt.Sprintf("e%02d", n))+`,"labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice"}}}`)
 	}
 	for n := 1; n <= maxItems+7; n++ {
-		problems = append(problems, fmt.Sprint(n))
+		problems = append(problems, fmt.Sprintf("%d: x", n))
 	}
 	put(t, "all", `{"items":[`+strings.Join(workloads, ",")+`,
 		{"kind":"ConfigMap","metadata":{"name":"ploceus-repos"},"data":{`+strings.Join(repos, ",")+`}}]}`)
 	put(t, "namespaces", `{"items":[`+strings.Join(namespaces, ",")+`]}`)
 	// What is wrong with a ploceus.yaml comes sorted, so no file can be right in its first 50 problems and wrong only
 	// after them: 57 of them stay 57 reasons not to deploy, and 50 of them come in the answer.
-	put(t, "many/ploceus.yaml", "name: many\ndeploy: ["+strings.Join(problems, ", ")+"]\n")
+	put(t, "many/ploceus.yaml", "name: many\ndeploy: [echo]\n"+strings.Join(problems, "\n")+"\n")
 
 	if a := data[statusAnswer](c, "status", `{"namespace":"alpha"}`); len(a.Workloads) != maxItems || len(a.Repositories) != maxItems || a.More != 14 {
 		t.Errorf("status: %d workloads, %d repositories, %d more", len(a.Workloads), len(a.Repositories), a.More)
@@ -926,9 +927,74 @@ func TestEveryListSaysHowManyItLeavesOut(t *testing.T) {
 	if a := data[checkAnswer](c, "check", `{"dir":"`+os.Getenv("PLOCEUS_HOME")+`/many"}`); a.Valid || len(a.Issues) != maxItems || a.More != 7 {
 		t.Errorf("check: valid %v, %d problems, %d more", a.Valid, len(a.Issues), a.More)
 	}
-	put(t, "one/ploceus.yaml", "name: one\ndeploy: [1]\n")
+	put(t, "one/ploceus.yaml", "name: one\ndeploy: [echo]\nother: x\n")
 	if a := data[checkAnswer](c, "check", `{"dir":"`+os.Getenv("PLOCEUS_HOME")+`/one"}`); a.Valid || len(a.Issues) != 1 || a.More != 0 {
 		t.Errorf("check of one problem: valid %v, %d problems, %d more", a.Valid, len(a.Issues), a.More)
+	}
+}
+
+// Catches: ploceus check, the catalog and MCP each having their own rule for what can be deployed, so that one folder
+// is good in one answer and broken in the next.
+func TestCheckTheCatalogAndMCPJudgeTheSameFiles(t *testing.T) {
+	cluster(t)
+	home := os.Getenv("PLOCEUS_HOME")
+	// What each of the three must say of a folder: the first reason it can't be deployed, nothing when it can.
+	const noDeploy = "ploceus.yaml has no deploy section"
+	why := map[string]string{"fine": "", "none": noDeploy, "typed": "build takes a map of images"}
+	texts := map[string]string{
+		"fine":  "name: fine\ndeploy: [echo]\n",
+		"none":  "name: none\ndeploy: []\n",
+		"typed": "name: typed\nbuild: hello\ndeploy: [echo]\n",
+	}
+	var names, dirs, repos []string
+	for name := range why {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		put(t, name+"/ploceus.yaml", texts[name])
+		dirs = append(dirs, filepath.Join(home, name))
+		repos = append(repos, "{name: "+name+", path: "+name+"}")
+	}
+	put(t, "catalog.yaml", "repos: ["+strings.Join(repos, ", ")+"]")
+	c := connect(t, false)
+
+	said := &strings.Builder{}
+	if err := deploy.Check(said, dirs); err == nil || err.Error() != "2 of 3 can't be deployed" {
+		t.Errorf("ploceus check: %v, %s", err, said.String())
+	}
+	blockers := map[string]string{}
+	for _, r := range data[catalogAnswer](c, "catalog", `{}`).Repositories {
+		blockers[r.Name] = string(r.Blocker)
+	}
+	for _, name := range names {
+		dir := filepath.Join(home, name)
+		can := why[name] == ""
+		a := data[checkAnswer](c, "check", `{"dir":"`+dir+`"}`)
+		if a.Valid != can {
+			t.Errorf("MCP check of %s: valid %v, want %v", name, a.Valid, can)
+		}
+		first := ""
+		if len(a.Issues) > 0 {
+			first = string(a.Issues[0])
+		}
+		if first != why[name] {
+			t.Errorf("MCP check of %s: %v", name, a.Issues)
+		}
+		want := why[name]
+		if want != "" && want != noDeploy {
+			want = "ploceus.yaml: " + want // the catalog names the file, the line of the problem already names its place
+		}
+		if blockers[name] != want {
+			t.Errorf("the catalog of %s: %q, want %q", name, blockers[name], want)
+		}
+		verdict := "OK    " + name
+		if !can {
+			verdict = "FIX   " + name
+		}
+		if !strings.Contains(said.String(), verdict) || !can && !strings.Contains(said.String(), why[name]) {
+			t.Errorf("ploceus check of %s: %s", name, said.String())
+		}
 	}
 }
 

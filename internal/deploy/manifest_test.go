@@ -1,32 +1,44 @@
 package deploy
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestManifest(t *testing.T) {
-	read := func(text string) *manifest {
-		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "ploceus.yaml"), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		m, err := load(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return m
+// manifestOf reads a ploceus.yaml of a test.
+func manifestOf(t *testing.T, text string) *manifest {
+	t.Helper()
+	dir := t.TempDir()
+	put(t, dir, text)
+	m, err := load(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if m := read("name: a"); m.infra != nil || len(m.issues) > 0 {
+	return m
+}
+
+// put writes a ploceus.yaml in a folder of its own.
+func put(t *testing.T, dir, text string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "ploceus.yaml"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestManifest(t *testing.T) {
+	if m := manifestOf(t, "name: a"); m.infra != nil || len(m.issues) > 0 {
 		t.Errorf("no infra section must stay unknown, got %+v %v", m.infra, m.issues)
 	}
-	if m := read("infra: {needs: []}"); m.infra == nil || len(m.infra.Needs) != 0 || len(m.issues) > 0 {
+	if m := manifestOf(t, "infra: {needs: []}"); m.infra == nil || len(m.infra.Needs) != 0 || len(m.issues) > 0 {
 		t.Errorf("empty needs must be an explicit choice, got %+v %v", m.infra, m.issues)
 	}
 	for _, text := range []string{"infra: {needs: [a], version: 1.4.0-rc1}", "infra: {needs: [a], version: '>=1.2 <2 || 3.x'}"} {
-		if m := read(text); len(m.issues) > 0 {
+		if m := manifestOf(t, text); len(m.issues) > 0 {
 			t.Errorf("a version with a dash inside must stand, got %v", m.issues)
 		}
 	}
@@ -45,7 +57,7 @@ func TestManifest(t *testing.T) {
 		// Catches: such a name that only shows after the variables are filled in.
 		"build: {a: {args: {'BUILDKIT${NOPE}_CACHE_MOUNT_NS': other}}}": "can't be set",
 	} {
-		if m := read(text); !strings.Contains(strings.Join(m.issues, " "), want) {
+		if m := manifestOf(t, text); !strings.Contains(strings.Join(m.issues, " "), want) {
 			t.Errorf("%s: want %q, got %v", text, want, m.issues)
 		}
 	}
@@ -58,17 +70,274 @@ func TestManifest(t *testing.T) {
 // path of another environment.
 func TestANameThatSaysMoreThanANameIsRefused(t *testing.T) {
 	for text, refused := range map[string]bool{
-		"name: shop\nbuild: {\"x,type=local,dest=/tmp,z=1\": .}\n": true,
-		"name: \"shop,type=local\"\nbuild: {web: .}\n":             true,
-		"name: My.shop_1\nbuild: {web-2.a_b: .}\n":                 false,
+		"name: shop\nbuild: {\"x,type=local,dest=/tmp,z=1\": .}\ndeploy: [echo]\n": true,
+		"name: \"shop,type=local\"\nbuild: {web: .}\ndeploy: [echo]\n":             true,
+		"name: My.shop_1\nbuild: {web-2.a_b: .}\ndeploy: [echo]\n":                 false,
 	} {
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "ploceus.yaml"), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		put(t, dir, text)
 		issues, err := Issues(dir)
 		if err != nil || (len(issues) > 0) != refused {
 			t.Errorf("%q: %v %v", text, issues, err)
 		}
 	}
+}
+
+// Catches: what stands at a place of the file being of another type and read as though nothing stood there: build:
+// hello and deploy: 5 say nothing today. Every place, with a text, a number, a list or a map that doesn't belong.
+func TestAnotherTypeIsAnIssue(t *testing.T) {
+	for text, want := range map[string][]string{
+		"name: [shop]":                             {"name takes the name of the repository"},
+		"name: {first: shop}":                      {"name takes the name of the repository"},
+		"build: hello":                             {"build takes a map of images"},
+		"build: [web]":                             {"build takes a map of images"},
+		"build: 5":                                 {"build takes a map of images"},
+		"build: {web: [a, b]}":                     {"build.web takes a folder or a map"},
+		"build: {web: {context: [.]}}":             {"build.web.context takes text"},
+		"build: {web: {context: {here: .}}}":       {"build.web.context takes text"},
+		"build: {web: {dockerfile: [Dockerfile]}}": {"build.web.dockerfile takes text"},
+		"build: {web: {target: {stage: run}}}":     {"build.web.target takes text"},
+		"build: {web: {args: FROM_ENV}}":           {"build.web.args takes a list or a map"},
+		"build: {web: {args: 2}}":                  {"build.web.args takes a list or a map"},
+		"build: {web: {args: {V: [a, b]}}}":        {"build.web.args.V takes text"},
+		"build: {web: {args: {W: {x: 1}}}}":        {"build.web.args.W takes text"},
+		"build: {web: {args: [[a], x, {b: c}]}}": {
+			"build.web.args entry 1 takes text", "build.web.args entry 3 takes text"},
+		"deploy: [{command: echo, name: [a, b]}]": {"deploy command name takes text"},
+		"deploy: [{command: echo, name: {a: b}}]": {"deploy command name takes text"},
+		"deploy: 5":                             {"deploy takes a list of commands"},
+		"deploy: hello":                         {"deploy takes a list of commands"},
+		"deploy: {web: .}":                      {"deploy.web is not supported"},
+		"deploy: {commands: hello}":             {"deploy.commands takes a list of commands"},
+		"deploy: {commands: {a: b}}":            {"deploy.commands takes a list of commands"},
+		"deploy: [[echo]]":                      {"deploy command takes text or a map with command"},
+		"deploy: [{}]":                          {"deploy command takes text or a map with command"},
+		"deploy: [yes]":                         {"deploy command takes text or a map with command"},
+		"deploy: [5]":                           {"deploy command takes text or a map with command"},
+		"deploy: [{command: yes}]":              {"deploy command takes text or a map with command"},
+		"deploy: [{name: Apply}]":               {"deploy command takes text or a map with command"},
+		"deploy: [{command: [kubectl, apply]}]": {"deploy command takes text or a map with command"},
+		"dev: hello":                            {"dev takes a map of names"},
+		"dev: [web]":                            {"dev takes a map of names"},
+		"dev: {web: 5}":                         {"dev.web takes a map"},
+		"dev: {web: [a]}":                       {"dev.web takes a map"},
+	} {
+		if got := manifestOf(t, text).issues; !slices.Equal(got, want) {
+			t.Errorf("%s: want %v, got %v", text, want, got)
+		}
+	}
+}
+
+// Catches: what YAML makes of an ordinary value being refused where text goes, so that a file that is fine today is
+// held for broken: a build argument of 1.2, a target of 1, the name 3 of a command.
+func TestAValueOfAnOrdinaryTypeStaysWhereTextGoes(t *testing.T) {
+	m := manifestOf(t, "name: 2024\nbuild: {web: {context: 1, dockerfile: 2, target: 1.2, args: {FROM: 1.2, TO: yes}}}\n"+
+		"deploy: [echo, {name: 3, command: '4'}]\n")
+	if len(m.issues) > 0 {
+		t.Fatalf("%v", m.issues)
+	}
+	if m.name != "2024" {
+		t.Errorf("name %q", m.name)
+	}
+	if b := m.build["web"]; b.context != "1" || b.dockerfile != "2" || b.target != "1.2" ||
+		!slices.Equal(b.args, []string{"FROM=1.2", "TO=true"}) {
+		t.Errorf("the build: %+v", b)
+	}
+	if !slices.Equal(m.deploy, []string{"echo", "4"}) || !slices.Equal(m.deployNames, []string{"echo", "3"}) {
+		t.Errorf("the commands: %v %v", m.deploy, m.deployNames)
+	}
+}
+
+// Catches: a name that YAML reads as a number or a yes naming another repository than the one that is written, so
+// that a pod refuses it, and quoted text being changed although the guide says quotes keep it.
+func TestANameAndQuotedTextStayAsWritten(t *testing.T) {
+	for _, name := range []string{"1.10", "20261229", "007", "yes"} {
+		dir := t.TempDir()
+		put(t, dir, "name: "+name+"\ndeploy: [echo]\n")
+		m, err := loadInside(dir, name)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if m.name != name || len(m.issues) > 0 {
+			t.Errorf("%s: name %q, %v", name, m.name, m.issues)
+		}
+		_ = m.src.root.Close()
+	}
+	m := manifestOf(t, `build: {web: {target: "1.20", args: {TO: "yes"}}}`)
+	if b := m.build["web"]; b.target != "1.20" || !slices.Equal(b.args, []string{"TO=yes"}) {
+		t.Errorf("the build: %+v", b)
+	}
+}
+
+// Catches: an empty place of the file being held for a problem, and one with nothing behind it losing what is so by
+// default.
+func TestEmptyIsLeftOut(t *testing.T) {
+	for _, text := range []string{
+		"name:\n", "build:\n", "build: {}\n", "build:\n  web:\n", "build:\n  web:\n    context:\n",
+		"deploy:\n", "deploy: []\n", "deploy: {}\n", "deploy:\n  commands:\n", "deploy:\n  commands: []\n",
+		"dev:\n", "dev: {}\n", "dev:\n  web:\n",
+	} {
+		if got := manifestOf(t, text).issues; len(got) > 0 {
+			t.Errorf("%s: %v", text, got)
+		}
+	}
+	m := manifestOf(t, "build:\n  web:\n    context:\ndeploy: [echo]\n")
+	if b := m.build["web"]; b.context != "." || b.dockerfile != "Dockerfile" || b.target != "" {
+		t.Errorf("the defaults of the build are gone: %+v", b)
+	}
+	// Catches: an argument with nothing behind it reaching the builder as <nil>, and an empty text being lost.
+	for text, want := range map[string][]string{
+		"build: {web: {args: {EMPTY: , V: \"\"}}}": {"V="},
+		"build: {web: {args: [~, A=1]}}":           {"A=1"},
+	} {
+		m := manifestOf(t, text)
+		if got := m.build["web"].args; !slices.Equal(got, want) || len(m.issues) > 0 {
+			t.Errorf("%s: want %q, got %q %v", text, want, got, m.issues)
+		}
+	}
+}
+
+// Catches: ploceus check, the catalog and MCP each having their own rule for what can be deployed, so that a folder
+// is good in one answer and broken in the next.
+func TestWhatCantBeDeployedIsOneRule(t *testing.T) {
+	root := t.TempDir()
+	dirs := map[string]string{
+		"good":       "name: good\ndeploy: [echo]\n",
+		"empty":      "name: empty\ndeploy: []\n",
+		"type":       "name: type\nbuild: hello\ndeploy: [echo]\n",
+		"section":    "name: section\nother: 1\ndeploy: [echo]\n",
+		"unreadable": "", // the folder is there, its ploceus.yaml isn't
+	}
+	var order []string
+	for name, text := range dirs {
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if text != "" {
+			put(t, dir, text)
+		}
+		order = append(order, dir)
+	}
+	slices.Sort(order)
+
+	said := &strings.Builder{}
+	err := Check(said, order)
+	lines := strings.Split(strings.TrimSuffix(said.String(), "\n"), "\n")
+	if len(lines) != len(order)+1 {
+		t.Fatalf("%q", said.String())
+	}
+	bad := 0
+	for n, dir := range order {
+		issues, readErr := Issues(dir)
+		problem := Describe(dir).Problem
+		can := len(issues) == 0 && readErr == nil
+		if can != (problem == "") {
+			t.Errorf("%s: check says %v, the catalog %q", dir, issues, problem)
+		}
+		verdict := "OK   "
+		if !can {
+			verdict = "FIX  "
+			if readErr != nil {
+				verdict = "ERROR"
+			}
+		}
+		if !strings.HasPrefix(lines[n], verdict) {
+			t.Errorf("%s: %q, want %s", dir, lines[n], verdict)
+		}
+		if !can {
+			bad++
+			if len(issues) > 0 { // the first reason is the same line in both answers
+				want := issues[0]
+				if want != noDeploy {
+					want = "ploceus.yaml: " + want
+				}
+				if problem != want {
+					t.Errorf("%s: the catalog says %q, want %q", dir, problem, want)
+				}
+				if !strings.Contains(lines[n], strings.Join(issues, "; ")) {
+					t.Errorf("%s: check hides the reasons: %q", dir, lines[n])
+				}
+			}
+		}
+	}
+	if bad == 0 || bad == len(order) {
+		t.Fatalf("the folders of the test: %d of %d can't be deployed", bad, len(order))
+	}
+	if err == nil || err.Error() != fmt.Sprintf("%d of %d can't be deployed", bad, len(order)) {
+		t.Errorf("%v, want %d of %d can't be deployed", err, bad, len(order))
+	}
+	if last, want := lines[len(order)], fmt.Sprintf("%d of %d can be deployed", len(order)-bad, len(order)); last != want {
+		t.Errorf("%q, want %q", last, want)
+	}
+}
+
+// Catches: the reasons of one file coming in another order every run, so that the first fifty an answer shows say
+// something different each time.
+func TestTheReasonsComeInTheSameOrder(t *testing.T) {
+	text := "build: hello\ndeploy: 5\ndev: 3\nname: [x]\nsecond: 1\nthird: 2\nfourth: 3\n"
+	first := manifestOf(t, text).issues
+	if len(first) < 6 {
+		t.Fatalf("%v", first)
+	}
+	for range 20 {
+		if got := manifestOf(t, text).issues; !slices.Equal(got, first) {
+			t.Fatalf("%v, want %v", got, first)
+		}
+	}
+}
+
+// Catches: a rule that refuses what the guide, the demo and the fixtures of the end-to-end tests say to write.
+func TestWhatTheGuideAndTheDemoSayToWriteStaysDeployable(t *testing.T) {
+	folders := []string{"../../test/fixture"}
+	err := filepath.WalkDir("../../local/demo", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Name() == "ploceus.yaml" {
+			folders = append(folders, filepath.Dir(path))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(folders) < 3 {
+		t.Fatalf("found no ploceus.yaml of the demo: %v", folders)
+	}
+	for _, dir := range folders {
+		issues, err := Issues(dir)
+		if err != nil || len(issues) > 0 {
+			t.Errorf("%s: %v %v", dir, issues, err)
+		}
+	}
+	raw, err := os.ReadFile("../../docs/guide.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	examples := guideExamples(string(raw))
+	if len(examples) == 0 {
+		t.Fatal("no example of a ploceus.yaml in the guide")
+	}
+	for n, example := range examples {
+		dir := t.TempDir()
+		put(t, dir, example)
+		if issues, err := Issues(dir); err != nil || len(issues) > 0 {
+			t.Errorf("example %d of the guide: %v %v", n+1, issues, err)
+		}
+	}
+}
+
+// guideExamples gives every fenced block of the guide that is a ploceus.yaml: only that file has a build or a deploy
+// section.
+func guideExamples(md string) []string {
+	var out []string
+	for _, rest := range strings.Split(md, "```yaml\n") {
+		block, _, ok := strings.Cut(rest, "\n```")
+		if ok && (strings.Contains(block, "\nbuild:") || strings.Contains(block, "\ndeploy:")) {
+			out = append(out, block)
+		}
+	}
+	return out
 }

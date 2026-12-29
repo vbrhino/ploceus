@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	goyaml "go.yaml.in/yaml/v2"
 	"sigs.k8s.io/yaml"
 )
 
@@ -79,9 +80,16 @@ func read(src tree, fallback string) (*manifest, error) {
 		return nil, fmt.Errorf("ploceus.yaml: %w", err)
 	}
 	m := &manifest{dir: dir, src: src, name: fallback, build: map[string]buildSpec{}, dev: map[string]map[string]any{}}
-	if s, ok := doc["name"].(string); ok {
+	if s, ok := text(doc["name"]); ok {
+		// The name as written: what YAML makes of 1.10 or of a date in digits would name another repository.
+		var written struct{ Name string }
+		if _, is := doc["name"].(string); !is && goyaml.Unmarshal(raw, &written) == nil {
+			s = written.Name
+		}
 		m.name = s
 		m.checkName("name", s)
+	} else if doc["name"] != nil {
+		m.issue("name takes the name of the repository")
 	}
 	m.text = string(raw)
 	for key, value := range doc {
@@ -94,9 +102,7 @@ func read(src tree, fallback string) (*manifest, error) {
 		case "deploy":
 			m.parseDeploy(value)
 		case "dev":
-			for name, spec := range object(value) {
-				m.dev[name] = object(spec)
-			}
+			m.parseDev(value)
 		default:
 			m.issue("section %q is not supported", key)
 		}
@@ -108,6 +114,36 @@ func read(src tree, fallback string) (*manifest, error) {
 func (m *manifest) issue(format string, args ...any) {
 	m.issues = append(m.issues, fmt.Sprintf(format, args...))
 }
+
+// text is what stands where the file says text. What YAML makes a number or a yes is taken as YAML reads it: a target
+// of 1 is the target "1". Only a list or a map is no text.
+func text(v any) (string, bool) {
+	switch v := v.(type) {
+	case nil:
+		return "", false
+	case string:
+		return v, true
+	case []any, map[string]any:
+		return "", false
+	}
+	return fmt.Sprint(v), true
+}
+
+// wantText gives the text at a place, and says what is wrong when a list or a map stands there. Nothing at all is no
+// issue: what isn't there means what is so by default.
+func (m *manifest) wantText(where string, v any) (string, bool) {
+	if v == nil {
+		return "", false
+	}
+	s, ok := text(v)
+	if !ok {
+		m.issue("%s takes text", where)
+	}
+	return s, ok
+}
+
+func isList(v any) bool { _, ok := v.([]any); return ok }
+func isMap(v any) bool  { _, ok := v.(map[string]any); return ok }
 
 func (m *manifest) parseInfra(value any) {
 	raw, err := yaml.Marshal(value)
@@ -128,34 +164,91 @@ func (m *manifest) parseInfra(value any) {
 }
 
 func (m *manifest) parseBuild(value any) {
+	if value == nil {
+		return
+	}
+	if !isMap(value) {
+		m.issue("build takes a map of images")
+		return
+	}
 	for name, spec := range object(value) {
 		b := buildSpec{context: ".", dockerfile: "Dockerfile"}
-		if s, ok := spec.(string); ok {
-			b.context = s
-		}
-		for key, v := range object(spec) {
-			switch key {
-			case "context":
-				b.context = fmt.Sprint(v)
-			case "dockerfile":
-				b.dockerfile = fmt.Sprint(v)
-			case "target":
-				b.target = fmt.Sprint(v)
-			case "args":
-				for k, a := range object(v) {
-					b.args = append(b.args, fmt.Sprintf("%s=%v", k, a))
-				}
-				for _, a := range list(v) {
-					b.args = append(b.args, fmt.Sprint(a))
-				}
-				sort.Strings(b.args)
-				m.checkArgNames(name, b.args)
-			default:
-				m.issue("build.%s.%s is not supported", name, key)
+		switch {
+		case spec == nil: // nothing behind the name: what is so by default
+		case isMap(spec):
+			m.parseImage(name, object(spec), &b)
+		default:
+			if s, ok := text(spec); ok {
+				b.context = s
+			} else {
+				m.issue("build.%s takes a folder or a map", name)
 			}
 		}
 		m.checkName("build", name)
 		m.build[name] = b
+	}
+}
+
+func (m *manifest) parseImage(name string, spec map[string]any, b *buildSpec) {
+	for key, v := range spec {
+		switch key {
+		case "context":
+			if s, ok := m.wantText("build."+name+".context", v); ok {
+				b.context = s
+			}
+		case "dockerfile":
+			if s, ok := m.wantText("build."+name+".dockerfile", v); ok {
+				b.dockerfile = s
+			}
+		case "target":
+			if s, ok := m.wantText("build."+name+".target", v); ok {
+				b.target = s
+			}
+		case "args":
+			m.parseArgs(name, v, b)
+		default:
+			m.issue("build.%s.%s is not supported", name, key)
+		}
+	}
+}
+
+func (m *manifest) parseArgs(name string, v any, b *buildSpec) {
+	switch {
+	case v == nil:
+	case isMap(v):
+		for k, a := range object(v) {
+			if s, ok := m.wantText("build."+name+".args."+k, a); ok {
+				b.args = append(b.args, k+"="+s)
+			}
+		}
+	case isList(v):
+		for n, a := range list(v) {
+			if s, ok := m.wantText(fmt.Sprintf("build.%s.args entry %d", name, n+1), a); ok {
+				b.args = append(b.args, s)
+			}
+		}
+	default:
+		m.issue("build.%s.args takes a list or a map", name)
+		return
+	}
+	sort.Strings(b.args)
+	m.checkArgNames(name, b.args)
+}
+
+func (m *manifest) parseDev(value any) {
+	if value == nil {
+		return
+	}
+	if !isMap(value) {
+		m.issue("dev takes a map of names")
+		return
+	}
+	for name, spec := range object(value) {
+		if spec != nil && !isMap(spec) {
+			m.issue("dev.%s takes a map", name)
+			continue
+		}
+		m.dev[name] = object(spec)
 	}
 }
 
@@ -178,39 +271,81 @@ func (m *manifest) checkArgNames(build string, args []string) {
 }
 
 func (m *manifest) parseDeploy(value any) {
-	commands := list(value)
-	for key, v := range object(value) {
-		switch key {
-		case "commands":
-			commands = list(v)
-		default:
-			m.issue("deploy.%s is not supported", key)
+	var commands []any
+	switch section := value.(type) {
+	case nil:
+		return
+	case []any:
+		commands = section
+	case map[string]any:
+		for key, v := range section {
+			if key != "commands" {
+				m.issue("deploy.%s is not supported", key)
+				continue
+			}
+			switch {
+			case v == nil:
+			case isList(v):
+				commands = list(v)
+			default:
+				m.issue("deploy.commands takes a list of commands")
+			}
 		}
+	default:
+		m.issue("deploy takes a list of commands")
+		return
 	}
 	for _, c := range commands {
-		line, ok := c.(string)
-		if !ok {
-			line, ok = object(c)["command"].(string)
-		}
-		if !ok {
-			m.issue("deploy command %v is not supported", c)
-			continue
-		}
-		name, ok := object(c)["name"].(string)
-		if !ok {
-			name = strings.SplitN(line, "\n", 2)[0]
-		}
-		m.deploy, m.deployNames = append(m.deploy, line), append(m.deployNames, name)
+		m.parseCommand(c)
 	}
 }
 
-// Issues says what is wrong with the ploceus.yaml in dir; nothing means that it can be deployed.
+// parseCommand reads one command: a line of the shell, or a map with that line and a name to show. A number or a yes is
+// no command: yes would run as true, and the deploy would succeed without doing anything.
+func (m *manifest) parseCommand(c any) {
+	var line, name string
+	if s, ok := c.(string); ok {
+		line = s
+	} else if spec := object(c); spec != nil {
+		command, ok := spec["command"].(string)
+		if !ok {
+			m.issue("deploy command takes text or a map with command")
+			return
+		}
+		line = command
+		name, _ = m.wantText("deploy command name", spec["name"])
+	} else {
+		m.issue("deploy command takes text or a map with command")
+		return
+	}
+	if name == "" {
+		name = strings.SplitN(line, "\n", 2)[0]
+	}
+	m.deploy, m.deployNames = append(m.deploy, line), append(m.deployNames, name)
+}
+
+// noDeploy is the reason of a ploceus.yaml that has no commands to run.
+const noDeploy = "ploceus.yaml has no deploy section"
+
+// cantDeploy is why nothing of this repository can be deployed: what is wrong with ploceus.yaml, and when nothing is,
+// that it has no deploy section. ploceus check, the catalog and MCP all answer with this.
+func (m *manifest) cantDeploy() []string {
+	switch {
+	case len(m.issues) > 0:
+		return m.issues
+	case len(m.deploy) == 0:
+		return []string{noDeploy}
+	}
+	return nil
+}
+
+// Issues says why the ploceus.yaml in dir can't be deployed; nothing means that it can.
 func Issues(dir string) ([]string, error) {
 	m, err := load(dir)
 	if err != nil {
 		return nil, err
 	}
-	return m.issues, nil
+	return m.cantDeploy(), nil
 }
 
 // Description is what the catalog shows of a folder.
@@ -231,11 +366,11 @@ func Describe(dir string) (d Description) {
 	if m.infra != nil {
 		d.Needs, d.Version = m.infra.Needs, m.infra.Version
 	}
-	switch {
-	case len(m.issues) > 0:
-		d.Problem = "ploceus.yaml: " + m.issues[0]
-	case len(m.deploy) == 0:
-		d.Problem = "ploceus.yaml has no deploy section"
+	if why := m.cantDeploy(); len(why) > 0 {
+		d.Problem = why[0]
+		if d.Problem != noDeploy { // the place of the problem is already in the line of an issue
+			d.Problem = "ploceus.yaml: " + d.Problem
+		}
 	}
 	d.Sources = strings.Join(m.deploy, "\n")
 	for _, b := range m.build {
@@ -245,6 +380,8 @@ func Describe(dir string) (d Description) {
 	return d
 }
 
+// Check looks at every folder and says what it found. It ends with an error when one of them can't be deployed, so
+// that a pipeline that runs it goes red.
 func Check(out io.Writer, dirs []string) error {
 	ok := 0
 	for _, dir := range dirs {
@@ -253,16 +390,20 @@ func Check(out io.Writer, dirs []string) error {
 			fmt.Fprintf(out, "ERROR %s: %v\n", dir, err)
 			continue
 		}
+		why := m.cantDeploy()
 		verdict := "OK   "
-		if len(m.issues) == 0 {
-			ok++
-		} else {
+		if len(why) > 0 {
 			verdict = "FIX  "
+		} else {
+			ok++
 		}
 		fmt.Fprintf(out, "%s %s (build %d, deploy %d, dev %d) %s\n", verdict, filepath.Base(m.dir),
-			len(m.build), len(m.deploy), len(m.dev), strings.Join(m.issues, "; "))
+			len(m.build), len(m.deploy), len(m.dev), strings.Join(why, "; "))
 	}
 	fmt.Fprintf(out, "%d of %d can be deployed\n", ok, len(dirs))
+	if ok < len(dirs) {
+		return fmt.Errorf("%d of %d can't be deployed", len(dirs)-ok, len(dirs))
+	}
 	return nil
 }
 

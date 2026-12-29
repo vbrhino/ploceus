@@ -176,7 +176,13 @@ deploy:
     command: kubectl apply -k k8s
 ```
 
-`ploceus check <dir>` tells whether it is valid.
+`ploceus check <dir>...` reads the `ploceus.yaml` of every folder it is given and says what stands in the way of a deploy: something of another type than what goes at a place of the file, such as `build: hello` or `deploy: 5`, a name that says more than a name, a build argument that tells the builder what to do, a section it doesn't know, a file with no deploy section. `build`, `dev`, a key of a build or a build argument with nothing behind it is left out: `build:` alone is no problem. A command is text too: `yes` or a number is refused. `name` is taken as written. Elsewhere, where text goes, an unquoted number or `yes` is what YAML makes of it: `1.20` becomes `1.2`, `yes` becomes `true` and a long number can come out with an exponent. Put quotes around it to keep it as written.
+
+It prints one line per folder and looks at all of them, also when the first is wrong. It ends with 1 when a folder can't be read or can't be deployed, and with 0 only when all of them can: what a pipeline asks for.
+
+```bash
+ploceus check .    # the step of a build that says whether the repository can be deployed
+```
 
 A deploy that succeeds ends with the time each of its steps took, and how long the one before it took. In the UI the tab Times of a repository compares the last five.
 

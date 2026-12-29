@@ -106,10 +106,17 @@ func (f fake) read(name string) string {
 	return string(b)
 }
 
+// write puts a file in the fake. What it writes as a ploceus.yaml must be one that can be deployed: a rule that
+// refuses such a file is wrong, and the tests are what says so.
 func (f fake) write(t *testing.T, name, text string) {
 	t.Helper()
 	if err := os.WriteFile(f.path(name), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if filepath.Base(name) == "ploceus.yaml" {
+		if issues, err := Issues(filepath.Dir(f.path(name))); err != nil || len(issues) > 0 {
+			t.Fatalf("%s: %v %v", name, issues, err)
+		}
 	}
 }
 

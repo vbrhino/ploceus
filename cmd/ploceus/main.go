@@ -39,7 +39,7 @@ const usage = `ploceus <command> [args] [flags]
   policy                                when environments sleep and when they are deleted
   policy set [--sleep-after 8h] [--delete-after 7d] [--warning 3d]
                                         for cluster admins; holds at once for every environment without own times
-  check  <dir>...                       is this ploceus.yaml valid?
+  check  <dir>...                       is this ploceus.yaml valid? ends with 1 when one of them can't be deployed
   deploy <dir>  -n <ns>                 infra it needs first, then build, push and run the deploy section
       [--ref branch]                    another branch than the working copy; HEAD is the last commit
       [--build]                         build, also when the source is the same
