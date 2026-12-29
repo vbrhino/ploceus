@@ -78,7 +78,8 @@ func TestPlanUsesMeasuredMemory(t *testing.T) {
 		"the owner asks too little":    {`{"requests":{"memory":"256Mi"}}`, seen("900"), 1800},
 		"ours is older than the usage": {`{"requests":{"memory":"61441Ki"}}`, seen("900") + gave("61441Ki"), 1800},
 	} {
-		if got := memory(workloadOf(t, sleeper("a", c.resources, c.annotations))); got != c.want {
+		w := workloadOf(t, sleeper("a", c.resources, c.annotations))
+		if got := podMemory(w) * float64(pods(w)); got != c.want {
 			t.Errorf("%s: %v MiB, want %v", name, got, c.want)
 		}
 	}

@@ -1127,6 +1127,8 @@ Logs of a service without a pod say so at once: that it sleeps, or has no pod ye
 
 A StatefulSet that was just put to sleep wakes once its old pod has stopped, or after ten minutes in the queue.
 
+The queue is one for the whole cluster, in the order in which environments asked, and starts what a node has room for. When the first that waits for room is large, smaller ones pass it for 10 minutes, then nobody does for 10 minutes, and so on. A workload whose pods have no place even on empty nodes says so and holds up nobody: ask for less memory or fewer replicas, or get a larger node.
+
 An environment sleeps after 8 hours without use, and is deleted with its volumes after 7 days asleep. The date is announced 3 days ahead, in the UI and in `ploceus env list`. Any use of the environment calls it off.
 
 ### Can't expire
@@ -1269,7 +1271,7 @@ policy: {sleepAfter: 4h, deleteAfter: 30d, warning: 3d}   # leave out, or "", wh
 
 ### With a node autoscaler
 
-A full cluster keeps the rest of the queue waiting. With `wake.maxNodes` in the [values of the chart](#install-with-the-chart) it asks for another node instead, one at a time, until everybody is awake or the cluster has that many nodes. Without it, `0`, it asks for none.
+A full cluster keeps the rest of the queue waiting. With `wake.maxNodes` in the [values of the chart](#install-with-the-chart) it asks for another node instead, one at a time, until everybody whom the nodes can take is awake or the cluster has that many nodes. Without it, `0`, it asks for none. Pods that each fit a node, but not all together on the nodes that are there, get one node after the other, only when those that `wake.maxNodes` still allows can be enough. For a pod that no node can give it asks too, as a larger node may come. When a node that joined has no place for such a pod, or the nodes can't be enough for all after it, it asks no more until the workload changes or a larger node is there.
 
 ```yaml
 wake: {maxNodes: 5}   # all nodes count, those of the control plane and those that aren't ready too

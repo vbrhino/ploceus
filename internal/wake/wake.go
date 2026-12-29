@@ -95,56 +95,62 @@ func missing(w kube.Workload, blockers []kube.Workload) (names []string) {
 	return names
 }
 
-// memory is what a start of all replicas is expected to take, in MiB.
-func memory(w kube.Workload) float64 {
-	total := 0.0
-	for _, c := range w.Spec.Template.Spec.Containers {
-		total += expected(w, c)
-	}
-	count := w.Replicas()
-	if n, err := strconv.Atoi(w.Metadata.Annotations[kube.ReplicasKey]); err == nil {
-		count = n
-	}
-	return total * float64(count)
-}
-
 var quantity = kube.Quantity
 
 type wakePlan struct {
 	release  []kube.Workload
-	settled  []kube.Workload   // ready, so no longer "starting"
-	messages map[string]string // why a queued workload still waits
-	full     string            // the message of those that wait for room
-	need     float64           // MiB that the first of them needs; 0 when nobody waits for room
-	starting bool              // a start still goes on, and may free memory when it ends
-	blind    bool              // nothing was measured, so nobody knows whether a node has room
+	settled  []kube.Workload     // ready, so no longer "starting"
+	messages map[string]string   // why a queued workload still waits
+	need     float64             // MiB of one pod of the first that waits for room; 0 when nobody does
+	first    string              // the workload that need stands for
+	waiting  []string            // those that wait for room
+	nowhere  []unplaced          // those whose pods have no place even on empty nodes, in the order of the line
+	queued   map[string]unplaced // every queued workload that can be started, as it is now
+	starting bool                // a start still goes on, and may free memory when it ends
+	began    time.Time           // of the oldest of those starts
+	blind    bool                // nothing was measured, so nobody knows whether a node has room
 }
 
-// planWake decides what may start now. Environments are served in the order they asked; without measurements only one
-// workload starts at a time.
-func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakePlan {
-	p := wakePlan{messages: map[string]string{}}
-	if len(nodes) == 0 {
-		slots = 1
+// unplaced is what a queued workload asks the nodes for.
+type unplaced struct {
+	id, uid string
+	pod     float64 // MiB of one pod
+	count   int
+}
+
+// starts notes a start that goes on.
+func (p *wakePlan) starts(at time.Time) {
+	if !p.starting || at.Before(p.began) {
+		p.began = at
 	}
-	nodes = slices.Clone(nodes)
-	roomiest := func() *node {
-		var best *node
-		for i := range nodes {
-			if best == nil || nodes[i].free() > best.free() {
-				best = &nodes[i]
-			}
-		}
-		return best
-	}
-	reserve := func(w kube.Workload) {
-		if n := roomiest(); n != nil {
-			n.pending += memory(w)
-		}
-	}
-	queue := map[string][]kube.Workload{} // namespace -> queued workloads
-	since := map[string]string{}
-	blockers := map[string][]kube.Workload{} // infra that is not ready yet
+	p.starting = true
+}
+
+// line is what the workloads say about who waits, in what order, and for what.
+type line struct {
+	queue    map[string][]kube.Workload // namespace -> queued workloads
+	order    []string                   // the namespaces, the one that asked first at the front
+	blockers map[string][]kube.Workload // infra that is not ready yet
+	starting []kube.Workload            // starts that take a slot and memory
+}
+
+// place is when the earliest workload of an environment asked, as time and as written. One that is out of the line only
+// counts for an environment that has no other.
+type place struct {
+	out     bool
+	at      time.Time
+	written string
+}
+
+func (a place) compare(b place) int {
+	return cmp.Or(a.at.Compare(b.at), strings.Compare(a.written, b.written))
+}
+
+// readLine sorts the workloads into the line, and notes in p what is ready and what still starts. inLine says whether a
+// queued workload has a place in it.
+func readLine(all []kube.Workload, p *wakePlan, now time.Time, inLine func(kube.Workload) bool) line {
+	l := line{queue: map[string][]kube.Workload{}, blockers: map[string][]kube.Workload{}}
+	first := map[string]place{}
 	for _, w := range all {
 		ns := w.Metadata.Namespace
 		switch {
@@ -153,62 +159,133 @@ func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakeP
 		case w.Waking():
 			started, _ := time.Parse(time.RFC3339, w.Metadata.Annotations[kube.WakingKey])
 			// What only waits for the quota starts nothing, and would keep a slot from every other environment.
-			if now.Sub(started) < stuckAfter && !overQuota(w) {
-				p.starting = true
-				slots--
-				reserve(w)
+			// A time far ahead would keep one until then; a little ahead is a difference between clocks.
+			if now.Sub(started).Abs() < stuckAfter && !overQuota(w) {
+				p.starts(started)
+				l.starting = append(l.starting, w)
 			}
 			if w.Infra() {
-				blockers[ns] = append(blockers[ns], w)
+				l.blockers[ns] = append(l.blockers[ns], w)
 			}
 		case w.Queued():
-			queue[ns] = append(queue[ns], w)
-			if at := w.Metadata.Annotations[kube.QueuedKey]; since[ns] == "" || at < since[ns] {
-				since[ns] = at
+			l.queue[ns] = append(l.queue[ns], w)
+			mine := place{!inLine(w), asked(w, now), w.Metadata.Annotations[kube.QueuedKey]}
+			if old, known := first[ns]; !known || old.out && !mine.out || old.out == mine.out && mine.compare(old) < 0 {
+				first[ns] = mine
 			}
 			if w.Infra() {
-				blockers[ns] = append(blockers[ns], w)
+				l.blockers[ns] = append(l.blockers[ns], w)
 			}
 		}
 	}
+	l.order = slices.Sorted(maps.Keys(l.queue))
+	slices.SortStableFunc(l.order, func(a, b string) int { return first[a].compare(first[b]) })
+	return l
+}
+
+// planWake decides what may start now. Environments are served in the order they asked; without measurements only one
+// workload starts at a time. The first in line that waits for room is overtaken in turns.
+func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakePlan {
+	p := wakePlan{messages: map[string]string{}, queued: map[string]unplaced{}}
+	if len(nodes) == 0 {
+		slots = 1
+	}
+	nodes = slices.Clone(nodes)
+	// Without a node that takes anything, everybody waits for room: what fits nowhere can't be told.
+	var empty []node
+	if len(nodes) > 0 && nodes[0].name != noNode {
+		empty = emptied(nodes)
+	}
+	l := readLine(all, &p, now, func(w kube.Workload) bool {
+		return countable(w) && (empty == nil || fits(empty, podMemory(w), pods(w)))
+	})
+	for _, w := range l.starting {
+		slots--
+		reserve(nodes, podMemory(w), pods(w))
+	}
 	// With nothing queued there is no reason to ask for a node at all, measured or not.
-	p.blind = len(nodes) == 0 && len(queue) > 0
-	order := slices.Sorted(maps.Keys(queue))
-	slices.SortStableFunc(order, func(a, b string) int { return strings.Compare(since[a], since[b]) })
-	// Once the first in line has to wait for room (p.full), nobody overtakes.
-	for position, ns := range order {
-		waiting := queue[ns]
+	p.blind = len(nodes) == 0 && len(l.order) > 0
+	kept := false // it is the turn of the first that waits for room, so nobody overtakes it
+	var first kube.Workload
+	ahead := 0 // environments before this one that are in the line
+	for _, ns := range l.order {
+		waiting := l.queue[ns]
 		slices.SortStableFunc(waiting, infraFirst)
+		inLine := false
 		for _, w := range waiting {
-			if missing := missing(w, blockers[ns]); len(missing) > 0 {
-				p.messages[w.ID()] = "waits for " + strings.Join(missing, ", ")
+			// It would be released in vain every round, and keep its place, a slot and memory from the others.
+			if !countable(w) {
+				p.messages[w.ID()] = w.Metadata.Name + " can't start: its annotation " + kube.ReplicasKey + " is no number of pods"
+				continue
+			}
+			size, count := podMemory(w), pods(w)
+			asks := unplaced{w.ID(), w.Metadata.UID, size, count}
+			p.queued[asks.id] = asks
+			if missing := missing(w, l.blockers[ns]); len(missing) > 0 {
+				p.messages[w.ID()], inLine = "waits for "+strings.Join(missing, ", "), true
 				continue
 			}
 			if stopping(w, now) {
-				p.messages[w.ID()] = "waits until its old pods have stopped"
+				p.messages[w.ID()], inLine = "waits until its old pods have stopped", true
 				continue
 			}
-			if n := roomiest(); p.full == "" && n != nil && n.free() < max(memory(w), 1) {
-				p.need = max(memory(w), 1)
-				p.full = fmt.Sprintf("no node has room: %s needs %.0f MiB, the emptiest node (%s) is at %.0f%% memory and %.0f%% CPU",
-					w.Metadata.Name, memory(w), n.name, 100*(n.memUsed+n.pending)/n.memTotal, 100*n.cpuUsed/n.cpuTotal)
+			if empty != nil && !fits(empty, size, count) {
+				p.messages[w.ID()] = fitsNowhere(w, empty, size, count)
+				p.nowhere = append(p.nowhere, asks)
+				continue
 			}
+			inLine = true
 			switch {
-			case p.full != "":
-				p.messages[w.ID()] = p.full
-			case slots <= 0 && position > 0:
-				p.messages[w.ID()] = fmt.Sprintf("in line behind %d other environments", position)
+			case len(nodes) > 0 && !fits(nodes, size, count):
+				p.messages[w.ID()] = noRoom(w, nodes, size, count)
+				if len(p.waiting) == 0 {
+					p.need, p.first, first = size, w.ID(), w
+					kept = now.Sub(asked(w, now))%(openTurn+keptTurn) >= openTurn
+				}
+				p.waiting = append(p.waiting, w.ID())
+			case kept && first.Metadata.Namespace == ns:
+				p.messages[w.ID()] = first.Metadata.Name + " goes first"
+			case kept:
+				p.messages[w.ID()] = "another environment has waited longer and goes first"
+			case slots <= 0 && ahead > 0:
+				p.messages[w.ID()] = fmt.Sprintf("in line behind %d other environments", ahead)
 			case slots <= 0:
 				p.messages[w.ID()] = "waits until other workloads have started"
 			default:
 				slots--
-				reserve(w)
+				reserve(nodes, size, count)
 				p.release = append(p.release, w)
-				p.starting = true
+				p.starts(now)
 			}
+		}
+		if inLine {
+			ahead++
 		}
 	}
 	return p
+}
+
+// noRoom is the message of a workload whose pods have no place on these nodes now.
+func noRoom(w kube.Workload, nodes []node, size float64, count int) string {
+	n := roomiest(nodes)
+	emptiest := fmt.Sprintf("the emptiest node (%s) is at %.0f%% memory and %.0f%% CPU", n.name, 100*(n.memUsed+n.pending)/n.memTotal, 100*n.cpuUsed/n.cpuTotal)
+	needs := fmt.Sprintf("%.0f MiB", size)
+	if count > 1 {
+		if some := places(nodes, size); some > 0 {
+			return fmt.Sprintf("the nodes have room for %.0f of the %d pods of %s (%s each), %s", some, count, w.Metadata.Name, needs, emptiest)
+		}
+		needs = fmt.Sprintf("%d pods of %s", count, needs)
+	}
+	return fmt.Sprintf("no node has room: %s needs %s, %s", w.Metadata.Name, needs, emptiest)
+}
+
+// fitsNowhere is the message of a workload whose pods have no place on these empty nodes.
+func fitsNowhere(w kube.Workload, empty []node, size float64, count int) string {
+	if most := roomiest(empty).free(); size > most {
+		return fmt.Sprintf("%s needs %.0f MiB in one pod, more than any node can give (%.0f MiB); use less memory or a larger node", w.Metadata.Name, size, most)
+	}
+	return fmt.Sprintf("%s needs %d pods of %.0f MiB; the nodes have place for %.0f, even when empty; use less memory, fewer replicas or a larger node",
+		w.Metadata.Name, count, size, places(empty, size))
 }
 
 // infraFirst is the order in which the queued workloads of one environment start.
@@ -284,7 +361,7 @@ func readNodes(k kube.Cluster) ([]node, []string, error) {
 		}
 	}
 	if len(found) == 0 && len(m.Items) > 0 { // measured, but every node is cordoned or under pressure
-		return []node{{name: "none available", memTotal: 1, memUsed: 1, cpuTotal: 1, cpuUsed: 1}}, hosts, nil
+		return []node{{name: noNode, memTotal: 1, memUsed: 1, cpuTotal: 1, cpuUsed: 1}}, hosts, nil
 	}
 	return found, hosts, nil
 }
@@ -315,7 +392,7 @@ func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings, room 
 		return errors.Join(leases, err)
 	}
 	p := planWake(all, nodes, slots, now)
-	// Before the starts: a request that stands holds the room they need.
+	// Before the starts: the pod of the request can have landed on a node that joined, where it has to make way for them.
 	asked := room.tend(k, placeholder, p, now, hosts, nodes)
 	if errors.Is(asked, kube.ErrChanged) {
 		p.release = nil // decide again before anything starts

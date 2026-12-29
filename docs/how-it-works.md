@@ -51,8 +51,15 @@ Only the environment that built an image reuses it. Who can write its record can
 A team that wakes everything at once overloads the nodes. So waking is a request, and the **waker** decides when a workload starts. Each of its calls to the cluster ends after 30 seconds, and a later round decides from what it reads. The waker goes by this:
 
 - Infra first, then the services that use it. A service waits only for the infra that its own repository asks for, or for all infra when that isn't clear.
-- At most four starts at a time in the whole cluster (`PLOCEUS_WAKE_SLOTS`). One that takes longer than ten minutes gives up its place, and a Deployment whose pods the [quota refuses](guide.md#limit-on-memory) holds none once no pod of it that was made is still starting. A StatefulSet says that only in events, which the waker can't read, so it keeps its place for the ten minutes.
-- Only when a node has room: below 80% CPU, and below 85% memory with the new workload and the starts in progress included.
+- At most four starts at a time in the whole cluster (`PLOCEUS_WAKE_SLOTS`). One that takes longer than ten minutes gives up its place, one whose start time can't be read or lies ten minutes or more ahead has none, and a Deployment whose pods the [quota refuses](guide.md#limit-on-memory) holds none once no pod of it that was made is still starting. A StatefulSet says that only in events, which the waker can't read, so it keeps its place for the ten minutes.
+- Only when the nodes have room: a place for every pod, each on the node with the most room, below 80% CPU and below 85% memory with the new pods and the starts in progress included. A workload without such places keeps nothing reserved.
+- A pod counts as Kubernetes counts it: its containers and sidecars together, or an init container with the sidecars before it, whichever is larger. An init container that isn't a sidecar counts with its request only.
+- The first in line that waits for room is overtaken in turns. While it has asked less than 10 minutes ago, whatever fits starts. Then for 10 minutes nobody overtakes it, so that what comes free is for it; then 10 minutes of overtaking again, and so on. A time of asking that can't be read, or lies ahead, counts as now.
+- What has no places even on empty nodes (85% of what each can allocate) says so and what to do, and is no part of the line: it holds up nobody. It is looked at again each round, as nodes come and go.
+
+A queued workload whose annotation `ploceus.dev/replicas` is no number of pods can't start: it says so and is no part of the line.
+
+Without measurements nothing tells whether a node has room: then one workload starts at a time.
 
 A StatefulSet counts a pod that is still stopping as ready. So one that was just put to sleep is released only when its old pod has stopped, or after ten minutes in the queue.
 
@@ -64,10 +71,11 @@ The waker notes on every workload, in the annotation `ploceus.dev/wakes`, how lo
 
 A node autoscaler acts on a pod that can't be scheduled, and goes by requests. The queue goes by measured use, so it releases nothing that would make an autoscaler act. With `wake.maxNodes` the waker therefore asks with a placeholder, the Deployment `node-request` in `ploceus-system`, which the chart ships without replicas.
 
-- It asks after a minute without room, and only while nothing is starting.
+- It asks after the first in line has waited a minute for room. Only what started before it began to wait holds that up, and no longer than ten minutes: what overtakes it doesn't.
 - The pod may not go to any node that exists, by their hostname labels, so only a new node can take it.
-- It requests what the first workload that waits needs, plus 1 GiB for what a fresh node already uses, divided by the 85% that the queue fills.
-- One request at a time, and it doesn't change while it stands. The waker takes it back when a measurement says nobody waits for room, when a new node is measured, or when the cluster has `wake.maxNodes` nodes, ready or not, before it starts anything.
+- It requests one pod of the first workload that waits for room, plus 1 GiB for what a fresh node already uses, divided by the 85% that the queue fills. Only when nobody waits for room it asks for the first that fits nowhere. When its pods fit a node one at a time, it asks only if the places on the empty nodes that are there, and on as many of the largest size as `wake.maxNodes` still allows, are enough for all of them. For a pod that no node can give, a larger node can help; whether there is one decides the autoscaler.
+- One request at a time, and it doesn't change while it stands. The waker takes it back when nothing that is queued needs a node any more, when a new node is measured, or when the cluster has `wake.maxNodes` nodes, ready or not, before it starts anything. A request for what fits nowhere makes way as soon as somebody who fits waits, and theirs is asked for in the next round.
+- When a node joined that has no place for a pod of a workload that fits nowhere, or after which the empty nodes and those still allowed have too few places for all its pods, the waker asks no more for that workload, even once that node is removed, nor, when one of its pods is larger than any node gives, for a pod that large. That ends when the workload changes (the memory of a pod, the number of pods, or it is made again) or leaves the queue, or when a node is larger than any was. A restart of the waker forgets this too, so it can ask for one node more.
 
 Its limits:
 
@@ -75,14 +83,15 @@ Its limits:
 - A node that uses more than 1 GiB when it is new can be too small; then the waker asks for the next one.
 - The scheduler picks the node of a workload by requests, so it can still land on an old node.
 - Every node takes a minute of waiting, the time the autoscaler needs and the first measurement; several can take longer than the 15 minutes that `wake` waits.
-- For a workload that fits no kind of node, or whose volume is bound where no node can come, the request stays until it no longer waits.
+- An autoscaler that removes an empty node soon can take the first of several before the last one came.
+- For a workload that fits no kind of node, the request stays until somebody who fits waits; for one whose volume is bound where no node can come, until it no longer waits.
 
 ## Measured memory
 
 Requests are often missing or wrong. The waker looks every minute at what each container uses and remembers the highest value on the workload.
 
 - The queue counts with the owner's request or the measured value, whichever is higher.
-- A container without a request gets one at its next start.
+- A container without a request gets one at its next start; a sidecar doesn't.
 - A request that you wrote is never changed.
 
 `PLOCEUS_MEASURED_REQUESTS=off` on the waker stops the filling in.

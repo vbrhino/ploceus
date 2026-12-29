@@ -34,7 +34,7 @@ server machine    7  beside
 jobs   jobs       46 turn
 jobs   openid      5 alone
 jobs   switching   6 alone
-apps   room        5 alone
+apps   room        7 alone
 server chart       5 alone
 server address     7 alone
 all    cleanup     2 last
@@ -3148,10 +3148,10 @@ machine() {
   $P env delete "$ns" --yes >/dev/null
 }
 
-# A full cluster asks for a node. No autoscaler runs here, so the request stays a pod that no node takes. The first in
-# line without room holds back the whole queue: only a cluster without environments can try this.
+# A full cluster asks for a node. No autoscaler runs here, so the request stays a pod that no node takes. What fits no
+# node is asked for only while nobody waits for room: only a cluster without environments can try this.
 room() (
-  G=room; ns=room-$R; why="room not tried: other environments would wait behind it"
+  G=room; ns=room-$R; beside=room-beside-$R; why="room not tried: another environment that waits for room would be asked for first"
   environments() { kubectl get ns -l ploceus.dev/env=true -o json | jq "[.items[]|select($1)]|length"; }
   for _ in $(seq 120); do [ "$(environments .metadata.deletionTimestamp)" = 0 ] && break; sleep 1; done # of the groups before
   if [ "$(environments true)" != 0 ]; then
@@ -3174,7 +3174,18 @@ Y
   until_is "with a pod that no node here may take" "kubectl -n ploceus-system get pods -l app=node-request -o json | jq '[.items[].status.conditions[]?|select(.reason==\"Unschedulable\").message|test(\"affinity\")]|any'" true
   until_is "and the wait says so" "$P status -n $ns | grep -c 'asked for another node' | sed 's/[1-9][0-9]*/yes/'" yes
   is "without starting the workload" "$(replicas "$ns")" "big=0 "
+  # Who fits goes on behind it. Should they wait for room a moment, the request makes way for theirs: no look at it here.
+  $P env create "$beside" --owner alice >/dev/null || bad "env create $beside"
+  kubectl -n "$beside" apply -f - >/dev/null <<Y
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: small, annotations: {ploceus.dev/replicas: "1", ploceus.dev/wake-requested: "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}}
+spec: {replicas: 0, selector: {matchLabels: {a: small}}, template: {metadata: {labels: {a: small}}, spec: {containers: [{name: c, image: "registry.k8s.io/pause:3.10", resources: {requests: {memory: 16Mi}, limits: {memory: 16Mi}}}]}}}
+Y
+  until_is "another environment wakes meanwhile" "replicas $beside" "small=1 " 90
+  is "while this one still waits and says why" "$(replicas "$ns")$($P status -n "$ns" | grep -c 'more than any node can give' | sed 's/[1-9][0-9]*/yes/')" "big=0 yes"
   $P env delete "$ns" --yes >/dev/null
+  $P env delete "$beside" --yes >/dev/null
   until_is "and takes it back when nobody waits" asked 0
 )
 

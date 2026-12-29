@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -166,7 +167,9 @@ func highest(use []podUse) map[string]map[string]float64 {
 // worth a write.
 func raised(w kube.Workload, peaks map[string]float64) (map[string]float64, bool) {
 	old, next, worth := measured(w), map[string]float64{}, false
-	for _, c := range w.Spec.Template.Spec.Containers {
+	spec := w.Spec.Template.Spec
+	sidecars := slices.DeleteFunc(slices.Clone(spec.InitContainers), func(c kube.Container) bool { return c.RestartPolicy != "Always" })
+	for _, c := range slices.Concat(spec.Containers, sidecars) {
 		if m := max(old[c.Name], peaks[c.Name]); m > 0 {
 			next[c.Name] = m
 			worth = worth || m > old[c.Name]*measureStep

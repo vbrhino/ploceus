@@ -71,7 +71,7 @@ function putRepo(env, r, ref, at, startsIn, commit = hex(40)) {
   env.repos[r.name] = { commit, ref, at: iso(at), created: env.repos[r.name]?.created || iso(at), manifest: manifest(r), resources: Object.keys(r.apps).map(n => "deployment.apps/" + n) };
 }
 
-/* Sleeping and waking, by the rules of internal/wake/wake.go: infra first, then in order and only while there is room. */
+/* Sleeping and waking, after internal/wake/wake.go: infra first. The node of the demo has room for one service start at a time. */
 function sleep(env) {
   for (const w of scaled(env)) if (!w.laptop) Object.assign(w, { asleep: true, queued: "", waking: false, wanted: 0, ready: 0 });
 }
@@ -88,11 +88,11 @@ function tick(env) {
     Object.assign(w, { ready: w.wanted, waking: false, trouble: "" });
   }
   const blockers = all.filter(w => w.infra && (w.queued || w.waking));
-  let busy = all.some(w => !w.infra && w.waking), full = "";
+  let busy = all.some(w => !w.infra && w.waking);
   for (const w of all.filter(w => w.queued && now - w.queuedAt > 2500).sort((a, b) => b.infra - a.infra)) {
     const missing = w.infra ? [] : blockers.filter(b => needsPart(w.repo, b));
     if (missing.length) w.queued = "waits for " + names(missing);
-    else if (!w.infra && busy) w.queued = full ||= `no node has room: ${w.name} needs ${w.size} MiB, the emptiest node (node-1) is at 81% memory and 38% CPU`;
+    else if (!w.infra && busy) w.queued = `no node has room: ${w.name} needs ${w.size} MiB, the emptiest node (node-1) is at 81% memory and 38% CPU`;
     else {
       remember(w.wakes = w.wakes.filter(t => t.steps.length > 1), { at: iso(now), steps: [{ name: "In the queue", ms: rounded(now - w.queuedAt, 1000) }] });
       Object.assign(w, { asleep: false, queued: "", waking: true, wanted: 1, updated: now, readyAt: now + (w.infra ? 5500 : 4500), restarts: "", pod: hex(5) });

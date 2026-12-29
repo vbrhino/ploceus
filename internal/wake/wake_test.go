@@ -19,6 +19,10 @@ type cluster struct {
 	nodes []node
 	real  float64 // MiB each start really takes
 	took  map[string]time.Time
+	// after how long an autoscaler removes a node that joined and is empty; 0 never
+	removes time.Duration
+	// how long a node that joined is listed before it is measured
+	unmeasured time.Duration
 }
 
 func newCluster(envs, apps int, nodes ...node) *cluster {

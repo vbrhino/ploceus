@@ -34,6 +34,7 @@ type Container struct {
 	Name           string
 	Resources      struct{ Requests, Limits map[string]string }
 	ReadinessProbe *struct{}
+	RestartPolicy  string // "Always" on an init container: a sidecar
 }
 
 // Affinity is what the waker reads back of the node affinity it writes itself.
@@ -57,8 +58,9 @@ type Workload struct {
 		Replicas *int
 		Template struct {
 			Spec struct {
-				Affinity   *Affinity
-				Containers []Container
+				Affinity       *Affinity
+				Containers     []Container
+				InitContainers []Container
 			}
 		}
 	}
