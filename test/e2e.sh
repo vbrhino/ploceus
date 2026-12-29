@@ -24,6 +24,7 @@ apps   registry    9 beside
 apps   fetch       6 first
 people people     46 turn
 people flood       1 alone
+people backup      3 alone
 people teams      38 turn
 server operate    51 turn
 rights rights     20 turn
@@ -1800,6 +1801,27 @@ flood() {
   rm "$T/flood-$R"; wait $flooding; rm "$T/asked-$R"
   server_teardown
   forget "^gus-$R\$"
+}
+
+# What people decided, in one file.
+backup() {
+  G=backup; server_setup
+  # Catches: a file without the admin or without what a team was limited to, or one that misses something of what a
+  # real cluster holds; the session of somebody in it; and two files that differ without a change.
+  local first=$T/backup-$R again=$T/backup-again-$R alice=${token%%.*} hash rc
+  kubectl -n ploceus-people create configmap "team-$blue" --from-literal=limits='{"environments":5}' >/dev/null
+  kubectl -n ploceus-people label configmap "team-$blue" ploceus.dev/people=team >/dev/null
+  hash=$(kubectl -n ploceus-people get cm "person-$alice" -o json | jq -r '.data.sessions|fromjson[-1].hash')
+  (umask 077; $P backup > "$first"); rc=$?
+  (umask 077; $P backup > "$again")
+  is "the file has the global admin and the limit of a team" \
+    "$rc $(grep -A2 '^- admin: true$' "$first" | grep -c '^  name: alice$') $(grep -A2 "^  $blue:\$" "$first" | grep -c '^      environments: 5$')" "0 1 1"
+  is "and no session and no hash of one" "${#hash} $(grep -c 'sessions:' "$first") $(grep -cF -- "${hash:-none}" "$first")" "43 0 0"
+  is "two runs are the same but for when they were made" \
+    "$(diff <(grep -v '^  made: ' "$first") <(grep -v '^  made: ' "$again") >/dev/null && echo same) $(tail -n 1 "$first")" "same # end of the backup"
+  rm "$first" "$again"
+  kubectl -n ploceus-people delete configmap "team-$blue" >/dev/null
+  server_teardown
 }
 
 # Teams and rights: who sees and changes what.

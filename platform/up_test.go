@@ -400,7 +400,7 @@ func TestUpLocksTheRegistryLast(t *testing.T) {
 		}
 		rest = rest[i+len(want):]
 	}
-	for _, secret := range []string{password, auth, "registry-PRIVATE"} {
+	for _, secret := range []string{password, auth, "registry-PRIVATE", "builder-PRIVATE"} {
 		if strings.Contains(all, secret) || strings.Contains(out, secret) {
 			t.Errorf("%q in an argument or the output:\n%s\n%s", secret, all, out)
 		}

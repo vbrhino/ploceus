@@ -67,6 +67,7 @@ const usage = `ploceus <command> [args] [flags]
   people add <github name> [--admin] [--yes]
       [--id id --issuer address]        let somebody in, as global admin with --admin; writes only with --yes.
                                         With --id GitHub isn't asked
+  backup                                for cluster admins: what people decided, as one file on stdout; it names people
   status | sleep  -n <ns>
   compare <a> <b>                       what differs between two environments: commits, infra, workloads and which
                                         variables, never their values
@@ -83,12 +84,15 @@ const usage = `ploceus <command> [args] [flags]
 
 // printVersion prints what Go stamped on the build: the tag, or a pseudo-version of a checkout.
 func printVersion(out io.Writer) error {
-	v := "unknown"
-	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
-		v = info.Main.Version
-	}
-	_, err := fmt.Fprintln(out, "ploceus", v)
+	_, err := fmt.Fprintln(out, "ploceus", buildVersion())
 	return err
+}
+
+func buildVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "unknown"
 }
 
 // parse accepts flags before, between and after positional arguments.
@@ -240,6 +244,8 @@ func dispatch(args []string, out io.Writer) error {
 		return showPeople(out, os.Stderr)
 	case "people add":
 		return addPerson(out, arg(2), *id, *issuer, *admin, *yes)
+	case "backup":
+		return runBackup(out, os.Stderr)
 	case "status":
 		return status(out, *ns)
 	case "compare":

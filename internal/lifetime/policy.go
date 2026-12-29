@@ -139,6 +139,23 @@ func FetchPolicy(k kube.Cluster) (StoredPolicy, error) {
 	return stored, nil
 }
 
+// Stored are the times that the ConfigMap holds, as they are written there, whatever the values of the chart give;
+// and the names of those that can't be used, and of the keys that are no time that this version knows.
+func (s StoredPolicy) Stored() (times map[string]string, unreadable, unknown []string) {
+	times = map[string]string{}
+	fields := DefaultPolicy.Fields()
+	for _, name := range slices.Sorted(maps.Keys(s.data)) {
+		if _, known := fields[name]; !known {
+			unknown = append(unknown, name)
+		} else if _, err := DefaultPolicy.with(map[string]string{name: s.data[name]}); err != nil {
+			unreadable = append(unreadable, name)
+		} else {
+			times[name] = s.data[name]
+		}
+	}
+	return times, unreadable, unknown
+}
+
 // Defaults is what the values of the chart give; nil when there is no such object.
 func Defaults(k kube.Cluster) (map[string]string, error) {
 	data, _, _, err := fetch(k, defaultsName)

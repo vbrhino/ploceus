@@ -21,6 +21,9 @@ const Name = "ploceus-catalog"
 // Only a Secret made as a key of a repository: an entry can't name one that something else put beside them.
 var credentialPattern = regexp.MustCompile(`^git-[a-z0-9]([a-z0-9-]{0,50}[a-z0-9])?$`)
 
+// CredentialName says whether a text can be the credential of an entry.
+func CredentialName(name string) bool { return credentialPattern.MatchString(name) }
+
 // Entry is one repository.
 type Entry struct {
 	Name        string `json:"-"`
@@ -75,7 +78,7 @@ func (e Entry) Problem() error {
 		return errors.New("a name is lowercase letters, digits and hyphens, at most 40")
 	case e.unreadable:
 		return errors.New("the entry can't be read: it takes repository, branch, credential, description, insecure and teams, a list")
-	case e.Credential != "" && !credentialPattern.MatchString(e.Credential):
+	case e.Credential != "" && !CredentialName(e.Credential):
 		return errors.New("credential is the name of a Secret: git- and then lowercase letters, digits and hyphens")
 	}
 	if err := fetch.CheckAddress(e.Repository, e.Insecure); err != nil {

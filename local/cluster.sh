@@ -72,8 +72,13 @@ close_address() {
 }
 # A running pod sees a change of its mounted settings a minute or more later, a new one at once. No pod is fine: one is
 # just being replaced, and the next one starts after the change.
+# The delete waits, and without a limit it can wait for ever: a pod that won't go stands the whole start still. It keeps
+# waiting to the end: with --wait=false the rollout after it can still see the old pod as ready.
 restart_server() {
-  cluster -n ploceus-system delete pod server-0 --ignore-not-found >/dev/null || return 1
+  cluster -n ploceus-system delete pod server-0 --ignore-not-found --timeout=60s >/dev/null || {
+    echo "the pod server-0 didn't go within 60 seconds; see kubectl --kubeconfig .state/admin.yaml -n ploceus-system describe pod server-0" >&2
+    return 1
+  }
   cluster -n ploceus-system rollout status statefulset/server --timeout=120s >/dev/null
 }
 # setting_back "$(pointing)": the stand-in's settings go back to the closed address; those of elsewhere never change here.

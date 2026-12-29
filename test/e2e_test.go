@@ -2,6 +2,7 @@ package release_test
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -124,6 +125,62 @@ func TestOnlyAClusterForTestsIsTested(t *testing.T) {
 				t.Errorf(".state: %v", err)
 			}
 		})
+	}
+}
+
+// restartServer runs restart_server of local/cluster.sh with a fake kubectl that answers <how>, from the root of a
+// copy of the checkout. It gives what the cluster was asked, what was said and how the function ended.
+func restartServer(t *testing.T, how string) (asked, said string, err error) {
+	t.Helper()
+	dir := t.TempDir()
+	write(t, dir+"/local/cluster.sh", content(t, "../local/cluster.sh"))
+	write(t, dir+"/bin/kubectl", "#!/bin/sh\necho \"$*\" >> '"+dir+"/asked'\n"+how+"\n")
+	cmd := exec.Command("bash", "-c", "S=$PWD/.state; . local/cluster.sh; restart_server")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "PATH="+dir+"/bin:"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	raw, _ := os.ReadFile(dir + "/asked")
+	return string(raw), string(out), err
+}
+
+// Catches: a delete of the pod of the server that waits without a limit, which stands a start of the cluster still for
+// ever; one that no longer waits for the pod to go, so that the rollout after it sees the old one as ready; and one
+// that fails and is passed over.
+func TestRestartingTheServerEndsAndSaysWhere(t *testing.T) {
+	asked, said, err := restartServer(t, "exit 0")
+	if err != nil {
+		t.Fatalf("%v: %s\n%s", err, said, asked)
+	}
+	deleted := ""
+	for _, line := range strings.Split(strings.TrimSpace(asked), "\n") {
+		if strings.Contains(line, "delete pod server-0") {
+			deleted = line
+		}
+	}
+	if deleted == "" {
+		t.Fatalf("the server is never replaced:\n%s", asked)
+	}
+	if !strings.Contains(deleted, "--timeout=60s") {
+		t.Errorf("the delete waits without a limit: %s", deleted)
+	}
+	if strings.Contains(deleted, "--wait=false") {
+		t.Errorf("nothing waits for the pod to go, so the rollout after it can take the old one for ready: %s", deleted)
+	}
+	if !strings.Contains(asked, "rollout status statefulset/server") {
+		t.Errorf("the new server is never waited for:\n%s", asked)
+	}
+	// A pod of a StatefulSet can stay for a volume that won't let go, or for a node that is gone.
+	asked, said, err = restartServer(t, "case \"$*\" in *'delete pod server-0'*) echo 'error: timed out' >&2; exit 1;; esac")
+	if err == nil {
+		t.Errorf("a delete that failed is passed over:\n%s\n%s", asked, said)
+	}
+	for _, want := range []string{"the pod server-0 didn't go within 60 seconds", "describe pod server-0", "timed out"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("%q is not said:\n%s", want, said)
+		}
+	}
+	if strings.Contains(asked, "rollout status") {
+		t.Errorf("goes on to the rollout of a pod that never went:\n%s", asked)
 	}
 }
 
@@ -567,7 +624,7 @@ func TestAFailedRunKeepsTheLogsAndNoSignIn(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{".state/test/*.out", ".state/test/*.log", ".state/stuck.txt"} {
+	for _, want := range []string{".state/test/*.out", ".state/test/*.log", ".state/stuck.txt", ".state/stuck-up.txt"} {
 		if !slices.Contains(paths, want) {
 			t.Errorf("a failed run keeps %v, wants %s", paths, want)
 		}
@@ -586,6 +643,80 @@ func TestAFailedRunKeepsTheLogsAndNoSignIn(t *testing.T) {
 	for _, p := range paths {
 		if left, ok := strings.CutPrefix(p, "!"); ok && !logs[strings.TrimSuffix(strings.TrimPrefix(left, ".state/test/"), "-*.log")] {
 			t.Errorf("%s is left out, but no run writes such a log", left)
+		}
+	}
+}
+
+// Catches: a step of the end-to-end job that can run past its job, which keeps no output at all, so that none of what
+// the steps with if: failure() wrote reaches anybody; and a start of the cluster without a limit of its own.
+func TestTheLongStepsOfTheEndToEndJobEndBeforeIt(t *testing.T) {
+	var w struct {
+		Jobs map[string]struct {
+			TimeoutMinutes int `json:"timeout-minutes"`
+			Steps          []struct {
+				Run            string
+				TimeoutMinutes int `json:"timeout-minutes"`
+			}
+		}
+	}
+	if err := yaml.Unmarshal([]byte(content(t, "../.github/workflows/test.yaml")), &w); err != nil {
+		t.Fatal(err)
+	}
+	e2e := w.Jobs["e2e"]
+	if e2e.TimeoutMinutes < 1 {
+		t.Fatal("the end-to-end job has no limit")
+	}
+	var limited int
+	for _, s := range e2e.Steps {
+		if !regexp.MustCompile(`\./(local/up|test/e2e)\.sh`).MatchString(s.Run) {
+			continue
+		}
+		limited++
+		if s.TimeoutMinutes < 1 || s.TimeoutMinutes >= e2e.TimeoutMinutes {
+			t.Errorf("the step that starts %q has %v, the job %v", strings.SplitN(s.Run, "\n", 2)[0], s.TimeoutMinutes, e2e.TimeoutMinutes)
+		}
+	}
+	if limited != 2 {
+		t.Errorf("%d steps of the job start a script of the checkout", limited)
+	}
+}
+
+// Catches: a step of up.sh that ends with something else than the code of up.sh, and one that leaves no report of what
+// still runs when the start of the cluster stands still.
+func TestTheStepThatStartsTheClusterEndsWithUp(t *testing.T) {
+	var body string
+	for _, s := range testWorkflow(t).Jobs["e2e"].Steps {
+		if strings.Contains(s.Run, "./local/up.sh") {
+			body = s.Run
+		}
+	}
+	if body == "" {
+		t.Fatal("the end-to-end job starts the cluster in no step")
+	}
+	for _, code := range []int{0, 3} {
+		// The fakes end the wait of up.sh itself: what the step leaves must not depend on how fast the machine is.
+		dir := t.TempDir()
+		write(t, dir+"/local/up.sh", "#!/bin/sh\necho starting the cluster\nfor _ in $(seq 100); do [ -e \"$D/report\" ] && break; /bin/sleep 0.05; done\nexit "+fmt.Sprint(code)+"\n")
+		write(t, dir+"/bin/sleep", "#!/bin/sh\necho \"sleep $*\"\n")
+		write(t, dir+"/bin/ps", "#!/bin/sh\necho \"ps $*\"\n")
+		write(t, dir+"/bin/docker", "#!/bin/sh\necho \"docker $*\"\ncase \"$*\" in\n'ps -q') echo one;;\n'logs --tail 40 one') : > \"$D/report\";;\nesac\n")
+		cmd := exec.Command("bash", "-eo", "pipefail", "-c", body)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "PATH="+dir+"/bin:"+os.Getenv("PATH"), "D="+dir)
+		out, err := cmd.CombinedOutput()
+		got := 0
+		var ended *exec.ExitError
+		if errors.As(err, &ended) {
+			got = ended.ExitCode()
+		} else if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		if got != code {
+			t.Errorf("up.sh ended with %d, the step with %d: %s", code, got, out)
+		}
+		if report := content(t, dir+"/.state/stuck-up.txt"); !strings.Contains(report, "ps -eo") ||
+			!strings.Contains(report, "docker ps -a") || !strings.Contains(report, "== one") {
+			t.Errorf("the report of what stands still:\n%s", report)
 		}
 	}
 }

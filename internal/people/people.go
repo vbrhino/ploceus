@@ -54,7 +54,8 @@ type Directory struct {
 	Standard Limits          // what the values of the chart give every team, as far as it can be used
 	Problems []string        // objects that are passed over, and why
 
-	grants        map[string]string // the entries of admins, also of who isn't approved
+	grants        map[string]string            // the entries of admins, also of who isn't approved
+	data          map[string]map[string]string // of every person, as their object holds it
 	adminsVersion string
 	admins        bool            // the object of the global admins was read
 	unread        map[string]bool // teams with an entry that can't be read
@@ -144,6 +145,10 @@ func (d *Directory) add(o object) {
 			d.Problems = append(d.Problems, fmt.Sprintf("configmap %s in %s: its sessions can't be read; signing in again writes them anew", o.Metadata.Name, Namespace))
 		}
 		d.People[p.Key] = p
+		if d.data == nil {
+			d.data = map[string]map[string]string{}
+		}
+		d.data[p.Key] = o.Data
 	}
 }
 

@@ -10,6 +10,7 @@
 - [Repositories for the server](#repositories-for-the-server)
 - [Deploy from the server](#deploy-from-the-server)
 - [Sleep, wake and delete](#sleep-wake-and-delete)
+- [Back up and put back](#back-up-and-put-back)
 - [Coding agents](#coding-agents)
 - [Settings](#settings)
 
@@ -1256,6 +1257,40 @@ wake: {maxNodes: 5}   # all nodes count, those of the control plane and those th
 - The request is a pod of `ploceus-system`, `node-request`, with the image `registry.k8s.io/pause:3.10`: the nodes have to be able to pull it.
 - It needs the metrics API: without it the queue never finds the cluster full.
 - While a node is asked for, an upgrade may reset the request; the waker asks again. If Helm 4 refuses the upgrade, add `--force-conflicts`.
+
+## Back up and put back
+
+A cluster admin gets what people decided as one plain file:
+
+```bash
+umask 077                                                # only you may read the file
+ploceus backup > ploceus-backup-$(date +%F).yaml
+```
+
+The command only reads, and never a Secret. Like every command it takes a cluster on this machine only. There is no command that puts a file back yet.
+
+The file holds names of people. Keep it away from the cluster that it came from, and let only those change it who may decide who gets in: that is what it says.
+
+In the file:
+
+- `people`: who is approved or blocked, with their roles in teams, for a blocked one those that would count again, and `admin: true` for a global admin. A person is `provider` and `number`; `name` is only to read.
+- `teams`: the [limits](#standard-limits) and the [repositories](#repositories-of-organisations) that were set for each team, not what the values of the chart give.
+- `times`: the [times](#other-times) that were stored, not those of the values.
+- `catalog`: the entries of `ploceus-catalog` as their text.
+- `secrets`: the Secrets that those entries name in `credential`, the names only. Their values are yours to keep.
+- `backup`: when it was made and by which version, and `list`, which tells one list of people from another.
+
+Not in it: values of Secrets, those that the values of the chart name and those of ["Install with the chart"](#install-with-the-chart) included; sessions; what the values of the chart set; the [audit log](#one-address-for-a-team); who waits or was refused, as that ends by itself after 14 days and they can ask again; who decided something and when, which the audit log has; what runs in environments and the data on their volumes.
+
+The last line of a file is `# end of the backup`: one without it is cut off.
+
+What can't be read, or means nothing, or isn't known to this version is never passed over: `backup.missing` in the file and the error output name the object and the key, and the command ends with 1, "the backup is not complete". The file is written all the same. A catalog entry is left out and named there when it can't be read, when it holds an address with a user or password (or one that looks so: a port, and an `@` in the path), when its address has a `?` or `#`, when its `credential` isn't the name of a Secret such as `git-shop`, or when it holds a control character that the file can't keep. Correct what is named and run it again.
+
+Nothing is written, and the command ends with 1, when:
+
+- a read of the cluster fails;
+- an entry of the ConfigMap `admins` in `ploceus-people` can't be read, as it is no JSON: who is a global admin isn't known then. The error names the entry; correct or remove it with `kubectl -n ploceus-people edit configmap admins`;
+- a text that can't be left out holds a character that the file can't keep, such as the number of a person.
 
 ## Coding agents
 

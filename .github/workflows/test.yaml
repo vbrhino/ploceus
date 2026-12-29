@@ -82,7 +82,15 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod}
-      - run: mkdir -p .state/cover && ./local/up.sh
+      - run: | # what still runs after 8 minutes, for a start of the cluster that stands still
+          mkdir -p .state/cover
+          { sleep 480; ps -eo pid,ppid,etime,args --forest; docker ps -a
+            for c in $(docker ps -q); do echo "== $c"; docker logs --tail 40 "$c"; done; } > .state/stuck-up.txt 2>&1 &
+          watcher=$!
+          ./local/up.sh || code=$?
+          kill "$watcher" 2>/dev/null || : # the start is over: from here on the check of the cluster has its own watcher
+          exit ${code:-0}
+        timeout-minutes: 10 # up.sh takes about 2: a step that runs out of time fails, so the steps with if: failure() run
       - run: | # an ignored setting would test one version twice
           docker exec ploceus-k3s kubectl version -o json | jq -e --arg v "$WANT" '"\(.serverVersion.major).\(.serverVersion.minor)" == $v'
         env: {WANT: "${{ matrix.kubernetes }}"}
@@ -104,7 +112,7 @@ jobs:
         # its log holds the code that brings the session. No folder of .state/test: those hold keys of the cluster.
         with:
           name: "e2e-output-${{ matrix.kubernetes }}-${{ matrix.part }}"
-          path: ".state/test/*.out\n.state/test/*.log\n.state/stuck.txt\n!.state/test/login-*.log\n!.state/test/own-login-*.log"
+          path: ".state/test/*.out\n.state/test/*.log\n.state/stuck.txt\n.state/stuck-up.txt\n!.state/test/login-*.log\n!.state/test/own-login-*.log"
           include-hidden-files: true
           retention-days: 7
   upgrade:

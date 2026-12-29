@@ -42,6 +42,15 @@ main() { # bash reads a function as a whole, so the checkout can replace this fi
   # A team with a choice of repositories: an entry that the version before passes over.
   kubectl -n ploceus-people create configmap team-chose --from-literal=catalog='ploceus-upgrade-test, ploceus-upgrade-other/shop' >/dev/null
   kubectl -n ploceus-people label configmap team-chose ploceus.dev/people=team >/dev/null
+  # Somebody who is blocked, and a team with an admin and limits: what people decided, for the snapshot.
+  local alice blocked
+  ./ploceus people add pat --id 1002 --issuer http://login.ploceus.localhost:18088 --yes >/dev/null
+  blocked=$(kubectl -n ploceus-people get configmaps -o json | jq -r '.items[]|select(.data.login=="pat").metadata.name')
+  kubectl -n ploceus-people patch configmap "$blocked" --type=merge -p '{"data":{"state":"blocked"}}' >/dev/null
+  alice=$(kubectl -n ploceus-people get configmaps -o json | jq -r '.items[]|select(.data.login=="alice").metadata.name')
+  kubectl -n ploceus-people create configmap team-kept --from-literal="${alice#person-}={\"role\":\"admin\"}" \
+    --from-literal=limits='{"environments":5}' --from-literal=no-limit=memoryGi >/dev/null
+  kubectl -n ploceus-people label configmap team-kept ploceus.dev/people=team >/dev/null
   ./ploceus sleep -n sleeps
   for _ in $(seq 60); do [ -z "$(kubectl -n sleeps get pods -o name)" ] && break; sleep 1; done
   # A route that isn't there yet is not an interruption by the upgrade.
