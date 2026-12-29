@@ -45,6 +45,10 @@ func sharedInstalled(k kube.Cluster) (map[string][]string, error) {
 	return running, json.Unmarshal([]byte(cm.Data["components"]), &running)
 }
 
+// ErrSharedRecord is a record that can't be read, so what runs centrally is unknown. That isn't the same as nothing
+// installed: whoever asks can tell the two apart.
+var ErrSharedRecord = errors.New("the record of the shared infra can't be read")
+
 // SharedRecord is what "shared install" last wrote down: the version and the components that run centrally. Nothing
 // installed is not an error.
 func SharedRecord(k kube.Cluster) (version string, components []string, err error) {
@@ -58,7 +62,7 @@ func SharedRecord(k kube.Cluster) (version string, components []string, err erro
 	}
 	running := map[string][]string{}
 	if text := cm.Data["components"]; text != "" && json.Unmarshal([]byte(text), &running) != nil {
-		return "", components, errors.New("the record of the shared infra can't be read")
+		return "", components, ErrSharedRecord
 	}
 	return cm.Data["version"], append(components, slices.Sorted(maps.Keys(running))...), nil
 }

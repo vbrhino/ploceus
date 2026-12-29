@@ -1,0 +1,76 @@
+# What people decided in Ploceus. It names people; and who changes it decides who gets in where it is put back.
+# Not in it: values of Secrets, sessions, what the values of the chart set, the audit log, who waits or was refused,
+# variables and data of environments, and whom they are shared with. Environments are only to read: a restore makes none.
+backup:
+  list: 6f0c-list
+  made: "2026-12-29T10:00:00Z"
+  ploceus: v0.4.0
+  version: 1
+catalog:
+  other: |
+    repository: https://git.example/other
+    credential: git-other
+    teams: [all]
+  shop: |
+    repository: https://git.example/shop
+    teams: [blue]
+  twin: |
+    repository: https://git.example/twin
+    credential: git-other
+environments:
+  demo:
+    closed: true
+    deleteAfter: 3d
+    keep: true
+    owner:
+      name: alice
+      number: "1001"
+      provider: https://github.com
+    repositories:
+      shop:
+        commit: 4f1c2d3e4f1c2d3e4f1c2d3e4f1c2d3e4f1c2d3e
+        ref: main
+    sleepAfter: 2h
+    team: blue
+  solo:
+    owner:
+      name: carol
+    repositories:
+      web:
+        commit: 00112233445566778899aabbccddeeff00112233
+people:
+- admin: true
+  name: alice
+  number: "1001"
+  provider: https://github.com
+  state: approved
+  teams:
+    blue: admin
+- name: alice
+  number: "1005"
+  provider: https://github.com
+  state: approved
+- name: bob
+  number: "1002"
+  provider: https://github.com
+  state: blocked
+  teams:
+    blue: member
+secrets:
+- ploceus-builds/git-other
+sharedInfra:
+  version: 1.4.0
+teams:
+  blue:
+    limits:
+      deleteAfter: 3d
+      environments: 5
+      noLimit:
+      - memoryGi
+      sleepAfter: 2h
+    repositories: example, other/shop
+  green: {}
+times:
+  delete-after: 14d
+  sleep-after: 4h
+# end of the backup

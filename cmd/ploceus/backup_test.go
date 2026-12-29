@@ -27,6 +27,7 @@ func backupCluster(t *testing.T, team, policy string) {
 		"*'create -f -'*) cat >/dev/null;;\n" +
 		"*'json namespaces '*) echo '{\"items\":[]}';;\n" +
 		"*'namespace ploceus-people'*) echo '{\"metadata\":{\"uid\":\"6f0c\"}}';;\n" +
+		"*metadata.name=ploceus-repos*) echo '{\"items\":[]}';;\n" +
 		"*'json configmaps '*) cat \"" + dir + "/list\";;\n" +
 		"*ploceus-policy*) " + policy + ";;\n" +
 		"*) echo 'Error from server (NotFound)' >&2; exit 1;; esac\n"

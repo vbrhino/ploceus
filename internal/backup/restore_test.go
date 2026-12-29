@@ -29,6 +29,26 @@ func changed(t *testing.T, old, with string) string {
 	return strings.Replace(text, old, with, 1)
 }
 
+// wholeFile is the file as this version writes it, with environments and the shared infra.
+func wholeFile(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/v1-environments.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// changedIn is the file of this version with one piece replaced.
+func changedIn(t *testing.T, old, with string) string {
+	t.Helper()
+	text := wholeFile(t)
+	if !strings.Contains(text, old) {
+		t.Fatal("not in the file:", old)
+	}
+	return strings.Replace(text, old, with, 1)
+}
+
 // Catches: a file that is cut off and read all the same.
 func TestACutOffFileIsRefused(t *testing.T) {
 	lines := strings.SplitAfter(firstFile(t), "\n")
@@ -261,5 +281,137 @@ func TestNoControlCharacters(t *testing.T) {
 	}
 	if _, _, err := restore(t, cluster{}, text, false, "\x1b[31m"); err == nil || strings.Contains(err.Error(), "\x1b") {
 		t.Errorf("%v", err)
+	}
+}
+
+// Catches: a name of an environment of the file that carries colour or a second line into the output.
+func TestAnOddNameOfAnEnvironmentIsPrintedPlainly(t *testing.T) {
+	text := changedIn(t, "    owner:\n      name: alice\n", "    owner:\n      name: \"al\\e[31mice\\nroot\"\n")
+	out, _, _ := restore(t, cluster{}, text, false)
+	if strings.Contains(out, "\x1b") || strings.Contains(out, "\nroot") || !strings.Contains(out, "demo of al[31mice root") {
+		t.Errorf("%q", out)
+	}
+}
+
+// Catches: a restore that makes an environment of the file, or that says nothing of one that isn't here, or that names
+// one that is.
+func TestAnEnvironmentOfTheFileIsNotHere(t *testing.T) {
+	c := everything()
+	// demo is gone; solo is here.
+	c.environments = []any{env("solo", data{kube.EnvLabel: "true", kube.OwnerLabel: "carol"}, nil)}
+	r := run(t, c, wholeFile(t), true, nil)
+	want := "\nnot here, and not made: their data isn't in the file. Make them again and deploy:\n" +
+		"  demo of alice, number 1001 at https://github.com, team blue: shop at " + shopCommit + " (main)\n"
+	if r.err != nil || !strings.Contains(r.out, want) || strings.Contains(r.out, "solo of carol") {
+		t.Error(r.err, r.out)
+	}
+	if len(r.writes) != 0 || !strings.HasSuffix(r.out, "everything of the file is here, but for what is named above\n") {
+		t.Error(r.writes, r.out)
+	}
+	// Nothing of the file writes a namespace.
+	for _, call := range strings.Split(r.argv, "\n") {
+		if strings.Contains(call, "namespace") && !strings.Contains(call, "get -o json ") {
+			t.Error(call)
+		}
+	}
+}
+
+// Catches: an environment of the file without a team, without repositories, or of a working copy without a commit.
+func TestHowAnEnvironmentThatIsNotHereIsSaid(t *testing.T) {
+	one := func(env string) string {
+		return "backup: {list: 6f0c-list, version: 1}\nenvironments:\n" + env + foot
+	}
+	for name, row := range map[string]struct{ env, says string }{
+		"of nobody the list knows": {"  solo:\n    owner: {name: carol}\n", "  solo of carol: nothing deployed\n"},
+		"of a working copy": {
+			"  solo:\n    owner: {name: carol, number: \"1003\", provider: https://github.com}\n" +
+				"    repositories: {web: {}}\n",
+			"  solo of carol, number 1003 at https://github.com: web from a working copy\n"},
+		"a team and two repositories": {
+			"  solo:\n    owner: {name: carol}\n    team: green\n" +
+				"    repositories: {web: {commit: " + webCommit + "}, shop: {commit: " + shopCommit + ", ref: fix(x)}}\n",
+			"  solo of carol, team green: shop at " + shopCommit + " (fix(x)), web from a working copy of " + webCommit + "\n"},
+	} {
+		r := run(t, cluster{}, one(row.env), false, nil)
+		if !strings.Contains(r.out, "\nnot here, and not made: their data isn't in the file. Make them again and deploy:\n"+row.says) {
+			t.Error(name, r.err, r.out)
+		}
+	}
+}
+
+// Catches: the shared infra of the file that isn't so here, named as one that goes back, or not named at all.
+func TestTheSharedInfra(t *testing.T) {
+	for name, row := range map[string]struct {
+		shared    data
+		old, with string
+		says      string
+	}{
+		"none here":                 {shared: nil, says: "1.4.0 in the file, none here: ploceus shared install --version 1.4.0"},
+		"the same here":             {shared: data{"version": "1.4.0", "components": `{"redis":["redis"]}`}},
+		"another here":              {shared: data{"version": "1.5.0"}, says: "1.4.0 in the file, 1.5.0 here; it stays"},
+		"none can be read":          {shared: data{"version": "1.5.0", "components": "hand-made"}, says: "1.4.0 in the file; the one here can't be read"},
+		"not a version in the file": {old: "  version: 1.4.0\n", with: "  version: \"not a version!\"\n", says: "the version in the file can't be read"},
+	} {
+		c := everything()
+		c.shared = row.shared
+		text := wholeFile(t)
+		if row.old != "" {
+			text = changedIn(t, row.old, row.with)
+		}
+		r := run(t, c, text, true, nil)
+		if row.says == "" {
+			if r.err != nil || strings.Contains(r.out, "\nthe shared infra:\n") || !strings.HasSuffix(r.out, "everything of the file is here\n") {
+				t.Error(name, r.err, r.out)
+			}
+			continue
+		}
+		if r.err != nil || !strings.Contains(r.out, "\nthe shared infra:\n  "+row.says+"\n") ||
+			!strings.HasSuffix(r.out, "everything of the file is here, but for what is named above\n") {
+			t.Error(name, r.err, r.out)
+		}
+	}
+}
+
+// Catches: a file of before environments that is no longer read, and one that asks the cluster about environments it
+// says nothing of.
+func TestTheFileOfVersion1SaysNothingOfEnvironments(t *testing.T) {
+	r := run(t, everything(), firstFile(t), true, nil)
+	if r.err != nil || len(r.writes) != 0 || !strings.HasSuffix(r.out, "everything of the file is here\n") {
+		t.Error(r.err, r.writes, r.out)
+	}
+	for _, part := range []string{"not here, and not made", "the shared infra"} {
+		if strings.Contains(r.out, part) {
+			t.Error(part, r.out)
+		}
+	}
+	for _, call := range strings.Split(r.calls, "\n") {
+		if strings.Contains(call, "namespaces") || strings.Contains(call, "ploceus-repos") || strings.Contains(call, "ploceus-shared") {
+			t.Error(call)
+		}
+	}
+}
+
+// Catches: a field of an environment, its owner, a repository or the shared infra that is passed over in silence, and
+// the rest of the file then read as another one.
+func TestWhatOfAnEnvironmentIsntKnownIsNamed(t *testing.T) {
+	for name, row := range map[string]struct{ old, with, named string }{
+		"an environment": {"    closed: true\n", "    until: x\n    closed: true\n", `environment demo: the field "until"`},
+		"its owner":      {"      name: alice\n", "      until: x\n      name: alice\n", `the owner of environment demo: the field "until"`},
+		"a repository": {
+			"        commit: " + shopCommit + "\n", "        until: x\n        commit: " + shopCommit + "\n",
+			`repository shop of environment demo: the field "until"`},
+		"the shared infra": {"  version: 1.4.0\n", "  until: x\n  version: 1.4.0\n", `sharedInfra: the field "until"`},
+	} {
+		f, err := parse([]byte(changedIn(t, row.old, row.with)))
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if _, unknown := f.putting(true, nil); !strings.Contains(strings.Join(unknown, "; "), row.named) {
+			t.Error(name, unknown)
+		}
+		demo := f.Environments["demo"]
+		if demo.Owner.Name != "alice" || demo.Repositories["shop"].Ref != "main" || f.SharedInfra == nil || f.SharedInfra.Version != "1.4.0" {
+			t.Error(name, demo, f.SharedInfra)
+		}
 	}
 }

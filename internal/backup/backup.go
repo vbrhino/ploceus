@@ -32,19 +32,21 @@ const (
 
 const head = `# What people decided in Ploceus. It names people; and who changes it decides who gets in where it is put back.
 # Not in it: values of Secrets, sessions, what the values of the chart set, the audit log, who waits or was refused,
-# what runs in environments and the data on their volumes.
+# variables and data of environments, and whom they are shared with. Environments are only to read: a restore makes none.
 `
 
 // foot is the last line: YAML that is cut off can still be read, so without it the file is not whole.
 const foot = "# end of the backup\n"
 
 type file struct {
-	Backup  header                     `json:"backup"`
-	Catalog map[string]string          `json:"catalog"`
-	People  []people.KeptPerson        `json:"people"`
-	Secrets []string                   `json:"secrets"`
-	Teams   map[string]people.KeptTeam `json:"teams"`
-	Times   map[string]string          `json:"times"`
+	Backup       header                     `json:"backup"`
+	Catalog      map[string]string          `json:"catalog"`
+	Environments map[string]environment     `json:"environments,omitempty"`
+	People       []people.KeptPerson        `json:"people"`
+	Secrets      []string                   `json:"secrets"`
+	SharedInfra  *sharedInfra               `json:"sharedInfra,omitempty"`
+	Teams        map[string]people.KeptTeam `json:"teams"`
+	Times        map[string]string          `json:"times"`
 }
 
 type header struct {
@@ -84,6 +86,14 @@ func Make(k kube.Cluster, build string) (text []byte, missing []string, err erro
 	}
 	f.Backup.Missing = append(f.Backup.Missing, lost...)
 	if f.Times, lost, err = readTimes(k); err != nil {
+		return nil, nil, err
+	}
+	f.Backup.Missing = append(f.Backup.Missing, lost...)
+	if f.Environments, lost, err = readEnvironments(k, d); err != nil {
+		return nil, nil, err
+	}
+	f.Backup.Missing = append(f.Backup.Missing, lost...)
+	if f.SharedInfra, lost, err = readShared(k); err != nil {
 		return nil, nil, err
 	}
 	f.Backup.Missing = append(f.Backup.Missing, lost...)

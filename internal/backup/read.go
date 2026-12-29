@@ -23,8 +23,14 @@ const mostBytes = 8 << 20
 // The fields that this version knows, at each level. Any other one is named, and never read as one of these, as the
 // reader of JSON would by another case.
 var (
-	topFields    = []string{"backup", "catalog", "people", "secrets", "teams", "times"}
+	topFields = []string{
+		"backup", "catalog", "environments", "people", "secrets", "sharedInfra", "teams", "times",
+	}
 	headFields   = []string{"list", "made", "ploceus", "version", "missing"}
+	envFields    = []string{"closed", "deleteAfter", "keep", "owner", "repositories", "sleepAfter", "team"}
+	ownerFields  = []string{"name", "number", "provider"}
+	repoFields   = []string{"commit", "ref"}
+	sharedFields = []string{"version"}
 	personFields = []string{"admin", "name", "number", "provider", "state", "teams"}
 	teamFields   = []string{"limits", "repositories"}
 	limitFields  = []string{"environments", "memoryGi", "sleepAfter", "deleteAfter", "noLimit"}
@@ -128,6 +134,21 @@ func (f *backupFile) strip(all map[string]any) {
 			f.doubtTeams[name] = true
 		}
 	}
+	// Of an environment nothing is written, so an unknown field there is only named.
+	envs, _ := all["environments"].(map[string]any)
+	for _, name := range slices.Sorted(maps.Keys(envs)) {
+		m, _ := envs[name].(map[string]any)
+		only("environment "+name, m, envFields)
+		o, _ := m["owner"].(map[string]any)
+		only("the owner of environment "+name, o, ownerFields)
+		repos, _ := m["repositories"].(map[string]any)
+		for _, repo := range slices.Sorted(maps.Keys(repos)) {
+			r, _ := repos[repo].(map[string]any)
+			only("repository "+repo+" of environment "+name, r, repoFields)
+		}
+	}
+	shared, _ := all["sharedInfra"].(map[string]any)
+	only("sharedInfra", shared, sharedFields)
 }
 
 // check refuses the whole file for what would make somebody else of a person, or a team something else.

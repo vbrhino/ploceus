@@ -3,6 +3,7 @@ package backup
 import (
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,7 +18,7 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(kubetest.Run(m)) }
 
-var update = flag.Bool("update", false, "write testdata/v1.yaml")
+var update = flag.Bool("update", false, "write testdata/v1-environments.yaml")
 
 type data = map[string]string
 
@@ -25,8 +26,10 @@ type data = map[string]string
 type cluster struct {
 	people                    []any // the ConfigMaps of ploceus-people
 	catalog, policy, defaults data  // nil: there is no such ConfigMap
+	shared                    data  // the record of the shared infra, in ploceus-shared
 	noUID                     bool
 	environments              []any // the namespaces of the environments
+	repos                     []any // the ConfigMap ploceus-repos of every namespace
 	activity                  []any
 	secrets                   []string
 	conflict                  string // a patch of this ConfigMap meets another version
@@ -54,7 +57,38 @@ func role(name string) string {
 	return `{"role":"` + name + `","by":"BYMARK","at":"2026-01-02T00:00:00Z"}`
 }
 
+// env is an environment as the cluster has it, with these labels and notes of its own.
+func env(name string, labels, notes data) any {
+	m := map[string]any{"name": name, "resourceVersion": "7", "labels": labels}
+	if notes != nil {
+		m["annotations"] = notes
+	}
+	return map[string]any{"metadata": m}
+}
+
+// record is the ConfigMap ploceus-repos of one environment, with these records of repositories.
+func record(ns string, of map[string]string) any {
+	return map[string]any{"metadata": map[string]any{"name": kube.ReposState, "namespace": ns}, "data": of}
+}
+
+const (
+	shopCommit = "4f1c2d3e4f1c2d3e4f1c2d3e4f1c2d3e4f1c2d3e"
+	webCommit  = "00112233445566778899aabbccddeeff00112233"
+	fullRecord = `{"commit":"` + shopCommit + `","ref":"main","at":"2026-12-01T00:00:00Z","created":"2026-01-01T00:00:00Z",` +
+		`"manifest":"MANIFESTMARK","resources":["deployment.apps/web"],"builds":{"a":{"source":"SOURCEMARK","digest":"DIGESTMARK"}}}`
+	copyRecord = `{"commit":"` + webCommit + `","ref":"","at":"2026-12-01T00:00:00Z","created":"2026-01-01T00:00:00Z",` +
+		`"manifest":"MANIFESTMARK","resources":["service/web"]}`
+)
+
+const webRecordOfMain = `{"commit":"` + webCommit + `","ref":"main"}`
+
 const grant = `{"by":"BYMARK","at":"2026-01-02T00:00:00Z"}`
+
+// demoEnv is the environment of the whole file, with these times of its own.
+func demoEnv(notes data) any {
+	return env("demo", data{kube.EnvLabel: "true", kube.TeamLabel: "blue", kube.OwnerLabel: "alice",
+		kube.PersonLabel: key("1001"), kube.KeepLabel: "true", kube.ClosedLabel: "true"}, notes)
+}
 
 // everything is a cluster with every key that this version writes, one of each state, and values of the chart.
 func everything() cluster {
@@ -80,6 +114,13 @@ func everything() cluster {
 		},
 		policy:   data{"sleep-after": "4h", "delete-after": "14d"},
 		defaults: data{"sleep-after": "1h", "warning": "1d", "team-environments": "9", "team-memory-gi": "7", "team-sleep-after": "90m"},
+		shared:   data{"version": "1.4.0", "components": `{"redis":["redis"]}`},
+		environments: []any{
+			demoEnv(data{kube.SleepAnnotation: "2h", kube.DeleteAnnotation: "3d"}),
+			// One of nobody that the list knows, with a deploy of a working copy.
+			env("solo", data{kube.EnvLabel: "true", kube.OwnerLabel: "carol"}, nil),
+		},
+		repos: []any{record("demo", data{"shop": fullRecord}), record("solo", data{"web": copyRecord})},
 	}
 }
 
@@ -98,12 +139,13 @@ func fake(t *testing.T, c cluster, failing string) (calls func() string) {
 	}
 	write("people", map[string]any{"items": c.people})
 	write("namespaces", map[string]any{"items": append([]any{}, c.environments...)})
+	write("repos", map[string]any{"items": append([]any{}, c.repos...)})
 	meta := data{"name": people.Namespace, "uid": "6f0c-list"}
 	if c.noUID {
 		delete(meta, "uid")
 	}
 	write("namespace", map[string]any{"metadata": meta})
-	for name, d := range map[string]data{"ploceus-catalog": c.catalog, "ploceus-policy": c.policy, "ploceus-defaults": c.defaults} {
+	for name, d := range map[string]data{"ploceus-catalog": c.catalog, "ploceus-policy": c.policy, "ploceus-defaults": c.defaults, "ploceus-shared": c.shared} {
 		if d != nil {
 			write(name, map[string]any{"metadata": data{"resourceVersion": "41"}, "data": d})
 		}
@@ -140,6 +182,7 @@ esac
   *"create -f -"*) cat >created;;
   *" patch configmap "*) ;;
   *" delete --raw "*) echo "Error from server (NotFound)" >&2; exit 1;;
+  *metadata.name=ploceus-repos*) cat repos;;
   *metadata.name=ploceus-activity*) cat activity;;
   *" get secrets "*) cat secrets;;
   *"json configmaps "*) cat people;;
@@ -182,11 +225,11 @@ func TestTheWholeFile(t *testing.T) {
 		t.Error(missing)
 	}
 	if *update {
-		if err := os.WriteFile("testdata/v1.yaml", []byte(text), 0o600); err != nil {
+		if err := os.WriteFile("testdata/v1-environments.yaml", []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want, err := os.ReadFile("testdata/v1.yaml")
+	want, err := os.ReadFile("testdata/v1-environments.yaml")
 	if err != nil || text != string(want) {
 		t.Error(err, text)
 	}
@@ -449,9 +492,179 @@ func TestNothingDecided(t *testing.T) {
 	}
 }
 
+// Catches: an environment that is going away in the file, which asks for one that nobody wants; and the record of a
+// namespace that is no environment of Ploceus.
+func TestAnEnvironmentThatIsGoingIsNotInIt(t *testing.T) {
+	c := everything()
+	c.environments = append(c.environments, map[string]any{"metadata": map[string]any{"name": "going",
+		"labels": data{kube.EnvLabel: "true", kube.OwnerLabel: "eve"}, "deletionTimestamp": "2026-12-28T10:00:00Z"}})
+	c.repos = append(c.repos, record("going", data{"shop": fullRecord}), record("elsewhere", data{"shop": fullRecord}))
+	text, missing := made(t, c)
+	f := read(t, text)
+	if len(missing) != 0 || len(f.Environments) != 2 {
+		t.Error(missing, f.Environments)
+	}
+	if _, is := f.Environments["going"]; is {
+		t.Error(f.Environments)
+	}
+}
+
+// Catches: a manifest, resources, an image, a time or an odd ref of a record in the file or on stderr.
+func TestNothingOfARecordIsInIt(t *testing.T) {
+	c := everything()
+	c.environments = append(c.environments, env("odd", data{kube.EnvLabel: "true", kube.OwnerLabel: "fay"}, nil))
+	c.repos = append(c.repos, record("odd", data{
+		"in": `{"commit":"` + shopCommit + `","ref":"main","at":"ATMARK","created":"CREATEDMARK","manifest":"MANIFESTMARK",` +
+			`"resources":["RESOURCEMARK"],"builds":{"a":{"source":"SOURCEMARK","digest":"DIGESTMARK"}}}`,
+		// What a person of the environment wrote there: none of it is trusted.
+		"ref": `{"commit":"` + shopCommit + `","ref":"REFMARK \u001b[31m"}`,
+		"key": `{"commit":"COMMITMARK","ref":""}`,
+	}))
+	text, missing := made(t, c)
+	all := text + "\n" + strings.Join(missing, "\n")
+	for _, mark := range []string{"ATMARK", "CREATEDMARK", "MANIFESTMARK", "RESOURCEMARK", "SOURCEMARK", "DIGESTMARK", "REFMARK", "COMMITMARK"} {
+		if strings.Contains(all, mark) {
+			t.Error(mark, all)
+		}
+	}
+	if strings.Contains(all, "\x1b") {
+		t.Error(all)
+	}
+	odd := read(t, text).Environments["odd"].Repositories
+	if len(odd) != 1 || odd["in"] != (deployed{Commit: shopCommit, Ref: "main"}) {
+		t.Error(odd)
+	}
+	if len(missing) != 2 || !strings.Contains(missing[0], `environment odd: the record of repository "key" can't be read`) ||
+		!strings.Contains(missing[1], `environment odd: the record of repository "ref" can't be read`) {
+		t.Error(missing)
+	}
+}
+
+// Catches: one record or one time that can't be read taking the whole file away, or going by without a word.
+func TestABadRecordCostsOnlyItself(t *testing.T) {
+	const good = `{"commit":"` + webCommit + `","ref":"feature/x"}`
+	for name, row := range map[string]struct {
+		repos, notes data
+		says, mark   string
+		left         int
+	}{
+		"no JSON": {repos: data{"shop": "{", "web": good}, says: `the record of repository "shop" can't be read`, left: 1},
+		"a name that isn't one": {
+			repos: data{"Shop!": `{"commit":"` + shopCommit + `"}`, "web": good},
+			says:  `the record of repository "Shop!" can't be read`, left: 1},
+		"a commit that isn't one": {
+			repos: data{"shop": `{"commit":"DEADBEEFMARK"}`, "web": good},
+			says:  `the record of repository "shop" can't be read`, mark: "DEADBEEFMARK", left: 1},
+		"a ref with a newline": {
+			repos: data{"shop": `{"commit":"` + shopCommit + `","ref":"main\nREFMARK"}`, "web": good},
+			says:  `the record of repository "shop" can't be read`, mark: "REFMARK", left: 1},
+		"an address with a password as ref": {
+			repos: data{"shop": `{"commit":"` + shopCommit + `","ref":"https://user:TOKENMARK@git.example.com/x"}`, "web": good},
+			says:  `the record of repository "shop" can't be read`, mark: "TOKENMARK", left: 1},
+		"a ref that is too long": {
+			repos: data{"shop": `{"commit":"` + shopCommit + `","ref":"LONGMARK` + strings.Repeat("a", 193) + `"}`, "web": good},
+			says:  `the record of repository "shop" can't be read`, mark: "LONGMARK", left: 1},
+		"a ref that the file can't keep": {
+			repos: data{"shop": `{"commit":"` + shopCommit + `","ref":"KEPTMARK\ufffe"}`, "web": good},
+			says:  `the record of repository "shop" can't be read`, mark: "KEPTMARK", left: 1},
+		"a time of its own": {
+			repos: data{"shop": fullRecord, "web": good},
+			notes: data{kube.SleepAnnotation: "3 hours", kube.DeleteAnnotation: "3d"},
+			says:  "environment demo: its own sleep-after can't be read", mark: "3 hours", left: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := everything()
+			c.repos = []any{record("demo", row.repos), record("solo", data{"web": copyRecord})}
+			if row.notes != nil {
+				c.environments = []any{demoEnv(row.notes), env("solo", data{kube.EnvLabel: "true", kube.OwnerLabel: "carol"}, nil)}
+			}
+			text, missing := made(t, c)
+			if len(missing) != 1 || !strings.Contains(missing[0], row.says) || !strings.HasPrefix(missing[0], "environment demo: ") {
+				t.Fatal(missing)
+			}
+			if row.mark != "" && strings.Contains(text+missing[0], row.mark) {
+				t.Error(row.mark, text, missing)
+			}
+			demo := read(t, text).Environments["demo"]
+			if len(demo.Repositories) != row.left || demo.Repositories["web"].Ref != "feature/x" {
+				t.Error(demo.Repositories)
+			}
+			if row.notes != nil && (demo.SleepAfter != "" || demo.DeleteAfter != "3d") {
+				t.Error(demo)
+			}
+		})
+	}
+}
+
+// Catches: a ref as it was typed to deploy taken for one that means nothing, and its commit lost with it.
+func TestARefAsItWasTyped(t *testing.T) {
+	c := everything()
+	c.repos = []any{record("demo", data{
+		"shop": `{"commit":"` + shopCommit + `","ref":"HEAD~1"}`,
+		"web":  `{"commit":"` + webCommit + `","ref":"main^"}`,
+	})}
+	text, missing := made(t, c)
+	got := read(t, text).Environments["demo"].Repositories
+	if len(missing) != 0 || got["shop"] != (deployed{Commit: shopCommit, Ref: "HEAD~1"}) ||
+		got["web"] != (deployed{Commit: webCommit, Ref: "main^"}) {
+		t.Error(missing, got)
+	}
+}
+
+// Catches: who can write the records of a few environments making a file that is too large to put back.
+func TestManyRecordsDontMakeAFileThatCantBeRead(t *testing.T) {
+	c := everything()
+	many := data{}
+	for i := range 40000 {
+		many[fmt.Sprintf("r%d", i)] = ""
+	}
+	bad := data{"web": webRecordOfMain}
+	for i := range 8 {
+		bad[fmt.Sprintf("bad%d", i)] = ""
+	}
+	c.repos = []any{record("demo", bad)}
+	for _, name := range []string{"one", "two", "three"} {
+		c.environments = append(c.environments, env(name, data{kube.EnvLabel: "true", kube.OwnerLabel: "fay"}, nil))
+		c.repos = append(c.repos, record(name, many))
+	}
+	text, missing := made(t, c)
+	if _, err := parse([]byte(text)); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(missing, "\n")
+	// Of demo five by name and the rest as a number; of each of the others one line.
+	if len(missing) != 9 || !strings.Contains(all, `"bad4"`) || strings.Contains(all, `"bad5"`) ||
+		!strings.Contains(all, "environment demo: and 3 more records can't be read") ||
+		!strings.Contains(all, "environment two: it has more than 200 records of repositories, and none is in the file") {
+		t.Error(len(missing), all[:min(len(all), 2000)])
+	}
+	if got := read(t, text).Environments; len(got["demo"].Repositories) != 1 || len(got["two"].Repositories) != 0 {
+		t.Error(got["demo"], len(got["two"].Repositories))
+	}
+}
+
+// Catches: a text of a label that the file can't keep, which would refuse the whole file.
+func TestALabelThatTheFileCantKeep(t *testing.T) {
+	c := everything()
+	c.environments = append(c.environments, env("odd", data{kube.EnvLabel: "true", kube.OwnerLabel: "ev\u0085e", kube.TeamLabel: "bl\u007fue"}, nil))
+	text, missing := made(t, c)
+	f := read(t, text)
+	odd := f.Environments["odd"]
+	if len(missing) != 2 || !strings.Contains(missing[0], "environment odd: the name of its owner") ||
+		!strings.Contains(missing[1], "environment odd: the name of its team") || odd.Owner.Name != "" || odd.Team != "" {
+		t.Error(missing, odd)
+	}
+	if strings.Contains(text, "\u0085") || strings.Contains(text, "\u007f") {
+		t.Error(text)
+	}
+}
+
 // Catches: a file of an installation that isn't there, or half of one when a read fails.
 func TestAFailedReadGivesNoFile(t *testing.T) {
-	for _, call := range []string{"namespace ploceus-people", "configmaps -l", "configmap ploceus-catalog", "configmap ploceus-policy", "configmap ploceus-defaults"} {
+	for _, call := range []string{
+		"namespace ploceus-people", "configmaps -l", "configmap ploceus-catalog", "configmap ploceus-policy", "configmap ploceus-defaults",
+		"namespaces -l", "metadata.name=ploceus-repos", "configmap ploceus-shared",
+	} {
 		c := everything()
 		t.Run(call, func(t *testing.T) {
 			fake(t, c, call)
@@ -460,5 +673,33 @@ func TestAFailedReadGivesNoFile(t *testing.T) {
 				t.Error(err, string(text))
 			}
 		})
+	}
+}
+
+// Catches: a record of the shared infra that can't be read, or a version that means nothing, written as a version.
+func TestTheVersionOfTheSharedInfra(t *testing.T) {
+	for name, shared := range map[string]data{
+		"it can't be read":  {"version": "1.4.0", "components": "hand-made"},
+		"it means nothing":  {"version": "not a version!"},
+		"nothing installed": nil,
+	} {
+		c := everything()
+		c.shared = shared
+		text, missing := made(t, c)
+		if f := read(t, text); f.SharedInfra != nil {
+			t.Error(name, f.SharedInfra)
+		}
+		if name == "nothing installed" {
+			if len(missing) != 0 {
+				t.Error(name, missing)
+			}
+			continue
+		}
+		if len(missing) != 1 || missing[0] != "the version of the shared infra can't be read" {
+			t.Error(name, missing)
+		}
+		if strings.Contains(text, "sharedInfra") || strings.Contains(text, "not a version") {
+			t.Error(name, text)
+		}
 	}
 }
