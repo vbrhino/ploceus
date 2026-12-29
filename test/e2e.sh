@@ -26,7 +26,7 @@ people people     47 turn
 people flood       1 alone
 people backup     13 alone
 people teams      38 turn
-server operate    51 turn
+server operate    53 turn
 rights rights     20 turn
 rights leaving    12 turn
 server giving     3  turn
@@ -2089,6 +2089,14 @@ Y
   post '{"action":"restart","workload":"not-there"}' >/dev/null
   is "one that failed is there too, without the reason" "$(audited | grep -c 'restart.*not-there  *-  *failed$')" 1
   is "a developer of an environment can't read the log" "$(as ".state/$ns.yaml" get configmap/ploceus-audit-0 -n ploceus-system)" no
+
+  # Catches: a rule over both groups, which would let the server read every pod, or one that is missing.
+  server_may() { kubectl auth can-i "$@" --as=system:serviceaccount:ploceus-system:server 2>/dev/null; }
+  is "the server lists nodes and the use of nodes and pods, and reads no other pod and nothing through a node" \
+    "$(server_may list nodes) $(server_may list nodes.metrics.k8s.io) $(server_may list pods.metrics.k8s.io) $(server_may list pods -A) $(server_may get nodes --subresource=proxy)" "yes yes yes no no"
+  # The metrics come some time after the pod, and an answer is kept a while.
+  until_is "a global admin reads what an environment that runs uses of the cluster" \
+    "got $base/api/cluster | jq -r '.groups[]|select(.kind==\"environments\").items[]|select(.environment==\"$ns\")|.used|.cpuMilli+.memoryBytes > 0'" true 180
 
   local made=made-$G-$R env='"ploceus.dev/env":"true"' psa='"pod-security.kubernetes.io/enforce":"baseline"'
   # Outside $(...): bash 3.2 would brace-expand them.

@@ -61,6 +61,11 @@ environments: {}
 # old name is free for anybody.
 catalog: {organisations: []}
 
+# What global admins read about who uses the cluster. groups: at most 10 names for namespaces that are no environment,
+# each with 1 to 20 of them, such as [{name: Runners, namespaces: [runners]}]; what is in none counts as other.
+# dashboard: an http or https address of a dashboard of your own, that the answer names; the server never asks it.
+clusterPage: {groups: [], dashboard: ""}
+
 # How people sign in; without it the server answers nobody. clientID of a GitHub App, address of the page as the browser
 # has it, whose host is not the domain or a parent of it and below the domain has no dash (ui.<domain>), over http only a loopback host or a name on .localhost, organisations to restrict it to; authorize, token and api for something else than github.com; insecure
 # allows http, for a cluster of your own. issuer is the address of an OpenID Connect provider instead of GitHub, as it

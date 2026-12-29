@@ -671,6 +671,30 @@ What is of the server itself stands on pages of their own: under the name, "Admi
 - Only who is in the list counts: approved, and of the provider that signs in now.
 - Both are in the [audit log](#one-address-for-a-team).
 
+### What uses the cluster
+
+A global admin can ask the server what uses the cluster: [`GET /api/cluster`](api.md). No page shows it. CPU is in thousandths of a core and memory in bytes; what isn't known is left out, never 0, and `problems` says why.
+
+- **Nodes**, all of them: what pods can get of each, its use, whether it is ready or cordoned, and whether it is short of disk, memory or process IDs. `total` adds them up; its `used` is that of the measured nodes only, beside `usedOf`, what pods can get of those.
+- **Groups**, each pod in the first that fits: `environments` (with owner, team and the size that its volumes ask for), `builds` (the Jobs that run, and the builder), your named groups, and `other`. The largest item comes first. When every node is measured, `other` is all the use of the nodes that the groups before it don't account for, such as that of the system.
+- **Use** needs metrics in the cluster (the `metrics.k8s.io` API). Without them the answer has the nodes, environments, builds and volumes, and no use.
+
+The answer is kept for 10 seconds, the volumes for a minute. A part that takes longer than 15 seconds, or volumes that take longer than 8, is left out.
+
+Two values of the chart add to it:
+
+```yaml
+clusterPage:
+  groups:                          # at most 10, each with 1 to 20 namespaces that are no environment
+    - {name: Runners, namespaces: [runners]}
+    - {name: Monitoring, namespaces: [metrics, logs]}
+  dashboard: https://dashboard.example/cluster   # http or https, without a user; the answer names it, the server never asks it
+```
+
+A name or namespace that stands twice is refused.
+
+Not shown: how much of a disk is really used, which jobs run in a named group, and volumes outside environments.
+
 ### Teams
 
 A team is a list of people with a role each: `member` or `admin`. A person can be in several. A role in a team is what it takes to make an [environment](#environments-of-a-person-and-a-team) in it, and to see the environments of that team.
@@ -792,6 +816,7 @@ On the server, in an environment of a person and a team:
 | Never sleep or delete it, undo that, and say when it sleeps and is deleted | no | no | no | yes, within [the limits](#limits-on-time) | nobody |
 | [Give it](#give-an-environment-to-somebody) to somebody | no | no | no | no | nobody |
 | [Choose the repositories](#the-choice-of-a-team) of the team | no | no | no | yes | nobody |
+| Read [what uses the cluster](#what-uses-the-cluster), of everybody: a global admin only | no | no | no | no | nobody |
 
 - The owner is the person on its label, and only while they have a role in its team.
 - Somebody without a role in the team sees nothing of it: the page and the API answer as for one that isn't there.

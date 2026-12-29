@@ -45,6 +45,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `GET /api/shared` |  |  | [SharedInfra](#sharedinfra) | global admin | The shared infra: the version that is installed, and its components |
 | `POST /api/shared` | `install` | body `version` (may be left out) | [Started](#started) | changes, global admin | Install or upgrade the shared infra in a Job, one at a time; the chart and its values are those of the settings. Answers with the job |
 | `POST /api/shared` | `cancel` | body `job`, `uid` (may be left out) | [sharedCancelled](#sharedcancelled) | changes, global admin | Stop the install of the shared infra: before Helm nothing changes, while Helm works it finishes |
+| `GET /api/cluster` |  |  | [ClusterUse](#clusteruse) | global admin | What uses the cluster: its nodes, and the CPU, memory and volumes of environments, builds and the rest |
 | `GET /api/catalog` |  |  | list of [Item](#item) | each | Repositories that can be deployed |
 | `GET /api/catalog/organisations` |  |  | list of [Organisation](#organisation) | each | The organisations whose public repositories are in the catalog, and when they were read |
 | `GET /api/environments` |  |  | list of [Listed](#listed) | each | The environments that you may see |
@@ -237,6 +238,18 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | Field | Type | |
 |---|---|---|
 
+### ClusterUse
+
+| Field | Type | |
+|---|---|---|
+| `at` | string | when it was read |
+| `metrics` | string | absent: the cluster has none; failed: a question about them got no answer or was refused; one of ok, absent, failed |
+| `problems` | list of string | what is missing |
+| `total` | [ClusterTotal](#clustertotal) | may be left out; left out when the nodes can't be read |
+| `nodes` | list of [ClusterNode](#clusternode) | may be left out; left out when the nodes can't be read |
+| `groups` | list of [ClusterGroup](#clustergroup) | environments, builds, the named groups of the values of the chart, other |
+| `dashboard` | string | may be left out; the link of the values of the chart |
+
 ### Item
 
 | Field | Type | |
@@ -395,6 +408,38 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `at` | string |  |
 | `anyway` | boolean | by then the present policy deletes it too |
 
+### ClusterTotal
+
+| Field | Type | |
+|---|---|---|
+| `capacity` | [ClusterAmount](#clusteramount) | what pods can get of all nodes |
+| `used` | [ClusterAmount](#clusteramount) | may be left out; the use of the measured nodes |
+| `usedOf` | [ClusterAmount](#clusteramount) | may be left out; what pods can get of the measured nodes |
+| `unmeasured` | integer | how many nodes have no measurement |
+
+### ClusterNode
+
+| Field | Type | |
+|---|---|---|
+| `name` | string |  |
+| `ready` | boolean |  |
+| `cordoned` | boolean |  |
+| `pressure` | list of string | of disk, memory and pid, those it is short of |
+| `cpuMilli` | integer |  |
+| `memoryBytes` | integer |  |
+| `used` | [ClusterAmount](#clusteramount) | may be left out; left out when not measured |
+
+### ClusterGroup
+
+| Field | Type | |
+|---|---|---|
+| `kind` | string | environments, builds, group or other; later ones may be added |
+| `name` | string | may be left out; of a group |
+| `pods` | integer | may be left out; left out when the use of pods isn't known |
+| `used` | [ClusterAmount](#clusteramount) | may be left out; left out when the use of pods isn't known |
+| `items` | list of [ClusterItem](#clusteritem) | may be left out; of environments and builds |
+| `builder` | [ClusterAmount](#clusteramount) | may be left out; of builds: the builder; left out when not measured |
+
 ### Times
 
 | Field | Type | |
@@ -482,6 +527,28 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `on` | boolean |  |
 | `here` | boolean |  |
 | `ports` | map of integer |  |
+
+### ClusterAmount
+
+| Field | Type | |
+|---|---|---|
+| `cpuMilli` | integer |  |
+| `memoryBytes` | integer |  |
+
+### ClusterItem
+
+| Field | Type | |
+|---|---|---|
+| `environment` | string | may be left out |
+| `owner` | string | may be left out; of an environment |
+| `team` | string | may be left out; of an environment |
+| `volumeBytes` | integer | may be left out; of an environment: the size its volumes ask for; left out when unread |
+| `job` | string | may be left out; of a build |
+| `what` | string | may be left out; of a build: deploy, destroy or shared |
+| `repo` | string | may be left out; of a build |
+| `by` | string | may be left out; of a build: who asked for it |
+| `pods` | integer | may be left out; left out when unknown |
+| `used` | [ClusterAmount](#clusteramount) | may be left out; left out when unknown |
 
 ### OwnTimes
 

@@ -140,6 +140,9 @@ rules:
   - {apiGroups: [networking.k8s.io], resources: [networkpolicies], resourceNames: [ploceus-machine], verbs: [list]}
   # announced deletions, asked by name
   - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-activity], verbs: [get, list]}
+  # what uses the cluster, for global admins. Never one rule over both groups: that would read every pod
+  - {apiGroups: [""], resources: [nodes], verbs: [list]}
+  - {apiGroups: [metrics.k8s.io], resources: [nodes, pods], verbs: [list]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

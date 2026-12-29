@@ -404,6 +404,8 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"ploceus-server-environment: |pods,events,persistentvolumeclaims||get,list",
 		"ploceus-server-environment: |pods/log||get",
 		"ploceus-server: |configmaps|ploceus-activity|get,list",
+		"ploceus-server: |nodes||list",
+		"ploceus-server: metrics.k8s.io|nodes,pods||list",
 		"ploceus-server: |namespaces||get,list,create,patch,delete",
 		"ploceus-server: |resourcequotas|ceiling|list",
 		"ploceus-server: networking.k8s.io|networkpolicies|ploceus-machine|list",

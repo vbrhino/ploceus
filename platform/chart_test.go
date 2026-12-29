@@ -235,6 +235,28 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"a delete without a sleep":   {[]string{"--set", "teamLimits.deleteAfter=14d"}, `sleepAfter`},
 		"a delete and an empty one":  {[]string{"--set", "teamLimits.sleepAfter=,teamLimits.deleteAfter=14d"}, `teamLimits[./]sleepAfter`},
 		"an unknown limit":           {[]string{"--set", "teamLimits.cpu=1"}, `teamLimits\b.*\bcpu\b`},
+		// What the server would pass over, or would file twice.
+		"a link that is a script":       {[]string{"--set-json", `clusterPage.dashboard="javascript:alert(1)"`}, `clusterPage[./]dashboard`},
+		"a link with a user":            {[]string{"--set-json", `clusterPage.dashboard="https://user@example.com"`}, `clusterPage[./]dashboard`},
+		"a link without a host":         {[]string{"--set-json", `clusterPage.dashboard="https:///d"`}, `clusterPage[./]dashboard`},
+		"a link with only a port":       {[]string{"--set-json", `clusterPage.dashboard="https://:443/"`}, `clusterPage[./]dashboard`},
+		"a link with a line break":      {[]string{"--set-json", `clusterPage.dashboard="https://example.com/a\nb"`}, `clusterPage[./]dashboard`},
+		"a link with a space":           {[]string{"--set-json", `clusterPage.dashboard="https://example.com/a b"`}, `clusterPage[./]dashboard`},
+		"a link with a backslash":       {[]string{"--set-json", `clusterPage.dashboard="https://example.com\\@other.example"`}, `clusterPage[./]dashboard`},
+		"a link of 501 characters":      {[]string{"--set", "clusterPage.dashboard=https://example.com/" + strings.Repeat("a", 481)}, `clusterPage[./]dashboard`},
+		"a group without a name":        {[]string{"--set-json", `clusterPage.groups=[{"namespaces":["a"]}]`}, `clusterPage[./]groups[./]0`},
+		"a group with an empty name":    {[]string{"--set-json", `clusterPage.groups=[{"name":"","namespaces":["a"]}]`}, `groups[./]0[./]name`},
+		"a group name of two lines":     {[]string{"--set-json", `clusterPage.groups=[{"name":"a\nb","namespaces":["a"]}]`}, `groups[./]0[./]name`},
+		"a group name of 41":            {[]string{"--set-json", `clusterPage.groups=[{"name":"` + strings.Repeat("a", 41) + `","namespaces":["a"]}]`}, `groups[./]0[./]name`},
+		"a group without namespaces":    {[]string{"--set-json", `clusterPage.groups=[{"name":"a","namespaces":[]}]`}, `groups[./]0[./]namespaces`},
+		"a namespace that is none":      {[]string{"--set-json", `clusterPage.groups=[{"name":"a","namespaces":["A,b"]}]`}, `namespaces[./]0`},
+		"21 namespaces in a group":      {[]string{"--set-json", `clusterPage.groups=[{"name":"a","namespaces":[` + numbered(21, `"n%d"`) + `]}]`}, `groups[./]0[./]namespaces`},
+		"11 groups":                     {[]string{"--set-json", `clusterPage.groups=[` + numbered(11, `{"name":"g%[1]d","namespaces":["n%[1]d"]}`) + `]`}, `clusterPage[./]groups`},
+		"a group name twice":            {[]string{"--set-json", `clusterPage.groups=[{"name":"a","namespaces":["b"]},{"name":"a","namespaces":["c"]}]`}, `name "a" twice`},
+		"a namespace in two groups":     {[]string{"--set-json", `clusterPage.groups=[{"name":"a","namespaces":["b"]},{"name":"c","namespaces":["b"]}]`}, `namespace "b" twice`},
+		"a namespace twice in a group":  {[]string{"--set-json", `clusterPage.groups=[{"name":"a","namespaces":["b","b"]}]`}, `namespace "b" twice`},
+		"an unknown setting of a group": {[]string{"--set-json", `clusterPage.groups=[{"name":"a","namespaces":["b"],"labels":1}]`}, `\blabels\b`},
+		"an unknown setting of it":      {[]string{"--set", "clusterPage.metrics=x"}, `clusterPage\b.*\bmetrics\b`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := helm(t, c.flags...)
@@ -279,6 +301,39 @@ func TestWhatWorksIsLetThrough(t *testing.T) {
 	}
 }
 
+// numbered are that many of a text with a number in it, with commas.
+func numbered(n int, text string) string {
+	all := make([]string, n)
+	for i := range all {
+		all[i] = fmt.Sprintf(text, i)
+	}
+	return strings.Join(all, ",")
+}
+
+// Catches: a group or a link of the values that doesn't arrive, also when it is the only thing given.
+func TestTheGroupsAndTheLinkOfTheClusterArrive(t *testing.T) {
+	longest := "https://example.com/" + strings.Repeat("a", 480)
+	for name, c := range map[string]struct {
+		flags []string
+		want  string
+	}{
+		"nothing":     {nil, "null"},
+		"taken away":  {[]string{"--set", "clusterPage=null"}, "null"},
+		"a link":      {[]string{"--set", "clusterPage.dashboard=https://example.com/d"}, `{"cluster-dashboard":"https://example.com/d"}`},
+		"the longest": {[]string{"--set", "clusterPage.dashboard=" + longest}, `{"cluster-dashboard":"` + longest + `"}`},
+		"an address":  {[]string{"--set-json", `clusterPage.dashboard="http://[::1]:3000/d?x=a@b#c"`}, `{"cluster-dashboard":"http://[::1]:3000/d?x=a@b#c"}`},
+		"groups": {[]string{"--set-json", `clusterPage.groups=[{"name":"Runners","namespaces":["runners"]},{"name":"Shared services","namespaces":["a","b"]}]`},
+			`{"cluster-group-0":"Runners","cluster-group-0-namespaces":"runners","cluster-group-1":"Shared services","cluster-group-1-namespaces":"a,b"}`},
+		"beside another": {[]string{"--set", "policy.warning=1d,clusterPage.dashboard=https://example.com"},
+			`{"cluster-dashboard":"https://example.com","warning":"1d"}`},
+	} {
+		o := render(t, c.flags...)["ConfigMap ploceus-system/ploceus-defaults"]
+		if got := text(t, o["data"]); got != c.want {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+}
+
 // Catches: a value that stayed fixed in one of the places that use it.
 func TestEverySettingArrives(t *testing.T) {
 	other := values(t, `
@@ -310,6 +365,9 @@ login:
   token: https://git.example/token
   api: https://git.example/api
   insecure: false
+clusterPage:
+  groups: [{name: Runners, namespaces: [runners]}]
+  dashboard: https://boards.example
 `)
 	all := render(t, "-f", other, "--set", "image=host.example:443/p/ploceus@"+digest)
 	whole := text(t, all)
@@ -347,6 +405,8 @@ login:
 		{"sign-in", all["ConfigMap ploceus-system/ploceus-login"], []string{`address: https://ploceus.example`, `authorize: https://git.example/authorize`,
 			`clientID: an-app`, `insecure: false`, `- acme`, `token: https://git.example/token`, `api: https://git.example/api`}},
 		{"pods of deploys", all["NetworkPolicy ploceus-builds/builds"], []string{`"except":["198.51.100.0/24","169.254.0.0/16"]`}},
+		{"the cluster's use", all["ConfigMap ploceus-system/ploceus-defaults"], []string{`"cluster-dashboard":"https://boards.example"`,
+			`"cluster-group-0":"Runners"`, `"cluster-group-0-namespaces":"runners"`}},
 	} {
 		got := text(t, c.got)
 		for _, want := range c.want {

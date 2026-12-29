@@ -46,8 +46,12 @@ type Service struct {
 	picks         atomic.Int32
 	picking       sync.Map // the keys of who picks a team right now
 	recent        recent
-	kept          jobs.Logs // the logs of ended containers of the Jobs
-	making        recent    // only its slots: a new environment may wait minutes for its variables
+	kept          jobs.Logs     // the logs of ended containers of the Jobs
+	making        recent        // only its slots: a new environment may wait minutes for its variables
+	used          recent        // what uses the cluster
+	volumes       recent        // of each environment, for that
+	keeping       sync.Once     // sets how long those two keep
+	useWithin     time.Duration // of that answer; useWithin unless a test says otherwise
 	closing       sync.Once
 	closer        *clean.Closer
 	writing       sync.Once
@@ -122,6 +126,7 @@ func (s *Service) Routes() []Route {
 			About: "Install or upgrade the shared infra in a Job, one at a time; the chart and its values are those of the settings. Answers with the job"}, s.installShared)),
 		route(Route{Method: http.MethodPost, Path: "/api/shared", Action: "cancel", Changes: true, Right: people.RightGlobal,
 			About: "Stop the install of the shared infra: before Helm nothing changes, while Helm works it finishes"}, s.cancelShared),
+		route(get(people.RightGlobal, "/api/cluster", "What uses the cluster: its nodes, and the CPU, memory and volumes of environments, builds and the rest"), s.clusterUse),
 		route(get(people.RightEach, "/api/catalog", "Repositories that can be deployed"), s.catalog),
 		route(get(people.RightEach, "/api/catalog/organisations", "The organisations whose public repositories are in the catalog, and when they were read"), s.organisations),
 		route(get(people.RightEach, "/api/environments", "The environments that you may see"), s.environments),
@@ -151,6 +156,7 @@ func (s *Service) Routes() []Route {
 		route(get(people.RightEach, "/api/jobs", "Deploys and removals that go on, and the last ones that ended: those started here, on the server those of the environments that you may see, and for a global admin the installs of the shared infra"), s.listJobs),
 		route(get(people.RightEach, "/api/jobs/{id}", "Output of one job from a position on"), s.jobLog),
 	}
+	s.keepUse()
 	for i := range rows {
 		rows[i].door = s.door
 	}
