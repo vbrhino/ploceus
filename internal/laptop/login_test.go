@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/people"
 )
 
@@ -91,6 +92,9 @@ func playForLogin() {
 
 // theCluster is not the one that the fake kubectl names, so a kubeconfig says where it got it from.
 const theCluster = "https://127.0.0.1:2"
+
+// here is the cluster of a sign-in that keep wrote.
+var here = kube.Endpoint{Server: theCluster, Authority: []byte("CA")}
 
 // stubServer is what the command line asks of the server.
 type stubServer struct {
@@ -261,6 +265,10 @@ func loginWorld(t *testing.T) (*stubServer, string, func(string) string) {
 	t.Setenv("FAKE_DIR", bin)
 	t.Setenv("FAKE_SERVER", web.URL)
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	t.Setenv("KUBERNETES_EXEC_INFO", "") // back after the test, and gone during it
+	if err := os.Unsetenv("KUBERNETES_EXEC_INFO"); err != nil {
+		t.Fatal(err)
+	}
 	return server, dir, func(name string) string {
 		raw, _ := os.ReadFile(filepath.Join(bin, name))
 		return string(raw)
@@ -282,6 +290,9 @@ func keep(t *testing.T, dir string, s signedIn) {
 	t.Helper()
 	s.Cluster, s.Authority = cmp.Or(s.Cluster, theCluster), cmp.Or(s.Authority, "CA")
 	if err := writeLogin(dir, s); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeKubeconfig(dir, s); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -428,6 +439,7 @@ func TestTheTerminalWaitsForItsOwnCode(t *testing.T) {
 					APIVersion, Command, InteractiveMode string
 					Args                                 []string
 					Env                                  []struct{ Name, Value string }
+					ProvideClusterInfo                   bool
 				}
 			}
 		}
@@ -439,7 +451,7 @@ func TestTheTerminalWaitsForItsOwnCode(t *testing.T) {
 	self, _ := os.Executable()
 	run := k.Users[0].User.Exec
 	if run.APIVersion != "client.authentication.k8s.io/v1" || run.Command != self || fmt.Sprint(run.Args, run.Env) != "[credentials] [{PLOCEUS_HOME "+dir+"}]" ||
-		run.InteractiveMode != "Never" || k.Users[0].User.Token != "" || k.Clusters[0].Cluster["certificate-authority-data"] != "Q0E=" || k.Clusters[0].Cluster["server"] != theCluster || strings.Contains(string(raw), "MARK") {
+		run.InteractiveMode != "Never" || !run.ProvideClusterInfo || k.Users[0].User.Token != "" || k.Clusters[0].Cluster["certificate-authority-data"] != "Q0E=" || k.Clusters[0].Cluster["server"] != theCluster || strings.Contains(string(raw), "MARK") {
 		t.Error(string(raw))
 	}
 	if s := kept(t, dir); s.Session != "SESSION-MARK" || s.Key != "KEY-1" || s.Renew.Sub(s.Asked) != 55*time.Minute || strings.Contains(w.out.String(), "MARK") {

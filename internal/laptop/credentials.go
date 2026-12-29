@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"time"
 
+	"sigs.k8s.io/yaml"
+
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/people"
@@ -38,6 +40,8 @@ const (
 var (
 	errNotSignedIn = errors.New("not signed in: run ploceus login")
 	errSessionOver = errors.New("your session is over: run ploceus login")
+	// One text for every reason, with nothing of what was read.
+	errOtherCluster = errors.New("this kubeconfig is of another cluster than your sign-in: start the command again, or run ploceus login <address> for the other one")
 )
 
 // signedIn is what is kept of a sign-in. The times are of the clock of this machine.
@@ -369,16 +373,71 @@ func forgetSession(dir string, s signedIn) error {
 	return writeLogin(dir, signedIn{Login: s.Login, Server: s.Server, more: s.more})
 }
 
+// fits refuses a sign-in whose key would go to another cluster than at.
+func fits(at kube.Endpoint) func(signedIn) error {
+	return func(s signedIn) error {
+		if at.Server == "" || len(at.Authority) == 0 || at.Server != s.Cluster || string(at.Authority) != s.Authority {
+			return errOtherCluster
+		}
+		return nil
+	}
+}
+
+// kubectlCluster is where the key of `ploceus credentials` goes: what kubectl says it talks to, or else, typed by hand
+// or asked for with a file that doesn't have kubectl say it, what the kubeconfig in dir names.
+func kubectlCluster(dir string) (kube.Endpoint, error) {
+	var info struct {
+		Spec struct{ Cluster *kube.Endpoint }
+	}
+	said := os.Getenv("KUBERNETES_EXEC_INFO")
+	if said != "" {
+		if json.Unmarshal([]byte(said), &info) != nil {
+			return kube.Endpoint{}, errOtherCluster
+		}
+		if info.Spec.Cluster != nil {
+			return *info.Spec.Cluster, nil
+		}
+	}
+	// kubectl rewrites it as YAML, for example to keep another namespace.
+	var file struct {
+		Clusters []struct{ Cluster kube.Endpoint }
+		Users    []struct {
+			User struct {
+				Exec struct{ ProvideClusterInfo bool }
+			}
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, loginKubeconfig))
+	if err != nil || yaml.Unmarshal(raw, &file) != nil || len(file.Clusters) != 1 || len(file.Users) != 1 {
+		return kube.Endpoint{}, errOtherCluster
+	}
+	// A kubectl that leaves the cluster out, though this file asks for it, has read an older one.
+	if said != "" && file.Users[0].User.Exec.ProvideClusterInfo {
+		return kube.Endpoint{}, errOtherCluster
+	}
+	return file.Clusters[0].Cluster, nil
+}
+
 // currentKey is the sign-in with a key that is good. The kept one is used as long as it is; with renew, or once it
-// isn't, the server is asked, by one program at a time.
-func currentKey(ctx context.Context, dir string, renew bool, now func() time.Time) (signedIn, error) {
+// isn't, the server is asked, by one program at a time. check, when there is one, refuses the reading that the key
+// would come from, before the server is asked.
+func currentKey(ctx context.Context, dir string, renew bool, now func() time.Time, check func(signedIn) error) (signedIn, error) {
+	if check == nil {
+		check = func(signedIn) error { return nil }
+	}
 	s, err := readLogin(dir)
-	if err != nil || !renew && s.good(now()) {
+	if err != nil {
 		return s, err
 	}
+	if !renew && s.good(now()) {
+		return s, check(s)
+	}
 	err = locked(dir, func() error {
-		// Another one can have asked, or signed out, while this one waited for the lock.
-		if s, err = readLogin(dir); err != nil || !renew && s.good(now()) {
+		// Another one can have asked, signed in or signed out while this one waited for the lock.
+		if s, err = readLogin(dir); err != nil {
+			return err
+		}
+		if err := check(s); err != nil || !renew && s.good(now()) {
 			return err
 		}
 		ctx, cancel := context.WithTimeout(ctx, keyWait)
@@ -410,13 +469,13 @@ func currentKey(ctx context.Context, dir string, renew bool, now func() time.Tim
 	return s, err
 }
 
-// Key is the key of the sign-in, good for five minutes more at least, and when it ends.
-func Key(ctx context.Context, now func() time.Time) (string, time.Time, error) {
+// Key is the key of the sign-in for the cluster at, good for five minutes more at least, and when it ends.
+func Key(ctx context.Context, at kube.Endpoint, now func() time.Time) (string, time.Time, error) {
 	dir, err := filepath.Abs(config.Home())
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	s, err := currentKey(ctx, dir, false, now)
+	s, err := currentKey(ctx, dir, false, now, fits(at))
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -431,8 +490,9 @@ type Who struct {
 	Ends        time.Time
 }
 
-// Account asks the server who is signed in, and whether as a global admin, and gives the key of that same sign-in.
-func Account(ctx context.Context, now func() time.Time) (Who, error) {
+// Account asks the server who is signed in, and whether as a global admin, and gives the key of that same sign-in, for
+// the cluster at.
+func Account(ctx context.Context, at kube.Endpoint, now func() time.Time) (Who, error) {
 	dir, err := filepath.Abs(config.Home())
 	if err != nil {
 		return Who{}, err
@@ -444,7 +504,7 @@ func Account(ctx context.Context, now func() time.Time) (Who, error) {
 	if !now().Before(s.Until) {
 		return Who{}, errSessionOver
 	}
-	if s, err = currentKey(ctx, dir, false, now); err != nil {
+	if s, err = currentKey(ctx, dir, false, now, fits(at)); err != nil {
 		return Who{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, keyWait)
@@ -482,7 +542,13 @@ func Credentials(out io.Writer, now func() time.Time) error {
 	if err != nil {
 		return err
 	}
-	s, err := currentKey(context.Background(), dir, false, now)
+	s, err := currentKey(context.Background(), dir, false, now, func(s signedIn) error {
+		at, err := kubectlCluster(dir)
+		if err != nil {
+			return err
+		}
+		return fits(at)(s)
+	})
 	if err != nil {
 		return err
 	}

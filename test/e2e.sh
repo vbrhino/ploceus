@@ -22,7 +22,7 @@ apps   ui         36 beside
 apps   mcp        34 beside
 apps   registry    9 beside
 apps   fetch       6 first
-people people     46 turn
+people people     47 turn
 people flood       1 alone
 people backup     13 alone
 people teams      38 turn
@@ -1704,6 +1704,10 @@ people() {
   kkey=$(keyed)
   local lasts; lasts=$(python3 -c 'import base64,json,sys;p=sys.argv[1].split(".")[1];c=json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4)));print(c["exp"]-c["iat"])' "$kkey")
   is "kubectl with the kubeconfig of login is the account of that person, for an hour" "$(whoami) $lasts" "system:serviceaccount:ploceus-people:$account 3600"
+  # The same server by another name, as a kubeconfig of another cluster would have it.
+  sed 's#https://127\.0\.0\.1#https://localhost#' "$home/login_key.yaml" > "$home/elsewhere.yaml"
+  is "kubectl with a kubeconfig of another cluster gets no key of this sign-in" \
+    "$(grep -c 'https://localhost' "$home/elsewhere.yaml") $(kubectl --kubeconfig "$home/elsewhere.yaml" auth whoami 2>&1 | grep -c 'of another cluster than your sign-in' | sed 's/^[1-9].*/refused/')" "1 refused"
   is "that key opens nothing in the cluster: not the server, no environment, not who is approved" \
     "$(as "$home/login_key.yaml" create pods/server-0 --subresource=portforward -n ploceus-system)$(as "$home/login_key.yaml" get pods -n "$ns")$(as "$home/login_key.yaml" get configmaps -n ploceus-people)$(as "$home/login_key.yaml" list namespaces)" nononono
   local kept old; kept=$(whoami)

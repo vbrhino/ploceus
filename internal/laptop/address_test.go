@@ -90,7 +90,7 @@ func TestWithOnlyTheAddress(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 	server.me = `{"login":"bea"}`
-	if who, err := Account(context.Background(), time.Now); err != nil || who.Name != "bea" {
+	if who, err := Account(context.Background(), here, time.Now); err != nil || who.Name != "bea" {
 		t.Error(who, err)
 	}
 	out := &lines{}

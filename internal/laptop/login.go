@@ -66,7 +66,7 @@ func Login(out io.Writer, address, addr string, noBrowser bool, now func() time.
 	s, err := readLogin(dir)
 	if err == nil && s.Server == server && now().Before(s.Until) {
 		var renewed signedIn
-		if renewed, err = currentKey(ctx, dir, true, now); err == nil {
+		if renewed, err = currentKey(ctx, dir, true, now, nil); err == nil {
 			return signed(out, dir, renewed)
 		}
 	}
@@ -85,7 +85,7 @@ func Login(out io.Writer, address, addr string, noBrowser bool, now func() time.
 	if err := signed(out, dir, s); err != nil {
 		return err
 	}
-	if _, err := currentKey(ctx, dir, true, now); err != nil {
+	if _, err := currentKey(ctx, dir, true, now, nil); err != nil {
 		return fmt.Errorf("signed in, but there is no key yet: %w", err)
 	}
 	return nil
@@ -151,7 +151,7 @@ func writeKubeconfig(dir string, s signedIn) (string, error) {
 		"clusters": []any{map[string]any{"name": name, "cluster": map[string]any{"server": s.Cluster, "certificate-authority-data": []byte(s.Authority)}}},
 		"users": []any{map[string]any{"name": name, "user": map[string]any{"exec": map[string]any{
 			"apiVersion": "client.authentication.k8s.io/v1", "command": program, "args": []string{"credentials"},
-			"env": []any{map[string]string{"name": "PLOCEUS_HOME", "value": dir}}, "interactiveMode": "Never", "provideClusterInfo": false}}}},
+			"env": []any{map[string]string{"name": "PLOCEUS_HOME", "value": dir}}, "interactiveMode": "Never", "provideClusterInfo": true}}}},
 		"contexts": []any{map[string]any{"name": name, "context": map[string]any{"cluster": name, "user": name, "namespace": "ploceus-system"}}},
 	})
 	if err != nil {

@@ -38,7 +38,7 @@ func TestTheServerSaysWhoIsAGlobalAdmin(t *testing.T) {
 				server.status["me"] = c.status
 			}
 			keep(t, dir, signedIn{Session: "SESSION-MARK", Login: "bea", Until: now.Add(c.over), Key: "KEPT", Asked: now, Renew: now.Add(time.Minute)})
-			who, err := Account(context.Background(), func() time.Time { return now })
+			who, err := Account(context.Background(), here, func() time.Time { return now })
 			login, admin := who.Name, who.GlobalAdmin
 			switch {
 			case c.says != "":
@@ -63,7 +63,7 @@ func TestASignInThatChangesBetweenWhoAndKey(t *testing.T) {
 		in.Session, in.Key = "SESSION-OTHER", "OTHER"
 		keep(t, dir, in)
 	}
-	who, err := Account(context.Background(), func() time.Time { return now })
+	who, err := Account(context.Background(), here, func() time.Time { return now })
 	if err == nil || !strings.Contains(err.Error(), "try again") || who.Key != "" {
 		t.Errorf("%+v %v", who, err)
 	}
@@ -74,11 +74,11 @@ func TestTheKeyOfADeployLastsFiveMinutesMore(t *testing.T) {
 	server, dir, _ := loginWorld(t)
 	now := time.Now().Truncate(time.Second)
 	keep(t, dir, signedIn{Session: "SESSION-MARK", Login: "bea", Until: now.Add(time.Hour), Key: "KEPT", Asked: now, Renew: now.Add(time.Minute)})
-	key, ends, err := Key(context.Background(), func() time.Time { return now })
+	key, ends, err := Key(context.Background(), here, func() time.Time { return now })
 	if err != nil || key != "KEPT" || !ends.Equal(now.Add(time.Minute+keyMargin)) || server.got() != "" {
 		t.Errorf("%s until %v, %v; asked %s", key, ends, err, server.got())
 	}
-	key, ends, err = Key(context.Background(), func() time.Time { return now.Add(time.Minute) })
+	key, ends, err = Key(context.Background(), here, func() time.Time { return now.Add(time.Minute) })
 	if err != nil || key != "KEY-1" || !ends.Equal(now.Add(time.Minute+time.Hour)) {
 		t.Errorf("%s until %v, %v", key, ends, err)
 	}

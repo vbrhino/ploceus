@@ -25,9 +25,10 @@ import (
 // Signer is what gives a deploy the key of a sign-in.
 type Signer struct {
 	// Account asks the server who is signed in, and gives the key of that same sign-in.
-	Account func(context.Context) (Account, error)
+	Account func(context.Context, kube.Endpoint) (Account, error)
 	// Key gives a key that is good for five minutes more at least, and when it ends.
-	Key func(context.Context) (key string, ends time.Time, err error)
+	Key func(context.Context, kube.Endpoint) (key string, ends time.Time, err error)
+	// Both refuse a sign-in at another cluster than the one that the key is for.
 }
 
 // Account is a key with who it is of.
@@ -49,7 +50,8 @@ var keyEvery = 15 * time.Second
 type toolboxKey struct {
 	ns, dir, name string
 	cluster       map[string]any
-	ofRepository  bool // the commands of a repository get it
+	at            kube.Endpoint // of the cluster, as this machine reaches it: a key is only for that one
+	ofRepository  bool          // the commands of a repository get it
 	done          chan struct{}
 	watching      sync.WaitGroup
 	closed        chan os.Signal // the terminal
@@ -70,8 +72,8 @@ func refusedAdmin(name string) error {
 }
 
 // askAccount gives the key for the commands of a repository, which is never that of a global admin.
-func askAccount() (Account, error) {
-	a, err := SignedIn.Account(context.Background())
+func askAccount(at kube.Endpoint) (Account, error) {
+	a, err := SignedIn.Account(context.Background(), at)
 	if err != nil {
 		return Account{}, fmt.Errorf("can't ask the server whether you are a global admin, so no command gets your key: %w", err)
 	}
@@ -97,6 +99,13 @@ func withToolboxKey(k kube.Cluster, source string) (kube.Cluster, *toolboxKey, e
 		}
 	}
 	cluster, err := kube.OwnCluster(k)
+	if err != nil {
+		return k, nil, err
+	}
+	raw, err := json.Marshal(cluster)
+	if err == nil {
+		err = json.Unmarshal(raw, &t.at)
+	}
 	if err != nil {
 		return k, nil, err
 	}
@@ -163,14 +172,14 @@ func (t *toolboxKey) watch() {
 // sign-in: somebody can have signed in as somebody else since the first.
 func (t *toolboxKey) next() (string, time.Time, error) {
 	if !t.ofRepository {
-		return SignedIn.Key(context.Background())
+		return SignedIn.Key(context.Background(), t.at)
 	}
 	if t.key != "" {
-		if key, ends, err := SignedIn.Key(context.Background()); err != nil || key == t.key {
+		if key, ends, err := SignedIn.Key(context.Background(), t.at); err != nil || key == t.key {
 			return key, ends, err
 		}
 	}
-	a, err := askAccount()
+	a, err := askAccount(t.at)
 	if t.name == "" { // the one that is announced
 		t.name = a.Name
 	}

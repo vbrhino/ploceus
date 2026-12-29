@@ -5,6 +5,12 @@ import (
 	"errors"
 )
 
+// Endpoint is where a cluster is reached and what proves it, as a kubeconfig names them.
+type Endpoint struct {
+	Server    string `json:"server"`
+	Authority []byte `json:"certificate-authority-data"`
+}
+
 // OwnCluster is the address and certificate of the cluster that k talks to, without its credentials.
 func OwnCluster(k Cluster) (map[string]any, error) {
 	var cfg struct {

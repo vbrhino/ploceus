@@ -82,15 +82,17 @@ func TestVersionNeedsNoConfig(t *testing.T) {
 func TestCredentialsAnswersKubectl(t *testing.T) {
 	dir := t.TempDir()
 	asked := time.Now().UTC().Add(-time.Minute)
-	sign := `{"session":"s","login":"bea","cluster":"https://127.0.0.1:1","until":"` + asked.Add(time.Hour).Format(time.RFC3339) + `","key":"a-key","asked":"` + asked.Format(time.RFC3339) +
+	sign := `{"session":"s","login":"bea","cluster":"https://127.0.0.1:1","authority":"CA","until":"` + asked.Add(time.Hour).Format(time.RFC3339) + `","key":"a-key","asked":"` + asked.Format(time.RFC3339) +
 		`","renew":"` + asked.Add(time.Hour).Format(time.RFC3339) + `"}`
-	for name, text := range map[string]string{"login.json": sign, "config.yaml": "repos: ["} {
+	kubeconfig := `{"clusters":[{"cluster":{"server":"https://127.0.0.1:1","certificate-authority-data":"Q0E="}}],"users":[{"user":{}}]}`
+	for name, text := range map[string]string{"login.json": sign, "login_key.yaml": kubeconfig, "config.yaml": "repos: ["} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Setenv("PLOCEUS_HOME", dir)
 	t.Setenv("PLOCEUS_CONFIG", filepath.Join(dir, "config.yaml"))
+	t.Setenv("KUBERNETES_EXEC_INFO", "")
 	var out strings.Builder
 	var answer struct {
 		Kind   string

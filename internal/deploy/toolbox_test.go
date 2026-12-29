@@ -26,6 +26,7 @@ type signer struct {
 	noAnswer    error
 	over        error
 	asked, gave int
+	at          []string // the cluster of every question
 }
 
 const firstKey, nextKey = "key-one-Zr7mQ0cVt2", "key-two-Lp4sX9bNh6"
@@ -34,6 +35,16 @@ func (s *signer) set(change func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	change()
+}
+
+// asksFor checks that every question named the cluster as this machine reaches it, not as the toolbox does.
+func (s *signer) asksFor(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.at) < 2 || slices.ContainsFunc(s.at, func(at string) bool { return at != "https://127.0.0.1:1 CA" }) {
+		t.Errorf("asked for %q", s.at)
+	}
 }
 
 // signedIn makes of the environment of running one without a file, reached with the key of a sign-in.
@@ -46,16 +57,18 @@ func signedIn(t *testing.T, f fake) (*signer, string) {
 	was := SignedIn
 	t.Cleanup(func() { SignedIn = was })
 	SignedIn = Signer{
-		Account: func(context.Context) (Account, error) {
+		Account: func(_ context.Context, at kube.Endpoint) (Account, error) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.asked++
+			s.at = append(s.at, at.Server+" "+string(at.Authority))
 			return Account{"bea", s.admin, s.key, s.ends}, s.noAnswer
 		},
-		Key: func(context.Context) (string, time.Time, error) {
+		Key: func(_ context.Context, at kube.Endpoint) (string, time.Time, error) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.gave++
+			s.at = append(s.at, at.Server+" "+string(at.Authority))
 			return s.key, s.ends, s.over
 		},
 	}
@@ -132,7 +145,9 @@ func TestADeployGivesTheCommandsTheKeyOfTheSignIn(t *testing.T) {
 func TestTheCommandsGetTheKeyThatCameWithTheName(t *testing.T) {
 	f := fakeCluster(t)
 	_, dir := signedIn(t, f)
-	SignedIn.Key = func(context.Context) (string, time.Time, error) { return nextKey, time.Now().Add(time.Hour), nil }
+	SignedIn.Key = func(context.Context, kube.Endpoint) (string, time.Time, error) {
+		return nextKey, time.Now().Add(time.Hour), nil
+	}
 	was := keyEvery
 	keyEvery = time.Hour
 	t.Cleanup(func() { keyEvery = was })
@@ -203,6 +218,7 @@ until grep -q `+nextKey+` "$d/config" || [ $n -ge 30 ]; do sleep 0.02; n=$((n+1)
 			if got := strings.Contains(f.read("later"), nextKey); got == admin {
 				t.Errorf("the second command has the new key: %v\n%s", got, f.read("later"))
 			}
+			s.asksFor(t)
 			if strings.Contains(readable(f, nil)+said, nextKey) {
 				t.Errorf("the new key can be read:\n%s", said)
 			}
@@ -446,6 +462,7 @@ func TestAKeyIsMaskedBeforeACommandCanReadIt(t *testing.T) {
 	if _, err := key.Folder(); err != nil || !slices.Equal(masked, []string{firstKey, nextKey}) {
 		t.Errorf("masked %v: %v", masked, err)
 	}
+	s.asksFor(t)
 }
 
 // Catches: a failure of kubectl around Helm blamed on the key, although no command of the toolbox failed.
