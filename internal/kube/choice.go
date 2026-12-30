@@ -1,6 +1,7 @@
 package kube
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -8,10 +9,12 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -181,6 +184,59 @@ func comparable(server string) (string, error) {
 		return "", errors.New("not an https address of a host, without a user or a query")
 	}
 	return "https://" + strings.TrimSuffix(strings.ToLower(u.Host), ":443") + strings.TrimSuffix(u.EscapedPath(), "/"), nil
+}
+
+// Same says whether both are the one cluster, by address and certificate authority.
+func (c Choice) Same(other Choice) bool {
+	server, _ := comparable(c.Server)
+	theirs, _ := comparable(other.Server)
+	return server == theirs && c.Certificate == other.Certificate
+}
+
+// OnThisMachine tells whether the host of an address is this machine: more than Local, which alone needs no choice.
+func OnThisMachine(address string) bool {
+	u, err := url.Parse(address)
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && (ip.Unmap().IsLoopback() || ip.Unmap().IsUnspecified())
+}
+
+// Named is a cluster elsewhere as a server names it: https://host or https://host:port, and certificates alone as its
+// authority. No error quotes them.
+func Named(server, authority string) (Choice, error) {
+	address := errors.New("its address isn't https://host or https://host:port")
+	u, err := url.Parse(server)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || server != "https://"+u.Host || strings.HasSuffix(server, ":") {
+		return Choice{}, address
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return Choice{}, address
+		}
+	}
+	// Fingerprint passes over everything else, so that more than certificates would be kept unseen.
+	const begin = "-----BEGIN "
+	for rest := bytes.TrimSpace([]byte(authority)); len(rest) > 0; {
+		block, after := pem.Decode(rest)
+		if !bytes.HasPrefix(rest, []byte(begin+"CERTIFICATE-----")) || block == nil || len(block.Headers) != 0 || bytes.Count(rest[:len(rest)-len(after)], []byte(begin)) != 1 {
+			return Choice{}, errors.New("its authority holds more than certificates")
+		}
+		rest = bytes.TrimSpace(after)
+	}
+	certificate, err := Fingerprint([]byte(authority))
+	if err != nil {
+		return Choice{}, errors.New("its authority has no certificate")
+	}
+	if server, err = comparable(server); err != nil {
+		return Choice{}, address
+	}
+	return Choice{Server: server, Certificate: certificate}, nil
 }
 
 // cluster is the address and the fingerprint of the cluster of v, or why it can't be trusted.

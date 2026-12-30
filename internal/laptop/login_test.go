@@ -57,13 +57,28 @@ func playForLogin() {
 	note("calls", args+" KUBECONFIG="+strings.TrimPrefix(os.Getenv("KUBECONFIG"), dir+"/"))
 	switch {
 	case strings.Contains(args, "jsonpath={.clusters[0].cluster.server}"):
-		fmt.Print("https://127.0.0.1:1")
+		// Of a file that names one, that; else that of the machine of the test.
+		var file struct {
+			Clusters []struct{ Cluster struct{ Server string } }
+		}
+		raw, _ := os.ReadFile(os.Getenv("KUBECONFIG"))
+		if json.Unmarshal(raw, &file) != nil || len(file.Clusters) != 1 {
+			fmt.Print("https://127.0.0.1:1")
+		} else {
+			fmt.Print(file.Clusters[0].Cluster.Server)
+		}
 	case strings.Contains(args, "get -o json configmap ploceus-login"):
 		settings, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_DIR"), "settings"))
 		if err != nil {
 			settings = []byte(`{"data":{"login.yaml":"address: http://127.0.0.1:18091"}}`)
 		}
 		fmt.Print(string(settings))
+	case strings.Contains(args, "config view --raw --minify --flatten -o json"):
+		raw, err := os.ReadFile(os.Getenv("KUBECONFIG"))
+		if err != nil {
+			os.Exit(1)
+		}
+		fmt.Print(string(raw))
 	case strings.Contains(args, "config view --raw --minify -o json"):
 		fmt.Print(`{"clusters":[{"cluster":{"server":"https://127.0.0.1:1","certificate-authority-data":"Q0E="}}]}`)
 	case strings.Contains(args, "port-forward --address 127.0.0.1 pod/server-0 "):
@@ -116,6 +131,7 @@ type stubServer struct {
 	hosts     []string
 	during    func() // while it is asked who asks
 	bare      bool   // a sign-in without the authority
+	authority string // of a sign-in, when not the usual one
 	name      string // of a sign-in, when not the usual one
 }
 
@@ -184,7 +200,7 @@ func (s *stubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if cluster == "-" {
 			cluster = ""
 		}
-		authority := "CA"
+		authority := cmp.Or(s.authority, "CA")
 		if s.bare {
 			authority = ""
 		}
@@ -326,7 +342,7 @@ func loginAt(t *testing.T, server *stubServer, address, addr string, noBrowser b
 	go func() { w.ended <- Login(w.out, address, addr, noBrowser, time.Now) }()
 	for end := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		said := w.out.String()
-		if i := strings.Index(said, "http://"); i >= 0 && strings.Contains(said[i:], "\n") {
+		if i := strings.Index(said, "http"); i >= 0 && strings.Contains(said[i:], "\n") {
 			page, err := url.Parse(strings.Fields(said[i:])[0])
 			if err != nil {
 				t.Fatal(err)

@@ -102,15 +102,9 @@ func forgetCluster(out io.Writer) error {
 	return err
 }
 
-// signedInAt refuses while dir holds a sign-in. "logout" leaves the kubeconfig, so that one is removed by hand.
+// signedInAt refuses while dir holds a session. The kubeconfig that a logout leaves is no sign-in.
 func signedInAt(dir string) error {
-	kubeconfig := filepath.Join(dir, kube.LoginFile+".yaml")
-	_, session := os.Lstat(filepath.Join(dir, "login.json"))
-	_, file := os.Lstat(kubeconfig)
-	switch {
-	case file == nil:
-		return fmt.Errorf("there is a sign-in in this folder: run ploceus logout, then remove %s by hand", kubeconfig)
-	case session == nil:
+	if _, err := os.Lstat(filepath.Join(dir, "login.json")); err == nil {
 		return errors.New("there is a sign-in in this folder: run ploceus logout first")
 	}
 	return nil

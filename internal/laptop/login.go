@@ -52,10 +52,20 @@ func Login(out io.Writer, address, addr string, noBrowser bool, now func() time.
 			return fmt.Errorf("the page is at 127.0.0.1, not %q", addr)
 		}
 	case server == "":
+		c, chosen, err := kube.ReadChoice()
+		if err != nil {
+			return err
+		}
+		if chosen && !kube.Local(c.Server) {
+			return fmt.Errorf("this folder belongs to the cluster at %s, not to the local one: name the address of its server: ploceus login %s",
+				c.Server, cmp.Or(c.Login, "<address>"))
+		}
 		if server, err = parseServer(defaultAddress()); err != nil {
 			return err
 		}
 	}
+	// Typing the address of a server elsewhere is the choice of the cluster that it names.
+	typed := address != "" && !kube.OnThisMachine(server)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	if server != "" {
@@ -65,16 +75,22 @@ func Login(out io.Writer, address, addr string, noBrowser bool, now func() time.
 	}
 	s, err := readLogin(dir)
 	if err == nil && s.Server == server && now().Before(s.Until) {
-		var renewed signedIn
-		if renewed, err = currentKey(ctx, dir, true, now, nil); err == nil {
-			return signed(out, dir, renewed)
+		of, unread := ofTheFolder(s)
+		if unread != nil {
+			return unread
+		}
+		if of {
+			var renewed signedIn
+			if renewed, err = currentKey(ctx, dir, true, now, nil); err == nil {
+				return signed(out, dir, renewed)
+			}
 		}
 	}
 	// Only without a session: a server that can't be reached is no reason to sign in again.
 	if err != nil && !errors.Is(err, errNotSignedIn) && !errors.Is(err, errSessionOver) {
 		return err
 	}
-	if err = browserSignIn(ctx, out, dir, server, addr, noBrowser, now); err != nil {
+	if err = browserSignIn(ctx, out, dir, server, addr, typed, noBrowser, now); err != nil {
 		return err
 	}
 	// The session is kept by now. The kubeconfig comes before the key: with it, kubectl asks again for one that can't be
@@ -106,6 +122,9 @@ func answers(ctx context.Context, server string) error {
 		}
 		err = fmt.Errorf("status %d", res.StatusCode)
 	}
+	if !kube.OnThisMachine(server) {
+		return fmt.Errorf("the server doesn't answer at %s (%w)", server, err)
+	}
 	return fmt.Errorf("the server doesn't answer at %s: look whether local/up.sh opened that address (%w)", server, err)
 }
 
@@ -119,6 +138,60 @@ func serverOf(dir, address string) (string, error) {
 		err = nil
 	}
 	return kept.Server, err
+}
+
+// ofTheFolder says whether the cluster of a kept sign-in is one that the folder takes as it is.
+func ofTheFolder(s signedIn) (bool, error) {
+	c, chosen, err := kube.ReadChoice()
+	if err != nil || !chosen {
+		return err == nil && kube.Local(s.Cluster), err
+	}
+	named, err := kube.Named(s.Cluster, s.Authority)
+	return err == nil && c.Same(named), nil
+}
+
+const errNotHere = unusable("the server names a cluster that isn't at 127.0.0.1, and only one on this machine can be used; " +
+	"an admin looks at cluster.address in the values of the chart")
+
+// takeCluster refuses the cluster that the server of s named, or makes the record of the folder what it has to be
+// before the sign-in is kept. It runs under the lock of the sign-in. typed says that the address of the server was
+// typed and isn't on this machine.
+func takeCluster(out io.Writer, s signedIn, typed bool, now time.Time) error {
+	old, chosen, err := kube.ReadChoice()
+	if err != nil {
+		return unusable(err.Error())
+	}
+	local := kube.Local(s.Cluster)
+	if !chosen && local {
+		return nil
+	}
+	if !local && (kube.OnThisMachine(s.Cluster) || !chosen && !typed) {
+		return errNotHere
+	}
+	c, err := kube.Named(s.Cluster, s.Authority)
+	if err != nil {
+		return unusable("the server names a cluster that can't be taken: " + err.Error() + "; an admin looks at cluster.address in the values of the chart")
+	}
+	if chosen && !old.Same(c) {
+		undo := "ploceus logout"
+		if old.How == kube.ByAdmin {
+			undo = "ploceus cluster forget"
+		}
+		return unusable(kube.OneLine(fmt.Sprintf("the server names the cluster %s with certificate %s, and this folder belongs to %s with certificate %s: "+
+			"run %s and sign in again, or name another folder for it with PLOCEUS_HOME", c.Server, c.Certificate, old.Server, old.Certificate, undo), 600))
+	}
+	if err := kube.FitsFiles(c); err != nil {
+		return unusable(err.Error())
+	}
+	if _, err := fmt.Fprintln(out, kube.OneLine("cluster "+c.Server+" with certificate "+c.Certificate, 400)); err != nil {
+		return err
+	}
+	// The record of an admin stays theirs, and only a typed address changes where a record says to sign in.
+	if chosen && (old.How == kube.ByAdmin || !typed) {
+		return nil
+	}
+	c.How, c.Login, c.Chosen = kube.ByLoginAt, s.Server, now.UTC()
+	return kube.WriteChoice(c)
 }
 
 // signed writes the kubeconfig and says who is signed in, and how to use it.
@@ -176,7 +249,7 @@ func lasting(err error) error {
 
 // browserSignIn has a signed-in page say yes, takes the code that it brings to a listener of this command, and keeps
 // the session that the code and the secret give.
-func browserSignIn(ctx context.Context, out io.Writer, dir, server, addr string, noBrowser bool, now func() time.Time) error {
+func browserSignIn(ctx context.Context, out io.Writer, dir, server, addr string, typed, noBrowser bool, now func() time.Time) error {
 	var random [32]byte
 	_, _ = rand.Read(random[:]) // it never fails
 	secret := base64.RawURLEncoding.EncodeToString(random[:])
@@ -240,18 +313,30 @@ func browserSignIn(ctx context.Context, out io.Writer, dir, server, addr string,
 			return signedIn{}, lasting(err)
 		}
 		// Never with the answer in the error: whoever gave it can have put anything there.
-		switch {
-		case answer.Cluster == "" || answer.Authority == "":
+		if answer.Cluster == "" || answer.Authority == "" {
 			return signedIn{}, unusable("the server doesn't say where the cluster is: it is older than this command; an admin updates it")
-		case !kube.Local(answer.Cluster):
-			return signedIn{}, unusable("the server names a cluster that isn't at 127.0.0.1, and only one on this machine can be used; " +
-				"an admin looks at cluster.address in the values of the chart")
 		}
 		// The name is printed and kept: one line of it, and nothing that was sent.
 		login := kube.OneLine(veil(answer.Login, answer.Session, code, secret), 100)
 		s := signedIn{Session: answer.Session, Login: login, Until: asked.Add(time.Duration(answer.Seconds) * time.Second),
 			Server: server, Cluster: answer.Cluster, Authority: answer.Authority}
-		return s, locked(dir, func() error { return writeLogin(dir, s) })
+		end := func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyWait)
+			defer cancel()
+			var left struct{ Left []string }
+			_ = post(ctx, forward.address, "signout", answer.Session, struct{}{}, &left) // as well as it goes
+		}
+		return s, locked(dir, func() error {
+			if err := takeCluster(out, s, typed, now()); err != nil {
+				end() // nobody keeps it
+				return err
+			}
+			// Before the sign-in: beside one, the kubeconfig that a logout left counts as a key of its cluster.
+			if _, err := writeKubeconfig(dir, s); err != nil {
+				return err
+			}
+			return writeLogin(dir, s)
+		})
 	}
 	answers := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		code := r.URL.Query().Get("code")
@@ -342,9 +427,16 @@ func logout(out io.Writer, wait time.Duration) error {
 		return err
 	}
 	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
-		return notSignedIn()
+		// A record without a session is what a sign-in or a logout that was cut off leaves.
+		made, err := madeBySigningIn()
+		switch {
+		case err != nil:
+			return err
+		case !made:
+			return notSignedIn()
+		}
 	}
-	return locked(dir, func() error {
+	return locked(dir, func() (result error) {
 		s, err := readKept(dir)
 		if err != nil && !errors.Is(err, errNotSignedIn) {
 			return err
@@ -354,7 +446,7 @@ func logout(out io.Writer, wait time.Duration) error {
 			if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
-			return notSignedIn()
+			return errors.Join(forgetChoice(), notSignedIn())
 		}
 		leaving := s
 		leaving.Session, leaving.Key, leaving.Leaving = "", "", session
@@ -372,34 +464,56 @@ func logout(out io.Writer, wait time.Duration) error {
 		if err := os.Remove(file); err != nil {
 			return err
 		}
-		ends := s.Renew.Add(keyMargin) // of the last key that was had
-		var no refused
-		switch {
-		case errors.As(err, &no) && no.status == http.StatusUnauthorized && !s.Renew.IsZero() && time.Now().Before(ends):
-			return fmt.Errorf("signed out here; the session was over already, so your key for Kubernetes isn't ended: it can work until %s", clock(ends))
-		case errors.As(err, &no) && no.status == http.StatusUnauthorized: // over already
-		case errors.As(err, &no) && no.status != http.StatusGatewayTimeout: // which is no answer of the cluster
-			return fmt.Errorf("signed out here; the server said %q, so the session ends there by itself at %s", no.said, clock(s.Until))
-		case err != nil:
-			// The server may have ended the session and not the key, and asked again it doesn't get to that. It can take
-			// longer than this waits, so what ends the key is said here.
-			still := ""
-			if key, _, _ := strings.Cut(session, "."); people.IsKey(key) && !s.Renew.IsZero() && time.Now().Before(ends) {
-				still = fmt.Sprintf("; your key for Kubernetes may not be ended: it can work until %s, and an admin can end it: kubectl -n %s delete serviceaccount %s",
-					clock(ends), people.Namespace, people.AccountOf(key))
-			}
-			if no.status != 0 || errors.Is(err, context.DeadlineExceeded) {
-				return fmt.Errorf("signed out here; the server didn't answer in time, so the session ends there by itself at %s at the latest%s", clock(s.Until), still)
-			}
-			return fmt.Errorf("signed out here; the server couldn't be reached, so the session ends there by itself at %s%s (%w)", clock(s.Until), still, err)
-		}
-		if len(answer.Left) > 0 {
-			for _, line := range answer.Left {
-				fmt.Fprintln(out, veil(line, session))
-			}
-			return errors.New("signed out, but your key for Kubernetes isn't ended")
-		}
-		_, err = fmt.Fprintln(out, "signed out")
-		return err
+		// After the session: a record that can't be read doesn't keep it from being ended.
+		defer func() { result = errors.Join(result, forgetChoice()) }()
+		return serverSaid(out, s, session, answer.Left, err)
 	})
+}
+
+// serverSaid is what a logout says of how the server took the end of the session: err, and left of it.
+func serverSaid(out io.Writer, s signedIn, session string, left []string, err error) error {
+	ends := s.Renew.Add(keyMargin) // of the last key that was had
+	var no refused
+	switch {
+	case errors.As(err, &no) && no.status == http.StatusUnauthorized && !s.Renew.IsZero() && time.Now().Before(ends):
+		return fmt.Errorf("signed out here; the session was over already, so your key for Kubernetes isn't ended: it can work until %s", clock(ends))
+	case errors.As(err, &no) && no.status == http.StatusUnauthorized: // over already
+	case errors.As(err, &no) && no.status != http.StatusGatewayTimeout: // which is no answer of the cluster
+		return fmt.Errorf("signed out here; the server said %q, so the session ends there by itself at %s", no.said, clock(s.Until))
+	case err != nil:
+		// The server may have ended the session and not the key, and asked again it doesn't get to that. It can take
+		// longer than this waits, so what ends the key is said here.
+		still := ""
+		if key, _, _ := strings.Cut(session, "."); people.IsKey(key) && !s.Renew.IsZero() && time.Now().Before(ends) {
+			still = fmt.Sprintf("; your key for Kubernetes may not be ended: it can work until %s, and an admin can end it: kubectl -n %s delete serviceaccount %s",
+				clock(ends), people.Namespace, people.AccountOf(key))
+		}
+		if no.status != 0 || errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("signed out here; the server didn't answer in time, so the session ends there by itself at %s at the latest%s", clock(s.Until), still)
+		}
+		return fmt.Errorf("signed out here; the server couldn't be reached, so the session ends there by itself at %s%s (%w)", clock(s.Until), still, err)
+	}
+	if len(left) > 0 {
+		for _, line := range left {
+			fmt.Fprintln(out, veil(line, session))
+		}
+		return errors.New("signed out, but your key for Kubernetes isn't ended")
+	}
+	_, err = fmt.Fprintln(out, "signed out")
+	return err
+}
+
+// madeBySigningIn says whether the folder has a record that was made by signing in.
+func madeBySigningIn() (bool, error) {
+	c, chosen, err := kube.ReadChoice()
+	return chosen && c.How == kube.ByLoginAt, err
+}
+
+// forgetChoice removes a record that was made by signing in. That of an admin stays.
+func forgetChoice() error {
+	made, err := madeBySigningIn()
+	if err != nil || !made {
+		return err
+	}
+	return kube.RemoveChoice()
 }

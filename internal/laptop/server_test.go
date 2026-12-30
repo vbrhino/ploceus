@@ -157,7 +157,7 @@ func TestWithANamedAddressNothingIsForwarded(t *testing.T) {
 	}
 }
 
-// Catches: a sign-in advised in a folder that belongs elsewhere, where login refuses the cluster, and a record that
+// Catches: a sign-in advised in a folder that belongs elsewhere, which brings no admin.yaml, and a record that
 // can't be read taken for none.
 func TestElsewhereOnlyClusterUseIsAdvised(t *testing.T) {
 	forwardsTo(t, "exit 1")

@@ -60,7 +60,7 @@ func errKeyRefused() error {
 }
 
 // getAKey is what a message says to do without a key that works. For a cluster elsewhere only "cluster use" brings one:
-// "login" takes a cluster on this machine only.
+// a sign-in writes no admin.yaml.
 func getAKey() (string, error) {
 	there, err := kube.Elsewhere()
 	switch {

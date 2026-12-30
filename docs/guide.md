@@ -40,7 +40,7 @@ chmod +x ploceus-linux-amd64
 
 ## Install with the chart
 
-`platform/chart` holds everything that Ploceus runs in a cluster. `local/up.sh` installs it for you, with [local/values.yaml](../local/values.yaml) and the [sign-in settings of that cluster](#the-settings-of-the-local-cluster). A cluster admin installs it from a checkout; it is not published. The command line works with a local cluster, or with [the one that a cluster admin chose](#a-cluster-elsewhere), also in a shell of a pod, where it doesn't take the account of that pod.
+`platform/chart` holds everything that Ploceus runs in a cluster. `local/up.sh` installs it for you, with [local/values.yaml](../local/values.yaml) and the [sign-in settings of that cluster](#the-settings-of-the-local-cluster). A cluster admin installs it from a checkout; it is not published. The command line works with a local cluster, or with [one elsewhere](#a-cluster-elsewhere) that you chose, also in a shell of a pod, where it doesn't take the account of that pod.
 
 On the local cluster `local/up.sh` also:
 
@@ -161,7 +161,24 @@ An Ingress in any namespace with a path of other characters than letters, digits
 
 ## A cluster elsewhere
 
-The folder of the credentials belongs to one cluster: one on this machine, or the one of its record, `cluster.json`. A cluster admin makes that record from a kubeconfig file of their own and one of its contexts:
+The folder of the credentials belongs to one cluster: one on this machine, or the one of its record, `cluster.json`.
+
+**A developer** makes that record by signing in at the address of the server:
+
+```bash
+export PLOCEUS_HOME=$HOME/.ploceus/example          # a folder for this cluster alone
+ploceus login https://<host>[:port]                 # prints the address and the fingerprint of the cluster
+```
+
+Typing the address is the choice: the record takes the cluster that this server names, by address and certificate authority. So give only an address that you know. A kept address, or the default one, chooses nothing, and neither does a server on this machine or a port-forward: they are taken only when the record already has the cluster that is named. `ploceus logout` removes the record, also when the session is over or the server doesn't answer; a session that is over keeps it, to sign in again.
+
+- The server has to name `https://<host>[:port]` without a user, path, query or fragment, and an authority with nothing but certificates in it.
+- A folder with a key of another cluster, or a file that can't be read, is refused, as `cluster use` does it. `login_key.yaml` counts only while there is a sign-in.
+- A sign-in that is refused ends its session at the server too.
+- When the server names another cluster than the record has, the sign-in is refused with both addresses and fingerprints: run `ploceus logout` and sign in again, or `ploceus cluster forget` for a record of an admin.
+- Loopback addresses, `localhost` and names under it are this machine: a cluster there is taken at `127.0.0.1` only.
+
+**A cluster admin** makes that record from a kubeconfig file of their own and one of its contexts:
 
 ```bash
 export PLOCEUS_HOME=$HOME/.ploceus/example          # a folder for this cluster alone
@@ -175,10 +192,10 @@ Both flags are needed, only this command takes them, and nothing stands in for o
 Refused:
 
 - an address that isn't https, or has a user or a query; `insecure-skip-tls-verify`; a `proxy-url`; no certificate authority;
-- a cluster on this machine, which needs no choice;
+- a cluster on this machine, which needs no choice when the file names it `127.0.0.1`;
 - an exec plugin whose program is a relative path (a name that is looked up in the `PATH` is fine), a relative `tokenFile`, `auth-provider`, `as`, `as-uid`, `as-groups`, `as-user-extra`;
 - a user without a client certificate with its key, a token, a `tokenFile`, a user name with a password or a program;
-- a folder that holds a record or a kubeconfig of another cluster, such as `admin.yaml`, `login_key.yaml`, `<environment>.yaml` or `<environment>.toolbox.yaml`, or one of these that can't be read, or a sign-in without its kubeconfig (`ploceus logout`).
+- a folder that holds a record or a kubeconfig of another cluster, such as `admin.yaml`, `<environment>.yaml`, `<environment>.toolbox.yaml`, or the `login_key.yaml` of a sign-in, or one of these that can't be read, or a sign-in without its kubeconfig (`ploceus logout`). The `login_key.yaml` that a logout leaves doesn't count.
 
 The same command for the same cluster goes through again: that finishes a run that was cut off, and puts a new key in.
 
@@ -188,16 +205,16 @@ What works in such a folder:
 |---|---|
 | `env list`, `env persist`, `env delete`, `policy`, `people`, `backup`, `restore`, `audit`, `server check` | yes, with the key of the cluster admin |
 | `ui --cluster` | yes, while the server has no address with a name |
-| `status`, `logs`, `explain`, `compare`, `sleep`, `wake`, `restart`, `env extend`, `connect`, `run` | only with a file `<environment>.yaml` of that cluster in the folder: `cluster use` writes none |
+| `status`, `logs`, `explain`, `compare`, `sleep`, `wake`, `restart`, `env extend`, `connect`, `run` | with the key of `ploceus login`, or a file `<environment>.yaml` of that cluster in the folder: `cluster use` writes none |
 | [MCP](#coding-agents) | `environments`; of one environment as the row above |
 | `deploy` (also over MCP), `push` (also `--watch`), `destroy`, `env create`, `shared install` | no: use the page of the server |
 | `ui` | no: its page has no login and uses the key of a cluster admin. A page that runs already stops answering |
-| `login` | takes a server whose cluster is at `127.0.0.1` only |
+| `login` | yes, at the address of the server of this cluster. Without an address it takes the kept one, else it says to name one |
 | `check`, `version`, `cluster` | need no cluster |
 
 The builder, the registry on a port of this machine, the container network and the settings for the secret store are those of this machine alone, and the certificate of the builder and the login of the registry reach the builds and images of every environment: that is why deploys start on the page of the server.
 
-To undo it, `ploceus cluster forget` removes `admin.yaml` and the record. It keeps both, and says why, when `admin.yaml` is of another cluster or can't be read (remove it by hand), or when the folder holds a sign-in: run `ploceus logout`, and remove the `login_key.yaml` that it leaves.
+To undo it, `ploceus cluster forget` removes `admin.yaml` and the record. It keeps both, and says why, when `admin.yaml` is of another cluster or can't be read (remove it by hand), or when the folder holds a sign-in: run `ploceus logout` first.
 
 ## Describe a repository
 
@@ -982,13 +999,13 @@ ploceus logout
 The command prints a short code, such as `K7QX-2MPA`, and the page asks you to type it; case, spaces and the dash don't matter, and the page never shows it. That gives that terminal your rights for 12 hours: it can do what you can. **Say no when you didn't just run `ploceus login` yourself**, also when somebody gives you a code to type. The name of the machine on that page is what the link says; nobody checks it.
 
 - The browser has to be on the machine of the terminal, so this doesn't work over ssh.
-- `ploceus login` without an argument signs in at the address that is kept, else at `http://ui.ploceus.localhost:18088`. It opens no port-forward. When that doesn't answer, it says to look whether `local/up.sh` opened the address.
+- `ploceus login` without an argument signs in at the address that is kept, else at `http://ui.ploceus.localhost:18088`; in a folder of [a cluster elsewhere](#a-cluster-elsewhere) without a kept address it says to name the address of the server. It opens no port-forward. When a server on this machine doesn't answer, it says to look whether `local/up.sh` opened the address.
 - `--addr 127.0.0.1:<port>` reaches the server by a port-forward instead, with the key of a cluster admin, and the page is at that port. It works only while the settings give a loopback address; with a named one it names it and fails. When something else listens there, it has to be `ploceus ui --cluster`; the command then talks to the server through a port of its own.
 - A sign-in that was made through a port-forward goes on working for who has the key of a cluster admin, while the address is closed. Anybody else reads `ploceus login <address>`; nothing of what is kept is lost by that.
 - With an address the command opens no port-forward and reads no file of the cluster, also later: keys, `deploy` and `logout` go to the address that it keeps. `ploceus logout` forgets it. `--addr` doesn't go with it.
   - The address is `https://<host>[:port]`, or `http://` for `127.0.0.1`, `localhost` and names on `.localhost`, which are reached at `127.0.0.1` without DNS. No path, query, user or `#`.
   - A session goes there and nowhere else: no proxy, no redirect, and the certificate is always checked.
-  - The server says where the cluster is: `cluster.address` in the values of the [chart](#install-with-the-chart), and the authority of its pod. The command takes a cluster at `127.0.0.1` only.
+  - The server says where the cluster is: `cluster.address` in the values of the [chart](#install-with-the-chart), and the authority of its pod. The command takes a cluster at `127.0.0.1`, or [a cluster elsewhere](#a-cluster-elsewhere) that the folder takes.
 - When the server can't tell where the cluster is, `ploceus login` ends at once and says so: an admin sets `cluster.address`, or reads in the output of the server what is wrong.
 - `connect` and `run` never give a service the port of the environments' addresses, nor that of a kept address on this machine; with `run --replace`, give your program another one with `--port`.
 - The key opens no way to the server. Like every account in the cluster it may connect to the shared infra. In the environments that you may change it is [`admin`](#in-kubernetes), and [`deploy`, `connect` and `run`](#with-which-key) use it there.
@@ -999,7 +1016,7 @@ The command prints a short code, such as `K7QX-2MPA`, and the page asks you to t
 - Without a network, `ploceus logout` removes the session from your machine, and the server ends it by itself at the time that it prints. The same when the server doesn't answer in time. A key that you had can still work then: `logout` says until when, and what an admin runs to end it. A logout that was stopped before it ended is run again: meanwhile nothing counts as signed in.
 - When the server says that the session was over already, a key that you had can still work; `logout` says until when.
 - A connection that is open, such as `kubectl logs -f` or a port-forward, goes on until it ends, also after a logout or a block.
-- What is kept is in the folder of the credentials: `login.json`, with the session, the key, the cluster and the address of the server, and `login_key.yaml`, which holds no secret. While a deploy runs there is also its folder `deploy-key-…`, with [the key for its commands](#with-which-key).
+- What is kept is in the folder of the credentials: `login.json`, with the session, the key, the cluster and the address of the server, `login_key.yaml`, which holds no secret, and for a cluster elsewhere its record, `cluster.json`. While a deploy runs there is also its folder `deploy-key-…`, with [the key for its commands](#with-which-key).
 
 #### Another provider than GitHub
 

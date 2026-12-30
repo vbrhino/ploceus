@@ -368,15 +368,15 @@ func TestOnlyHere(t *testing.T) {
 	}
 }
 
-// Catches: a command that such a folder refuses, or a sign-in that it doesn't take, advised for a refused key.
-func TestARefusedKeyElsewhereNamesThePageOfTheServer(t *testing.T) {
+// Catches: a command that such a folder refuses, or a sign-in without the address, advised for a refused key.
+func TestARefusedKeyElsewhereAdvisesASignInAtAnAddress(t *testing.T) {
 	folder(t, nil)
 	k := Cluster{Config: "/state/alpha.yaml", developer: "alpha"}
 	if got := k.advice("You must be logged in to the server"); !strings.Contains(got, "ploceus env create alpha") {
 		t.Error(got)
 	}
 	choose(t, chosenURL)
-	want := "\nthe API server refuses /state/alpha.yaml: remove that file, and use the page of the server"
+	want := "\nthe API server refuses /state/alpha.yaml: remove that file, so that the key of your sign-in is used, and run ploceus login <address>"
 	if got := k.advice("You must be logged in to the server"); got != want {
 		t.Error(got)
 	}

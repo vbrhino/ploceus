@@ -59,9 +59,11 @@ const usage = `ploceus <command> [args] [flags]
                                         port-forward, while the server has no address with a name
   server check [address]                for cluster admins: what keeps an address of the server from coming on; only reads
   login [<address>] [--no-browser]      sign in to the server through the browser; kubectl then gets keys of an hour.
-                                        Without an address: the last one, else that of the local cluster
+                                        Without an address: the last one, else that of the local cluster.
+                                        A cluster elsewhere is chosen by typing its server's address
       [--addr 127.0.0.1:18091]          for cluster admins, by a port-forward instead: where the browser reaches it
-  logout                                end that session, and the keys of all your machines
+  logout                                end that session, and the keys of all your machines; a cluster that was chosen
+                                        by signing in is forgotten
   credentials                           kubectl runs this, for a key
   audit [-n ns] [--person name] [--since 7d]
                                         for cluster admins: who asked the server for which change, newest first

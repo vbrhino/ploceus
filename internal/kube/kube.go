@@ -2,6 +2,7 @@ package kube
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -100,15 +101,16 @@ func Developer(ns string) (Cluster, error) {
 	return k, err
 }
 
-// noKey is the error of an environment without a file and without a sign-in. A folder of a cluster elsewhere takes no
-// sign-in: its server names a cluster that isn't on this machine.
+// noKey is the error of an environment without a file and without a sign-in. A folder of a cluster elsewhere takes a
+// sign-in at its own server alone, so the address is named.
 func noKey(ns string, err error) error {
-	there, unread := Elsewhere()
+	c, there, unread := elsewhere()
 	switch {
 	case unread != nil:
 		return unread
 	case there:
-		return fmt.Errorf("no credentials for %q: put %s.yaml of this cluster into %s, or use the page of the server: %w", ns, ns, config.Home(), err)
+		return fmt.Errorf("no credentials for %q: run ploceus login %s, or put %s.yaml of this cluster into %s: %w",
+			ns, cmp.Or(c.Login, "<address of its server>"), ns, config.Home(), err)
 	}
 	return fmt.Errorf("no credentials for %q: run ploceus login: %w", ns, err)
 }
@@ -127,8 +129,9 @@ func (k Cluster) advice(said string) string {
 	case k.developer == "":
 	case !k.ByLogin():
 		if strings.Contains(said, "You must be logged in to the server") || strings.Contains(said, "provide credentials") {
-			if there, err := Elsewhere(); err != nil || there {
-				return "\nthe API server refuses " + k.Config + ": remove that file, and use the page of the server"
+			if c, there, err := elsewhere(); err != nil || there {
+				return "\nthe API server refuses " + k.Config + ": remove that file, so that the key of your sign-in is used, and run ploceus login " +
+					cmp.Or(c.Login, "<address>")
 			}
 			return "\nthe API server refuses " + k.Config + ": remove that file, so that the key of your sign-in is used, and run ploceus login. " +
 				"An environment without a person gets a new file from a cluster admin: ploceus env create " + k.developer + " --owner <who>"
@@ -169,9 +172,17 @@ func open(identity, ns string) (Cluster, error) {
 		return k, err
 	}
 	if !Local(server) {
-		return k, fmt.Errorf("refusing non-local API server %q", server)
+		return k, unsigned(identity, fmt.Errorf("refusing non-local API server %q", server))
 	}
 	return k, nil
+}
+
+// unsigned is refusal, or, of the kubeconfig that a logout leaves, that nobody is signed in: the folder has no record.
+func unsigned(identity string, refusal error) error {
+	if identity != LoginFile {
+		return refusal
+	}
+	return errors.New("you aren't signed in: run ploceus login <address>")
 }
 
 // ShellWord is s as one word of a command for a shell.

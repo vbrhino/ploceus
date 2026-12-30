@@ -464,6 +464,9 @@ func TestClusterUseKeepsOneClusterToAFolder(t *testing.T) {
 				if err := os.Symlink(filepath.Join(dir, "gone"), filepath.Join(dir, c.file)); err != nil {
 					t.Fatal(err)
 				}
+			case "the sign-in":
+				put(t, dir, "login.json", "{}")
+				fallthrough
 			default:
 				put(t, dir, c.file, c.text)
 			}
@@ -521,7 +524,6 @@ func TestClusterForgetKeepsWhatItCantAnswerFor(t *testing.T) {
 		"another certificate": {"admin.yaml", seen(adminServer, "other", nil, nil), "remove it by hand"},
 		"can't be read":       {"admin.yaml", "nonsense", "remove it by hand"},
 		"a session":           {"login.json", "{}", "ploceus logout first"},
-		"what logout leaves":  {"login_key.yaml", adminFile("t"), "run ploceus logout, then remove "},
 	} {
 		dir, asked := kept(t, kube.ByAdmin)
 		put(t, dir, c.file, c.text)
@@ -532,6 +534,38 @@ func TestClusterForgetKeepsWhatItCantAnswerFor(t *testing.T) {
 		}
 		if after := snapshot(t, dir); !slices.Equal(before, after) {
 			t.Errorf("%s: %v became %v", name, before, after)
+		}
+	}
+}
+
+// Catches: the kubeconfig that a logout leaves, which holds no key, keeping a person from forgetting the cluster or
+// choosing another.
+func TestWhatALogoutLeavesBlocksNoChoice(t *testing.T) {
+	dir, _ := kept(t, kube.ByAdmin)
+	put(t, dir, "login_key.yaml", adminFile("t"))
+	if said, err := ploceus("cluster", "forget"); err != nil {
+		t.Errorf("forget: %q %v", said, err)
+	}
+	dir, file, _ := admins(t, adminFile("t"))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	put(t, dir, "login_key.yaml", seen("https://other.example.test", "other", nil, object{"token": "t"}))
+	if said, err := use(file, "--yes"); err != nil {
+		t.Errorf("use: %q %v", said, err)
+	}
+}
+
+// Catches: localhost and the other loopback addresses chosen as a cluster elsewhere.
+func TestClusterUseTakesNoNameOfThisMachine(t *testing.T) {
+	for _, server := range []string{"https://localhost:6443", "https://api.localhost", "https://[::1]:6443", "https://127.0.0.2:6443"} {
+		dir, file, _ := admins(t, seen(server, "chosen", nil, object{"token": "t"}))
+		said, err := use(file, "--yes")
+		if err == nil || !strings.Contains(err.Error(), "on this machine") || said != "" {
+			t.Errorf("%s: %q %v", server, said, err)
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Error(server, "the folder was made", err)
 		}
 	}
 }
@@ -547,14 +581,14 @@ func TestOnlyClusterUseNamesACluster(t *testing.T) {
 	}
 }
 
-// Catches: a sign-in that such a folder doesn't take advised for an environment without a key.
-func TestWithoutAKeyElsewhereNoSignInIsAdvised(t *testing.T) {
+// Catches: a sign-in without the address, which such a folder doesn't take, advised for an environment without a key.
+func TestWithoutAKeyElsewhereASignInNamesAnAddress(t *testing.T) {
 	_, file, _ := admins(t, adminFile("t"))
 	if _, err := use(file, "--yes"); err != nil {
 		t.Fatal(err)
 	}
 	_, err := ploceus("status", "-n", "alpha")
-	if err == nil || !strings.Contains(err.Error(), "put alpha.yaml of this cluster into ") || strings.Contains(err.Error(), "ploceus login") ||
+	if err == nil || !strings.Contains(err.Error(), "run ploceus login <address of its server>, or put alpha.yaml of this cluster into ") ||
 		!errors.Is(err, os.ErrNotExist) {
 		t.Error(err)
 	}

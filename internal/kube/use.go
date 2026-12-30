@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"sigs.k8s.io/yaml"
@@ -110,8 +109,11 @@ func Look(file, context string) (Candidate, error) {
 	if err != nil {
 		return refused(err)
 	}
-	if Local(server) {
+	switch {
+	case Local(server):
 		return refused(errors.New("its cluster is on this machine, which needs no choice"))
+	case OnThisMachine(server):
+		return refused(errors.New("its cluster is on this machine, which needs no choice when the file names it 127.0.0.1"))
 	}
 	var user signIn
 	if len(v.Users) == 1 {
@@ -129,21 +131,35 @@ func Look(file, context string) (Candidate, error) {
 	}, nil
 }
 
-// Fits refuses the choice of c while the folder holds a key of another cluster, or a file that can't be told.
+// otherFolder is how a refusal ends: the person can keep this cluster in a folder of its own.
+func otherFolder(err error) error {
+	return fmt.Errorf("%w; PLOCEUS_HOME names another folder for this cluster", err)
+}
+
+// Fits refuses the choice of c by an admin while the folder has another record, a sign-in without its kubeconfig, or
+// files that FitsFiles refuses.
 func Fits(c Choice) error {
-	// named is how a refusal ends: the person can keep this cluster in a folder of its own.
-	named := func(err error) error {
-		return fmt.Errorf("%w; PLOCEUS_HOME names another folder for this cluster", err)
-	}
 	old, chosen, err := ReadChoice()
 	if err != nil {
-		return named(err)
+		return otherFolder(err)
 	}
-	if chosen {
-		if server, _ := comparable(old.Server); server != c.Server || old.Certificate != c.Certificate {
-			return named(fmt.Errorf("%s says that this folder belongs to %q with certificate %s", ChoiceFile(), old.Server, old.Certificate))
-		}
+	if chosen && !old.Same(c) {
+		return otherFolder(fmt.Errorf("%s says that this folder belongs to %q with certificate %s", ChoiceFile(), old.Server, old.Certificate))
 	}
+	dir := config.Home()
+	if there(filepath.Join(dir, "login.json")) && !there(filepath.Join(dir, LoginFile+".yaml")) {
+		return fmt.Errorf("there is a sign-in in %s: run ploceus logout first", dir)
+	}
+	return FitsFiles(c)
+}
+
+func there(file string) bool {
+	_, err := os.Lstat(file)
+	return err == nil
+}
+
+// FitsFiles refuses the cluster c while the folder holds a key of another one, or a file that can't be told.
+func FitsFiles(c Choice) error {
 	dir := config.Home()
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -152,12 +168,6 @@ func Fits(c Choice) error {
 	if err != nil {
 		return err
 	}
-	has := func(name string) bool {
-		return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == name })
-	}
-	if has("login.json") && !has(LoginFile+".yaml") {
-		return fmt.Errorf("there is a sign-in in %s: run ploceus logout first", dir)
-	}
 	for _, e := range entries {
 		base, yamlFile := strings.CutSuffix(e.Name(), ".yaml")
 		// The scripts of the local cluster use these of the admin without asking what they are.
@@ -165,18 +175,25 @@ func Fits(c Choice) error {
 		if !yamlFile || !own && !EnvironmentName(strings.TrimSuffix(base, ".toolbox")) {
 			continue
 		}
+		// It stays after a logout, and holds no key without a sign-in.
+		if base == LoginFile && !there(filepath.Join(dir, "login.json")) {
+			continue
+		}
 		file := filepath.Join(dir, e.Name())
 		if !own {
 			is, err := isKubeconfig(file)
 			if err != nil {
-				return named(fmt.Errorf("%s can't be read, so it can be of another cluster", file))
+				return otherFolder(fmt.Errorf("%s can't be read, so it can be of another cluster", file))
 			}
 			if !is {
 				continue
 			}
 		}
 		if err := (Cluster{Config: file}).holds(c); err != nil {
-			return named(err)
+			if base == LoginFile {
+				err = fmt.Errorf("%w; run ploceus logout first", err)
+			}
+			return otherFolder(err)
 		}
 	}
 	return nil

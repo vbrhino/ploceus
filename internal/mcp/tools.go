@@ -174,7 +174,7 @@ func open(ns string) (kube.Cluster, error) {
 		if there, err := kube.Elsewhere(); err != nil {
 			return k, err
 		} else if there {
-			return k, refusal(fmt.Sprintf("no credentials for %q on this machine; environments lists what exists. A person creates and changes environments on the page of the server", ns))
+			return k, refusal(fmt.Sprintf("no credentials for %q on this machine; environments lists what exists. A person signs in with: ploceus login <address of the server>, and creates and changes environments on the page of the server", ns))
 		}
 		return k, refusal(fmt.Sprintf("no credentials for %q on this machine; environments lists what exists. A person signs in with: ploceus login; for an environment without a person, a person creates one with: ploceus env create %s --owner <who>", ns, ns))
 	}
