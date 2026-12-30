@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,9 @@ const (
 	RunCommandKey = "ploceus.dev/run-command" // on the Job: what it runs
 	RunByKey      = "ploceus.dev/run-by"      // on the Job: who started it
 	RunRepoKey    = "ploceus.dev/run-repo"    // on the Job: which repository it belongs to
+	// RunContainer is the container of a run's pod that runs the command. Another one goes on after it, so the pod
+	// outlives the command.
+	RunContainer = "run"
 )
 
 func (w Workload) ReplacedBy() string { return w.Metadata.Annotations[ReplacedKey] }
@@ -181,7 +185,21 @@ func (k Cluster) Patch(w Workload, how string, change map[string]any) error {
 	return err
 }
 
-// Logs gives the last lines of every pod of a deployment, statefulset or job.
+// JobStatus is how far a Job is.
+type JobStatus struct {
+	Active, Ready, Succeeded, Failed int
+	Conditions                       []struct{ Type, Status string }
+}
+
+// Over says whether nothing of the Job runs any more. One that never got a pod, as a quota refused it, counts none that
+// failed: only its condition tells. One with a pod still active goes on, whatever the pods before it did.
+func (s JobStatus) Over() bool {
+	return s.Active == 0 && s.Succeeded+s.Failed > 0 || slices.ContainsFunc(s.Conditions, func(c struct{ Type, Status string }) bool {
+		return (c.Type == "Failed" || c.Type == "Complete") && c.Status == "True"
+	})
+}
+
+// Logs gives the last lines of every pod of a deployment, statefulset or job; of a run, those of its command alone.
 func (k Cluster) Logs(name string, lines int) (string, error) {
 	if !NamePattern.MatchString(name) {
 		return "", errors.New("logs needs a workload name")
@@ -195,13 +213,34 @@ func (k Cluster) Logs(name string, lines int) (string, error) {
 			}
 		}
 	}
-	if _, err := k.Run(nil, "get", "job", name); err == nil {
+	var job struct {
+		Metadata struct{ Labels map[string]string }
+		Spec     struct{ Suspend bool }
+		Status   JobStatus
+	}
+	run := false
+	if text, err := k.Run(nil, "get", "job", name, "-o", "json"); err == nil {
 		kind, found = "job", &Workload{Kind: "Job"}
+		if json.Unmarshal([]byte(text), &job) == nil {
+			_, run = job.Metadata.Labels[RunLabel]
+		}
+	}
+	containers := []string{"--all-containers", "--all-pods", "--prefix"}
+	if run {
+		containers = []string{"-c", RunContainer}
 	}
 	// Without a pod kubectl waits for one by watching. There is nothing to wait for here, and the server may not watch.
-	out, err := k.Run(nil, "logs", kind+"/"+name, "--tail="+strconv.Itoa(lines), "--all-containers", "--all-pods", "--prefix", "--timestamps",
-		"--pod-running-timeout=1ms")
+	args := append([]string{"logs", kind + "/" + name, "--tail=" + strconv.Itoa(lines)}, containers...)
+	out, err := k.Run(nil, append(args, "--timestamps", "--pod-running-timeout=1ms")...)
 	if found != nil && err != nil && (Forbidden(err) || strings.Contains(err.Error(), "timed out waiting for the condition")) {
+		switch {
+		case run && job.Status.Over():
+			return "", NoPod{Why: "the pod of this run is gone, and its log with it"}
+		case run && job.Spec.Suspend:
+			return "", NoPod{Why: "this run waits, so there is no log yet"}
+		case run:
+			return "", NoPod{Why: "this run has no pod yet, so there is no log yet"}
+		}
 		return "", k.noPod(name, *found)
 	}
 	return out, err

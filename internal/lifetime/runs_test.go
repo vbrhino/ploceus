@@ -146,9 +146,10 @@ func TestOnlyAnEnvironmentThatWouldBeActedOnIsAskedForItsRuns(t *testing.T) {
 // Catches: "ploceus sleep" that says nothing of the runs that go on, counts those that are over, counts a Job that is no
 // run, or fails because the Jobs can't be read.
 func TestSleepSaysHowManyRunsGoOn(t *testing.T) {
-	over := job(time.Hour, func(j map[string]any) { j["status"] = map[string]any{"succeeded": 1} })
-	other := job(time.Hour, func(j map[string]any) { delete(j["metadata"].(map[string]any), "labels") })
-	waits := job(48*time.Hour, func(j map[string]any) { j["spec"] = map[string]any{"suspend": true} })
+	named := func(j map[string]any, name string) { j["metadata"].(map[string]any)["name"] = name }
+	over := job(time.Hour, func(j map[string]any) { named(j, "over"); j["status"] = map[string]any{"succeeded": 1} })
+	other := job(time.Hour, func(j map[string]any) { named(j, "other"); delete(j["metadata"].(map[string]any), "labels") })
+	waits := job(48*time.Hour, func(j map[string]any) { named(j, "waits"); j["spec"] = map[string]any{"suspend": true} })
 	const slept = "sleep alpha: 1 workloads\n"
 	for name, c := range map[string]struct {
 		jobs   []map[string]any

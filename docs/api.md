@@ -51,7 +51,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `GET /api/catalog/organisations` |  |  | list of [Organisation](#organisation) | each | The organisations whose public repositories are in the catalog, and when they were read |
 | `GET /api/environments` |  |  | list of [Listed](#listed) | each | The environments that you may see |
 | `GET /api/environments/{ns}` |  | path `ns` | [Environment](#environment) | member | What runs in an environment |
-| `GET /api/environments/{ns}/logs/{name}` |  | path `ns`, `name` | [Output](#output) | member | Last log lines of a workload |
+| `GET /api/environments/{ns}/logs/{name}` |  | path `ns`, `name` | [Output](#output) | member | Last log lines of a workload; of a run, by the name of its Job, those of its command alone |
 | `GET /api/environments/{ns}/yaml/{kind}/{name}` |  | path `ns`, `kind`, `name` | [Output](#output) | member | YAML of a workload or a volume, never of a secret |
 | `GET /api/environments/{ns}/deploylog/{repo}` |  | path `ns`, `repo` | [Output](#output) | member | Output of the last deploy of a repository: that of this machine, on the server that of the Job of its last deploy, empty when that ran elsewhere |
 | `POST /api/environments/{ns}` | `create` | path `ns`; body `owner` (may be left out), `team` (may be left out) | [Output](#output) | changes, member | Create the environment; on the server in a team, on your own machine for an owner |
@@ -65,6 +65,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/environments/{ns}` | `deploy` | path `ns`; body `repo`, `ref` (may be left out), `repository` (may be left out) | [Started](#started) | changes, shared with them | Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job |
 | `POST /api/environments/{ns}` | `destroy` | path `ns`; body `repo`, `confirm` | [Started](#started) | changes, shared with them | Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job |
 | `POST /api/environments/{ns}` | `cancel` | path `ns`; body `job`, `uid` (may be left out) | empty object | changes, shared with them | Stop a deploy or a removal that runs, after the step it is in, or one that waits |
+| `POST /api/environments/{ns}` | `stop` | path `ns`; body `run` | [Output](#output) | changes, shared with them | Stop a run: one that waits is removed, one that runs loses its pod and stays in the list. Answers with what it did |
 | `POST /api/environments/{ns}` | `delete` | path `ns`; body `confirm` | [Output](#output) | changes, owner | Delete the environment; confirm repeats its name |
 | `POST /api/environments/{ns}` | `clean` | path `ns`; body `confirm`, `deploy` (array) (may be left out) | [Cleaned](#cleaned) | changes, owner | Stop everything in it and end all its keys, so that it can be opened anew; volumes stay. confirm repeats its name. deploy notes what to deploy again: 409 or 503 when one can't be, and nothing stops |
 | `POST /api/environments/{ns}` | `give` | path `ns`; body `confirm`, `person`, `login`, `team` | [Output](#output) | changes, global admin | Clean up an environment and give it to a person and a team of theirs; volumes stay. confirm repeats its name |

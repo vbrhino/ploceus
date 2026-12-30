@@ -21,6 +21,7 @@ type Pod struct {
 		CreationTimestamp string
 		DeletionTimestamp *string
 		UID               string
+		ResourceVersion   string
 		Labels            map[string]string
 		OwnerReferences   []struct{ Kind, Name, UID string }
 	}

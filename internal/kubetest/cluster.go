@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -72,7 +73,12 @@ type Cluster struct {
 	namespaces map[string]*Object
 	records    map[string]*Object // by "<namespace>/<name>"
 	workloads  string
-	jobs       map[string][]map[string]any // by namespace
+	jobs, pods shelf             // Jobs and their pods, by namespace and name
+	logs       map[string]string // by "<namespace>/<pod>/<container>"
+	refused    string            // why pods are refused, as with a quota
+	handler    func(e Exec) int  // what kubectl exec asks of a pod
+	cut, cutIn *broken           // the next exec whose line goes, of output and of input
+	conns      map[net.Conn]struct{}
 	calls      []string
 	last       int
 }
@@ -80,7 +86,8 @@ type Cluster struct {
 // Fake puts a kubectl on the PATH that answers from a cluster without anything in it, as seen from a pod.
 func Fake(t *testing.T) *Cluster {
 	t.Helper()
-	c := &Cluster{namespaces: map[string]*Object{}, records: map[string]*Object{}, jobs: map[string][]map[string]any{}}
+	c := &Cluster{namespaces: map[string]*Object{}, records: map[string]*Object{},
+		jobs: shelf{}, pods: shelf{}, logs: map[string]string{}, conns: map[net.Conn]struct{}{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in call
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -90,12 +97,22 @@ func Fake(t *testing.T) *Cluster {
 		_ = json.NewEncoder(w).Encode(c.serve(in))
 	}))
 	t.Cleanup(server.Close)
+	// An exec is no call with an answer: it gets a connection of its own, so that its streams go as they come.
+	line, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = line.Close()
+		c.closeExecs()
+	})
+	go func() { _ = Accept(line, c.serveExec) }()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	script := "#!/bin/sh\n" + fakeCluster + "='" + server.URL + "' exec '" + self + "' \"$@\"\n"
+	script := "#!/bin/sh\n" + fakeCluster + "='" + server.URL + "' " + fakeExec + "='" + line.Addr().String() + "' exec '" + self + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -142,13 +159,6 @@ func (c *Cluster) Workloads(list string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.workloads = list
-}
-
-// Jobs are those of a namespace, as kubectl gives them. A list by label holds only those that have it.
-func (c *Cluster) Jobs(ns string, jobs ...map[string]any) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.jobs[ns] = jobs
 }
 
 // Namespace is a copy, nil when there is none.
@@ -258,24 +268,25 @@ func (c *Cluster) serve(in call) answer {
 	case len(args) > 3 && args[0] == "get":
 		return c.get(ns, args[3:])
 	case len(args) > 4 && args[0] == "patch":
-		a := c.patch(ns, args[1], args[2], args[len(args)-1])
-		if a.Err == "" && slices.Contains(args, "json") && args[1] == "configmap" {
-			return encode(object(args[2], ns, c.records[ns+"/"+args[2]]))
-		}
-		return a
+		return c.patched(ns, args[1:], in.Stdin)
 	case len(args) > 2 && args[0] == "delete" && args[1] == "--raw":
 		return c.delete(args[2], in.Stdin)
 	case len(args) > 2 && args[0] == "delete" && args[1] == "namespace":
 		return c.delete("/api/v1/namespaces/"+args[2], nil)
 	case len(args) > 2 && args[0] == "create" && args[1] == "configmap":
 		return c.create(ns, args[2], args[3:])
+	case len(args) > 2 && (args[0] == "create" || args[0] == "apply") && args[1] == "-f":
+		return c.make(ns, args[0] == "apply", in.Stdin)
+	case len(args) > 1 && args[0] == "logs":
+		return c.log(ns, args)
 	}
 	return answer{}
 }
 
 func (c *Cluster) get(ns string, args []string) answer {
-	items := func(all []any) answer { return encode(map[string]any{"items": all}) }
 	switch args[0] {
+	case "job", "jobs", "pod", "pods", "jobs,pods":
+		return c.read(ns, args)
 	case "namespaces":
 		all := []any{}
 		for _, name := range slices.Sorted(maps.Keys(c.namespaces)) {
@@ -299,16 +310,6 @@ func (c *Cluster) get(ns string, args []string) answer {
 			all = append(all, object(name, of, c.records[key]))
 		}
 		return items(all)
-	case "jobs":
-		all := []any{}
-		for _, job := range c.jobs[ns] {
-			meta, _ := job["metadata"].(map[string]any)
-			labels, _ := meta["labels"].(map[string]string)
-			if _, has := labels[args[len(args)-1]]; has || len(args) < 3 || args[1] != "-l" {
-				all = append(all, job)
-			}
-		}
-		return items(all)
 	case "deployments,statefulsets":
 		if c.workloads != "" {
 			return answer{Out: c.workloads}
@@ -317,7 +318,22 @@ func (c *Cluster) get(ns string, args []string) answer {
 	return items([]any{})
 }
 
+// patched answers a patch: of an object by its name, or by its manifest on stdin.
+func (c *Cluster) patched(ns string, args []string, stdin []byte) answer {
+	if args[0] == "-f" {
+		return c.patchGiven(ns, args[len(args)-1], stdin)
+	}
+	a := c.patch(ns, args[0], args[1], args[len(args)-1])
+	if a.Err == "" && slices.Contains(args, "json") && args[0] == "configmap" {
+		return encode(object(args[1], ns, c.records[ns+"/"+args[1]]))
+	}
+	return a
+}
+
 func (c *Cluster) patch(ns, kind, name, patch string) answer {
+	if kind == "job" {
+		return c.patchJob(ns, name, patch)
+	}
 	var o *Object
 	switch kind {
 	case "configmap":
@@ -375,31 +391,84 @@ func (c *Cluster) patch(ns, kind, name, patch string) answer {
 }
 
 func (c *Cluster) delete(path string, stdin []byte) answer {
-	parts := strings.Split(strings.TrimPrefix(path, "/api/v1/namespaces/"), "/")
-	all, key, kind := c.namespaces, parts[0], "namespaces"
-	if len(parts) == 3 {
-		all, key, kind = c.records, parts[0]+"/"+parts[2], "configmaps"
+	kind, ns, name := where(path)
+	switch kind {
+	case "jobs":
+		return c.dropJob(ns, name, stdin)
+	case "pods":
+		return c.dropPod(ns, name, stdin)
+	case "namespaces":
+		return c.dropNamespace(ns, stdin)
+	case "configmaps":
+		return c.dropRecord(ns+"/"+name, name, stdin)
 	}
-	o := all[key]
+	return notFound(kind, name)
+}
+
+// dropNamespace takes an environment away, and every record of it.
+func (c *Cluster) dropNamespace(ns string, stdin []byte) answer {
+	o := c.namespaces[ns]
 	if o == nil {
-		return notFound(kind, parts[len(parts)-1])
+		return notFound("namespaces", ns)
 	}
+	if why := prechecked(stdin, o.UID, o.Version); why != "" {
+		return answer{Err: why}
+	}
+	delete(c.namespaces, ns)
+	maps.DeleteFunc(c.records, func(k string, _ *Object) bool { return strings.HasPrefix(k, ns+"/") })
+	c.jobs.clear(ns)
+	c.pods.clear(ns)
+	return answer{}
+}
+
+// dropRecord takes a ConfigMap away.
+func (c *Cluster) dropRecord(key, name string, stdin []byte) answer {
+	o := c.records[key]
+	if o == nil {
+		return notFound("configmaps", name)
+	}
+	if why := prechecked(stdin, o.UID, o.Version); why != "" {
+		return answer{Err: why}
+	}
+	delete(c.records, key)
+	return answer{}
+}
+
+// where splits the address of an object into its kind, its namespace and its name.
+func where(path string) (kind, ns, name string) {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	for i, part := range parts {
+		if part != "namespaces" {
+			continue
+		}
+		if i+1 < len(parts) {
+			ns = parts[i+1]
+		}
+		if i+3 < len(parts) {
+			kind, name = parts[i+2], parts[i+3]
+		}
+	}
+	if kind == "" {
+		kind, name = "namespaces", ns
+	}
+	return
+}
+
+// prechecked says whether the preconditions of a delete answer to that object.
+func prechecked(stdin []byte, uid, version string) string {
 	var options struct {
 		Preconditions struct{ UID, ResourceVersion *string }
 	}
 	if len(stdin) > 0 {
 		if err := json.Unmarshal(stdin, &options); err != nil {
-			return answer{Err: err.Error()}
+			return err.Error()
 		}
 	}
-	if uid, v := options.Preconditions.UID, options.Preconditions.ResourceVersion; uid != nil && *uid != o.UID || v != nil && *v != o.Version {
-		return answer{Err: "Error from server (Conflict): Precondition failed"}
+	want, v := options.Preconditions.UID, options.Preconditions.ResourceVersion
+	if want != nil && *want != uid || v != nil && *v != version {
+		return "Error from server (Conflict): Precondition failed"
 	}
-	delete(all, key)
-	if kind == "namespaces" {
-		maps.DeleteFunc(c.records, func(k string, _ *Object) bool { return strings.HasPrefix(k, key+"/") })
-	}
-	return answer{}
+	return ""
 }
 
 func (c *Cluster) create(ns, name string, flags []string) answer {

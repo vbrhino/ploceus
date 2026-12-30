@@ -189,7 +189,7 @@ func bodyOf(r Route) string {
 	}
 	fields := map[string]string{
 		"create": `,"team":"blue"`, "restart": `,"workload":"web"`, "deploy": `,"repo":"shop"`, "destroy": `,"repo":"shop","confirm":"shop"`,
-		"cancel": `,"job":"` + jobID + `"`, "delete": `,"confirm":"alpha"`, "clean": `,"confirm":"alpha"`,
+		"cancel": `,"job":"` + jobID + `"`, "stop": `,"run":"abcd1234"`, "delete": `,"confirm":"alpha"`, "clean": `,"confirm":"alpha"`,
 		"give":    `,"person":"` + keys["member"] + `","login":"member","team":"blue","confirm":"alpha"`,
 		"approve": `,"login":"eve","team":"blue"`, "refuse": `,"login":"eve"`, "block": `,"login":"eve","confirm":"eve"`, "unblock": `,"login":"eve"`,
 		"add": `,"login":"eve","number":"1"`, "appoint": `,"login":"eve","confirm":"eve"`, "dismiss": `,"login":"eve","confirm":"eve"`,
@@ -231,7 +231,7 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 		ns + "create":                      "403 503 503 503 403 503 403 503 403",
 		ns + "persist":                     times, ns + "unpersist": times, ns + "times": times,
 		ns + "extend": change, ns + "sleep": change, ns + "wake": change, ns + "restart": change, ns + "deploy": change,
-		ns + "destroy": change, ns + "cancel": change,
+		ns + "destroy": change, ns + "cancel": change, ns + "stop": change,
 		ns + "give":   global,
 		ns + "delete": own, ns + "share": own, ns + "unshare": own, ns + "clean": own, ns + "open": own,
 		"GET /api/people/account": "403 403 403 403 403 403 403 400 403", "POST /api/people add": global,

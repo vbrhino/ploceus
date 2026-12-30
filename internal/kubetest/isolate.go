@@ -21,6 +21,9 @@ var realTools = []string{"kubectl", "helm", "docker"}
 // fakes on: that child is left as it is.
 func Run(m *testing.M) int {
 	if url := os.Getenv(fakeCluster); url != "" {
+		if _, exec := execOf(os.Args[1:]); exec {
+			return asExec(os.Getenv(fakeExec))
+		}
 		return asKubectl(url)
 	}
 	cleanup, err := isolate()

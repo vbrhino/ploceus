@@ -960,7 +960,7 @@ On the server, in an environment of a person and a team:
 |---|---|---|---|---|---|
 | Make an environment in the team | yes | yes | yes | yes | nobody |
 | See it: services, logs, YAML, deploy logs, what is going on | yes | yes | yes | yes | only who may change it |
-| Sleep, wake, restart, deploy, remove, cancel, call off a deletion | no | yes | yes | yes | the same people, as `admin` of the namespace |
+| Sleep, wake, restart, deploy, remove, cancel, stop a run, call off a deletion | no | yes | yes | yes | the same people, as `admin` of the namespace |
 | Delete it, or [share](#environments-of-a-person-and-a-team) it | no | no | yes | yes | nobody |
 | [Redeploy](#redeploy) it, open it, "Go on" and "Leave it empty" | no | no | yes | yes | nobody |
 | Never sleep or delete it, undo that, and say when it sleeps and is deleted | no | no | no | yes, within [the limits](#limits-on-time) | nobody |
@@ -1361,7 +1361,7 @@ kubectl label namespace demo ploceus.dev/closed-        # open
 | Refused | Goes on |
 |---|---|
 | making and changing anything, by the developer account, by what runs there and by a deploy Job | looking: services, their logs, YAML, how a deploy ended, a port-forward |
-| deploy, remove, sleep, wake and restart, on the page and through the API, which say that it is closed | deleting the environment, making it persistent, setting its times, calling off a deletion, sharing, stopping a deploy |
+| deploy, remove, sleep, wake and restart, on the page and through the API, which say that it is closed | deleting the environment, making it persistent, setting its times, calling off a deletion, sharing, stopping a deploy or a run |
 | `ploceus deploy`, `sleep`, `wake`, `restart` and `run --replace`, with the refusal of the API server; `connect` and `run`, when something sleeps that isn't queued to wake | deleting single objects in it, with `kubectl` |
 | `ploceus env create` and `destroy`, which say that it is closed | the controllers of the cluster, External Secrets, the janitor, which sleeps and deletes as elsewhere, and the waker, which wakes what was queued before the closing, and cluster admins |
 

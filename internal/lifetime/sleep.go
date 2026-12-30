@@ -104,6 +104,14 @@ func RestartIn(out io.Writer, k kube.Cluster, name string) error {
 			return errors.Join(err, used)
 		}
 	}
+	var job struct {
+		Metadata struct{ Labels map[string]string }
+	}
+	if k.Get(&job, "job", name) == nil {
+		if _, run := job.Metadata.Labels[kube.RunLabel]; run {
+			return errors.New("a run can't be restarted")
+		}
+	}
 	return fmt.Errorf("no workload %q in %s", name, k.NS)
 }
 

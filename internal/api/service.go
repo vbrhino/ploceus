@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/login"
 	"github.com/vbrhino/ploceus/internal/people"
 	"github.com/vbrhino/ploceus/internal/rights"
+	"github.com/vbrhino/ploceus/internal/runs"
 	"github.com/vbrhino/ploceus/internal/view"
 	"github.com/vbrhino/ploceus/internal/wake"
 )
@@ -134,7 +136,7 @@ func (s *Service) Routes() []Route {
 		route(get(people.RightEach, "/api/catalog/organisations", "The organisations whose public repositories are in the catalog, and when they were read"), s.organisations),
 		route(get(people.RightEach, "/api/environments", "The environments that you may see"), s.environments),
 		route(get(people.RightSee, environment, "What runs in an environment"), s.environment),
-		route(get(people.RightSee, environment+"/logs/{name}", "Last log lines of a workload"), s.logs),
+		route(get(people.RightSee, environment+"/logs/{name}", "Last log lines of a workload; of a run, by the name of its Job, those of its command alone"), s.logs),
 		route(get(people.RightSee, environment+"/yaml/{kind}/{name}", "YAML of a workload or a volume, never of a secret"), s.yaml),
 		route(get(people.RightSee, environment+"/deploylog/{repo}", "Output of the last deploy of a repository: that of this machine, on the server that of the Job of its last deploy, empty when that ran elsewhere"), s.deployLog),
 		route(post(people.RightCreate, "create", "Create the environment; on the server in a team, on your own machine for an owner"), s.create),
@@ -148,6 +150,7 @@ func (s *Service) Routes() []Route {
 		route(needsOpen(post(people.RightChange, "deploy", "Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job")), s.deploy),
 		route(needsOpen(post(people.RightChange, "destroy", "Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job")), s.destroy),
 		route(post(people.RightChange, "cancel", "Stop a deploy or a removal that runs, after the step it is in, or one that waits"), s.cancel),
+		route(post(people.RightChange, "stop", "Stop a run: one that waits is removed, one that runs loses its pod and stays in the list. Answers with what it did"), s.stop),
 		route(post(people.RightOwn, "delete", "Delete the environment; confirm repeats its name"), s.remove),
 		cleanInput(route(post(people.RightOwn, "clean", "Stop everything in it and end all its keys, so that it can be opened anew; volumes stay. confirm repeats its name. deploy notes what to deploy again: 409 or 503 when one can't be, and nothing stops"), s.cleanUp)),
 		toTeam(s.namedAsKnown(route(post(people.RightGlobal, "give", "Clean up an environment and give it to a person and a team of theirs; volumes stay. confirm repeats its name"), s.give))),
@@ -316,6 +319,20 @@ type inCancel struct {
 	Job string `json:"job" audit:"what"`
 	// UID is the UID of the Job that the caller was shown; without it the name alone says which one.
 	UID string `json:"uid,omitempty"`
+}
+
+type inStop struct {
+	inEnvironment
+	Run string `json:"run" doc:"the id of the run" audit:"what"`
+}
+
+var runID = regexp.MustCompile(`^[0-9a-f]{8}$`)
+
+func (in inStop) check() error {
+	if !runID.MatchString(in.Run) {
+		return Problem{http.StatusBadRequest, "invalid run"}
+	}
+	return nil
 }
 
 type inJob struct {
@@ -570,6 +587,18 @@ func (s *Service) deployLog(ctx context.Context, in inDeployLog) (Output, error)
 func (s *Service) cancel(ctx context.Context, in inCancel) (Empty, error) {
 	a, _ := ctx.Value(askedKey{}).(asked)
 	return Empty{}, s.runner().Cancel(ctx, in.NS, in.Job, in.UID, a.who)
+}
+
+func (s *Service) stop(_ context.Context, in inStop) (Output, error) {
+	k, err := s.changer(in.NS)
+	if err != nil {
+		return Output{}, err
+	}
+	said, err := runs.Stop(k, in.Run)
+	if errors.Is(err, runs.ErrNone) {
+		err = Problem{http.StatusNotFound, "there is no run " + in.Run + " here"}
+	}
+	return Output{said}, err
 }
 
 // output runs what a command does and keeps what it prints, also in front of its error.

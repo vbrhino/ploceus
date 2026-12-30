@@ -43,6 +43,8 @@ func TestEveryRowPassesAllowed(t *testing.T) {
 					continue
 				case name == "person":
 					value = bea
+				case name == "run":
+					value = "abcd1234"
 				case name == "challenge":
 					value = strings.Repeat("A", 52)
 				case name == "confirm" && (r.Action == "delete" || r.Action == "clean" || r.Action == "give"):

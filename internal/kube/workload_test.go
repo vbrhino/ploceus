@@ -89,3 +89,51 @@ esac`
 		}
 	}
 }
+
+// Catches: the log of a run with the lines of its other container or a prefix, one of an ordinary job without them, and
+// a run without a pod that advises to deploy, or says that the log is gone of one that hasn't written any.
+func TestLogsOfARun(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+  *jsonpath=*server*) printf https://127.0.0.1:1;;
+  *"-n beta get job run"*) echo '{"metadata":{"labels":{"` + kube.RunLabel + `":"shop"}},"status":{"failed":1}}';;
+  *"get job refused"*) echo '{"metadata":{"labels":{"` + kube.RunLabel + `":"shop"}},"status":{"conditions":[{"type":"Failed","status":"True"}]}}';;
+  *"get job starts"*) echo '{"metadata":{"labels":{"` + kube.RunLabel + `":"shop"}},"spec":{"suspend":false},"status":{}}';;
+  *"get job run"*) echo '{"metadata":{"labels":{"` + kube.RunLabel + `":"shop"}},"spec":{"suspend":false}}';;
+  *"get job waits"*) echo '{"metadata":{"labels":{"` + kube.RunLabel + `":"shop"}},"spec":{"suspend":true}}';;
+  *"get job seed"*) echo '{"metadata":{},"spec":{}}';;
+  *"get job"*) exit 1;;
+  *"-n beta logs"*) echo 'error: timed out waiting for the condition' >&2; exit 1;;
+  *" logs "*) echo "$*";;
+  *) echo '{"items":[]}';;
+esac`
+	for name, text := range map[string]string{"kubectl": script, "alpha.yaml": "", "beta.yaml": ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("PLOCEUS_HOME", dir)
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	for _, c := range []struct{ ns, name, want string }{
+		{"alpha", "run", "-n alpha logs job/run --tail=5 -c run --timestamps --pod-running-timeout=1ms\n"},
+		{"alpha", "seed", "-n alpha logs job/seed --tail=5 --all-containers --all-pods --prefix --timestamps --pod-running-timeout=1ms\n"},
+		{"beta", "run", "the pod of this run is gone, and its log with it"},
+		{"beta", "refused", "the pod of this run is gone, and its log with it"},
+		{"beta", "starts", "this run has no pod yet, so there is no log yet"},
+		{"beta", "waits", "this run waits, so there is no log yet"},
+	} {
+		k, err := kube.Developer(c.ns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := k.Logs(c.name, 5)
+		if err != nil {
+			got = err.Error()
+		}
+		if got != c.want {
+			t.Errorf("%s %s: %q", c.ns, c.name, got)
+		}
+	}
+}

@@ -123,6 +123,8 @@ func changes(t *testing.T) (map[string]change, func() string) {
 	calls := cluster(t, append(append([]string{`*"get -o json configmaps -l ploceus.dev/people"*) cat "$PLOCEUS_HOME/people";;`,
 		`*"get -o json namespace alpha"*) cat "$PLOCEUS_HOME/alpha" 2>/dev/null || echo '{"metadata":{"name":"alpha","uid":"1234abcd-0000","labels":{"ploceus.dev/env":"true"}}}';;`}, noBeta...),
 		`*"get -o json job d0123456789-1"*) echo '{"metadata":{"name":"d0123456789-1","labels":{"ploceus.dev/environment":"alpha","ploceus.dev/environment-uid":"1234abcd-0000"},"annotations":{}}}';;`,
+		`*"get -o json jobs -l ploceus.dev/run"*) echo '{"items":[{"metadata":{"name":"run-1","uid":"abcd1234-0000","resourceVersion":"1"},"spec":{"suspend":true}}]}';;`,
+		`*"get -o json pods"*) echo '{"items":[]}';;`,
 		`*"get -o json namespaces -l ploceus.dev/team="*) echo '{"items":[]}';;`,
 		`*"get -o json namespaces -l"*) echo '{"items":[{"metadata":{"name":"alpha","uid":"1234abcd-0000"}}]}';;`,
 		`*"get -o json deployments,statefulsets,daemonsets"*) echo '{"items":[]}';;`, // what a clean-up looks for
@@ -159,6 +161,8 @@ func changes(t *testing.T) (map[string]change, func() string) {
 			body = `{"action":"destroy","repo":"shop","confirm":"shop"}`
 		case "cancel":
 			body = `{"action":"cancel","job":"d0123456789-1"}`
+		case "stop":
+			body = `{"action":"stop","run":"abcd1234"}`
 		case "approve":
 			body = `{"action":"approve","login":"eve","team":"blue"}`
 		case "add":
@@ -323,7 +327,7 @@ func TestEveryChangeIsLoggedBeforeItHappens(t *testing.T) {
 		if action == "give" {
 			want.Detail, want.What = eve+" to team blue", "eve"
 		}
-		want.What = cmp.Or(want.What, map[string]string{"restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1", "share": "eve", "unshare": "eve",
+		want.What = cmp.Or(want.What, map[string]string{"restart": "web", "deploy": "shop", "destroy": "shop", "cancel": "d0123456789-1", "stop": "abcd1234", "share": "eve", "unshare": "eve",
 			"times": "sleep after: 4h"}[action])
 		if strings.HasPrefix(c.path, "/api/people/") {
 			want.Env, want.What, want.Detail = "", "eve", eve
@@ -433,7 +437,7 @@ func TestAnEntryHoldsOnlyWhatIsTagged(t *testing.T) {
 			rows = append(rows, r)
 		}
 	}
-	chosen := []string{"owner", "repo", "workload", "ref", "job", "login", "team", "person", "sleepAfter", "deleteAfter", "warning", "version", "repositories"}
+	chosen := []string{"owner", "repo", "workload", "ref", "job", "run", "login", "team", "person", "sleepAfter", "deleteAfter", "warning", "version", "repositories"}
 	var seen []string
 	for _, r := range rows {
 		body := `{"action":"` + r.Action + `"`

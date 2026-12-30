@@ -12,7 +12,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | checkouts | `internal/checkout`: the catalog and the branch it proposes, deploying a ref, push, the deploys the web UI starts |
 | | web UI, MCP server | `internal/ui` (its page in `static/`; `off.html` is what the server shows while sign-in is off), `internal/mcp` |
 | | API | `internal/api`: every path of [the API](api.md) and what it does; MCP describes its tools with it. The API and MCP read an environment with `internal/view` |
-| | runs | `internal/runs`: what an environment has of runs, the Jobs with the label `ploceus.dev/run`, and how each stands; `internal/view` and `ploceus status` show them, and the janitor counts one that goes on as use |
+| | runs | `internal/runs`: what an environment has of runs, the Jobs with the label `ploceus.dev/run`, how each stands, and stopping one; `internal/view` and `ploceus status` show them, and the janitor counts one that goes on as use |
 | | connection to the cluster | `internal/laptop` (connect, run, replace), with its helper processes guard and reaper |
 | | signing in to the server, and the keys that `kubectl` asks for (login, logout, credentials) | `internal/laptop` |
 | | people: who may use this installation, named by `ploceus people` or approved after asking, kept with their sessions, and their teams | `internal/people` |
@@ -58,13 +58,13 @@ What runs a deploy is behind `Tools`:
 | Files of the repository | any path | through `os.Root`: nothing outside the source |
 | Output | all of it | cut after 5 MiB; lines that name a step go on |
 
-Shared by all of these: `internal/config` (settings), `internal/kube` (calling `kubectl`, what it reads, annotation keys, the state in ConfigMaps), `internal/lease` (the plan of both sides of a replaced service), `internal/stop` (a command was asked to stop). Shared by tests: `internal/kubetest` (a fake `kubectl` and port-forward).
+Shared by all of these: `internal/config` (settings), `internal/kube` (calling `kubectl`, what it reads, annotation keys, the state in ConfigMaps), `internal/lease` (the plan of both sides of a replaced service), `internal/stop` (a command was asked to stop). Shared by tests: `internal/kubetest` (a fake `kubectl` that keeps state — namespaces, ConfigMaps, Jobs and their pods — and answers `logs`, `exec` and port-forward).
 
 ## Rules
 
 1. **State lives in the cluster**, as annotations on the workload or in a ConfigMap of the environment. No database, and nothing on a laptop that somebody else needs.
 2. **Everything can be repeated.** A command that was interrupted is run again and finishes the work.
-3. **Read, decide, write.** A decision is a function without side effects: `planWake`, `planLeases`, `lifetime.next`, `lifetime.wouldDelete`, `clean.plan`, `rights.decide`, `limits.decide`, `machine.plan`, `mutate`, `usage.divide`, `backup.surplus`. It gets the time as an argument, so a test can cover every case.
+3. **Read, decide, write.** A decision is a function without side effects: `planWake`, `planLeases`, `runs.decide`, `lifetime.next`, `lifetime.wouldDelete`, `clean.plan`, `rights.decide`, `limits.decide`, `machine.plan`, `mutate`, `usage.divide`, `backup.surplus`. It gets the time as an argument, so a test can cover every case.
 4. **Never overwrite somebody else's change.** A write carries the `resourceVersion` that the decision was based on. On a conflict, read and decide again.
 5. **When in doubt, do nothing.** What can't be read never leads to sleeping or deleting. One exception: a request for access whose time can't be read counts as gone, or a broken one would fill the list for ever.
 6. **An order that someone can see halfway is part of the design.** The waker may look between any two writes.
