@@ -37,6 +37,7 @@ jobs   switching   6 alone
 apps   room        7 alone
 server chart       5 alone
 server address     7 alone
+server elsewhere  15 alone
 all    cleanup     2 last
 T
 }
@@ -3126,6 +3127,119 @@ Y
   kubectl delete namespace "$ahead" "$old" >/dev/null # the last group counts what is left
 }
 
+# The command line with a cluster at an address that isn't 127.0.0.1: the node of this cluster, which has that address
+# in its certificate. The server names it meanwhile, so it runs alone.
+elsewhere() (
+  G=elsewhere; why="elsewhere not tried: the node of the cluster doesn't answer at its own address from this machine"
+  ip=$(kubectl get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+  other=https://${ip%% *}:6443
+  if ! curl -sk -m 5 -o /dev/null "$other/version"; then
+    if [ -n "${CI:-}" ]; then bad "$why"; else echo "$why"; fi
+    return
+  fi
+  at=$T/elsewhere-$R none=$T/nowhere-$R conf=$T/elsewhere-$R.conf lout=$T/elsewhere-login-$R.log changed='' cpid=''
+  rm -rf "$at" "$none" "$conf"
+  server_setup
+  named() { kubectl -n ploceus-system get sts server -o json | jq -r '.spec.template.spec.containers[0].env[]|select(.name=="PLOCEUS_CLUSTER_ADDRESS").value'; }
+  # upgraded [flags]: the chart again, and a server that answers with it.
+  upgraded() {
+    ./local/chart.sh upgrade "$@" > "$T/elsewhere-chart-$R.log" 2>&1 &&
+      kubectl -n ploceus-system rollout status statefulset/server --timeout=180s >/dev/null && page_answers
+  }
+  # However this ends: the address that a later group signs in with comes back, and no key of this one stays.
+  cleared() {
+    [ -z "$cpid" ] || kill "$cpid" 2>/dev/null
+    rm -rf "$at" "$none" "$conf"
+    [ -z "$changed" ] || upgraded || bad "the server doesn't name $was again: $(tail -n 3 "$T/elsewhere-chart-$R.log")"
+  }
+  was=$(named)
+  trap cleared EXIT
+
+  (umask 077; kubectl config view --raw --minify -o json | jq --arg s "$other" '.clusters[0].cluster.server=$s' > "$conf")
+  use() { PLOCEUS_HOME=$at $P cluster use --kubeconfig "$conf" --context "$(kubectl config current-context)" "$@" 2>&1; }
+  local said code
+  said=$(use); code=$?
+  is "cluster use without --yes writes nothing" "$code $(grep -c '^nothing is written' <<<"$said") $(find "$at" -type f 2>/dev/null | wc -l | tr -d ' ')" "0 1 0"
+  said=$(use --yes); code=$?
+  is "with it the folder has the record and the key" "$code $(find "$at" -type f -perm 600 | sed 's#.*/##' | sort | tr '\n' ' ')" "0 admin.yaml cluster.json "
+  is "and ploceus cluster names the address" "$(PLOCEUS_HOME=$at $P cluster | grep -cxF "API server   $other")" 1
+  # alike <line that the answer has> <command>...: "same" when the key of the folder gets what that of .state gets.
+  alike() {
+    local here there
+    here=$($P "${@:2}" 2>&1; echo "exit $?"); there=$(PLOCEUS_HOME=$at $P "${@:2}" 2>&1; echo "exit $?")
+    if [ "$here" = "$there" ] && grep -q "$1" <<<"$there"; then echo same; else printf 'at .state: %s; at the folder: %s' "$here" "$there"; fi
+  }
+  is "env list answers with that key" "$(alike "^${ns}[[:space:]]" env list)" same
+  is "so does people" "$(alike '^alice ' people)" same
+  is "and server check" "$(alike '^address: http' server check)" same
+  mkdir -p "$T/refused-$R"; printf 'name: refused\ndeploy: [echo]\n' > "$T/refused-$R/ploceus.yaml"
+  said=$(PLOCEUS_HOME=$at $P deploy "$T/refused-$R" -n "$ns" 2>&1); code=$?
+  is "deploy refuses in that folder" "$code $(grep -c 'deploy works with a cluster on this machine only' <<<"$said")" "1 1"
+
+  kubectl -n "$ns" apply -f - >/dev/null <<Y
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec: {selector: {matchLabels: {a: web}}, template: {metadata: {labels: {a: web}}, spec: {terminationGracePeriodSeconds: 0, containers: [{name: c, image: "busybox:1.37", command: [sh, -c, "echo up-$R; echo from-elsewhere > /tmp/index.html; exec httpd -f -p 8000 -h /tmp"], readinessProbe: {tcpSocket: {port: 8000}}}]}}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web}
+spec: {selector: {a: web}, ports: [{port: 8000}]}
+Y
+  kubectl -n "$ns" rollout status deploy/web --timeout=90s >/dev/null || bad "web of $ns runs"
+
+  changed=yes
+  upgraded --set-string "cluster.address=$other" || bad "the server doesn't name $other: $(tail -n 3 "$T/elsewhere-chart-$R.log")"
+  # signing_in <folder>: "ploceus login" with only the address of the page, to its end, with yes said by alice.
+  signing_in() {
+    local lpid address
+    : > "$lout" # the address of the login before must not be read
+    PLOCEUS_HOME=$1 $P login --no-browser "$base" > "$lout" 2>&1 & lpid=$!
+    until_is "" "grep -c '^http://' $lout" 1 60 >/dev/null
+    address=$(grep '^http://' "$lout")
+    curl -s -o /dev/null "http://127.0.0.1:$(cut -d/ -f7 <<<"$address")/?code=$(hals=$token grant "$(cut -d/ -f6 <<<"$address")")"
+    wait $lpid
+  }
+  signing_in "$at"; code=$?
+  is "login at the page signs in, and its kubeconfig has the other address" \
+    "$code $(kubectl --kubeconfig "$at/login_key.yaml" config view -o 'jsonpath={.clusters[0].cluster.server}')" "0 $other"
+
+  mv "$at/admin.yaml" "$at/admin.away"
+  until_is "" "PLOCEUS_HOME=$at $P status -n $ns | grep -c '^Deployment/web 1/1$'" 1 60 >/dev/null
+  is "with the key of the login alone, status shows the environment" "$(PLOCEUS_HOME=$at $P status -n "$ns" 2>&1 | grep -c '^Deployment/web 1/1$')" 1
+  is "logs shows what a workload wrote" "$(PLOCEUS_HOME=$at $P logs web -n "$ns" 2>&1 | grep -c "up-$R\$")" 1
+  PLOCEUS_HOME=$at $P connect -n "$ns" > "$T/elsewhere-connect-$R.log" 2>&1 & cpid=$!
+  until_is "and connect puts a service on localhost" \
+    "curl -s -m 2 http://127.0.0.1:\$(jq -r '.ports[\"web:8000\"]' $at/connect/$ns.json)/" from-elsewhere
+  kill "$cpid"; wait "$cpid"; cpid=''
+  mv "$at/admin.away" "$at/admin.yaml"
+
+  mkdir -p "$none"
+  signing_in "$none"; code=$?
+  is "in a folder without a record the same login refuses" \
+    "$code $(grep -c "names a cluster that isn't at 127.0.0.1" "$lout" | sed 's/^[1-9].*/refused/') $(find "$none" -name cluster.json -o -name login.json | wc -l | tr -d ' ')" "1 refused 0"
+
+  # terminals: the hashes of the sessions of alice for a command. A refused login keeps none to ask with.
+  terminals() { kubectl -n ploceus-people get cm "person-${token%%.*}" -o json | jq -r '.data.sessions|fromjson|.[]|select(.for=="terminal").hash' | sort; }
+  [ -n "$(terminals)" ] || bad "the sessions of alice can't be read, so the check on them below says nothing"
+  # Signed out first: with a session that works, login asks for a key and no new cluster is named.
+  PLOCEUS_HOME=$at $P logout > "$lout" 2>&1 || bad "logout: $(cat "$lout")"
+  upgraded; code=$?; [ "$code" != 0 ] || changed=''
+  is "the server names the address of before again" "$code $(named)" "0 $was"
+  local before after
+  before=$(terminals)
+  signing_in "$at"; code=$?
+  after=$(terminals)
+  is "a login in the folder of the record is refused then, its session is ended and the record stays" \
+    "$code $(grep -c "this folder belongs to $other " "$lout" | sed 's/^[1-9].*/refused/') $(comm -13 <(echo "$before") <(echo "$after") | grep -c .) $(PLOCEUS_HOME=$at $P cluster | grep -cxF "API server   $other")" "1 refused 0 1"
+
+  PLOCEUS_HOME=$at $P cluster forget > "$lout" 2>&1; code=$?
+  is "after logout and cluster forget the folder has no record and no key" \
+    "$code $(find "$at" -name cluster.json -o -name admin.yaml -o -name login.json | wc -l | tr -d ' ')" "0 0"
+  server_teardown
+)
+
 # No pod reaches the page by way of the machine the cluster runs on. With Docker Desktop that way is the address of
 # host.docker.internal, and the machine's other ports stay open; without it, the gateway of the network of the cluster
 # answers nothing. Read only, but for the policy of an environment of its own.
@@ -3325,7 +3439,7 @@ G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of
 outs=()
 while read -r _ G expected _; do
   outs+=("$T/$G.out")
-  if grep -q '^room not tried' "$T/$G.out"; then expected=0; fi
+  if grep -qE '^(room|elsewhere) not tried' "$T/$G.out"; then expected=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "$expected" ] || bad "ran $n checks, expected $expected" >> "$T/$G.out"
 done <<<"$rows"
 cat "${outs[@]}" | grep -E '^(PASS|FAIL)'

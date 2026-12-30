@@ -7,6 +7,7 @@
 - [When a deploy fails](#when-a-deploy-fails)
 - [The infra chart](#the-infra-chart)
 - [Work on your own machine](#work-on-your-own-machine)
+- [Open the server for a team](#open-the-server-for-a-team)
 - [One address for a team](#one-address-for-a-team)
 - [Repositories for the server](#repositories-for-the-server)
 - [Deploy from the server](#deploy-from-the-server)
@@ -215,6 +216,8 @@ What works in such a folder:
 The builder, the registry on a port of this machine, the container network and the settings for the secret store are those of this machine alone, and the certificate of the builder and the login of the registry reach the builds and images of every environment: that is why deploys start on the page of the server.
 
 To undo it, `ploceus cluster forget` removes `admin.yaml` and the record. It keeps both, and says why, when `admin.yaml` is of another cluster or can't be read (remove it by hand), or when the folder holds a sign-in: run `ploceus logout` first.
+
+Tried: at another address of a local cluster, by the cluster tests. Not tried: a sign-in over https at a real host, and a cluster in a cloud.
 
 ## Describe a repository
 
@@ -472,6 +475,93 @@ Leave out the command and name a file:
 - The file stays, for your run configuration. It can hold secrets, so keep it out of git.
 - A service without a TCP port can't be replaced this way; use a command.
 
+## Open the server for a team
+
+For a cluster that isn't local, after [the chart is installed](#install-with-the-chart): what a cluster admin does, in this order, so that [the server](#one-address-for-a-team) answers at a name of its own. The example has the API server at `api.example.test:6443`, the environments under `dev.example.test` and the page at `ploceus.example.test`. These settings go into `values.yaml`, and the [same `helm upgrade`](#install-with-the-chart) applies them.
+
+**1. The API server.** `cluster.address` is its address as laptops reach it, `https://<host>[:port]`. The server hands a command line that address with the certificate authority of the cluster, so an address behind another certificate, such as of a proxy with one of its own, doesn't work.
+
+```yaml
+cluster: {address: "https://api.example.test:6443"}
+```
+
+**2. The domain of the environments.** A service is at `<name>-<namespace>.<domain>`: point `*.dev.example.test` at the ingress controller. `port` is its port in the addresses that are shown, with its colon, such as `":8443"`; empty for 80. On a laptop the same setting is `PLOCEUS_DOMAIN`, which [`compare`](#compare-two-environments) uses to read the hosts of two environments as the same; signing in doesn't need it.
+
+```yaml
+domain: dev.example.test
+network: {pods: 10.244.0.0/16}   # the address range of the pods of this cluster
+```
+
+Where pods reach the ingress controller by way of the machine that the cluster runs on, also set `network.machine`, as [the chart](#install-with-the-chart) says it: the check names nothing while it is empty.
+
+**3. The NetworkPolicy**, before the Ingress: it lets the ingress controller alone reach the server. The server tells who asks by what that controller says, and tells a pod by it. Traefik in `kube-system` is the only one that is tested.
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: address, namespace: ploceus-system}
+spec:
+  podSelector: {matchLabels: {app: server}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}
+      ports: [{port: 8080}]
+```
+
+**4. The check**, before anything is open:
+
+```bash
+export PLOCEUS_HOME=$HOME/.ploceus/example          # a folder for this cluster alone
+ploceus cluster use --kubeconfig admin.conf --context example --yes          # see "A cluster elsewhere"
+ploceus server check https://ploceus.example.test
+```
+
+It names [what is in the way of the address](#what-is-in-the-way-of-an-address) and only reads. Solve that first, and run it again after every step below.
+
+**5. The Ingress**, with TLS, for the one host of the page, on `websecure` alone, so that the page is served by https only. `ploceus-tls` is a Secret of type `kubernetes.io/tls` in `ploceus-system` with a certificate for that host.
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: server, namespace: ploceus-system, annotations: {traefik.ingress.kubernetes.io/router.entrypoints: websecure}}
+spec:
+  tls: [{hosts: [ploceus.example.test], secretName: ploceus-tls}]
+  rules:
+    - host: ploceus.example.test
+      http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: server, port: {number: 8080}}}}]}
+```
+
+The server takes the last address in `X-Forwarded-For`, which Traefik writes, as the place that a request comes from, and refuses one in `network.pods` ([what that guards](../SECURITY.md)). The Service of Traefik needs `externalTrafficPolicy: Local`, as [local/traefik.yaml](../local/traefik.yaml) sets it on k3s, or it doesn't see who asks.
+
+**6. Sign-in.** `login.address` is the page. Its host isn't the `domain` or a parent of it, and below the `domain` it has no dash. At the provider the one callback is that address with `/`, here `https://ploceus.example.test/`.
+
+```yaml
+login:
+  clientID: <client ID of the GitHub App>
+  address: https://ploceus.example.test
+```
+
+Then the client secret, in the Secret `ploceus-login`: see [Signing in](#signing-in), and [another provider than GitHub](#another-provider-than-github). The server answers nobody until there is a [global admin](#global-admins):
+
+```bash
+ploceus people add <name> --admin                   # shows the account of GitHub; again with --yes
+```
+
+With another provider than GitHub the first one signs in on the page, which answers with the command that lets them in.
+
+**7. What a developer types**, on a machine that reaches both the page and `cluster.address`:
+
+```bash
+export PLOCEUS_HOME=$HOME/.ploceus/example          # a folder for this cluster alone
+ploceus login https://ploceus.example.test
+```
+
+They [ask to be let in](#asking-to-be-let-in), and see an environment once they are approved and in a team.
+
+Not tried: these steps on a cluster that isn't local, so no sign-in over https at a real host and no certificate for one. Nor a load balancer in front of Traefik: when Traefik sees its address instead of the sender's, everybody is one place.
+
 ## One address for a team
 
 The same UI also runs in the cluster, as the server. It shows the environments that you [may see](#who-may-do-what), their services, logs and YAML, and can put to sleep, wake, restart and call off a deletion. It makes and deletes environments too, makes them persistent (what it makes belongs to [a person and a team](#environments-of-a-person-and-a-team)), and [deploys and removes repositories](#deploy-from-the-server) of its catalog. The page asks the server again every three seconds. Once it has drawn something, a poll that brings no good answer leaves that page and says under the bar how old it is. As long as it has heard nothing from the server, the page says that the server doesn't answer and has a button "Try again", also when only the environments stay unanswered; the first answer that comes draws over that page. When the server is there and says no to the first question, the page says what it said instead of standing empty, and asks again by itself; the first answer draws over that page too. So does the page when it can't read who is signed in, and "Sign out" stands on it. A question that only reads has 20 seconds to answer, after which the page reads "the server didn't answer within 20 seconds"; a question that changes something is never cut off, because it may have happened anyway. A poll that draws the page you stand on anew leaves you where you were: the same button again, or the page itself when that button is gone, and what you were typing or had chosen in a field that stands for nothing the server knows, with the cursor where you left it. When the chosen person is offered no more, what you typed beside that choice goes too and the focus is on the page, so that nothing is sent with somebody else. A button that can't be pressed by then leaves you on the page too. After a choice in the menu of Admin you stand on that choice. A menu of the bar closes on Escape, on a click beside it, and when the focus goes from it to something outside; while one is open, the page asks nothing. At the head of the page of an environment, its name is such a menu: it opens a list of your environments. Each row names one, with a dot for how it stands and, at the right, whether it will be deleted, is closed and why, can't expire or is persistent. The one you stand on has a tick. From 8 environments the list has a search field that takes rows away; below that, typing a letter goes to the next name that begins with it. The arrows, Home and End go over the rows (Home and End only while the search field is empty), Enter chooses, Escape closes. Above the rows, "New environment" opens the same dialog as on the page of the server. The list glides in, which a setting that asks for less movement turns off.
@@ -488,7 +578,7 @@ On the local cluster the page is at `http://ui.ploceus.localhost:18088/`. Signin
 
 #### The address of the server
 
-`local/up.sh` opens the address when nothing is in the way: one Ingress for that host and a NetworkPolicy that lets in Traefik alone, both of [local/address.yaml](../local/address.yaml). It asks the address for a page and closes it again when none comes within a minute. The chart opens nothing: elsewhere nothing connects to the server directly, as there is no Ingress and a network policy lets nobody in. A cluster that ignores network policies lets every pod in.
+`local/up.sh` opens the address when nothing is in the way: one Ingress for that host and a NetworkPolicy that lets in Traefik alone, both of [local/address.yaml](../local/address.yaml). It asks the address for a page and closes it again when none comes within a minute. The chart opens nothing: elsewhere nothing connects to the server directly, as there is no Ingress and a network policy lets nobody in; [Open the server for a team](#open-the-server-for-a-team) says how to make both. A cluster that ignores network policies lets every pod in.
 
 In the way is whatever [`ploceus server check`](#what-is-in-the-way-of-an-address) names or can't read, a way by the machine that no rule closes, `network.machine` that isn't in force, and settings by which the server signs nobody in.
 
