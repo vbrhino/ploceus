@@ -37,24 +37,31 @@ import (
 // The test program also plays the other programs: kubectl, the guard, ploceus itself and the app on the laptop.
 func TestMain(m *testing.M) {
 	if os.Getenv("FAKE_SERVER") != "" {
+		kubetest.EndsWithin(2 * time.Minute)
 		playForLogin() // returns for what it doesn't play, such as the reaper
 	}
 	if filepath.Base(os.Args[0]) == "kubectl" {
+		kubetest.EndsWithin(2 * time.Minute)
 		os.Exit(kubectlMain(os.Args[1:]))
 	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "cli": // cli <port> <command>: run shop --replace --port 8080:<port>
+			kubetest.EndsWithin(2 * time.Minute)
 			port, _ := strconv.Atoi(os.Args[2])
 			exit(Run(os.Stdout, "alpha", "shop", "", os.Args[3:], true, map[int]int{8080: port}))
 		case "ide": // ide <port> <file>: run shop --replace --port 8080:<port> --env-file <file>
+			kubetest.EndsWithin(2 * time.Minute)
 			port, _ := strconv.Atoi(os.Args[2])
 			exit(Run(os.Stdout, "alpha", "shop", os.Args[3], nil, true, map[int]int{8080: port}))
 		case "guard":
+			kubetest.EndsWithin(2 * time.Minute)
 			exit(GuardMain(os.Args[3:]))
 		case "reaper":
+			kubetest.EndsWithin(2 * time.Minute)
 			exit(ReaperMain(os.Stdin))
 		case "testapp":
+			kubetest.EndsWithin(2 * time.Minute)
 			if slices.Contains(os.Args, "stubborn") {
 				signal.Ignore(syscall.SIGTERM)
 			}

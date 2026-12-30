@@ -58,7 +58,7 @@ What runs a deploy is behind `Tools`:
 | Files of the repository | any path | through `os.Root`: nothing outside the source |
 | Output | all of it | cut after 5 MiB; lines that name a step go on |
 
-Shared by all of these: `internal/config` (settings), `internal/kube` (calling `kubectl`, what it reads, annotation keys, the state in ConfigMaps), `internal/lease` (the plan of both sides of a replaced service), `internal/stop` (a command was asked to stop). Shared by tests: `internal/kubetest` (a fake `kubectl` that keeps state — namespaces, ConfigMaps, Jobs and their pods — and answers `logs`, `exec` and port-forward).
+Shared by all of these: `internal/config` (settings), `internal/kube` (calling `kubectl`, what it reads, annotation keys, the state in ConfigMaps), `internal/lease` (the plan of both sides of a replaced service), `internal/stop` (a command was asked to stop). Shared by tests: `internal/kubetest` (a fake `kubectl` that keeps state — namespaces, ConfigMaps, Jobs and their pods — and answers `logs`, `exec` and port-forward; and `EndsWithin`, which ends a helper process that lost its test).
 
 ## Rules
 

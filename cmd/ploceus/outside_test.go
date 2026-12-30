@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/kubetest"
 )
 
 // TestAsMain is ploceus itself in a process of its own, as only there main can be called.
@@ -17,6 +19,7 @@ func TestAsMain(*testing.T) {
 	if os.Getenv("AS_MAIN") == "" {
 		return
 	}
+	kubetest.EndsWithin(2 * time.Minute)
 	os.Args = append([]string{"ploceus"}, flag.Args()...)
 	main()
 }

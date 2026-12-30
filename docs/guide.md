@@ -337,7 +337,7 @@ Only one deploy of a repository runs in an environment at a time, wherever it wa
 
 A deploy gives up after five crashes or ten minutes. Kubernetes doesn't: it goes on starting the service, with up to five minutes in between. So one that waited for something else can still recover, and deploying again without a change doesn't help.
 
-`ploceus destroy` removes what the deploys of a repository applied, also by one that failed, the first one too, and what a later deploy no longer applies. `ploceus status` says how many such objects are still there. It keeps volumes, what another repository applied, and what is part of the infra.
+`ploceus destroy` removes what the deploys of a repository applied, also by one that failed, the first one too, and what a later deploy no longer applies. `ploceus status` says how many such objects are still there. It keeps volumes, what another repository applied, and what is part of the infra. In an environment that is being deleted, or when that can't be read, it removes nothing and says so.
 
 Only what `kubectl` prints is known, such as `deployment.apps/shop created`, and `deployment.apps "shop" deleted` for what a command took away again. So not what `helm` makes, or a command whose output is `-o yaml` or goes to `/dev/null`.
 
@@ -841,7 +841,7 @@ clusterPage:
   dashboard: https://dashboard.example/cluster   # http or https, without a user; the answer names it, the server never asks it
 ```
 
-A name or namespace that stands twice is refused.
+A name or namespace that stands twice is refused. A group in the values that can't be used is left out, and `problems` names its place in `clusterPage.groups` and why.
 
 Not shown: how much of a disk is really used, which jobs run in a named group, and volumes outside environments.
 
@@ -1695,7 +1695,7 @@ Most other agents take a configuration like this, with the full path of the prog
 | `environments`, `status`, `events`, `logs` | what exists, what runs at which address, and what Kubernetes and the services say about it |
 | `deploy` | the files of a checkout as they are now, or a branch or commit with `ref`; `HEAD` is the last commit |
 | `follow`, `cancel` | `deploy` answers at once with an id; `follow` gives what is new and how it ended, `cancel` stops it after the step it is in |
-| `restart`, `wake`, `sleep` | what the commands do |
+| `restart`, `wake`, `sleep` | what the commands do; `sleep` says in `runs` how many builds and tests go on there, left out when they can't be read |
 
 - A list of `status`, `environments` or `check` holds at most 50 entries, and `more` says how many are left out. `ploceus status`, `ploceus env list` and `ploceus check` show the rest.
 - `ploceus status` shows what was run in the environment under `Runs`: Jobs with the label `ploceus.dev/run`. It leaves out the other jobs: `kubectl get jobs -n <namespace>` shows those, with `KUBECONFIG` set to the [key of the environment](#with-which-key).

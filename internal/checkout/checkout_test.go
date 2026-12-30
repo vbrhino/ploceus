@@ -317,9 +317,17 @@ func TestAWatchGoesOnAfterADeployThatWasOvertaken(t *testing.T) {
 	}
 }
 
+// Catches: the watch helper mode of the test program that runs on without an end.
+func TestWatchHelperEnds(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCtrlCEndsAWatchOfAnOvertakenDeploy$")
+	cmd.Env = append(os.Environ(), "WATCHES=1", "PLOCEUS_TEST_HELPER_END=200ms", "PLOCEUS_TEST_HELPER_HOLD=1")
+	kubetest.EndsByKill(t, cmd)
+}
+
 // Catches: a Ctrl-C while a deploy is overtaken that doesn't end the watch.
 func TestCtrlCEndsAWatchOfAnOvertakenDeploy(t *testing.T) {
 	if os.Getenv("WATCHES") != "" { // the flag that asks to stop can't be reset, so this runs in its own process
+		kubetest.EndsWithin(2 * time.Minute)
 		dir, _ := repository(t)
 		kubetest.Kubectl(t, kubetest.Environment("alice"))
 		instead(t, func(deploy.Source, string) error {

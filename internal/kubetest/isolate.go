@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -21,6 +22,7 @@ var realTools = []string{"kubectl", "helm", "docker"}
 // fakes on: that child is left as it is.
 func Run(m *testing.M) int {
 	if url := os.Getenv(fakeCluster); url != "" {
+		EndsWithin(2 * time.Minute)
 		if _, exec := execOf(os.Args[1:]); exec {
 			return asExec(os.Getenv(fakeExec))
 		}

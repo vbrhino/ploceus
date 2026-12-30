@@ -15,6 +15,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/kubetest"
 )
 
 // signer stands in for the sign-in and the server that answers about it.
@@ -278,6 +279,7 @@ func TestACommandThatOutlivesItsKeySaysSo(t *testing.T) {
 // its own: a signal stops this one for good.
 func TestAnInterruptedDeployLeavesNoKey(t *testing.T) {
 	if signal, what := os.Getenv("INTERRUPT_WITH"), os.Getenv("INTERRUPTED"); signal != "" {
+		kubetest.EndsWithin(2 * time.Minute)
 		f := fakeCluster(t)
 		_, dir := signedIn(t, f)
 		if what == "destroy" { // while kubectl removes, where nothing else listens for it
@@ -482,6 +484,7 @@ func TestAFailureOfKubectlIsNotBlamedOnTheKey(t *testing.T) {
 // key is removed. In a program of its own, whose stdout is closed.
 func TestADeployWhoseOutputIsNotReadLeavesNoKey(t *testing.T) {
 	if what := os.Getenv("UNREAD"); what != "" {
+		kubetest.EndsWithin(2 * time.Minute)
 		f := fakeCluster(t)
 		_, dir := signedIn(t, f)
 		if what == "destroy" {

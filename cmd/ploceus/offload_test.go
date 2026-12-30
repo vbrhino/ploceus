@@ -11,6 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/vbrhino/ploceus/internal/kubetest"
 )
 
 // Catches: a question of kubectl exec that isn't wired to its answer, a flag
@@ -90,6 +93,7 @@ func TestACommandOfARun(*testing.T) {
 	if os.Getenv("AS_MAIN") == "" {
 		return
 	}
+	kubetest.EndsWithin(2 * time.Minute)
 	content, _ := os.ReadFile("file")
 	fmt.Println(flag.Args(), string(content))
 	os.Exit(4)

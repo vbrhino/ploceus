@@ -44,7 +44,7 @@ func TestTheJanitorGoesOnAfterAnEnvironmentThatHangs(t *testing.T) {
 		script := `#!/bin/sh
 trap 'case "$*" in *"patch configmap ploceus-activity "*"-o json"*) echo "{}";; esac' EXIT
 cd "` + dir + `"; echo "$*" >> calls
-case "$*" in ` + c.hangs + `) echo x >> seen; if [ $(grep -c x seen) -ge ` + strconv.Itoa(c.nth) + ` ]; then sleep 300 & echo $! >> children; wait; fi;; esac
+case "$*" in ` + c.hangs + `) echo x >> seen; if [ $(grep -c x seen) -ge ` + strconv.Itoa(c.nth) + ` ]; then sleep 60 & echo $! >> children; wait; fi;; esac
 case "$*" in
   *"json namespaces "*) echo '{"items":[` + environment("alpha") + `,` + environment("beta") + `]}';;
   *"json configmap ploceus-policy"*) echo 'Error from server (NotFound)' >&2; exit 1;;

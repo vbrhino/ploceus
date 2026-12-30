@@ -20,6 +20,7 @@ import (
 // The test binary is the kubectl of these tests: it keeps objects in files and answers by name and by label.
 func TestMain(m *testing.M) {
 	if dir := os.Getenv("JOBS_FAKE"); dir != "" {
+		kubetest.EndsWithin(2 * time.Minute)
 		if err := kubectl(dir, os.Args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

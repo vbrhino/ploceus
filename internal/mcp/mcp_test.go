@@ -28,6 +28,7 @@ func TestMain(m *testing.M) {
 		case "deploy":
 			fakeDeploy()
 		case "serve":
+			kubetest.EndsWithin(2 * time.Minute)
 			if err := Serve(os.Stdin, os.Stdout, false); err != nil {
 				os.Exit(1)
 			}
@@ -37,8 +38,27 @@ func TestMain(m *testing.M) {
 	os.Exit(kubetest.Run(m))
 }
 
+// Catches: a helper mode of the test program that runs on without an end.
+func TestHelperModesEnd(t *testing.T) {
+	for _, mode := range []string{"deploy", "serve"} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], mode)
+			cmd.Env = append(os.Environ(), "PLOCEUS_TEST_HELPER_END=200ms", "GORACE=atexit_sleep_ms=0", "PLOCEUS_HOME="+t.TempDir())
+			if mode == "serve" {
+				in, err := cmd.StdinPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer in.Close()
+			}
+			kubetest.EndsByKill(t, cmd)
+		})
+	}
+}
+
 // fakeDeploy runs until a file appears, or until it is asked to stop: then it prints a lot and gives up its lock.
 func fakeDeploy() {
+	kubetest.EndsWithin(2 * time.Minute)
 	home := os.Getenv("PLOCEUS_HOME")
 	lock := filepath.Join(home, fmt.Sprint("started-", os.Getpid()))
 	_ = os.WriteFile(lock, nil, 0o600)
@@ -769,7 +789,7 @@ func TestAChangeReachesTheCluster(t *testing.T) {
 	c := connect(t, false)
 	data[restartAnswer](c, "restart", `{"namespace":"alpha","workload":"shop"}`)
 	woken := data[changedAnswer](c, "wake", `{"namespace":"alpha"}`).Workloads
-	slept := data[changedAnswer](c, "sleep", `{"namespace":"alpha"}`).Workloads
+	slept := data[sleepAnswer](c, "sleep", `{"namespace":"alpha"}`).Workloads
 	if woken != 1 || slept != 2 { // api wakes; shop and the queued web go to sleep
 		t.Errorf("woken %d, slept %d", woken, slept)
 	}
@@ -777,6 +797,43 @@ func TestAChangeReachesTheCluster(t *testing.T) {
 		if !strings.Contains(calls(), want) {
 			t.Errorf("no %q in %s", want, calls())
 		}
+	}
+}
+
+// Catches: sleep that counts a run that ended, leaves runs out when there are none, or fails when the Jobs can't be
+// read.
+func TestSleepSaysHowManyRunsGoOn(t *testing.T) {
+	run := func(name, status string) string {
+		return `{"kind":"Job","metadata":{"name":"` + name + `","labels":{"ploceus.dev/run":"shop"}},"status":` + status + `}`
+	}
+	for _, c := range []struct {
+		name string
+		jobs string
+		runs *int
+	}{
+		{"two go on and one ended", `{"items":[` + run("a", `{"active":1}`) + `,` + run("b", `{"active":1}`) + `,` + run("c", `{"succeeded":1}`) + `]}`, new(2)},
+		{"no run", `{"items":[]}`, new(0)},
+		{"unreadable", `{`, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cluster(t)
+			put(t, "jobs", c.jobs)
+			client := connect(t, false)
+			a := data[sleepAnswer](client, "sleep", `{"namespace":"alpha"}`)
+			if a.Workloads != 2 {
+				t.Errorf("workloads %d", a.Workloads)
+			}
+			got, want := "nil", "nil"
+			if a.Runs != nil {
+				got = fmt.Sprint(*a.Runs)
+			}
+			if c.runs != nil {
+				want = fmt.Sprint(*c.runs)
+			}
+			if got != want {
+				t.Errorf("runs %s, want %s", got, want)
+			}
+		})
 	}
 }
 
@@ -802,6 +859,9 @@ func TestTheToolsThatUseAnEnvironmentSaySo(t *testing.T) {
 		if !strings.Contains(says[name], "counts as use") || !strings.Contains(says[name], "deletion") {
 			t.Errorf("%s says: %q", name, says[name])
 		}
+	}
+	if !strings.Contains(says["sleep"], "Builds and tests that run there go on; runs says how many") {
+		t.Errorf("sleep says: %q", says["sleep"])
 	}
 }
 

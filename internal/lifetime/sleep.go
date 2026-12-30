@@ -20,16 +20,22 @@ func PutToSleep(out io.Writer, k kube.Cluster) error {
 	return err
 }
 
-// sayRuns says how many runs go on: sleeping leaves them be.
-func sayRuns(out io.Writer, k kube.Cluster) {
+// Unfinished counts the Jobs with the label of a run that go on.
+func Unfinished(k kube.Cluster) (int, error) {
 	var jobs struct{ Items []runs.Job }
 	if err := k.Get(&jobs, "jobs", "-l", kube.RunLabel); err != nil {
-		fmt.Fprintf(out, "whether runs go on there is unknown: %v\n", err)
-		return
+		return 0, err
 	}
-	switch n := len(slices.DeleteFunc(jobs.Items, runs.Job.Over)); n {
-	case 0:
-	case 1:
+	return len(slices.DeleteFunc(jobs.Items, runs.Job.Over)), nil
+}
+
+// sayRuns says how many runs go on: sleeping leaves them be.
+func sayRuns(out io.Writer, k kube.Cluster) {
+	switch n, err := Unfinished(k); {
+	case err != nil:
+		fmt.Fprintf(out, "whether runs go on there is unknown: %v\n", err)
+	case n == 0:
+	case n == 1:
 		fmt.Fprintln(out, "1 run goes on there")
 	default:
 		fmt.Fprintf(out, "%d runs go on there\n", n)

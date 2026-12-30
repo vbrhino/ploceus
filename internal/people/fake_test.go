@@ -54,8 +54,10 @@ type cluster struct {
 func TestMain(m *testing.M) {
 	switch filepath.Base(os.Args[0]) {
 	case "kubectl":
+		kubetest.EndsWithin(2 * time.Minute)
 		os.Exit(fakeKubectl(os.Getenv("FAKE_CLUSTER"), os.Args[1:]))
 	case "helm", "docker":
+		kubetest.EndsWithin(2 * time.Minute)
 		os.Exit(1)
 	}
 	os.Exit(kubetest.Run(m))

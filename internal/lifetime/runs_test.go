@@ -158,7 +158,7 @@ func TestSleepSaysHowManyRunsGoOn(t *testing.T) {
 	}{
 		"none":   {[]map[string]any{over, other}, "", slept},
 		"one":    {[]map[string]any{job(time.Hour), over, other}, "", slept + "1 run goes on there\n"},
-		"two":    {[]map[string]any{job(time.Hour), waits}, "", slept + "2 runs go on there\n"},
+		"two":    {[]map[string]any{job(time.Hour), waits, over}, "", slept + "2 runs go on there\n"},
 		"unread": {nil, "jobs is forbidden", slept + "whether runs go on there is unknown: kubectl get: jobs is forbidden\n"},
 	} {
 		cluster := environments(t)

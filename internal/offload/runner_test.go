@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/kubetest"
 )
 
 // The test binary is also the runner and the command that it runs: only a
@@ -32,10 +34,29 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// Catches: a helper mode of the test program that runs on without an end.
+func TestHelperModesEnd(t *testing.T) {
+	_, base := folders1(t)
+	for _, c := range []struct {
+		name string
+		args []string
+	}{
+		{"runner", []string{"as-runner", base, "", "1h", "0", "--"}},
+		{"command", []string{"as-command", "ignore"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], c.args...)
+			cmd.Env = append(os.Environ(), "PLOCEUS_TEST_HELPER_END=200ms", "GORACE=atexit_sleep_ms=0")
+			kubetest.EndsByKill(t, cmd)
+		})
+	}
+}
+
 const timesVariable = "OFFLOAD_TEST_TIMES"
 
 // asRunner is: as-runner <base> <dir> <timeout> <strays> -- <command>...
 func asRunner(args []string) {
+	kubetest.EndsWithin(2 * time.Minute)
 	for _, set := range strings.Fields(os.Getenv(timesVariable)) {
 		name, value, _ := strings.Cut(set, "=")
 		n, err := strconv.ParseInt(value, 10, 64)
@@ -93,6 +114,7 @@ func leaveStrays(n int) {
 }
 
 func asCommand(what string, args []string) {
+	kubetest.EndsWithin(2 * time.Minute)
 	self := func(attr *syscall.SysProcAttr, args ...string) *exec.Cmd {
 		cmd := exec.Command(os.Args[0], append([]string{"as-command"}, args...)...)
 		cmd.Stdout, cmd.Stderr, cmd.SysProcAttr = os.Stdout, os.Stderr, attr

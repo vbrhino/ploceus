@@ -2,6 +2,7 @@ package usage
 
 import (
 	"cmp"
+	"fmt"
 	"math"
 	"net/url"
 	"regexp"
@@ -81,7 +82,7 @@ const (
 	noJobs         = "the builds can't be listed"
 	noVolumes      = "the volumes of some environments can't be read"
 	noValues       = "the groups and the link of the values of the chart can't be read"
-	badGroup       = "a group in clusterPage.groups of the values of the chart can't be used"
+	badGroup       = "group %d in clusterPage.groups of the values of the chart can't be used: "
 	badLink        = "clusterPage.dashboard in the values of the chart is no web address"
 )
 
@@ -109,8 +110,8 @@ type group struct {
 	namespaces []string
 }
 
-// groups reads the named groups of the values; passed says that one can't be used.
-func groups(values map[string]string) (found []group, passed bool) {
+// groups reads the named groups of the values; problems says for each one that can't be used why, in its place.
+func groups(values map[string]string) (found []group, problems []string) {
 	for i := range maxGroups {
 		key := "cluster-group-" + strconv.Itoa(i)
 		name, named := values[key]
@@ -119,14 +120,43 @@ func groups(values map[string]string) (found []group, passed bool) {
 			continue
 		}
 		g := group{name, strings.Split(list, ",")}
-		if name == "" || utf8.RuneCountInString(name) > 40 || strings.ContainsFunc(name, unicode.IsControl) || len(g.namespaces) > 20 ||
-			slices.ContainsFunc(g.namespaces, func(ns string) bool { return !namespace.MatchString(ns) }) {
-			passed = true
+		if why := whyNot(g); why != "" {
+			problems = append(problems, fmt.Sprintf(badGroup, i+1)+why)
 			continue
 		}
 		found = append(found, g)
 	}
-	return found, passed
+	return found, problems
+}
+
+// whyNot says why a group can't be used, or empty when it can.
+func whyNot(g group) string {
+	switch {
+	case g.name == "":
+		return "it has no name"
+	case utf8.RuneCountInString(g.name) > 40:
+		return "its name is longer than 40 characters"
+	case strings.ContainsFunc(g.name, unicode.IsControl):
+		return "its name holds a control character"
+	case len(g.namespaces) > 20:
+		return "it names more than 20 namespaces"
+	}
+	for _, ns := range g.namespaces {
+		if ns == "" {
+			return "it names no namespace"
+		}
+		if strings.ContainsFunc(ns, unicode.IsControl) {
+			return "the name of a namespace holds a control character"
+		}
+		if !namespace.MatchString(ns) {
+			r := []rune(ns)
+			if len(r) > 60 {
+				r = r[:60]
+			}
+			return fmt.Sprintf("%q is no name of a namespace", string(r))
+		}
+	}
+	return ""
 }
 
 // webAddress says whether the page may link to it: http or https with a host, and nothing that hides where it goes.
@@ -176,9 +206,10 @@ func divide(s seen, now time.Time) ClusterUse {
 	if s.valuesErr != nil {
 		problem(noValues)
 	} else {
-		var passed bool
-		if named, passed = groups(s.values); passed {
-			problem(badGroup)
+		var problems []string
+		named, problems = groups(s.values)
+		for _, text := range problems {
+			problem(text)
 		}
 		switch link := s.values["cluster-dashboard"]; {
 		case link == "":

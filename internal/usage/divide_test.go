@@ -293,6 +293,10 @@ func TestUnknownIsLeftOut(t *testing.T) {
 	}
 }
 
+func groupSaid(place int, why string) string {
+	return fmt.Sprintf("group %d in clusterPage.groups of the values of the chart can't be used: %s", place, why)
+}
+
 // Catches: a sentence that is missing, said twice, or beside the one that stands in its place.
 func TestWhatIsMissingIsSaid(t *testing.T) {
 	absent, failed, forbidden := errors.New("(NotFound)"), errors.New("timeout"), errors.New(refused)
@@ -301,21 +305,38 @@ func TestWhatIsMissingIsSaid(t *testing.T) {
 		metrics string
 		want    []string
 	}{
-		"nodes":                {func(s *seen) { s.nodesErr = failed }, "ok", []string{noNodes}},
-		"nodes refused":        {func(s *seen) { s.nodesErr = forbidden }, "ok", []string{nodesRefused}},
-		"no metrics":           {func(s *seen) { s.nodeUseErr, s.podUseErr = absent, absent }, "absent", []string{metricsAbsent}},
-		"metrics of nodes":     {func(s *seen) { s.nodeUseErr = failed }, "failed", []string{metricsFailed}},
-		"metrics of pods":      {func(s *seen) { s.podUseErr = failed }, "failed", []string{metricsFailed}},
-		"both failed":          {func(s *seen) { s.nodeUseErr, s.podUseErr = failed, failed }, "failed", []string{metricsFailed}},
-		"absent and failed":    {func(s *seen) { s.nodeUseErr, s.podUseErr = absent, failed }, "failed", []string{metricsFailed}},
-		"failed and absent":    {func(s *seen) { s.nodeUseErr, s.podUseErr = failed, absent }, "failed", []string{metricsFailed}},
-		"refused and failed":   {func(s *seen) { s.nodeUseErr, s.podUseErr = forbidden, failed }, "failed", []string{metricsRefused}},
-		"failed and refused":   {func(s *seen) { s.nodeUseErr, s.podUseErr = failed, forbidden }, "failed", []string{metricsRefused}},
-		"jobs":                 {func(s *seen) { s.jobsErr = failed }, "ok", []string{noJobs}},
-		"values":               {func(s *seen) { s.valuesErr = failed }, "ok", []string{noValues}},
-		"a link that is none":  {func(s *seen) { s.values["cluster-dashboard"] = "javascript:alert(1)" }, "ok", []string{badLink}},
-		"a group without any":  {func(s *seen) { s.values["cluster-group-0-namespaces"] = "" }, "ok", []string{badGroup}},
-		"two groups that fail": {func(s *seen) { s.values["cluster-group-0"], s.values["cluster-group-1"] = "", "a\nb" }, "ok", []string{badGroup}},
+		"nodes":                       {func(s *seen) { s.nodesErr = failed }, "ok", []string{noNodes}},
+		"nodes refused":               {func(s *seen) { s.nodesErr = forbidden }, "ok", []string{nodesRefused}},
+		"no metrics":                  {func(s *seen) { s.nodeUseErr, s.podUseErr = absent, absent }, "absent", []string{metricsAbsent}},
+		"metrics of nodes":            {func(s *seen) { s.nodeUseErr = failed }, "failed", []string{metricsFailed}},
+		"metrics of pods":             {func(s *seen) { s.podUseErr = failed }, "failed", []string{metricsFailed}},
+		"both failed":                 {func(s *seen) { s.nodeUseErr, s.podUseErr = failed, failed }, "failed", []string{metricsFailed}},
+		"absent and failed":           {func(s *seen) { s.nodeUseErr, s.podUseErr = absent, failed }, "failed", []string{metricsFailed}},
+		"failed and absent":           {func(s *seen) { s.nodeUseErr, s.podUseErr = failed, absent }, "failed", []string{metricsFailed}},
+		"refused and failed":          {func(s *seen) { s.nodeUseErr, s.podUseErr = forbidden, failed }, "failed", []string{metricsRefused}},
+		"failed and refused":          {func(s *seen) { s.nodeUseErr, s.podUseErr = failed, forbidden }, "failed", []string{metricsRefused}},
+		"jobs":                        {func(s *seen) { s.jobsErr = failed }, "ok", []string{noJobs}},
+		"values":                      {func(s *seen) { s.valuesErr = failed }, "ok", []string{noValues}},
+		"a link that is none":         {func(s *seen) { s.values["cluster-dashboard"] = "javascript:alert(1)" }, "ok", []string{badLink}},
+		"a group without a name":      {func(s *seen) { s.values["cluster-group-0"] = "" }, "ok", []string{groupSaid(1, "it has no name")}},
+		"a group name too long":       {func(s *seen) { s.values["cluster-group-0"] = strings.Repeat("a", 41) }, "ok", []string{groupSaid(1, "its name is longer than 40 characters")}},
+		"a group name with a newline": {func(s *seen) { s.values["cluster-group-0"] = "a\nb" }, "ok", []string{groupSaid(1, "its name holds a control character")}},
+		"a group with too many namespaces": {func(s *seen) {
+			names := make([]string, 21)
+			for i := range names {
+				names[i] = "n" + strconv.Itoa(i)
+			}
+			s.values["cluster-group-0-namespaces"] = strings.Join(names, ",")
+		}, "ok", []string{groupSaid(1, "it names more than 20 namespaces")}},
+		"a group with a bad namespace":         {func(s *seen) { s.values["cluster-group-0-namespaces"] = "a,Bad_Name" }, "ok", []string{groupSaid(1, `"Bad_Name" is no name of a namespace`)}},
+		"a namespace with a control character": {func(s *seen) { s.values["cluster-group-0-namespaces"] = "a,b\x1b[31mred" }, "ok", []string{groupSaid(1, "the name of a namespace holds a control character")}},
+		"a control character after 60":         {func(s *seen) { s.values["cluster-group-0-namespaces"] = strings.Repeat("a", 60) + "\x1b" }, "ok", []string{groupSaid(1, "the name of a namespace holds a control character")}},
+		"a group without any":                  {func(s *seen) { s.values["cluster-group-0-namespaces"] = "" }, "ok", []string{groupSaid(1, "it names no namespace")}},
+		"groups 1 and 3": {func(s *seen) {
+			s.values["cluster-group-0"] = ""
+			s.values["cluster-group-2"] = strings.Repeat("a", 41)
+			s.values["cluster-group-2-namespaces"] = "runners"
+		}, "ok", []string{groupSaid(1, "it has no name"), groupSaid(3, "its name is longer than 40 characters")}},
 		"everything": {func(s *seen) {
 			s.nodesErr, s.nodeUseErr, s.jobsErr, s.valuesErr, s.volumes = failed, failed, failed, failed, nil
 		}, "failed", []string{noNodes, metricsFailed, noJobs, noVolumes, noValues}},
@@ -376,16 +397,62 @@ func TestAGroupThatCantBeUsedIsPassedOver(t *testing.T) {
 	for i := range names {
 		names[i] = "n" + strconv.Itoa(i)
 	}
-	for name, g := range map[string][2]string{
-		"no name": {"", "a"}, "a long name": {strings.Repeat("a", 41), "a"}, "two lines": {"a\nb", "a"}, "no namespace": {"a", ""},
-		"no namespace at all": {"a", "Upper"}, "too many": {"a", strings.Join(names, ",")},
+	for name, g := range map[string][3]string{
+		"no name":             {"", "a", "it has no name"},
+		"a long name":         {strings.Repeat("a", 41), "a", "its name is longer than 40 characters"},
+		"two lines":           {"a\nb", "a", "its name holds a control character"},
+		"no namespace":        {"a", "", "it names no namespace"},
+		"no namespace at all": {"a", "Upper", `"Upper" is no name of a namespace`},
+		"the first one":       {"a", "a,Upper,Bad_Name", `"Upper" is no name of a namespace`},
+		"too many":            {"a", strings.Join(names, ","), "it names more than 20 namespaces"},
 	} {
-		if found, passed := groups(map[string]string{"cluster-group-0": g[0], "cluster-group-0-namespaces": g[1]}); found != nil || !passed {
-			t.Errorf("%s: %v %t", name, found, passed)
+		found, problems := groups(map[string]string{"cluster-group-0": g[0], "cluster-group-0-namespaces": g[1]})
+		if found != nil || !slices.Equal(problems, []string{groupSaid(1, g[2])}) {
+			t.Errorf("%s: %v %q", name, found, problems)
 		}
 	}
 	values := map[string]string{"cluster-group-9": strings.Repeat("é", 40), "cluster-group-9-namespaces": strings.Join(names[:20], ",")}
-	if found, passed := groups(values); len(found) != 1 || passed {
-		t.Errorf("%v %t", found, passed)
+	if found, problems := groups(values); len(found) != 1 || len(problems) != 0 {
+		t.Errorf("%v %q", found, problems)
+	}
+	long := strings.Repeat("é", 61)
+	found, problems := groups(map[string]string{"cluster-group-0": "a", "cluster-group-0-namespaces": long})
+	if found != nil || !slices.Equal(problems, []string{groupSaid(1, fmt.Sprintf("%q is no name of a namespace", strings.Repeat("é", 60)))}) {
+		t.Errorf("long: %v %q", found, problems)
+	}
+}
+
+// Catches: a reason after one that already holds, or a group between two wrong ones that is lost.
+func TestOnlyTheFirstReasonAndTheGoodGroupStay(t *testing.T) {
+	names := make([]string, 21)
+	for i := range names {
+		names[i] = "n" + strconv.Itoa(i)
+	}
+	for name, c := range map[string][3]string{
+		"name before count":        {"", strings.Join(names, ","), "it has no name"},
+		"length before control":    {strings.Repeat("a", 40) + "\n", "a", "its name is longer than 40 characters"},
+		"length before count":      {strings.Repeat("a", 41), strings.Join(names, ","), "its name is longer than 40 characters"},
+		"control before count":     {"a\nb", strings.Join(names, ","), "its name holds a control character"},
+		"control before namespace": {"a\nb", "Upper", "its name holds a control character"},
+		"count before namespace":   {"a", strings.Join(names, ",") + ",Upper", "it names more than 20 namespaces"},
+	} {
+		_, problems := groups(map[string]string{"cluster-group-0": c[0], "cluster-group-0-namespaces": c[1]})
+		if want := []string{groupSaid(1, c[2])}; !slices.Equal(problems, want) {
+			t.Errorf("%s: %q", name, problems)
+		}
+	}
+
+	s := world()
+	s.volumes["quiet"] = 1
+	s.values["cluster-group-0"] = ""
+	s.values["cluster-group-2"] = "Third"
+	s.values["cluster-group-2-namespaces"] = "Bad_Name"
+	u := divide(s, clock)
+	want := []string{groupSaid(1, "it has no name"), groupSaid(3, `"Bad_Name" is no name of a namespace`)}
+	if !slices.Equal(u.Problems, want) {
+		t.Errorf("problems %q", u.Problems)
+	}
+	if got := line(named(u, "group", "Second").Pods, named(u, "group", "Second").Used); got != "1 120 120" {
+		t.Errorf("Second between the wrong groups: %s", got)
 	}
 }

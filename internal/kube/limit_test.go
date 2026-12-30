@@ -22,7 +22,7 @@ import (
 func kubectl(t *testing.T, body string) {
 	t.Helper()
 	dir := t.TempDir()
-	script := "#!/bin/sh\nhang() { echo 'Error from server (NotFound) (Conflict)' >&2; sleep 300 & echo $! >> '" + dir + "/children'; wait; }\n" + body
+	script := "#!/bin/sh\nhang() { echo 'Error from server (NotFound) (Conflict)' >&2; sleep 60 & echo $! >> '" + dir + "/children'; wait; }\n" + body
 	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

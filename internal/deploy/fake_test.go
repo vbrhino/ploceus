@@ -22,6 +22,7 @@ import (
 // The test binary is the fake kubectl as well: it keeps ConfigMaps and refuses a patch as the API server does.
 func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "kubectl" {
+		kubetest.EndsWithin(2 * time.Minute)
 		fake{dir: os.Getenv("FAKE_KUBECTL")}.kubectl(os.Args[1:])
 		os.Exit(0)
 	}

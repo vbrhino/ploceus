@@ -142,6 +142,11 @@ type changedAnswer struct {
 	Workloads int `json:"workloads" doc:"how many this call changed"`
 }
 
+type sleepAnswer struct {
+	Workloads int  `json:"workloads" doc:"how many this call changed"`
+	Runs      *int `json:"runs,omitempty" doc:"builds and tests that go on there; left out when they can't be read"`
+}
+
 type restartAnswer struct {
 	Restarted string `json:"restarted"`
 }
@@ -161,7 +166,7 @@ func (s *server) allTools() []tool {
 		define("cancel", "End a deploy after the step it is in. What it already applied stays", stops, s.cancel),
 		define("restart", "Restart a workload. This counts as use: idle time starts again and an announced deletion is called off", renewed, restart),
 		define("wake", "Queue what sleeps in an environment to start; status shows the progress. This counts as use: idle time starts again and an announced deletion is called off", adds, wakeUp),
-		define("sleep", "Stop everything in an environment. Volumes stay; wake brings it back", stops, sleep),
+		define("sleep", "Stop everything in an environment. Volumes stay; wake brings it back. Builds and tests that run there go on; runs says how many", stops, sleep),
 	}
 }
 
@@ -386,13 +391,17 @@ func wakeUp(in inWake) (changedAnswer, error) {
 	return changedAnswer{n}, err
 }
 
-func sleep(in inEnvironment) (changedAnswer, error) {
+func sleep(in inEnvironment) (sleepAnswer, error) {
 	k, err := open(in.Namespace)
 	if err != nil {
-		return changedAnswer{}, err
+		return sleepAnswer{}, err
 	}
 	n, err := lifetime.Sleep(k, nil)
-	return changedAnswer{n}, err
+	a := sleepAnswer{Workloads: n}
+	if runs, countErr := lifetime.Unfinished(k); countErr == nil {
+		a.Runs = &runs
+	}
+	return a, err
 }
 
 // known turns a workload that doesn't exist into something an agent can act on.

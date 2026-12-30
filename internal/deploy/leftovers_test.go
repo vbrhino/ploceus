@@ -667,7 +667,7 @@ func TestARemovalInDoubtRemovesNothing(t *testing.T) {
 			f.put(kube.LeftoversState, "shop", `["secret/s"]`)
 			c.breaks(f)
 			said, err := destroyed(t)
-			if err == nil || !strings.Contains(err.Error(), c.says) || strings.Contains(said+err.Error(), "aHVzaA") || strings.Contains(f.calls(), "delete") {
+			if err == nil || !strings.Contains(err.Error(), c.says) || strings.Contains(said+err.Error(), "aHVzaA") || strings.Contains(f.calls(), "delete ") {
 
 				t.Errorf("%v %q\n%s", err, said, f.calls())
 			}

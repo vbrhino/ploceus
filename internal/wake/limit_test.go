@@ -23,7 +23,7 @@ func TestARoundGoesOnAfterACallThatHangs(t *testing.T) {
 		dir := t.TempDir()
 		script := `#!/bin/sh
 cd "` + dir + `"
-case "$*" in ` + hangs + `) if [ ! -e hung ]; then echo "$*" > hung; sleep 300 & echo $! > child; wait; fi;; esac
+case "$*" in ` + hangs + `) if [ ! -e hung ]; then echo "$*" > hung; sleep 60 & echo $! > child; wait; fi;; esac
 case "$*" in
   *"json namespaces"*) echo '{"items":[{"metadata":{"name":"alpha"}}]}';;
   *"json deployments,statefulsets"*) cat workloads;;

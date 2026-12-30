@@ -63,6 +63,7 @@ var kinds = map[string]string{"deployments": "Deployment", "statefulsets": "Stat
 // The test binary is the kubectl of these tests. It says what the real one says.
 func TestMain(m *testing.M) {
 	if file := os.Getenv("CLEAN_FAKE"); file != "" {
+		kubetest.EndsWithin(2 * time.Minute)
 		if err := kubectl(file, os.Args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

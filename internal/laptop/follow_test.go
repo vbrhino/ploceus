@@ -21,7 +21,7 @@ func oneService(t *testing.T) (dir string, calls func() string) {
 	t.Helper()
 	dir = t.TempDir()
 	calls = forwardsTo(t, `case "$*" in
-  *port-forward*) echo $$ >> "`+dir+`/pids"; exec sleep 600;;
+  *port-forward*) echo $$ >> "`+dir+`/pids"; exec sleep 60;;
   *"get -o json services"*) more=; [ -e "`+dir+`/more" ] && more=',{"port":9000}'; echo '{"items":[{"metadata":{"name":"web"},"spec":{"selector":{"a":"b"},"ports":[{"port":7000}'"$more"']}}]}';;
   *"get -o json pods"*) if [ -e "`+dir+`/up" ]; then echo '{"items":[{"metadata":{"name":"web-0","labels":{"a":"b"}},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}'; else echo '{"items":[]}'; fi;;
   *"get -o json"*) echo '{"items":[]}';;

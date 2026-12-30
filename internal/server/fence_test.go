@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -64,7 +66,20 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 	for _, policy := range all {
 		cases[policy+" lets through"] = row{map[string]string{policy: lets}, "vault", policy}
 	}
-	for name, c := range cases {
+	// Those that serve come last: what a server at work started can still ask something after its case, and a case that
+	// waits would take that for its own.
+	names := slices.Collect(maps.Keys(cases))
+	slices.SortFunc(names, func(a, b string) int {
+		if serves := cases[a].waits == ""; serves != (cases[b].waits == "") {
+			if serves {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a, b)
+	})
+	for _, name := range names {
+		c := cases[name]
 		t.Run(name, func(t *testing.T) {
 			reply := func(policy string) string {
 				if said, other := c.replies[policy]; other {

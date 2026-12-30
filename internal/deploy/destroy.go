@@ -60,7 +60,7 @@ func destroy(out io.Writer, name, ns string, seen *string) error {
 	if err != nil {
 		return fmt.Errorf("nothing was removed: %w", repairable(err, name))
 	}
-	repos, err := k.Repos()
+	repos, err := reposForRemoval(k, ns)
 	if err != nil {
 		return err
 	}
@@ -78,38 +78,143 @@ func destroy(out io.Writer, name, ns string, seen *string) error {
 			return err
 		}
 	}
-	warnCutOff(out, name, entry)
-	if err := removeApplied(k, out, name, record.Resources, list, seen); err != nil {
+	if stopAsked() {
+		return stop.ErrStopped
+	}
+	// Before anything changes: an environment the janitor has claimed takes no use and nothing is removed.
+	used := k.Touch()
+	if err := touchRefusal(k, ns, used); err != nil {
 		return err
 	}
+	warnCutOff(out, name, entry)
+	mine, err := planRemoval(k, out, name, record.Resources, list, seen)
+	if err != nil {
+		return joinUse(used, err)
+	}
+	if stopAsked() {
+		return stop.ErrStopped
+	}
+	if err := remove(k, out, mine); err != nil {
+		return joinUse(used, err)
+	}
 	if err := k.RecordRepo(name, nil); err != nil {
-		return err
+		return joinUse(used, err)
 	}
 	if len(list) > 0 { // names that were added meanwhile stay
 		if _, err := k.ChangeLeftovers(name, nil, list); err != nil {
-			return err
+			return joinUse(used, err)
 		}
 	}
 	vars, err := variables(k)
 	if err != nil {
-		return err
+		return joinUse(used, err)
 	}
 	if p, ok := output.(*printer); ok { // in a pod, where the log is kept
 		p.hide(slices.Collect(maps.Values(vars)))
 	}
 	vars["PLOCEUS_NAMESPACE"] = ns
-	used := k.Touch()
-	var gone kube.Deleting
-	if errors.As(used, &gone) { // no infra is installed there any more
-		return used
-	}
-	if err := errors.Join(used, applyInfra(k, name, nil, vars, unnoted)); err != nil {
+	if err := removeInfra(k, name, ns, vars, used); err != nil {
 		return err
 	}
 	if err := k.RecordTimes(name, nil); err != nil {
 		return err
 	}
 	return forget(k, name, entry) // last, so that a destroy that stopped halfway can be repeated
+}
+
+func reposForRemoval(k kube.Cluster, ns string) (map[string]kube.Repo, error) {
+	repos, err := k.Repos()
+	if err != nil {
+		if strings.Contains(err.Error(), "(NotFound)") && going(k) {
+			return nil, kube.Deleting{NS: ns}
+		}
+		return nil, err
+	}
+	return repos, nil
+}
+
+func joinUse(used, err error) error {
+	if used == nil {
+		return err
+	}
+	return errors.Join(used, err)
+}
+
+func touchRefusal(k kube.Cluster, ns string, used error) error {
+	refused := afterTouch(k, used)
+	if refused == nil {
+		return nil
+	}
+	var gone kube.Deleting
+	if errors.As(refused, &gone) {
+		return refused
+	}
+	return fmt.Errorf("whether %s is claimed for deletion isn't known, so nothing was removed: %w", ns, refused)
+}
+
+// removeInfra touches again only when the removal may change the infra of this repository.
+func removeInfra(k kube.Cluster, name, ns string, vars map[string]string, used error) error {
+	registered, err := infraRegistered(k, name)
+	if err != nil {
+		return joinUse(used, err)
+	}
+	if registered {
+		// Again before Helm: a removal can take minutes, and the janitor must not claim the environment while its infra changes.
+		used2 := k.Touch()
+		if refused := afterTouch(k, used2); refused != nil {
+			var gone kube.Deleting
+			if errors.As(refused, &gone) { // no infra is installed there any more
+				return refused
+			}
+			return joinUse(used, fmt.Errorf("whether %s is claimed for deletion isn't known, so its infra was not changed: %w", ns, refused))
+		}
+		if used2 != nil {
+			used = errors.Join(used, used2)
+		}
+	}
+	return errors.Join(used, applyInfra(k, name, nil, vars, unnoted))
+}
+
+// afterTouch says whether a removal can go on after Touch. A claim refuses, and only a known missing activity record
+// lets an error of Touch through: any other error leaves the claim unknown.
+func afterTouch(k kube.Cluster, used error) error {
+	if used == nil {
+		return nil
+	}
+	var gone kube.Deleting
+	if errors.As(used, &gone) {
+		return used
+	}
+	if !noActivityRecord(k) {
+		return used
+	}
+	return nil
+}
+
+// noActivityRecord says whether the activity record is gone and the namespace isn't being deleted.
+func noActivityRecord(k kube.Cluster) bool {
+	var cm struct{ Data map[string]string }
+	if err := k.Get(&cm, "configmap", kube.Activity); err == nil || !strings.Contains(err.Error(), "(NotFound)") {
+		return false
+	}
+	var n kube.Namespace
+	return k.Get(&n, "namespace", k.NS) == nil && n.Metadata.DeletionTimestamp == nil
+}
+
+// going says whether the namespace is being deleted.
+func going(k kube.Cluster) bool {
+	var n kube.Namespace
+	return k.Get(&n, "namespace", k.NS) == nil && n.Metadata.DeletionTimestamp != nil
+}
+
+// infraRegistered says whether applyInfra may change the infra of this environment for the repository.
+func infraRegistered(k kube.Cluster, repo string) (bool, error) {
+	consumers, _, err := k.Infra()
+	if err != nil {
+		return false, err
+	}
+	_, registered := consumers[repo]
+	return registered, nil
 }
 
 // warnCutOff says when a deploy never wrote its end: it was cut off or still runs, and its commands may go on unseen.
@@ -137,8 +242,9 @@ func (o liveObject) name() string {
 	return kind + "/" + o.Metadata.Name
 }
 
-// removeApplied deletes the live objects that the record and the list name, apart from those somebody else still uses.
-func removeApplied(k kube.Cluster, out io.Writer, repo string, record, list []string, seen *string) error {
+// planRemoval reads the live objects that the record and the list name, apart from those somebody else still uses, and
+// gives the ones to delete. It prints what is kept.
+func planRemoval(k kube.Cluster, out io.Writer, repo string, record, list []string, seen *string) (mine []string, err error) {
 	if slices.Contains(list, kube.MoreLeftovers) {
 		fmt.Fprintln(out, "note: more was applied than the environment keeps names of; what isn't named here stays")
 	}
@@ -148,30 +254,30 @@ func removeApplied(k kube.Cluster, out io.Writer, repo string, record, list []st
 	names = slices.Compact(names)
 	live, err := living(k, names)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if seen != nil { // again, as reading took a while; also with nothing live, the record of a later deploy stays
 		entry, err := k.AttemptEntry(repo)
 		if err != nil {
-			return fmt.Errorf("nothing was removed: %w", err)
+			return nil, fmt.Errorf("nothing was removed: %w", err)
 		}
 		if err := unchanged(k, repo, entry, *seen); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if len(live) == 0 {
-		return nil
+		return nil, nil
 	}
 	// Right before the delete, in one call: a name on its way from a list to a record must not be missed.
 	state, err := k.State()
 	if err = errors.Join(err, state.Unreadable); err != nil {
-		return fmt.Errorf("what the other repositories applied isn't known, so nothing was removed: %w", repairable(err, repo))
+		return nil, fmt.Errorf("what the other repositories applied isn't known, so nothing was removed: %w", repairable(err, repo))
 	}
 	mine, kept := sortOut(live, ofOthers(repo, state.Repos, state.Leftovers))
 	for _, line := range kept {
 		fmt.Fprintln(out, "kept", line)
 	}
-	return remove(k, out, mine)
+	return mine, nil
 }
 
 // ofOthers gives the names that another repository has on its record or list. A removal leaves those.

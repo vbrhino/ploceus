@@ -66,6 +66,7 @@ func key(subject string) string { return people.Key(issuer, subject) }
 
 func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "kubectl" {
+		kubetest.EndsWithin(2 * time.Minute)
 		os.Exit(kubectl(os.Getenv("FAKE_CLUSTER"), os.Args[1:]))
 	}
 	os.Exit(kubetest.Run(m))

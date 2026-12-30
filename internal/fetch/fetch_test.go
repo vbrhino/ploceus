@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/kubetest"
 )
 
 const token = "s3cret-token-of-shop"
@@ -22,6 +24,7 @@ const token = "s3cret-token-of-shop"
 // TestMain answers git as "ploceus credential" does, for the script that stands in for the program.
 func TestMain(m *testing.M) {
 	if os.Getenv("PLOCEUS_AS_CREDENTIAL") != "" {
+		kubetest.EndsWithin(2 * time.Minute)
 		if err := Credential(os.Stdout, os.Args[2], os.Args[3]); err != nil {
 			panic(err)
 		}

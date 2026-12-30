@@ -34,6 +34,7 @@ func TestEveryActivityCallsTheDeletionOff(t *testing.T) {
 // Catches: a removal that goes on although who started it closed its stdin, as the page does to cancel it.
 func TestARemovalStopsWhenItsStdinCloses(t *testing.T) {
 	if os.Getenv("REMOVES") != "" { // the flag that asks to stop can't be reset, so this runs in its own process
+		kubetest.EndsWithin(2 * time.Minute)
 		err := dispatch([]string{"destroy", "shop", "-n", "alpha", "--until-eof"}, io.Discard)
 		if !errors.Is(err, stop.ErrStopped) {
 			t.Fatal(err)
