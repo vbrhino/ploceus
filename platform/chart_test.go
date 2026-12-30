@@ -606,6 +606,54 @@ func TestAnUpgradeKeepsWhatPeopleMade(t *testing.T) {
 	}
 }
 
+// Catches: a pod of the copies that runs as root, writes to its image, listens, or takes another account; copies that
+// stay on after they are turned off; a volume that goes with the pod or the release; a note that an upgrade empties.
+func TestTheCopies(t *testing.T) {
+	const pod, volume = "Deployment ploceus-system/copies", "PersistentVolumeClaim ploceus-system/copies"
+	on := render(t)
+	spec := at(on[pod], "spec", "template", "spec")
+	one := at(spec, "containers", 0)
+	if at(on[pod], "spec", "replicas") != 1.0 || at(on[pod], "spec", "strategy", "type") != "Recreate" ||
+		at(spec, "serviceAccountName") != "copies" || at(spec, "securityContext", "runAsNonRoot") != true ||
+		at(spec, "securityContext", "runAsUser") != 65534.0 || at(spec, "securityContext", "fsGroup") != 65534.0 ||
+		at(one, "securityContext", "readOnlyRootFilesystem") != true || at(one, "securityContext", "allowPrivilegeEscalation") != false ||
+		at(one, "ports") != nil || text(t, at(one, "args")) != `["copies"]` || at(one, "volumeMounts", 0, "mountPath") != "/copies" ||
+		at(spec, "volumes", 0, "persistentVolumeClaim", "claimName") != "copies" {
+		t.Error(text(t, on[pod]))
+	}
+	policy := at(on["NetworkPolicy ploceus-system/copies"], "spec")
+	if text(t, policy) != `{"podSelector":{"matchLabels":{"app":"copies"}},"policyTypes":["Ingress"]}` ||
+		at(on[pod], "spec", "template", "metadata", "labels", "app") != "copies" {
+		t.Error("the pod is open:", text(t, policy))
+	}
+	claim := func(o object) string {
+		return fmt.Sprint(at(o, "metadata", "annotations", "helm.sh/resource-policy"), " ", at(o, "spec", "storageClassName"), " ",
+			at(o, "spec", "accessModes", 0), " ", at(o, "spec", "resources", "requests", "storage"))
+	}
+	if got := claim(on[volume]); got != "keep ploceus ReadWriteOnce 100Mi" {
+		t.Error(got)
+	}
+	if note := on["ConfigMap ploceus-system/ploceus-copies"]; note == nil || note["data"] != nil {
+		t.Error("the note:", note)
+	}
+	off := render(t, "--set", "backup.copies=false,backup.storage=2Gi")
+	if off[pod] != nil {
+		t.Error("the pod stays")
+	}
+	if got := claim(off[volume]); got != "keep ploceus ReadWriteOnce 2Gi" {
+		t.Error(got)
+	}
+	// Values of an older version that an upgrade reuses have none.
+	if without := render(t, "--set", "backup=null"); without[pod] != nil || without[volume] == nil {
+		t.Error("without the setting")
+	}
+	for _, flag := range []string{"backup.copies=yes", "backup.storage=much", "backup.copy=true"} {
+		if _, err := helm(t, "--set", flag); err == nil {
+			t.Error(flag, "passes")
+		}
+	}
+}
+
 // Catches: a server that restarts for another time, which it reads by itself.
 func TestATimeOfTheValuesRestartsNothing(t *testing.T) {
 	const server = "StatefulSet ploceus-system/server"

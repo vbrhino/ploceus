@@ -102,6 +102,14 @@
         "insecure": {"type": "boolean"}
       }
     },
+    "backup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "copies": {"type": "boolean"},
+        "storage": {"type": "string", "pattern": "^[1-9][0-9]{0,4}(Mi|Gi|Ti)$"}
+      }
+    },
     "policy": {
       "type": "object",
       "additionalProperties": false,

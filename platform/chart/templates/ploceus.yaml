@@ -88,6 +88,63 @@ metadata: {name: policy-server, namespace: ploceus-system}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: policy-server}
 subjects: [{kind: ServiceAccount, name: server, namespace: ploceus-system}]
 ---
+# The pod of the copies (copies.yaml) reads what a backup holds, by name where the name is fixed, and writes its note.
+# No Secret, and nothing else.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: copies, namespace: ploceus-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: ploceus-copies}
+rules:
+  - {apiGroups: [""], resources: [namespaces], verbs: [list]}
+  - {apiGroups: [""], resources: [namespaces], resourceNames: [ploceus-people], verbs: [get]}
+  # the record of every environment, listed by name over all of them
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-repos], verbs: [list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: ploceus-copies}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: ploceus-copies}
+subjects: [{kind: ServiceAccount, name: copies, namespace: ploceus-system}]
+---
+# The list of people as it is, hashes of sessions included: a ConfigMap can't be read in part.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: copies-people, namespace: ploceus-people}
+rules: [{apiGroups: [""], resources: [configmaps], verbs: [list]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: copies-people, namespace: ploceus-people}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: copies-people}
+subjects: [{kind: ServiceAccount, name: copies, namespace: ploceus-system}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: copies, namespace: ploceus-system}
+rules:
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-catalog, ploceus-defaults, ploceus-policy], verbs: [get]}
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-copies], verbs: [get, patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: copies, namespace: ploceus-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: copies}
+subjects: [{kind: ServiceAccount, name: copies, namespace: ploceus-system}]
+---
+# No rule: nothing connects to it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: copies, namespace: ploceus-system}
+spec: {podSelector: {matchLabels: {app: copies}}, policyTypes: [Ingress]}
+---
+# How the copies stand: without data, so that installing again doesn't empty it.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-copies, namespace: ploceus-system}
+---
 apiVersion: batch/v1
 kind: CronJob
 metadata: {name: janitor, namespace: ploceus-system}

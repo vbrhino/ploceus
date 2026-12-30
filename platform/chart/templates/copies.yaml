@@ -1,0 +1,31 @@
+# The volume of the copies of the backup, and the pod that makes them. What the pod may do is in ploceus.yaml: a file
+# that gives rights has no "if". The volume stays without the pod, and without the release.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: copies, namespace: ploceus-system, annotations: {helm.sh/resource-policy: keep}}
+spec: {accessModes: [ReadWriteOnce], storageClassName: {{ .Values.storage.class | quote }}, resources: {requests: {storage: {{ (.Values.backup | default dict).storage | default "100Mi" | quote }}}}}
+{{- if (.Values.backup | default dict).copies }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: copies, namespace: ploceus-system}
+spec:
+  replicas: 1
+  strategy: {type: Recreate} # one writer, and a volume of one node
+  selector: {matchLabels: {app: copies}}
+  template:
+    metadata: {labels: {app: copies}}
+    spec:
+      serviceAccountName: copies
+      # fsGroup: a volume of another class can belong to root.
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, fsGroup: 65534, fsGroupChangePolicy: OnRootMismatch, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: copies
+          image: "{{ .Values.image }}"
+          args: [copies]
+          env: [{name: HOME, value: /tmp}, {name: PLOCEUS_HOME, value: /tmp/state}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {memory: 64Mi}, limits: {memory: 256Mi}}
+          volumeMounts: [{name: copies, mountPath: /copies}, {name: tmp, mountPath: /tmp}]
+      volumes: [{name: copies, persistentVolumeClaim: {claimName: copies}}, {name: tmp, emptyDir: {}}]
+{{- end }}

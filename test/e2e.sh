@@ -25,7 +25,7 @@ apps   registry    9 beside
 apps   fetch       6 first
 people people     47 turn
 people flood       1 alone
-people backup     13 alone
+people backup     16 alone
 people teams      38 turn
 server operate    53 turn
 rights rights     20 turn
@@ -1909,6 +1909,17 @@ backup() {
   is "and no session and no hash of one" "${#hash} $(grep -c 'sessions:' "$first") $(grep -cF -- "${hash:-none}" "$first")" "43 0 0"
   is "two runs are the same but for when they were made" \
     "$(diff <(grep -v '^  made: ' "$first") <(grep -v '^  made: ' "$again") >/dev/null && echo same) $(tail -n 1 "$first")" "same # end of the backup"
+  # Catches: a cluster that makes no copies, or other ones than the command writes; a pod whose account reads Secrets.
+  kubectl -n ploceus-people patch cm "team-$blue" --type=merge -p '{"data":{"limits":"{\"environments\":6}"}}' >/dev/null
+  # copied: the newest copy.
+  copied() { $P backup get "$($P backup list | awk '/^20/ {print $1; exit}')"; }
+  until_is "a limit of a team is in a copy within a minute" \
+    "copied | grep -A2 '^  $blue:\$' | grep -c '^      environments: 6\$'" 1 60
+  (umask 077; $P backup > "$first"; copied > "$again")
+  is "and the copy is what the command writes, but for when it was made" \
+    "$(diff <(grep -v '^  made: ' "$first") <(grep -v '^  made: ' "$again") >/dev/null && echo same)" same
+  is "and the account of the copies reads no Secret" \
+    "$(kubectl auth can-i get secrets -n ploceus-system --as=system:serviceaccount:ploceus-system:copies 2>/dev/null) $(kubectl auth can-i list secrets -n ploceus-builds --as=system:serviceaccount:ploceus-system:copies 2>/dev/null)" "no no"
   rm "$first" "$again"
   kubectl -n ploceus-people delete configmap "team-$blue" >/dev/null
   puts_back

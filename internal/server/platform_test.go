@@ -479,6 +479,34 @@ func TestTheJanitorHasNoOtherRights(t *testing.T) {
 	}
 }
 
+// Catches: a right that the pod of the copies gets without being noticed, such as to read a Secret or to write
+// anything but its note.
+func TestTheCopiesHaveNoOtherRights(t *testing.T) {
+	bound, rules := rightsOf(t, "copies")
+	if want := []binding{
+		{"RoleBinding", "ploceus-system", "copies"}, {"RoleBinding", "ploceus-people", "copies-people"},
+		{"ClusterRoleBinding", "", "ploceus-copies"}, {"RoleBinding", "ploceus-shared", "shared-state"},
+	}; !slices.Equal(bound, want) {
+		t.Errorf("bindings %v", bound)
+	}
+	want := []string{
+		"copies-people: |configmaps||list",
+		"copies: |configmaps|ploceus-catalog,ploceus-defaults,ploceus-policy|get",
+		"copies: |configmaps|ploceus-copies|get,patch",
+		"ploceus-copies: |configmaps|ploceus-repos|list",
+		"ploceus-copies: |namespaces|ploceus-people|get",
+		"ploceus-copies: |namespaces||list",
+		// What every account in the cluster has.
+		"shared-state: |configmaps|ploceus-shared,ploceus-relay|get",
+		"shared-state: |pods/portforward||get,create",
+		"shared-state: |services,pods||get,list",
+	}
+	slices.Sort(want)
+	if !slices.Equal(rules, want) {
+		t.Errorf("rules:\n%s", strings.Join(rules, "\n"))
+	}
+}
+
 // rightsOf gives every binding of an account of ploceus-system, its groups included, and the rules of their roles and of
 // the roles that are bound elsewhere.
 func rightsOf(t *testing.T, account string, roles ...string) (bound []binding, rules []string) {
@@ -1262,13 +1290,14 @@ func TestWhatACommandLineIsToldOfTheCluster(t *testing.T) {
 }
 
 // Catches: an account in the namespace of the people, such as that of a person's keys, that can read who is approved and
-// the hashes of their sessions.
+// the hashes of their sessions. The pod of the copies reads them for the backup.
 func TestAnAccountOfThePeopleCantReadThem(t *testing.T) {
 	for _, o := range everything(t) {
 		for _, s := range o.Subjects {
 			server := s == subject{"ServiceAccount", "server", "ploceus-system"}
+			copies := s == subject{"ServiceAccount", "copies", "ploceus-system"} && o.Metadata.Name == "copies-people"
 			one := s.Namespace == "ploceus-people" || strings.HasSuffix(s.Name, ":ploceus-people") || s.Name == "system:authenticated" || s.Name == "system:serviceaccounts"
-			if o.Kind == "RoleBinding" && o.Metadata.Namespace == "ploceus-people" && !server || o.Kind == "ClusterRoleBinding" && one {
+			if o.Kind == "RoleBinding" && o.Metadata.Namespace == "ploceus-people" && !server && !copies || o.Kind == "ClusterRoleBinding" && one {
 				t.Errorf("%s %s gives %+v rights there", o.Kind, o.Metadata.Name, s)
 			}
 		}

@@ -73,6 +73,8 @@ const usage = `ploceus <command> [args] [flags]
       [--id id --issuer address]        let somebody in, as global admin with --admin; writes only with --yes.
                                         With --id GitHub isn't asked
   backup                                for cluster admins: what people decided, as one file on stdout; it names people
+  backup list                           for cluster admins: the copies that the cluster made by itself, newest first
+  backup get <name>                     print one of them
   restore <file> [--give name]... [--take thing]... [--yes]
                                         for cluster admins: put a backup back; what holds here wins. --give adds what
                                         the file has more for a person, --take puts back a thing such as limits/blue or
@@ -87,7 +89,8 @@ const usage = `ploceus <command> [args] [flags]
   logs | restart <workload>  -n <ns>
   destroy <repo>  -n <ns>               remove a repo and the infra only it needed; volumes stay
   mcp [--read-only]                     MCP server on stdio; with --read-only an agent can look and change nothing
-  server | janitor | waker | webhook | relay    run inside the cluster
+  server | janitor | waker | webhook | relay | copies
+                                        run inside the cluster
   fetch <name> <address> <ref> [--insecure]
                                         run inside the cluster: the files of one commit in /source
   job prepare|apply|destroy <ns> <repo> [ref|seen]
@@ -138,7 +141,7 @@ func inAPod(pos []string) bool {
 	switch pos[0] {
 	case "server":
 		return len(pos) == 1 // "server check" is typed
-	case "janitor", "waker", "webhook", "relay", "fetch", "credential", "job", "offload":
+	case "janitor", "waker", "webhook", "relay", "fetch", "credential", "job", "offload", "copies":
 		return true
 	}
 	return false
@@ -272,7 +275,7 @@ func dispatch(args []string, out io.Writer) error {
 		return ""
 	}
 	verb := arg(0)
-	if verb == "env" || verb == "shared" || (verb == "cluster" && len(pos) > 1) || (verb == "policy" || verb == "server" || verb == "people") && len(pos) > 1 {
+	if verb == "env" || verb == "shared" || (verb == "backup" || verb == "copies") && len(pos) > 1 || (verb == "cluster" && len(pos) > 1) || (verb == "policy" || verb == "server" || verb == "people") && len(pos) > 1 {
 		verb += " " + arg(1)
 	}
 	switch verb {
@@ -329,6 +332,16 @@ func dispatch(args []string, out io.Writer) error {
 		return addPerson(out, arg(2), *id, *issuer, *admin, *yes)
 	case "backup":
 		return runBackup(out, os.Stderr)
+	case "backup list":
+		return listCopies(out)
+	case "backup get":
+		return getCopy(out, arg(2))
+	case "copies":
+		return keepCopies(os.Stderr)
+	case "copies list":
+		return podCopies(out, copiesDir)
+	case "copies get":
+		return podCopy(out, copiesDir, arg(2))
 	case "restore":
 		return runRestore(out, arg(1), give, take, *yes)
 	case "status":

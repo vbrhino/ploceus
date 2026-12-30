@@ -40,6 +40,10 @@ network:
   # pods as addresses, as those of k3s. Empty: there is no such way
   machine: ""
 
+# The cluster makes a copy of what "ploceus backup" writes whenever it changes, on a volume of its own of this size, with
+# the class of storage.class. copies: false makes no pod; the volume stays.
+backup: {copies: true, storage: 100Mi}
+
 # When an environment without times of its own sleeps and is deleted: such as 8h, 7d or never (sleepAfter also in
 # minutes, such as 90m; warning is never "never"). A time given here holds, and the page and "ploceus policy set" can't
 # change it. Empty: the page and the command decide, and what they decided before holds again.

@@ -130,7 +130,7 @@ Done: all of it is in what Ploceus does today.
 | 2.3.4 | Checks on several Kubernetes versions, and for upgrades | 2.3.2 | ✓ The oldest and the newest version, and an upgrade |
 | 2.3.5 | First stable release | 2.3.3, 2.3.4, 2.3.6, 2.3.7, 3.3 | – |
 | 2.3.6 | Install and maintain from a git repository | 2.3.2 | ◐ The standard times and limits; not the rest |
-| 2.3.7 | Back up what people decided, and put it back | 2.3.2, 3.2 | ✓ `ploceus backup` writes the file, the environments in it included, and `ploceus restore` puts it back and names what it doesn't make |
+| 2.3.7 | Back up what people decided, and put it back | 2.3.2, 3.2 | ✓ `ploceus backup` writes the file, the environments in it included, and `ploceus restore` puts it back and names what it doesn't make. The cluster keeps copies by itself, which `ploceus backup list` and `get` give |
 
 ### 3. Login, teams and admins
 

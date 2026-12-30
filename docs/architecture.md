@@ -23,6 +23,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | waker | `internal/wake` (queue of workloads and runs, measured memory, asking for a node), `internal/lease` (who runs a replaced service) |
 | | audit log of the server | `internal/audit` |
 | | janitor | `internal/lifetime` (environments, policy, sleeping, deleting) |
+| | copies of the [backup](guide.md#copies-by-themselves) on a volume, by a pod of their own that writes nothing in the cluster but its note | `internal/backup` (`copies.go`), `cmd/ploceus/backup.go` |
 | | clean-up of an environment, in the server | `internal/clean` |
 | | the limit on memory of a team, in the quota of every environment, written by the server and repaired | `internal/limits` |
 | | the policy of every environment that closes the way to the page by the machine of the cluster, written by the server and repaired | `internal/machine` |
@@ -63,11 +64,11 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 
 1. **State lives in the cluster**, as annotations on the workload or in a ConfigMap of the environment. No database, and nothing on a laptop that somebody else needs.
 2. **Everything can be repeated.** A command that was interrupted is run again and finishes the work.
-3. **Read, decide, write.** A decision is a function without side effects: `planWake`, `planLeases`, `lifetime.next`, `lifetime.wouldDelete`, `clean.plan`, `rights.decide`, `limits.decide`, `machine.plan`, `mutate`, `usage.divide`. It gets the time as an argument, so a test can cover every case.
+3. **Read, decide, write.** A decision is a function without side effects: `planWake`, `planLeases`, `lifetime.next`, `lifetime.wouldDelete`, `clean.plan`, `rights.decide`, `limits.decide`, `machine.plan`, `mutate`, `usage.divide`, `backup.surplus`. It gets the time as an argument, so a test can cover every case.
 4. **Never overwrite somebody else's change.** A write carries the `resourceVersion` that the decision was based on. On a conflict, read and decide again.
 5. **When in doubt, do nothing.** What can't be read never leads to sleeping or deleting. One exception: a request for access whose time can't be read counts as gone, or a broken one would fill the list for ever.
 6. **An order that someone can see halfway is part of the design.** The waker may look between any two writes.
-7. **Kubernetes through `kubectl`.** It brings its own login and version rules, and every call can be repeated by hand. A call of the waker, the janitor, a loop of the server or its audit log, one about the people, and one of a change for the page ends after 30 s (`kube.RunLimit`); a wait that names its own time gets a little more. The other reads for the page end with their request; what [uses the cluster](guide.md#what-uses-the-cluster) after 15 s at the latest. An end at the limit is no answer of the API server, and a write can have arrived.
+7. **Kubernetes through `kubectl`.** It brings its own login and version rules, and every call can be repeated by hand. A call of the waker, the janitor, the pod of the copies, a loop of the server or its audit log, one about the people, and one of a change for the page ends after 30 s (`kube.RunLimit`); a wait that names its own time gets a little more. The other reads for the page end with their request; what [uses the cluster](guide.md#what-uses-the-cluster) after 15 s at the latest. An end at the limit is no answer of the API server, and a write can have arrived.
 8. **The least permissions.** They are in [platform/chart/templates/](../platform/chart/templates) and, for an environment, in [env.yaml.tmpl](../internal/lifetime/env.yaml.tmpl). A test guards them. A file there that gives rights is plain YAML, with expressions inside quotes or a text block only and no `if` or loop, so that the tests read it without Helm.
 9. **Few dependencies.** The standard library first. A new module needs a reason in the pull request.
 10. **The API is one table.** A new path or action is a row in `Routes`, and [api.md](api.md) is written from it.

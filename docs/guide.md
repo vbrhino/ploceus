@@ -1507,6 +1507,61 @@ Nothing is written, and the command ends with 1, when:
 - an entry of the ConfigMap `admins` in `ploceus-people` can't be read, as it is no JSON or JSON of another form, such as `[]` or `{"by":1}`: who is a global admin isn't known then. The error names the entry; correct or remove it with `kubectl -n ploceus-people edit configmap admins`;
 - a text that can't be left out holds a character that the file can't keep, such as the number of a person.
 
+### Copies by themselves
+
+The cluster makes copies too: the pod `copies` in `ploceus-system` looks every 30 seconds and writes a file when what `ploceus backup` writes changed, other than when it was made and by which version. A cluster admin gets them:
+
+```bash
+ploceus backup list                              # newest first, with the size, and "not complete"
+ploceus backup get <name> > ploceus-backup.yaml  # one of them; after umask 077
+```
+
+`get` gives a copy whole or an error. [Put it back](#put-back) like any backup.
+
+What stays: the 10 newest complete copies, the last complete one of each of the 14 latest days that have one, and the 3 newest that are not complete, whose names end in `.incomplete.yaml`. A name is the time in UTC, or a second after the newest copy when the clock went back. A day is that of the name, or that of the file when it is earlier: after a clock that was ahead, `list` says of such a copy when it was `made`.
+
+The ConfigMap `ploceus-copies` in `ploceus-system` says how it goes: `checked`, the last time that a copy of what is there was found or made; `last`, the name of that copy; and `problem`, which `ploceus backup list` prints first; it says so too when the ConfigMap is missing, which an upgrade of the chart makes again. It is written when `last` or `problem` changes, and else at most every 10 minutes:
+
+```bash
+kubectl -n ploceus-system get configmap ploceus-copies -o yaml
+```
+
+A copy that can't be written, as on a full volume, removes none: `problem` says so. Then give a larger `backup.storage`, if the class lets a volume grow, or remove files from the volume.
+
+`backup: {copies: true, storage: 100Mi}` in the [values of the chart](#install-with-the-chart). `copies: false` removes the pod; the claim `copies` and its files stay, also when the release is removed.
+
+**The volume is in the same cluster.** For the loss of the cluster, keep a copy elsewhere, such as with this crontab, on a machine with `kubectl` and [the folder of a cluster admin](#a-cluster-elsewhere), which `PLOCEUS_HOME` names:
+
+```
+PATH=/usr/local/bin:/usr/bin:/bin
+PLOCEUS_HOME=/home/you/ploceus/.state
+0 3 * * * umask 077; f="$HOME/ploceus-$(date +\%F).yaml"; /usr/local/bin/ploceus backup > "$f.new" && mv "$f.new" "$f"
+```
+
+When Ploceus is gone and the volume is still there, a pod of your own reads it. Removing the namespace `ploceus-system` removes the claim, and with most classes the files.
+
+```bash
+kubectl -n ploceus-system apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata: {name: read-copies}
+spec:
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 65534, fsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: read
+      image: busybox:1.37
+      command: [sleep, "3600"]
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      volumeMounts: [{name: copies, mountPath: /copies, readOnly: true}]
+  volumes: [{name: copies, persistentVolumeClaim: {claimName: copies}}]
+EOF
+kubectl -n ploceus-system wait --for=condition=Ready pod/read-copies
+kubectl -n ploceus-system exec read-copies -- ls /copies
+(umask 077; kubectl -n ploceus-system exec read-copies -- cat /copies/<name> > ploceus-backup.yaml)
+kubectl -n ploceus-system delete pod read-copies
+```
+
 ### Put back
 
 ```bash
