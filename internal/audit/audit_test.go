@@ -554,6 +554,33 @@ func TestAChoiceIsKeptWhole(t *testing.T) {
 	}
 }
 
+// Catches: a clean-up whose entry names only the first of the repositories that it deploys again.
+func TestTheRepositoriesOfACleanUpAreKeptWhole(t *testing.T) {
+	installed(t)
+	var names []string
+	for i := range 50 {
+		names = append(names, fmt.Sprintf("%s%02d", strings.Repeat("r", 38), i))
+	}
+	what := strings.Join(names, ", ")
+	l := New(io.Discard)
+	e := Entry{Who: "bea", Action: "clean", Env: "alpha", What: what}
+	key, err := l.Begin(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Outcome = "done"
+	l.End(key, e)
+	got, _, err := Read(admin(t))
+	if err != nil || len(got) != 1 || got[0].What != what || got[0].Shown().What != what {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	l.Refused(e)
+	got, _, err = Read(admin(t))
+	if err != nil || len(got) != 2 || len(got[0].What) > 60 {
+		t.Errorf("refused: %+v, %v", got, err)
+	}
+}
+
 // Catches: long entries that fill a ConfigMap over what the API server takes, after which nothing could be changed; also
 // after a start of the server, which finds the part half full.
 func TestLongEntriesMoveTheRingOn(t *testing.T) {

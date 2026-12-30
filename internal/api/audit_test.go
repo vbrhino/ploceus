@@ -439,7 +439,7 @@ func TestAnEntryHoldsOnlyWhatIsTagged(t *testing.T) {
 		body := `{"action":"` + r.Action + `"`
 		for name := range fields(r.in) {
 			switch name {
-			case "environments", "memoryGi", "shown", "noLimit": // no text
+			case "environments", "memoryGi", "shown", "noLimit", "deploy": // no text
 			case "repositories":
 				body += `,"repositories":["mark-repositories"]`
 			default:

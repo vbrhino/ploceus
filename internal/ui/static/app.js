@@ -478,12 +478,21 @@ function drawActions(ns) {
   $("actions").replaceChildren(deployButton(ns, { id: "workspace" }));
 }
 
+const openings = new Set(); // the environments that this tab is opening
+// While something is noted to deploy again, the steps of it are named.
+const redeploySteps = { cleaning: "Stopping", settling: "Almost done", clean: "Opening" };
 // What reports a problem with the environment stands above its content, a line for each.
 function drawTrouble(ns) {
-  const info = state.envs.find(e => e.name === ns) || {}, open = !!opens(ns);
+  const info = state.envs.find(e => e.name === ns) || {}, left = info.redeploy?.join(", "), busy = openings.has(ns);
+  const owns = state.cluster && may(ns, "own");
+  // "Go on" and "Leave it empty" are for a note; without one, or for a new owner, "Open" is as before.
+  const noted = !!left && owns && !busy && (info.closed ? !!opens(ns) && !info.takesOver : true);
+  const open = !busy && !noted && !!opens(ns);
   const lines = [
     info.deleting && ["Being deleted", "Nothing can be done in it any more. Make a new one once it is gone."],
-    info.closed && [cleanups[info.cleanup] || "Closed", "Nothing is made or changed in it until it is open again." + (info.cleanedBy ? ` Cleaned up ${cleanedBy(info.cleanedBy)}.` : ""), open],
+    info.closed && [(left && redeploySteps[info.cleanup]) || cleanups[info.cleanup] || "Closed", "Nothing is made or changed in it until it is open again." + (info.cleanedBy ? ` Cleaned up ${cleanedBy(info.cleanedBy)}.` : "")
+      + (left ? ` Still to deploy: ${left}. It goes on by itself only from the page that asked, while that is in sight; or press "Go on" later.` : ""), open && "open", noted && "go"],
+    !info.closed && left && ["Deploying", `Still to deploy: ${left}.`, noted && "go"],
     info.left && ["Not clean yet", info.left],
     info.notOpen && ["You can't open it", info.notOpen],
     // More memory or time than the team is allowed: it keeps it until somebody who may changes it.
@@ -494,9 +503,10 @@ function drawTrouble(ns) {
   const focused = band.contains(document.activeElement);
   band.dataset.stamp = stamp;
   band.hidden = !lines.length;
-  band.replaceChildren(...lines.map(([title, text, opening]) => el("div", { className: "line" },
-    el("div", {}, el("b", { textContent: title }), el("span", { className: "soft", textContent: text })),
-    opening ? button("Open", "", () => openDialog(ns), { className: "primary" }) : "")));
+  const buttons = kind => kind === "open" ? [button("Open", "", () => openDialog(ns), { className: "primary" })]
+    : [button("Go on", "", guarded(() => goOn(ns)), { className: "primary" }), button("Leave it empty", "", guarded(() => goOn(ns, false)))];
+  band.replaceChildren(...lines.map(([title, text, ...offers]) => el("div", { className: "line" },
+    el("div", {}, el("b", { textContent: title }), el("span", { className: "soft", textContent: text })), ...offers.filter(Boolean).flatMap(buttons))));
   // The button that had the focus can be gone, after "Open".
   if (focused) (band.querySelector("button") || $("workspace"))?.focus();
 }
@@ -518,11 +528,26 @@ function drawEnding(ns) {
 }
 
 /* The wake band says what an environment waits for, until everything runs. */
+// The reason of the waker for a workload with no place on a node names that workload inside its own words: "no node has
+// room: web needs 512 MiB, the emptiest node (node-1) is at 81% memory and 38% CPU" (internal/wake/wake.go). Workloads
+// that wait for the same room differ in nothing but their name and their need, so the band says the rest once.
+const room = /^no node has room: (.*), (the emptiest node \(.*)$/;
+function reasonsOf(queued) {
+  const roomy = new Map(), other = new Map(); // what the reasons share -> the part of each that is its own
+  for (const w of queued) {
+    const m = room.exec(w.queued);
+    const group = m ? roomy : other, key = m ? m[2] : w.queued;
+    if (!group.has(key)) group.set(key, []);
+    group.get(key).push(m ? m[1] : w.name);
+  }
+  const alone = roomy.size + other.size < 2; // one reason for all of them: its own words, with no name added to it
+  return [...roomy].map(([end, needs]) => needs.length < 2 ? `no node has room: ${needs[0]}, ${end}` : `${needs.join(", ")}: no node has room, ${end}`)
+    .concat([...other].map(([reason, names]) => alone ? reason : `${names.join(", ")} (${reason})`));
+}
 function drawWake(ns) {
   const all = state.view.workloads.filter(w => ["Deployment", "StatefulSet"].includes(w.kind));
   const queued = all.filter(w => w.queued), starting = all.filter(w => w.waking && w.ready < w.wanted), asleep = all.filter(w => w.asleep && !w.queued);
-  const reasons = [...new Set(queued.map(w => w.queued))];
-  const why = reasons.length < 2 ? reasons[0] : reasons.map(r => `${queued.filter(w => w.queued === r).map(w => w.name).join(", ")} (${r})`).join(", ");
+  const why = reasonsOf(queued).join(", ");
   const run = action => guarded(async () => { await act(ns, { action }); await refresh(); });
   const [title, text, button_] = queued.length + starting.length
     ? [starting.length ? `Waking: ${starting.map(w => w.name).join(", ")} starting` : "Waiting for room in the cluster", queued.length ? `${queued.length} still queued: ${why}. You can close this page.` : "Almost there.", button("Cancel, back to sleep", "", run("sleep"))]
@@ -941,7 +966,7 @@ function openWorkspace(ns, repo = "", ref = "") {
 }
 // "Sleep now" is for what is awake and wanted.
 const sleepsNow = ns => works(ns) && state.view.workloads.some(w => ["Deployment", "StatefulSet"].includes(w.kind) && !w.asleep && w.wanted > 0);
-const actionTitles = { sleep: "Sleep settings", share: "Share", clean: "Clean up", delete: "Delete environment" };
+const actionTitles = { sleep: "Sleep settings", share: "Share", clean: "Redeploy", delete: "Delete environment" };
 // What who looks may do to an environment, as the row of the panel offers it. teams: the answer of "teams"; anything
 // else while it isn't read or can't be, and then "Share" stands, so that its form can say why.
 function actionsOf(ns, teams) {
@@ -1378,30 +1403,126 @@ function deleteDialog(ns) {
 const again = names => names.length ? el("p", { textContent: `Deploy again afterwards: ${names.join(", ")}.` }) : "";
 // From an answer about other environments than the one on the page: its repositories are read first.
 // stands: whether the window that asked is still there. A later one is left alone, also by a failure.
-// back: what stood there, which returns when the window of "Clean up" closes, however it does, with why it was refused:
+// back: what stood there, which returns when the window of "Redeploy" closes, however it does, with why it was refused:
 // a window covers the bar of errors.
 const cleanUpOf = async (ns, stands = () => true, back) => {
   fail(null);
-  try {
-    const view = await api(nsPath(ns));
-    if (stands()) {
-      let refused;
-      cleanDialog(ns, view, e => { refused = e.message; });
-      if (back) $("dialog").addEventListener("close", () => back(refused), { once: true });
-    }
-  } catch (e) {
-    if (back && stands()) return back(e.message);
-    if (stands()) $("dialog").close();
-    fail(e);
-  }
+  let view, unread;
+  try { view = await api(nsPath(ns)); } catch (e) { unread = e.message; }
+  if (!stands()) return;
+  let refused;
+  // The branch is chosen: who could change this environment can have left a commit on record that nobody trusts.
+  const drawn = cleanDialog(ns, view || null, e => { refused = e.message; }, true, unread, false);
+  if (back) $("dialog").addEventListener("close", () => back(refused), { once: true });
+  await drawn;
 };
-function cleanDialog(ns, view = state.view, heard) {
-  const typed = el("input", { autocomplete: "off", required: true });
-  const clean = () => act(ns, { action: "clean", confirm: typed.value }).catch(e => { heard?.(e); throw e; });
-  dialog(`Clean up ${ns}?`, ["Clean up", "danger"], clean,
-    el("p", { textContent: `Everything in ${ns} stops, and all keys of before end. Volumes stay.` }),
-    el("p", { textContent: "Its Services, network policies, ConfigMaps and Secrets stay too. Who doesn't trust those makes a new environment." }),
-    again(known(Object.keys(view.repos))), el("label", {}, `Type ${ns} to confirm`, typed));
+// A commit and not a branch: the record keeps a commit that was asked for as its ref.
+const isCommit = r => /^[0-9a-f]{4,64}$/.test(r.ref) && !!r.commit?.startsWith(r.ref);
+const wholeCommit = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
+// What the server takes as a ref; one that it refuses would stop the whole request.
+const serverRef = ref => /^[A-Za-z0-9][A-Za-z0-9._\/+#@-]{0,199}$/.test(ref) && !ref.includes("..") && !ref.includes("//") && !ref.endsWith(".lock");
+// What of a repository that ran can be deployed again: with its item of the catalog and the ref that is sent, or why not.
+function redeployOf(ns, name, ran, items, branch) {
+  const named = items.filter(i => i.name === name);
+  if (!named.length) return null; // a name that a person may have forged: counted, never shown
+  const item = named.find(i => takes(ns, i));
+  const no = why => ({ name, ran, item, why });
+  if (!ran.ref) return no("a working copy: deploy it from the laptop again");
+  if (!item) return no("the catalog doesn't give it to this team");
+  if (item.blocker) return no(item.blocker);
+  const ref = !branch ? (wholeCommit.test(ran.commit) ? ran.commit : "") : isCommit(ran) ? item.branch : ran.ref;
+  if (!ref) return no(branch ? "the catalog names no branch for it" : "no whole commit is on record");
+  if (!serverRef(ref)) return no("the server takes no branch or commit like this");
+  return { name, ran, item, ref };
+}
+// "Redeploy": what to deploy again, and then the name to type, in one window. view: what the environment holds; null:
+// it couldn't be read, with why in unread. panel: the window stands over the panel "Workspace" of this environment, so
+// the panel goes with the window once the server took the request; a window that "Share" opened over its answer keeps
+// that answer, and so keeps the panel.
+function cleanDialog(ns, view = state.view, heard, branch = false, unread = "", panel = true) {
+  const form = el("form"), list = el("div", { className: "values" }), ticks = new Map();
+  const line = (text, props = {}) => el("p", { textContent: text, ...props });
+  const next = el("button", { type: "submit", className: "primary", textContent: "Next", disabled: true });
+  const cancel = () => button("Cancel", "", () => $("dialog").close());
+  let items = [], organisations = [], cannot = "", chosen = null, without = [];
+  const stands = () => $("dialog").open && $("dialog").children[0] === form;
+  const rows = () => Object.entries(view?.repos || {}).sort(([a], [b]) => a < b ? -1 : 1)
+    .map(([name, ran]) => redeployOf(ns, name, ran, items, branch));
+  const draw = () => {
+    if (cannot) return list.replaceChildren(line(cannot, { className: "why" }));
+    const all = rows(), others = all.filter(r => !r).length;
+    const problems = organisations.filter(o => o.problem).map(o => o.problem);
+    list.replaceChildren(...all.filter(Boolean).map(r => {
+      const box = el("input", { type: "checkbox", name: r.name, checked: !r.why && ticks.get(r.name) !== false, disabled: !!r.why,
+        onchange: () => ticks.set(r.name, box.checked) });
+      const about = [r.item?.repository, r.ran.ref || "working copy", r.ran.commit?.slice(0, 7)].filter(Boolean).join(" \u00b7 ");
+      return el("label", { className: "check" }, box, el("span", {}, el("b", { textContent: r.name }), el("span", { className: "soft", textContent: " " + about }),
+        r.why ? el("span", { className: "soft", textContent: ". Not deployed again: " + r.why }) : ""));
+    }), !all.length ? line("No repository is on record here, so none is deployed again.") : "",
+    others ? line(problems.length ? `${others} that ran can't be told: an organisation couldn't be read. ${problems.join(". ")}`
+      : `${others} that ran ${others > 1 ? "aren't" : "isn't"} in the catalog and ${others > 1 ? "aren't" : "isn't"} deployed again.`) : "");
+  };
+  const choice = (value, label) => {
+    const box = el("input", { type: "radio", name: "version", checked: branch === value, onchange: () => { branch = value; draw(); } });
+    return el("label", { className: "check" }, box, el("span", { textContent: label }));
+  };
+  const confirm = () => {
+    const all = rows().filter(Boolean);
+    chosen = cannot ? [] : all.filter(r => !r.why && ticks.get(r.name) !== false);
+    const names = new Set(chosen.map(r => r.name));
+    without = Object.keys(view?.repos || {}).filter(n => !names.has(n)).sort();
+    const shown = known(without), hidden = without.length - shown.length;
+    const typed = el("input", { autocomplete: "off", required: true });
+    form.replaceChildren(el("h2", { textContent: `Redeploy ${ns}?` }),
+      line(`Everything in ${ns} stops, and all keys of before end. Volumes stay.`),
+      line(chosen.length ? `Deployed again once it is clean: ${chosen.map(r => `${r.name} (${r.ref})`).join(", ")}.` : "Nothing is deployed again."),
+      without.length ? line(`Not deployed again: ${[...shown, hidden ? `${hidden} that the catalog doesn't show` : ""].filter(Boolean).join(", ")}.`) : "",
+      chosen.length ? line("Keep this page in sight until it is clean, then it goes on by itself; or press \"Go on\" later.", { className: "soft" }) : "",
+      el("label", {}, `Type ${ns} to confirm`, typed),
+      el("div", { className: "foot" }, cancel(), el("button", { type: "submit", className: "danger", textContent: "Redeploy" })));
+    form.typed = typed;
+  };
+  form.onsubmit = guarded(async () => {
+    if (!chosen) return confirm();
+    const deploy = chosen.map(r => ({ repo: r.name, ref: r.ref, ...(r.item.repository && { repository: r.item.repository }) }));
+    const again = deploy.length ? { deploy } : {};
+    const answer = await act(ns, { action: "clean", confirm: form.typed.value, ...again }).catch(e => { heard?.(e); throw e; });
+    if (answer?.noted) going.add(ns);
+    // The first list counts: whoever chose another hears it before the window goes.
+    if (deploy.length && !answer?.noted) {
+      form.replaceChildren(el("h2", { textContent: `Redeploy ${ns}?` }), line(answer?.output || "Your list wasn't taken."),
+        el("div", { className: "foot" }, button("Close", "", () => $("dialog").close())));
+    } else {
+      $("dialog").close();
+      // What the page says of the clean-up stands under the panel, so the panel of the environment closes with the window.
+      if (panel && workspace?.ns === ns && $("drawer").dataset.panel === "workspace") { closePanel(); $("workspace")?.focus(); }
+    }
+    await refresh().catch(fail);
+  });
+  form.replaceChildren(el("h2", { textContent: `Redeploy ${ns}?` }),
+    line(`Everything in ${ns} stops, and all keys of before end. Volumes stay. Then it opens, and the repositories that you tick are deployed again.`),
+    line("Its Services, network policies, ConfigMaps and Secrets stay too. Who doesn't trust those makes a new environment."),
+    choice(false, "The same commit"), choice(true, "The branch as it is now"),
+    line("Somebody you don't trust could change this environment? Take the branch. After the same commit, \"Deploy again\" fills in that commit.", { className: "soft" }),
+    list, el("div", { className: "foot" }, cancel(), next));
+  list.replaceChildren(line("Reading what can be deployed again.", { className: "soft" }));
+  $("dialog").replaceChildren(form);
+  $("dialog").showModal();
+  const read = async () => {
+    if (state.noDeploys) cannot = "Deploys can't be started here, so nothing is deployed again.";
+    else if (!view) cannot = `What ran here can't be read, so nothing is deployed again: ${unread}`;
+    else {
+      try {
+        [items, organisations] = await Promise.all([api("catalog"), api("catalog/organisations")]);
+      } catch (e) {
+        cannot = `The catalog can't be read, so nothing is deployed again: ${e.message}`;
+      }
+    }
+    if (!stands()) return;
+    draw();
+    next.disabled = false;
+  };
+  return read();
 }
 // It names what is there now, so it reads that first; what can't be read it says.
 const giveDialog = guarded(async ns => {
@@ -1409,7 +1530,7 @@ const giveDialog = guarded(async ns => {
   let view, unread;
   try { view = await api(nsPath(ns)); } catch (e) { unread = e.message; }
   const info = state.envs.find(e => e.name === ns);
-  // Who has it in that team isn't offered: that is "Clean up".
+  // Who has it in that team isn't offered: that is "Redeploy".
   const members = t => t.members.filter(m => !m.blocked && !(t.name === info?.team && m.key === info.person));
   const open = teams.filter(t => members(t).length);
   const team = el("select", { required: true }, open.map(t => el("option", { value: t.name, textContent: t.name })));
@@ -1461,7 +1582,7 @@ function told(first, answer, you) {
 }
 function toldBox(lines, stands, back) { // lines.well: nothing in it went wrong or is left to do
   const row = ns => el("div", { className: "item" }, el("b", { textContent: ns }),
-    may(ns, "own") && el("div", { className: "buttons" }, button("Clean up", "", () => cleanUpOf(ns, stands, back), { "aria-label": "Clean up " + ns })));
+    may(ns, "own") && el("div", { className: "buttons" }, button("Redeploy", "", () => cleanUpOf(ns, stands, back), { "aria-label": "Redeploy " + ns })));
   return el("div", { className: lines.well ? "why ok" : "why", role: "status" }, lines.map(line => line.ns ? row(line.ns) : el("p", { textContent: line })));
 }
 // About oneself. "They" and "you" take the same verbs, so swapping the words is enough, also in what the server says.
@@ -1645,7 +1766,7 @@ const panels = {
       // A closed window gives the focus back to its button, which a click doesn't give it in every browser.
       focusAction(action);
       $("dialog").addEventListener("close", () => { if (stands()) focusAction(action); }, { once: true });
-      // "Clean up" replaces the window "Share", which comes back with what it told. Not over the page that asks to sign in.
+      // "Redeploy" replaces the window "Share", which comes back with what it told. Not over the page that asks to sign in.
       if (action === "share") return shareDialog(ns, learned, answered, (told, why) => { if (!state.signedOut && stands()) press("share", told, why); }, why);
       ({ sleep: sleepDialog, clean: cleanDialog, delete: deleteDialog })[action](ns);
     };
@@ -1879,6 +2000,7 @@ const connectCommands = [
     note: () => "It was made from the command line, and deploy, connect and run use its credentials. This command writes them, for cluster admins: if it has times of its own, add them with --sleep-after and --delete-after, or it follows the policy again. <who> is the name on the label of the environment, not a login.",
     command: c => `ploceus env create ${c.at} --owner <who>` },
   { tab: "machine", title: "See what runs", note: () => "Every workload, its state and its address.", command: c => `ploceus status -n ${c.at}` },
+  { tab: "machine", title: "Why something doesn't run", note: () => "The causes in order, what to do about each, and the telling lines of the log.", command: c => `ploceus explain -n ${c.at}` },
   { tab: "machine", title: "Services on localhost", note: () => "Every service gets its own port on your machine, and each address is printed. Sleeping services are woken and answer once they run; Ctrl-C ends it.", command: c => `ploceus connect -n ${c.at}` },
   { tab: "machine", title: "Run a service here", note: () => "It gets the variables it has in the environment, with localhost addresses.", command: c => `ploceus run ${c.workload} -n ${c.at} -- <command>` },
   { tab: "machine", title: "Run it in place of the one in the cluster", note: () => "Its traffic comes to your machine and it stops in the cluster until your command ends, so messages are handled once.", command: c => `ploceus run ${c.workload} --replace -n ${c.at} -- <command>` },
@@ -2497,6 +2619,28 @@ function terminalQuestion() {
 
 /* Routing and polling */
 let turn = 0, drawnPage = "";
+// The environments whose list this tab sent, to open once they are clean. In memory only: another tab, or this one
+// after a reload, never goes on unasked.
+const going = new Set();
+// Opens one and deploys what is noted, or leaves it empty. Once: an error isn't tried again.
+async function goOn(ns, deploy = true) {
+  going.delete(ns);
+  openings.add(ns);
+  const again = deploy ? { deploy } : {};
+  let answer;
+  try { answer = await act(ns, { action: "open", ...again }); } finally { openings.delete(ns); }
+  await refresh();
+  // Its line is gone from the note, or waits there without a reason: the answer is the one place that says why.
+  if (answer?.notDeployed) fail(new Error(answer.notDeployed.join(". ")));
+}
+function goOnByItself() {
+  for (const ns of going) {
+    const e = state.envs.find(e => e.name === ns);
+    if (!e?.redeploy?.length) going.delete(ns);
+    // Not of a new owner: opening would drop the list.
+    else if (e.cleanup === "clean" && opens(ns) && !e.takesOver) goOn(ns).catch(fail); // not awaited: it can take minutes
+  }
+}
 // What the page last heard from the server: empty means nothing of it was drawn.
 function fresh() { state.heard = new Date().toISOString(); $("stale").hidden = true; }
 const unanswered = () => !!state.noAnswer && $("app").children[0] === state.noAnswer.page; // the page that says what the server said stands
@@ -2513,6 +2657,7 @@ async function refresh() {
   const [envs, jobs] = await Promise.all([api("environments"), api("jobs")]);
   if (mine !== turn) return;
   Object.assign(state, { envs, jobs, polled: true });
+  goOnByItself();
   drawWho(); // what the menu of the name says of these two is read again with them, also on a page of Admin
   drawTeams();
   if (page === "admin") {

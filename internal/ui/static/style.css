@@ -12,7 +12,7 @@ button:hover{background:var(--hover);border-color:var(--soft)}button:disabled{op
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:650}button.primary:hover{filter:brightness(1.08)}
 button.danger{color:var(--bad)}
 input,select{font:inherit;min-height:38px;padding:0 12px;color:var(--text);background:var(--deep);border:1px solid var(--line);border-radius:10px;min-width:0;max-width:100%}
-input[type=checkbox]{min-height:0;width:16px;height:16px;accent-color:var(--accent);margin:0;flex:none}
+input[type=checkbox],input[type=radio]{min-height:0;width:16px;height:16px;accent-color:var(--accent);margin:0;flex:none}
 input::placeholder{color:var(--soft)}
 .search{display:flex;align-items:center;gap:10px;padding:0 14px;background:var(--deep);border:1px solid var(--line);border-radius:19px;color:var(--soft)}.search:focus-within{border-color:var(--accent)}
 .search input{border:0;background:none;flex:1;padding:0;outline:0}
@@ -117,7 +117,7 @@ input::placeholder{color:var(--soft)}
 .actions{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
 /* a field that is off: a dimmed ground and no border that asks for a click */
 select:disabled,input:disabled{color:var(--soft);-webkit-text-fill-color:var(--soft);background:var(--hover);border-color:transparent;opacity:1;cursor:not-allowed}
-input[type=checkbox]:disabled{opacity:.5}dialog label.check:has(input:disabled){color:var(--soft);cursor:not-allowed}
+input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.5}dialog label.check:has(input:disabled){color:var(--soft);cursor:not-allowed}
 /* the notes of the panel are as wide as its search field */
 #drawer .why{margin:0}#drawer .why+.search{margin-top:12px}.deploys>h2{margin-bottom:12px}
 /* the row of the Workspace panel that is open: its version, what is prepared first, and the way out */

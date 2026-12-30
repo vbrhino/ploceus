@@ -29,10 +29,10 @@ people backup     16 alone
 people teams      38 turn
 server operate    52 turn
 rights rights     20 turn
-rights leaving    12 turn
+rights leaving    13 turn
 server giving     3  turn
 server machine    7  beside
-jobs   jobs       46 turn
+jobs   jobs       49 turn
 jobs   openid      5 alone
 jobs   switching   6 alone
 apps   room        7 alone
@@ -1611,7 +1611,7 @@ server_setup() {
     kubectl -n ploceus-people get configmaps -o name | grep -E "^configmap/team-e2e-(blue|green|red|jobs|limit|times|memory|standard|nia)-$1\$" |
       while read -r name; do kubectl -n ploceus-people delete "$name" >/dev/null; done
   }
-  forget '^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia|plain|member|shared|owner|lead|other|waits|pat|sue|rex)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
+  forget '^(eve|bob|carol|dan|fay|gus|hal|ida|ivy|kim|lee|mo|nia|plain|member|shared|owner|lead|other|waits|pat|sue|rex)-[0-9]+$'; unteam '[0-9]+' # what a run that stopped halfway left
   # as_of <session> <path> [curl arguments]: the status of what that session asks.
   as_of() { local s=$1 path=$2; shift 2; curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $s" -H 'X-Ploceus: 1' "$@" "$base/api/$path"; }
   # listed <session>: the names of the environments in its list.
@@ -2115,7 +2115,7 @@ teams() {
   team_times "$twins" "gus-$R" "$again" "carol-$R"
   team_memory "$twins" "gus-$R"
   team_standard "$twins" "gus-$R"
-  forget "^(eve|bob|carol|dan|fay|gus|hal|ida|kim|lee|mo|nia)-$R\$"; unteam "$R"
+  forget "^(eve|bob|carol|dan|fay|gus|hal|ida|ivy|kim|lee|mo|nia)-$R\$"; unteam "$R"
   kubectl wait --for=delete "namespace/cap-c-$R" --timeout=90s >/dev/null 2>&1 # "cleanup" counts it
   server_teardown "$made"
 }
@@ -2497,6 +2497,7 @@ Y
   until_is "" "closed_of $kimenv" clean 90 >/dev/null
   is "who is taken out of the team: theirs is cleaned up by itself, that of a teammate isn't" \
     "$out $(closed_of "$kimenv") $(by_of "$kimenv")|$(closed_of "$leeenv")" "200 clean -|"
+  is "a clean-up by itself notes nothing to deploy again" "$(kubectl get ns "$kimenv" -o jsonpath='{.metadata.annotations.ploceus\.dev/redeploy}')" ""
   # A block that the server didn't get to finish: it is stopped, and the block is written as it leaves it.
   kubectl -n ploceus-system delete pod server-0 >/dev/null
   kubectl -n ploceus-people patch cm "person-${lees%%.*}" --type=merge -p '{"data":{"state":"blocked","sessions":null}}' >/dev/null
@@ -2695,7 +2696,7 @@ fetch() {
 jobs_() {
   G="jobs"; local ns=jobs-$R other=next-$R gns=gitjobs-$R d=$T/jobs-$R image base=$page commit name uid new code
   local id first log second token start made
-  local shop=shop-$R probe=probe-$R slow=slow-$R paused=paused-$R out=out-$R link=link-$R gone=gone-$R half=half-$R theirs=theirs-$R bare=bare-$R
+  local shop=shop-$R probe=probe-$R slow=slow-$R paused=paused-$R out=out-$R link=link-$R gone=gone-$R half=half-$R theirs=theirs-$R bare=bare-$R keeps=keeps-$R
   mkdir -p "$d/bundles"
   # repo <name>: commits what is in $d/<name> and bundles it for the Git server.
   repo() {
@@ -2727,12 +2728,16 @@ Y
   printf 'build: {out: {context: ../../builder}}\ndeploy: [echo]\n' > "$d/$out/ploceus.yaml"
   printf 'build: {link: {context: away}}\ndeploy: [echo]\n' > "$d/$link/ploceus.yaml"; ln -s ../../builder "$d/$link/away"
   printf 'deploy:\n  - kubectl create configmap half-made --dry-run=client -o yaml | kubectl apply -f -\n  - exit 4\n' > "$d/$half/ploceus.yaml"
+  mkdir -p "$d/$keeps"
+  printf 'deploy:\n  - kubectl apply -f volume.yaml\n' > "$d/$keeps/ploceus.yaml"
+  printf 'apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: keeps}\nspec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Mi}}}\n' > "$d/$keeps/volume.yaml"
+  repo "$keeps" keeps
   repo "$half" half; repo "$probe" probe; repo "$slow" slow; repo "$paused" paused; repo "$out" out; repo "$link" link
   image=$(kubectl -n ploceus-system get statefulset server -o jsonpath='{.spec.template.spec.containers[0].image}')
   gitserver "$gns" "$image" "$d/bundles"
   kubectl -n ploceus-builds create secret generic "git-shop-$R" --from-literal=token=the-key-of-shop >/dev/null
   entryof() { echo "\"$1\":\"{repository: 'http://git.$gns:8080/$2.git', branch: main, insecure: true, teams: [${4:-e2e-jobs-$R}]${3:+, credential: $3}}\""; }
-  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{$(entryof "$shop" shop "git-shop-$R"),$(entryof "$probe" probe),$(entryof "$slow" slow),$(entryof "$paused" paused),$(entryof "$out" out),$(entryof "$link" link),$(entryof "$gone" gone),$(entryof "$half" half),$(entryof "$theirs" probe "" "e2e-else-$R"),\"$bare\":\"{repository: 'http://git.$gns:8080/probe.git', branch: main, insecure: true}\"$(for i in 1 2 3 4 5; do printf ',%s' "$(entryof "wait$i-$R" paused)"; done)}}" >/dev/null
+  kubectl -n ploceus-system patch cm ploceus-catalog --type=merge -p "{\"data\":{$(entryof "$shop" shop "git-shop-$R"),$(entryof "$probe" probe),$(entryof "$slow" slow),$(entryof "$paused" paused),$(entryof "$out" out),$(entryof "$link" link),$(entryof "$gone" gone),$(entryof "$half" half),$(entryof "$keeps" keeps),$(entryof "$theirs" probe "" "e2e-else-$R"),\"$bare\":\"{repository: 'http://git.$gns:8080/probe.git', branch: main, insecure: true}\"$(for i in 1 2 3 4 5; do printf ',%s' "$(entryof "wait$i-$R" paused)"; done)}}" >/dev/null
 
   $P env create "$other" --owner bob >/dev/null || bad "env create"
   # The server deploys only into an environment of a team, and it deploys into this one below.
@@ -2844,6 +2849,31 @@ null" 180
   is "and the image is built anew, whatever the record said" \
     "$(got "$base/api/jobs/$(job_of "$shop")?from=0" | jq -r .text | grep -cE "not built again|registry doesn't have") $(kubectl -n "$ns" get cm ploceus-repos -o json | jq -r --arg r "$shop" --arg d "$forged" '.data[$r]|fromjson|.builds.service.digest|. != null and . != $d')" "0 true"
 
+  # Redeploy: a repository with a volume comes back at the same commit, on the same volume.
+  local kcommit volume again noted ivy ivys started
+  start_of "$keeps" >/dev/null
+  until_is "" "ended $keeps" "true null" 180 >/dev/null
+  kcommit=$(git -C "$d/$keeps" rev-parse HEAD); volume=$(kubectl -n "$ns" get pvc keeps -o jsonpath='{.metadata.uid}')
+  [ -n "$volume" ] || bad "$keeps has a volume"
+  again="{\"action\":\"clean\",\"confirm\":\"$ns\",\"deploy\":[{\"repo\":\"$keeps\",\"ref\":\"$kcommit\",\"repository\":\"http://git.$gns:8080/keeps.git\"}]}"
+  noted="kubectl get ns $ns -o jsonpath='{.metadata.annotations.ploceus\\.dev/redeploy}'"
+  [ "$(post "$again")" = 200 ] || bad "the Redeploy of $ns: $(cat "$d/reply")"
+  until_is "" "$closed" clean 90 >/dev/null
+  [ "$(post '{"action":"open","deploy":true}')" = 200 ] || bad "$ns is opened and deploys: $(cat "$d/reply")"
+  until_is "a Redeploy brings a repository back at its commit" \
+    "ended $keeps; kubectl -n $ns get cm ploceus-repos -o json | jq -r --arg r $keeps '.data[\$r]|fromjson|\"\(.ref) \(.commit)\"'" "true null
+$kcommit $kcommit" 300
+  is "on the same volume, and nothing is noted any more" "$(kubectl -n "$ns" get pvc keeps -o jsonpath='{.metadata.uid}')|$(eval "$noted")" "$volume|"
+  # Given before it is opened, to somebody else of the team: nothing is deployed again.
+  started=$(begin "$base"); ivys=$(redeem "$base" "$started" "$(approved "$started" "ivy-$R:94$R")" | jq -r .session); ivy=${ivys%%.*}
+  got -o /dev/null -H 'X-Ploceus: 1' -d "{\"action\":\"approve\",\"login\":\"ivy-$R\"}" "$base/api/people/$ivy"
+  got -o /dev/null -H 'X-Ploceus: 1' -d "{\"action\":\"member\",\"person\":\"$ivy\",\"login\":\"ivy-$R\"}" "$base/api/teams/e2e-jobs-$R"
+  [ "$(post "$again")" = 200 ] || bad "the second Redeploy of $ns: $(cat "$d/reply")"
+  [ "$(post "{\"action\":\"give\",\"person\":\"$ivy\",\"login\":\"ivy-$R\",\"team\":\"e2e-jobs-$R\",\"confirm\":\"$ns\"}")" = 200 ] || bad "$ns is given: $(cat "$d/reply")"
+  until_is "" "$closed" clean 90 >/dev/null
+  code=$(post '{"action":"open","deploy":true}')
+  is "one that is given before it is opened deploys nothing" "$code $(job_of "$keeps") $(eval "$noted")|" "200 null |"
+
   # A deploy of another person's machine: it goes on without the connection, and everybody sees and cancels it.
   log_of() { got "$1/api/jobs/$2?from=0" | jq -r .text; }
   running() { got "$base/api/jobs" | jq -r --arg i "$1" '.[]|select(.id==$i).running'; }
@@ -2882,6 +2912,9 @@ null" 180
   code=$(post "{\"action\":\"delete\",\"confirm\":\"$ns\"}") # apart: bash 3.2 splits it at the comma inside other quotes
   waited 30 '[ "$(of "$uid")" = 0 ]'
   is "deleting an environment through the server ends its Jobs and removes their account" "$code $(of "$uid")" "200 0"
+  # Only now: while the environment was theirs, a person that is gone would have left its owner in doubt.
+  kubectl -n ploceus-people delete configmap "person-$ivy" >/dev/null
+  kubectl -n ploceus-people delete serviceaccount "person-$ivy" --ignore-not-found >/dev/null
   waited 120 '[ -z "$(kubectl get ns "$ns" --ignore-not-found -o name)" ]'
   post "{\"action\":\"create\",\"team\":\"e2e-jobs-$R\"}" >/dev/null; new=$(uid_of)
   start_of "$slow" >/dev/null

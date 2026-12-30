@@ -182,6 +182,7 @@ func TestEveryActionOfThePageIsAccepted(t *testing.T) {
 		`{"action":"destroy","repo":"shop","confirm":"shop"}`, `{"action":"deploy","repo":"shop","ref":"main"}`,
 		`{"action":"deploy","repo":"shop","ref":""}`, `{"action":"deploy","repo":"shop"}`,
 		`{"action":"deploy","repo":"shop","repository":"http://git.example/shop"}`, `{"action":"catalog","repositories":[],"shown":["example"]}`,
+		`{"action":"clean","confirm":"alpha","deploy":[{"repo":"shop","ref":"main","repository":"http://git.example/shop"}]}`, `{"action":"open","deploy":true}`,
 		// What the forms of the page send, with every field that they can fill in.
 		`{"action":"limit","environments":1,"memoryGi":4,"sleepAfter":"8h","deleteAfter":"1d","shown":{"unreadable":true}}`,
 		`{"action":"limit","noLimit":["environments"],"shown":{"fromValues":["memoryGi"],"noLimit":["sleepAfter"],"why":"x"}}`,

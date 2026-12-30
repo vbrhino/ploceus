@@ -40,6 +40,37 @@ const (
 	LeftNote       = "ploceus.dev/clean-left"    // what is still there after a while
 )
 
+// RedeployNote is what of the repositories of a clean-up is still to deploy again, a line each. It isn't one of CleanNotes:
+// it outlives opening.
+const RedeployNote = "ploceus.dev/redeploy"
+
+// Redeploy is one line of RedeployNote.
+type Redeploy struct{ Repo, Ref, Repository string } // Repository is empty where the catalog showed no address
+
+func (r Redeploy) line() string { return strings.TrimSpace(r.Repo + " " + r.Ref + " " + r.Repository) }
+
+// RedeployLines is the note that holds these; empty for none.
+func RedeployLines(list []Redeploy) string {
+	lines := make([]string, len(list))
+	for i, r := range list {
+		lines[i] = r.line()
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Redeploys reads the note. A line that can't be read is passed over.
+func Redeploys(n Namespace) []Redeploy {
+	var list []Redeploy
+	for line := range strings.SplitSeq(n.Metadata.Annotations[RedeployNote], "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 || len(f) > 3 || !NamePattern.MatchString(f[0]) {
+			continue
+		}
+		list = append(list, Redeploy{f[0], f[1], strings.Join(f[2:], "")})
+	}
+	return list
+}
+
 // ByItself stands in CleanByNote of a clean-up that no person asked for: its owner left. No login starts with a hyphen.
 const ByItself = "-"
 

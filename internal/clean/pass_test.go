@@ -66,7 +66,7 @@ func TestTheNotesOfAnEarlierCleanUpAreGone(t *testing.T) {
 		s.Namespace.Metadata.Annotations[name] = "old"
 	}
 	k, state, _ := cluster(t, s)
-	if err := Start(k, namespace(state()), "bob"); err != nil {
+	if err := Start(k, namespace(state()), "bob", nil); err != nil {
 		t.Fatal(err)
 	}
 	notes := state().Namespace.Metadata.Annotations

@@ -35,9 +35,10 @@ type Summary struct {
 	Deleting    bool   `json:"deleting,omitempty" doc:"the janitor is deleting it"`
 	Closed      bool   `json:"closed" doc:"nobody in it makes or changes anything until it is open again"`
 	// Of a clean-up: how far it is, empty of one that a cluster admin closed, what is left of it, and what ran there.
-	Cleanup string   `json:"cleanup,omitempty" doc:"of a clean-up: cleaning, settling or clean"`
-	Left    string   `json:"left,omitempty" doc:"what a clean-up can't take away, once it took long"`
-	Cleaned []string `json:"cleaned,omitempty" doc:"the repositories that ran before the clean-up, to deploy again"`
+	Cleanup  string   `json:"cleanup,omitempty" doc:"of a clean-up: cleaning, settling or clean"`
+	Left     string   `json:"left,omitempty" doc:"what a clean-up can't take away, once it took long"`
+	Cleaned  []string `json:"cleaned,omitempty" doc:"the repositories that ran before the clean-up, to deploy again"`
+	Redeploy []string `json:"redeploy,omitempty" doc:"the repositories that are still to deploy again, also once it is open"`
 	// CleanedBy is kube.ByItself when no person asked for it.
 	CleanedBy string `json:"cleanedBy,omitempty" doc:"of a clean-up: who asked for it; a hyphen: nobody, its owner left"`
 	// The server filters by these; they are never sent.
@@ -119,6 +120,9 @@ func created(n kube.Namespace) string {
 // cleanUp takes what a clean-up notes on the Namespace.
 func (e *Summary) cleanUp(n kube.Namespace) {
 	notes := n.Metadata.Annotations
+	for _, r := range kube.Redeploys(n) {
+		e.Redeploy = append(e.Redeploy, r.Repo)
+	}
 	switch value := n.Metadata.Labels[kube.ClosedLabel]; value {
 	case kube.Cleaning, kube.Settling, kube.Clean:
 		e.Cleanup, e.Left, e.CleanedBy = value, notes[kube.LeftNote], notes[kube.CleanByNote]

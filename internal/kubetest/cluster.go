@@ -154,6 +154,16 @@ func (c *Cluster) Jobs(ns string, jobs ...map[string]any) {
 // Namespace is a copy, nil when there is none.
 func (c *Cluster) Namespace(name string) *Object { return c.copyOf(c.namespaces, name) }
 
+// Put makes a ConfigMap, or gives one these data in place of its own.
+func (c *Cluster) Put(ns, name string, data map[string]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.records[ns+"/"+name] = &Object{UID: "c" + c.next(), Version: c.next(), Data: maps.Clone(data)}
+}
+
+// ConfigMap is a copy of one, nil when there is none.
+func (c *Cluster) ConfigMap(ns, name string) *Object { return c.copyOf(c.records, ns+"/"+name) }
+
 // Record is a copy of the activity record of a namespace, nil when there is none.
 func (c *Cluster) Record(ns string) *Object { return c.copyOf(c.records, ns+"/"+kube.Activity) }
 

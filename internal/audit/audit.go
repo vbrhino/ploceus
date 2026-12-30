@@ -66,10 +66,10 @@ func (e Entry) Shown() Entry {
 	return e
 }
 
-// room is how much of What is kept. A choice of repositories stays whole, but not one that was refused: whoever is
-// signed in can ask for that, and would push the ring on.
+// room is how much of What is kept. A choice of repositories stays whole, and so do those that a clean-up deploys
+// again, but not of one that was refused: whoever is signed in can ask for that, and would push the ring on.
 func (e Entry) room(otherwise int) int {
-	if e.Action == "catalog" && e.Outcome != "refused" {
+	if (e.Action == "catalog" || e.Action == "clean") && e.Outcome != "refused" {
 		return choiceSize
 	}
 	return otherwise

@@ -66,9 +66,9 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/environments/{ns}` | `destroy` | path `ns`; body `repo`, `confirm` | [Started](#started) | changes, shared with them | Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job |
 | `POST /api/environments/{ns}` | `cancel` | path `ns`; body `job`, `uid` (may be left out) | empty object | changes, shared with them | Stop a deploy or a removal that runs, after the step it is in, or one that waits |
 | `POST /api/environments/{ns}` | `delete` | path `ns`; body `confirm` | [Output](#output) | changes, owner | Delete the environment; confirm repeats its name |
-| `POST /api/environments/{ns}` | `clean` | path `ns`; body `confirm` | [Output](#output) | changes, owner | Stop everything in it and end all its keys, so that it can be opened anew; volumes stay. confirm repeats its name |
+| `POST /api/environments/{ns}` | `clean` | path `ns`; body `confirm`, `deploy` (array) (may be left out) | [Cleaned](#cleaned) | changes, owner | Stop everything in it and end all its keys, so that it can be opened anew; volumes stay. confirm repeats its name. deploy notes what to deploy again: 409 or 503 when one can't be, and nothing stops |
 | `POST /api/environments/{ns}` | `give` | path `ns`; body `confirm`, `person`, `login`, `team` | [Output](#output) | changes, global admin | Clean up an environment and give it to a person and a team of theirs; volumes stay. confirm repeats its name |
-| `POST /api/environments/{ns}` | `open` | path `ns` | [Output](#output) | changes, owner | Open an environment that is clean; a team admin takes over one whose owner left |
+| `POST /api/environments/{ns}` | `open` | path `ns`; body `deploy` (boolean) (may be left out) | [Opened](#opened) | changes, owner | Open an environment that is clean; a team admin takes over one whose owner left. With deploy it then starts what the clean-up noted |
 | `POST /api/environments/{ns}` | `share` | path `ns`; body `person`, `login` | empty object | changes, owner | Let somebody of its team change the environment |
 | `POST /api/environments/{ns}` | `unshare` | path `ns`; body `person`, `login` (may be left out) | [Unshared](#unshared) | changes, owner | Take that back; the answer says what goes on |
 | `GET /api/jobs` |  |  | list of [Job](#job) | each | Deploys and removals that go on, and the last ones that ended: those started here, on the server those of the environments that you may see, and for a global admin the installs of the shared infra |
@@ -302,6 +302,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `cleanup` | string | may be left out; of a clean-up: cleaning, settling or clean |
 | `left` | string | may be left out; what a clean-up can't take away, once it took long |
 | `cleaned` | list of string | may be left out; the repositories that ran before the clean-up, to deploy again |
+| `redeploy` | list of string | may be left out; the repositories that are still to deploy again, also once it is open |
 | `cleanedBy` | string | may be left out; of a clean-up: who asked for it; a hyphen: nobody, its owner left |
 | `team` | string | may be left out; on the server |
 | `may` | list of string | may be left out; on the server: of change, own and times what who asks may; empty: they may only look |
@@ -333,6 +334,20 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | Field | Type | |
 |---|---|---|
 | `output` | string |  |
+
+### Cleaned
+
+| Field | Type | |
+|---|---|---|
+| `output` | string |  |
+| `noted` | boolean | may be left out; the list of this request is what is deployed again |
+
+### Opened
+
+| Field | Type | |
+|---|---|---|
+| `output` | string |  |
+| `notDeployed` | list of string | may be left out; what was noted and isn't deployed, each with why |
 
 ### Unshared
 

@@ -1672,13 +1672,13 @@ const offers = async (cluster, may, closed, asleep = true) => {
   const panel = vm.runInContext("panels.workspace()", rights);
   all.push(...["actions", "nshead", "trouble", "ending", "wake"].flatMap(id => texts(spot[id])), ...panel.flatMap(texts));
   if (panel[1].children.some(b => b.textContent === "Sleep settings")) all.push(...texts(await rights.sleepForm("a", { stands: () => true, close: () => {} })));
-  const offered = ["Closed", "Cancel, back to sleep", "Workspace", "Extend", "Wake", "Sleep settings", "Sleep now", "Persistent", "Sleep after, without use", "Save", "Share", "Clean up", "Delete environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
+  const offered = ["Closed", "Cancel, back to sleep", "Workspace", "Extend", "Wake", "Sleep settings", "Sleep now", "Persistent", "Sleep after, without use", "Save", "Share", "Redeploy", "Delete environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
   return offered.filter(b => all.includes(b));
 };
 const times_ = ["Persistent", "Sleep after, without use"];
 const everything = ["Workspace", "Extend", "Wake", "Sleep settings", "Sleep now", ...times_, "Save", "Delete environment", "Cancel", "Deploy again", "Remove", "Restart", "Deploy"];
 // Catches: sharing offered on a laptop, where nobody signs in, or to who may not delete the environment.
-const served = everything.toSpliced(8, 0, "Share", "Clean up");
+const served = everything.toSpliced(8, 0, "Share", "Redeploy");
 assert.deepEqual(await offers(false, undefined), everything, "a laptop");
 // Catches: the panel hidden where nothing can be deployed, so nothing on the page says why not; a member who may only
 // look without the times, or with a "Save".
@@ -1688,18 +1688,18 @@ assert.deepEqual(await offers(true, ["change", "own", "times"]), served, "the ri
 assert.deepEqual(await offers(true, undefined), looks, "no may on the server");
 // "Cancel" stands for the running deploy here, and "Save" for nobody who may set no times.
 assert.deepEqual(await offers(true, ["change"]), ["Workspace", "Extend", "Wake", "Sleep settings", "Sleep now", ...times_, "Cancel", "Deploy again", "Remove", "Restart", "Deploy"]);
-assert.deepEqual(await offers(true, ["own"]), [...looks, "Share", "Clean up", "Delete environment"]);
+assert.deepEqual(await offers(true, ["own"]), [...looks, "Share", "Redeploy", "Delete environment"]);
 // "Cancel" is here that of the window "Sleep settings".
 assert.deepEqual(await offers(true, ["times"]), [...looks, "Save", "Cancel"].toSorted((a, b) => everything.indexOf(a) - everything.indexOf(b)));
 // Catches: a laptop that starts to look at `may`.
 assert.deepEqual(await offers(false, ["times"], false, false), await offers(false, undefined, false, false));
 // Catches: a closed environment without its badge, or a button for what is refused there, also on a page that was open
 // when it was closed; and one that stays without its buttons after it was opened.
-const stillOffered = ["Closed", "Workspace", "Extend", "Sleep settings", ...times_, "Save", "Share", "Clean up", "Delete environment", "Cancel"];
+const stillOffered = ["Closed", "Workspace", "Extend", "Sleep settings", ...times_, "Save", "Share", "Redeploy", "Delete environment", "Cancel"];
 assert.deepEqual(await offers(true, ["change", "own", "times"], true), stillOffered, "closed");
 assert(!texts(spot.wake).some(t => /Volumes are kept|calls off/.test(t)), "a closed one that will be deleted keeps no volume: " + texts(spot.wake));
 assert.deepEqual(await offers(true, ["change", "own", "times"], false), served, "open again");
-const onLaptop = stillOffered.filter(b => !["Share", "Clean up"].includes(b));
+const onLaptop = stillOffered.filter(b => !["Share", "Redeploy"].includes(b));
 assert.deepEqual(await offers(false, undefined, true), onLaptop, "closed, on a laptop");
 const waiting = await offers(false, undefined, false, false);
 assert(["Sleep now", "Cancel, back to sleep"].every(b => waiting.includes(b)), "open, what sleeps and what waits");
@@ -1790,7 +1790,7 @@ for (const [cleanup, badge, open] of [["cleaning", "Cleaning up", false], ["sett
   const said = shownFor({ closed: true, cleanup }).split("|");
   assert(said.includes(badge), cleanup + ": " + said);
   assert.equal(said.includes("Open"), open, cleanup + ": " + said);
-  assert.equal(said.includes("Clean up"), !cleanup, cleanup + ": " + said);
+  assert.equal(said.includes("Redeploy"), !cleanup, cleanup + ": " + said);
 }
 assert.match(shownFor({ closed: true, cleanup: "cleaning", left: "pod web comes back" }), /Not clean yet\|pod web comes back/);
 assert(!shownFor({ closed: true, cleanup: "clean", may: ["change"] }).split("|").includes("Open"));
@@ -1805,13 +1805,9 @@ Object.assign(rights, { dialog: (title, submit, onsubmit, ...content) => dialogs
 vm.runInContext(piece("const again = names", "// The window \"Share\""), rights);
 shownFor({ closed: true, cleanup: "clean", cleaned: ["shop", "<img src=x>"], takesOver: "ada" });
 rights.openDialog("a");
-rights.cleanDialog("a");
-for (const said of dialogs) {
-  assert.match(said, /Deploy again afterwards: shop\./);
-  assert(!said.includes("<img"), said);
-}
+assert.match(dialogs[0], /Deploy again afterwards: shop\./);
+assert(!dialogs[0].includes("<img"), dialogs[0]);
 assert.match(dialogs[0], /it becomes ada's/);
-assert.match(dialogs[1], /all keys of before end\. Volumes stay.*Services, network policies, ConfigMaps and Secrets stay/);
 // Catches: Escape that closes the panel instead of the menu, or leaves the focus on the menu it took away; and a menu
 // that was drawn away along with its button and still counts as open, for the next click or for Escape.
 {
@@ -2305,14 +2301,6 @@ assert.match(dialogs[1], /all keys of before end\. Volumes stay.*Services, netwo
   tookFocus.length = 0;
   rights.button = was;
 }
-// Catches: the button of an answer opening a dialog with the repositories of the environment on the page, not of its own.
-let asked_view = "";
-Object.assign(rights, { nsPath: ns => ns, api: async path => { asked_view = path; return { repos: { shop: {} } }; } });
-Object.assign(rights.state, { view: { repos: {} }, items: [{ name: "shop" }] });
-dialogs.length = 0;
-await vm.runInContext('cleanUpOf("other")', rights);
-assert.equal(asked_view, "other");
-assert.match(dialogs[0], /Clean up other\?.*Deploy again afterwards: shop\./);
 // Catches: giving offered to who is no global admin, on a laptop or where a cluster admin closed; and the head of the
 // page saying or offering it, which is for the page of all environments.
 const giving = (env, me = { admin: true }, cluster = true) => {
@@ -2331,7 +2319,7 @@ const questions = [], given = [];
 const teamsList = [{ name: "blue", members: [{ key: "p", name: "olga" }, { key: "q", name: "quin" }, { key: "b", name: "bo", blocked: true }] }, { name: "red", members: [{ key: "r", name: "rex" }] }, { name: "green", members: [] }];
 const there = { repos: { shop: {}, hidden: {} }, infra: { components: ["postgres"] }, workloads: [{ name: "shop-web", kind: "Deployment" }, { name: "postgres", kind: "StatefulSet", infra: true }, { name: "data-db-0", kind: "PersistentVolumeClaim" }] };
 let unreadable = false;
-Object.assign(rights, { guarded: f => f, fail: () => {}, act: async (ns, body) => given.push([ns, body]), dialog: (title, submit, onsubmit, ...content) => questions.push({ submit, onsubmit, content: content.flat().filter(Boolean) }),
+Object.assign(rights, { nsPath: ns => ns, guarded: f => f, fail: () => {}, act: async (ns, body) => given.push([ns, body]), dialog: (title, submit, onsubmit, ...content) => questions.push({ submit, onsubmit, content: content.flat().filter(Boolean) }),
   api: async path => { if (path === "teams") return teamsList; if (unreadable) throw new Error("the server may not look"); return there; } });
 Object.assign(rights.state, { items: [{ name: "shop" }], envs: [{ name: "a", person: "p", team: "blue", cleaned: ["mail"] }] });
 rights.state.items.push({ name: "mail" });
@@ -2633,13 +2621,13 @@ const reported = adminPage.told("x is blocked.", { left: ["l"], closed: ["<b>own
 const shownBox = adminPage.toldBox(reported), everything_ = e => [e, ...e.children?.filter(Boolean).flatMap(everything_) || []];
 assert(texts(shownBox).join("|").includes("Being cleaned up by themselves: <b>own</b> and 2 more."), texts(shownBox).join("|"));
 assert(texts(shownBox).includes("And 3 more.") && texts(shownBox).includes("not-mine"));
-const offers_ = everything_(shownBox).filter(e => e.textContent === "Clean up");
-assert.deepEqual(offers_.map(b => b["aria-label"]), ["Clean up other"]);
+const offers_ = everything_(shownBox).filter(e => e.textContent === "Redeploy");
+assert.deepEqual(offers_.map(b => b["aria-label"]), ["Redeploy other"]);
 offers_[0].onclick();
 assert.deepEqual(posted.at(-1), ["clean", "other"]);
 // Catches: an environment that runs on for a doubt not said on the page, or without its button.
 const stayed = texts(vm.runInContext('toldBox(told("x", { notClosed: ["kept"], moreNotClosed: 2 }))', adminPage)).join("|");
-assert.match(stayed, /Not cleaned up: [^|]*run on[^|]*\|kept\|Clean up\|And 2 more that run on\./);
+assert.match(stayed, /Not cleaned up: [^|]*run on[^|]*\|kept\|Redeploy\|And 2 more that run on\./);
 // Catches: the answer to a removal from a team that stands nowhere, as the page of teams doesn't show or redraw it.
 const plainApi = adminPage.api;
 adminPage.api = async (path, body) => body ? { left: ["pods go on"], closed: ["gils"] } : plainApi(path);
@@ -4871,7 +4859,7 @@ const grounds = [css.match(/(?<![\w.])input,select\{([^}]*)\}/)[1], disabled].ma
 assert(grounds[1] && grounds[1] !== grounds[0], "a ground of its own: " + grounds);
 assert((light("soft") + 0.05) / (light(grounds[1]) + 0.05) >= 4.5);
 assert(/border-color:transparent/.test(disabled) && /cursor:not-allowed/.test(disabled) && css.includes("select:disabled,input:disabled{"), disabled);
-assert(css.includes("input[type=checkbox]:disabled{opacity:.5}") && /label\.check:has\(input:disabled\)[^{]*\{color:var\(--soft\);cursor:not-allowed\}/.test(css), "a box that is off, with its words");
+assert(css.includes("input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.5}") && /label\.check:has\(input:disabled\)[^{]*\{color:var\(--soft\);cursor:not-allowed\}/.test(css), "a box that is off, with its words");
 const row_ = css.match(/#menu\.choices \.row\{([^}]*)\}/)?.[1] || "";
 assert(/min-height:38px/.test(row_), "a row has room to press: " + row_);
 assert(/#menu\.choices \.options\{[^}]*gap:0;/.test(css), "the rows stand against each other: the options of the deploy dialog have a gap of their own");
@@ -4950,7 +4938,7 @@ const workspaceOf = ({ cluster = true, envs, items = [], teams = [{ name: "blue"
   return { page, sent, told, refused, held, answered, views, drawer, dialog: dialog_, says, row, find, press, form, input, type, tick, save, escape, open, actions, later_, shownAll };
 };
 const own_ = (more = {}) => ({ name: "sam-dev", team: "blue", person: "o", may: ["change", "own", "times"], times: { own: { sleepAfter: "4h" }, policy: { sleepAfter: "8h", deleteAfter: "7d" } }, ...more });
-const everyAction = ["Sleep settings", "Share", "Clean up", "Delete environment"];
+const everyAction = ["Sleep settings", "Share", "Redeploy", "Delete environment"];
 
 // Catches: "Save" with nothing changed sending "times", which counts as use; a window that stays, or one that leaves the
 // focus anywhere but on the button of its action.
@@ -5130,7 +5118,7 @@ ws_.page.state.envs = [own_()]; // nobody is left to share with, so the button g
 tookFocus.length = 0;
 await ws_.shownAll().find(e => e.tag === "button" && e.textContent === "Take back" && e.className === "danger").onclick({});
 assert(ws_.dialog().open && tookFocus.at(-1) === ws_.find("Close"), ws_.says());
-assert.deepEqual(ws_.row(), ["Sleep settings", "Clean up", "Delete environment"]);
+assert.deepEqual(ws_.row(), ["Sleep settings", "Redeploy", "Delete environment"]);
 await ws_.press("Close");
 assert.equal(tookFocus.at(-1), ws_.drawer(), "the panel, when the button is gone");
 
@@ -5162,6 +5150,40 @@ assert.equal(tookFocus.at(-1), ws_.drawer(), "the panel, when the button is gone
   const said = beneath(spot_).map(e => e.textContent).filter(Boolean).join("|");
   assert.deepEqual([spot_.hidden, said.includes("a will be deleted on then"), said.includes("other")], [false, true, false], said);
   assert.deepEqual(beneath(spot_).filter(e => e.tag === "button").map(e => e.textContent), ["Extend"]);
+}
+
+// The band of what waits to run, by app.js itself: the whole line it makes of the queued workloads.
+const wakeBand = workloads => {
+  const spot_ = Object.assign(element("div"), { dataset: {} });
+  const page = vm.createContext({ state: { view: { workloads }, envs: [{ name: "a" }] }, el: element, guarded: f => f, act: async () => {}, refresh: async () => {}, works: () => true, shut: () => false,
+    button: (textContent, _, onclick, props = {}) => element("button", { textContent, ...props }), $: () => spot_, document: { activeElement: null } });
+  vm.runInContext(piece("/* The wake band", "/* A choice the page makes itself"), page);
+  page.drawWake("a");
+  return beneath(spot_).map(e => e.textContent).filter(Boolean).join("|");
+};
+const waits_ = (name, why) => ({ kind: "Deployment", name, queued: why });
+const room_ = (name, need, node = "node-1", use = "81% memory and 38% CPU") => `no node has room: ${name} needs ${need}, the emptiest node (${node}) is at ${use}`;
+const count_ = (said, what) => said.split(what).length - 1;
+
+// Catches: the reason of room standing behind every name, so that the emptiest node is read out three times.
+assert.equal(wakeBand([waits_("payments", room_("payments", "512 MiB")), waits_("shop-api", room_("shop-api", "256 MiB"))]),
+  "Waiting for room in the cluster|2 still queued: payments needs 512 MiB, shop-api needs 256 MiB: no node has room, the emptiest node (node-1) is at 81% memory and 38% CPU. You can close this page.|Cancel, back to sleep");
+// Catches: one queued workload told in other words than the waker gives it, or its need left out.
+assert.equal(wakeBand([waits_("payments", room_("payments", "512 MiB"))]),
+  "Waiting for room in the cluster|1 still queued: no node has room: payments needs 512 MiB, the emptiest node (node-1) is at 81% memory and 38% CPU. You can close this page.|Cancel, back to sleep");
+// Catches: another reason lost, or its words taken for room and joined into the line about room.
+assert.equal(wakeBand([waits_("payments", room_("payments", "512 MiB")), waits_("db", "waits for postgres")]),
+  "Waiting for room in the cluster|2 still queued: no node has room: payments needs 512 MiB, the emptiest node (node-1) is at 81% memory and 38% CPU, db (waits for postgres). You can close this page.|Cancel, back to sleep");
+// Catches: a reason that isn't about room read once for all who wait for it, with nobody named.
+assert.equal(wakeBand([waits_("db", "waits for postgres"), waits_("queue", "waits for postgres")]),
+  "Waiting for room in the cluster|2 still queued: waits for postgres. You can close this page.|Cancel, back to sleep");
+// Catches: two nodes joined into one line, so that the second one is never named.
+{
+  const said = wakeBand([waits_("payments", room_("payments", "512 MiB")), waits_("shop-api", room_("shop-api", "256 MiB")),
+    waits_("blog", room_("blog", "1 GiB", "node-2", "12% memory and 9% CPU")), waits_("cdn", room_("cdn", "64 MiB", "node-2", "12% memory and 9% CPU"))]);
+  assert.equal(count_(said, "no node has room"), 2, said);
+  for (const group of ["payments needs 512 MiB, shop-api needs 256 MiB: no node has room, the emptiest node (node-1) is at 81% memory and 38% CPU",
+    "blog needs 1 GiB, cdn needs 64 MiB: no node has room, the emptiest node (node-2) is at 12% memory and 9% CPU"]) assert(said.includes(group), group + "\n" + said);
 }
 
 // Catches: an answer that comes after its window was closed closing or filling another window, or a refusal that is lost
@@ -5240,7 +5262,7 @@ const standing = ws_.form();
 ws_.page.state.envs = [own_({ may: ["own"] })];
 ws_.page.drawWorkspace();
 assert(ws_.form() === standing && ws_.input("sleepAfter").value === "2h", ws_.says());
-for (const label of ["Share", "Sleep settings", "Clean up", "Delete environment"]) {
+for (const label of ["Share", "Sleep settings", "Redeploy", "Delete environment"]) {
   ws_ = workspaceOf({ envs: [own_()] });
   await ws_.open();
   await ws_.press(label);
@@ -5252,22 +5274,45 @@ ws_.escape();
 assert(!ws_.drawer().dataset.panel);
 
 // Catches: a window that opens without the focus on its button, so that closing it gives the focus to nobody; an action
-// without the typed name; and a row that keeps "Clean up" after a clean-up started.
+// without the typed name; the panel of "Workspace" left over the band that says the environment is being cleaned up;
+// and a row that offers "Redeploy" again after a clean-up started.
 ws_ = workspaceOf({ envs: [own_()] });
 await ws_.open();
-for (const [label, title] of [["Delete environment", "Delete environment sam-dev?"], ["Clean up", "Clean up sam-dev?"]]) {
+for (const [label, title] of [["Delete environment", "Delete environment sam-dev?"], ["Redeploy", "Redeploy sam-dev?"]]) {
   ws_.dialog().close();
   tookFocus.length = 0;
   const pressed = ws_.find(label);
   await ws_.press(label);
   assert(tookFocus[0] === pressed, label);
+  if (label === "Redeploy") await ws_.save(); // "Next", to the name
   const asked_ = beneath(ws_.page.$("dialog"));
   assert(asked_.some(e => e.textContent === title) && asked_.some(e => e.tag === "input" && e.required), title);
 }
+tookFocus.length = 0;
 await beneath(ws_.page.$("dialog")).find(e => e.tag === "form").onsubmit({ preventDefault() {} });
 assert.deepEqual(ws_.actions(), ["clean"]);
-assert(ws_.drawer().dataset.panel === "workspace" && ws_.row().join() === "Sleep settings,Share,Delete environment", ws_.says());
+assert(!ws_.dialog().open && !ws_.drawer().dataset.panel, "the panel goes with the window: " + ws_.says());
+assert.equal(tookFocus.at(-1), ws_.page.$("workspace"), "and the focus goes to the button of the bar: " + tookFocus.map(e => e.textContent || e.tag));
+await ws_.open();
+assert.deepEqual(ws_.row(), ["Sleep settings", "Share", "Delete environment"], ws_.says());
 tookFocus.length = 0;
+
+// Catches: the panel going with a window that stays, because the server gave an answer to read, or refused: what it
+// said stands in the window, and "Redeploy" stands in the panel to ask again.
+for (const [answer, why] of [[{ output: "what is deployed again stays as the first clean-up said it" }, ""], [{}, "environment sam-dev is being cleaned up"]]) {
+  const w = workspaceOf({ envs: [own_()], items: [{ name: "shop", description: "", needs: [], repository: "https://git.example/team/shop", branch: "main", blocker: "", teams: ["blue"] }] });
+  w.page.state.view = { repos: { shop: { ref: "main", commit: "a".repeat(40) } }, workloads: [] };
+  if (why) w.refused.clean = why; else w.answered.clean = answer;
+  await w.open();
+  await w.press("Redeploy");
+  await w.save(); // "Next", to the name
+  w.shownAll().find(e => e.tag === "input").value = "sam-dev";
+  await w.save();
+  assert.deepEqual(w.actions(), ["clean"], w.says());
+  assert.equal(w.drawer().dataset.panel, "workspace", w.says());
+  if (why) assert.deepEqual([w.dialog().open, w.told.join()], [false, why], w.says());
+  else assert(w.dialog().open && w.says().includes(answer.output), w.says());
+}
 {
 // Catches: the first Escape in the version field closing the panel, or leaving the field a field instead of the button.
 ws_ = workspaceOf({ envs: [own_()], items: [{ name: "shop", description: "", needs: [], repository: "https://git.example/team/shop", branch: "main", blocker: "", teams: ["blue"] }] });
@@ -5467,7 +5512,7 @@ const connect = ({ cluster = true, admin = false, envs = [{ name: "a", team: "bl
   return { bar, page, later, all, visible, tab, open, rows, row, commands, every, setup, box, readOnly, said };
 };
 const agentRow = ["claude mcp add --scope user ploceus -- ploceus mcp", JSON.stringify({ mcpServers: { ploceus: { command: "/path/to/ploceus", args: ["mcp"] } } }, null, 2)];
-const machine = ["ploceus status -n a", "ploceus connect -n a", "ploceus run a-api -n a -- <command>", "ploceus run a-api --replace -n a -- <command>", "ploceus deploy <folder> -n a", "ploceus push -n a"];
+const machine = ["ploceus status -n a", "ploceus explain -n a", "ploceus connect -n a", "ploceus run a-api -n a -- <command>", "ploceus run a-api --replace -n a -- <command>", "ploceus deploy <folder> -n a", "ploceus push -n a"];
 const ide = ["ploceus run a-api -n a --env-file .env", "ploceus run a-api --replace -n a --env-file .env"];
 const whole = [...machine, ...agentRow, "Why doesn't a run?", ...ide];
 
@@ -5484,6 +5529,9 @@ assert.deepEqual([c.all().find(e => e.tag === "h1").textContent, c.all().filter(
 assert.deepEqual(c.rows().slice(0, 2).map(r => r.title), ["Get ploceus", "Sign in"]);
 assert(c.row("Get ploceus").note.includes("no release yet") && c.row("Get ploceus").link.endsWith("/CONTRIBUTING.md#build-and-test"), c.said());
 assert(c.row("Sign in").note.includes("Once in 12 hours"), c.said());
+// Catches: the row of "ploceus explain" in another tab, out of its place, or without what it gives.
+assert.deepEqual(c.rows().slice(2, 4).map(r => r.title), ["See what runs", "Why something doesn't run"], c.rows().map(r => r.title).join());
+assert(c.row("Why something doesn't run").note.includes("the telling lines of the log"), c.said());
 // Catches: the command for credentials, run as shown, drops the times of an environment without a word about it.
 assert(connect({ envs: [{ name: "a" }] }).row("Credentials for this environment").note.includes("--delete-after"));
 
@@ -5530,7 +5578,7 @@ assert.deepEqual(c.commands().slice(1, 3), agentRow);
 // Catches: "AI agent" or "Set up" empty without an environment.
 for (const how of [{ envs: [], at: { page: "" } }, { envs: [], at: { page: "admin", ns: "people" } }]) {
   c = connect(how);
-  assert.deepEqual(c.commands(), ["ploceus login https://ploceus.example", "ploceus status -n <namespace>", "ploceus connect -n <namespace>", "ploceus run <workload> -n <namespace> -- <command>",
+  assert.deepEqual(c.commands(), ["ploceus login https://ploceus.example", "ploceus status -n <namespace>", "ploceus explain -n <namespace>", "ploceus connect -n <namespace>", "ploceus run <workload> -n <namespace> -- <command>",
     "ploceus run <workload> --replace -n <namespace> -- <command>", "ploceus deploy <folder> -n <namespace>", "ploceus push -n <namespace>"], how.at.page);
   c.open("AI agent");
   assert.deepEqual(c.commands().slice(1), [...agentRow, "Which environments are there?"]);
@@ -5612,6 +5660,7 @@ for (const here of ["terminal", "ns"]) {
   const page = vm.createContext({ state: { cluster: true }, turn: 0, route: () => ({ page: here, ns: "b" }), requests: async () => {}, drawWho: () => {}, drawTeams: () => {},
     api: async path => { if (path === "environments") return [{ name: "b" }]; if (path === "jobs") return []; throw Object.assign(new Error("no"), { status: 403 }); },
     nsPath: ns => ns, environmentBar: () => {}, terminalQuestion: () => {}, closedPage: () => {}, fresh: () => {}, fail: e => { throw e; }, redrawConnect: () => redrawn++ });
+  page.goOnByItself = () => {};
   vm.runInContext("let drawnPage;\n" + piece("async function refresh()", "drawnPage = at.page;") + "}", page);
   await page.refresh();
   assert.equal(redrawn, 1, here);
@@ -5773,9 +5822,10 @@ assert(ws2.says().includes("It is closed.") && !deploys().length, ws2.says());
 ws2 = await panelWith({ envs: [own_({ may: [] })] });
 assert(ws2.says().includes("You may only look here.") && !deploys().length, ws2.says());
 
-// Catches: "Clean up" from "Share" that leaves no "Share" behind when its window goes, by "Cancel", Escape or its end; a
-// "Share" that forgot what "Take back" couldn't reach; one over the page that asks to sign in; and a late answer of
-// "Clean up" from a "Share" that was closed drawing over what stands by then.
+// Catches: "Redeploy" from "Share" that leaves no "Share" behind when its window goes, by "Cancel", Escape or its end; a
+// "Share" that forgot what "Take back" couldn't reach; one over the page that asks to sign in; a late answer of
+// "Redeploy" from a "Share" that was closed drawing over what stands by then; and the panel closed by a "Redeploy" that
+// "Share" opened, where what it told has to come back.
 {
   const shared = [own_({ shared: [{ key: "t", name: "tom" }] })];
   const toShare = async () => {
@@ -5790,9 +5840,10 @@ assert(ws2.says().includes("You may only look here.") && !deploys().length, ws2.
     return w;
   };
   const toClean = async w => {
-    await w.shownAll().find(e => e["aria-label"] === "Clean up sam-dev").onclick();
+    await w.shownAll().find(e => e["aria-label"] === "Redeploy sam-dev").onclick();
     await w.later_();
-    assert(w.says().startsWith("Clean up sam-dev?"), w.says());
+    assert(w.says().startsWith("Redeploy sam-dev?"), w.says());
+    await w.save(); // "Next", to the name
   };
   const back = async w => {
     await w.later_();
@@ -5817,7 +5868,8 @@ assert(ws2.says().includes("You may only look here.") && !deploys().length, ws2.
   await w.shownAll().find(e => e.tag === "form").onsubmit({ preventDefault() {} });
   assert(w.actions().includes("clean"), w.actions().join());
   await back(w);
-  // Catches: a refusal of "Clean up", or of reading for it, that stands behind the "Share" that came back, or takes it away.
+  assert.equal(w.drawer().dataset.panel, "workspace", "the panel stands, for what the window of \"Share\" opened comes back to it: " + w.says());
+  // Catches: a refusal of "Redeploy", or of reading for it, that stands behind the "Share" that came back, or takes it away.
   const refusedIn = async (w, why) => {
     await back(w);
     assert(w.shownAll().some(e => e.role === "alert" && e.textContent === why), w.says());
@@ -5830,8 +5882,11 @@ assert(ws2.says().includes("You may only look here.") && !deploys().length, ws2.
   await refusedIn(w, w.refused.clean);
   w = await toShare();
   w.views["environments/sam-dev"] = () => { throw new Error("no answer"); };
-  await w.shownAll().find(e => e["aria-label"] === "Clean up sam-dev").onclick();
-  await refusedIn(w, "no answer");
+  await w.shownAll().find(e => e["aria-label"] === "Redeploy sam-dev").onclick();
+  await w.later_();
+  assert.match(w.says(), /What ran here can't be read, so nothing is deployed again: no answer/);
+  await w.press("Cancel");
+  await back(w);
   w = await toShare();
   await toClean(w);
   w.page.state.signedOut = true;
@@ -5841,7 +5896,7 @@ assert(ws2.says().includes("You may only look here.") && !deploys().length, ws2.
   w = await toShare();
   let answer;
   w.views["environments/sam-dev"] = () => new Promise(r => { answer = r; });
-  w.shownAll().find(e => e["aria-label"] === "Clean up sam-dev").onclick();
+  w.shownAll().find(e => e["aria-label"] === "Redeploy sam-dev").onclick();
   await w.later_();
   await w.press("Close");
   await w.press("Sleep settings");
@@ -5950,5 +6005,181 @@ assert(bar.page.$("menu"), "the list of the closed one stands open");
 bar.page.namespacePage("a");
 assert.equal(bar.page.$("menu"), null, "it is closed by the way back");
 assert.equal(texts(headOf().children[0].children[0]).join(""), "a");
+
+// Redeploy: the form, the window with the name, and going on once it is clean.
+{
+  const sha = "a".repeat(40), other = "b".repeat(40);
+  const repo = (name, more = {}) => ({ name, repository: "https://git.example/team/" + name, branch: "main", teams: ["blue"], needs: [], ...more });
+  const catalog = [repo("shop", { repository: "https://git.example/<b>shop</b>" }), repo("pinned"), repo("copy"), repo("short"), repo("theirs", { teams: ["green"] }),
+    repo("broken", { blocker: "add teams" }), repo("nobranch", { branch: "" }), repo("odd")];
+  const repos = { shop: { ref: "<i>x</i>", commit: sha }, pinned: { ref: sha, commit: sha }, copy: { ref: "", commit: other }, short: { ref: "main", commit: "abc" },
+    theirs: { ref: "main", commit: sha }, broken: { ref: "main", commit: sha }, nobranch: { ref: sha.slice(0, 8), commit: sha }, odd: { ref: "HEAD~1", commit: sha }, "<img src=x>": { ref: "main", commit: sha } };
+  const formOf = async ({ branch = false, views = {}, noDeploys = false, view = { repos }, organisations = [] } = {}) => {
+    const w = workspaceOf({ envs: [own_()], items: catalog });
+    Object.assign(w.page.state, { noDeploys });
+    w.page.known = names => names.filter(n => catalog.some(i => i.name === n));
+    vm.runInContext(piece("const openings", "// While something") + piece("// The environments whose list", "function fresh()"), w.page);
+    w.page.refresh = async () => {};
+    w.views["catalog"] = () => catalog;
+    w.views["catalog/organisations"] = () => organisations;
+    Object.assign(w.views, views);
+    await w.page.cleanDialog("sam-dev", view, undefined, branch, "gone");
+    w.rows = () => w.shownAll().filter(e => e.tag === "label" && e.children.some(c => c.type === "checkbox"));
+    w.box = name => w.shownAll().find(e => e.type === "checkbox" && e.name === name);
+    w.body = async () => {
+      await w.save();
+      w.shownAll().find(e => e.tag === "input").value = "sam-dev";
+      await w.save();
+      return w.sent.at(-1)[1];
+    };
+    return w;
+  };
+
+  // Catches: a working copy with a commit that is offered, a name that the catalog doesn't know that is shown, markup of
+  // a record or an address taken for markup, and another ref than the commit on record.
+  let w = await formOf();
+  let said = w.says();
+  assert.match(said, /Not deployed again: a working copy: deploy it from the laptop again/);
+  for (const why of [/the catalog doesn't give it to this team/, /Not deployed again: add teams/, /no whole commit is on record/]) assert.match(said, why);
+  assert.match(said, /1 that ran isn't in the catalog/);
+  assert(!said.includes("<img"), said);
+  assert(said.includes("https://git.example/<b>shop</b> \u00b7 <i>x</i> \u00b7 aaaaaaa"), said);
+  assert.equal(w.box("copy").disabled, true);
+  assert.equal(w.box("copy").checked, false);
+  w.box("odd").checked = false;
+  w.box("odd").onchange();
+  await w.save();
+  said = w.says();
+  assert.match(said, new RegExp(`Deployed again once it is clean: nobranch \\(${sha}\\), pinned \\(${sha}\\), shop \\(${sha}\\)\\.`));
+  assert.match(said, /Not deployed again: broken, copy, odd, short, theirs, 1 that the catalog doesn't show\./);
+  assert(!said.includes("<img"), said);
+  w.shownAll().find(e => e.tag === "input").value = "sam-dev";
+  await w.save();
+  // As the server takes it: repositories that have no address send none.
+  assert.equal(JSON.stringify(w.sent.at(-1)[1]), JSON.stringify({ action: "clean", confirm: "sam-dev", deploy: ["nobranch", "pinned", "shop"].map(name =>
+    ({ repo: name, ref: sha, repository: catalog.find(i => i.name === name).repository })) }));
+
+  // Catches: the choice of the branch that sends a commit, also when the ref on record is one.
+  w = await formOf();
+  const radio = w.shownAll().filter(e => e.type === "radio")[1];
+  radio.checked = true;
+  radio.onchange();
+  assert.match(w.says(), /the catalog names no branch for it/);
+  assert.match(w.says(), /the server takes no branch or commit like this/);
+  assert.equal((await w.body()).deploy.map(d => `${d.repo} ${d.ref}`).join(), "pinned main,short main");
+  w = await formOf({ branch: true });
+  assert.equal(w.shownAll().filter(e => e.type === "radio")[1].checked, true);
+
+  // Catches: what can't be read told as "left the catalog", or a clean-up that can't be asked then.
+  for (const [opts, why] of [[{ views: { catalog: () => { throw new Error("away"); } } }, /The catalog can't be read, so nothing is deployed again: away/],
+    [{ view: null }, /What ran here can't be read, so nothing is deployed again: gone/], [{ noDeploys: true }, /Deploys can't be started here/]]) {
+    w = await formOf(opts);
+    assert.match(w.says(), why);
+    assert.equal(w.rows().length, 0);
+    assert(!/in the catalog/.test(w.says()), w.says());
+    assert.equal(JSON.stringify(await w.body()), JSON.stringify({ action: "clean", confirm: "sam-dev" }));
+  }
+  w = await formOf({ organisations: [{ name: "o", problem: "GitHub doesn't answer" }] });
+  assert.match(w.says(), /1 that ran can't be told: an organisation couldn't be read\. GitHub doesn't answer/);
+
+  // Catches: going on that another tab, or one after an error or a reload, does unasked, or does twice.
+  const going_ = async (answer, envs) => {
+    const w = await formOf();
+    w.answered.clean = answer;
+    await w.body();
+    w.sent.length = 0;
+    for (const env of envs) {
+      w.page.state.envs = [own_(env)];
+      w.page.goOnByItself();
+      await w.later_();
+    }
+    return w.sent.map(([, body]) => JSON.stringify(body));
+  };
+  const open = JSON.stringify({ action: "open", deploy: true });
+  const stopping = { closed: true, cleanup: "cleaning", redeploy: ["shop"] }, clean = { ...stopping, cleanup: "clean" };
+  assert.deepEqual(await going_({ noted: true }, [stopping, clean, clean]), [open]);
+  assert.deepEqual(await going_({}, [clean]), [], "the list wasn't taken");
+  assert.deepEqual(await going_({ noted: true }, [{}, clean]), [], "the note went meanwhile");
+  assert.deepEqual(await going_({ noted: true }, [{ ...clean, takesOver: "ada" }]), [], "opening would drop the list");
+  w = await formOf();
+  w.sent.length = 0;
+  w.page.state.envs = [own_(clean)];
+  w.page.goOnByItself();
+  assert.deepEqual(w.sent, [], "a tab that didn't ask");
+  w.answered.clean = { noted: true };
+  await w.body();
+  w.refused.open = "environment sam-dev isn't clean yet";
+  w.page.state.envs = [own_(clean)];
+  w.sent.length = 0;
+  w.page.goOnByItself();
+  await w.later_();
+  w.page.goOnByItself();
+  await w.later_();
+  assert.deepEqual(w.actions(), ["open"], "once, also after an error");
+  assert.equal(w.told.join(), w.refused.open);
+
+  // Catches: a list that wasn't taken and nobody hears it.
+  w = await formOf();
+  w.answered.clean = { output: "what is deployed again stays as the first clean-up said it" };
+  await w.body();
+  assert(w.dialog().open && w.says().includes(w.answered.clean.output), w.says());
+  w.shownAll().find(e => e.tag === "button" && e.textContent === "Close").onclick();
+  assert(!w.dialog().open);
+  w = await formOf();
+  w.answered.clean = { output: "is being cleaned up", noted: true };
+  await w.body();
+  assert(!w.dialog().open, w.says());
+
+  // Catches: what "Go on" doesn't deploy and nobody is told, and success told as a failure.
+  for (const [answer, told] of [[{ output: "deploying shop again" }, ""], [{ output: "", notDeployed: ["shop isn't deployed again: moved", "blog isn't deployed yet, go on later: away"] },
+    "shop isn't deployed again: moved. blog isn't deployed yet, go on later: away"]]) {
+    w = await formOf();
+    w.answered.open = answer;
+    await w.page.goOn("sam-dev");
+    assert.equal(w.told.join(), told);
+  }
+
+  // Catches: a poll that no longer goes on by itself.
+  w = await formOf();
+  w.answered.clean = { noted: true };
+  await w.body();
+  w.sent.length = 0;
+  Object.assign(w.page, { turn: 0, drawnPage: "", route: () => ({ page: "terminal", ns: "sam-dev" }), requests: async () => {}, drawWho: () => {}, drawTeams: () => {},
+    environmentBar: () => {}, closedPage: () => {}, fresh: () => {}, adminPage: () => {}, environmentsPage: () => {} });
+  w.page.route = () => ({ page: "admin", ns: "" });
+  w.page.state.envs = [own_({ closed: true, cleanup: "clean", redeploy: ["shop"] })];
+  vm.runInContext("var drawnPage;\n" + piece("async function refresh()", "drawnPage = at.page;") + "}", w.page);
+  await w.page.refresh();
+  await w.later_();
+  await w.page.refresh();
+  await w.later_();
+  assert.equal(JSON.stringify(w.sent.map(([, body]) => body)), JSON.stringify([{ action: "open", deploy: true }]));
+
+  // Catches: nobody but the tab that asked can go on or leave it empty, "Go on" for who may not, and steps without a name.
+  const b = barPage();
+  const sent = [];
+  Object.assign(b.page, { act: async (ns, body) => sent.push(body), refresh: async () => {} });
+  vm.runInContext(piece("// The environments whose list", "function fresh()"), b.page);
+  const band = env => {
+    b.page.state.envs = [{ name: "a", may: ["own"], ...env }];
+    b.page.drawTrouble("a");
+    return [b.says("trouble"), b.all("trouble").filter(e => e.tag === "button")];
+  };
+  for (const [env, step, offers] of [
+    [stopping, "Stopping", []], [{ ...stopping, cleanup: "settling" }, "Almost done", []], [clean, "Opening", ["Go on", "Leave it empty"]],
+    [{ redeploy: ["shop", "blog"] }, "Deploying", ["Go on", "Leave it empty"]], [{ ...clean, may: [] }, "Opening", []],
+    [{ ...clean, takesOver: "ada" }, "Opening", ["Open"]], [{ closed: true, cleanup: "clean" }, "Clean", ["Open"]],
+  ]) {
+    const [said, buttons] = band(env);
+    assert(said.startsWith(step + "|"), JSON.stringify(env) + said);
+    assert.deepEqual(buttons.map(x => x.textContent), offers, JSON.stringify(env));
+    if (env.redeploy) assert.match(said, /Still to deploy: shop(, blog)?\./);
+  }
+  let [, buttons] = band(clean);
+  await buttons[0].onclick();
+  [, buttons] = band({ redeploy: ["shop"] });
+  await buttons[1].onclick();
+  assert.equal(JSON.stringify(sent), JSON.stringify([{ action: "open", deploy: true }, { action: "open" }]));
+}
 
 console.log(`ok: ${calls} calls, ${actions.size} actions (${[...actions].join(", ")})`);

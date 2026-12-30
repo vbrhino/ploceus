@@ -115,7 +115,7 @@ func (s *Service) give(ctx context.Context, in inGive) (Output, error) {
 		}
 		begun := clean.Started(n)
 		if !begun {
-			if err := clean.Start(k, n, a.who.Login); err != nil {
+			if err := clean.Start(k, n, a.who.Login, nil); err != nil {
 				return err
 			}
 			closed = true

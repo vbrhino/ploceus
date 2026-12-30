@@ -64,7 +64,7 @@ func (c *Closer) Close(k kube.Cluster, ns string, by people.Waiter) (closed bool
 			if key, err = c.begin(ns, n.Metadata.UID, entry); err != nil {
 				return 0, fmt.Errorf("the audit log can't be written, so it isn't cleaned up: %w", err)
 			}
-			err = Start(k, n, kube.ByItself)
+			err = Start(k, n, kube.ByItself, nil)
 			closed = err == nil
 			return 0, err
 		})

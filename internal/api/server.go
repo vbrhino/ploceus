@@ -375,7 +375,7 @@ func (s *Service) deployHere(ctx context.Context, in inDeploy) (Started, error) 
 	if err != nil {
 		return Started{}, err
 	}
-	entries, err := catalog.Read(k)
+	read, err := s.catalogNow(k)
 	if err != nil {
 		return Started{}, err
 	}
@@ -384,14 +384,40 @@ func (s *Service) deployHere(ctx context.Context, in inDeploy) (Started, error) 
 	if err != nil {
 		return Started{}, err
 	}
+	entry, ref, err := pick(ctx, read, in.NS, team, in.Repo, in.Repository, in.Ref)
+	if err != nil {
+		return Started{}, err
+	}
+	return s.job(ctx, k, jobs.Request{NS: in.NS, Repo: in.Repo, Kind: jobs.Deploy, Ref: ref, Entry: entry})
+}
+
+// catalogAsRead is the catalog at one moment: what a deploy is looked up in.
+type catalogAsRead struct {
+	inFile, all []catalog.Entry // those of ploceus-catalog, and those with the organisations
+	unread      catalog.Unreads
+}
+
+func (s *Service) catalogNow(k kube.Cluster) (catalogAsRead, error) {
+	entries, err := catalog.Read(k)
+	if err != nil {
+		return catalogAsRead{}, err
+	}
 	inFile := slices.Clone(entries)
 	entries, unread := s.withOrganisations(k, entries)
+	return catalogAsRead{inFile, entries, unread}, nil
+}
+
+// pick is the entry and the ref that a deploy of repo into an environment of this team takes, or why there is none.
+// repository is the address that the page showed, or nothing.
+func pick(ctx context.Context, read catalogAsRead, ns, team, repo, repository, ref string) (catalog.Entry, string, error) {
+	inFile, entries, unread := read.inFile, read.all, read.unread
+	refused := func(err error) (catalog.Entry, string, error) { return catalog.Entry{}, "", err }
 	// First the team of the environment, then the entry of that name that it gets: the same name can be another
 	// repository for another team.
 	named := func(more func(catalog.Entry) bool) int {
-		return slices.IndexFunc(entries, func(e catalog.Entry) bool { return e.Name == in.Repo && more(e) })
+		return slices.IndexFunc(entries, func(e catalog.Entry) bool { return e.Name == repo && more(e) })
 	}
-	same := func(e catalog.Entry) bool { return in.Repository == "" || catalog.Same(in.Repository, e.Repository) }
+	same := func(e catalog.Entry) bool { return repository == "" || catalog.Same(repository, e.Repository) }
 	i := named(func(e catalog.Entry) bool { return e.Allows(team) && same(e) })
 	if i < 0 {
 		i = named(func(e catalog.Entry) bool { return e.Allows(team) })
@@ -406,28 +432,28 @@ func (s *Service) deployHere(ctx context.Context, in inDeploy) (Started, error) 
 			return inCatalog(ctx, e) && (held == nil || slices.ContainsFunc(inFile, func(f catalog.Entry) bool { return f.Name == e.Name && f.Repository == e.Repository }))
 		}); i < 0 {
 			if err := held; err != nil {
-				return Started{}, Problem{http.StatusServiceUnavailable, err.Error()}
+				return refused(Problem{http.StatusServiceUnavailable, err.Error()})
 			}
-			return Started{}, Problem{http.StatusNotFound, fmt.Sprintf("%q is not in the catalog", in.Repo)}
+			return refused(Problem{http.StatusNotFound, fmt.Sprintf("%q is not in the catalog", repo)})
 		}
 	} else if address := entries[i].Link(); address != "" && !same(entries[i]) {
-		return Started{}, Problem{http.StatusConflict, fmt.Sprintf("%s is another repository now: %s; look at it again", in.Repo, address)}
+		return refused(Problem{http.StatusConflict, fmt.Sprintf("%s is another repository now: %s; look at it again", repo, address)})
 	}
 	if problem := entries[i].Problem(); problem != nil {
-		return Started{}, Problem{http.StatusConflict, problem.Error()}
+		return refused(Problem{http.StatusConflict, problem.Error()})
 	}
 	listed := slices.ContainsFunc(inFile, func(e catalog.Entry) bool { return e.Name == entries[i].Name && e.Repository == entries[i].Repository })
-	if err := notForTeam(entries[i], listed, in.NS, team); err != nil {
-		return Started{}, err
+	if err := notForTeam(entries[i], listed, ns, team); err != nil {
+		return refused(err)
 	}
-	ref := cmp.Or(in.Ref, entries[i].Branch)
+	ref = cmp.Or(ref, entries[i].Branch)
 	if ref == "" {
-		return Started{}, Problem{http.StatusBadRequest, "give a branch or commit: the catalog names no branch for " + in.Repo}
+		return refused(Problem{http.StatusBadRequest, "give a branch or commit: the catalog names no branch for " + repo})
 	}
 	if err := fetch.CheckRef(ref); err != nil {
-		return Started{}, Problem{http.StatusBadRequest, err.Error()}
+		return refused(Problem{http.StatusBadRequest, err.Error()})
 	}
-	return s.job(ctx, k, jobs.Request{NS: in.NS, Repo: in.Repo, Kind: jobs.Deploy, Ref: ref, Entry: entries[i]})
+	return entries[i], ref, nil
 }
 
 // job starts a Job for who asks, and answers with its name.

@@ -157,7 +157,7 @@ func TestAnEnvironmentThatWasTakenOverStaysOpen(t *testing.T) {
 	s.Namespace.Metadata.Annotations[kube.CleanByNote] = kube.ByItself
 	k, state, _ := cluster(t, s)
 	closer, log := closerOf(k)
-	if err := Open(k, namespace(state()), &Holder{Person: ann, Owner: "ann"}); err != nil {
+	if err := Open(k, namespace(state()), &Holder{Person: ann, Owner: "ann"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := round(k, closer); err != nil {

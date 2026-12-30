@@ -110,7 +110,7 @@ The registry is asked over TLS. For one with a certificate of an authority of it
 - A pod that is made in an environment in the first seconds of an installation or upgrade can be [refused](#what-a-pod-may-not-do), until the webhook that serves it is there. Its controller tries again.
 - When `ploceus policy set` made the ConfigMap `ploceus-policy` before the chart did, add `--take-ownership` (Helm 3.17 or later) to the upgrade: without it Helm refuses to touch the ConfigMap. Its settings stay.
 - Upgrade with the same command and the same file; environments go on meanwhile. Never uninstall to upgrade, and don't let Helm roll back or clean up after a failed run: both delete what people made.
-- After an upgrade from a version that didn't clean up by itself, the open environments of who is blocked or out of their team are cleaned up in the first round of the server. Unblock or put back before the upgrade whoever should keep theirs; afterwards an admin of the team [opens](#clean-up-an-environment) it.
+- After an upgrade from a version that didn't clean up by itself, the open environments of who is blocked or out of their team are cleaned up in the first round of the server. Unblock or put back before the upgrade whoever should keep theirs; afterwards an admin of the team [opens](#redeploy) it.
 - An upgrade makes whoever may change an environment `admin` of its namespace [in Kubernetes](#in-kubernetes). A version without this keeps no binding right, while keys still work: after going back to one, delete the bindings with `kubectl get rolebindings -A --field-selector metadata.name=ploceus-people -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | xargs -I{} kubectl -n {} delete rolebinding ploceus-people`.
 - An upgrade removes the account `developer` and its binding from [environments of a person](#what-cant-be-made-in-an-environment-with-a-person), within seconds after the server runs. That ends every file with a key of `developer` there, and a pod that names the account, with `serviceAccountName: developer`, doesn't start again: give it an account of its own. The token of one that runs ends too. This finds those pods, and the workloads that would make one:
 
@@ -677,7 +677,7 @@ The page opens with the environment that was last on screen when it is yours, el
 "All environments", also "Environments" in the menu of [Admin](#global-admins), opens `#/environments`: everything that you may see, and no more. A member sees the environments of their teams, an admin of a team those of theirs, a global admin every one. A laptop has no such page.
 
 - A row has the name, which opens the environment, its state, owner, team, age, last use, and "deleted on … if nobody uses it": the date by the present [policy](#other-times), before it is announced too. Where there is no date it says why: persistent, [can't expire](#cant-expire), never deleted by itself, being cleaned up, or it can't be told. A global admin and an admin of the team also see, where the team has a [limit on memory](#limit-on-memory), the memory limits of the environment beside it.
-- "Take over" opens a clean environment whose owner left, for who may [open it](#clean-up-an-environment). "Give to somebody" [gives it](#give-an-environment-to-somebody), for global admins.
+- "Take over" opens a clean environment whose owner left, for who may [open it](#redeploy). "Give to somebody" [gives it](#give-an-environment-to-somebody), for global admins.
 - Those that belong to nobody stand first: without a person or a team, or clean with an owner who left, and for a global admin also those of a team that was removed, "which isn't there". Then the soonest date, then the name. Above the rows stands how many are shown of how many.
 - The search looks at the name and the owner. "Team" chooses one team or "No team"; `#/environments/<team>` opens the page with that team, and the chosen state stands behind it in the address. "State" chooses those that will be deleted, are closed, persistent, can't expire or belong to nobody. What is typed and chosen stays while the page reads anew.
 
@@ -697,7 +697,7 @@ The page opens with the environment that was last on screen when it is yours, el
 
 - Who it is shared with can do with it what [the table](#who-may-do-what) says: not delete it, share it or make it persistent.
 - A share counts while that person has a role in the team. Sharing is refused for who isn't approved, isn't in the team or owns it.
-- "Take back" asks first. It counts from their next request. What they started in the environment goes on, and so do the keys of its pods, which they may have copied: [cleaning it up](#clean-up-an-environment) ends both, and the window of "Share" then has a button "Clean up" beside the environment, which opens the window of "Clean up"; when that closes, "Share" is back and says the same. It also works for somebody who left the team.
+- "Take back" asks first. It counts from their next request. What they started in the environment goes on, and so do the keys of its pods, which they may have copied: [cleaning it up](#redeploy) ends both, and the window of "Share" then has a button "Redeploy" beside the environment, which opens the window of "Redeploy"; when that closes, "Share" is back and says the same. It also works for somebody who left the team.
 - It is the annotation `ploceus.dev/shared-with` on the namespace, which only the server writes.
 
 ### What can't be made in an environment with a person
@@ -853,7 +853,7 @@ A team is a list of people with a role each: `member` or `admin`. A person can b
 
 | To | On the page |
 |---|---|
-| Make a team | a global admin: a name, its first admin, "Make team". Refused when it would clean up open environments of others, as after the team was lost: [clean them up](#clean-up-an-environment) first, or ask a cluster admin to [put it back](#back-up-and-put-back) from a backup with `ploceus restore` |
+| Make a team | a global admin: a name, its first admin, "Make team". Refused when it would clean up open environments of others, as after the team was lost: [clean them up](#redeploy) first, or ask a cluster admin to [put it back](#back-up-and-put-back) from a backup with `ploceus restore` |
 | Put somebody in it | a global admin: choose them, "Add as member" or "Add as admin" |
 | Change a role | a global admin or an admin of the team: "Make admin", "Make member" |
 | Take somebody out | a global admin or an admin of the team: "Remove", which asks first. Their environments in that team are [cleaned up](#cleaned-up-by-itself) |
@@ -953,7 +953,7 @@ On the server, in an environment of a person and a team:
 | See it: services, logs, YAML, deploy logs, what is going on | yes | yes | yes | yes | only who may change it |
 | Sleep, wake, restart, deploy, remove, cancel, call off a deletion | no | yes | yes | yes | the same people, as `admin` of the namespace |
 | Delete it, or [share](#environments-of-a-person-and-a-team) it | no | no | yes | yes | nobody |
-| [Clean it up](#clean-up-an-environment) and open it | no | no | yes | yes | nobody |
+| [Redeploy](#redeploy) it, open it, "Go on" and "Leave it empty" | no | no | yes | yes | nobody |
 | Never sleep or delete it, undo that, and say when it sleeps and is deleted | no | no | no | yes, within [the limits](#limits-on-time) | nobody |
 | [Give it](#give-an-environment-to-somebody) to somebody | no | no | no | no | nobody |
 | [Choose the repositories](#the-choice-of-a-team) of the team | no | no | no | yes | nobody |
@@ -986,7 +986,7 @@ How fast a right ends:
 | A change of the people with `kubectl`, or a binding changed by hand | put right by itself, within about ten seconds |
 | A block | the account and its keys end, and the person is taken out of every binding |
 | Somebody is removed from the list with `kubectl` | out of the bindings within about ten seconds; their account is removed within about a minute, which ends their keys |
-| An environment that is [cleaned up](#clean-up-an-environment) | the binding goes at once, and comes back when it is opened |
+| An environment that is [cleaned up](#redeploy) | the binding goes at once, and comes back when it is opened |
 | An environment [closed](#close-an-environment) by a cluster admin | the binding stays right, and nobody can change anything there |
 
 When the people, the settings or the environments can't be read, or there is no global admin of the provider, nothing is changed. A connection that is open goes on.
@@ -1256,7 +1256,7 @@ Above the list stands what you can do with the environment. Each button opens a 
 |---|---|
 | "Sleep settings" | when it sleeps and is deleted, for whoever sees the environment, also a closed one: "Sleep after, without use", "Delete after, asleep" and the box "Persistent" (never sleeps and is never deleted by itself). "Sleep now" while something is awake, for who may change it. For one that [can't expire](#cant-expire) it says why, with "Extend" for who may. Who may [set them](#who-may-do-what) gives it [its own times](#other-times) on the server; an empty field shows what the policy gives. Everybody else reads the times that hold, and who can change them. On your own machine the times are read only, as `ploceus policy set` says them. "Save" sends only what changed, and no times while the box is ticked. When somebody else changed "Persistent" since the window opened, it sends nothing and says so; another "Save" goes by the box |
 | "Share" | who else of the team [may change it](#environments-of-a-person-and-a-team), with "Take back" for each. On the server, for one with a person and a team |
-| "Clean up" | it asks for the name, then [cleans it up](#clean-up-an-environment) |
+| "Redeploy" | what to deploy again, then the name; it [cleans the environment up](#redeploy), opens it and deploys |
 | "Delete environment" | it asks for the name, then deletes it |
 
 "Cancel", "Close" or Escape closes a window, and so does a saved change. A refusal stands in the window and keeps what you typed.
@@ -1342,7 +1342,7 @@ In the bar, beside the name of the environment, a tag "Can't expire" shows why w
 
 ### Close an environment
 
-A closed environment stays as it is: nobody of it makes or changes anything until it is open again. A cluster admin closes and opens it; any value of the label closes. On the server, its owner or an admin of its team can close it too, by [cleaning it up](#clean-up-an-environment).
+A closed environment stays as it is: nobody of it makes or changes anything until it is open again. A cluster admin closes and opens it; any value of the label closes. On the server, its owner or an admin of its team can close it too, by [cleaning it up](#redeploy).
 
 ```bash
 kubectl label namespace demo ploceus.dev/closed=true    # close
@@ -1363,9 +1363,20 @@ kubectl label namespace demo ploceus.dev/closed-        # open
 - `connect` and `run` work there, but don't count as use: it can still sleep or be deleted while you are connected. `env extend` calls a deletion off, and so does making the environment persistent.
 - From a laptop, `ploceus env extend` and "Extend" take the credentials of a cluster admin there. On the page of the server, "Extend" works for who may use it elsewhere.
 
-### Clean up an environment
+### Redeploy
 
-For an environment that somebody else could change, such as after a key got out or somebody left. It is for the server: the owner or an admin of the team chooses "Clean up" in the panel [Workspace](#deploy-from-the-server) and types the name. The environment is closed at once, and the server does the rest, also after a restart.
+For an environment that somebody else could change, such as after a key got out or somebody left, and to start over with the same repositories. It is for the server: the owner or an admin of the team chooses "Redeploy" in the panel [Workspace](#deploy-from-the-server). The environment is cleaned up, which closes it at once, then opened, and the repositories that ran are deployed again. The server cleans up also after a restart. **Volumes stay.**
+
+The window has a tick for every repository that ran, with its address, the branch or commit on record and the commit. After "Next" it repeats what is deployed again and what isn't, and asks for the name. With nothing ticked it stops everything and deploys nothing, also while the catalog can't be read.
+
+| Which version | What is deployed |
+|---|---|
+| "The same commit" | the commit on record. After it the record names that commit as the version, so "Deploy again" fills it in. A Git server that gives no single commits fails that deploy, and says so |
+| "The branch as it is now" | the branch on record; when a commit is on record, the branch of the catalog |
+
+**Somebody you don't trust could change this environment? Take the branch.** Who may change it can write the record of what ran, and a Git server can give a commit of a fork by its number: that commit would run as admin of the environment after the clean-up. The button "Redeploy" beside an environment, after a block, a removal or "Take back", opens the window with the branch chosen.
+
+Not deployed again, with the reason in the window: a working copy (deploy it from the laptop), a repository that the catalog doesn't give this team or that has a blocker, and one without a whole commit or a branch for the choice made. Names that the catalog doesn't know are counted, never shown. A deploy that failed and never ran isn't taken along. On a server that can't deploy, nothing comes back.
 
 | Gone | Stays |
 |---|---|
@@ -1378,12 +1389,16 @@ For an environment that somebody else could change, such as after a key got out 
 
 | The page says | Meaning |
 |---|---|
-| Cleaning up | things are being removed. After five minutes it names what is left: what comes back, is still ending, such as a pod on a node that doesn't answer, is still there, or has a finalizer. A cluster admin takes a finalizer off: nobody of a closed environment can, whoever set it |
+| Stopping (without a list: Cleaning up) | things are being removed. After five minutes it names what is left: what comes back, is still ending, such as a pod on a node that doesn't answer, is still there, or has a finalizer. A cluster admin takes a finalizer off: nobody of a closed environment can, whoever set it |
 | Almost done | nothing is left; it waits until the last tokens are refused |
-| Clean | "Open", above the content of the environment, makes it whole again, with nothing running. Then deploy again: the dialog names the repositories. Everything is built anew, and infra takes its volumes back |
+| Opening (without a list: Clean) | it is made whole again, with nothing running. Without a list "Open", above the content of the environment, does that, and then you deploy yourself, with the repositories named in the dialog. Every deploy builds everything anew, and infra takes its volumes back |
+| Deploying | the repositories that are still to deploy. Their deploys start one after another, none waits for the end of the one before, and a fail shows as every failed deploy does |
+
+**Keep the page in sight until the environment is clean**: the tab that asked goes on by itself, once. After a reload, an error, a closed or hidden page, or in another tab, whoever may open it finds what is still to deploy, with "Go on" and "Leave it empty". "Go on" opens it and deploys; "Leave it empty" opens it, or leaves it open, and forgets the list. One request opens and deploys, and once the server has begun, closing the page changes nothing. A repository that is refused, such as one with another address by now, is named on the page with why and dropped from the list; after any other failure it stays for "Go on".
 
 - Its owner stays its owner, also a global admin without a role in the team. When the owner is blocked or out of the team, an admin of the team opens it and becomes its owner; it is then shared with nobody. When what is kept of the owner or the team can't be read, nobody opens it until a global admin has put that right.
 - The page says who cleaned it up, or that it was done [by itself](#cleaned-up-by-itself).
+- A clean-up that runs keeps the list it started with: asking again adds none, and asking again without a list forgets it, so nothing is deployed. An owner who is taken over gets no list.
 - One that a cluster admin closed can be cleaned up too. A value that Ploceus doesn't write, such as `true`, isn't opened by it: clean it up first, or ask a cluster admin.
 - An announced deletion is off, and the idle time starts again. Without a decision it expires as every other; a persistent one waits.
 - An environment of which the binding `ploceus-server` is gone, or gives another role or more than the server, is never clean. The page says which commands a cluster admin runs to replace it.
@@ -1394,32 +1409,33 @@ For one that has no person, such as one that `ploceus env create` made, or that 
 
 The question first names the Deployments, StatefulSets and Jobs that run there, the infra, the repositories to deploy again and the volumes. Anything else that runs there, such as a CronJob, a DaemonSet or a pod of its own, isn't named and is deleted too. Then:
 
-1. It is [cleaned up](#clean-up-an-environment): everything in it stops and every key of before ends, also those in files of `ploceus env create`.
+1. It is [cleaned up](#redeploy): everything in it stops and every key of before ends, also those in files of `ploceus env create`.
 2. It gets the person, the team and the owner's name of the new one, and is shared with nobody.
-3. Once it is clean, the new owner or an admin of the team chooses "Open" and deploys again.
+3. Once it is clean, the new owner or an admin of the team chooses "Open" and deploys again. Nothing is deployed for them: what was noted to deploy again is forgotten.
 
 - **Volumes stay with what is in them, and the new owner can read that.** So do Services, network policies, ConfigMaps and Secrets.
 - An announced deletion is off and the idle time starts again, also when it was clean already.
 - Whether it is persistent, whether it sleeps and times of its own stay as they are.
 - A team at [its limit](#the-number-of-environments) is given none from another team; to somebody else within its team it can be given. Refused, nothing is closed.
-- A global admin without a role in the team can't get it, nor can who waits or is blocked. To whom has it in that team already it can't be given: that is "Clean up".
+- A global admin without a role in the team can't get it, nor can who waits or is blocked. To whom has it in that team already it can't be given: that is "Redeploy".
 - One that is being cleaned up or is clean can be given. One that a cluster admin closed can't: a cluster admin opens it first.
 - When the server stops between 1 and 2, or the second write fails, it is closed and still of who had it, and the answer says so: give it again.
 - Without the binding `ploceus-server` the server can't clean it up: the refusal says what a cluster admin runs, and nothing is changed.
 
 ### Cleaned up by itself
 
-The server cleans up an environment, as "Clean up" does, when its owner is blocked, or is approved, no longer in its team and no global admin. The page says "Cleaned up by itself, as its owner left", and the audit log has a `clean` by `ploceus` with the reason. It happens right after the block or the removal from the team or [as global admin](#global-admins), and every five seconds the server looks for what was missed, such as when it stopped in between, or when somebody changed the people with `kubectl`.
+The server cleans up an environment, as a [clean-up](#redeploy) does, when its owner is blocked, or is approved, no longer in its team and no global admin. The page says "Cleaned up by itself, as its owner left", and the audit log has a `clean` by `ploceus` with the reason. It happens right after the block or the removal from the team or [as global admin](#global-admins), and every five seconds the server looks for what was missed, such as when it stopped in between, or when somebody changed the people with `kubectl`.
 
-In doubt nothing is closed: when sign-in is off, when the owner or the team can't be read, an entry of the team or the list of global admins can't be read, the owner waits, was refused or is of another provider, the environment has no person and team, or it is closed already. After a block or a removal, the answer names the environments of that person that run on for such a doubt, with "Clean up". A global admin keeps their environments also without a role in the team; blocked, they are cleaned up like anybody's.
+In doubt nothing is closed: when sign-in is off, when the owner or the team can't be read, an entry of the team or the list of global admins can't be read, the owner waits, was refused or is of another provider, the environment has no person and team, or it is closed already. After a block or a removal, the answer names the environments of that person that run on for such a doubt, with "Redeploy". A global admin keeps their environments also without a role in the team; blocked, they are cleaned up like anybody's.
 
 - Unblocking or putting them back doesn't stop a clean-up that began. They, or an admin of the team, open it.
 - An admin of the team who opens one whose owner is out becomes its owner.
 - A persistent environment is cleaned up too, and stays persistent.
+- Nothing is ever deployed again in it by itself.
 
 ### Who may have left something
 
-Blocking somebody, taking them out of a team or [as global admin](#global-admins), making an admin of a team a member and taking a share back end rights in environments of others. Nothing there is closed: it is their owners' work. The answer names the environments that the person could change and no longer may, with a button "Clean up" beside each for who may use it; it first says what it stops. A global admin who is blocked could change all of them: 50 are named, and how many more.
+Blocking somebody, taking them out of a team or [as global admin](#global-admins), making an admin of a team a member and taking a share back end rights in environments of others. Nothing there is closed: it is their owners' work. The answer names the environments that the person could change and no longer may, with a button "Redeploy" beside each for who may use it; it first says what it stops. A global admin who is blocked could change all of them: 50 are named, and how many more.
 
 ### Other times
 
