@@ -1314,7 +1314,11 @@ A StatefulSet that was just put to sleep wakes once its old pod has stopped, or 
 
 The queue is one for the whole cluster, in the order in which environments asked, and starts what a node has room for. When the first that waits for room is large, smaller ones pass it for 10 minutes, then nobody does for 10 minutes, and so on. A workload whose pods have no place even on empty nodes says so and holds up nobody: ask for less memory or fewer replicas, or get a larger node.
 
+A [run](api.md#run) that is made suspended waits in the same queue, after the workloads of its environment, and starts without its infra in one that sleeps. `ploceus status` says behind `queued` why it waits.
+
 An environment sleeps after 8 hours without use, and is deleted with its volumes after 7 days asleep. The date is announced 3 days ahead, in the UI and in `ploceus env list`. Any use of the environment calls it off.
+
+A run counts as use while it goes on, at most 24 hours after it was asked for, also one that waits for room. The janitor writes that use when the environment is due to sleep or to be deleted, and the idle time counts from then, not from the end of the run. `ploceus sleep` and "Sleep" do what they are asked, with a run too; `ploceus sleep` also says how many runs go on.
 
 ### Can't expire
 
@@ -1580,7 +1584,7 @@ Objects of `ploceus-people` that another tool puts back, such as `kubectl apply`
 | `restart`, `wake`, `sleep` | what the commands do |
 
 - A list of `status`, `environments` or `check` holds at most 50 entries, and `more` says how many are left out. `ploceus status`, `ploceus env list` and `ploceus check` show the rest.
-- `ploceus status` leaves out jobs: `kubectl get jobs -n <namespace>` shows those, with `KUBECONFIG` set to the [key of the environment](#with-which-key).
+- `ploceus status` shows what was run in the environment under `Runs`: Jobs with the label `ploceus.dev/run`. It leaves out the other jobs: `kubectl get jobs -n <namespace>` shows those, with `KUBECONFIG` set to the [key of the environment](#with-which-key).
 - In a folder that belongs to [a cluster elsewhere](#install-with-the-chart), `ploceus status` and these tools show the address of a service without a port, unless `PLOCEUS_HTTP_PORT` names one.
 - `explain` reads the log of the first three containers that crashed, and leaves logs and whole problems out once its answer is past 12 KB. `ploceus explain -n <namespace>` shows every problem, each crash with the telling lines of its log, also with `--json`.
 - `wake` and `restart` count as use: the idle time of the environment starts again and an announced deletion is called off.

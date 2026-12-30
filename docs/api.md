@@ -318,6 +318,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `last` | string |  |
 | `infra` | [Applied](#applied) |  |
 | `workloads` | list of [Workload](#workload) |  |
+| `runs` | list of [Run](#run) | what somebody ran there: Jobs with the label ploceus.dev/run; newest first, and at most five of those that ended |
 | `repos` | map of [Repo](#repo) |  |
 | `deploys` | map of [Deploy](#deploy) |  |
 | `times` | map of list of [Took](#took) | of the last deploys of every repo |
@@ -488,6 +489,21 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `trouble` | [Trouble](#trouble) |  |
 | `restarts` | string | how often what runs now had to start again |
 | `wakes` | list of [Took](#took) |  |
+
+### Run
+
+| Field | Type | |
+|---|---|---|
+| `id` | string | the first 8 characters of the UID of its Job |
+| `job` | string | the Job it runs in |
+| `repo` | string | the repository it belongs to; empty when its Job doesn't say |
+| `command` | string | what it runs; empty when its Job doesn't say |
+| `by` | string | who started it; empty when its Job doesn't say |
+| `state` | string | one of queued, starting, running, ended, out of memory, lost |
+| `exit` | integer | may be left out; the exit code of the command; left out as long as it has none |
+| `started` | string | when the command began; empty when that isn't known |
+| `ended` | string | when the command ended; empty while it goes on, or when that isn't known |
+| `why` | string | why it waits; empty when it doesn't |
 
 ### Repo
 

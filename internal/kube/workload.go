@@ -22,6 +22,12 @@ const (
 	SessionKey  = "ploceus.dev/session"
 	StayKey     = "ploceus.dev/stay-asleep" // on W: the environment sleeps, so don't start W when it returns
 	DevLabel    = "ploceus.dev/dev"         // on dev-W and its pods: the name of W
+
+	// RunLabel is on the Job of a run and on its pod; its value is the name of the repository, which nothing here needs.
+	RunLabel      = "ploceus.dev/run"
+	RunCommandKey = "ploceus.dev/run-command" // on the Job: what it runs
+	RunByKey      = "ploceus.dev/run-by"      // on the Job: who started it
+	RunRepoKey    = "ploceus.dev/run-repo"    // on the Job: which repository it belongs to
 )
 
 func (w Workload) ReplacedBy() string { return w.Metadata.Annotations[ReplacedKey] }
@@ -158,7 +164,17 @@ func (k Cluster) Patch(w Workload, how string, change map[string]any) error {
 	if err != nil {
 		return err
 	}
-	_, err = k.In(w.Metadata.Namespace).Run(nil, "patch", w.Kind, w.Metadata.Name, "--type="+how, "-p", string(raw))
+	object, stdin := []string{w.Kind, w.Metadata.Name}, []byte(nil)
+	// By name kubectl reads the object first, and the waker may list and patch Jobs, not get one. Given a manifest it
+	// patches at once.
+	if w.Kind == "Job" {
+		object = []string{"-f", "-"}
+		if stdin, err = json.Marshal(map[string]any{"apiVersion": "batch/v1", "kind": w.Kind, "metadata": map[string]string{"name": w.Metadata.Name, "namespace": w.Metadata.Namespace}}); err != nil {
+			return err
+		}
+	}
+	args := append(append([]string{"patch"}, object...), "--type="+how, "-p", string(raw))
+	_, err = k.In(w.Metadata.Namespace).Run(stdin, args...)
 	if err != nil && strings.Contains(err.Error(), "Conflict") {
 		return ErrChanged
 	}
@@ -212,7 +228,7 @@ func (e NoPod) ForAgent() string {
 
 func (k Cluster) noPod(name string, w Workload) NoPod {
 	switch {
-	case w.Kind == "Job": // status lists no jobs, an ended one can have lost its pod, and a deploy leaves an unchanged one
+	case w.Kind == "Job": // status lists no job but a run, an ended one can have lost its pod, and a deploy leaves an unchanged one
 		return NoPod{Why: name + " is a job without a pod: none has started yet, or it was removed; to run it anew, delete the job with kubectl and deploy its repository again"}
 	case w.ReplacedBy() != "":
 		return NoPod{Why: name + " runs on a laptop, so it has no pod here; its output is in the terminal of the command that replaced it"}

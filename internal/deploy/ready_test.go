@@ -66,6 +66,7 @@ func TestUndisturbedOnlyWhenNothingRestarts(t *testing.T) {
 		"not ready":                  {applied, applied, with(pods, `"ready":true`, `"ready":false`), false},
 		"clock in the future":        {applied, applied, with(pods, "T11:00", "T13:00"), false},
 		"being deleted":              {applied, applied, with(pods, `"name":"app-1"`, `"name":"app-1","deletionTimestamp":"2030-01-01T11:59:59Z"`), false},
+		"beside a run that failed":   {applied, applied, pods + `,{"metadata":{"name":"app-test-x9","labels":{"` + kube.RunLabel + `":"shop"}},"status":{"phase":"Failed"}}`, true},
 		"no containers yet":          {applied, applied, with(pods, running, ""), false},
 		"no pod":                     {applied, applied, dbPod, false},
 		"nothing that runs": {strings.ReplaceAll(applied, `"status"`, `"spec":{"replicas":0},"status"`),

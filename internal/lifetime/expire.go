@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/runs"
 )
 
 type activityMap struct {
@@ -160,6 +161,21 @@ func giveBack(k kube.Cluster, n kube.Namespace) error {
 	}
 }
 
+// A run counts as use only this long after its Job was made, or one that hangs would keep an environment for ever.
+const runCounts = 24 * time.Hour
+
+// running tells whether a run goes on in the environment, one that waits for room included.
+func running(k kube.Cluster) (bool, error) {
+	var jobs struct{ Items []runs.Job }
+	if err := k.Get(&jobs, "jobs", "-l", kube.RunLabel); err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(jobs.Items, func(j runs.Job) bool {
+		made, err := time.Parse(time.RFC3339, j.Metadata.CreationTimestamp)
+		return err == nil && time.Since(made) < runCounts && !j.Over()
+	}), nil
+}
+
 func tend(out io.Writer, k kube.Cluster, p Policy, n kube.Namespace) error {
 	cm, err := reclaim(out, k, n)
 	if err == nil && cm.claimed() && !cm.Immutable { // nothing is decided over a claim
@@ -183,21 +199,36 @@ func tend(out io.Writer, k kube.Cluster, p Policy, n kube.Namespace) error {
 		return nil
 	}
 	s, idle := l.next(time.Now()), time.Since(l.last).Round(time.Second)
+	var unknown error // of the runs: without them nothing is stopped, announced or deleted
+	if s.sleep || s.delete || !s.announce.IsZero() {
+		on, err := running(k)
+		switch {
+		case err != nil:
+			unknown, s = fmt.Errorf("nothing is slept, announced or deleted, as its runs can't be read: %w", err), verdict{withdraw: s.withdraw}
+		case on:
+			if err := k.Touch(); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "keep %s: a run is going on\n", k.NS)
+			return nil
+		}
+	}
 	if s.delete {
 		return expire(k, out, cm, idle)
 	}
-	var failures []error
+	var wrote error
 	if s.withdraw {
-		failures = append(failures, setDeleteAt(k, cm, nil))
+		wrote = setDeleteAt(k, cm, nil)
 	} else if !s.announce.IsZero() {
 		at := s.announce.UTC().Format(time.RFC3339)
 		fmt.Fprintf(out, "announce %s (idle %s): delete after %s\n", k.NS, idle, at)
-		failures = append(failures, setDeleteAt(k, cm, at))
+		wrote = setDeleteAt(k, cm, at)
 	}
-	if len(failures) > 0 && errors.Is(failures[0], kube.ErrChanged) { // somebody is active; the next round decides again
+	if errors.Is(wrote, kube.ErrChanged) { // somebody is active; the next round decides again
 		fmt.Fprintf(out, "keep %s: changed in the meantime\n", k.NS)
-		return nil
+		return unknown
 	}
+	failures := []error{unknown, wrote}
 	if s.sleep {
 		var unread error                     // of the last look at the record: nothing is stopped on it, and the run says it
 		count, err := Sleep(k, func() bool { // somebody may have come back since the list was read
@@ -230,6 +261,7 @@ func expire(k kube.Cluster, out io.Writer, seen activityMap, idle time.Duration)
 		changed()
 		return nil
 	}
+	// The runs need no second look: who starts one records the use first, which changes the record or meets the claim.
 	err = patchRecord(k, cm, map[string]any{"data": map[string]any{kube.DeletingKey: kube.Now()}})
 	if errors.Is(err, kube.ErrChanged) {
 		changed()

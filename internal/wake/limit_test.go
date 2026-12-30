@@ -27,6 +27,7 @@ case "$*" in ` + hangs + `) if [ ! -e hung ]; then echo "$*" > hung; sleep 300 &
 case "$*" in
   *"json namespaces"*) echo '{"items":[{"metadata":{"name":"alpha"}}]}';;
   *"json deployments,statefulsets"*) cat workloads;;
+  *"json jobs "*) echo '{"items":[]}';;
   *"json nodes"*|*--raw*) echo '{"items":[]}';;
   *"patch Deployment"*) echo "$*" >> patches;;
   *) exit 1;;

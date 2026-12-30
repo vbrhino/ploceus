@@ -1,0 +1,151 @@
+// Package runs says which Jobs of an environment are runs: those with the label kube.RunLabel, and how each of them
+// stands. It asks the cluster nothing: whoever shows runs hands it what it read.
+package runs
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/vbrhino/ploceus/internal/kube"
+)
+
+// Container is the container of a run's pod that runs the command. Another one goes on after it, so the pod outlives
+// the command.
+const Container = "run"
+
+// keptEnds is how many runs that are over are still shown, the newest first.
+const keptEnds = 5
+
+// whyLimit is the longest reason for waiting that is shown, in bytes.
+const whyLimit = 300
+
+// The states of a run.
+const (
+	Queued      = "queued"
+	Starting    = "starting"
+	Running     = "running"
+	Ended       = "ended"
+	OutOfMemory = "out of memory"
+	Lost        = "lost"
+)
+
+// Job is what a run needs of the Job it runs in.
+type Job struct {
+	Metadata struct {
+		Name, UID, CreationTimestamp string
+		Annotations                  map[string]string
+	}
+	Spec   struct{ Suspend *bool }
+	Status struct {
+		Active, Ready, Succeeded, Failed int
+		Conditions                       []struct{ Type, Status string }
+	}
+}
+
+// Run is one command somebody ran in an environment.
+type Run struct {
+	ID      string `json:"id" doc:"the first 8 characters of the UID of its Job"`
+	Job     string `json:"job" doc:"the Job it runs in"`
+	Repo    string `json:"repo" doc:"the repository it belongs to; empty when its Job doesn't say"`
+	Command string `json:"command" doc:"what it runs; empty when its Job doesn't say"`
+	By      string `json:"by" doc:"who started it; empty when its Job doesn't say"`
+	State   string `json:"state" enum:"queued,starting,running,ended,out of memory,lost"`
+	Exit    *int   `json:"exit,omitempty" doc:"the exit code of the command; left out as long as it has none"`
+	Started string `json:"started" doc:"when the command began; empty when that isn't known"`
+	Ended   string `json:"ended" doc:"when the command ended; empty while it goes on, or when that isn't known"`
+	Why     string `json:"why" doc:"why it waits; empty when it doesn't"`
+}
+
+// From says what these Jobs are and how each of them stands: newest first, everything that hasn't ended and at most
+// keptEnds of what has. pods holds the pods of the environment, those of runs among them.
+func From(jobs []Job, pods []kube.Pod) []Run {
+	jobs = slices.Clone(jobs)
+	slices.SortFunc(jobs, func(a, b Job) int { // newest first, and of the same moment in name order
+		if by := strings.Compare(b.Metadata.CreationTimestamp, a.Metadata.CreationTimestamp); by != 0 {
+			return by
+		}
+		return strings.Compare(a.Metadata.Name, b.Metadata.Name)
+	})
+	list, ends := []Run{}, 0
+	for _, j := range jobs {
+		r := Run{ID: j.Metadata.UID[:min(8, len(j.Metadata.UID))], Job: j.Metadata.Name,
+			Repo: j.Metadata.Annotations[kube.RunRepoKey], Command: j.Metadata.Annotations[kube.RunCommandKey], By: j.Metadata.Annotations[kube.RunByKey]}
+		r.State, r.Exit, r.Started, r.Ended = stand(j, newest(j.Metadata.UID, pods))
+		if r.State == Queued {
+			r.Why = kube.OneLine(j.Metadata.Annotations[kube.MessageKey], whyLimit)
+		}
+		if over(r.State) {
+			if ends == keptEnds {
+				continue
+			}
+			ends++
+		}
+		list = append(list, r)
+	}
+	return list
+}
+
+// over says whether a run is done with, whatever it did.
+func over(state string) bool {
+	return state == Ended || state == OutOfMemory || state == Lost
+}
+
+// Over says whether nothing of the Job runs any more. One that never got a pod, as a quota refused it, counts none that
+// failed: only its condition tells. One with a pod still active goes on, whatever the pods before it did.
+func (j Job) Over() bool {
+	return j.Status.Active == 0 && j.Status.Succeeded+j.Status.Failed > 0 || slices.ContainsFunc(j.Status.Conditions, func(c struct{ Type, Status string }) bool {
+		return (c.Type == "Failed" || c.Type == "Complete") && c.Status == "True"
+	})
+}
+
+// newest is the pod of the Job, of several the last one made. A pod's owner names the Job by UID, its name doesn't:
+// that of a pod of another Job can be the same.
+func newest(uid string, pods []kube.Pod) *kube.Pod {
+	var found *kube.Pod
+	for i, p := range pods {
+		if !slices.ContainsFunc(p.Metadata.OwnerReferences, func(o struct{ Kind, Name, UID string }) bool { return o.UID == uid }) {
+			continue
+		}
+		if found == nil || p.Metadata.CreationTimestamp > found.Metadata.CreationTimestamp {
+			found = &pods[i]
+		}
+	}
+	return found
+}
+
+// stand is how a run stands, from its container and not from its Job: another container of the pod goes on after the
+// command, so the Job can still run while the command ended long ago. A pod that is being deleted still runs what it
+// runs. Without a container that ran, the Job says how far it is.
+func stand(j Job, pod *kube.Pod) (state string, exit *int, started, ended string) {
+	if c := command(pod); c != nil {
+		if t := c.State.Terminated; t != nil {
+			if t.Reason == "OOMKilled" {
+				return OutOfMemory, &t.ExitCode, t.StartedAt, t.FinishedAt
+			}
+			return Ended, &t.ExitCode, t.StartedAt, t.FinishedAt
+		}
+		if c.State.Running != nil {
+			return Running, nil, c.State.Running.StartedAt, ""
+		}
+	}
+	switch {
+	case j.Over():
+		return Lost, nil, "", ""
+	case j.Spec.Suspend != nil && *j.Spec.Suspend:
+		return Queued, nil, "", ""
+	}
+	return Starting, nil, "", ""
+}
+
+// command is the container that runs the command of a run, nil when the pod has none.
+func command(pod *kube.Pod) *kube.ContainerStatus {
+	if pod == nil {
+		return nil
+	}
+	for i, c := range pod.Status.ContainerStatuses {
+		if c.Name == Container {
+			return &pod.Status.ContainerStatuses[i]
+		}
+	}
+	return nil
+}

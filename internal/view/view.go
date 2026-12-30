@@ -14,6 +14,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/lease"
 	"github.com/vbrhino/ploceus/internal/lifetime"
+	"github.com/vbrhino/ploceus/internal/runs"
 	"github.com/vbrhino/ploceus/internal/wake"
 )
 
@@ -153,12 +154,15 @@ type Environment struct {
 	Last      string                 `json:"last"`
 	Infra     kube.Applied           `json:"infra"`
 	Workloads []Workload             `json:"workloads"`
+	Runs      []runs.Run             `json:"runs" doc:"what somebody ran there: Jobs with the label ploceus.dev/run; newest first, and at most five of those that ended"`
 	Repos     map[string]kube.Repo   `json:"repos"`
 	Deploys   map[string]Deploy      `json:"deploys"`
 	Times     map[string][]kube.Took `json:"times" doc:"of the last deploys of every repo"`
 
 	attempts map[string]kube.Attempt
 	pods     []kube.Pod
+	runJobs  []runs.Job
+	runPods  []kube.Pod
 	full     map[string]kube.Workload // by resource name
 }
 
@@ -248,6 +252,7 @@ func Read(k kube.Cluster) (Environment, error) {
 		}
 	}
 	explain(k, e.Workloads, e.full, e.pods)
+	e.Runs = runs.From(e.runJobs, e.runPods)
 	recoveries(k, &e)
 	slices.SortFunc(e.Workloads, func(a, b Workload) int { return strings.Compare(a.Name, b.Name) })
 	return e, nil
@@ -305,6 +310,10 @@ func (e *Environment) read(raw json.RawMessage, urls map[string]string, port str
 	if json.Unmarshal(raw, &o) != nil || o.Metadata.Labels[kube.DevLabel] != "" {
 		return
 	}
+	if o.Metadata.Labels[kube.RunLabel] != "" && (o.Kind == "Job" || o.Kind == "Pod") {
+		e.takeRun(raw, o.Kind)
+		return
+	}
 	switch o.Kind {
 	case "Pod":
 		var pod kube.Pod
@@ -325,6 +334,22 @@ func (e *Environment) read(raw json.RawMessage, urls map[string]string, port str
 			e.full[kube.ResourceName(o.Kind, o.Metadata.Name)] = full
 		}
 		e.Workloads = append(e.Workloads, workloadOf(o, full))
+	}
+}
+
+// takeRun keeps a run's Job and its pod apart from the applications of the environment: neither of them says
+// anything about an application, in its list of workloads or in what explains why those don't run.
+func (e *Environment) takeRun(raw json.RawMessage, kind string) {
+	if kind != "Job" {
+		var p kube.Pod
+		if json.Unmarshal(raw, &p) == nil {
+			e.runPods = append(e.runPods, p)
+		}
+		return
+	}
+	var j runs.Job
+	if json.Unmarshal(raw, &j) == nil {
+		e.runJobs = append(e.runJobs, j)
 	}
 }
 

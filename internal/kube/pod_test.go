@@ -2,9 +2,37 @@ package kube
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// Catches: the crash of a run told as that of an application, which makes a deploy report a trouble that is nobody's
+// deploy, and a real one missed beside it.
+func TestTheTroublesOfAnEnvironmentLeaveRunsOut(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+  *"get -o json pods"*) cat ` + dir + `/pods.json;;
+  *) echo unexpected >&2; exit 1;;
+esac`
+	const pods = `{"items":[
+		{"metadata":{"name":"web-1"},"status":{"containerStatuses":[{"ready":true,"state":{"running":{}}}]}},
+		{"metadata":{"name":"api-1"},"status":{"containerStatuses":[{"restartCount":2,"lastState":{"terminated":{"exitCode":7}}}]}},
+		{"metadata":{"name":"run-1-x9","labels":{"` + RunLabel + `":"shop"}},"status":{"containerStatuses":[{"name":"run","restartCount":1,"lastState":{"terminated":{"exitCode":1}}}]}}]}`
+	for file, text := range map[string]string{"kubectl": script, "pods.json": pods} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	all, err := Cluster{NS: "alpha"}.Troubles()
+	if err != nil || len(all) != 1 || !strings.Contains(all[0], "api-1") {
+		t.Errorf("%v %v", all, err)
+	}
+}
 
 func TestTroubleNamesTheCause(t *testing.T) {
 	for name, c := range map[string]struct {

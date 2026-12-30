@@ -50,7 +50,7 @@ Only the environment that built an image reuses it. Who can write its record can
 
 A team that wakes everything at once overloads the nodes. So waking is a request, and the **waker** decides when a workload starts. Each of its calls to the cluster ends after 30 seconds, and a later round decides from what it reads. The waker goes by this:
 
-- Infra first, then the services that use it. A service waits only for the infra that its own repository asks for, or for all infra when that isn't clear.
+- Infra first, then the services that use it, then [runs](#runs-in-the-queue). A service waits only for the infra that its own repository asks for, or for all infra when that isn't clear.
 - At most four starts at a time in the whole cluster (`PLOCEUS_WAKE_SLOTS`). One that takes longer than ten minutes gives up its place, one whose start time can't be read or lies ten minutes or more ahead has none, and a Deployment whose pods the [quota refuses](guide.md#limit-on-memory) holds none once no pod of it that was made is still starting. A StatefulSet says that only in events, which the waker can't read, so it keeps its place for the ten minutes.
 - Only when the nodes have room: a place for every pod, each on the node with the most room, below 80% CPU and below 85% memory with the new pods and the starts in progress included. A workload without such places keeps nothing reserved.
 - A pod counts as Kubernetes counts it: its containers and sidecars together, or an init container with the sidecars before it, whichever is larger. An init container that isn't a sidecar counts with its request only.
@@ -86,6 +86,16 @@ Its limits:
 - An autoscaler that removes an empty node soon can take the first of several before the last one came.
 - For a workload that fits no kind of node, the request stays until somebody who fits waits; for one whose volume is bound where no node can come, until it no longer waits.
 
+### Runs in the queue
+
+A [run](api.md#run) that is made suspended waits in the same line: the same order of environments, slots, room, turns and request for a node. It asked at the time in the annotation `ploceus.dev/wake-requested`, or else when its Job was made. It waits for no infra, so it also starts in an environment that sleeps. The runs of one environment start after its workloads, in the order in which they asked.
+
+- The waker reads the Jobs once a round. When it can't, the workloads still wake, and one that waits for room can still get [another node](#a-full-cluster) asked for. A request that stands isn't taken back then because nobody seems to need it: a run may. A new node that is measured, or `wake.maxNodes`, still ends it.
+- It releases a run by one patch, which ends the suspension. What the run asks of a node is what its Job says: a container without a memory request counts as 512 MiB.
+- A released run takes a slot and its memory until its pod is ready or it is over, at most ten minutes. Once the waker sees the pod ready it takes `ploceus.dev/waking` off, so a run whose command ended while its pod goes on holds nothing. One whose command ended before the waker saw that holds them for the rest of the ten minutes.
+- One with no active pod 30 seconds after the release holds neither, as the quota refuses its pod; it counts again when the pod comes within the ten minutes.
+- Why it waits is on the Job, in `ploceus.dev/wake-message`.
+
 ## Measured memory
 
 Requests are often missing or wrong. The waker looks every minute at what each container uses and remembers the highest value on the workload.
@@ -98,7 +108,7 @@ Requests are often missing or wrong. The waker looks every minute at what each c
 
 ## Sleeping and deleting
 
-The **janitor** runs every ten minutes. It puts idle environments to sleep, which sets replicas to zero and keeps the volumes. Deletion takes two steps: it writes down a date, and deletes only when that date passes without any use. `never`, for sleeping or for deleting, is no period that can pass: with it nothing is announced or deleted. Each of its calls ends after 30 seconds, so a read without an answer changes nothing in that environment, the others are still handled, and its Job ends after half an hour at the latest.
+The **janitor** runs every ten minutes. It puts idle environments to sleep, which sets replicas to zero and keeps the volumes. Deletion takes two steps: it writes down a date, and deletes only when that date passes without any use. `never`, for sleeping or for deleting, is no period that can pass: with it nothing is announced or deleted. Before it sleeps, announces or deletes, it looks for a [run](api.md#run) there: a Job with the label `ploceus.dev/run` that hasn't ended and was made less than 24 hours ago. One that goes on is written down as a use; when the Jobs can't be read, nothing is slept, announced or deleted there. Each of its calls ends after 30 seconds, so a read without an answer stops and deletes nothing in that environment, the others are still handled, and its Job ends after half an hour at the latest.
 
 The last use and the date are in the ConfigMap `ploceus-activity`, which people in the environment can write. A record that is missing, unreadable or `immutable`, a last use more than an hour ahead of the clock, and one of more than an hour before the environment was made, lead to no deletion. The page and `ploceus env list` judge by the same function as the janitor and say that such an environment can't expire. A clock that is off by up to an hour counts as use. The server judges by its own clock; a laptop asks that of the cluster when something looks ahead by its own.
 
@@ -267,7 +277,7 @@ An environment with a person has no account `developer`: the template leaves it 
 | Who | May |
 |---|---|
 | Developer | manage their own namespaces, use the shared infra. In an environment with a person [less](guide.md#what-cant-be-made-in-an-environment-with-a-person) |
-| Waker, janitor | scale workloads and keep notes on them, among them the placeholder that asks for a node, read the load of nodes, delete expired environments. In `ploceus-system` the janitor reads the policy and the times of the values. They can't read pods or secrets |
+| Waker, janitor | scale workloads and keep notes on them, among them the placeholder that asks for a node, read the load of nodes, delete expired environments. Both may list and patch Jobs: the waker releases runs, the janitor sees whether one goes on. RBAC can't narrow that by label, so the patch reaches every Job of the cluster. In `ploceus-system` the janitor reads the policy and the times of the values. They can't read pods or secrets |
 | Webhook | fill in Ingress hosts and the storage class of volumes, and add `NET_RAW` to what the containers of a new pod drop |
 | Server | read and write the people and the teams in `ploceus-people`; make, list and remove the accounts of people there, and keys of an hour for them; list, make, change and delete the binding `ploceus-people` of environments; list the bindings `developer`; list the policies `ploceus-machine` of environments; list, make, keep and delete environments; in an environment, read workloads, pods, logs, events, Ingresses, volumes and the notes of Ploceus, change and delete workloads, delete pods, bindings and accounts to clean it up, apply what an environment is made of, keep the record of its deploys, and make its deploy account admin there. No secrets. A policy of the API server keeps it to environments. In `ploceus-probe`, which holds nothing: ask for a token of `default`, remove the binding `ploceus-server` and make ExternalSecrets, Services and Ingresses, to see that the policies refuse; in `ploceus-probe-closed`, which holds nothing either, make ConfigMaps, to the same end; in `ploceus-probe-pods`, where a quota lets no pod be made, make pods, to the same end. In `ploceus-builds`: make and remove Jobs and the accounts they run as, and read their pods. In `ploceus-system`: read and patch the policy, read the times of the values, read the catalog, and read and write the sixteen ConfigMaps of the audit log |
 | Job of a deploy | admin in its one environment, and like every account connect to the shared infra |

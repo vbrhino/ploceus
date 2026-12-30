@@ -23,6 +23,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/laptop"
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/mcp"
+	"github.com/vbrhino/ploceus/internal/offload"
 	"github.com/vbrhino/ploceus/internal/relay"
 	"github.com/vbrhino/ploceus/internal/server"
 	"github.com/vbrhino/ploceus/internal/stop"
@@ -137,7 +138,7 @@ func inAPod(pos []string) bool {
 	switch pos[0] {
 	case "server":
 		return len(pos) == 1 // "server check" is typed
-	case "janitor", "waker", "webhook", "relay", "fetch", "credential", "job":
+	case "janitor", "waker", "webhook", "relay", "fetch", "credential", "job", "offload":
 		return true
 	}
 	return false
@@ -146,6 +147,10 @@ func inAPod(pos []string) bool {
 func main() {
 	leaveCluster = kube.Outside
 	if err := dispatch(os.Args[1:], os.Stdout); err != nil {
+		var code exitCode
+		if errors.As(err, &code) { // who ends with a code of its own says what there is to say
+			os.Exit(int(code))
+		}
 		var exit *exec.ExitError
 		if len(os.Args) > 1 && os.Args[1] == "guard" && errors.As(err, &exit) { // ploceus itself reports it
 			os.Exit(max(exit.ExitCode(), 1))
@@ -154,6 +159,11 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+// exitCode ends ploceus with that code and no message.
+type exitCode int
+
+func (c exitCode) Error() string { return fmt.Sprintf("exit code %d", int(c)) }
 
 //nolint:gocyclo // a flat list of commands
 func dispatch(args []string, out io.Writer) error {
@@ -191,6 +201,14 @@ func dispatch(args []string, out io.Writer) error {
 	var give, take []string
 	fs.Func("give", "", func(s string) error { give = append(give, s); return nil })
 	fs.Func("take", "", func(s string) error { take = append(take, s); return nil })
+	folders := offload.InPod
+	fs.StringVar(&folders.Chunks, "chunks", folders.Chunks, "")
+	fs.StringVar(&folders.Ctl, "ctl", folders.Ctl, "")
+	fs.StringVar(&folders.Work, "work", folders.Work, "")
+	fs.StringVar(&folders.Out, "out", folders.Out, "")
+	dir := fs.String("dir", "", "")
+	timeout := fs.Duration("timeout", 0, "")
+	from := fs.Int64("from", 0, "")
 	ports := map[int]int{}
 	fs.Func("port", "", func(s string) error { return laptop.AddPort(ports, s) })
 	var command []string
@@ -230,6 +248,10 @@ func dispatch(args []string, out io.Writer) error {
 	}
 	if len(pos) > 0 && pos[0] == "fetch" {
 		return fetchRepo(out, pos[1:], *insecure)
+	}
+	// The pod of a run, in an image that Ploceus doesn't know: before any config.
+	if len(pos) > 0 && pos[0] == "offload" {
+		return offloadInPod(out, folders, pos[1:], offload.Command{Args: command, Dir: *dir, Timeout: *timeout}, *from)
 	}
 	if len(pos) > 0 && pos[0] == "version" { // a broken config doesn't stop it
 		return printVersion(out)
@@ -349,6 +371,48 @@ func dispatch(args []string, out io.Writer) error {
 		return wake.Run()
 	case "webhook":
 		return webhook.Serve()
+	}
+	return fmt.Errorf("unknown command\n%s", usage)
+}
+
+// offloadInPod is what runs in the two containers of the pod of a run, and what
+// kubectl exec asks in "io".
+func offloadInPod(out io.Writer, folders offload.Folders, pos []string, command offload.Command, from int64) error {
+	verb := strings.Join(pos, " ")
+	switch verb {
+	case "run":
+		if len(command.Args) == 0 {
+			return errors.New("offload run needs a command after --")
+		}
+		end, err := offload.Run(folders, command, out)
+		if end.Message != "" {
+			fmt.Fprintln(os.Stderr, "ploceus:", end.Message)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ploceus:", err)
+		}
+		if end.Exit != 0 {
+			return exitCode(end.Exit)
+		}
+		return err
+	case "io":
+		return folders.Hold()
+	case "missing":
+		return folders.Missing(os.Stdin, out)
+	case "receive":
+		return folders.Receive(os.Stdin)
+	case "start":
+		return folders.Start()
+	case "log":
+		return folders.Log(from, out)
+	case "end":
+		err := folders.End(out)
+		if errors.Is(err, offload.ErrNoEnd) {
+			return exitCode(3)
+		}
+		return err
+	case "done":
+		return folders.Done()
 	}
 	return fmt.Errorf("unknown command\n%s", usage)
 }

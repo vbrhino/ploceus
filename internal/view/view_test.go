@@ -3,8 +3,10 @@ package view
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
+	"github.com/vbrhino/ploceus/internal/runs"
 )
 
 func read() (Environment, error) {
@@ -283,6 +286,76 @@ esac`
 	// The namespaces, the policy, the times of the chart and the records.
 	if calls, _ := os.ReadFile(filepath.Join(dir, "calls")); strings.Count(string(calls), "\n") != 4 {
 		t.Errorf("%s", calls)
+	}
+}
+
+// Catches: a run shown as a workload of the environment, its Job in what explains why the applications don't run,
+// its pod taken for one of them, the run left out of "runs", that list answered as null, and an ordinary Job no
+// longer being a workload.
+func TestARunIsNoWorkloadOfTheEnvironment(t *testing.T) {
+	const (
+		web     = `{"kind":"Deployment","metadata":{"name":"web","uid":"d1"},"status":{"readyReplicas":1}}`
+		serving = `{"kind":"Pod","metadata":{"name":"web-1","uid":"p1","labels":{"pod-template-hash":"a"},"ownerReferences":[{"kind":"ReplicaSet","name":"web-a","uid":"r1"}]},"status":{"containerStatuses":[{"ready":true,"state":{"running":{}}}]}}`
+		run     = `{"kind":"Job","metadata":{"name":"run-1","uid":"j9","labels":{"` + kube.RunLabel + `":"shop"}},"status":{"failed":1}}`
+		runPod  = `{"kind":"Pod","metadata":{"name":"run-1-x9","uid":"p9","labels":{"` + kube.RunLabel + `":"shop"},"ownerReferences":[{"kind":"Job","name":"run-1","uid":"j9"}]},
+			"status":{"containerStatuses":[{"name":"run","state":{"terminated":{"exitCode":1,"startedAt":"2030-01-01T10:00:00Z","finishedAt":"2030-01-01T10:01:00Z"}}},{"name":"io","state":{"running":{}}}]}}`
+		seed  = `{"kind":"Job","metadata":{"name":"seed","uid":"j1"},"status":{"failed":1,"conditions":[{"type":"Failed","status":"True"}]}}`
+		seeds = `{"kind":"Pod","metadata":{"name":"seed-1","uid":"p2","ownerReferences":[{"kind":"Job","name":"seed","uid":"j1"}]},"status":{"containerStatuses":[{"restartCount":1,"lastState":{"terminated":{"exitCode":2}}}]}}`
+	)
+	for name, c := range map[string]struct{ objects, want string }{
+		"a run beside an application": {strings.Join([]string{web, serving, run, runPod, seed, seeds}, ","), `"runs":[{"id":"j9","job":"run-1"`},
+		"without one":                 {web + "," + serving, `"runs":[]`},
+		// Only a Job is a run: a volume that a run keeps is a volume of the environment.
+		"a volume with its label": {`{"kind":"PersistentVolumeClaim","metadata":{"name":"cache","labels":{"` + kube.RunLabel + `":"shop"}},"status":{"phase":"Bound"}}`, `"name":"cache"`},
+	} {
+		dir := t.TempDir()
+		script := `#!/bin/sh
+case "$*" in
+  *jsonpath=*server*) printf https://127.0.0.1:1;;
+  *"get -o json configmaps"*) echo '{"items":[]}';;
+  *) echo '{"items":[` + c.objects + `]}';;
+esac`
+		for file, text := range map[string]string{"kubectl": script, "alpha.yaml": ""} {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		t.Setenv("PLOCEUS_HOME", dir)
+		t.Setenv("KUBERNETES_SERVICE_HOST", "")
+		got, err := read()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		names := []string{}
+		for _, w := range got.Workloads {
+			if w.Name == "run-1" {
+				names = append(names, w.Name)
+			}
+		}
+		if len(names) > 0 {
+			t.Errorf("%s: a run stands in the workloads: %v", name, names)
+		}
+		raw, _ := json.Marshal(got)
+		if !strings.Contains(string(raw), c.want) || strings.Contains(string(raw), "null") {
+			t.Errorf("%s: %s", name, raw)
+		}
+		if name != "a run beside an application" {
+			continue
+		}
+		if len(got.Runs) != 1 || got.Runs[0].State != runs.Ended || got.Runs[0].Exit == nil || *got.Runs[0].Exit != 1 {
+			t.Errorf("%s: %+v", name, got.Runs)
+		}
+		states := map[string]string{}
+		for _, w := range got.Workloads {
+			states[w.Name] = w.Trouble.State
+		}
+		if states["web"] != "" || states["seed"] != "Crashing" {
+			t.Errorf("%s: %v", name, states)
+		}
+		if len(got.pods) != 2 || got.full["job.batch/run-1"].Metadata.Name != "" {
+			t.Errorf("%s: %d pods, full %v", name, len(got.pods), slices.Sorted(maps.Keys(got.full)))
+		}
 	}
 }
 

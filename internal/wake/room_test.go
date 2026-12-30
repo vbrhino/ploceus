@@ -208,7 +208,7 @@ func fakeMetrics(t *testing.T, answer, patched string, workloads ...string) (pat
 	write("nodes", `{"items":[
 		{"metadata":{"name":"b","labels":{"kubernetes.io/hostname":"host-b"}},"status":{"allocatable":{"memory":"1000Mi","cpu":"4"},"conditions":[{"type":"Ready","status":"True"}]}},
 		{"metadata":{"name":"a"},"status":{"allocatable":{"memory":"1000Mi","cpu":"4"},"conditions":[{"type":"Ready","status":"False"}]}}]}`)
-	write("kubectl", "#!/bin/sh\nd='"+dir+"'\ncase \"$*\" in\n*' namespaces '*) cat $d/environments;;\n*deployments,statefulsets*) cat $d/workloads;;\n*'--raw '*) "+answer+";;\n*' nodes') cat $d/nodes;;\n*' patch '*) echo \"$*\" >> $d/patches; "+patched+";;\n*) echo unknown call >&2; exit 1;;\nesac\n")
+	write("kubectl", "#!/bin/sh\nd='"+dir+"'\ncase \"$*\" in\n*' namespaces '*) cat $d/environments;;\n*deployments,statefulsets*) cat $d/workloads;;\n*' jobs '*) echo '{\"items\":[]}';;\n*'--raw '*) "+answer+";;\n*' nodes') cat $d/nodes;;\n*' patch '*) echo \"$*\" >> $d/patches; "+patched+";;\n*) echo unknown call >&2; exit 1;;\nesac\n")
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	return func() []string {
 		raw, _ := os.ReadFile(filepath.Join(dir, "patches"))

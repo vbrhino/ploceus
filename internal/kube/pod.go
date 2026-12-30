@@ -39,17 +39,15 @@ type ContainerStatus struct {
 	State        struct {
 		Waiting    *struct{ Reason, Message string }
 		Running    *struct{ StartedAt string }
-		Terminated *struct {
-			Reason, StartedAt string
-			ExitCode          int
-		}
+		Terminated *Ended
 	}
-	LastState struct {
-		Terminated *struct {
-			Reason, StartedAt string
-			ExitCode          int
-		}
-	}
+	LastState struct{ Terminated *Ended }
+}
+
+// Ended is what a container that stopped left behind: why, when it ran, and with what code.
+type Ended struct {
+	Reason, StartedAt, FinishedAt string
+	ExitCode                      int
 }
 
 // Trouble says why something does not run. Without a state there is none, or it is simply still starting.
@@ -239,13 +237,17 @@ func (p Pod) Runs() (since string, ready bool) {
 	return since, ready || p.Metadata.DeletionTimestamp != nil || p.Status.Phase == "Succeeded"
 }
 
-// Troubles lists what keeps the pods of this environment from running.
+// Troubles lists what keeps the pods of this environment from running. Those of a run say nothing about an
+// application: a command that ends with an error is nobody's failed deploy.
 func (k Cluster) Troubles() (all []string, err error) {
 	var l struct{ Items []Pod }
 	if err := k.Get(&l, "pods"); err != nil {
 		return nil, err
 	}
 	for _, p := range l.Items {
+		if p.Metadata.Labels[RunLabel] != "" {
+			continue
+		}
 		if t := p.Trouble(); t.State != "" {
 			all = append(all, t.Reason)
 		}

@@ -72,6 +72,7 @@ type Cluster struct {
 	namespaces map[string]*Object
 	records    map[string]*Object // by "<namespace>/<name>"
 	workloads  string
+	jobs       map[string][]map[string]any // by namespace
 	calls      []string
 	last       int
 }
@@ -79,7 +80,7 @@ type Cluster struct {
 // Fake puts a kubectl on the PATH that answers from a cluster without anything in it, as seen from a pod.
 func Fake(t *testing.T) *Cluster {
 	t.Helper()
-	c := &Cluster{namespaces: map[string]*Object{}, records: map[string]*Object{}}
+	c := &Cluster{namespaces: map[string]*Object{}, records: map[string]*Object{}, jobs: map[string][]map[string]any{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in call
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -141,6 +142,13 @@ func (c *Cluster) Workloads(list string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.workloads = list
+}
+
+// Jobs are those of a namespace, as kubectl gives them. A list by label holds only those that have it.
+func (c *Cluster) Jobs(ns string, jobs ...map[string]any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.jobs[ns] = jobs
 }
 
 // Namespace is a copy, nil when there is none.
@@ -279,6 +287,16 @@ func (c *Cluster) get(ns string, args []string) answer {
 		for _, key := range slices.Sorted(maps.Keys(c.records)) {
 			of, name, _ := strings.Cut(key, "/")
 			all = append(all, object(name, of, c.records[key]))
+		}
+		return items(all)
+	case "jobs":
+		all := []any{}
+		for _, job := range c.jobs[ns] {
+			meta, _ := job["metadata"].(map[string]any)
+			labels, _ := meta["labels"].(map[string]string)
+			if _, has := labels[args[len(args)-1]]; has || len(args) < 3 || args[1] != "-l" {
+				all = append(all, job)
+			}
 		}
 		return items(all)
 	case "deployments,statefulsets":

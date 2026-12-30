@@ -16,6 +16,7 @@ apps   infra      15 beside
 apps   pins        8 beside
 apps   shared     21 beside
 apps   wake       13 beside
+apps   runs        8 beside
 apps   laptop      9 beside
 apps   replace    22 beside
 apps   ui         36 beside
@@ -682,7 +683,7 @@ expiry() {
   $P env extend "$old" >/dev/null; is "extend calls the deletion off" "$?$(delete_at "$old")" 0
   announced "$old" "$(long_ago "$old")" 2020-02-01T00:00:00Z
   run_janitor "stale-$R" "$old"; is "an announcement from before the last activity doesn't count" "$(kubectl get ns "$old" -o jsonpath='{.status.phase}')$(delete_at "$old" | grep -c '^2020')" Active0
-  is "janitor may change activity and nothing else" "$(janitor_can patch configmaps/ploceus-activity "$old")$(janitor_can patch configmaps/ploceus-repos "$old")$(janitor_can patch "namespaces/$old" "$old")" yesnono
+  is "janitor may change activity and nothing else, and list Jobs" "$(janitor_can patch configmaps/ploceus-activity "$old")$(janitor_can patch configmaps/ploceus-repos "$old")$(janitor_can patch "namespaces/$old" "$old")$(janitor_can list jobs "$old")$(janitor_can delete jobs "$old")" yesnonoyesno
   announced "$old" "$(long_ago "$old")" nonsense
   run_janitor "garbled-$R" nobody; is "unreadable announcement never deletes" "$(kubectl get ns "$old" -o jsonpath='{.status.phase}')$(delete_at "$old")" Activenonsense
   aged "$old" 125 # a warning that is over began after the environment was made
@@ -888,6 +889,52 @@ wake() {
   $P deploy local/demo/demo-web -n "$ns" > "$T/wake2-$R.log" 2>&1; is "deploy into a sleeping environment waits for the infra it needs" "$?$(grep -c '^==> .* Wake what this needs' "$T/wake2-$R.log")$(ready redis)$(ready rabbitmq)$(ready postgres) $(replicas "$ns")" "0111 demo-api=0 demo-web=1 postgres=1 rabbitmq=1 redis=1 "
   $P wake -n "$ns" --no-wait >/dev/null; $P sleep -n "$ns" >/dev/null; sleep 5
   is "sleep cancels a queued wake" "$(replicas "$ns")" "demo-api=0 demo-web=0 postgres=0 rabbitmq=0 redis=0 "
+  $P env delete "$ns" --yes >/dev/null
+}
+
+# A run is a Job with a label, which nothing makes yet: what the waker, the janitor and the status do with one.
+runs() {
+  G=runs; local ns=runs-$R
+  # job <name> <label> <command>: suspended, as a run is made.
+  job() {
+    kubectl -n "$ns" apply -f - >/dev/null <<Y
+apiVersion: batch/v1
+kind: Job
+metadata: {name: $1, labels: {$2: shop}, annotations: {ploceus.dev/run-command: "make $1", ploceus.dev/run-by: alice}}
+spec:
+  suspend: true
+  backoffLimit: 0
+  template:
+    metadata: {labels: {$2: shop}}
+    spec:
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 0
+      containers: [{name: run, image: "busybox:1.37", command: [sh, -c, "$3"], resources: {requests: {memory: 16Mi}}}]
+Y
+  }
+  suspended() { kubectl -n "$ns" get job "$1" -o jsonpath='{.spec.suspend}'; }
+  shown() { $P status -n "$ns" | grep -E " make $1 " | sed -E 's/^[0-9a-f]{8} +//; s/  .*//'; }
+  $P env create "$ns" --owner alice --sleep-after 30m >/dev/null || bad "env create"
+  kubectl -n "$ns" create deployment web --image=registry.k8s.io/pause:3.10 >/dev/null
+  kubectl -n "$ns" rollout status deploy/web --timeout=90s >/dev/null || bad "web of $ns runs"
+
+  job other example.test/run "exit 0"; job fails ploceus.dev/run "echo ran; exit 3"
+  # The account of the waker may list and patch Jobs, not get one.
+  until_is "the waker releases a run that waits" "suspended fails" false 120
+  until_is "status has its state and its exit code" "shown fails" "ended, exit 3" 90
+  is "a suspended Job that is no run stays suspended" "$(suspended other)" true
+  is "and a run that failed is no trouble of the environment" "$($P status -n "$ns" | grep -cE '^Job/fails')" 0
+
+  job long ploceus.dev/run "exec sleep 99999"
+  until_is "a run that goes on is shown so, and the waker is done with it" \
+    "echo \"\$(shown long) \$(kubectl -n $ns get job long -o json | jq -r '.metadata.annotations[\"ploceus.dev/waking\"] // \"done\"')\"" "running done" 120
+  idle_since "$ns" "$(jq -nr 'now - 3000 | todate')"
+  run_janitor "runs-on-$R" "$ns"; is "an idle environment stays awake while a run goes on" "$(replicas "$ns")" "web=1 "
+  kubectl -n "$ns" delete pod -l batch.kubernetes.io/job-name=long --wait=true >/dev/null
+  until_is "a run whose pod is deleted has failed, and gets no second one" \
+    "echo \"\$(kubectl -n $ns get job long -o jsonpath='{.status.failed}') \$(kubectl -n $ns get pods -l batch.kubernetes.io/job-name=long -o name | wc -l | tr -d ' ')\"" "1 0" 60
+  idle_since "$ns" "$(jq -nr 'now - 3000 | todate')"
+  run_janitor "runs-over-$R" "$ns"; is "and then the environment sleeps" "$(replicas "$ns")" "web=0 "
   $P env delete "$ns" --yes >/dev/null
 }
 

@@ -72,7 +72,7 @@ type statusAnswer struct {
 	Infra        infra      `json:"infra"`
 	Repositories []deployed `json:"repositories"`
 	Workloads    []workload `json:"workloads"`
-	More         int        `json:"more" doc:"entries of the two lists left out; ploceus status shows all but the jobs, kubectl get jobs -n <namespace> shows those, with KUBECONFIG set to the file of ploceus env create or the one ploceus login prints"`
+	More         int        `json:"more" doc:"entries of the two lists left out; ploceus status shows all but the jobs that aren't runs, kubectl get jobs -n <namespace> shows those, with KUBECONFIG set to the file of ploceus env create or the one ploceus login prints"`
 }
 
 type infra struct {

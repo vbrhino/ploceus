@@ -83,7 +83,7 @@ func undisturbed(before, after []kube.Workload, pods []kube.Pod, resources []str
 		running := 0
 		for _, p := range pods {
 			// The prefix can take a neighbour's pod along; it then has to be steady too. Settled counts our own.
-			if !strings.HasPrefix(p.Metadata.Name, w.Metadata.Name+"-") || p.Status.Phase == "Succeeded" {
+			if !strings.HasPrefix(p.Metadata.Name, w.Metadata.Name+"-") || p.Status.Phase == "Succeeded" || p.Metadata.Labels[kube.RunLabel] != "" {
 				continue
 			}
 			if !steady(p, now) {

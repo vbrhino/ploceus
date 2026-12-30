@@ -12,6 +12,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | checkouts | `internal/checkout`: the catalog and the branch it proposes, deploying a ref, push, the deploys the web UI starts |
 | | web UI, MCP server | `internal/ui` (its page in `static/`; `off.html` is what the server shows while sign-in is off), `internal/mcp` |
 | | API | `internal/api`: every path of [the API](api.md) and what it does; MCP describes its tools with it. The API and MCP read an environment with `internal/view` |
+| | runs | `internal/runs`: what an environment has of runs, the Jobs with the label `ploceus.dev/run`, and how each stands; `internal/view` and `ploceus status` show them, and the janitor counts one that goes on as use |
 | | connection to the cluster | `internal/laptop` (connect, run, replace), with its helper processes guard and reaper |
 | | signing in to the server, and the keys that `kubectl` asks for (login, logout, credentials) | `internal/laptop` |
 | | people: who may use this installation, named by `ploceus people` or approved after asking, kept with their sessions, and their teams | `internal/people` |
@@ -19,7 +20,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | what is in the way of an address of the server, only read, for cluster admins (`server check`) | `internal/address` |
 | | signing in: the settings and the provider | `internal/login`; a stand-in for tests on the local cluster: `local/login`, which nothing else imports. Sign-in there is off until `local/sign-in.sh github`; only `PLOCEUS_STAND_IN=1 local/up.sh` and `local/sign-in.sh stand-in` install the stand-in; what the scripts ask the cluster about sign-in and `network.machine` is in `local/cluster.sh` |
 | In the cluster | server | `internal/server`: the web UI and its API. On the local cluster `local/address.yaml` opens its address and `local/up.sh` closes it when something is in the way; while closed, `internal/laptop` opens it by `ui --cluster`. Its catalog of repositories, from `ploceus-catalog` and from the public repositories of the organisations of the values and of those that teams chose: `internal/catalog` |
-| | waker | `internal/wake` (queue, measured memory, asking for a node), `internal/lease` (who runs a replaced service) |
+| | waker | `internal/wake` (queue of workloads and runs, measured memory, asking for a node), `internal/lease` (who runs a replaced service) |
 | | audit log of the server | `internal/audit` |
 | | janitor | `internal/lifetime` (environments, policy, sleeping, deleting) |
 | | clean-up of an environment, in the server | `internal/clean` |
@@ -29,6 +30,8 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | what uses the cluster, for global admins: nodes, and use of CPU, memory and volumes by environment, build and group, only read | `internal/usage` |
 | | webhook | `internal/webhook` |
 | | fetch, the first container of a pod that builds: one commit of one repository | `internal/fetch` |
+| | a working copy in chunks, between a folder here and one there: the manifest, which chunks are missing, a batch of them, building the folder; and what the JUnit XML reports in a folder say about the tests that ran there | `internal/offload` |
+| | the two containers of the pod of a run (`offload run`, `offload io` and what `kubectl exec` asks there), hidden commands that only that pod calls; nothing makes such a pod | `internal/offload` (`runner.go`, `io.go`) |
 | | job, the containers that build and deploy, and what the server does with their Jobs | `internal/jobs` |
 | | relay, one per replaced service | `internal/relay` (both ends of its protocol) |
 

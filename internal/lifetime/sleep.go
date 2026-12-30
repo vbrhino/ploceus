@@ -4,17 +4,36 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/runs"
 )
 
 // PutToSleep is "ploceus sleep".
 func PutToSleep(out io.Writer, k kube.Cluster) error {
 	n, err := Sleep(k, nil)
 	fmt.Fprintf(out, "sleep %s: %d workloads\n", k.NS, n)
+	sayRuns(out, k)
 	return err
+}
+
+// sayRuns says how many runs go on: sleeping leaves them be.
+func sayRuns(out io.Writer, k kube.Cluster) {
+	var jobs struct{ Items []runs.Job }
+	if err := k.Get(&jobs, "jobs", "-l", kube.RunLabel); err != nil {
+		fmt.Fprintf(out, "whether runs go on there is unknown: %v\n", err)
+		return
+	}
+	switch n := len(slices.DeleteFunc(jobs.Items, runs.Job.Over)); n {
+	case 0:
+	case 1:
+		fmt.Fprintln(out, "1 run goes on there")
+	default:
+		fmt.Fprintf(out, "%d runs go on there\n", n)
+	}
 }
 
 // Sleep scales to zero and remembers the count in the same patch, so an interrupted run can be repeated. It also cancels

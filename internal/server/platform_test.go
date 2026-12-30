@@ -463,6 +463,7 @@ func TestTheJanitorHasNoOtherRights(t *testing.T) {
 	}
 	want := []string{
 		"ploceus-janitor: apps|deployments,statefulsets||get,list,patch",
+		"ploceus-janitor: batch|jobs||list,patch",
 		"ploceus-janitor: metrics.k8s.io|pods||list",
 		"ploceus-janitor: |configmaps|ploceus-activity|get,patch",
 		"ploceus-janitor: |namespaces||get,list,delete",

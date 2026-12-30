@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +17,7 @@ import (
 
 // belonging is a folder of the credentials of its own that belongs to the cluster at server, or to none without one,
 // with the file of the environment that fits it. It gives every call its kubectl wrote down.
-func belonging(t *testing.T, server string) (calls func() string) {
+func belonging(t *testing.T, server string, cases ...string) (calls func() string) {
 	t.Helper()
 	dir, bin := t.TempDir(), t.TempDir()
 	ca := authority("chosen")
@@ -25,12 +26,18 @@ func belonging(t *testing.T, server string) (calls func() string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	extra := ""
+	for _, c := range cases {
+		if c != "" {
+			extra += "  " + c + ";;\n"
+		}
+	}
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> "` + bin + `/calls"
 case "$*" in
   *jsonpath=*server*) printf https://127.0.0.1:1;;
   *"config view --raw --minify --flatten -o json"*) printf '%s' '` + string(raw) + `';;
-  *) echo '{"items":[]}';;
+` + extra + `  *) echo '{"items":[]}';;
 esac`
 	if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -67,6 +74,44 @@ func httpPort(t *testing.T, port string, named bool) {
 	was := config.HTTPPort
 	config.HTTPPort = port
 	t.Cleanup(func() { config.HTTPPort = was })
+}
+
+// Catches: status saying something about runs when the environment has none, saying nothing of one it has, a control
+// character of a command reaching the terminal, and the question about runs asked more than once.
+func TestStatusShowsTheRunsOfAnEnvironment(t *testing.T) {
+	const pod = `{"kind":"Pod","metadata":{"name":"run-1-x9","creationTimestamp":"2030-01-01T10:00:00Z","labels":{"` + kube.RunLabel + `":"shop"},
+		"ownerReferences":[{"kind":"Job","name":"run-1","uid":"abcd1234ef"}]},"status":{"containerStatuses":[
+		{"name":"run","state":{"terminated":{"exitCode":1,"startedAt":"2030-01-01T10:00:00Z","finishedAt":"2030-01-01T10:01:00Z"}}},
+		{"name":"io","state":{"running":{"startedAt":"2030-01-01T10:01:30Z"}}}]}}`
+	// runsCase answers the one question status asks about runs.
+	runsCase := func(command string) string {
+		return `*"get -o json jobs,pods"*) echo '{"items":[
+			{"kind":"Job","metadata":{"name":"run-1","uid":"abcd1234ef","creationTimestamp":"2030-01-01T09:59:00Z","labels":{"` + kube.RunLabel + `":"shop"},
+			"annotations":{"` + kube.RunCommandKey + `":"` + command + `","` + kube.RunByKey + `":"sam","` + kube.RunRepoKey + `":"shop"}},"status":{"failed":1}},` + pod + `]}'`
+	}
+	for name, c := range map[string]struct {
+		answer   string
+		has, not []string
+	}{
+		"without a run":        {"", nil, []string{"Runs"}},
+		"one that ended":       {runsCase("npm test"), []string{"Runs", "abcd1234", "ended, exit 1", "1m0s", "npm test", "sam"}, nil},
+		"one that waits":       {`*"get -o json jobs,pods"*) echo '{"items":[{"kind":"Job","metadata":{"name":"run-2","uid":"ffff0000aa","annotations":{"` + kube.MessageKey + `":"waits for its turn"}},"spec":{"suspend":true}}]}'`, []string{"queued: waits for its turn"}, nil},
+		"a command with color": {runsCase(`make \u001b[31mred`), []string{"make [31mred"}, []string{"\x1b"}},
+	} {
+		calls := belonging(t, "", c.answer)
+		said, err := ploceus("status", "-n", "alpha")
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		for _, want := range append(c.has, c.not...) {
+			if strings.Contains(said, want) != (slices.Index(c.has, want) >= 0) {
+				t.Errorf("%s: %q in %q", name, want, said)
+			}
+		}
+		if n := strings.Count(calls(), "get -o json jobs,pods -l "+kube.RunLabel); n != 1 {
+			t.Errorf("%s: %d questions about runs:\n%s", name, n, calls())
+		}
+	}
 }
 
 // Catches: the port of the local cluster in the address of a service, in a folder that belongs to a cluster elsewhere;

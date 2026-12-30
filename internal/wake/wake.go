@@ -26,6 +26,9 @@ import (
 //	asleep    replicas 0, ploceus.dev/replicas remembers the count
 //	queued    asleep + ploceus.dev/wake-requested, with the reason for waiting in ploceus.dev/wake-message
 //	starting  released + ploceus.dev/waking, until every replica is ready
+//
+// A run is a Job that is made suspended and waits in the same line (runs.go): queued while it is suspended, starting
+// until its pod is ready, which takes ploceus.dev/waking off.
 const (
 	InfraOnly = "*infra" // not a valid repo name
 
@@ -108,7 +111,8 @@ type wakePlan struct {
 	queued   map[string]unplaced // every queued workload that can be started, as it is now
 	starting bool                // a start still goes on, and may free memory when it ends
 	began    time.Time           // of the oldest of those starts
-	blind    bool                // nothing was measured, so nobody knows whether a node has room
+	blind    bool                // nothing was measured, so nothing new is known of the need for a node
+	unread   bool                // runs may wait that aren't in this plan: that nobody needs a node is no certainty
 }
 
 // unplaced is what a queued workload asks the nodes for.
@@ -116,6 +120,12 @@ type unplaced struct {
 	id, uid string
 	pod     float64 // MiB of one pod
 	count   int
+}
+
+// missed says whether this may be a run that waits and wasn't read.
+func (p *wakePlan) missed(id string) bool {
+	_, read := p.queued[id]
+	return p.unread && !read && strings.Contains(id, "/Job/")
 }
 
 // starts notes a start that goes on.
@@ -210,7 +220,7 @@ func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakeP
 	ahead := 0 // environments before this one that are in the line
 	for _, ns := range l.order {
 		waiting := l.queue[ns]
-		slices.SortStableFunc(waiting, infraFirst)
+		slices.SortStableFunc(waiting, startOrder)
 		inLine := false
 		for _, w := range waiting {
 			// It would be released in vain every round, and keep its place, a slot and memory from the others.
@@ -288,15 +298,23 @@ func fitsNowhere(w kube.Workload, empty []node, size float64, count int) string 
 		w.Metadata.Name, count, size, places(empty, size))
 }
 
-// infraFirst is the order in which the queued workloads of one environment start.
-func infraFirst(a, b kube.Workload) int {
-	if a.Infra() != b.Infra() {
-		if a.Infra() {
-			return -1
+// startOrder is the order in which what is queued in one environment starts: infra, workloads, then runs by the time they
+// asked.
+func startOrder(a, b kube.Workload) int {
+	rank := func(w kube.Workload) int {
+		switch {
+		case w.Infra():
+			return 0
+		case w.Kind == "Job":
+			return 2
 		}
 		return 1
 	}
-	return strings.Compare(a.Metadata.Name, b.Metadata.Name)
+	by := cmp.Compare(rank(a), rank(b))
+	if by == 0 && a.Kind == "Job" {
+		by = strings.Compare(a.Metadata.Annotations[kube.QueuedKey], b.Metadata.Annotations[kube.QueuedKey])
+	}
+	return cmp.Or(by, strings.Compare(a.Metadata.Name, b.Metadata.Name))
 }
 
 // stopping says whether pods of before the sleep are still there. A StatefulSet counts those as ready, so after a start
@@ -384,22 +402,30 @@ func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings, room 
 	all := slices.DeleteFunc(l.Items, func(w kube.Workload) bool { return !managed[w.Metadata.Namespace] })
 	leases := lease.Tend(k, all, seen)
 	all = slices.DeleteFunc(all, func(w kube.Workload) bool { return !w.Queued() && !w.Waking() })
-	if len(all) == 0 {
-		return errors.Join(leases, dropChanged(room.tend(k, placeholder, wakePlan{}, now, nil, nil)))
+	runs, unread := readRuns(k, managed, now) // without them the workloads still wake
+	all = append(all, runs...)
+	failed := errors.Join(leases, unread)
+	if len(all) == 0 && unread == nil {
+		return errors.Join(failed, dropChanged(room.tend(k, placeholder, wakePlan{}, now, nil, nil)))
 	}
 	nodes, hosts, err := readNodes(k)
 	if err != nil {
-		return errors.Join(leases, err)
+		return errors.Join(failed, err)
 	}
 	p := planWake(all, nodes, slots, now)
+	p.unread = unread != nil
 	// Before the starts: the pod of the request can have landed on a node that joined, where it has to make way for them.
 	asked := room.tend(k, placeholder, p, now, hosts, nodes)
 	if errors.Is(asked, kube.ErrChanged) {
 		p.release = nil // decide again before anything starts
 	}
-	failures := []error{leases, asked}
+	failures := []error{leases, unread, asked}
 	for _, w := range p.settled {
-		failures = append(failures, k.Annotate(w, map[string]any{kube.WakingKey: nil, kube.WakesKey: started(w, now)}, nil))
+		done := map[string]any{kube.WakingKey: nil}
+		if w.Kind != "Job" { // no times are kept of a run
+			done[kube.WakesKey] = started(w, now)
+		}
+		failures = append(failures, k.Annotate(w, done, nil))
 	}
 	for _, w := range p.release {
 		failures = append(failures, release(k, os.Stdout, w, now))
@@ -424,7 +450,14 @@ func release(k kube.Cluster, log io.Writer, w kube.Workload, now time.Time) erro
 		return fmt.Errorf("%s: %w", w.ID(), err)
 	}
 	at := now.UTC().Format(time.RFC3339)
-	err = startWorkload(k, w, map[string]any{kube.ReplicasKey: nil, kube.QueuedKey: nil, kube.MessageKey: nil, kube.NeedsKey: nil, kube.WakingKey: at, kube.WakesKey: released(w, now)}, count)
+	if w.Kind == "Job" { // only let go: what a run asks for is what its Job says
+		err = k.Patch(w, "merge", map[string]any{
+			"metadata": map[string]any{"annotations": map[string]any{kube.WakingKey: at, kube.MessageKey: nil}, "resourceVersion": w.Metadata.ResourceVersion},
+			"spec":     map[string]any{"suspend": false},
+		})
+	} else {
+		err = startWorkload(k, w, map[string]any{kube.ReplicasKey: nil, kube.QueuedKey: nil, kube.MessageKey: nil, kube.NeedsKey: nil, kube.WakingKey: at, kube.WakesKey: released(w, now)}, count)
+	}
 	switch {
 	case errors.Is(err, kube.ErrChanged):
 		fmt.Fprintf(log, "%s %s not started: it changed in the meantime, the waker decides again\n", at, w.ID())

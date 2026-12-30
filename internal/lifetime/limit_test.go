@@ -52,6 +52,7 @@ case "$*" in
   "-n alpha get -o json configmap "*) cat alpha;;
   "-n beta get -o json configmap "*) cat beta;;
   *"json namespace alpha") echo '` + environment("alpha") + `';;
+  *"json jobs "*) echo '{"items":[]}';;
   *"json deployments"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"web","namespace":"'"$2"'"},"spec":{"replicas":1}}]}';;
   *patch*|*delete*) ;;
   *) exit 1;;

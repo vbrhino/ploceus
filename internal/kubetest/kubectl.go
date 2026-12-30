@@ -95,6 +95,7 @@ case "$*" in
   *"json namespace "*) cat namespace;;
   *"json namespaces "*) cat namespaces;;
   *"json deployments"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1}}]}';;
+  *"json jobs "*) echo '{"items":[]}';;
   *"json persistentvolumeclaims"*) echo '{"items":[{},{}]}';;
   *"patch configmap"*) ` + patch + `;;
 esac`

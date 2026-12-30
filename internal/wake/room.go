@@ -72,7 +72,7 @@ func planRoom(now request, p wakePlan, waited time.Duration, hosts []string, mea
 			return request{}
 		}
 		return now
-	case p.need == 0:
+	case p.need == 0 && !(p.unread && now.up):
 		return request{}
 	case now.up && (slices.ContainsFunc(measured, now.joined) || len(hosts) >= most):
 		return request{}
@@ -87,16 +87,15 @@ func planRoom(now request, p wakePlan, waited time.Duration, hosts []string, mea
 // next is planRoom with the time that has passed.
 func (r *NodeRequest) next(now request, p wakePlan, at time.Time, hosts []string, measured []node) request {
 	if p.blind { // a round without a measurement neither starts the minute of waiting nor forgets it
-		next := planRoom(now, p, at.Sub(r.since), hosts, measured, r.Max)
-		if now.up && !next.up {
-			r.since, r.known, r.served = time.Time{}, false, false
-		}
-		return next
+		return r.keep(now, p, at, hosts, measured)
 	}
 	beyond := len(p.waiting) == 0 && len(p.nowhere) > 0
 	r.learn(now.up && r.beyond, p, hosts, measured)
 	if beyond {
 		p.need, p.first = r.worthAsking(p.nowhere, now.up, len(hosts), measured)
+	}
+	if p.need == 0 && p.unread {
+		return r.keep(now, p, at, hosts, measured)
 	}
 	if p.need == 0 {
 		r.since, r.whom, r.known, r.served = time.Time{}, "", false, false
@@ -113,7 +112,8 @@ func (r *NodeRequest) next(now request, p wakePlan, at time.Time, hosts []string
 	}
 	// A request can't change its size without the autoscaler starting over, so one that stands for another kind is taken back.
 	// With a node that joined it is taken back anyway, and the next one waits its minute.
-	if now.up && r.known && r.beyond != beyond && !slices.ContainsFunc(measured, now.joined) {
+	// While runs are unread, one that waits for room may be who it stands for.
+	if now.up && r.known && r.beyond != beyond && !(p.unread && beyond) && !slices.ContainsFunc(measured, now.joined) {
 		// Nobody may ever answer a request for what fits nowhere: who begins to wait then is asked for in the next round.
 		r.known, r.served = false, r.beyond
 		return request{}
@@ -137,6 +137,15 @@ func (r *NodeRequest) next(now request, p wakePlan, at time.Time, hosts []string
 	return next
 }
 
+// keep is next for a round that can't tell who needs a node: it forgets nothing, unless the request is taken back.
+func (r *NodeRequest) keep(now request, p wakePlan, at time.Time, hosts []string, measured []node) request {
+	next := planRoom(now, p, at.Sub(r.since), hosts, measured, r.Max)
+	if now.up && !next.up {
+		r.since, r.known, r.served = time.Time{}, false, false
+	}
+	return next
+}
+
 // learn keeps a request for what fits nowhere from being repeated: a node joined, and it brought no place or not enough
 // can follow. A node is listed before it is measured, and one that is the last of Max ends the request by then: so this goes
 // by the request as it was made. standing says whether one for what fits nowhere still stands.
@@ -145,7 +154,7 @@ func (r *NodeRequest) learn(standing bool, p wakePlan, hosts []string, measured 
 	if largest > r.largest {
 		r.given = nil
 	}
-	maps.DeleteFunc(r.given, func(id string, was unplaced) bool { return p.queued[id] != was })
+	maps.DeleteFunc(r.given, func(id string, was unplaced) bool { return p.queued[id] != was && !p.missed(id) })
 	if !r.tried.up {
 		return
 	}
@@ -166,7 +175,7 @@ func (r *NodeRequest) learn(standing bool, p wakePlan, hosts []string, measured 
 		}
 	}
 	// Without that request a node that joins later came for something else.
-	if unmeasured == 0 && (len(joined) > 0 || !standing) {
+	if unmeasured == 0 && (len(joined) > 0 || !standing) && !p.missed(r.asked.id) {
 		r.tried = request{}
 	}
 }
