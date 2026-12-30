@@ -38,6 +38,9 @@ type Service struct {
 	// Cluster gives the address of the API server for laptops and the certificate of its authority, for a command line
 	// that signs in.
 	Cluster func() (address, authority string, err error)
+	// Copies says whether the pod of the copies runs here, as the values of the chart say. Without it nothing is read of
+	// the note they write, and the page is told nothing.
+	Copies bool
 	// Limit is the longest that one call of a change may take; zero, as on a laptop, is no limit.
 	Limit time.Duration
 	// Organisations is what the server knows of the organisations of the values and of the teams; nil on a laptop.
@@ -121,6 +124,7 @@ func (s *Service) Routes() []Route {
 		route(get(people.RightGlobal, "/api/policy/deletions", "The environments that would be deleted within 72 hours if these three values were the policy from now on"), s.policyDeletions),
 		policyInTheLog(route(Route{Method: http.MethodPost, Path: "/api/policy", Action: "set", Changes: true, Right: people.RightGlobal,
 			About: "Set the policy, all three values. 409 when it isn't the one that was shown, and on another value for a managed time"}, s.setPolicy)),
+		route(get(people.RightGlobal, "/api/copies", "How the copies of the backup stand: one sentence, or empty when all is well"), s.copies),
 		route(get(people.RightGlobal, "/api/shared", "The shared infra: the version that is installed, and its components"), s.sharedInfra),
 		sharedInTheLog(route(Route{Method: http.MethodPost, Path: "/api/shared", Action: "install", Changes: true, Right: people.RightGlobal,
 			About: "Install or upgrade the shared infra in a Job, one at a time; the chart and its values are those of the settings. Answers with the job"}, s.installShared)),

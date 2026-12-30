@@ -41,12 +41,13 @@ input::placeholder{color:var(--soft)}
 @media(min-width:481px) and (max-width:600px){#person .name{max-width:clamp(90px,100vw - 380px,160px)}}
 @media(min-width:601px){#nshead:has(.tag){min-width:201px}}
 @media(min-width:601px) and (max-width:720px){#bar:has(.tag) .logo span{display:none}#person .name{max-width:clamp(90px,100vw - 485px,160px)}}
-.menuwrap{position:relative}#menu p{max-width:200px;margin:4px 0 0;padding:8px 12px 4px;border-top:1px solid var(--line);font-size:12px}#menu p:first-child{margin:0;border-top:0}
+.menuwrap{position:relative}#menu p:not(.notice){max-width:200px;margin:4px 0 0;padding:8px 12px 4px;border-top:1px solid var(--line);font-size:12px}#menu p:first-child{margin:0;border-top:0}
 #menu{position:absolute;right:0;top:calc(100% + 6px);z-index:5;display:grid;min-width:210px;max-width:min(360px,calc(100vw - 32px));max-height:calc(100vh - 140px);overflow:auto;padding:6px;background:var(--raised);border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 30px rgba(0,0,0,.5)}#menu button{border:0;justify-content:flex-start}
 #menu a{display:flex;align-items:center;min-height:38px;padding:0 15px;border-radius:19px;font-weight:550;color:var(--text);text-decoration:none;white-space:nowrap}#menu a:hover{background:var(--hover)}
-#menu a.notice{white-space:normal;line-height:1.35;padding:9px 15px;overflow-wrap:anywhere}#menu:has(a.notice){width:min(360px,calc(100vw - 32px))}
-/* a line under what waits, where something does; drawn apart, as a border would follow the round corners */
-#menu a.notice+:not(.notice){position:relative;margin-top:9px}#menu a.notice+:not(.notice)::before{content:"";position:absolute;left:0;right:0;top:-5px;border-top:1px solid var(--line)}
+#menu .notice{font-weight:550;white-space:normal;line-height:1.35;padding:9px 15px;overflow-wrap:anywhere}#menu:has(.notice){width:min(360px,calc(100vw - 32px))}
+/* a line under what waits, where something does; drawn apart, as a border would follow the round corners. A line of the
+   server's own has no page to go to, so it is a paragraph and looks no different */
+#menu .notice+:not(.notice){position:relative;margin-top:9px}#menu .notice+:not(.notice)::before{content:"";position:absolute;left:0;right:0;top:-5px;border-top:1px solid var(--line)}
 /* a choice of the page's own: the list hangs at the left edge of its button, scrolls by itself below its head */
 #person::after,.choice::after{content:"";flex:none;width:8px;height:8px;margin-left:2px;border-right:1.8px solid var(--soft);border-bottom:1.8px solid var(--soft);transform:rotate(45deg) translateY(-3px)}
 #menu.choices{display:flex;flex-direction:column;left:0;right:auto;padding:0;overflow:hidden;width:max-content;min-width:min(max(210px,100%),360px,calc(100vw - 32px));opacity:0;transform:translateY(-4px);transition:opacity .12s,transform .12s}

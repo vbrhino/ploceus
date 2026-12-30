@@ -81,6 +81,7 @@ metadata: {name: policy-server, namespace: ploceus-system}
 rules:
   - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-policy], verbs: [get, patch]}
   - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-defaults], verbs: [get]} # only the chart writes it
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-copies], verbs: [get]} # the note of the pod of the copies, for the line at the name
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

@@ -428,6 +428,7 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"ploceus-server-environment: rbac.authorization.k8s.io|rolebindings||list,delete",
 		"ploceus-server-environment: external-secrets.io|pushsecrets||list,delete",
 		"ploceus-server-environment: |configmaps|ploceus-activity,ploceus-repos,ploceus-deploys,ploceus-infra,ploceus-leftovers,ploceus-times,ploceus-infra-lock|delete",
+		"policy-server: |configmaps|ploceus-copies|get",
 		"policy-server: |configmaps|ploceus-defaults|get",
 		"policy-server: |configmaps|ploceus-policy|get,patch",
 		// In a namespace that holds nothing: what the server asks before it answers.

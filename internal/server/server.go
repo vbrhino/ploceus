@@ -77,7 +77,7 @@ func service(log *audit.Log) (*api.Service, error) {
 	k, err := kube.Admin()
 	// The server has no right to the trial create by which the cluster tells its time.
 	k.Steady, k.OwnClock, k.Limit = true, true, kube.RunLimit
-	return &api.Service{Audit: log, Limit: k.Limit, Organisations: &catalog.Organisations{}, Login: login.Mounted, People: &people.Cache{K: k}, Cluster: func() (string, string, error) {
+	return &api.Service{Audit: log, Limit: k.Limit, Copies: os.Getenv("PLOCEUS_COPIES") == "true", Organisations: &catalog.Organisations{}, Login: login.Mounted, People: &people.Cache{K: k}, Cluster: func() (string, string, error) {
 		return cluster(os.Getenv("PLOCEUS_CLUSTER_ADDRESS"), authorityFile)
 	}}, err
 }

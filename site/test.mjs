@@ -3025,11 +3025,55 @@ for (const [me, list, label, says] of [[{ admin: true }, [asker], "me, 2 notific
   assert.equal(nameOf(wp)[0], label, "the first answer takes over");
   assert(says ? menu().includes(says) : menu() === "", menu());
 }
+// Catches: the line of the copies standing for who is no global admin, asked again at every poll, left out of the number,
+// staying on after the trouble went, and taking the line of who asks to be let in away when its own answer fails.
+const linesOfName = ({ page, nodes }) => {
+  const all = e => [e, ...(e.children || []).flatMap(all)];
+  page.closeMenu();
+  all(nodes.who).find(e => e.tag === "button").onclick();
+  const said = all(nodes.who).find(e => e.id === "menu").children.filter(e => (e.className || "").split(" ").includes("notice")).map(e => [e.tag, e.textContent]);
+  page.closeMenu();
+  return said;
+};
+for (const me of [{ adminOf: ["blue"] }, { teams: ["blue"] }]) {
+  wp = waitingFor(me, { copies: { trouble: "Copies of the backup: no copy can be made" } });
+  await wp.page.requests();
+  assert.deepEqual([wp.sent.includes("copies"), linesOfName(wp)], [false, []], "who leads a team, or is only a member of one, asks nothing of the copies and gets no line");
+}
+const answers_ = { people: [asker], copies: { trouble: "Copies of the backup: <b>gone</b> is missing" } };
+wp = waitingFor({ admin: true }, answers_);
+await wp.page.requests();
+await new Promise(r => setTimeout(r, 0)); // the answer of the copies comes on its own, after those of who waits
+assert.deepEqual(linesOfName(wp), [["a", "\u2068eve\u2069 asks to be let in for team blue"], ["p", "Copies of the backup: <b>gone</b> is missing"]], "one line of the server's own, read as text, without a link, under who asks");
+assert.deepEqual(nameOf(wp), ["ada, 2 notifications", "2"], "and counted with the others");
+wp.sent.length = 0;
+vm.runInContext("copiesAt = Date.now()", wp.page); // the minute of the question hasn't come round again
+await wp.page.requests();
+assert(!wp.sent.includes("copies"), "asked again at the next poll");
+vm.runInContext("copiesAt = 0", wp.page); // and it has now
+answers_.copies = { trouble: "" };
+await wp.page.requests();
+await new Promise(r => setTimeout(r, 0));
+assert.deepEqual([linesOfName(wp), nameOf(wp)], [[ ["a", "\u2068eve\u2069 asks to be let in for team blue"] ], ["ada, 1 notification", "1"]], "and the line goes when the trouble goes");
+// Catches: an answer about the copies that fails and says nothing, or takes the line of who asks to be let in away.
+wp = waitingFor({ admin: true }, { people: [asker], copies: () => { throw new Error("no answer"); } });
+await wp.page.requests();
+await new Promise(r => setTimeout(r, 0));
+assert.deepEqual(linesOfName(wp), [["a", "\u2068eve\u2069 asks to be let in for team blue"], ["p", "How the copies of the backup stand can't be read"]], "who asks keeps their line, and the copies say they can't be read");
+// Catches: copies that nobody hears of while the list of people can't be read, and a line that stays with who is a global
+// admin no more.
+wp = waitingFor({ admin: true }, { people: () => { throw new Error("no answer"); }, copies: { trouble: "No copy of the backup was made yet" } });
+await assert.rejects(wp.page.requests(), /no answer/);
+await new Promise(r => setTimeout(r, 0));
+assert.deepEqual(linesOfName(wp), [["p", "No copy of the backup was made yet"]]);
+wp.page.state.notAdmin = true;
+wp.page.drawWho();
+assert.deepEqual(linesOfName(wp), []);
 // Catches: a global admin who is one no more losing the button, though they are an admin of a team.
 let refusals = 1;
 wp = waitingFor({ admin: true, adminOf: ["blue"] }, { people: () => refusals-- ? forbidden() : [asker] });
 await wp.page.requests();
-assert.deepEqual([wp.sent, nameOf(wp)], [["people", "people", "people/decided", "teams"], ["ada, 1 notification", "1"]]);
+assert.deepEqual([wp.sent, nameOf(wp)], [["copies", "people", "people", "people/decided", "teams"], ["ada, 1 notification", "1"]]);
 // Catches: the same, as the server answers it: nothing is refused, so the page goes on offering "Block" and the pages
 // of Admin to who became an admin of a team, and on the page of teams also "Make team".
 const own = admin => ({ ...asker, key: "1".repeat(20), name: "me", state: "approved", you: true, ...(admin && { admin }) });
@@ -3944,7 +3988,7 @@ assert.equal(logAsked().length, askedBefore, "and no log asked for by who may no
 // Admin > Teams and the page of all environments, by app.js itself.
 const inTeams = (me, envs, limits = {}) => {
   const nodes = {}, opened = [], sent = [], went = [];
-  const answers = { people: [], "people/decided": [{ key: "me", name: "me", number: "1", state: "approved", you: true, ...(me.admin && { admin: true }) }],
+  const answers = { people: [], copies: { trouble: "" }, "people/decided": [{ key: "me", name: "me", number: "1", state: "approved", you: true, ...(me.admin && { admin: true }) }],
     teams: [{ name: "blue", members: [{ key: "me", name: "me", role: "admin" }], limits }, { name: "red", members: [] }], environments: envs, jobs: [] };
   const page = vm.createContext({
     state: { cluster: true, me, envs, jobs: [], polled: true }, rule: {}, setTimeout: () => 0, el: element, document: { title: "", activeElement: null, addEventListener() {},
@@ -4809,9 +4853,12 @@ const narrow = css.slice(css.indexOf("@media(max-width:860px)"));
 assert(/#app\.admin\{display:block/.test(narrow) && /\.pages\{display:flex;flex-wrap:wrap/.test(narrow), "under 860px the menu stands above, in a row that wraps");
 // Catches: the notice under the name, whose lines have no room between them, whose long name is cut off instead of
 // broken, and whose menu is as wide as the one line it was made for.
-const notice = css.match(/#menu a\.notice\{([^}]*)\}/)?.[1] || "";
+const notice = css.match(/#menu \.notice\{([^}]*)\}/)?.[1] || "";
 assert(/white-space:normal/.test(notice) && /line-height:1\.35/.test(notice) && /padding:/.test(notice) && /overflow-wrap:anywhere/.test(notice), "the lines of a notice have room between them and a long name is broken: " + notice);
-assert(/#menu:has\(a\.notice\)\{width:min\(\d+px,calc\(100vw - \d+px\)\)\}/.test(css), "the menu of a notice takes the room there is");
+assert(/#menu:has\(\.notice\)\{width:min\(\d+px,calc\(100vw - \d+px\)\)\}/.test(css), "the menu of a notice takes the room there is");
+// Catches: a line of the server's own that looks clickable, or is set in the small type of a note instead of the type of
+// the other lines.
+assert(/#menu p:not\(\.notice\)\{/.test(css) && !/#menu p\{/.test(css), "a line of the server is set like the other lines, not like a note");
 assert(/#menu\{[^}]*right:0[^}]*min-width:2\d\dpx[^}]*max-width:min\(\d+px,calc\(100vw - \d+px\)\)/.test(css), "and stands no past the edge of the screen");
 // Catches: the choice of the environment hanging at the right edge of its button, its list not scrolling by itself with
 // the way to a new environment inside what scrolls, its rows without room to press, a long name pushed out of the row
@@ -5629,7 +5676,7 @@ assert(/white-space:nowrap/.test(rule("button")), "a button stays on one line");
 // Catches: two weights in one menu, no line under what waits, and a line where nothing waits.
 const weight = css.match(/(?<![\w.])button\{font:(\d+) /)[1];
 assert(rule("#menu a").includes(`font-weight:${weight};`), "a link of the menu weighs what its buttons do");
-assert(/#menu a\.notice\+:not\(\.notice\)::before\{content:"";[^}]*border-top:1px solid/.test(css));
+assert(/#menu \.notice\+:not\(\.notice\)::before\{content:"";[^}]*border-top:1px solid/.test(css));
 
 // Catches: "Search name or owner" cut off in its field, where there is room and on a narrow screen.
 assert(/width:18rem;max-width:100%/.test(rule(".found .filters .search")), "the search has room for what it asks");

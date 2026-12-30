@@ -640,12 +640,20 @@ func TestTheCopies(t *testing.T) {
 	if off[pod] != nil {
 		t.Error("the pod stays")
 	}
+	// The server reads the note of the pod only when it is here.
+	said := func(o object) string { return text(t, at(o, "spec", "template", "spec", "containers", 0, "env")) }
+	if !strings.Contains(said(on["StatefulSet ploceus-system/server"]), `{"name":"PLOCEUS_COPIES","value":"true"}`) {
+		t.Error("the server isn't told that the pod is here")
+	}
 	if got := claim(off[volume]); got != "keep ploceus ReadWriteOnce 2Gi" {
 		t.Error(got)
 	}
 	// Values of an older version that an upgrade reuses have none.
 	if without := render(t, "--set", "backup=null"); without[pod] != nil || without[volume] == nil {
 		t.Error("without the setting")
+	} else if !strings.Contains(said(off["StatefulSet ploceus-system/server"]), `{"name":"PLOCEUS_COPIES","value":"false"}`) ||
+		!strings.Contains(said(without["StatefulSet ploceus-system/server"]), `{"name":"PLOCEUS_COPIES","value":""}`) {
+		t.Error("the server is told something else than that the pod is away")
 	}
 	for _, flag := range []string{"backup.copies=yes", "backup.storage=much", "backup.copy=true"} {
 		if _, err := helm(t, "--set", flag); err == nil {

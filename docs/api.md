@@ -42,6 +42,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `GET /api/policy` |  |  | [PolicyValues](#policyvalues) | global admin | The policy: when an environment without times of its own sleeps and is deleted |
 | `GET /api/policy/deletions` |  | query `sleepAfter`, `deleteAfter`, `warning` | [PolicyDeletions](#policydeletions) | global admin | The environments that would be deleted within 72 hours if these three values were the policy from now on |
 | `POST /api/policy` | `set` | body `sleepAfter`, `deleteAfter`, `warning`, `shown` (object) | empty object | changes, global admin | Set the policy, all three values. 409 when it isn't the one that was shown, and on another value for a managed time |
+| `GET /api/copies` |  |  | [CopiesSaid](#copiessaid) | global admin | How the copies of the backup stand: one sentence, or empty when all is well |
 | `GET /api/shared` |  |  | [SharedInfra](#sharedinfra) | global admin | The shared infra: the version that is installed, and its components |
 | `POST /api/shared` | `install` | body `version` (may be left out) | [Started](#started) | changes, global admin | Install or upgrade the shared infra in a Job, one at a time; the chart and its values are those of the settings. Answers with the job |
 | `POST /api/shared` | `cancel` | body `job`, `uid` (may be left out) | [sharedCancelled](#sharedcancelled) | changes, global admin | Stop the install of the shared infra: before Helm nothing changes, while Helm works it finishes |
@@ -219,6 +220,12 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 |---|---|---|
 | `deletions` | list of [Deletion](#deletion) | soonest first |
 | `unknown` | integer | may be left out; of how many environments it can't be told |
+
+### CopiesSaid
+
+| Field | Type | |
+|---|---|---|
+| `trouble` | string | one sentence, or empty when all is well |
 
 ### SharedInfra
 

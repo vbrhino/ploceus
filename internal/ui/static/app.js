@@ -135,6 +135,7 @@ function signedOut(why) {
   closeMenu();
   for (const id of ["nshead", "who"]) $(id).replaceChildren();
   state.whoStamp = ""; // the name is drawn again for whoever signs in next
+  state.copies = ""; // what the server said of its copies is nobody else's to read
   delete $("nshead").dataset.stamp;
   $("stale").hidden = true; // nothing on this page came from a poll
   environmentBar(false);
@@ -244,7 +245,8 @@ const panelLine = (name, title) => button(title, "", () => {
 // Who isn't approved yet has the way out only.
 function whoMenu(list, unreadYet) {
   if (state.me?.state) return [signOutButton()];
-  return [...list.map(n => el("a", { href: n.href, className: "notice", textContent: n.text, onclick: closeMenu })),
+  // A line of the server has no page to go to: it is text, so that it doesn't look clickable.
+  return [...list.map(n => n.href ? el("a", { href: n.href, className: "notice", textContent: n.text, onclick: closeMenu }) : el("p", { className: "notice", textContent: n.text })),
     unreadYet && el("p", { textContent: "Who waits can't be read yet." }),
     adminHere() && el("a", { href: "#/admin", textContent: "Admin", onclick: closeMenu }),
     panelLine("local", "Local"), panelLine("help", "Help"), state.cluster && signOutButton()];
@@ -263,12 +265,13 @@ const toFound = (team, is) => "#/environments" + (team || is ? "/" + encodeURICo
 // on a laptop is not among the Jobs, so its line stays until a deploy goes from this page or the Job is gone.
 function notices() {
   const asks = adminHere() ? (state.requests || []).map(p => ({ text: `${named(p.name)} asks to be let in${p.team ? ` for team ${p.team}` : ""}`, href: "#/admin/people" })) : [];
+  const copies = isAdmin() && state.copies ? [{ text: state.copies }] : [];
   const ends = state.envs.filter(e => e.deleteAt && ownName(e.owner)).map(e => ({ text: `${named(e.name)} will be deleted ${ending(e)}`, href: toNs(e.name) }));
   const latest = new Map(); // the newest Job of every repository in every environment, as the page reads them: old first
   for (const j of state.jobs) latest.set(`${j.ns}/${j.repo}`, j);
   const deploys = [...latest.values()].filter(j => j.kind === "deploy" && j.failed && !j.cancelled && ownLogin(j.by))
     .map(j => ({ text: `Deploying ${named(j.repo)} in ${named(j.ns)} failed`, href: toNs(j.ns) }));
-  return [...asks, ...ends, ...deploys];
+  return [...asks, ...copies, ...ends, ...deploys];
 }
 // Drawn again only when something changed, or the choice of a team closes under somebody's hand.
 function waitingPage() {
@@ -1822,10 +1825,27 @@ const takePeople = mine => {
   peopleTaken = mine;
   return true;
 };
+// How the copies of the backup stand, for one line at the name: asked at most once a minute, and beside the questions
+// about who waits, so that a slow answer holds nothing up and a failed one changes nothing of what they say.
+const copiesEvery = 60e3;
+let copiesAt = 0;
+async function copiesNews() {
+  if (Date.now() - copiesAt < copiesEvery) return;
+  copiesAt = Date.now();
+  let trouble;
+  try {
+    ({ trouble } = await api("copies"));
+  } catch { trouble = "How the copies of the backup stand can't be read"; } // the line of who asks stays, this one says it can't be read
+  if (state.signedOut) return; // an answer that came after signing out brings no line back
+  if ((state.copies || "") === (trouble || "")) return; // nothing to draw anew
+  state.copies = trouble || "";
+  drawWho();
+}
 async function requests() {
   if (!state.cluster || state.signedOut) return;
   const admin = isAdmin();
   if (!admin && !leadsATeam()) return noRequests();
+  if (admin) copiesNews(); // first and not awaited: it also goes on while the lists below can't be read
   const mine = ++peopleTurn;
   let list, others, teams;
   try {

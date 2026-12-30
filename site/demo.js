@@ -299,6 +299,7 @@ function answer(path, query, body) {
   if (body) return;
   if (root === "place") return { cluster: false, deploys: true }; // the demo is the UI on a laptop
   if (root === "me") return { login: "" }; // where there is nobody to sign in
+  if (root === "copies") return { trouble: "" }; // the demo is a laptop: it keeps no backup to make copies of
   if (root === "catalog") return catalog;
   if (root === "jobs" && !name) return jobs.map(({ id, uid, repo, ns, kind, running, failed, started, text, cancelled }) => ({ id, uid, repo, ns, kind, running, failed, started, began: text.includes("==> "), cancelled: !!cancelled && (running || failed) }));
   const job = root === "jobs" && jobs[name - 1];

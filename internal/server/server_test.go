@@ -23,6 +23,18 @@ func TestItRunsInTheClusterOnly(t *testing.T) {
 	}
 }
 
+// Catches: the setting of the chart that says whether the pod of the copies runs here not reaching the server, so that
+// the page is told about copies nobody makes, or told nothing while they are made.
+func TestTheServerKnowsWhetherTheCopiesRunHere(t *testing.T) {
+	for given, want := range map[string]bool{"true": true, "false": false, "": false, "True": false, "1": false} {
+		t.Setenv("PLOCEUS_COPIES", given)
+		s, _ := service(nil)
+		if s.Copies != want {
+			t.Errorf("PLOCEUS_COPIES %q: %v, want %v", given, s.Copies, want)
+		}
+	}
+}
+
 // Catches: an import that slips in, so that the server starts and then fails for want of a laptop.
 func TestTheClusterPartNeedsNoLaptop(t *testing.T) {
 	const module = "github.com/vbrhino/ploceus/internal/"
