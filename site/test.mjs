@@ -736,7 +736,7 @@ state.items = [];
   answers.catalog = [{ ...shop }, { ...tool }];
   await answered();
   assert(!beneath(closed).some(e => e.tag === "input"), texts(closed).join("|"));
-  const today = new Date(now).toISOString();
+  const today = new Date().toISOString(); // not that of the start: midnight can pass in between
   assert.equal(model.organisationSays({ name: "example", repositories: 1, readAt: today }), `example: 1 repository, read at ${momentOf(today).split(", ")[1]}`);
   // The organisations that can't be asked keep the catalog that can.
   state.items = [];
@@ -1527,7 +1527,7 @@ for (const { index } of app.matchAll(/(?<!function )\bapi\(/g)) {
   let end = index + 4;
   for (let depth = 1; depth; end++) depth += { "(": 1, ")": -1 }[app[end]] || 0;
   const args = app.slice(index + 4, end - 1);
-  if (/^"(login|session|signout|terminal|policy|audit|catalog\/organisations)\b/.test(args)) continue; // the server's page only: the demo is the UI on a laptop
+  if (/^"(login|session|signout|terminal|policy|audit|cluster|catalog\/organisations)\b/.test(args)) continue; // the server's page only: the demo is the UI on a laptop
   let path;
   try { [path] = vm.runInNewContext(`[${args}]`, sample); } catch (e) { assert.fail(`can't check api(${args}): ${e.message}`); }
   await ask(path);
@@ -3235,18 +3235,32 @@ for (const change of [p => p.decide(gil, { action: "approve", login: "gil" }), p
 {
 // The forms for settings, by app.js itself. "answers" is as above, and a POST is answered by "post".
 const settingsPage = (answers = {}, me = { admin: true }, part = "settings") => {
-  const sent = [], infra = [], nodes = {}, followed = [];
+  const sent = [], infra = [], nodes = {}, followed = [], waits = [];
   const make = (tag, props = {}, ...children) => {
     const e = element(tag, props, ...children);
     e.prepend = (...all) => { e.children.unshift(...all); };
+    // As in a browser: only a control or what has a tabIndex takes the focus; how it was asked to is kept.
+    const took = e.focus;
+    e.focus = how => {
+      if (e.disabled || !(["button", "a", "input", "select"].includes(e.tag) || e.tabIndex !== undefined)) return;
+      e.tookHow = how;
+      page.document.activeElement = e;
+      took();
+    };
     return e;
   };
+  // badge and dot stand together in app.js; here they are made outside the context, so that one can call the other.
+  const dot = kind => make("span", { className: "dot " + kind });
   const page = vm.createContext({
-    state: { cluster: true, me, envs: [], jobs: [], teams: [] }, el: make, URLSearchParams, clearTimeout() {}, setTimeout: () => 0, guarded: f => f, sent, rule: {}, named: (name, number) => `${name}${number === undefined ? "" : ", number " + number}`, auditReader: () => () => {},
+    dot, badge: ([kind, text]) => make("span", { className: "pill" }, dot(kind), text),
+    state: { cluster: true, me, envs: [], jobs: [], teams: [] }, el: make, URLSearchParams, clearTimeout() {}, guarded: f => f, sent, rule: {}, named: (name, number) => `${name}${number === undefined ? "" : ", number " + number}`, auditReader: () => () => {},
+    setTimeout: next => { waits.push(next); return waits.length; }, // the page's own waiting: a check lets it go
+    toNs: ns => "#/ns/" + encodeURIComponent(ns),
     nav: { hidden: null },
     button: (text, _, onclick, props = {}) => Object.assign(make("button", { textContent: text, ...props }), { onclick }),
     panelHead: title => make("h1", { textContent: title }), closePanel: () => { delete (nodes.drawer ||= page.$("drawer")).dataset.panel; },
-    route: () => ({ page: "admin", ns: page.at }), at: part, history: { replaceState: (_, __, url) => sent.push("address " + url) }, location: { hash: "" }, document: { title: "", addEventListener() {}, querySelector: () => page.nav },
+    route: () => ({ page: "admin", ns: page.at }), at: part, history: { replaceState: (_, __, url) => sent.push("address " + url) }, location: { hash: "" },
+    document: { title: "", addEventListener() {}, querySelector: () => page.nav, hidden: false, activeElement: null },
     $: id => nodes[id] ||= Object.assign(make("div"), { dataset: {}, shut: 0, showModal() { this.shut = 0; }, close() { this.shut++; } }),
     api: async (path, body) => {
       (/^(shared|jobs)\b/.test(path) ? infra : sent).push(body ? `${path} ${JSON.stringify(body)}` : path); // the shared infra is checked on its own
@@ -3278,7 +3292,7 @@ const settingsPage = (answers = {}, me = { admin: true }, part = "settings") => 
   const type = (form, name, value) => { const input = field(form, name); input.value = value; input.oninput?.(); };
   const save = form => all(form).find(e => e.tag === "form").onsubmit({ preventDefault() {} });
   const press = (form, text) => all(form).find(e => e.tag === "button" && e.textContent === text)?.onclick();
-  return { page, sent, infra, followed, nodes, panel, read, field, type, save, press };
+  return { page, sent, infra, followed, nodes, waits, panel, read, field, type, save, press };
 };
 const timesForm = async sp => { // the content of the window "Sleep settings"
   const node = sp.page.$("dialog");
@@ -3347,6 +3361,302 @@ assert.equal(lives.at(-1)(), false, "and followed no more");
 letGo();
 await new Promise(r => setTimeout(r, 0));
 assert.equal(follow.followed.length, 2, "no third look");
+
+// The page of the cluster, from made-up answers of the API. The demo is a laptop and never opens it.
+{
+  const mib = 1048576, gib = 1073741824;
+  const use = (cpuMilli, memoryBytes) => ({ cpuMilli, memoryBytes });
+  const readAt = stamp => new Date(stamp).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  const whole = {
+    at: new Date(now).toISOString(), metrics: "ok", problems: [],
+    total: { capacity: use(16000, 64 * gib), used: use(4100, 47 * gib), usedOf: use(16000, 64 * gib), unmeasured: 0 },
+    nodes: [
+      { name: "node-1", ready: true, cordoned: false, pressure: [], cpuMilli: 8000, memoryBytes: 32 * gib, used: use(2400, 25 * gib) },
+      { name: "node-2", ready: false, cordoned: true, pressure: ["disk", "memory", "pid"], cpuMilli: 8000, memoryBytes: 32 * gib, used: use(1700, 22 * gib) },
+    ],
+    groups: [
+      { kind: "environments", pods: 9, used: use(3200, 30 * gib), items: [
+        { environment: "bea-test", owner: "bea", team: "green", volumeBytes: 0, pods: 5, used: use(1100, 18 * gib) },
+        { environment: "sam-test", owner: "sam", team: "blue", volumeBytes: 30 * gib, pods: 4, used: use(2100, 12 * gib) },
+      ] },
+      { kind: "builds", pods: 2, used: use(300, 2 * gib), builder: use(100, 512 * mib), items: [
+        { job: "d1", what: "deploy", repo: "shop", environment: "sam-test", by: "sam", pods: 1, used: use(200, gib) },
+        { job: "d2", what: "destroy", repo: "shop", environment: "sam-test", by: "bea", pods: 1, used: use(100, 512 * mib) },
+        { job: "d3", what: "shared", pods: 1, used: use(50, 300 * mib) },
+      ] },
+      { kind: "group", name: "Runners", pods: 6, used: use(500, 11 * gib) },
+      { kind: "other", pods: 14, used: use(100, 4 * gib) },
+    ],
+    dashboard: "https://dashboard.example/cluster",
+  };
+  const clusterSeen = async (answers, me = { admin: true }) => {
+    const sp = settingsPage(answers, me, "cluster");
+    await sp.panel();
+    sp.box = sp.nodes.page.children[1]; // under the name of the page stands the page itself
+    sp.words = () => texts(sp.box).join("|");
+    sp.asks = () => sp.sent.filter(s => s === "cluster").length;
+    sp.next = async () => { assert(sp.waits.length, "the page waits for nothing"); sp.waits.shift()(); await new Promise(r => setTimeout(r, 0)); };
+    return sp;
+  };
+  const piece = box => name => beneath(box).find(e => e.className === name);
+  const groupRows = box => piece(box)("groups").children.filter(e => (e.className || "").includes("row") && !(e.className || "").includes("head"));
+  const groupNames = box => groupRows(box).map(e => texts(e.children[0])[0]);
+  const cellValues = row => beneath(row).filter(e => e.className === "cell").map(e => e.children.length ? e.children.at(-1).textContent : e.textContent);
+  const openGroup = (sp, label) => sp.press(sp.box, label);
+
+  // Catches: the page of the cluster saying nothing of its bars, its nodes and who uses what, and a node that is short
+  // of disk or not ready standing without a word for it.
+  const cl = await clusterSeen({ cluster: whole });
+  assert.equal(cl.nodes.page.children[0].textContent, "Cluster", "the page says which of them it is");
+  assert.deepEqual(piece(cl.box)("bars").children.map(b => beneath(b).filter(e => e.tag === "meter").map(m => [m["aria-label"], m.min, m.max, m.value])),
+    [[["CPU", 0, 16000, 4100]], [["Memory", 0, 64 * gib, 47 * gib]]], "a meter for CPU and one for memory");
+  assert(cl.words().includes("4.1 of 16 cores") && cl.words().includes("47 of 64 Gi"), cl.words());
+  const nodeRows = piece(cl.box)("rows");
+  assert.deepEqual(nodeRows.children.map(r => texts(r)), [
+    ["node-1", "Ready", "CPU", "30%", "Memory", "78%"],
+    ["node-2", "Not ready", "Cordoned", "Disk almost full", "Memory almost full", "Too many processes", "CPU", "21%", "Memory", "69%"],
+  ], "the nodes in the order of the answer, each with what it is short of");
+  assert.deepEqual(nodeRows.children.map(r => beneath(r).filter(e => (e.className || "").startsWith("dot"))
+    .flatMap(e => e.className.split(" ").filter(word => word !== "dot"))), [["ok"], ["bad", "", "bad", "bad", "bad"]], "a problem has the look of one, and the word beside it");
+  assert.deepEqual(groupNames(cl.box), ["Environments", "Runners", "Builds and deploys", "Everything else"], "the largest first, and Everything else last of all");
+  assert.deepEqual(groupRows(cl.box).map(cellValues), [["9", "3.2", "30 Gi"], ["6", "0.5", "11 Gi"], ["2", "0.3", "2.0 Gi"], ["14", "0.1", "4.0 Gi"]]);
+  assert.deepEqual(groupRows(cl.box).map(e => e.children[0]["aria-expanded"]), ["false", undefined, "false", undefined], "closed at first, and only two of them open");
+  assert(!cl.words().includes("bea-test"), "what stands under a closed group is not drawn at all");
+  openGroup(cl, "Environments");
+  assert.deepEqual(piece(cl.box)("items").children.map(r => texts(r)), [
+    ["bea-test", "of \u2068bea\u2069, team green, no volumes", "Pods", "5", "CPU", "1.1", "Memory", "18 Gi"],
+    ["sam-test", "of \u2068sam\u2069, team blue, volumes 30 Gi", "Pods", "4", "CPU", "2.1", "Memory", "12 Gi"],
+  ], "an environment: the way to it, who it belongs to, what it takes, and what its volumes ask for");
+  assert.equal(piece(cl.box)("items").children[0].children[0].children[0].href, "#/ns/bea-test", "its name leads to the environment");
+  openGroup(cl, "Builds and deploys");
+  assert.deepEqual(beneath(cl.box).filter(e => e.className === "items")[1].children.map(r => texts(r)), [
+    ["Deploy", "shop, sam-test, by \u2068sam\u2069", "Pods", "1", "CPU", "0.2", "Memory", "1.0 Gi"],
+    ["Removal", "shop, sam-test, by \u2068bea\u2069", "Pods", "1", "CPU", "0.1", "Memory", "512 Mi"],
+    ["Shared infra", "Pods", "1", "CPU", "0.1", "Memory", "300 Mi"],
+    ["The builder, for all of them", "CPU", "0.1", "Memory", "512 Mi"],
+  ], "a build in words, and the builder as a row of its own");
+  const link = beneath(cl.box).find(e => e.tag === "a" && e.textContent === "Dashboard");
+  assert.deepEqual([link.href, link.rel, link.target], ["https://dashboard.example/cluster", "noreferrer noopener", "_blank"], "the dashboard opens elsewhere");
+
+  // Catches: 40 mCPU standing there as 0, and a whole of 16.4 cores as 16.4.
+  const as = code => vm.runInContext(code, cl.page);
+  assert.deepEqual([0, 40, 49, 50, 4100, 9949, 10000, 16400].map(m => as(`cores({ cpuMilli: ${m} })`)),
+    ["0.0", "less than 0.1", "less than 0.1", "0.1", "4.1", "9.9", "10", "16"]);
+  assert.deepEqual([0, 0.04 * mib, 0.4 * mib, 500 * 1024, 512 * mib, 900 * mib, gib, 47 * gib].map(b => as(`gib(${b})`)),
+    ["0.0 Gi", "less than 0.1 Mi", "0.4 Mi", "0.5 Mi", "512 Mi", "900 Mi", "1.0 Gi", "47 Gi"]);
+  assert.deepEqual([[2400, 8000], [5, 1000], [1, 1000], [10, 1000], [0, 1000], [22, 32]].map(([a, b]) => as(`perCent(${a}, ${b})`)),
+    ["30%", "less than 1%", "less than 1%", "1%", "0%", "69%"]);
+  assert.deepEqual([as("perCent(undefined, 1000)"), as("perCent(5, 0)")], ["", ""], "what isn't measured has no number");
+
+  // Catches: what is left out standing there as 0: no metrics, a node without a measurement, an environment without its
+  // volumes, and no total at all.
+  const noUse = {
+    at: new Date(now).toISOString(), metrics: "absent", problems: ["this cluster has no metrics, so use isn't shown"],
+    total: { capacity: use(16000, 64 * gib), unmeasured: 2 },
+    nodes: [{ name: "node-1", ready: true, cordoned: false, pressure: [], cpuMilli: 8000, memoryBytes: 32 * gib },
+      { name: "node-2", ready: true, cordoned: false, pressure: [], cpuMilli: 8000, memoryBytes: 32 * gib }],
+    groups: [{ kind: "environments", items: [{ environment: "sam-test", owner: "sam", team: "blue" }, { environment: "no-team" }] },
+      { kind: "builds", items: [] }, { kind: "other" }],
+  };
+  const nu = await clusterSeen({ cluster: noUse });
+  assert.deepEqual(beneath(nu.box).filter(e => e.tag === "meter"), [], "no bar where there is no use");
+  assert(nu.words().includes("16 cores and 64 Gi for pods") && nu.words().includes("2 nodes aren't measured."), nu.words());
+  const one = await clusterSeen({ cluster: { ...noUse, total: { ...noUse.total, unmeasured: 1 }, nodes: [noUse.nodes[0]] } });
+  assert(one.words().includes("1 node isn't measured."), one.words());
+  // Only a page with bars says what they leave out.
+  for (const [unmeasured, said] of [[1, "1 node isn't measured: the bars leave it out."], [2, "2 nodes aren't measured: the bars leave them out."]]) {
+    const part = await clusterSeen({ cluster: { ...noUse, total: { ...noUse.total, used: use(4100, 47 * gib), usedOf: use(8000, 32 * gib), unmeasured } } });
+    assert(part.words().includes(said), part.words());
+  }
+  assert.deepEqual(piece(nu.box)("rows").children.map(r => texts(r)), [["node-1", "Ready", "not measured"], ["node-2", "Ready", "not measured"]], "a node that isn't measured says so");
+  openGroup(nu, "Environments");
+  assert.deepEqual(piece(nu.box)("items").children.map(r => texts(r)),
+    [["sam-test", "of \u2068sam\u2069, team blue, volumes unknown", "Pods", "CPU", "Memory"], ["no-team", "volumes unknown", "Pods", "CPU", "Memory"]], "volumes that can't be read aren't 0");
+  assert.deepEqual(groupRows(nu.box).map(cellValues), [["", "", ""], ["", "", ""], ["", "", ""]], "and a group without use has empty cells");
+  assert.deepEqual(groupNames(nu.box), ["Environments", "Builds and deploys", "Everything else"], "with nothing to sort by, the order of the answer stands");
+  openGroup(nu, "Builds and deploys");
+  assert(nu.words().includes("None now.") && nu.words().includes("Everything else"), "builds with none running, and Everything else without a number");
+  const noTotal = { at: new Date(now).toISOString(), metrics: "failed", problems: ["the nodes can't be read", "the metrics of the cluster didn't answer"],
+    groups: [{ kind: "other", pods: 2, used: use(100, gib) }] };
+  const nt = await clusterSeen({ cluster: noTotal });
+  assert(!nt.words().includes("Nodes") && !piece(nt.box)("rows") && !beneath(nt.box).some(e => e.tag === "meter"), nt.words());
+  assert.deepEqual(texts(nt.box).filter(Boolean).slice(0, 2), ["the nodes can't be read", "the metrics of the cluster didn't answer"], "the problems stand above the rest");
+  assert(nt.words().includes("Everything else"), "and the rest of the answer is drawn");
+
+  // Catches: "Everything else" standing where the answer put it, and a group of a kind the page doesn't know breaking it.
+  const odd = { ...whole, groups: [
+    { kind: "storage", name: "Disks", pods: 3, used: use(100, 40 * gib), items: [{ environment: "nope" }] },
+    { kind: "mystery", pods: 1, used: use(900, gib) },
+    { kind: "environments", pods: 1, used: use(900, gib), items: [] },
+    { kind: "builds", pods: 1, used: use(800, gib), items: [] },
+    { kind: "other", pods: 1, used: use(900, gib) }],
+  };
+  const od = await clusterSeen({ cluster: odd });
+  assert.deepEqual(groupNames(od.box), ["Disks", "mystery", "Environments", "Builds and deploys", "Everything else"],
+    "a kind the page doesn't know says its name, else its kind; CPU breaks a tie in memory; an even tie keeps its order");
+  assert.deepEqual(groupRows(od.box).map(cellValues), [["3", "0.1", "40 Gi"], ["1", "0.9", "1.0 Gi"], ["1", "0.9", "1.0 Gi"], ["1", "0.8", "1.0 Gi"], ["1", "0.9", "1.0 Gi"]]);
+  assert(!beneath(od.box).some(e => e.tag === "button" && e.textContent === "Disks"), "and nothing is listed under a group the page doesn't know");
+  assert(od.words().includes("4.1 of 16 cores") && od.words().includes("node-1"), "an unknown kind breaks nothing else");
+
+  // Catches: markup in a name of the cluster becoming markup, and "javascript:" from the values of the chart becoming a link.
+  const forged = { ...whole, groups: [
+    { kind: "group", name: "<img src=x onerror=alert(1)>", pods: 1, used: use(10, gib) },
+    { kind: "environments", pods: 1, used: use(10, gib), items: [{ environment: "<img src=x onerror=alert(1)>", owner: "<b>x</b>", team: "<i>y</i>", pods: 1, used: use(10, gib) }] },
+    { kind: "other", pods: 1, used: use(10, gib) }] };
+  const fg = await clusterSeen({ cluster: forged });
+  openGroup(fg, "<img src=x onerror=alert(1)>"); // a group that is itself called that
+  openGroup(fg, "Environments");
+  assert(!beneath(fg.box).some(e => ["img", "b", "i"].includes(e.tag)), "markup in a name stays text");
+  assert(fg.words().includes("<img src=x onerror=alert(1)>") && fg.words().includes("of \u2068<b>x</b>\u2069, team <i>y</i>"), fg.words());
+  assert(!piece(fg.box)("items").children[0].children[0].children[0].href.includes("<"), "and the way to an environment is an address, not markup");
+  const wrong = await clusterSeen({ cluster: { ...whole, dashboard: "javascript:alert(1)" } });
+  assert(!beneath(wrong.box).some(e => e.tag === "a" && e.textContent === "Dashboard"), "an address that isn't a web page is no link");
+  assert(!beneath(nu.box).some(e => e.tag === "a" && e.textContent === "Dashboard"), "and neither is an address that is left out");
+
+  // Catches: 63 environments standing there at once.
+  const many = { ...whole, groups: [{ kind: "environments", pods: 63, used: use(6300, 63 * gib),
+    items: Array.from({ length: 63 }, (_, i) => ({ environment: `env-${i}`, pods: 1, used: use(100, gib) })) }, { kind: "other", pods: 1, used: use(1, gib) }] };
+  const aLot = await clusterSeen({ cluster: many });
+  openGroup(aLot, "Environments");
+  let shown = piece(aLot.box)("items");
+  assert.equal(shown.children.filter(e => (e.className || "").includes("row")).length, 20, "never more than 20 at once");
+  assert(beneath(shown).some(e => e.tag === "button" && e.textContent === "Show all 63"), aLot.words());
+  aLot.page.document.activeElement = beneath(shown).find(e => e.textContent === "Show all 63");
+  openGroup(aLot, "Show all 63");
+  // Catches: the focus falling to the page's start when what had it is gone.
+  assert.equal(aLot.page.document.activeElement, aLot.box, "what had the focus is gone: the page's own part takes it");
+  assert.equal(aLot.box.tookHow?.preventScroll, true, "and takes it without scrolling there");
+  shown = piece(aLot.box)("items");
+  assert.equal(shown.children.filter(e => (e.className || "").includes("row")).length, 63, "and all of them when somebody asks");
+  assert(!beneath(shown).some(e => e.tag === "button" && e.textContent === "Show all 63"), "once, not again");
+
+  // Catches: an open group closing, or who stands on the page losing it, at the next answer; and a bar drawn anew.
+  let turn = 0;
+  const moved = { cluster: () => ({ ...[whole, { ...whole, total: { ...whole.total, used: use(9100, 52 * gib) } }][turn++], at: new Date(now + turn * 60e3).toISOString() }) };
+  const op = await clusterSeen(moved);
+  openGroup(op, "Environments");
+  const opened = beneath(op.box).find(e => e.tag === "button" && e.textContent === "Environments");
+  assert.equal(opened["aria-expanded"], "true", "a real button says whether its group is open");
+  const bars = beneath(op.box).filter(e => e.tag === "meter");
+  op.page.document.activeElement = opened;
+  tookFocus.length = 0;
+  await op.next();
+  assert.equal(op.asks(), 2, "again 10 seconds after each answer");
+  assert.equal(beneath(op.box).find(e => e.tag === "button" && e.textContent === "Environments")["aria-expanded"], "true", "the group that was open is open still");
+  assert(beneath(op.box).some(e => e.tag === "a" && e.textContent === "sam-test"), "and what stood under it stands there");
+  assert.deepEqual(beneath(op.box).filter(e => e.tag === "meter"), bars, "the page draws the bars it has already");
+  assert.equal(tookFocus.at(-1)?.textContent, "Environments", "and who stood on the page stands there again");
+  // Catches: the page jumping to what has the focus, at every answer, under who reads further down.
+  assert.equal(tookFocus.at(-1).tookHow?.preventScroll, true, "without scrolling there");
+  assert(op.words().includes("9.1 of 16 cores") && op.words().includes("52 of 64 Gi"), op.words());
+  let same = 0;
+  const once = { cluster: () => ({ ...whole, at: new Date(now + same++ * 60e3).toISOString() }) };
+  const sm = await clusterSeen(once);
+  const drawn = sm.box.children;
+  await sm.next();
+  assert.equal(sm.asks(), 2);
+  assert.equal(sm.box.children, drawn, "an answer that reads the same without its time draws nothing new");
+
+  // Catches: the page going on asking after it was left, in a tab that is hidden, with a window open, or twice at once.
+  const left = await clusterSeen({ cluster: whole });
+  left.page.at = "log"; // the address has moved on, the old page stands until the next one is drawn
+  await left.next();
+  assert.equal(left.asks(), 1, "a page that was left is asked about no more");
+  // Catches: the page that was come back to before the next one was drawn never reading again.
+  left.page.at = "cluster";
+  await left.panel();
+  await left.next();
+  assert.equal(left.asks(), 2, "come back to, it reads again");
+  left.page.at = "log";
+  await left.panel();
+  await left.next();
+  assert.deepEqual([left.asks(), left.waits.length], [2, 0], "with the next page drawn it is followed no more");
+  // Catches: the same while an answer is under way, which is then not drawn.
+  let arrive;
+  const under = await clusterSeen({ cluster: () => new Promise(r => { arrive = () => r(whole); }) });
+  under.page.at = "log";
+  arrive();
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(under.words(), "Reading what uses the cluster.", "an answer for a page that was left is not drawn");
+  under.page.at = "cluster";
+  await under.next();
+  assert.equal(under.asks(), 2, "and come back to, it asks again");
+  // Catches: asking going on after the page is gone while the address stays: a session that ended, a right that was taken.
+  const ended = await clusterSeen({ cluster: whole });
+  ended.page.$("app").replaceChildren();
+  await ended.next();
+  assert.deepEqual([ended.asks(), ended.waits.length], [1, 0], "what stands in its place ends the asking");
+  let refuse;
+  const out = await clusterSeen({ cluster: () => new Promise((_, no) => { refuse = () => no(new Error("sign in")); }) });
+  out.page.$("app").replaceChildren();
+  refuse();
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(out.waits.length, 0, "also when the question itself ended the session");
+  const gone = await clusterSeen({ cluster: whole });
+  gone.page.state.me = {};
+  await gone.panel();
+  await gone.next();
+  assert.match(gone.read(gone.page.$("app")), /Only for global admins/);
+  assert.deepEqual([gone.asks(), gone.waits.length], [1, 0], "and so does a right that was taken away");
+  const hid = await clusterSeen({ cluster: whole });
+  hid.page.document.hidden = true;
+  await hid.next();
+  assert.equal(hid.asks(), 1, "a tab that is hidden asks nothing");
+  hid.page.document.hidden = false;
+  await hid.next();
+  assert.equal(hid.asks(), 2, "and it asks again when it is shown");
+  const win = await clusterSeen({ cluster: whole });
+  win.page.$("dialog").open = true;
+  await win.next();
+  assert.equal(win.asks(), 1, "a window that is open asks nothing");
+  let holdOn;
+  const slow = { cluster: () => new Promise(r => { holdOn = () => r(whole); }) };
+  const twice = await clusterSeen(slow);
+  assert.equal(twice.words(), "Reading what uses the cluster.", "before the first answer the page says what it is doing");
+  twice.page.at = "log";
+  await twice.panel();
+  twice.page.at = "cluster";
+  await twice.panel();
+  assert.equal(twice.asks(), 1, "never two questions at once");
+  assert.equal(twice.waits.length, 1, "the page that stands waits for the question that is on its way");
+  holdOn();
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(twice.asks(), 1, "and an answer that came for a page that was left asks nothing anew");
+  await twice.next();
+  assert.equal(twice.asks(), 2, "the page that stands asks in its own turn");
+
+  // Catches: an error taking away what was read, and standing there without a time; and the first answer missing.
+  let asked = 0;
+  const failing = { cluster: () => ++asked === 1 ? whole : asked === 2 ? Promise.reject(new Error("the cluster says no")) : { ...whole, total: { ...whole.total, used: use(5000, 50 * gib) } } };
+  const er = await clusterSeen(failing);
+  await er.next();
+  let said = er.words();
+  assert.equal(beneath(er.box).filter(e => e.role === "alert").map(e => e.textContent).join(), "What uses the cluster can't be shown: the cluster says no", said);
+  assert(said.includes("node-1") && said.includes("4.1 of 16 cores"), "what was read before stays under it: " + said);
+  assert(said.includes(`Read at ${readAt(whole.at)}`), said);
+  await er.next();
+  assert(!er.words().includes("can't be shown"), "the next answer takes the error away");
+  assert(er.words().includes("5.0 of 16 cores") && er.words().includes("50 of 64 Gi"), er.words());
+  let holdNothing;
+  const never = { cluster: () => new Promise(r => { holdNothing = () => r(Promise.reject(new Error("nothing answers"))); }) };
+  const none = await clusterSeen(never);
+  holdNothing();
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(texts(none.box).filter(Boolean).join(), "What uses the cluster can't be shown: nothing answers", "before the first answer there is nothing to keep");
+
+  // Catches: the page of the cluster standing for who may not open it, and asking the API there.
+  for (const [me, says] of [[{ adminOf: ["blue"] }, "Only for global admins"], [{ teams: ["blue"] }, "Only for global admins"], [{}, "Only for global admins"]]) {
+    const sp = settingsPage({ cluster: whole }, me, "cluster");
+    await sp.panel();
+    assert.match(sp.read(sp.nodes.page), new RegExp(`${says}\\|Ask a global admin\\.\\|Back to environments`), JSON.stringify(me));
+    assert(!sp.sent.includes("cluster"), `${JSON.stringify(me)} asks nothing of the cluster: ${sp.sent.join()}`);
+  }
+  const offPage = settingsPage({ cluster: whole }, { admin: true }, "cluster");
+  offPage.page.state.cluster = false;
+  await offPage.panel();
+  assert(!offPage.sent.includes("cluster"), "a laptop asks nothing of the cluster");
+  assert(!offPage.nodes.pages, "and has no pages of Admin at all");
+}
 
 const policyNow = { sleepAfter: "8h", deleteAfter: "7d", warning: "3d" };
 const soon = { deletions: [{ name: "old-env", at: new Date(now + 36e5).toISOString(), anyway: false }, { name: "done-env", at: "2020-01-01T00:00:00Z", anyway: true }], unknown: 2 };
@@ -3753,7 +4063,7 @@ person.onclick();
 assert.deepEqual(sp.nodes.who.children[0].children[1].children.map(e => e.textContent), ["Admin", "Connect", "Sign out"], "the menu under the name");
 assert.equal(sp.nodes.who.children[0].children[1].children[0].href, "#/admin");
 assert.equal(person["aria-expanded"], "true");
-assert.deepEqual(sp.nodes.pages.children.map(e => e.textContent), ["People", "Teams", "Environments", "Shared infra", "Settings", "Log"], "every page of a global admin, in their order");
+assert.deepEqual(sp.nodes.pages.children.map(e => e.textContent), ["People", "Teams", "Environments", "Shared infra", "Cluster", "Settings", "Log"], "every page of a global admin, in their order");
 assert.deepEqual([sp.nodes.here.children.map(e => e.textContent), sp.nodes.nshead.children.length, sp.nodes.actions.children.length, "stamp" in sp.nodes.nshead.dataset],
   [["Admin", "Back to environments"], 0, 0, false], "the head says where you are, and nothing of an environment");
 assert.equal(form.children[0].textContent, "Settings", "the page says which of them it is");
@@ -4586,7 +4896,7 @@ await onAdmin.page.refresh();
 assert.deepEqual(went, [], "no address of an environment");
 assert.equal(onAdmin.nodes.app.className, "admin", "the frame of an admin page");
 assert.deepEqual(onAdmin.nodes.app.children.map(e => e.tag), ["nav", "main"], "the menu of the pages and the page itself");
-assert.deepEqual(onAdmin.nodes.app.children[0].children.map(e => e.textContent), ["People", "Teams", "Environments", "Shared infra", "Settings", "Log"]);
+assert.deepEqual(onAdmin.nodes.app.children[0].children.map(e => e.textContent), ["People", "Teams", "Environments", "Shared infra", "Cluster", "Settings", "Log"]);
 assert.equal(onAdmin.nodes.app.children[1].children[0].textContent, "Shared infra", "the page says which of them it is");
 assert.equal(onAdmin.nodes.actions.children.length, 0, '"Workspace" goes on Admin');
 assert(onAdmin.sent.includes("environments"), "the poll of the environments went as usual");
@@ -4808,6 +5118,14 @@ assert(/\.page\{height:100%;overflow:auto/.test(css), "the page scrolls by itsel
 assert(/#app\.admin\{display:grid/.test(css) && /\.pages\{/.test(css), "the menu of the pages stands beside them");
 const narrow = css.slice(css.indexOf("@media(max-width:860px)"));
 assert(/#app\.admin\{display:block/.test(narrow) && /\.pages\{display:flex;flex-wrap:wrap/.test(narrow), "under 860px the menu stands above, in a row that wraps");
+// Catches: the page of the cluster going sideways from 360px, and a row that keeps its numbers beside its name and
+// without their word under 700px.
+assert(/\.cluster\{[^}]*min-width:0/.test(css) && /\.cluster \.row\{[^}]*grid-template-columns:minmax\(0,1fr\) auto/.test(css), "a row gives way, not the page");
+assert(/\.cluster \.row \.name\{[^}]*overflow-wrap:anywhere/.test(css) && /\.cluster \.cell\{[^}]*overflow-wrap:anywhere/.test(css), "a long name or number breaks where it has to");
+const under700 = css.slice(css.indexOf("@media(max-width:699px)"));
+assert(under700.startsWith("@media(max-width:699px){.page.admin .cluster .row{grid-template-columns:minmax(0,1fr)}"), "under 700px the numbers go under their name");
+assert(/\.cluster \.cell \.word\{display:none;/.test(css) && /\.cluster \.cell \.word\{display:inline\}/.test(under700), "and every number carries its word there");
+assert(/\.cluster \.head\{display:none\}/.test(under700), "the words above the groups go with the columns they name");
 // Catches: the notice under the name, whose lines have no room between them, whose long name is cut off instead of
 // broken, and whose menu is as wide as the one line it was made for.
 const notice = css.match(/#menu \.notice\{([^}]*)\}/)?.[1] || "";

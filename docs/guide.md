@@ -797,7 +797,7 @@ A global admin lets in somebody who never signed in. On the page of People, "Let
 
 A global admin may do everything: every environment, every team and all people. Global admins appoint and remove each other on the page of People, under "Everybody else", and one always remains. A team admin does neither.
 
-What is of the server itself stands on pages of their own: under the name, "Admin", at `#/admin`. There are "People" (`#/admin/people`), "Teams" (`#/admin/teams`), "Shared infra" (`#/admin/infra`), "Settings" (`#/admin/settings`) and "Log" (`#/admin/log`), in that order; after "Teams", "Environments" leads to [the page of all environments](#the-list-of-environments-and-the-page-of-all-of-them), which is everybody's. A global admin sees all five pages; an admin of a team "People", "Teams" and "Log", and who is neither sees no page of them and no "Admin" under their name. An address of a page that isn't theirs says "Only for global admins" for "Shared infra" and "Settings" and "Only for admins" for the rest, and "Ask a global admin." on every one of them. "Workspace" is hidden there, and "Back to environments" leads back.
+What is of the server itself stands on pages of their own: under the name, "Admin", at `#/admin`. There are "People" (`#/admin/people`), "Teams" (`#/admin/teams`), "Shared infra" (`#/admin/infra`), "Cluster" (`#/admin/cluster`), "Settings" (`#/admin/settings`) and "Log" (`#/admin/log`), in that order; after "Teams", "Environments" leads to [the page of all environments](#the-list-of-environments-and-the-page-of-all-of-them), which is everybody's. A global admin sees all six pages; an admin of a team "People", "Teams" and "Log", and who is neither sees no page of them and no "Admin" under their name. An address of a page that isn't theirs says "Only for global admins" for "Shared infra", "Cluster" and "Settings" and "Only for admins" for the rest, and "Ask a global admin." on every one of them. "Workspace" is hidden there, and "Back to environments" leads back.
 
 | Button | Of whom | Then |
 |---|---|---|
@@ -814,13 +814,22 @@ What is of the server itself stands on pages of their own: under the name, "Admi
 
 ### What uses the cluster
 
-A global admin can ask the server what uses the cluster: [`GET /api/cluster`](api.md). No page shows it. CPU is in thousandths of a core and memory in bytes; what isn't known is left out, never 0, and `problems` says why.
+A global admin reads what uses the cluster on the page "Cluster" of [Admin](#global-admins), at `#/admin/cluster`; the server answers [`GET /api/cluster`](api.md) for it. CPU is in thousandths of a core and memory in bytes; what isn't known is left out, never 0, and `problems` says why.
 
 - **Nodes**, all of them: what pods can get of each, its use, whether it is ready or cordoned, and whether it is short of disk, memory or process IDs. `total` adds them up; its `used` is that of the measured nodes only, beside `usedOf`, what pods can get of those.
 - **Groups**, each pod in the first that fits: `environments` (with owner, team and the size that its volumes ask for), `builds` (the Jobs that run, and the builder), your named groups, and `other`. The largest item comes first. When every node is measured, `other` is all the use of the nodes that the groups before it don't account for, such as that of the system.
 - **Use** needs metrics in the cluster (the `metrics.k8s.io` API). Without them the answer has the nodes, environments, builds and volumes, and no use.
 
-The answer is kept for 10 seconds, the volumes for a minute. A part that takes longer than 15 seconds, or volumes that take longer than 8, is left out.
+The answer is kept for 10 seconds, the volumes for a minute. The whole answer has 15 seconds; the question for the volumes of one environment has 8, and is left out when it answers too late. Only the list of environments can make the whole answer fail, for then everything would be filed wrong; what is missing elsewhere is told in `problems`. A node that isn't measured leaves its pods out of the use, so an environment can show less than it uses.
+
+The page asks when it opens and again 10 seconds after each answer, and asks nothing while its tab is hidden or a window of the page is open; the page you left is followed no more. When an answer comes back wrong, the reason stands above what was read last, with the time of that answer; the next answer takes it away. What the page shows of an answer:
+
+- Two bars, for CPU and for memory: what the measured pods use of what pods can get of those nodes. Where nodes aren't measured a line says how many; where no use is known there is no bar and the line says what the cluster has for pods, such as "16 cores and 64 Gi for pods".
+- A row for every node, in the order of the answer: whether it is ready, whether it is cordoned, what it is short of, and its CPU and memory as a whole percent of that node. Without its use the row says "not measured".
+- "Who uses it": the groups, the largest first and "Everything else" last of all. "Environments" and "Builds and deploys" open with a button, and at most 20 of their items stand at a time, with "Show all 63" under them. An environment leads to its page and names who it belongs to, its team and what its volumes ask for; a build says what it is ("Deploy", "Removal", "Shared infra"), of which repository and environment, and by whom. The builder is a row of its own. A group of a kind the page doesn't know shows its totals under its own name, and nothing under it.
+- Where the values of the chart name a `dashboard`, a link "Dashboard" opens it in a new tab; the page only links an address that begins with `http://` or `https://`, and the server never asks that address itself.
+
+A page on your own machine has no page of "Cluster", as it has no ["Shared infra"](#shared-infra) or "Settings".
 
 Two values of the chart add to it:
 

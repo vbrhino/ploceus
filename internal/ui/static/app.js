@@ -83,7 +83,8 @@ const asksAgain = () => el("p", { textContent: "The page asks again by itself.",
 
 /* A part that is drawn anew keeps who stands in it: that one again, known by what names it — its aria-label, else its
  * text, and by the account of the row it stands in, so that two of the same name don't take each other's place.
- * That one gone: the part itself, which is why it has tabIndex -1. Nothing had the focus there: nothing takes it. */
+ * That one gone: the part itself, which is why it has tabIndex -1. Nothing had the focus there: nothing takes it.
+ * Taking it scrolls nothing: who reads further down stays there. */
 // Not by what the row says, which changes while it stays the same row.
 const accountOf = at => at.closest?.(".item")?.getAttribute("data-person");
 function held(at) {
@@ -95,7 +96,7 @@ function focusAgain(at, was, lost = []) {
   if (!was) return;
   const same = e => (e.getAttribute("aria-label") || e.textContent) === was.name && (!was.row || accountOf(e) === was.row) &&
     !e.disabled && !lost.some(group => group.contains(e));
-  ([...at.querySelectorAll("button,a,input,select")].find(same) || at).focus();
+  ([...at.querySelectorAll("button,a,input,select")].find(same) || at).focus({ preventScroll: true });
 }
 // What was typed or chosen in a field that stands for nothing the server knows, and where the cursor stands: back after
 // the redraw. A field that the server fills keeps what the server says. A choice that is offered no more is lost, and
@@ -2535,11 +2536,158 @@ function logPage() {
     : "Who asked the server for which change in your teams, newest first." }),
     el("form", { className: "buttons", onsubmit: e => { e.preventDefault(); read(); } }, fields, el("button", { type: "submit", textContent: "Show" })), found];
 }
+/* What uses the cluster: its nodes, and who of the environments, the builds and the rest uses CPU and memory. The page
+   asks when it opens and 10 seconds after each answer, and only while it stands and the address names it. */
+const clusterEvery = 10000;
+let clusterAsked = false; // a question that is on its way: the page never has two at once
+const clusterShown = 20; // never more items than this stand under a group at once
+const Gi = 1 << 30, Mi = 1 << 20;
+// CPU in cores, memory in Gi or, under 1 Gi, in Mi: one decimal under 10 and whole above; above nothing and under what
+// one decimal can name, it says so instead of standing for nothing.
+const amount = n => n > 0 && n < 0.05 ? "less than 0.1" : n >= 10 ? `${Math.round(n)}` : n.toFixed(1);
+const cores = a => amount(a.cpuMilli / 1000);
+const gis = bytes => { const [n, word] = bytes > 0 && bytes < Gi ? [bytes / Mi, "Mi"] : [bytes / Gi, "Gi"]; return [amount(n), word]; };
+const gib = bytes => gis(bytes).join(" ");
+// Where two amounts are said in the same word, it stands once: "47 of 64 Gi".
+const between = (a, b) => `${a[0]}${a[1] === b[1] ? "" : " " + a[1]} of ${b.join(" ")}`;
+// One or more, in words: "1 node", "2 nodes". The number comes as it was read or as the line above made it.
+const many = (n, word) => `${n} ${String(n) === "1" ? word : word + "s"}`;
+// Whole percent; above nothing and under 1 says so, as 0% would read like nothing at all.
+const perCent = (used, of) => of > 0 && used !== undefined ? used > 0 && used * 100 < of ? "less than 1%" : `${Math.round(used * 100 / of)}%` : "";
+const shortOf = { disk: "Disk almost full", memory: "Memory almost full", pid: "Too many processes" };
+const buildWords = { deploy: "Deploy", destroy: "Removal", shared: "Shared infra" };
+const groupWords = { environments: "Environments", builds: "Builds and deploys", other: "Everything else" };
+const clock = stamp => new Date(stamp).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+// The word beside a number stands in the row too: under 700px the numbers go under their name and need it there.
+const clusterCell = (word, text) => el("div", { className: "cell" }, el("span", { className: "word", textContent: word }), el("span", { textContent: `${text ?? ""}` }));
+const clusterCells = (...all) => el("div", { className: "cells" }, ...all);
+const groupName = g => groupWords[g.kind] || g.name || g.kind; // a kind the page doesn't know says what it is called
+// The page checks the address again: only a web page somewhere else, and never one the browser would run itself.
+const clusterLink = url => /^https?:\/\//.test(url || "") ? el("a", { href: url, textContent: "Dashboard", target: "_blank", rel: "noreferrer noopener" }) : "";
+let clusterAt = null; // what stands on the page: its parts, which groups are open, and what was read
+function clusterPage() {
+  // The page that stands keeps its parts: drawn anew it is the same page, and it asks again in its own time.
+  if (!clusterAt || !$("app").contains(clusterAt.box)) clusterAt = { box: el("div", { className: "cluster", tabIndex: -1 }), open: new Set(), whole: new Set(), bars: {}, read: null, why: "" };
+  drawCluster(clusterAt);
+  askCluster(clusterAt);
+  return [clusterAt.box];
+}
+async function askCluster(at) {
+  if (at.asked) return; // this page of the cluster already has a question on its way
+  at.asked = true;
+  const wait = (ms = clusterEvery) => new Promise(r => setTimeout(r, ms));
+  // The box is followed as long as it is in #app, and asked about only while the address names this page: the old page
+  // stays until the next one can be drawn, and can be come back to before that. The first time round it isn't drawn yet.
+  const here = () => route().page === "admin" && route().ns === "cluster";
+  do {
+    // Another address, a hidden tab and an open window are waited out: while they last, nothing is asked.
+    if (!here() || document.hidden || $("dialog").open || clusterAsked) await wait(1000);
+    else {
+      clusterAsked = true;
+      let answer, why = "";
+      try { answer = await api("cluster"); } catch (e) { why = e.message; }
+      clusterAsked = false;
+      if (!$("app").contains(at.box)) return;
+      if (!here()) continue; // an answer that was under way when the page was left draws nothing
+      if (answer) at.read = answer; // what was read before stays under the reason it can't be shown now
+      at.why = why;
+      drawCluster(at);
+      await wait();
+    }
+  } while ($("app").contains(at.box));
+}
+// Drawn anew only when the answer reads otherwise without its time, or what stands above it changed. Which groups are
+// open, and who stands on the page, stay as they were.
+function drawCluster(at) {
+  const found = at.read, { at: read, ...rest } = found || {};
+  const stamp = JSON.stringify([at.why, [...at.open], [...at.whole], found ? rest : null]);
+  if (stamp === at.shown) return;
+  at.shown = stamp;
+  const was = held(at.box);
+  at.box.replaceChildren(...[
+    at.why && el("p", { className: "why", role: "alert", textContent: `What uses the cluster can't be shown: ${at.why}` }),
+    !found && !at.why && el("p", { className: "soft", role: "status", textContent: "Reading what uses the cluster." }),
+    found && at.why && Date.parse(read) && el("p", { className: "soft", textContent: `Read at ${clock(read)}` }),
+    ...(found?.problems || []).map(p => el("p", { className: "why", textContent: p })),
+    found?.total && clusterTotal(at, found.total),
+    found?.total && el("h2", { textContent: "Nodes" }),
+    found?.total && el("div", { className: "rows" }, (found.nodes || []).map(clusterNode)),
+    found && clusterGroups(at, found),
+    clusterLink(found?.dashboard)].filter(Boolean));
+  focusAgain(at.box, was);
+}
+// The bar the page has already keeps its place: a new answer only moves what stands in it.
+function clusterBar(at, key, label, used, of, words) {
+  const meter = at.bars[key] || (at.bars[key] = el("meter", { min: 0, "aria-label": label }));
+  meter.max = of;
+  meter.value = used;
+  return el("div", { className: "bar" }, el("label", {}, el("span", { textContent: label }), meter), el("span", { className: "soft", textContent: words }));
+}
+function clusterTotal(at, total) {
+  return el("div", { className: "totals" }, ...[
+    total.used ? el("div", { className: "bars" },
+      clusterBar(at, "cpu", "CPU", total.used.cpuMilli, total.usedOf.cpuMilli, `${cores(total.used)} of ${cores(total.usedOf)} cores`),
+      clusterBar(at, "memory", "Memory", total.used.memoryBytes, total.usedOf.memoryBytes, between(gis(total.used.memoryBytes), gis(total.usedOf.memoryBytes))))
+      : el("p", { className: "soft", textContent: `${many(cores(total.capacity), "core")} and ${gib(total.capacity.memoryBytes)} for pods` }),
+    total.unmeasured > 0 && el("p", { className: "soft", textContent: `${many(total.unmeasured, "node")} ${total.unmeasured === 1 ? "isn't" : "aren't"} measured${!total.used ? "" : total.unmeasured === 1 ? ": the bars leave it out" : ": the bars leave them out"}.` })].filter(Boolean));
+}
+function clusterNode(n) {
+  return el("div", { className: "item row" },
+    el("div", { className: "name" }, el("bdi", { textContent: n.name }), badge(n.ready ? ["ok", "Ready"] : ["bad", "Not ready"]),
+      n.cordoned && badge(["", "Cordoned"]), ...(n.pressure || []).map(p => badge(["bad", shortOf[p] || p]))),
+    n.used ? clusterCells(clusterCell("CPU", perCent(n.used.cpuMilli, n.cpuMilli)), clusterCell("Memory", perCent(n.used.memoryBytes, n.memoryBytes)))
+      : el("span", { className: "soft", textContent: "not measured" }));
+}
+// The largest first, by memory and then by CPU, and "Everything else" last of all. Where no use is known there is
+// nothing to sort by, and the order of the answer stands.
+function clusterGroups(at, found) {
+  const all = found.groups || [];
+  const order = all.some(g => g.used) ? [...all].sort((a, b) => (a.kind === "other") - (b.kind === "other") ||
+    (b.used?.memoryBytes || 0) - (a.used?.memoryBytes || 0) || (b.used?.cpuMilli || 0) - (a.used?.cpuMilli || 0)) : all;
+  return el("div", { className: "groups" }, el("h2", { textContent: "Who uses it" }),
+    el("div", { className: "row head" }, el("span", { className: "name" }), clusterCells(el("span", { textContent: "Pods" }), el("span", { textContent: "CPU" }), el("span", { textContent: "Memory" }))),
+    ...order.flatMap(g => clusterGroup(at, g)));
+}
+function clusterGroup(at, g) {
+  const key = `${g.kind}/${g.name || ""}`, open = at.open.has(key), listed = g.kind === "environments" || g.kind === "builds";
+  const row = el("div", { className: "item row" },
+    listed ? button(groupName(g), "", () => { open ? at.open.delete(key) : at.open.add(key); drawCluster(at); }, { className: "name", "aria-expanded": String(open) })
+      : el("span", { className: "name", textContent: groupName(g) }),
+    clusterCells(clusterCell("Pods", g.pods ?? ""), clusterCell("CPU", g.used ? cores(g.used) : ""), clusterCell("Memory", g.used ? gib(g.used.memoryBytes) : "")));
+  if (!listed || !open) return [row]; // what stands under a closed group isn't drawn at all
+  const whole = at.whole.has(key), shown = whole ? g.items || [] : (g.items || []).slice(0, clusterShown);
+  return [row, el("div", { className: "items" }, [
+    g.items === undefined && el("p", { className: "soft", textContent: "Can't be listed." }),
+    g.items !== undefined && !g.items.length && el("p", { className: "soft", textContent: "None now." }),
+    ...shown.map(i => g.kind === "environments" ? clusterEnvironment(i) : clusterBuild(i)),
+    g.builder && clusterBuilder(g.builder),
+    (g.items || []).length > shown.length && el("div", { className: "buttons" },
+      button(`Show all ${g.items.length}`, "", () => { at.whole.add(key); drawCluster(at); }))].filter(Boolean))];
+}
+// An environment: the way to it, who it belongs to, and what it takes. Its volumes are what they ask for, not what they use.
+function clusterEnvironment(i) {
+  return el("div", { className: "item row" },
+    el("div", { className: "name" }, el("a", { href: toNs(i.environment), textContent: i.environment }),
+      el("span", { className: "soft", textContent: [i.owner && `of ${named(i.owner)}`, i.team && `team ${i.team}`,
+        i.volumeBytes === undefined ? "volumes unknown" : i.volumeBytes ? `volumes ${gib(i.volumeBytes)}` : "no volumes"].filter(Boolean).join(", ") })),
+    clusterCells(clusterCell("Pods", i.pods ?? ""), clusterCell("CPU", i.used ? cores(i.used) : ""), clusterCell("Memory", i.used ? gib(i.used.memoryBytes) : "")));
+}
+function clusterBuild(i) {
+  return el("div", { className: "item row" },
+    el("div", { className: "name" }, el("b", { textContent: buildWords[i.what] || i.what || "A build" }),
+      el("span", { className: "soft", textContent: [i.repo, i.environment, i.by && `by ${named(i.by)}`].filter(Boolean).join(", ") })),
+    clusterCells(clusterCell("Pods", i.pods ?? ""), clusterCell("CPU", i.used ? cores(i.used) : ""), clusterCell("Memory", i.used ? gib(i.used.memoryBytes) : "")));
+}
+function clusterBuilder(a) {
+  return el("div", { className: "item row" }, el("div", { className: "name" }, el("span", { textContent: "The builder, for all of them" })),
+    clusterCells(clusterCell("CPU", cores(a)), clusterCell("Memory", gib(a.memoryBytes))));
+}
 // "global" names the pages that an admin of a team can't open either.
 const adminPages = {
   people: { title: "People", may: adminHere, nodes: peoplePage },
   teams: { title: "Teams", may: adminHere, nodes: teamsPage },
   infra: { title: "Shared infra", may: () => state.cluster && isAdmin(), global: true, nodes: () => { const at = el("div", {}); sharedSettings(at); return [at]; } },
+  cluster: { title: "Cluster", may: () => state.cluster && isAdmin(), global: true, nodes: clusterPage },
   settings: { title: "Settings", may: () => state.cluster && isAdmin(), global: true, nodes: () => { const at = el("div", {}); policySettings(at); return [at]; } },
   log: { title: "Log", may: adminHere, nodes: logPage },
 };

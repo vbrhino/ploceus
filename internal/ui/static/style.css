@@ -173,3 +173,27 @@ dialog label{display:grid;gap:6px;color:var(--soft)}dialog label.check{display:f
 /* a phone: less room between and in what stands in the bar; on the narrowest ones the choice and the name give more */
 @media(max-width:480px){#menu.choices .row{column-gap:6px;padding-left:8px;padding-right:8px}#bar{gap:8px;padding:10px 8px}#nshead .choice,#workspace,#connect,#person{padding:0 8px;gap:4px;font-size:13px}.logo img{width:26px;height:26px}#nshead{min-width:80px}#nshead .choice{padding-right:24px}#nshead .choice::after{right:9px}#person .name{max-width:90px}#stale{padding:6px 8px}}
 @media(max-width:380px){#nshead{min-width:60px}#person .name{max-width:50px}}
+/* the page of the cluster: the bars, the nodes, and who uses what. Nothing of a row keeps its width against a narrow
+   page, so nothing goes sideways from 360px; under 700px a row puts its numbers under its name, each with its word. */
+.cluster{display:grid;gap:16px;align-content:start;min-width:0}
+.cluster .why,.cluster .soft{margin:0}
+.cluster .totals,.cluster .bars,.cluster .rows,.cluster .groups,.cluster .items{display:grid;gap:8px;min-width:0}
+.cluster .items{margin-left:16px}
+.cluster .bar{display:grid;grid-template-columns:minmax(0,1fr) 9rem;gap:4px 14px;align-items:baseline}
+.cluster .bar label{display:grid;grid-template-columns:5.5rem minmax(0,1fr);gap:14px;align-items:center;min-width:0}
+.cluster meter{appearance:none;width:100%;height:14px;border:1px solid var(--line);border-radius:7px;background:var(--deep);overflow:hidden}
+.cluster meter::-webkit-meter-inner-element,.cluster meter::-webkit-meter-bar{height:100%;border:0;border-radius:0;background:var(--deep)}
+.cluster meter::-webkit-meter-optimum-value{background:var(--accent)}.cluster meter::-moz-meter-bar{background:var(--accent)}
+.page.admin .cluster .row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;min-width:0}
+.cluster .row .name{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0;overflow-wrap:anywhere}
+.cluster .row>button.name{min-height:28px;padding:0 4px;border:0;background:none;justify-content:start;font-weight:600;min-width:0;white-space:normal}
+.cluster .cells{display:flex;flex-wrap:wrap;gap:4px 16px;justify-content:flex-end;min-width:0}
+.cluster .cell{display:flex;gap:6px;justify-content:flex-end;min-width:4.5rem;overflow-wrap:anywhere}
+.cluster .cell .word{display:none;color:var(--soft)}.cluster .rows .cell .word{display:inline}
+.cluster .pill{display:inline-flex}.cluster .pill .dot{display:block;flex:none}
+.cluster .row>button.name::before{content:"\25B8";color:var(--soft)}.cluster .row>button.name[aria-expanded=true]::before{content:"\25BE"}
+.cluster .head{padding:0 17px;background:none;color:var(--soft);font-size:13px}
+.cluster .head .cell,.cluster .head .cells span{min-width:4.5rem;justify-content:flex-end;text-align:right}
+@media(max-width:699px){.page.admin .cluster .row{grid-template-columns:minmax(0,1fr)}.page.admin .cluster .bar{grid-template-columns:minmax(0,1fr)}
+  .page.admin .cluster .head{display:none}.cluster .cells{justify-content:flex-start}.cluster .cell{min-width:0;justify-content:flex-start}
+  .cluster .cell .word{display:inline}}
