@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"sigs.k8s.io/yaml"
@@ -248,22 +249,57 @@ func Choose(c Candidate) (record, key string, err error) {
 	return ChoiceFile(), key, writeBeside(key, c.file)
 }
 
-// RemoveKey removes the file of the admin who made the choice c, when it is of that cluster. It gives the path when it
-// removed one.
-func RemoveKey(c Choice) (string, error) {
-	file := filepath.Join(config.Home(), "admin.yaml")
-	if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
-		return "", nil
+// RemoveKey removes the file of the admin who made the choice c, when it is of that cluster, and the copies
+// admin.yaml.<digits> that a write beside it may have left. It gives the paths it removed.
+func RemoveKey(c Choice) ([]string, error) {
+	dir := config.Home()
+	file := filepath.Join(dir, "admin.yaml")
+	_, statErr := os.Lstat(file)
+	exists := !errors.Is(statErr, os.ErrNotExist)
+	if exists {
+		server, err := comparable(c.Server)
+		if err != nil {
+			return nil, err
+		}
+		c.Server = server
+		if err := (Cluster{Config: file}).holds(c); err != nil {
+			return nil, fmt.Errorf("%w; remove it by hand", err)
+		}
 	}
-	server, err := comparable(c.Server)
-	if err != nil {
-		return "", err
+	var copies []string
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
-	c.Server = server
-	if err := (Cluster{Config: file}).holds(c); err != nil {
-		return "", fmt.Errorf("%w; remove it by hand", err)
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Name(), "admin.yaml.")
+		// os.CreateTemp puts a 32-bit number there: a longer one, or one that starts with 0, is a file of a person.
+		if n, err := strconv.ParseUint(rest, 10, 32); !ok || err != nil || strconv.FormatUint(n, 10) != rest {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode().IsRegular() {
+			copies = append(copies, path)
+		}
 	}
-	return file, os.Remove(file)
+	var removed []string
+	if exists {
+		if err := os.Remove(file); err != nil {
+			return nil, fmt.Errorf("can't remove %s: %w", file, err)
+		}
+		removed = append(removed, file)
+	}
+	for _, path := range copies {
+		if err := os.Remove(path); err != nil {
+			return removed, fmt.Errorf("can't remove %s: %w", path, err)
+		}
+		removed = append(removed, path)
+	}
+	return removed, nil
 }
 
 // kubeconfigView is what kubectl says of a kubeconfig, as far as it matters here.

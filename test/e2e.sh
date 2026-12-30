@@ -33,7 +33,7 @@ rights leaving    13 turn
 server giving     3  turn
 server machine    7  beside
 jobs   jobs       49 turn
-jobs   exec       11 beside
+jobs   exec       13 beside
 jobs   openid      5 alone
 jobs   switching   6 alone
 apps   room        7 alone
@@ -941,7 +941,7 @@ Y
 
 exec_() {
   G="exec"; local ns=exec-$R d=$T/exec-$R out=$T/exec-$R.out err=$T/exec-$R.err
-  local at pl=$PWD/ploceus rc first_out first_err
+  local at pl=$PWD/ploceus rc first_out first_err bg
   command -v timeout >/dev/null || { bad "timeout is missing on this machine"; return; }
   timeout 120 "$P" env create "$ns" --owner alice >/dev/null || bad "env create"
   mkdir -p "$d/sub"
@@ -966,6 +966,16 @@ exec_() {
   is "the exit code of the command comes back" "$rc" 7
   is "every word of Ploceus is on stderr" \
     "$(grep -cE "^run [0-9a-f]{8} in $ns\$" <<<"$first_err")$(grep -cE '^run [0-9a-f]{8} in ' <<<"$first_out")" 10
+  (cd "$at" && exec "$pl" exec -n "$ns" --image busybox:1.37 --memory 128Mi --cpu 500m -- \
+    sh -c "trap 'echo stopped; exit 0' TERM; echo ready; sleep 600 & wait \$!") > "$out" 2> "$err" &
+  bg=$!
+  line_in "$out" ready "$bg"
+  kill -INT "$bg"
+  wait "$bg"; rc=$?
+  is "a Ctrl-C in the background ends it with 130 and the command gets TERM" "$rc $(grep -cF stopped "$out")" "130 1"
+  run_one -- echo after
+  rc=$?
+  is "a run starts right after it and gives its output" "$rc$(cat "$out")" "0after"
   at=$d/sub
   run_one -- pwd
   rc=$?
@@ -3395,7 +3405,7 @@ Y
 
   PLOCEUS_HOME=$at $P cluster forget > "$lout" 2>&1; code=$?
   is "after logout and cluster forget the folder has no record and no key" \
-    "$code $(find "$at" -name cluster.json -o -name admin.yaml -o -name login.json | wc -l | tr -d ' ')" "0 0"
+    "$code $(find "$at" -name cluster.json -o -name 'admin.yaml*' -o -name login.json | wc -l | tr -d ' ')" "0 0"
   server_teardown
 )
 

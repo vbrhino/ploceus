@@ -1072,6 +1072,211 @@ func waitClosed(ch <-chan struct{}) bool {
 	}
 }
 
+// Catches: a signal to the process group of ploceus reaching the kubectl of the log or of a read of the follow, and a
+// signal that runExec doesn't listen to.
+func TestExecStopsTheRunOnASignalToItsProcessGroup(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		sig  syscall.Signal
+		code int
+	}{
+		{"interrupt", syscall.SIGINT, 130},
+		{"terminate", syscall.SIGTERM, 143},
+	} {
+		for _, during := range []struct {
+			name       string
+			followRead bool
+		}{
+			{"log", false},
+			{"follow read", true},
+		} {
+			t.Run(c.name+"/"+during.name, func(t *testing.T) {
+				execHome(t)
+				dir := execRepo(t, "shop", map[string]string{"ploceus.yaml": "name: shop\ndeploy: [echo]\n", "a.txt": "a"})
+				t.Chdir(dir)
+				deleted := make(chan struct{})
+				var deletedOnce sync.Once
+				logStarted := make(chan struct{})
+				var startedOnce sync.Once
+				logGone := make(chan struct{})
+				var goneOnce sync.Once
+				followRead := make(chan struct{})
+				releaseRead := make(chan struct{})
+				var releaseOnce sync.Once
+				release := func() { releaseOnce.Do(func() { close(releaseRead) }) }
+				defer release()
+				var readOnce sync.Once
+				var following atomic.Bool
+				var end *offload.End
+				if !during.followRead {
+					end = &offload.End{Why: offload.Ended, Exit: 0}
+				}
+				pod := newExecPod(t, "", end)
+				if during.followRead {
+					pod.logFn = func(e kubetest.Exec, from int64) int {
+						following.Store(true)
+						return 0
+					}
+				} else {
+					pod.logFn = func(e kubetest.Exec, from int64) int {
+						startedOnce.Do(func() { close(logStarted) })
+						go func() { <-e.Gone; goneOnce.Do(func() { close(logGone) }) }()
+						<-e.Gone
+						return 1
+					}
+				}
+				c2 := execCluster(t, pod, "", func(args string) string {
+					if during.followRead && following.Load() && strings.Contains(args, "get -o json jobs -l") {
+						readOnce.Do(func() {
+							close(followRead)
+							<-releaseRead
+						})
+					}
+					return ""
+				})
+				c2.After(func(args string) string {
+					if strings.Contains(args, "delete --raw") && strings.Contains(args, "/pods/") {
+						deletedOnce.Do(func() { close(deleted) })
+					}
+					return ""
+				})
+				if err := os.WriteFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "team.yaml"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				fakeKubectl, err := exec.LookPath("kubectl")
+				if err != nil {
+					t.Fatal(err)
+				}
+				bin := t.TempDir()
+				wrapper := "#!/bin/sh\ncase \"$*\" in\n  *\"config view\"*) printf https://127.0.0.1:1; exit 0;;\nesac\nexec '" +
+					strings.ReplaceAll(fakeKubectl, "'", `'\''`) + "' \"$@\"\n"
+				if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte(wrapper), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+				cmd := exec.Command(os.Args[0], "-test.run=^TestExecAsMain$", "--", "exec", "-n", execNS, "--image", "maven:3", "--", "true")
+				cmd.Dir = dir
+				cmd.Env = append(os.Environ(), "AS_MAIN=1", "EXEC_STOP_LIMIT=2s", "GOMAXPROCS=1")
+				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+				var out, errs lockedBuffer
+				cmd.Stdout, cmd.Stderr = &out, &errs
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				waited := make(chan error, 1)
+				go func() { waited <- cmd.Wait() }()
+				ended := make(chan struct{})
+				t.Cleanup(func() {
+					select {
+					case <-ended:
+					default:
+						_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+					}
+				})
+				runLine := regexp.MustCompile(`(?m)^run ([0-9a-z]+) in team$`)
+				var id string
+				deadline := time.Now().Add(10 * time.Second)
+				for {
+					if m := runLine.FindStringSubmatch(errs.String()); m != nil {
+						id = m[1]
+						break
+					}
+					select {
+					case err := <-waited:
+						close(ended)
+						t.Fatalf("exec ended before a run: %v; stderr:\n%s", err, errs.String())
+					default:
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("no run line; stderr:\n%s", errs.String())
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if during.followRead {
+					select {
+					case <-followRead:
+					case <-time.After(10 * time.Second):
+						t.Fatalf("no follow read; stderr:\n%s", errs.String())
+					}
+				} else {
+					select {
+					case <-logStarted:
+					case <-time.After(10 * time.Second):
+						t.Fatalf("no log call; stderr:\n%s", errs.String())
+					}
+				}
+				if err := syscall.Kill(-cmd.Process.Pid, c.sig); err != nil {
+					t.Fatal(err)
+				}
+				release()
+				var waitErr error
+				select {
+				case waitErr = <-waited:
+					close(ended)
+				case <-time.After(15 * time.Second):
+					_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+					t.Fatalf("exec didn't end; stderr:\n%s", errs.String())
+				}
+				code := 0
+				if waitErr != nil {
+					var exit *exec.ExitError
+					if !errors.As(waitErr, &exit) {
+						t.Fatalf("wait: %v", waitErr)
+					}
+					code = exit.ExitCode()
+				}
+				stderr := errs.String()
+				if code != c.code {
+					t.Fatalf("exit code %d, want %d; stderr:\n%s", code, c.code, stderr)
+				}
+				if !strings.Contains(stderr, "stops run "+id+";") {
+					t.Errorf("stderr lacks the stop line:\n%s", stderr)
+				}
+				if strings.Contains(stderr, "the line is down") {
+					t.Errorf("stderr has the line down:\n%s", stderr)
+				}
+				if dels := podDeletes(c2); len(dels) != 1 || !strings.Contains(dels[0], "/namespaces/team/pods/") {
+					t.Errorf("pod deletions %v", dels)
+				}
+				select {
+				case <-deleted:
+				case <-time.After(3 * time.Second):
+					t.Error("the pod of the run was not deleted")
+				}
+				if !during.followRead {
+					select {
+					case <-logGone:
+					case <-time.After(3 * time.Second):
+						t.Fatal("the kubectl of the log is left after exec ended")
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestExecAsMain is ploceus exec in a process of its own, with the stop limit a process test needs.
+func TestExecAsMain(t *testing.T) {
+	if os.Getenv("AS_MAIN") == "" {
+		return
+	}
+	kubetest.EndsWithin(2 * time.Minute)
+	if s := os.Getenv("EXEC_STOP_LIMIT"); s != "" {
+		if d, err := time.ParseDuration(s); err == nil {
+			stopLimit = d
+		}
+	}
+	var args []string
+	for i, a := range os.Args {
+		if a == "--" {
+			args = os.Args[i+1:]
+			break
+		}
+	}
+	os.Args = append([]string{"ploceus"}, args...)
+	main()
+}
+
 // Catches: Ctrl-C or TERM taking the Job away after the command started, or not stopping its pod.
 func TestExecStopsTheRunOnTheFirstSignal(t *testing.T) {
 	oldStop := stopLimit

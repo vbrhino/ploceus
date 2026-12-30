@@ -53,7 +53,8 @@ func Follow(ctx context.Context, k kube.Cluster, run Started, w io.Writer, say f
 	if say == nil {
 		say = func(string) {}
 	}
-	k.Steady, k.Context, k.Limit = false, ctx, kube.RunLimit
+	// Steady: the Ctrl-C that ends ctx must not end the reads of the follow either; command has a group of its own.
+	k.Steady, k.Context, k.Limit = true, ctx, kube.RunLimit
 	f := &following{talk: talk{ctx: ctx, k: k, run: run}, w: w, say: say}
 	return f.follow()
 }
@@ -194,22 +195,25 @@ func (f *following) logOnce() (int, error) {
 	quietLast.Store(time.Now().UnixNano())
 	wake := make(chan struct{}, 1)
 	cmd.Stdout = &logWriter{w: f.w, n: &f.n, quiet: &quietLast, wake: wake, cancel: cancel, mu: &mu, err: &wErr}
-	done := make(chan struct{}, 1)
-	var cmdErr error
-	go func() {
-		cmdErr = cmd.Run()
-		done <- struct{}{}
-	}()
+	if err := cmd.Start(); err != nil {
+		return logWhole, broken("kubectl exec log: " + quiet(errs.String()+" "+err.Error()))
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	// Kill ends kubectl at once, also while a write to w holds Wait; nothing may be left when the context ends.
+	kill := func() {
+		cancel()
+		_ = cmd.Process.Kill()
+	}
 	timer := time.NewTimer(quietLimit)
 	defer timer.Stop()
 	for {
 		if err := f.ctx.Err(); err != nil {
-			cancel()
-			<-done
+			kill()
 			return logWhole, err
 		}
 		select {
-		case <-done:
+		case cmdErr := <-done:
 			cancel()
 			if err := f.ctx.Err(); err != nil {
 				return logWhole, err
@@ -232,8 +236,13 @@ func (f *following) logOnce() (int, error) {
 				timer.Reset(quietLimit - idle)
 				continue
 			}
-			cancel()
-			<-done
+			kill()
+			select {
+			case err := <-done:
+				_ = err // the quiet caller ended it, so its error says nothing about the run
+			case <-f.ctx.Done():
+				return logWhole, f.ctx.Err()
+			}
 			if err := f.ctx.Err(); err != nil {
 				return logWhole, err
 			}
@@ -245,8 +254,7 @@ func (f *following) logOnce() (int, error) {
 			}
 			return logQuiet, nil
 		case <-f.ctx.Done():
-			cancel()
-			<-done
+			kill()
 			return logWhole, f.ctx.Err()
 		}
 	}

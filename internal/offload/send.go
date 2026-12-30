@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/checkout"
@@ -337,7 +338,10 @@ func (t *talk) command(ctx context.Context, verb string, flags []string, stdin b
 	k := t.k
 	// Not steady: that limits a request to less than a batch or a log can take.
 	k.Steady, k.Context = false, ctx
-	return k.Command(args...)
+	cmd := k.Command(args...)
+	// A group of its own, so that Ctrl-C in a terminal reaches Ploceus and not kubectl.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return cmd
 }
 
 // call puts one question to "io" and gives its answer. The error is a broken when the pod didn't say no itself.

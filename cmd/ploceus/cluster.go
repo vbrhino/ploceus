@@ -57,8 +57,16 @@ func useCluster(out io.Writer, file, context string, yes bool) error {
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(out, "nothing is written; to choose this cluster for %s, with a copy of this key there:\n  ploceus cluster use --kubeconfig %s --context %s --yes\n",
-			config.Home(), kube.ShellWord(abs), kube.ShellWord(context))
+		command := fmt.Sprintf("ploceus cluster use --kubeconfig %s --context %s --yes", kube.ShellWord(abs), kube.ShellWord(context))
+		if folder := os.Getenv("PLOCEUS_HOME"); folder != "" {
+			folder, err = filepath.Abs(folder)
+			if err != nil {
+				return err
+			}
+			command = "PLOCEUS_HOME=" + kube.ShellWord(folder) + " " + command
+		}
+		_, err = fmt.Fprintf(out, "nothing is written; to choose this cluster for %s, with a copy of this key there:\n  %s\n",
+			config.Home(), command)
 		return err
 	}
 	c.Choice.Chosen = time.Now().UTC()
@@ -86,14 +94,14 @@ func forgetCluster(out io.Writer) error {
 	if err := signedInAt(config.Home()); err != nil {
 		return err
 	}
-	key, err := kube.RemoveKey(c)
-	if err != nil {
-		return err
-	}
-	if key != "" {
-		if _, err := fmt.Fprintln(out, "removed", key); err != nil {
+	removed, err := kube.RemoveKey(c)
+	for _, path := range removed {
+		if _, err := fmt.Fprintln(out, "removed", path); err != nil {
 			return err
 		}
+	}
+	if err != nil {
+		return err
 	}
 	if err := kube.RemoveChoice(); err != nil {
 		return err

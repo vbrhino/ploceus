@@ -216,7 +216,7 @@ What works in such a folder:
 
 The builder, the registry on a port of this machine, the container network and the settings for the secret store are those of this machine alone, and the certificate of the builder and the login of the registry reach the builds and images of every environment: that is why deploys start on the page of the server.
 
-To undo it, `ploceus cluster forget` removes `admin.yaml` and the record. It keeps both, and says why, when `admin.yaml` is of another cluster or can't be read (remove it by hand), or when the folder holds a sign-in: run `ploceus logout` first.
+To undo it, `ploceus cluster forget` removes `admin.yaml`, the copies `admin.yaml.<digits>` that an interrupted write leaves, and the record. It keeps them all, and says why, when `admin.yaml` is of another cluster or can't be read (remove it by hand), or when the folder holds a sign-in: run `ploceus logout` first.
 
 Tried: at another address of a local cluster, by the cluster tests. Not tried: a sign-in over https at a real host, and a cluster in a cloud.
 
@@ -1442,7 +1442,7 @@ Not deployed again, with the reason in the window: a working copy (deploy it fro
 | Opening (without a list: Clean) | it is made whole again, with nothing running. Without a list "Open", above the content of the environment, does that, and then you deploy yourself, with the repositories named in the dialog. Every deploy builds everything anew, and infra takes its volumes back |
 | Deploying | the repositories that are still to deploy. Their deploys start one after another, none waits for the end of the one before, and a fail shows as every failed deploy does |
 
-**Keep the page in sight until the environment is clean**: the tab that asked goes on by itself, once. After a reload, an error, a closed or hidden page, or in another tab, whoever may open it finds what is still to deploy, with "Go on" and "Leave it empty". "Go on" opens it and deploys; "Leave it empty" opens it, or leaves it open, and forgets the list. One request opens and deploys, and once the server has begun, closing the page changes nothing. A repository that is refused, such as one with another address by now, is named on the page with why and dropped from the list; after any other failure it stays for "Go on".
+**Keep the page in sight until the environment is clean**: the tab that asked goes on by itself, once. After a reload, an error, a closed or hidden page, or in another tab, whoever may open it finds what is still to deploy, with "Go on" and "Leave it empty". "Go on" opens it and deploys; "Leave it empty" opens it, or leaves it open, and forgets the list. One request opens and deploys, and once the server has begun, closing the page changes nothing. A repository that is refused, such as one with another address by now, is named on the page with why and dropped from the list; after any other failure it stays for "Go on". One that was deployed here since the clean-up is refused with "it was deployed here meanwhile" and dropped from the list.
 
 - Its owner stays its owner, also a global admin without a role in the team. When the owner is blocked or out of the team, an admin of the team opens it and becomes its owner; it is then shared with nobody. When what is kept of the owner or the team can't be read, nobody opens it until a global admin has put that right.
 - The page says who cleaned it up, or that it was done [by itself](#cleaned-up-by-itself).

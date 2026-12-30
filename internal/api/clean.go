@@ -357,6 +357,13 @@ func (s *Service) deployAgain(ctx context.Context, k kube.Cluster, ns, team stri
 	a, _ := ctx.Value(askedKey{}).(asked)
 	e := audit.Entry{Who: a.who.Login, ID: a.who.Key, Checked: a.who.Key != "", Action: "deploy", Env: ns, Team: team, What: r.Repo, Detail: ref}
 	_, err = logged(ctx, a.route, e, func(ctx context.Context) (any, error) {
+		repos, err := k.In(ns).Repos()
+		if err != nil {
+			return nil, err
+		}
+		if _, deployed := repos[r.Repo]; deployed {
+			return nil, Problem{http.StatusConflict, "it was deployed here meanwhile"}
+		}
 		v, err := s.job(ctx, k, jobs.Request{NS: ns, Repo: r.Repo, Kind: jobs.Deploy, Ref: ref, Entry: entry})
 		if kube.TimedOut(err) {
 			err = notAnswered(err)

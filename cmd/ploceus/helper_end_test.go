@@ -19,6 +19,7 @@ func TestHelperModesEnd(t *testing.T) {
 		{"removal", []string{"-test.run=^TestARemovalStopsWhenItsStdinCloses$"}, []string{"REMOVES=1"}},
 		{"run command", []string{"-test.run=^TestACommandOfARun$"}, []string{"AS_MAIN=1"}},
 		{"main", []string{"-test.run=^TestAsMain$"}, []string{"AS_MAIN=1"}},
+		{"exec main", []string{"-test.run=^TestExecAsMain$"}, []string{"AS_MAIN=1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], c.args...)

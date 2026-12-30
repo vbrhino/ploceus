@@ -167,6 +167,93 @@ func TestClusterForgetRemovesTheRecordAndTheFileOfItsAdmin(t *testing.T) {
 	}
 }
 
+// Catches: forget leaving the copies that a write beside admin.yaml leaves, or not naming each one.
+func TestClusterForgetRemovesCopiesOfTheAdmin(t *testing.T) {
+	dir, asked := kept(t, kube.ByAdmin)
+	for _, name := range []string{"admin.yaml.1", "admin.yaml.42"} {
+		put(t, dir, name, adminFile("t"))
+	}
+	said, err := ploceus("cluster", "forget")
+	want := "removed " + filepath.Join(dir, "admin.yaml") + "\n" +
+		"removed " + filepath.Join(dir, "admin.yaml.1") + "\n" +
+		"removed " + filepath.Join(dir, "admin.yaml.42") + "\n" +
+		"removed " + filepath.Join(dir, "cluster.json") + "\n"
+	if err != nil || said != want || asked() {
+		t.Errorf("%q %v, asked %v, want %q", said, err, asked(), want)
+	}
+	if left := files(t, dir); !slices.Equal(left, []string{"alpha.yaml", "push.json"}) {
+		t.Errorf("left %v", left)
+	}
+
+	// Without admin.yaml, as after a run that was cut off.
+	dir, _ = kept(t, kube.ByAdmin)
+	if err := os.Remove(filepath.Join(dir, "admin.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, dir, "admin.yaml.7", adminFile("t"))
+	said, err = ploceus("cluster", "forget")
+	want = "removed " + filepath.Join(dir, "admin.yaml.7") + "\nremoved " + filepath.Join(dir, "cluster.json") + "\n"
+	if err != nil || said != want {
+		t.Errorf("%q %v, want %q", said, err, want)
+	}
+	if left := files(t, dir); !slices.Equal(left, []string{"alpha.yaml", "push.json"}) {
+		t.Errorf("left %v", left)
+	}
+}
+
+// Catches: forget taking a file that only looks like a copy of admin.yaml.
+func TestClusterForgetLeavesWhatIsNoCopy(t *testing.T) {
+	dir, _ := kept(t, kube.ByAdmin)
+	for _, name := range []string{"admin.yaml.bak", "admin.yaml.1.old", "admin.yaml.", "admin.yaml.01", "admin.yaml.202612301200"} {
+		put(t, dir, name, adminFile("t"))
+	}
+	put(t, dir, "admin.yaml.4", adminFile("t"))
+	if err := os.Symlink(filepath.Join(dir, "admin.yaml.bak"), filepath.Join(dir, "admin.yaml.2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "admin.yaml.3"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	said, err := ploceus("cluster", "forget")
+	want := "removed " + filepath.Join(dir, "admin.yaml") + "\n" +
+		"removed " + filepath.Join(dir, "admin.yaml.4") + "\n" +
+		"removed " + filepath.Join(dir, "cluster.json") + "\n"
+	if err != nil || said != want {
+		t.Errorf("%q %v, want %q", said, err, want)
+	}
+	left := files(t, dir)
+	wantLeft := []string{"admin.yaml.", "admin.yaml.01", "admin.yaml.1.old", "admin.yaml.2", "admin.yaml.202612301200", "admin.yaml.3", "admin.yaml.bak", "alpha.yaml", "push.json"}
+	if !slices.Equal(left, wantLeft) {
+		t.Errorf("left %v, want %v", left, wantLeft)
+	}
+	for name, mode := range map[string]os.FileMode{"admin.yaml.2": os.ModeSymlink, "admin.yaml.3": os.ModeDir} {
+		info, err := os.Lstat(filepath.Join(dir, name))
+		if err != nil || info.Mode()&mode == 0 {
+			t.Errorf("%s: %v %v, want %v", name, info, err, mode)
+		}
+	}
+}
+
+// Catches: a copy that can't be removed described without its path, or the record removed anyway.
+func TestClusterForgetKeepsTheRecordWhenACopyStays(t *testing.T) {
+	dir, _ := kept(t, kube.ByAdmin)
+	if err := os.Remove(filepath.Join(dir, "admin.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	copy := put(t, dir, "admin.yaml.8", adminFile("t"))
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	said, err := ploceus("cluster", "forget")
+	if err == nil || !strings.Contains(err.Error(), copy) {
+		t.Errorf("%q %v, want an error naming %s", said, err, copy)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cluster.json")); err != nil {
+		t.Errorf("the record went: %v", err)
+	}
+}
+
 // Catches: forget removing something without a record of an admin.
 func TestClusterForgetRemovesNothingElse(t *testing.T) {
 	for how, c := range map[string]struct{ said, fails string }{
@@ -347,14 +434,44 @@ func TestClusterUseShowsNoSecret(t *testing.T) {
 // Catches: something written, or the folder made, without --yes, and a command to repeat that a shell reads otherwise.
 func TestClusterUseWritesOnlyWithYes(t *testing.T) {
 	dir, _, _ := admins(t, "")
+	if err := os.Unsetenv("PLOCEUS_HOME"); err != nil {
+		t.Fatal(err)
+	}
 	file := put(t, t.TempDir(), "it's $HOME.conf", adminFile("t"))
 	said, err := use(file)
-	want := "ploceus cluster use --kubeconfig '" + strings.ReplaceAll(file, "'", `'\''`) + "' --context work --yes\n"
+	want := "\n  ploceus cluster use --kubeconfig '" + strings.ReplaceAll(file, "'", `'\''`) + "' --context work --yes\n"
 	if err != nil || !strings.Contains(said, "nothing is written") || !strings.HasSuffix(said, want) {
 		t.Errorf("%q %v, want %q", said, err, want)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Error("the folder was made", err)
+	}
+}
+
+// Catches: the command that cluster use prints without --yes choosing another folder when pasted elsewhere.
+func TestClusterUseNamesTheFolderInTheCommandToRepeat(t *testing.T) {
+	_, _, _ = admins(t, "")
+	folder := filepath.Join(t.TempDir(), "my folder")
+	t.Setenv("PLOCEUS_HOME", folder)
+	file := put(t, t.TempDir(), "admin.conf", adminFile("t"))
+	said, err := use(file)
+	want := "PLOCEUS_HOME=" + kube.ShellWord(folder) + " ploceus cluster use --kubeconfig " + kube.ShellWord(file) + " --context work --yes\n"
+	if err != nil || !strings.HasSuffix(said, want) {
+		t.Errorf("%q %v, want suffix %q", said, err, want)
+	}
+}
+
+// Catches: a relative PLOCEUS_HOME printed as it is, which would choose another folder depending on where it is pasted.
+func TestClusterUseNamesTheFolderAsAnAbsolutePath(t *testing.T) {
+	_, _, _ = admins(t, "")
+	where := t.TempDir()
+	t.Chdir(where)
+	t.Setenv("PLOCEUS_HOME", "my folder")
+	file := put(t, where, "admin.conf", adminFile("t"))
+	said, err := use(file)
+	want := "PLOCEUS_HOME=" + kube.ShellWord(filepath.Join(where, "my folder")) + " ploceus cluster use --kubeconfig " + kube.ShellWord(file) + " --context work --yes\n"
+	if err != nil || !strings.HasSuffix(said, want) {
+		t.Errorf("%q %v, want suffix %q", said, err, want)
 	}
 }
 
@@ -527,6 +644,7 @@ func TestClusterForgetKeepsWhatItCantAnswerFor(t *testing.T) {
 	} {
 		dir, asked := kept(t, kube.ByAdmin)
 		put(t, dir, c.file, c.text)
+		put(t, dir, "admin.yaml.9", adminFile("t"))
 		before := snapshot(t, dir)
 		said, err := ploceus("cluster", "forget")
 		if err == nil || !strings.Contains(err.Error(), c.says) || said != "" || asked() {

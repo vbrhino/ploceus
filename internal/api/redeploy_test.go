@@ -84,8 +84,9 @@ func (r *redeploying) clean(list string) *httptest.ResponseRecorder {
 	return r.ask("owner", `{"action":"clean","confirm":"alpha","deploy":`+list+`}`)
 }
 
-// cleaned is the loop as far as this is concerned: the environment can be opened.
+// cleaned is the loop as far as this is concerned: the records are new and the environment can be opened.
 func (r *redeploying) cleaned() {
+	r.c.Put("alpha", kube.ReposState, map[string]string{})
 	r.c.Change("alpha", "", func(o *kubetest.Object) { o.Labels[kube.ClosedLabel] = kube.Clean })
 }
 
@@ -183,6 +184,74 @@ func TestAnOpeningThatDoesNotDeployTakesTheNoteAway(t *testing.T) {
 		res := r.ask(c.role, c.body)
 		if _, there := r.note(); res.Code != 200 || there || len(r.jobs()) != 0 {
 			t.Errorf("%s: %d %s %v %v", name, res.Code, res.Body, there, r.jobs())
+		}
+	}
+}
+
+// Catches: a noted commit deployed over a repository that was deployed by hand since the clean-up.
+func TestARecordSinceTheCleanUpIsntDeployedOver(t *testing.T) {
+	r := stopped(t)
+	r.c.Put("alpha", kube.ReposState, map[string]string{"shop": `{"commit":"newer","ref":"main","at":"2026-01-01T00:00:00Z"}`})
+	res := r.open()
+	note, there := r.note()
+	why := "shop isn't deployed again: it was deployed here meanwhile"
+	if got := r.jobs(); res.Code != 200 || !strings.Contains(res.Body.String(), why) ||
+		!strings.Contains(res.Body.String(), `"notDeployed":["`+why+`"]`) || there || note != "" || !slices.Equal(got, []string{"blog v2 owner"}) {
+		t.Errorf("%d %s %q %v", res.Code, res.Body, note, got)
+	}
+}
+
+// Catches: a failed attempt in the record of attempts taken for a deploy since the clean-up.
+func TestAFailedAttemptIsntADeploySinceTheCleanUp(t *testing.T) {
+	r := stopped(t)
+	r.c.Put("alpha", kube.ReposState, map[string]string{"blog": `{"commit":"newer","ref":"v2","at":"2026-01-01T00:00:00Z"}`})
+	r.c.Put("alpha", kube.DeploysState, map[string]string{"shop": `{"id":"old","commit":"bad","ref":"main","started":"2026-01-01T00:00:00Z",` +
+		`"seen":"2026-01-01T00:00:00Z","ended":"2026-01-01T00:00:01Z","reason":"failed"}`})
+	res := r.open()
+	if got := r.jobs(); res.Code != 200 || !slices.Equal(got, []string{"shop main owner"}) ||
+		!strings.Contains(res.Body.String(), "blog isn't deployed again: it was deployed here meanwhile") {
+		t.Errorf("%d %s %v", res.Code, res.Body, got)
+	}
+}
+
+// Catches: an unreadable record deploying anyway, or a line lost because the read failed.
+func TestAnUnreadableRecordDeploysNothingAndKeepsTheLine(t *testing.T) {
+	const shopOnly = `[{"repo":"shop","ref":"main","repository":"` + shopAt + `"}]`
+	for name, c := range map[string]struct {
+		list           string
+		makeUnreadable func(*redeploying)
+		note           string
+	}{
+		"broken record": {both, func(r *redeploying) { r.c.Put("alpha", kube.ReposState, map[string]string{"shop": "not a record"}) },
+			"shop main " + shopAt + "\nblog v2 " + blogAt},
+		"read fails": {shopOnly, func(r *redeploying) {
+			var mu sync.Mutex
+			failed := false
+			r.c.Before(func(args string) string {
+				if !strings.Contains(args, "get -o json configmap "+kube.ReposState) {
+					return ""
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if failed {
+					return ""
+				}
+				failed = true
+				return "error: the server is away"
+			})
+		}, "shop main " + shopAt},
+	} {
+		r := toRedeploy(t)
+		if res := r.clean(c.list); res.Code != 200 {
+			t.Fatal(name, res.Code, res.Body)
+		}
+		r.cleaned()
+		c.makeUnreadable(r)
+		res := r.open()
+		note, there := r.note()
+		if got := r.jobs(); res.Code != 200 || len(got) != 0 || !there || note != c.note ||
+			!strings.Contains(res.Body.String(), `"notDeployed":["shop isn't deployed yet, go on later:`) {
+			t.Errorf("%s: %d %s %q %v", name, res.Code, res.Body, note, got)
 		}
 	}
 }

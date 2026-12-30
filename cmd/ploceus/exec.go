@@ -459,6 +459,8 @@ func followRun(ctx context.Context, k kube.Cluster, run offload.Started, s offlo
 				continue
 			}
 			st.sayMayGoOn()
+			cancelFollow()
+			<-followDone // Follow returns only after its kubectl was ended or killed, before main exits.
 			return exitCode(st.first.code)
 		case sr := <-st.done:
 			st.handle(sr)
@@ -466,6 +468,8 @@ func followRun(ctx context.Context, k kube.Cluster, run offload.Started, s offlo
 			if !st.returned {
 				st.sayMayGoOn()
 			}
+			cancelFollow()
+			<-followDone // Follow returns only after its kubectl was ended or killed, before main exits.
 			return exitCode(st.first.code)
 		}
 	}
