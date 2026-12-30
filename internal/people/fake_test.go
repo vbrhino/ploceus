@@ -219,6 +219,12 @@ func fakeKubectl(dir string, args []string) int {
 		body, _ := io.ReadAll(os.Stdin)
 		args = slices.Replace(args, i, i+1, "-p", string(body))
 	}
+	// So is the object that is made: what stands on it is part of what a test looks at.
+	var made []byte
+	if i := slices.Index(args, "-f"); i >= 0 && len(args) > 2 && args[2] == "create" {
+		made, _ = io.ReadAll(os.Stdin)
+		args = slices.Replace(args, i, i+2, "-f", string(made))
+	}
 	fmt.Fprintln(log, strings.Join(args, " "))
 	log.Close()
 	all := " " + strings.Join(args, " ")
@@ -352,7 +358,7 @@ func fakeKubectl(dir string, args []string) int {
 		}
 		var raw []byte
 		if args[2] == "create" {
-			raw, _ = io.ReadAll(os.Stdin)
+			raw = made
 		} else {
 			raw = []byte(args[len(args)-1])
 		}

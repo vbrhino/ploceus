@@ -1593,6 +1593,27 @@ kubectl -n ploceus-system exec read-copies -- ls /copies
 kubectl -n ploceus-system delete pod read-copies
 ```
 
+### With another program
+
+A program that backs up a cluster in its own way takes what carries the label `ploceus.dev/keep`:
+
+```bash
+kubectl get configmaps -A -l ploceus.dev/keep              # the people, the teams, the global admins, the policy, the catalog
+kubectl get persistentvolumeclaim -A -l ploceus.dev/keep   # the volume with the copies of the backup
+```
+
+The chart labels what it makes, so `helm upgrade` labels the policy, the catalog and the claim. An older version wrote the objects of the people without a label; each gets it with its next change, or all at once with:
+
+```bash
+kubectl -n ploceus-people label configmaps -l ploceus.dev/people ploceus.dev/keep=true --overwrite
+```
+
+What is labelled is the object as it stands, **the hashes of the sessions of the people included**: keep such a copy as you keep a Secret. What `ploceus backup` writes leaves the sessions out.
+
+**Don't put people and teams back this way while Ploceus runs.** That writes over who was blocked or taken out of a team since, and nothing asks first. Put them back with [`ploceus restore`](#put-back). Putting the objects back themselves is for a cluster that is wholly gone, and then before anybody signs in there: everybody that was blocked after the copy was made is let in again and has to be blocked again, and a session that ended since counts again until its 12 hours are over.
+
+The Secrets that the catalog names in `credential` have no label: they are yours to keep. Environments are no part of this either. Their namespaces carry the label `ploceus.dev/env`, and what their volumes hold is in no file of Ploceus.
+
 ### Put back
 
 ```bash
@@ -1649,7 +1670,7 @@ Somebody whose state means nothing, or whose object is passed over, refuses the 
 
 **Environments and the shared infra are only read.** The output names the environments of the file that aren't here, with whom each is of, its team and which repositories are deployed in it at which commit; and, where the version here isn't the one of the file, what the file says of the [shared infra](#shared-infra). Nothing is made: what runs in an environment and what its volumes hold aren't in the file, and an empty one with the same name would look restored. Make one again with `ploceus env create <name> --owner <who>` and deploy what it had; for the shared infra a global admin runs `ploceus shared install --version <version>`. In a folder of [a cluster elsewhere](#a-cluster-elsewhere) both are done on the page of the server. The command ends with 0 and says "everything of the file is here, but for what is named above".
 
-Objects of `ploceus-people` that another tool puts back, such as `kubectl apply` of a copy, pass over all of these rules.
+Objects of `ploceus-people` that another tool puts back, such as `kubectl apply` of a copy, pass over all of these rules; [what that is for](#with-another-program).
 
 ## Coding agents
 

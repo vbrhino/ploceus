@@ -1,8 +1,9 @@
 # The volume of the copies of the backup, and the pod that makes them. What the pod may do is in ploceus.yaml: a file
-# that gives rights has no "if". The volume stays without the pod, and without the release.
+# that gives rights has no "if". The volume stays without the pod, and without the release; its label is for a program
+# that copies volumes, since the copies of the backup are what it holds.
 apiVersion: v1
 kind: PersistentVolumeClaim
-metadata: {name: copies, namespace: ploceus-system, annotations: {helm.sh/resource-policy: keep}}
+metadata: {name: copies, namespace: ploceus-system, labels: {ploceus.dev/keep: "true"}, annotations: {helm.sh/resource-policy: keep}}
 spec: {accessModes: [ReadWriteOnce], storageClassName: {{ .Values.storage.class | quote }}, resources: {requests: {storage: {{ (.Values.backup | default dict).storage | default "100Mi" | quote }}}}}
 {{- if (.Values.backup | default dict).copies }}
 ---

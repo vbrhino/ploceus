@@ -27,7 +27,7 @@ const (
 	setTime  = `ploceus-policy {"data":{"sleep-after":"4h"},"metadata":{"resourceVersion":"41"}}`
 	setEntry = `ploceus-catalog {"data":{"shop":"repository: https://git.example/shop\ncredential: git-shop\nteams: [blue]\n"},"metadata":{"resourceVersion":"41"}}`
 	entry    = `\"at\":\"2026-12-29T10:00:00Z\",\"by\":\"restore\",\"environments\":5}`
-	setBoth  = `team-blue {"data":{"catalog":"example","limits":"{` + entry + `"},"metadata":{"resourceVersion":"7"}}`
+	setBoth  = `team-blue {"data":{"catalog":"example","limits":"{` + entry + `"},"metadata":{"labels":{"ploceus.dev/keep":"true"},"resourceVersion":"7"}}`
 )
 
 // Catches: a cell of what goes back that is the other way round, on either list.

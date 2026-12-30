@@ -87,6 +87,62 @@ func TestAnAdminMustBeApproved(t *testing.T) {
 	}
 }
 
+// Catches: a person, a team or the global admins that a backup program of your own doesn't find, and a patch that
+// takes the label of the kind away or brings nothing worth keeping.
+func TestEveryObjectSaysItIsWorthKeeping(t *testing.T) {
+	// The label as it stands in the calls of one write: alone in a patch, so that a merge leaves the rest of the labels
+	// alone, and beside that of the kind in what is made.
+	const keep = `"labels":{"ploceus.dev/keep":"true"}`
+	k, _, calls := fake(t, cluster{})
+	alice, bob := Key(GitHub, "1"), Key(GitHub, "2")
+	both := func(d Directory) ([]Write, error) {
+		if len(d.People) == 0 {
+			return []Write{
+				{Name: "person-" + alice, Kind: kindPerson, Fields: map[string]string{"issuer": GitHub, "subject": "1", "state": Approved}},
+				{Name: kindAdmins, Kind: kindAdmins, Fields: map[string]string{alice: `{"by":"x","at":"2000-01-01T00:00:00Z"}`}},
+				{Name: "team-blue", Kind: kindTeam, Fields: map[string]string{alice: `{"role":"admin"}`}},
+			}, nil
+		}
+		return []Write{
+			{Name: "person-" + alice, Kind: kindPerson, version: d.People[alice].version, Fields: map[string]string{"login": "n1"}},
+			{Name: kindAdmins, Kind: kindAdmins, version: d.adminsVersion, Null: []string{bob}},
+			{Name: "team-blue", Kind: kindTeam, version: d.Teams["blue"].version, Fields: map[string]string{bob: `{"role":"member"}`}},
+		}, nil
+	}
+	for range 2 {
+		if err := Change(t.Context(), k, Itself, both); err != nil {
+			t.Fatal(err)
+		}
+	}
+	made := calls()
+	for _, kind := range []string{kindPerson, kindAdmins, kindTeam} {
+		if !strings.Contains(made, `"labels":{"ploceus.dev/keep":"true","ploceus.dev/people":"`+kind+`"}`) {
+			t.Errorf("no %s is made with both labels: %s", kind, made)
+		}
+	}
+	patched := map[string]bool{}
+	for _, line := range strings.Split(made, "\n") {
+		for _, name := range []string{"person-" + alice, kindAdmins, "team-blue"} {
+			if strings.HasPrefix(line, "-n "+Namespace+" patch configmap "+name+" ") {
+				patched[name] = strings.Contains(line, keep)
+			}
+		}
+	}
+	for name, holds := range patched {
+		if !holds {
+			t.Errorf("a patch of %s brings no label worth keeping: %s", name, made)
+		}
+	}
+	if len(patched) != 3 {
+		t.Errorf("three objects are patched, not %d: %s", len(patched), made)
+	}
+	// The label of the kind is what the list of the people goes by: it stays through a patch.
+	d, err := Read(k)
+	if err != nil || len(d.People) != 1 || len(d.Teams) != 1 || !d.admins {
+		t.Errorf("%v %+v", err, d)
+	}
+}
+
 // Catches: an entry that can't be read taken for "there are no admins".
 func TestAdminsThatCantBeReadAreAnError(t *testing.T) {
 	k, _, _ := fake(t, cluster{Objects: map[string]stored{kindAdmins: {kindAdmins, 1, map[string]string{"abc": "yes"}}}})

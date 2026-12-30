@@ -273,7 +273,7 @@ func write(k kube.Cluster, w Write) error {
 		}
 		return err
 	}
-	meta := map[string]any{"name": w.Name, "labels": map[string]string{label: w.Kind}}
+	meta := map[string]any{"name": w.Name, "labels": map[string]string{label: w.Kind, kube.BackupLabel: "true"}}
 	change := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": w.Fields}
 	args := []string{"create", "-f", "-"}
 	if w.version != "" {
@@ -284,7 +284,8 @@ func write(k kube.Cluster, w Write) error {
 		for _, name := range w.Null {
 			data[name] = nil
 		}
-		change = map[string]any{"metadata": map[string]any{"resourceVersion": w.version}, "data": data}
+		// Only the one label: a merge leaves the label of the kind, and anything else somebody else put on, alone.
+		change = map[string]any{"metadata": map[string]any{"resourceVersion": w.version, "labels": map[string]string{kube.BackupLabel: "true"}}, "data": data}
 		// On stdin: an argument has a limit, and a team can have very many entries.
 		args = []string{"patch", "configmap", w.Name, "--type=merge", "--patch-file=/dev/stdin"}
 	}

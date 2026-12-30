@@ -69,10 +69,11 @@ metadata: {name: policy, namespace: ploceus-system}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: policy}
 subjects: [{kind: ServiceAccount, name: janitor, namespace: ploceus-system}]
 ---
-# Made without data, which is the default policy, so that an upgrade leaves what a global or cluster admin set.
+# Made without data, which is the default policy, so that an upgrade leaves what a global or cluster admin set. The label
+# is for a backup program of your own, which takes what a person filled and nothing makes again by itself.
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-policy, namespace: ploceus-system, annotations: {helm.sh/resource-policy: keep}}
+metadata: {name: ploceus-policy, namespace: ploceus-system, labels: {ploceus.dev/keep: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 # The server writes the policy for a global admin: by name, and it can't make one.
 apiVersion: rbac.authorization.k8s.io/v1

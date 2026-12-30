@@ -19,6 +19,7 @@ const (
 	KeepLabel        = "ploceus.dev/persistent"
 	ClosedLabel      = "ploceus.dev/closed" // whatever its value; the API server refuses to make or change anything there
 	Activity         = "ploceus-activity"
+	BackupLabel      = "ploceus.dev/keep" // what came of a person and nothing makes again by itself: a backup program of your own takes just those, and no code here reads it
 )
 
 // What ClosedLabel says of an environment that its owner or a team admin cleans up. Any other value is a cluster admin's.

@@ -606,6 +606,28 @@ func TestAnUpgradeKeepsWhatPeopleMade(t *testing.T) {
 	}
 }
 
+// Catches: a program of your own that backs up the cluster and misses the policy, the catalog or the volume of the
+// copies, or that takes the settings of the values, the audit log or the note of the pod of the copies with them.
+func TestWhatIsWorthKeepingIsLabelled(t *testing.T) {
+	labelled := func(all map[string]object) []string {
+		var got []string
+		for key, o := range all {
+			if at(o, "metadata", "labels", "ploceus.dev/keep") == "true" {
+				got = append(got, key)
+			}
+		}
+		return slices.Sorted(slices.Values(got))
+	}
+	// What a person filled, and the volume that holds their copies. Not the settings that the values give, not the audit
+	// log, not the note of the pod of the copies; and of an environment nothing is here at all.
+	want := []string{"ConfigMap ploceus-system/ploceus-catalog", "ConfigMap ploceus-system/ploceus-policy", "PersistentVolumeClaim ploceus-system/copies"}
+	for _, flags := range [][]string{nil, {"--set", "policy.sleepAfter=4h,storage.provisioner=hostpath"}, {"--set", "backup.copies=false"}} {
+		if got := labelled(render(t, flags...)); !slices.Equal(got, want) {
+			t.Errorf("%v: %v", flags, got)
+		}
+	}
+}
+
 // Catches: a pod of the copies that runs as root, writes to its image, listens, or takes another account; copies that
 // stay on after they are turned off; a volume that goes with the pod or the release; a note that an upgrade empties.
 func TestTheCopies(t *testing.T) {

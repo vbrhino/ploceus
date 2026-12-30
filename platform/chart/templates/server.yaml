@@ -245,10 +245,10 @@ kind: ConfigMap
 metadata: {name: ploceus-audit-15, namespace: ploceus-system, labels: {ploceus.dev/audit: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 # The repositories that the server lists: an admin writes a key per repository. No data here: installing again then
-# leaves them alone.
+# leaves them alone. The label is for a backup program of your own, as it is on the policy.
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: ploceus-catalog, namespace: ploceus-system, annotations: {helm.sh/resource-policy: keep}}
+metadata: {name: ploceus-catalog, namespace: ploceus-system, labels: {ploceus.dev/keep: "true"}, annotations: {helm.sh/resource-policy: keep}}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
