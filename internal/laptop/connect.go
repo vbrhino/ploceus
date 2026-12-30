@@ -263,6 +263,7 @@ type forwarder struct {
 
 type tunnel struct {
 	pod  string
+	args []string
 	stop context.CancelFunc
 	done chan struct{}
 }
@@ -290,6 +291,22 @@ func (f *forwarder) sync(ctx context.Context, all []endpoint) error {
 			}
 		}
 		now := f.on[e.name]
+		if now != nil { // it stays on its pod while that one is ready
+			if i := slices.IndexFunc(ready, func(p endpointPod) bool { return p.Metadata.Name == now.pod }); i > 0 {
+				ready[0] = ready[i]
+			}
+		}
+		var p endpointPod
+		var args []string
+		if len(ready) > 0 {
+			p = ready[0]
+			args = []string{"port-forward", "--address", "127.0.0.1", "pod/" + p.Metadata.Name}
+			for _, s := range e.Spec.Ports {
+				if local, inside := f.ports[portKey(e.name, s.Port)], p.target(s); local > 0 && inside > 0 {
+					args = append(args, fmt.Sprintf("%d:%d", local, inside))
+				}
+			}
+		}
 		if now != nil {
 			ended := false
 			select {
@@ -297,24 +314,14 @@ func (f *forwarder) sync(ctx context.Context, all []endpoint) error {
 				ended = true
 			default:
 			}
-			if !ended && slices.ContainsFunc(ready, func(p endpointPod) bool { return p.Metadata.Name == now.pod }) {
+			if !ended && slices.Equal(now.args, args) { // another pod, or other ports, and it is made anew
 				continue
 			}
 			now.stop()
 			<-now.done
 			delete(f.on, e.name)
 		}
-		if len(ready) == 0 {
-			continue
-		}
-		p := ready[0]
-		args := []string{"port-forward", "--address", "127.0.0.1", "pod/" + p.Metadata.Name}
-		for _, s := range e.Spec.Ports {
-			if local, inside := f.ports[portKey(e.name, s.Port)], p.target(s); local > 0 && inside > 0 {
-				args = append(args, fmt.Sprintf("%d:%d", local, inside))
-			}
-		}
-		if len(args) == 4 {
+		if len(args) <= 4 {
 			continue
 		}
 		child, stop := context.WithCancel(ctx)
@@ -322,7 +329,7 @@ func (f *forwarder) sync(ctx context.Context, all []endpoint) error {
 		run := exec.CommandContext(child, cmd.Path, cmd.Args[1:]...)
 		run.Env = cmd.Env
 		run.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // Ctrl-C reaches us first
-		t := &tunnel{pod: p.Metadata.Name, stop: stop, done: make(chan struct{})}
+		t := &tunnel{pod: p.Metadata.Name, args: args, stop: stop, done: make(chan struct{})}
 		wait, err := startReaped(run)
 		if err != nil {
 			stop()
@@ -499,14 +506,18 @@ func Connect(out io.Writer, ns string) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := interruptible()
+	// Also when the terminal closes: the file would go on saying that this process connects.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	if c := ReadConnection(ns); c.Alive() {
 		printPorts(out, c)
 		return fmt.Errorf("%s is already connected by process %d", ns, c.PID)
 	}
-	if err := wakeAll(k, out); err != nil {
+	// Not waited for: what wakes is forwarded once its pod is ready, and a wait would hold up the end of this process too.
+	if n, err := wake.Request(k, ""); err != nil {
 		return err
+	} else if n > 0 {
+		fmt.Fprintf(out, "waking %s: a service answers once it runs\n", ns)
 	}
 	c, closeAll, err := Open(k, ctx, out, nil)
 	if err != nil {

@@ -49,9 +49,6 @@ func Describe(routes []Route) string {
 		if r.Changes {
 			marks = append(marks, "changes")
 		}
-		if r.Laptop {
-			marks = append(marks, "laptop")
-		}
 		if r.Who != Approved {
 			marks = append(marks, map[Access]string{SignedIn: "signed in", Anybody: "anybody"}[r.Who])
 		}

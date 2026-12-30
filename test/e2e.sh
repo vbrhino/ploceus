@@ -27,7 +27,7 @@ people people     47 turn
 people flood       1 alone
 people backup     16 alone
 people teams      38 turn
-server operate    53 turn
+server operate    52 turn
 rights rights     20 turn
 rights leaving    12 turn
 server giving     3  turn
@@ -2150,7 +2150,6 @@ Y
   sleep 1 # the time of use counts in seconds: the same one again changes nothing, and so isn't refused
   is "the server says that a record that can't be changed keeps an environment, and extend ends that" \
     "$stuck|$(post '{"action":"extend"}') $(kubectl -n "$ns" get cm ploceus-activity -o jsonpath='{.immutable}')$(got "$base/api/environments" | jq -r ".[]|select(.name==\"$ns\").cantExpire")" "its record of use can't be changed|200 null"
-  is "what needs a laptop says so" "$(post '{"action":"connect"}')$(post '{"action":"disconnect"}')" 409409
 
   audited() { $P audit -n "$ns" --since 1h; }
   post '{"action":"restart","workload":"not-there"}' >/dev/null

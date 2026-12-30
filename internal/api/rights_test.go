@@ -209,10 +209,9 @@ func bodyOf(r Route) string {
 
 // Catches: a wrong right on a row or in the table, or a cell that nobody thought of.
 func TestEveryRightOfEveryRole(t *testing.T) {
-	// In the order of roles. 503: allowed to change, and stopped for want of a log; 409: only on a laptop.
+	// In the order of roles. 503: allowed to change, and stopped for want of a log.
 	const (
 		approved = "200 200 200 200 200 200 200 200 403"
-		laptop   = "409 409 409 409 409 409 409 409 403"
 		see      = "404 200 200 200 404 200 404 200 403"
 		change   = "404 403 503 503 404 503 404 503 403"
 		own      = "404 403 403 503 404 503 404 503 403"
@@ -227,7 +226,6 @@ func TestEveryRightOfEveryRole(t *testing.T) {
 	const one, ns = "/api/environments/{ns}", "POST /api/environments/{ns} "
 	table := map[string]string{
 		"GET /api/catalog": approved, "GET /api/catalog/organisations": approved, "GET /api/teams": approved, "GET /api/environments": approved, "GET /api/jobs": approved,
-		ns + "connect": laptop, ns + "disconnect": laptop,
 		"GET /api/jobs/{id}": see, "GET " + one: see, "GET " + one + "/logs/{name}": see, "GET " + one + "/yaml/{kind}/{name}": see,
 		"GET " + one + "/deploylog/{repo}": see,
 		ns + "create":                      "403 503 503 503 403 503 403 503 403",
@@ -341,9 +339,6 @@ func TestARowWithoutARightIsRefused(t *testing.T) {
 			}
 			if r.Action == "create" && s.Laptop != nil {
 				body = `{"action":"create","owner":"olga"}`
-			}
-			if s.Laptop == nil && r.Laptop {
-				continue // what needs a laptop is answered before anything is asked
 			}
 			res := httptest.NewRecorder()
 			req := httptest.NewRequest(r.Method, address(r), strings.NewReader(body))

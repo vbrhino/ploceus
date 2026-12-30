@@ -28,8 +28,8 @@ input::placeholder{color:var(--soft)}
 #nshead .choice{display:block;position:relative;padding-right:34px;line-height:36px;text-align:left;text-overflow:ellipsis;font-weight:600;max-width:min(340px,100%);overflow:hidden}
 #nshead .choice::after{position:absolute;right:15px;top:50%;margin-top:-4px}
 #here{display:flex;align-items:center;gap:10px;min-width:0;color:var(--soft)}#here a{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;outline-offset:-2px}
-#here:empty,#nshead:empty,#actions:empty,#who:empty{display:none}
-#actions{display:flex;flex:none;margin-left:auto}#who{flex:none;margin-left:auto}#actions:not(:empty)~#who{margin-left:0}
+#here:empty,#nshead:empty,#actions:empty,#connecting:empty,#who:empty{display:none}
+#actions{display:flex;flex:none;margin-left:auto}#connecting{display:flex;flex:none;margin-left:auto}#who{flex:none;margin-left:auto}#actions:not(:empty)~#connecting,#actions:not(:empty)~#who,#connecting:not(:empty)~#who{margin-left:0}
 #person .name{max-width:160px;overflow:hidden;text-overflow:ellipsis}#person .count{color:var(--soft);font-weight:600}
 #stale{grid-area:2/1;padding:6px 24px;color:var(--bad);font-size:13px;overflow-wrap:anywhere;background:var(--raised);border-bottom:1px solid var(--line)}
 /* "Can't expire", and its reason, which hangs under the tag with no gap for the pointer to fall in */
@@ -41,6 +41,13 @@ input::placeholder{color:var(--soft)}
 @media(min-width:481px) and (max-width:600px){#person .name{max-width:clamp(90px,100vw - 380px,160px)}}
 @media(min-width:601px){#nshead:has(.tag){min-width:201px}}
 @media(min-width:601px) and (max-width:720px){#bar:has(.tag) .logo span{display:none}#person .name{max-width:clamp(90px,100vw - 485px,160px)}}
+/* the server's bar has "Connect" beside the name: under 600px it is a line of the menu at the name, and up to 860px the
+   rest makes room for it */
+#menu .narrow{display:none}
+@media(max-width:599px){.server #connecting{display:none}.server #actions:empty~#who{margin-left:auto}.server #menu .narrow{display:flex}}
+@media(min-width:600px){#menu .notice+.narrow+*{position:relative;margin-top:9px}#menu .notice+.narrow+*::before{content:"";position:absolute;left:0;right:0;top:-5px;border-top:1px solid var(--line)}}
+@media(min-width:600px) and (max-width:860px){.server #bar{gap:8px;padding-left:12px;padding-right:12px}.server #bar:has(.tag) .logo span{display:none}.server #person .name{max-width:clamp(60px,100vw - 540px,160px)}}
+@media(min-width:601px) and (max-width:720px){.server #bar:has(.tag){gap:6px}.server #bar:has(.tag) :is(#workspace,#connect,#person){padding:0 10px}}
 .menuwrap{position:relative}#menu p:not(.notice){max-width:200px;margin:4px 0 0;padding:8px 12px 4px;border-top:1px solid var(--line);font-size:12px}#menu p:first-child{margin:0;border-top:0}
 #menu{position:absolute;right:0;top:calc(100% + 6px);z-index:5;display:grid;min-width:210px;max-width:min(360px,calc(100vw - 32px));max-height:calc(100vh - 140px);overflow:auto;padding:6px;background:var(--raised);border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 30px rgba(0,0,0,.5)}#menu button{border:0;justify-content:flex-start}
 #menu a{display:flex;align-items:center;min-height:38px;padding:0 15px;border-radius:19px;font-weight:550;color:var(--text);text-decoration:none;white-space:nowrap}#menu a:hover{background:var(--hover)}
@@ -99,7 +106,7 @@ input::placeholder{color:var(--soft)}
 #app{grid-area:3/1;min-width:0;min-height:0}
 #scrim{grid-area:3/1;z-index:3;background:rgba(8,6,3,.6);opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s}.panel #scrim{opacity:1;visibility:visible}
 #drawer{grid-area:3/1;z-index:4;justify-self:end;width:min(600px,100%);min-height:0;overflow:auto;overscroll-behavior:contain;padding:22px 24px 40px;background:var(--ground);border-left:1px solid var(--line);outline:0;transform:translateX(100%);visibility:hidden;transition:transform .22s ease-out,visibility .22s}
-.panel #drawer{transform:none;visibility:visible;transition:transform .22s ease-out}#drawer .top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}#drawer .search+p{margin-top:12px}#drawer .orgs{margin:12px 0}#drawer :is(p,pre,.ports,.switch)+h2{margin-top:24px}
+.panel #drawer{transform:none;visibility:visible;transition:transform .22s ease-out}#drawer .top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}#drawer .search+p{margin-top:12px}#drawer .orgs{margin:12px 0}#drawer :is(p,pre)+h2{margin-top:24px}
 .round{width:38px;padding:0;flex:none;align-self:flex-start}
 .list{display:grid;gap:8px;margin-top:14px}
 .item b{unicode-bidi:isolate}
@@ -155,11 +162,14 @@ dialog label{display:grid;gap:6px;color:var(--soft)}dialog label.check{display:f
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 #trouble{display:grid;gap:12px;padding:14px 22px;background:var(--raised);border:1px solid var(--bad);border-radius:14px}#trouble .line{display:flex;flex-wrap:wrap;align-items:center;gap:10px 20px}#trouble .line div{flex:1 1 260px;min-width:0}#trouble b,#trouble span{display:block;overflow-wrap:anywhere}
 #wake,#ending{display:flex;flex-wrap:wrap;align-items:center;gap:10px 20px;padding:14px 22px;background:var(--sel);border:1px solid var(--accent);border-radius:14px}#wake div,#ending div{flex:1 1 260px;min-width:0}#wake b,#wake span,#ending b,#ending span{display:block;overflow-wrap:anywhere}
-#ending{background:var(--raised);border-color:var(--bad)}#ending p{flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:var(--soft)}#ending p button{min-height:30px;padding:4px 12px;font-size:13px;white-space:normal}
-.switch{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding:16px 18px;background:var(--raised);border:1px solid var(--line);border-radius:14px}.switch div{flex:1 1 260px;min-width:0}.switch b,.switch span{display:block;overflow-wrap:anywhere}
-.ports{margin:12px 0 0;border:1px solid var(--line);border-radius:14px;overflow:hidden}.ports div{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;padding:8px 10px 8px 18px}.ports div+div{border-top:1px solid var(--line)}.ports dt{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}.ports dd{display:flex;align-items:center;gap:12px;margin:0}.ports code{font:13px var(--mono);color:var(--accent)}.ports button{min-height:30px;padding:0 12px;font-size:13px}
+#ending{background:var(--raised);border-color:var(--bad)}
+/* the panel "Connect": its tabs, the steps to set up, and a command with what it does */
+#drawer .tabs{padding:0;margin-bottom:18px}.setup{padding-bottom:18px;margin-bottom:18px;border-bottom:1px solid var(--line)}
+.cmd{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;justify-items:start;margin-top:18px}.cmd>pre{justify-self:stretch}.cmd .want{justify-self:stretch;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.cmd h3{font-size:15px;font-weight:600}.cmd .want button{min-height:30px;padding:0 12px;font-size:13px;flex:none}
+#connectpane .check{display:flex;align-items:center;gap:10px;margin-top:14px}#drawer [role=status]{margin:14px 0 0}
 .times{border-collapse:collapse;font:13px var(--mono)}.times th,.times td{padding:4px 14px 4px 0;text-align:right;font-weight:400}.times th:first-child{text-align:left}.times thead th{color:var(--soft)}.times tfoot{border-top:1px solid var(--line)}
 .values{display:grid;gap:16px}.values label span:empty{display:none}.values .why{margin:0}.values .foot{display:flex;justify-content:flex-end;gap:10px}.values ul{margin:8px 0;padding-left:20px}
 /* a phone: less room between and in what stands in the bar; on the narrowest ones the choice and the name give more */
-@media(max-width:480px){#menu.choices .row{column-gap:6px;padding-left:8px;padding-right:8px}#bar{gap:8px;padding:10px 8px}#nshead .choice,#workspace,#person{padding:0 8px;gap:4px;font-size:13px}.logo img{width:26px;height:26px}#nshead{min-width:80px}#nshead .choice{padding-right:24px}#nshead .choice::after{right:9px}#person .name{max-width:90px}#stale{padding:6px 8px}}
+@media(max-width:480px){#menu.choices .row{column-gap:6px;padding-left:8px;padding-right:8px}#bar{gap:8px;padding:10px 8px}#nshead .choice,#workspace,#connect,#person{padding:0 8px;gap:4px;font-size:13px}.logo img{width:26px;height:26px}#nshead{min-width:80px}#nshead .choice{padding-right:24px}#nshead .choice::after{right:9px}#person .name{max-width:90px}#stale{padding:6px 8px}}
 @media(max-width:380px){#nshead{min-width:60px}#person .name{max-width:50px}}

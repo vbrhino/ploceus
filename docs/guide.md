@@ -409,6 +409,8 @@ No pod of an environment or of [shared infra](#shared-infra) has `NET_RAW`, the 
 
 ## Work on your own machine
 
+What happens on your own machine starts with a command. The button "Connect" in the bar of the page shows the commands for the environment on screen, with "Copy": "My machine", "AI agent" and "IDE". The page starts nothing on your machine. On the server its "Set up" comes first: the program, and `ploceus login <address of the page>`.
+
 | Goal | Command |
 |---|---|
 | Deploy the last commit | `ploceus push -n demo` |
@@ -420,6 +422,8 @@ No pod of an environment or of [shared infra](#shared-infra) has `NET_RAW`, the 
 | The variables in a file, for an IDE | `ploceus run demo-api -n demo --env-file .env` |
 | In place of the one in the cluster, started by an IDE | `ploceus run demo-api --replace -n demo --env-file .env` |
 | Why something in it doesn't run | `ploceus explain -n demo`: the causes in order, what to do about each, and the telling lines of the log. `--json` gives the same to a script, and a name shows one workload and the infra it needs |
+
+`connect` prints every service with its address, and each one that comes or gets another port while it goes on; sleeping services are woken and answer once they run, Ctrl-C ends it. When the environment is connected already it says so, with the addresses.
 
 `run` translates addresses in the variables and in the Spring configuration of the repository to `localhost`. On Java 18 and later, services are also found by their own name.
 
@@ -464,7 +468,7 @@ Without `--ref`, `deploy` sends the files as they are. With it, what isn't commi
 
 Leave out the command and name a file:
 
-1. `ploceus run demo-api --replace -n demo --env-file .env`, with `--port 8080:9090` when your program listens on another port. End `ploceus connect` and disconnect in the UI first.
+1. `ploceus run demo-api --replace -n demo --env-file .env`, with `--port 8080:9090` when your program listens on another port. End `ploceus connect` first.
 2. Wait for `start demo-api now`. The service has stopped in the cluster then, and the file is written.
 3. Start or debug the program in your IDE, with the variables of that file. Restart it as often as you like. Requests for the service fail until it listens on `127.0.0.1`.
 
@@ -668,7 +672,7 @@ kubectl -n demo create rolebinding ploceus-server --clusterrole=ploceus-server-e
 
 The choice of the environment in the bar lists your own: those that are yours and those [shared](#environments-of-a-person-and-a-team) with you. The environment on screen, when it is somebody else's, stands last, with "of" and its owner ("of nobody" without one); its dot says how it is. "New environment" stands above the list and, under it, "All environments", only while there are environments that the list doesn't have. Who is an admin of the team of an environment, or a global admin, may change everything there, so for them their own are those with their name, or shared with them; the name of an owner is only shown, and gives no right. On your own machine every environment is in the list.
 
-The page opens with the environment that was last on screen when it is yours, else the first of yours. With none it says "You have no environment yet", with "New environment" and, when there are others, "All environments". The band of announced deletions names yours only, beside the one on screen. The address of any environment that you [may see](#who-may-do-what) opens it.
+The page opens with the environment that was last on screen when it is yours, else the first of yours. With none it says "You have no environment yet", with "New environment" and, when there are others, "All environments". The band above the page warns only when the environment on screen will be deleted; the others are marked in [the list](#the-list-of-environments-and-the-page-of-all-of-them). The address of any environment that you [may see](#who-may-do-what) opens it.
 
 "All environments", also "Environments" in the menu of [Admin](#global-admins), opens `#/environments`: everything that you may see, and no more. A member sees the environments of their teams, an admin of a team those of theirs, a global admin every one. A laptop has no such page.
 
@@ -739,7 +743,7 @@ ploceus people                             # who is on the list, and the days th
 
 Whoever signs in for the first time waits. Their page shows their name, since when they wait and, when there are [teams](#teams), a choice of the one they ask for, which the output of the server notes. It shows the names of the teams and nothing else of them, and the server answers them nothing else. "Sign out" is in the menu under their name in the bar, and nothing else. The page opens by itself once they are approved, without a new sign-in while their session lasts, which is 12 hours.
 
-**The menu at your name.** The bar ends in a button with your name. Its menu holds, from the top: a line for each thing that waits for you, "Admin" (for [admins](#global-admins)), "Local" and "Help", which slide out over the page, and "Sign out". The number of what waits stands in the button. Who still waits for approval has "Sign out" only. On your own machine the button is "Menu", with "Local" and "Help". A line stands for, in this order: who asks to be let in, for who may decide a request, to the page of People; what the server has to say of [its copies of the backup](#copies-by-themselves), for a [global admin](#global-admins), with no page to go to; an environment of their own that will be deleted, with the same date as the band above its page, to that environment; and a deploy of their own that failed, to its environment. Whether one is their own goes by the name the server shows there and gives no right: the page knows no key of a person. For who may decide, a menu without other lines says that who waits can't be read yet, once reading the list failed and as long as it was never read. The menu asks nothing of its own and keeps nothing, so it says only what the page read anyway. A deploy started from your own machine is not among the Jobs the page reads, so that line stays until a deploy goes from the page or the Job is gone, a week at most. The menu decides nothing itself, and the button is drawn in place, so a poll takes nothing away from the page.
+**The menu at your name.** The bar ends in a button with your name, after "Connect", which slides out over the page. The menu holds, from the top: a line for each thing that waits for you, "Admin" (for [admins](#global-admins)), "Connect" on a screen under 600 pixels, where the bar has no button for it, and "Sign out". The number of what waits stands in the button. Who still waits for approval has "Sign out" only, and no "Connect". On your own machine there is no name, and "Connect" is in the bar at every width. A line stands for, in this order: who asks to be let in, for who may decide a request, to the page of People; what the server has to say of [its copies of the backup](#copies-by-themselves), for a [global admin](#global-admins), with no page to go to; an environment of their own that will be deleted, with the same date as the band above its page, to that environment; and a deploy of their own that failed, to its environment. Whether one is their own goes by the name the server shows there and gives no right: the page knows no key of a person. For who may decide, a menu without other lines says that who waits can't be read yet, once reading the list failed and as long as it was never read. The menu asks nothing of its own and keeps nothing, so it says only what the page read anyway. The one sentence about the copies is the server's: the page asks for it at most once a minute, beside the list of who waits, and shows what comes back, empty when all is well. Where the server makes no copies, it says nothing. A deploy started from your own machine is not among the Jobs the page reads, so that line stays until a deploy goes from the page or the Job is gone, a week at most. The menu decides nothing itself, and the button is drawn in place, so a poll takes nothing away from the page.
 
 The page of [People](#global-admins), at `#/admin/people`, has "Waiting": everybody who waits, with the number of their account at the provider, and the buttons "Approve", "Refuse" and "Block". Below them stands "Everybody else". A name can be chosen to look like that of somebody else, so check the number. At GitHub the name links to the profile. Opened before the server has answered who waits, the page says "Reading the list...". When the list can't be read, the pages of People and of Teams say why, in the words "The list can't be read: <what the server said>. The page asks again by itself."; when an earlier answer did read it, what it brought stays on the page and the last sentence is "What stands here is from <age>", the age in the same words as the bar gives of what a poll drew.
 
@@ -1308,7 +1312,7 @@ Logs of a service without a pod say so at once: that it sleeps, or has no pod ye
 
 `wake` ends with how long each workload waited in the queue and then took to start; a deploy says the same once what it woke is ready. The tab Times of a workload in the UI keeps the last five wakes; these are exact to about three seconds, and one that was cut off has no total.
 
-`wake` gives up with an error after 15 minutes, and so do `connect`, `run` and a deploy while they wait for a wake. The cluster goes on: what is queued still starts when it can, and `ploceus status` says what it waits for. A deploy that gave up doesn't finish by itself: deploy again. `ploceus wake -n demo --no-wait` returns as soon as everything is queued.
+`wake` gives up with an error after 15 minutes, and so do `run` and a deploy while they wait for a wake. The cluster goes on: what is queued still starts when it can, and `ploceus status` says what it waits for. A deploy that gave up doesn't finish by itself: deploy again. `ploceus wake -n demo --no-wait` returns as soon as everything is queued.
 
 A StatefulSet that was just put to sleep wakes once its old pod has stopped, or after ten minutes in the queue.
 
@@ -1349,7 +1353,7 @@ kubectl label namespace demo ploceus.dev/closed-        # open
 |---|---|
 | making and changing anything, by the developer account, by what runs there and by a deploy Job | looking: services, their logs, YAML, how a deploy ended, a port-forward |
 | deploy, remove, sleep, wake and restart, on the page and through the API, which say that it is closed | deleting the environment, making it persistent, setting its times, calling off a deletion, sharing, stopping a deploy |
-| `ploceus deploy`, `sleep`, `wake`, `restart` and `run --replace`, with the refusal of the API server; `connect` and `run`, and "Connect" on the page, when something sleeps that isn't queued to wake | deleting single objects in it, with `kubectl` |
+| `ploceus deploy`, `sleep`, `wake`, `restart` and `run --replace`, with the refusal of the API server; `connect` and `run`, when something sleeps that isn't queued to wake | deleting single objects in it, with `kubectl` |
 | `ploceus env create` and `destroy`, which say that it is closed | the controllers of the cluster, External Secrets, the janitor, which sleeps and deletes as elsewhere, and the waker, which wakes what was queued before the closing, and cluster admins |
 
 - What runs keeps running, and a controller may still make a pod.
@@ -1624,7 +1628,14 @@ Objects of `ploceus-people` that another tool puts back, such as `kubectl apply`
 
 ## Coding agents
 
-`ploceus mcp` is an [MCP](https://modelcontextprotocol.io) server on stdio. Most agents take a configuration like this:
+`ploceus mcp` is an [MCP](https://modelcontextprotocol.io) server on stdio. For Claude Code, for every folder:
+
+```bash
+claude mcp add --scope user ploceus -- ploceus mcp
+claude mcp get ploceus   # is it connected?
+```
+
+Most other agents take a configuration like this, with the full path of the program:
 
 ```json
 {"mcpServers": {"ploceus": {"command": "/path/to/ploceus", "args": ["mcp"]}}}

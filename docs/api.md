@@ -2,7 +2,7 @@
 
 The web UI asks it: on your machine on `127.0.0.1` only, and at the server at its [address](guide.md#the-address-of-the-server), or through `ploceus ui --cluster` while that is closed; the code is [internal/api](../internal/api).
 A POST carries the header `X-Ploceus: 1` and a JSON body whose `action` picks the row; a field that the row does not list is refused.
-An error is its reason as plain text: 400 for a request that is refused, 403 without the header, for another host, for an environment that the server in the cluster may not look into, or for what the row's right doesn't give who asks, 404 for a job, a repository to deploy or, on the server, a person or an environment that is not there or that who asks may not see, or, for a global admin, a team that is not there, 409 for what is blocked or busy, or what the server can't do and somebody does on their own machine (marked `laptop`), 429 when too many requests of one person wait to be written down, so that nothing was done and asking again in a moment is the way, or when one person has 20 changes in progress, or when too many sign-ins or requests of one place came in, 501 when the server can't tell a command line where the cluster is, so that waiting doesn't help and its code stays good, 503 when too many sign in at once, or when the server in the cluster can't write its audit log, so that it changes nothing, or when it doesn't know the repositories of the [organisations](guide.md#repositories-of-organisations) yet, 504 when the cluster didn't answer a change in time, so that the change may have arrived, and 502 for everything else.
+An error is its reason as plain text: 400 for a request that is refused, 403 without the header, for another host, for an environment that the server in the cluster may not look into, or for what the row's right doesn't give who asks, 404 for a job, a repository to deploy or, on the server, a person or an environment that is not there or that who asks may not see, or, for a global admin, a team that is not there, 409 for what is blocked or busy, or what the server can't do and somebody does on their own machine, 429 when too many requests of one person wait to be written down, so that nothing was done and asking again in a moment is the way, or when one person has 20 changes in progress, or when too many sign-ins or requests of one place came in, 501 when the server can't tell a command line where the cluster is, so that waiting doesn't help and its code stays good, 503 when too many sign in at once, or when the server in the cluster can't write its audit log, so that it changes nothing, or when it doesn't know the repositories of the [organisations](guide.md#repositories-of-organisations) yet, 504 when the cluster didn't answer a change in time, so that the change may have arrived, and 502 for everything else.
 That last one is a failed cluster or tool, but also some mistakes of who asks, such as a malformed namespace when an environment or its logs are read.
 On the server, every change of a row marked `changes` is in the [audit log](guide.md#one-address-for-a-team).
 On the server, the marks of a row name who has the right that it takes, as [the table in the guide](guide.md#who-may-do-what) calls them: the first of its columns that has it, and `each` for whoever is approved, about what they may see. `may.go` in [internal/people](../internal/people) decides it. On your own machine, rows take none.
@@ -50,7 +50,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `GET /api/catalog` |  |  | list of [Item](#item) | each | Repositories that can be deployed |
 | `GET /api/catalog/organisations` |  |  | list of [Organisation](#organisation) | each | The organisations whose public repositories are in the catalog, and when they were read |
 | `GET /api/environments` |  |  | list of [Listed](#listed) | each | The environments that you may see |
-| `GET /api/environments/{ns}` |  | path `ns` | [Environment](#environment) | member | What runs in an environment, and whether it is on localhost |
+| `GET /api/environments/{ns}` |  | path `ns` | [Environment](#environment) | member | What runs in an environment |
 | `GET /api/environments/{ns}/logs/{name}` |  | path `ns`, `name` | [Output](#output) | member | Last log lines of a workload |
 | `GET /api/environments/{ns}/yaml/{kind}/{name}` |  | path `ns`, `kind`, `name` | [Output](#output) | member | YAML of a workload or a volume, never of a secret |
 | `GET /api/environments/{ns}/deploylog/{repo}` |  | path `ns`, `repo` | [Output](#output) | member | Output of the last deploy of a repository: that of this machine, on the server that of the Job of its last deploy, empty when that ran elsewhere |
@@ -62,8 +62,6 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `POST /api/environments/{ns}` | `sleep` | path `ns` | [Output](#output) | changes, shared with them | Stop everything; volumes stay |
 | `POST /api/environments/{ns}` | `wake` | path `ns`; body `repo` (may be left out) | [Output](#output) | changes, shared with them | Queue what sleeps to start |
 | `POST /api/environments/{ns}` | `restart` | path `ns`; body `workload` | [Output](#output) | changes, shared with them | Restart a workload |
-| `POST /api/environments/{ns}` | `connect` | path `ns` | empty object | changes, laptop, shared with them | Put every service on localhost |
-| `POST /api/environments/{ns}` | `disconnect` | path `ns` | empty object | changes, laptop, shared with them | Take its services off localhost again |
 | `POST /api/environments/{ns}` | `deploy` | path `ns`; body `repo`, `ref` (may be left out), `repository` (may be left out) | [Started](#started) | changes, shared with them | Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job |
 | `POST /api/environments/{ns}` | `destroy` | path `ns`; body `repo`, `confirm` | [Started](#started) | changes, shared with them | Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job |
 | `POST /api/environments/{ns}` | `cancel` | path `ns`; body `job`, `uid` (may be left out) | empty object | changes, shared with them | Stop a deploy or a removal that runs, after the step it is in, or one that waits |
@@ -329,7 +327,6 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `repos` | map of [Repo](#repo) |  |
 | `deploys` | map of [Deploy](#deploy) |  |
 | `times` | map of list of [Took](#took) | of the last deploys of every repo |
-| `local` | [Local](#local) | may be left out |
 
 ### Output
 
@@ -542,14 +539,6 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 |---|---|---|
 | `at` | string |  |
 | `steps` | list of [Step](#step) |  |
-
-### Local
-
-| Field | Type | |
-|---|---|---|
-| `on` | boolean |  |
-| `here` | boolean |  |
-| `ports` | map of integer |  |
 
 ### ClusterAmount
 

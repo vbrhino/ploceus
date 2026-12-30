@@ -41,6 +41,8 @@ const dayOf = (stamp, year = false) => { const d = new Date(stamp); return `${d.
 const momentOf = stamp => { const d = new Date(stamp); return `${dayOf(stamp)}, ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 state.jobs = [{ repo: "orders", ns: "sam-dev", kind: "deploy", running: false, failed: true, began: true, started: since(240) }];
 assert.equal(node("orders").status[1], "On a laptop"); // a deploy from elsewhere came after the failed one of this UI
+// Catches: a service that runs on a laptop no longer saying so in the environment.
+assert.equal(model.workloadStatus({ kind: "Deployment", laptop: "on laptop since then", wanted: 0, trouble: { state: "" } })[1], "On a laptop");
 state.jobs[0].started = since(1);
 assert.equal(node("orders").status[1], "Failed"); // a failed job hides behind an older success
 Object.assign(state.jobs[0], { began: false, started: since(240) });
@@ -211,47 +213,14 @@ model.route = () => ({ key: "Deployment/payments" });
 model.detail("sam-dev");
 assert(texts(box).join("|").includes("Restarted|6 times, last after exit code 1"), texts(box).join("|"));
 
-// Catches: the server's page offers what only a laptop can, or its Local panel breaks for want of what is on localhost.
 vm.runInContext(piece("const panelHead", "function emptyPage()"), model);
 Object.assign(model, { button: (text, _, onclick, props = {}) => ({ textContent: text, ...props, children: [] }), searchBox: () => element("div"), closePanel: () => {} });
 model.route = () => ({ key: "env/shop", ns: "sam-dev" });
-Object.assign(state, { cluster: true, noDeploys: true, view: { ...healthy, local: undefined } });
-const local = vm.runInContext("panels.local()", model).flatMap(texts).join("|");
-assert(local.includes("ploceus connect -n sam-dev") && !local.includes("|Connect|"), local);
-// Catches: a command block without the way to the credentials it needs (a sign-in for an environment of a person, a file
-// for one without), or a deploy offered to a global admin that the command refuses.
-const beforeCommands = { envs: state.envs, me: state.me };
-const commands = (team, admin) => { // no "person", as for who it is shared with
-  Object.assign(state, { envs: [{ name: "sam-dev", team }], me: { admin } });
-  const shown = vm.runInContext("panels.local()", model).flatMap(texts);
-  return [shown.filter(t => t.startsWith("ploceus ")).map(t => t.split(" ").slice(1, t.includes("env create") ? 3 : 2).join(" ")).join(), shown.join("|")];
-};
-assert.equal(commands("blue", false)[0], "login,deploy,connect,run,push");
-assert.equal(commands(undefined, false)[0], "env create,deploy,connect,run,push");
-assert.equal(commands(undefined, true)[0], "env create,deploy,connect,run,push");
-const [leftForAdmin, saidToAdmin] = commands("blue", true);
-assert.equal(leftForAdmin, "login,connect,run");
-assert(saidToAdmin.includes('"Workspace"'), saidToAdmin);
-// Catches: the command for credentials, run as shown, drops the times of an environment without a word about it.
-assert(commands(undefined, false)[1].includes("--delete-after"));
-Object.assign(state, beforeCommands);
+Object.assign(state, { cluster: true, noDeploys: true, view: healthy });
 const redrawn = () => { model.detail.shown = ""; model.detail("sam-dev"); return texts(box); };
 assert(!redrawn().includes("Remove"), texts(box).join("|"));
 Object.assign(state, { cluster: false, noDeploys: false, view: healthy });
 assert(redrawn().includes("Remove"), "the laptop keeps Remove"); // or the check above proves nothing
-// Catches: a laptop's panel without the way to deploy what isn't committed, now that the row of the page always names a branch.
-const ownMachine = vm.runInContext("panels.local()", model).flatMap(texts);
-assert(ownMachine.includes("Deploy what isn't committed") && ownMachine.includes("ploceus deploy <folder> -n sam-dev"), ownMachine.join("|"));
-// Catches: a button that connects to a closed environment in which something sleeps, which is refused; or none although
-// nothing there sleeps.
-const connectButton = (closed, asleep, queued) => {
-  Object.assign(state, { envs: [{ name: "sam-dev", closed }], view: { ...healthy, local: { on: false, ports: {} }, workloads: healthy.workloads.map(w => ({ ...w, asleep, queued })) } });
-  return vm.runInContext("panels.local()", model).flatMap(texts).includes("Connect");
-};
-const envsBefore = state.envs;
-assert.deepEqual([connectButton(false, true), connectButton(true, false), connectButton(true, true), connectButton(true, true, "waits for its turn")], [true, true, false, true]);
-Object.assign(state, { envs: envsBefore, view: healthy });
-
 // Catches: the catalog of the server not shown, an entry without its reason, or a button that deploys what the server
 // can't in the environment the panel was opened for, there or on the page of a repository that the catalog names.
 const listed = { name: "shop", description: "", needs: [], repository: "https://git.example/team/shop", branch: "main", blocker: "" };
@@ -345,8 +314,8 @@ assert.equal(openAt("sam-dev", "shop").said(), "feature/checkout", "the row fill
 store.data.clear(); // the tests below start from the catalog again
 // Catches: the deploy using route().ns at the click: the panel of a, then b on screen, and nothing goes to either.
 {
-  const page = vm.createContext({ state: { filter: "" }, workspace: { ns: "a" }, el: element, searchBox: () => element("div"), drawPage: () => {}, localStamp: () => "same", spot: {},
-    detail: Object.assign(() => {}, { shown: "" }), drawActions: () => {}, drawHead: () => {}, drawTrouble: () => {}, drawEnding: () => {}, drawWake: () => {}, drawTree: () => {}, redrawLocal: () => {},
+  const page = vm.createContext({ state: { filter: "" }, workspace: { ns: "a" }, el: element, searchBox: () => element("div"), drawPage: () => {}, spot: {},
+    detail: Object.assign(() => {}, { shown: "" }), drawActions: () => {}, drawHead: () => {}, drawTrouble: () => {}, drawEnding: () => {}, drawWake: () => {}, drawTree: () => {}, redrawConnect: () => {},
     drawWorkspace: () => {}, closePanel: () => closedBy.push("closed") });
   Object.assign(page, { $: id => page.spot[id] ||= Object.assign(element("div"), { dataset: {} }) });
   vm.runInContext(piece("/* Namespace page */", "function drawActions("), page);
@@ -789,7 +758,7 @@ state.items = [];
 // holds back what the server can do: make, keep and delete.
 let menu, asked = 0;
 const more = { setAttribute() {}, after: m => { menu = m; }, dataset: {} };
-Object.assign(model, { $: id => id === "menu" ? null : more, document: { addEventListener() {} }, setTimeout: () => 0, localStorage: { getItem: () => null }, guarded: f => f,
+Object.assign(model, { $: id => id === "menu" ? null : more, document: { addEventListener() {}, body: { classList: { toggle() {} } } }, setTimeout: () => 0, localStorage: { getItem: () => null }, guarded: f => f,
   api: async path => path === "place" ? { cluster: true, deploys: false } : [], refresh: async () => {}, poll: async () => {}, signedIn: async () => { asked++; return true; } });
 vm.runInContext(piece("const spell", "function ago(") + piece("const deployAway", "const last =") + piece("let menuButton", "/* Detail panel */") + piece("async function start()", "guarded(start)"), model);
 Object.assign(state, { envs: [{ name: "sam-dev", may: ["change", "own", "times"] }] });
@@ -953,12 +922,12 @@ let v = await visit("?code=c&state=s", { key: "k" });
 assert.deepEqual(v.steps, ["address /#/ns/a", "ask /api/session", "ask /api/me"]);
 assert.deepEqual([v.on, v.sent[0][2], v.sent[1][1], v.local.get("session"), v.tab.size], [true, '{"code":"c","state":"s","key":"k"}', "Bearer new", "new", 0]);
 assert(v.said().includes("bea"), v.said());
-assert.deepEqual(v.menu().children.map(e => e.textContent), ["Local", "Help", "Sign out"], "no Admin for who isn't one");
+assert.deepEqual(v.menu().children.map(e => e.textContent), ["Connect", "Sign out"], "no Admin for who isn't one");
 assert(!v.menu().children.some(e => e.className === "notice" || e.tag === "hr"), "nothing waits, so nothing that a line stands under");
 // Catches: signing out that leaves the session in the browser, or a page that stays as it was.
 v.page.$("actions").replaceChildren("Workspace");
 await v.menu().children.at(-1).onclick();
-assert.deepEqual([v.sent.at(-1)[0], v.local.size, v.page.state.signedOut, v.nodes.actions.children.length], ["/api/signout", 0, true, 0]);
+assert.deepEqual([v.sent.at(-1)[0], v.local.size, v.page.state.signedOut, v.nodes.actions.children.length, v.nodes.connecting.children.length], ["/api/signout", 0, true, 0, 0]);
 assert(v.said().includes("Sign in"), v.said());
 // Catches: a link that somebody else made signing this browser in as them.
 v = await visit("?code=theirs&state=s");
@@ -1039,7 +1008,7 @@ assert.equal(v.steps.filter(s => s.startsWith("address")).length, 1, v.steps.joi
 // What `ploceus login` asks, by app.js itself.
 const asking = hash => {
   const nodes = {}, went = [], sent = [], location = { hash, replace: url => went.push(url) };
-  const page = vm.createContext({ state: { cluster: true }, location, el: element, requests: async () => {}, drawTeams: () => {}, drawWho: () => {}, guarded: f => f, document: { querySelector: () => ({ hidden: false }) }, fail: () => {},
+  const page = vm.createContext({ redrawConnect: () => {}, state: { cluster: true }, location, el: element, requests: async () => {}, drawTeams: () => {}, drawWho: () => {}, guarded: f => f, document: { querySelector: () => ({ hidden: false }) }, fail: () => {},
     button: (text, _, onclick) => Object.assign(element("button", { textContent: text }), { onclick }),
     $: id => nodes[id] ||= Object.assign(element("div"), { dataset: {} }), history: { replaceState: (_, __, url) => sent.push("address " + url) },
     api: async (path, body) => { sent.push(path + (body ? " " + JSON.stringify(body) : "")); return path === "terminal" ? { code: "key.a b" } : []; },
@@ -1119,7 +1088,7 @@ const boot = async (search, key, answers = {}) => {
     constructor(...once) { super(...(once.length ? once : [at])); }
     static now() { return at; }
   };
-  Object.assign(v.page, { Date: clock, document: { hidden: false, addEventListener() {}, querySelector: () => v.nav }, $: id => id === "menu" ? null : Object.defineProperty(nodes(id), "childNodes", { get() { return this.children; }, configurable: true }),
+  Object.assign(v.page, { redrawConnect: () => {}, Date: clock, document: { hidden: false, addEventListener() {}, querySelector: () => v.nav, body: { classList: { toggle() {} } } }, $: id => id === "menu" ? null : Object.defineProperty(nodes(id), "childNodes", { get() { return this.children; }, configurable: true }),
     route: () => ({ page: "" }), last: () => undefined, requests: async () => { lists++; }, emptyPage: () => { drawn++; nodes("app").replaceChildren("the page of environments"); }, namespacePage() {}, history: { replaceState() {} }, window: {}, drawTree() {}, detail() {}, drawEnvironments() {}, drawTeams() {},
     setInterval: f => { tick = f; } });
   vm.runInContext(piece("function ago(", "function route(") + piece("let turn = 0", '$("scrim").onclick') + piece("window.onhashchange", "function noServer(") + app.slice(app.indexOf("function noServer(")), v.page);
@@ -1455,7 +1424,7 @@ for (const zone of ["UTC", "Pacific/Kiritimati", "America/Los_Angeles"]) {
   assert.deepEqual([v.on, v.sent.map(s => s[0]).join(), v.page.state.waiting], [true, "/api/me,/api/me,/api/me", false], zone);
   assert(seen[1].includes(`Waiting for approval|bea, you asked to be let in on ${momentOf("2026-01-02T03:04:05Z")}. An admin`) && seen[1].includes("bea"), `${zone}: ${seen[1]}`);
   v.menu(); // "Sign out" stands under the name
-  assert(v.said().includes("bea|Local|Help|Sign out") && !v.said().includes("Waiting for approval"), `${zone}: ${v.said()}`);
+  assert(v.said().includes("bea|Connect|Sign out") && !v.said().includes("Waiting for approval"), `${zone}: ${v.said()}`);
 }
 if (zoneWas === undefined) delete process.env.TZ; else process.env.TZ = zoneWas;
 // Catches: a page that waits for good after a lost connection or a gateway's error, though it says that it goes on.
@@ -1474,7 +1443,7 @@ v = await visit("", { session: "s", answer: { me: [200, { login: "bea", state: "
     blockedMenu = all(who).find(e => e.id === "menu").children.map(e => e.textContent);
     page.signedOut(""); next();
   } });
-// Catches: "Local" and "Help" for who isn't approved.
+// Catches: "Connect" for who isn't approved, in the menu at the name.
 assert.deepEqual(blockedMenu, ["Sign out"]);
 assert(toBlocked.includes("Not approved|You aren't approved for this installation; ask an admin."), toBlocked);
 // Catches: who is blocked on the page, so that their session is gone, and still sees that they wait, or a page that goes
@@ -1686,7 +1655,7 @@ const rights = vm.createContext({ ownName: () => "", state: {}, last: () => "a",
 vm.runInContext(piece("function valueForm(", "/* Small dialogs */") + piece("const later =", "function route(") + piece("const deployAway", "const last =") + piece("const isAdmin", "async function requests(") + piece("/* Model", "/* Namespace page */") +
   piece("function drawActions", "// An environment that the server may not") + piece("let tipOf = null", "function drawTree(") + piece("let menuButton", "async function showText") + piece("/* The catalog, and what it can go into", "/* Values that somebody else") +
   piece("const environmentBar", "function takeSignIn(") + piece("/* Admin pages", "/* `ploceus login`") +
-  "const panels = {" + piece("  workspace() {", "  local() {") + "};", rights);
+  "const panels = {" + piece("  workspace() {", "  connect() {") + "};", rights);
 const part_ = (name, repo, more) => ({ kind: "Deployment", name, repo, wanted: 1, ready: 1, trouble: { state: "", reason: "" }, ...more });
 const offers = async (cluster, may, closed, asleep = true) => {
   Object.assign(rights.state, { cluster, noDeploys: false, tab: "logs", items: [{ name: "shop", description: "", needs: [], blocker: "", teams: ["blue"] }],
@@ -1984,7 +1953,7 @@ assert.match(dialogs[1], /all keys of before end\. Volumes stay.*Services, netwo
     adminHere: () => false, whoMenu: () => [line], notices: () => [], works: () => true, opens: () => false, deployButton: () => null,
     document: { addEventListener: (what, at, opts) => heard.push({ what, at, once: !!opts?.once }) },
   });
-  vm.runInContext(piece("let menuButton", "/* Detail panel */") + piece("function drawWho(", "// The way out") +
+  vm.runInContext(piece("let menuButton", "/* Detail panel */") + piece("function drawConnecting(", "// The way out") +
     piece("function drawActions", "// What reports a problem") +
     piece("/* A choice the page makes itself", "// An environment that the server may not"), page);
   page.dot = kind => element("span", { className: "dot " + kind });
@@ -2529,7 +2498,7 @@ const adminPage = vm.createContext({
   api: async (path, body) => { posted.push([path, body && JSON.stringify(body)]); return body ? body.action === "block" ? { left: ["keys stay"], teams: ["team blue has no admin"] } : {} : path === "teams" ? teams_ : listed_(path); },
 });
 let nav_ = {};
-vm.runInContext(saying + piece("const panels = {", "  workspace() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let menuButton", "/* Detail panel */") + piece("function drawWho(", "function waitingPage(") + piece("const environmentBar", "function takeSignIn(") + piece("/* Admin pages", "/* `ploceus login`"), adminPage);
+vm.runInContext(saying + piece("const panels = {", "  workspace() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let menuButton", "/* Detail panel */") + piece("function drawConnecting(", "function waitingPage(") + piece("const environmentBar", "function takeSignIn(") + piece("/* Admin pages", "/* `ploceus login`"), adminPage);
 await adminPage.requests();
 let list_ = vm.runInContext("peoplePage()", adminPage);
 const inWho = () => { const all = e => [e, ...(e.children || []).flatMap(all)]; return all({ textContent: "", children: who }); };
@@ -2594,7 +2563,7 @@ nameButton().onclick();
 assert.deepEqual(waitLines(underTheNameThere()).map(e => [e.tag, e.href, e.textContent]), [
   ["a", "#/admin/people", "\u2068eve\u2069 asks to be let in"], ["a", "#/admin/people", "\u2068gus\u2069 asks to be let in"]],
   "the menu is a way to each of them");
-assert.deepEqual(underTheNameThere().children.slice(2).map(e => e.textContent), ["Admin", "Local", "Help", "Sign out"], "and then what else it has");
+assert.deepEqual(underTheNameThere().children.slice(2).map(e => e.textContent), ["Admin", "Connect", "Sign out"], "and then what else it has");
 assert(!underTheNameThere().children.some(e => e["aria-current"]), "a notice marks nothing");
 adminPage.closeMenu();
 // Catches: a 0 in the button, which el() would set as text.
@@ -2942,7 +2911,7 @@ const waitingFor = (me, answers) => {
       return path === "me" && !body ? { login: "ada", ...given } : given;
     },
   });
-  vm.runInContext(piece("const later =", "function route(") + piece("let errorTimer", "/* Signing in") + saying + piece("const panels = {", "  workspace() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let menuButton", "/* Detail panel */") + piece("function drawWho(", "function waitingPage(") + piece("/* Admin pages", "/* `ploceus login`"), page);
+  vm.runInContext(piece("const later =", "function route(") + piece("let errorTimer", "/* Signing in") + saying + piece("const panels = {", "  workspace() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let menuButton", "/* Detail panel */") + piece("function drawConnecting(", "function waitingPage(") + piece("/* Admin pages", "/* `ploceus login`"), page);
   const panel = () => vm.runInContext("peoplePage()", page);
   const teams = () => vm.runInContext("teamsPage()", page);
   return { page, nodes, sent, closed, panel, teams, all: () => app, said: () => panel().flatMap(texts).join("|"),
@@ -3002,7 +2971,7 @@ for (const [me, list, label, says] of [[{ admin: true }, [asker], "me, 2 notific
   [{ adminOf: ["blue"] }, [], "me", ""]]) {
   const answers = { me: { ...me, login: "me" }, people: () => { throw new Error("no answer"); } };
   wp = waitingFor(undefined, answers);
-  vm.runInContext(piece("async function approved(", "// The name at the right"), wp.page);
+  vm.runInContext(piece("async function approved(", "// \"Connect\" is for whoever"), wp.page);
   const all = e => [e, ...(e.children || []).flatMap(all)];
   const menu = () => {
     wp.page.closeMenu();
@@ -3243,7 +3212,7 @@ lead = waitingFor({ admin: true }, { "people/decided": [own(true)], me: () => { 
 await lead.page.requests();
 Object.assign(lead.page, { may: () => false, dialog: () => {} });
 await lead.page.decide(own(true), { action: "dismiss", login: "me", confirm: "me" });
-assert.deepEqual(underTheName(lead), ["Local", "Help", "Sign out"], "no Admin for who is none any more");
+assert.deepEqual(underTheName(lead), ["Connect", "Sign out"], "no Admin for who is none any more");
 // Catches: a global admin who takes themselves out told about "them", or losing the page that they keep.
 const both = { ...me_, admin: true };
 lead = waitingFor({ admin: true }, { "people/decided": [both], teams: leading(), me: { admin: true }, environments: [], post: { left: ["x"], could: ["other"], notClosed: ["kept"] } });
@@ -3255,7 +3224,7 @@ lead.page.dropDialog("blue", { key: meKey, name: "me" });
 assert.match(box_.said, /You are a global admin, so nothing of yours is cleaned up\./);
 await (await box_.submit())();
 assert.match(box_.said, /these of your own run on.*\|kept\|You could change these.*\|other/);
-assert.deepEqual(underTheName(lead), ["Admin", "Local", "Help", "Sign out"], "they keep the pages of Admin");
+assert.deepEqual(underTheName(lead), ["Admin", "Connect", "Sign out"], "they keep the pages of Admin");
 lead.page.adminPage(); // what the next poll draws
 assert(!lead.drawn().includes("Only for admins"), lead.drawn());
 // Catches: the answer about oneself, read in its dialog, left standing in the page as well.
@@ -3304,7 +3273,7 @@ const settingsPage = (answers = {}, me = { admin: true }, part = "settings") => 
   vm.runInContext(`Date.now = () => ${now}`, page); // the clock of the checks
   page.act = (ns, body) => page.api("environments/" + ns, body);
   vm.runInContext(piece("const later =", "function ago(") + piece("const ending =", "function drawEnding(") + piece("let errorTimer", "/* Signing in") + saying +
-    piece("const panels = {", "  workspace() {") + "};" + piece("// Who waits, for a global admin", "const moment =") + piece("let menuButton", "/* Detail panel */") + piece("function drawWho(", "function waitingPage(") +
+    piece("const panels = {", "  workspace() {") + "};" + piece("// Who waits, for a global admin", "const moment =") + piece("let menuButton", "/* Detail panel */") + piece("function drawConnecting(", "function waitingPage(") +
     piece("/* Admin pages", "/* `ploceus login`") + piece("/* Values that somebody", "/* Small dialogs */"), page);
   const all = e => !e || typeof e === "string" ? [] : [e, ...(e.children || []).flatMap(all)];
   const panel = async () => {
@@ -3793,7 +3762,7 @@ form = await sp.panel();
 // Catches: no way to the admin pages from the name, or one for who may not have them.
 const person = sp.nodes.who.children[0].children[0]; // #who is drawn by the list of who waits
 person.onclick();
-assert.deepEqual(sp.nodes.who.children[0].children[1].children.map(e => e.textContent), ["Admin", "Local", "Help", "Sign out"], "the menu under the name");
+assert.deepEqual(sp.nodes.who.children[0].children[1].children.map(e => e.textContent), ["Admin", "Connect", "Sign out"], "the menu under the name");
 assert.equal(sp.nodes.who.children[0].children[1].children[0].href, "#/admin");
 assert.equal(person["aria-expanded"], "true");
 assert.deepEqual(sp.nodes.pages.children.map(e => e.textContent), ["People", "Teams", "Environments", "Shared infra", "Settings", "Log"], "every page of a global admin, in their order");
@@ -3841,10 +3810,10 @@ sp = settingsPage({ teams: [teamNow], people: [], "people/decided": [] }, { admi
 await sp.page.requests();
 assert.match(sp.read(await sp.panel()), /Only for global admins/, "the settings of the server are for global admins only");
 assert.deepEqual(sp.nodes.pages.children.map(e => e.textContent), ["People", "Teams", "Environments", "Log"], "the pages of an admin of a team");
-assert.deepEqual(underTheName(sp), ["Admin", "Local", "Help", "Sign out"], "Admin for who leads a team");
+assert.deepEqual(underTheName(sp), ["Admin", "Connect", "Sign out"], "Admin for who leads a team");
 sp.page.state.me = {};
 await sp.page.requests(); // the right goes while the page stands
-assert.deepEqual(underTheName(sp), ["Local", "Help", "Sign out"], "no Admin for who is none at all");
+assert.deepEqual(underTheName(sp), ["Connect", "Sign out"], "no Admin for who is none at all");
 await sp.panel(); // what the next poll draws
 assert.deepEqual([sp.nodes.pages, sp.read(sp.nodes.app).includes("Teams")], [null, false], "and no page of Admin");
 // Catches: #/admin alone that goes to no page, or to one that who looks may not see.
@@ -3990,7 +3959,7 @@ const inTeams = (me, envs, limits = {}) => {
   const nodes = {}, opened = [], sent = [], went = [];
   const answers = { people: [], copies: { trouble: "" }, "people/decided": [{ key: "me", name: "me", number: "1", state: "approved", you: true, ...(me.admin && { admin: true }) }],
     teams: [{ name: "blue", members: [{ key: "me", name: "me", role: "admin" }], limits }, { name: "red", members: [] }], environments: envs, jobs: [] };
-  const page = vm.createContext({
+  const page = vm.createContext({ redrawConnect: () => {},
     state: { cluster: true, me, envs, jobs: [], polled: true }, rule: {}, setTimeout: () => 0, el: element, document: { title: "", activeElement: null, addEventListener() {},
       querySelector: () => beneath(nodes.app || {}).slice(1).find(e => e.className === "pages") || null }, history: { replaceState: (_, __, url) => { went.push(url); page.location.hash = url; } }, location: { hash: "" }, localStorage: { getItem: () => null, setItem() {} }, fail: () => {}, guarded: f => f,
     innerWidth: 800, innerHeight: 600, dot: kind => element("span", { className: "dot " + kind }), icon: name => element("svg", { name }), go: ns => went.push("go " + ns), newDialog: () => opened.push("new"),
@@ -4006,7 +3975,7 @@ const inTeams = (me, envs, limits = {}) => {
   });
   vm.runInContext(piece("const later =", "function route(") + piece("function route(", "const go =") + piece("const ending =", "/* The wake band") +
     piece("/* A choice the page makes itself", "// An environment that the server may not") + piece("let tipOf = null", "function drawTree(") +
-    piece("/* Model", "/* Namespace page */") + saying + piece("const environments =", "function formDialog(") + piece("const panels = {", "  workspace() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let menuButton", "/* Detail panel */") + piece("function drawWho(", "function waitingPage(") + piece("function signedOut(", "// Whether the page may go on") + piece("let turn = 0", '$("scrim").onclick') + piece("const environmentBar", "function takeSignIn(") + piece("/* Admin pages", "/* Routing and polling */"), page);
+    piece("/* Model", "/* Namespace page */") + saying + piece("const environments =", "function formDialog(") + piece("const panels = {", "  workspace() {") + "};" + piece("// Who waits, for a global admin", "function emptyPage()") + piece("let menuButton", "/* Detail panel */") + piece("function drawConnecting(", "function waitingPage(") + piece("function signedOut(", "// Whether the page may go on") + piece("let turn = 0", '$("scrim").onclick') + piece("const environmentBar", "function takeSignIn(") + piece("/* Admin pages", "/* Routing and polling */"), page);
   vm.runInContext(`Date.now = () => ${now}`, page); // the clock of the checks
   const panel = () => vm.runInContext("teamsPage()", page);
   const all = e => [e, ...e.children?.filter(c => c && typeof c === "object").flatMap(all) || []];
@@ -4679,7 +4648,7 @@ assert.deepEqual(slow.nodes.who?.children || [], []);
 // that asks to sign in.
 {
   const late = inTeams({ admin: true }, []);
-  vm.runInContext(piece("async function approved(", "// The name at the right") + piece("function waitingPage(", "const later ="), late.page);
+  vm.runInContext(piece("async function approved(", "// \"Connect\" is for whoever") + piece("function waitingPage(", "const later ="), late.page);
   let tell;
   late.answers.me = new Promise(yes => { tell = yes; });
   const asking = late.page.approved();
@@ -4801,7 +4770,7 @@ assert.deepEqual(linesOf(early_), []);
 const laptop = waitsFor({ login: "Ada.L" }, [ownEnv("mine")], [ownJob()]);
 laptop.page.state.cluster = false;
 await polled_(laptop);
-assert.deepEqual([laptop.sent, nameOf(laptop)], [["environments", "jobs"], ["Menu", ""]]);
+assert.deepEqual([laptop.sent, laptop.nodes.who?.children.length || 0, laptop.nodes.connecting.children.map(e => e.textContent)], [["environments", "jobs"], 0, ["Connect"]]);
 
 // Catches: a head or an empty environment drawn anew by every poll, as times change all the time, so that an open choice
 // of environments closes by itself.
@@ -4831,7 +4800,7 @@ assert(spot.nshead.children.length && spot.actions.children.length, "the whole e
 // Catches: a line of the menu without its panel, and the panel of who waits come back.
 const html = read("../internal/ui/static/index.html");
 const named = [...app.matchAll(/panelLine\("(\w+)"/g)].map(m => m[1]);
-assert.deepEqual(named, ["local", "help"]);
+assert.deepEqual(named, ["connect"]);
 assert.deepEqual(named.filter(n => typeof vm.runInContext("panels", model)[n] !== "function"), []);
 assert(!named.includes("waiting") && !/id="asking"/.test(html), "who waits is a page of Admin now, and opens no panel");
 // Catches: the window that the panel took the place of, left in the page or in the code that drew it.
@@ -4839,11 +4808,11 @@ assert(!/id="sheet"/.test(html) && !/\$\("sheet"\)/.test(app), "the deploy windo
 // Catches: a button in the bar beside the name for what its menu has, and the name somewhere else than at the end.
 const bar_ = html.slice(html.indexOf('<header id="bar">'), html.indexOf("</header>"));
 assert(!/data-panel|<nav|<button|id="bell"/.test(bar_), bar_);
-assert(bar_.indexOf('id="nshead"') < bar_.indexOf('id="actions"') && bar_.indexOf('id="actions"') < bar_.indexOf('id="who"'), "the choice, \"Workspace\", the name");
+assert.deepEqual(["nshead", "actions", "connecting", "who"].sort((a, b) => bar_.indexOf(`id="${a}"`) - bar_.indexOf(`id="${b}"`)), ["nshead", "actions", "connecting", "who"], "the choice, \"Workspace\", \"Connect\", the name");
 assert(!named.includes("settings") && !/id="setting"/.test(html), "the panel of settings is gone with its button");
 assert(/<div id="here"><\/div>/.test(html), "the bar has a place for where you are");
 // Catches: a name in the middle of a bar without "Workspace", such as that of an admin page, or away from it where it stands.
-assert(/#who\{[^}]*margin-left:auto\}/.test(read("../internal/ui/static/style.css")) && read("../internal/ui/static/style.css").includes("#actions:not(:empty)~#who{margin-left:0}"));
+assert(/#who\{[^}]*margin-left:auto\}/.test(read("../internal/ui/static/style.css")) && read("../internal/ui/static/style.css").includes("#actions:not(:empty)~#connecting,#actions:not(:empty)~#who,#connecting:not(:empty)~#who{margin-left:0}"));
 // Catches: an admin page with no height of its own to scroll in, or a menu of the pages that stands beside the contents
 // where there is no room for it.
 const css = read("../internal/ui/static/style.css");
@@ -4923,7 +4892,7 @@ assert.deepEqual([await make("dev", { owner: "sam" }), await make("x-sam-dev", {
 // The actions of an environment in the panel Workspace, by app.js itself: the panel, its windows, the poll and Escape.
 const workspaceOf = ({ cluster = true, envs, items = [], teams = [{ name: "blue", members: [{ key: "o", name: "olga" }, { key: "t", name: "tom" }] }], asleep = false } = {}) => {
   const sent = [], told = [], heard = [], nodes = {}, refused = {}, held = {}, answered = {}, views = {};
-  const page = vm.createContext({
+  const page = vm.createContext({ redrawConnect: () => {},
     state: { cluster, me: {}, items, envs, view: { repos: {}, workloads: [{ kind: "Deployment", name: "web", wanted: asleep ? 0 : 1, asleep }] } },
     known: () => [], el: element, icon: name => element("svg", { name }), dot: () => "", guarded: f => f, fail: e => e && told.push(e.message), setTimeout: () => 0, innerWidth: 800, innerHeight: 600,
     button: (textContent, _, onclick, props = {}) => Object.assign(element("button", { textContent, ...props }), { onclick }),
@@ -4954,7 +4923,7 @@ const workspaceOf = ({ cluster = true, envs, items = [], teams = [{ name: "blue"
   vm.runInContext(keeps + saying + piece("const guarded", "// Nothing of Admin") + piece("const later =", "function route(") + piece("const isAdmin", "async function requests(") + piece("/* Model", "/* Namespace page */") +
     piece("/* Namespace page */", "function drawActions(") + piece("/* The catalog, and what it can go into", "/* Small dialogs */") + piece("function dialog(", "function destroyDialog(") + piece("function deleteDialog(", "// From an answer") +
     piece("// From an answer about other environments", "// It names what is there now") + piece("// The window \"Share\"", "const rule") + piece("let menuButton", "/* Detail panel */") +
-    piece("/* A choice the page makes itself", "// An environment that the server may not") + piece("let opener", "  local() {") + "};" +
+    piece("/* A choice the page makes itself", "// An environment that the server may not") + piece("let opener", "  connect() {") + "};" +
     piece("let tipOf = null", "function cantExpireTag(") + piece('document.addEventListener("keydown"', "window.onhashchange"), page);
   // What is seen and pressed is the window while one is open, else the panel.
   const drawer = () => page.$("drawer"), dialog_ = () => page.$("dialog"), top = () => dialog_().open ? dialog_() : drawer(), all = () => beneath(top());
@@ -5168,7 +5137,7 @@ assert.equal(tookFocus.at(-1), ws_.drawer(), "the panel, when the button is gone
 // Catches: the button "Workspace" without the name that the band looks for, so that "Extend" leaves the focus nowhere.
 {
   const spots = {}, button_ = (textContent, _, onclick, props = {}) => Object.assign(element("button", { textContent, ...props }), { onclick });
-  const page = vm.createContext({ state: { envs: [{ name: "a", deleteAt: "2099-01-01T00:00:00Z" }] }, el: element, button: button_, guarded: f => f, act: async () => {}, refresh: async () => {},
+  const page = vm.createContext({ redrawConnect: () => {}, state: { envs: [{ name: "a", deleteAt: "2099-01-01T00:00:00Z" }] }, el: element, button: button_, guarded: f => f, act: async () => {}, refresh: async () => {},
     $: id => spots[id] ||= Object.assign(element("div"), { dataset: {} }), works: () => true, opens: () => false, may: () => true, shut: () => false, later: () => "", go: () => {}, openWorkspace: () => {}, document: { activeElement: null } });
   vm.runInContext(piece("const deployButton", "const last =") + piece("function drawActions", "/* The wake band"), page);
   page.drawActions("a");
@@ -5178,6 +5147,21 @@ assert.equal(tookFocus.at(-1), ws_.drawer(), "the panel, when the button is gone
   tookFocus.length = 0;
   await beneath(spots.ending).find(e => e.tag === "button" && e.textContent === "Extend").onclick();
   assert.deepEqual(tookFocus, [spots.workspace]);
+}
+
+// Catches: the band there for another environment that will be deleted, with a button to it, or gone for the one on screen.
+{
+  const spot_ = Object.assign(element("div"), { dataset: {} }), soon = "2099-01-01T00:00:00Z";
+  const page = vm.createContext({ state: { envs: [{ name: "a" }, { name: "other", deleteAt: soon }] }, el: element, guarded: f => f, mine: () => true, may: () => true, later: () => "then",
+    button: (textContent, _, onclick, props = {}) => element("button", { textContent, ...props }), $: () => spot_, document: { activeElement: null } });
+  vm.runInContext(piece("const ending =", "/* The wake band"), page);
+  page.drawEnding("a");
+  assert.deepEqual([spot_.hidden, spot_.children.length], [true, 0]);
+  page.state.envs = [{ name: "a", deleteAt: soon }, { name: "other", deleteAt: soon }];
+  page.drawEnding("a");
+  const said = beneath(spot_).map(e => e.textContent).filter(Boolean).join("|");
+  assert.deepEqual([spot_.hidden, said.includes("a will be deleted on then"), said.includes("other")], [false, true, false], said);
+  assert.deepEqual(beneath(spot_).filter(e => e.tag === "button").map(e => e.textContent), ["Extend"]);
 }
 
 // Catches: an answer that comes after its window was closed closing or filling another window, or a refusal that is lost
@@ -5323,6 +5307,7 @@ const barPage = ({ cluster = true, envs = [{ name: "a", may: ["change", "own"] }
     $: id => ["person", "menu", "workspace"].includes(id) ? Object.values(nodes).map(n => byId(n, id)).find(Boolean) || null
       : nodes[id] ||= Object.assign(make("div", { id }), { dataset: {}, showModal() {}, close() {} }),
     document: { activeElement: null, addEventListener: (what, on) => heard.push([what, on]), body: { classList: { toggle() {} } }, querySelectorAll: () => [] },
+    location: { origin: "https://ploceus.example" }, navigator: {}, getSelection: () => ({ selectAllChildren: e => { page.selected = e; } }),
     route: () => at, localStorage: { getItem: () => null, setItem() {} }, last: () => undefined, go() {}, newDialog() {},
     openDialog: ns => opened.push("open " + ns), sleepDialog: ns => opened.push("sleep settings of " + ns), openWorkspace() {},
     drawPage() {}, searchBox: () => element("div"), drawEnding() {}, drawWake() {}, drawTree() {}, detail: Object.assign(() => {}, { shown: "" }), drawWorkspace() {},
@@ -5331,15 +5316,17 @@ const barPage = ({ cluster = true, envs = [{ name: "a", may: ["change", "own"] }
     piece("const isAdmin", "async function requests(") + piece("/* Model", "/* Namespace page */") + piece("/* Namespace page */", "function drawActions(") +
     piece("function drawActions", "/* The ending band") + piece("let tipOf = null", "function drawTree(") +
     piece("/* A choice the page makes itself", "// An environment that the server may not") + piece("let menuButton", "/* Detail panel */") +
-    piece("function drawWho(", "function waitingPage(") + piece("const environmentBar", "function takeSignIn(") + piece("let opener", "// Who waits, for a global admin") +
+    piece("function drawConnecting(", "function waitingPage(") + piece("const environmentBar", "function takeSignIn(") + piece("let opener", "// Who waits, for a global admin") +
     piece('document.addEventListener("keydown"', "window.onhashchange"), page);
   const all = id => beneath(page.$(id));
   const person = () => page.$("person");
   const menu = () => { if (!page.$("menu")) person().onclick(); return page.$("menu"); };
   const lines = () => menu().children.map(e => e.textContent);
+  const menu_ = () => menu().children;
   const choose = text => menu().children.find(e => e.textContent === text).onclick();
   const escape = () => heard.filter(([what]) => what === "keydown").at(-1)[1]({ key: "Escape", preventDefault() {} });
-  return { page, opened, all, person, lines, choose, escape, says: id => texts(page.$(id)).join("|") };
+  const connecting = () => page.$("connecting").children[0];
+  return { page, opened, all, person, lines, menu_, choose, escape, connecting, says: id => texts(page.$(id)).join("|") };
 };
 
 // Catches: a problem that the environment has and nothing above its content says, one of them hiding another, and a band
@@ -5380,24 +5367,57 @@ bar.page.state.envs = [{ name: "a", may: ["own"] }];
 bar.page.drawTrouble("a");
 assert.deepEqual(tookFocus, [bar.page.$("workspace")], 'to "Workspace", as the button is gone');
 
-// Catches: a number or a line although nothing waits; a laptop without "Local" and "Help", or with "Sign out".
+// Catches: "Menu", "Local" or "Help" still in the bar or in the menu; no "Connect" on a laptop or on the server; "Connect"
+// for who waits for approval, in the bar or in the menu; a poll that draws it anew, so that it loses the focus.
 bar = barPage();
 bar.page.drawWho();
-assert.deepEqual([bar.person()["aria-label"], bar.person().children.map(e => e.textContent), bar.lines()], ["ada", ["ada"], ["Local", "Help", "Sign out"]]);
+assert.deepEqual([bar.person()["aria-label"], bar.person().children.map(e => e.textContent), bar.lines()], ["ada", ["ada"], ["Connect", "Sign out"]]);
+const barButton = button_ => [button_.textContent, button_.className || "", button_["data-panel"], button_["aria-controls"], button_["aria-expanded"]];
+assert.deepEqual(barButton(bar.connecting()), ["Connect", "", "connect", "drawer", "false"]);
+const standingButton = bar.connecting();
+bar.page.drawWho();
+assert.equal(bar.connecting(), standingButton);
 bar = barPage({ cluster: false });
 bar.page.drawWho();
-assert.deepEqual([bar.person()["aria-label"], bar.person().children.map(e => e.textContent), bar.lines()], ["Menu", ["Menu"], ["Local", "Help"]]);
+assert.deepEqual([bar.page.$("who").children.length, barButton(bar.connecting())], [0, ["Connect", "", "connect", "drawer", "false"]]);
+bar = barPage({ me: { login: "ada", state: "waiting" } });
+bar.page.drawWho();
+assert.deepEqual([bar.page.$("connecting").children.length, bar.lines()], [0, ["Sign out"]]);
+bar = barPage();
+bar.page.drawWho();
+bar.connecting().onclick();
+bar.page.state.me = { login: "ada", state: "waiting" }; // blocked while the panel stands
+bar.page.drawWho();
+assert.deepEqual([bar.page.$("connecting").children.length, bar.page.$("drawer").dataset.panel], [0, undefined]);
+// Catches: no "Connect" without an environment, on Admin or on Environments, where "Workspace" and the rest of the
+// environment are taken away.
+bar = barPage({ envs: [] });
+bar.page.drawWho();
+vm.runInContext("environmentBar(false)", bar.page);
+assert.deepEqual([bar.page.$("actions").children.length, bar.connecting()?.textContent], [0, "Connect"]);
 const onLaptop_ = await boot("", undefined, { place: [200, { cluster: false }], environments: [500, "no"], jobs: [200, []] });
-assert.equal(onLaptop_.v.nodes.who?.children.length, 1, "a laptop has its menu, also when the environments can't be read");
+assert.equal(onLaptop_.v.nodes.connecting?.children.length, 1, "also when the environments can't be read");
 
-// Catches: "Local" or "Help" opened from the menu, and the focus on nothing once it is closed, also after a poll drew the
-// name anew; the menu left standing over the panel; and a line that doesn't close what it opened.
-for (const [line, redrawn] of [["Local", false], ["Help", true]]) {
+// Catches: under 600 px on the server no way to "Connect", or two; on a laptop, which the style doesn't call "server", none;
+// and the name left in the middle where there is no "Workspace", as the hidden "Connect" still counts as filled.
+const narrowCss = read("../internal/ui/static/style.css");
+assert(narrowCss.includes("#menu .narrow{display:none}\n@media(max-width:599px){.server #connecting{display:none}.server #actions:empty~#who{margin-left:auto}.server #menu .narrow{display:flex}}"), "the two ways change places");
+assert.deepEqual([narrowCss.match(/#connecting\{display:none/g).length, narrowCss.match(/\.narrow\{display:/g).length], [1, 2], "no other rule hides or shows them");
+assert(/classList\.toggle\("server", !!state\.cluster\)/.test(app), "the page says to the style where it comes from");
+bar = barPage();
+bar.page.drawWho();
+assert.deepEqual(bar.menu_().filter(e => e.className === "narrow").map(e => [e.textContent, e["data-panel"]]), [["Connect", "connect"]]);
+
+// Catches: the focus on nothing once the panel is closed, opened by the button or by the line of the menu, also after a
+// poll drew the name anew; the menu left standing over the panel; a second click or the same line that doesn't close;
+// two panels at once, or the focus given back to what opened the one before.
+for (const [from, redrawn] of [["button", false], ["line", false], ["line", true]]) {
   bar = barPage();
   bar.page.drawWho();
   const before = bar.person();
-  bar.choose(line);
-  assert.deepEqual([bar.page.$("drawer").dataset.panel, bar.page.$("menu")], [line.toLowerCase(), null]);
+  tookFocus.length = 0;
+  if (from === "button") bar.connecting().onclick(); else bar.choose("Connect");
+  assert.deepEqual([bar.page.$("drawer").dataset.panel, bar.page.$("menu")], ["connect", null]);
   if (redrawn) {
     bar.page.state.envs = [{ name: "a", owner: "ada", deleteAt: "2099-01-01T00:00:00Z" }];
     bar.page.drawWho();
@@ -5405,17 +5425,236 @@ for (const [line, redrawn] of [["Local", false], ["Help", true]]) {
   }
   tookFocus.length = 0;
   bar.escape();
-  assert.deepEqual([bar.page.$("drawer").dataset.panel, tookFocus.at(-1)], [undefined, bar.person()], line);
-  bar.choose(line);
-  bar.choose(line);
-  assert.equal(bar.page.$("drawer").dataset.panel, undefined, "the same line again");
+  assert.deepEqual([bar.page.$("drawer").dataset.panel, tookFocus.at(-1)], [undefined, from === "button" ? bar.connecting() : bar.person()], from);
+  if (from === "button") { bar.connecting().onclick(); bar.connecting().onclick(); } else { bar.choose("Connect"); bar.choose("Connect"); }
+  assert.equal(bar.page.$("drawer").dataset.panel, undefined, "a second time closes");
 }
-// Catches: the panels on a page of Admin taking the name of the page for that of an environment.
-bar = barPage({ at: { page: "admin", ns: "people" } });
-for (const name of ["local", "help"]) {
-  const said = vm.runInContext(`panels.${name}()`, bar.page).flatMap(texts).join("|");
-  assert(said.includes("-n <namespace>") && !said.includes("-n people"), said);
+bar = barPage();
+bar.page.drawWho();
+const workspaceButton = element("button");
+bar.page.document.activeElement = workspaceButton;
+bar.page.$("drawer").dataset.panel = "workspace";
+bar.connecting().onclick();
+assert.equal(bar.page.$("drawer").dataset.panel, "connect");
+tookFocus.length = 0;
+bar.escape();
+assert.deepEqual(tookFocus, [bar.connecting()]);
+
+// The panel "Connect", by app.js itself.
+const connect = ({ cluster = true, admin = false, envs = [{ name: "a", team: "blue" }], at = { page: "ns", ns: "a" }, origin, workloads = [{ name: "a-api", kind: "Deployment", repo: "a" }] } = {}) => {
+  const bar = barPage({ cluster, envs, at, me: { login: "ada", admin } }), page = bar.page, later = [];
+  Object.assign(page.state, { viewOf: at.ns, view: { ...page.state.view, workloads } });
+  if (origin) page.location.origin = origin;
+  page.setTimeout = f => { later.push(f); };
+  page.drawWho();
+  bar.connecting().onclick();
+  const all = () => bar.all("drawer"), shown = e => !e || e === page.$("drawer") || !e.hidden && shown(e.parent);
+  const visible = () => all().filter(shown);
+  const tab = title => all().find(e => e.role === "tab" && e.textContent === title);
+  const open = title => tab(title).onclick();
+  const rows = () => visible().filter(e => e.className === "cmd").map(row => {
+    const at = tag => beneath(row).find(e => e.tag === tag);
+    return { title: at("h3").textContent.replace(/^\d\. /, ""), note: at("p").textContent, command: at("pre")?.textContent || "", pre: at("pre"), copy: at("button"), link: at("a")?.href };
+  });
+  const row = title => rows().find(r => r.title === title);
+  const commands = () => rows().map(r => r.command).filter(Boolean);
+  // Every command of the panel, tab by tab, each one once; "Set up" stands above all of them.
+  const every = () => ["My machine", "AI agent", "IDE"].flatMap((t, i) => { open(t); return commands().slice(i ? setup() : 0); });
+  const setup = () => visible().filter(e => e.className === "setup").flatMap(beneath).filter(e => e.tag === "pre").length;
+  const box = () => all().find(e => e.type === "checkbox");
+  const readOnly = on => { box().checked = on; box().onchange({ target: box() }); };
+  const said = () => visible().flatMap(e => e.textContent ? [e.textContent] : e.children.filter(c => typeof c === "string")).join("|");
+  return { bar, page, later, all, visible, tab, open, rows, row, commands, every, setup, box, readOnly, said };
+};
+const agentRow = ["claude mcp add --scope user ploceus -- ploceus mcp", JSON.stringify({ mcpServers: { ploceus: { command: "/path/to/ploceus", args: ["mcp"] } } }, null, 2)];
+const machine = ["ploceus status -n a", "ploceus connect -n a", "ploceus run a-api -n a -- <command>", "ploceus run a-api --replace -n a -- <command>", "ploceus deploy <folder> -n a", "ploceus push -n a"];
+const ide = ["ploceus run a-api -n a --env-file .env", "ploceus run a-api --replace -n a --env-file .env"];
+const whole = [...machine, ...agentRow, "Why doesn't a run?", ...ide];
+
+// Catches: a command twice, or one that "Local" or "Help" had and that is gone, on the server and on a laptop; a
+// sign-in or credentials on a laptop; "login" for an environment of the command line, or its credentials for another.
+for (const [how, login] of [[{}, "ploceus login https://ploceus.example"], [{ envs: [{ name: "a" }] }, "ploceus env create a --owner <who>"], [{ cluster: false }, ""]]) {
+  const c = connect(how), all = c.every();
+  assert.deepEqual(all, [...(login ? [login] : []), ...whole], JSON.stringify(how));
+  assert.equal(new Set(all).size, all.length, "each once");
+  assert.equal(c.setup(), login ? 1 : 0);
 }
+let c = connect();
+assert.deepEqual([c.all().find(e => e.tag === "h1").textContent, c.all().filter(e => e.role === "tab").map(e => e.textContent)], ["Connect", ["My machine", "AI agent", "IDE"]]);
+assert.deepEqual(c.rows().slice(0, 2).map(r => r.title), ["Get ploceus", "Sign in"]);
+assert(c.row("Get ploceus").note.includes("no release yet") && c.row("Get ploceus").link.endsWith("/CONTRIBUTING.md#build-and-test"), c.said());
+assert(c.row("Sign in").note.includes("Once in 12 hours"), c.said());
+// Catches: the command for credentials, run as shown, drops the times of an environment without a word about it.
+assert(connect({ envs: [{ name: "a" }] }).row("Credentials for this environment").note.includes("--delete-after"));
+
+// Catches: the page of a laptop starting something there: a button in the panel that is no tab, "Copy" or "Close".
+c = connect({ cluster: false });
+for (const t of ["My machine", "AI agent", "IDE"]) {
+  c.open(t);
+  const others = c.all().filter(e => e.tag === "button" && e.role !== "tab").map(e => e["aria-label"] === "Close" ? "Close" : e.textContent);
+  assert.deepEqual([...new Set(others)].sort(), ["Close", "Copy"], t);
+  assert.deepEqual(c.visible().filter(e => e.tag === "input").map(e => e.type), t === "AI agent" ? ["checkbox"] : [], t);
+}
+
+// Catches: a global admin told to deploy from their machine, or not told why they can't; no deploy for an environment of
+// the command line, whose commands get its own key.
+c = connect({ admin: true });
+assert.deepEqual(c.commands().filter(t => /^ploceus (deploy|push) /.test(t)), []);
+for (const title of ["Deploy a repository", "Send your last commit"]) assert(c.row(title).note.includes('"Workspace"') && !c.row(title).pre, title);
+c.open("AI agent");
+assert(c.said().includes("it can't deploy to an environment of a person"), c.said());
+c = connect({ admin: true, envs: [{ name: "a" }] });
+assert.equal(c.commands().filter(t => /^ploceus (deploy|push) /.test(t)).length, 2);
+c = connect();
+c.open("AI agent");
+assert(!c.said().includes("environment of a person") && c.said().includes("your rights") && c.said().includes("makes and deletes no environment"), c.said());
+
+// Catches: "ploceus login" with an address that it refuses, or none although it takes it.
+for (const [origin, takes] of [["https://ploceus.example", true], ["https://10.0.0.1:8443", true], ["http://ploceus.localhost:18088", true], ["http://127.0.0.1:18091", true],
+  ["http://localhost", true], ["http://10.0.0.1:8080", false], ["http://ploceus.example", false], ["http://localhost.example", false], ["http://[::1]:8080", false]]) {
+  const row = connect({ origin }).row("Sign in");
+  assert.deepEqual([row.command, row.note.includes("doesn't take")], [takes ? `ploceus login ${origin}` : "", !takes], origin);
+}
+
+// Catches: "Read only" missing in the command or in the JSON, or stoodRow "--", where Claude Code would take it for itself.
+c = connect();
+c.open("AI agent");
+assert.equal(c.box().checked, false);
+c.readOnly(true);
+assert.equal(c.row("Claude Code").command, "claude mcp add --scope user ploceus -- ploceus mcp --read-only");
+assert.deepEqual(JSON.parse(c.row("Another agent").command), { mcpServers: { ploceus: { command: "/path/to/ploceus", args: ["mcp", "--read-only"] } } });
+assert(c.row("Claude Code").note.includes("claude mcp get ploceus") && c.row("Another agent").note.includes("full path"), c.said());
+c.readOnly(false);
+assert.deepEqual(c.commands().slice(1, 3), agentRow);
+
+// Catches: "AI agent" or "Set up" empty without an environment.
+for (const how of [{ envs: [], at: { page: "" } }, { envs: [], at: { page: "admin", ns: "people" } }]) {
+  c = connect(how);
+  assert.deepEqual(c.commands(), ["ploceus login https://ploceus.example", "ploceus status -n <namespace>", "ploceus connect -n <namespace>", "ploceus run <workload> -n <namespace> -- <command>",
+    "ploceus run <workload> --replace -n <namespace> -- <command>", "ploceus deploy <folder> -n <namespace>", "ploceus push -n <namespace>"], how.at.page);
+  c.open("AI agent");
+  assert.deepEqual(c.commands().slice(1), [...agentRow, "Which environments are there?"]);
+}
+
+// Catches: "Copied" while the clipboard refused or isn't there, a copy of something else, or "Copy" not coming back.
+for (const clipboard of [{ writeText: async t => { c.copied = t; } }, { writeText: async () => { throw new Error("denied"); } }, undefined]) {
+  c = connect();
+  c.page.navigator.clipboard = clipboard;
+  const { copy, pre } = c.row("Services on localhost");
+  assert.equal(copy["aria-label"], "Copy: Services on localhost");
+  await copy.onclick();
+  const works = !!clipboard && c.copied === "ploceus connect -n a";
+  assert.deepEqual([copy.textContent, c.page.selected, c.said().includes("Copied")], works ? ["Copied", undefined, true] : ["Selected", pre, false]);
+  assert.equal(c.said().includes("the text is selected"), !works);
+  c.later.forEach(f => f());
+  assert.equal(copy.textContent, "Copy");
+}
+
+// Catches: arrows, Home or End that do nothing, a tab that isn't the one in the order of Tab, and a tab forgotten when the
+// panel is closed and opened again.
+c = connect();
+const chosenTab = () => c.all().filter(e => e.role === "tab" && e["aria-selected"] === "true" && e.tabIndex === 0).map(e => e.textContent).join();
+const key = k => c.all().find(e => e.role === "tablist").onkeydown({ key: k, preventDefault() {} });
+assert.equal(chosenTab(), "My machine");
+for (const [k, to] of [["ArrowRight", "AI agent"], ["End", "IDE"], ["ArrowRight", "My machine"], ["ArrowLeft", "IDE"], ["Home", "My machine"], ["x", "My machine"], ["End", "IDE"]]) {
+  tookFocus.length = 0;
+  key(k);
+  assert.equal(chosenTab(), to, k);
+  if (k !== "x") assert.deepEqual(tookFocus, [c.tab(to)], k);
+}
+c.bar.escape();
+c.bar.connecting().onclick();
+assert.equal(chosenTab(), "IDE");
+
+// Catches: a poll that changes the tab or the box, draws a command anew so that a selection goes, or takes the focus; a
+// poll that leaves the commands of another environment standing.
+c = connect();
+c.open("AI agent");
+c.readOnly(true);
+let stoodRow = c.row("Claude Code");
+tookFocus.length = 0;
+c.page.redrawConnect();
+assert.deepEqual([c.box().checked, c.tab("AI agent")["aria-selected"], c.row("Claude Code").pre === stoodRow.pre, c.row("Claude Code").copy === stoodRow.copy, tookFocus.length], [true, "true", true, true, 0]);
+c.open("My machine");
+stoodRow = c.row("Services on localhost");
+c.page.route = () => ({ page: "ns", ns: "b" });
+c.page.state.envs = [{ name: "b", team: "blue" }];
+c.page.state.viewOf = "b";
+c.page.redrawConnect();
+assert.deepEqual([c.row("Services on localhost").command, c.row("Services on localhost").pre === stoodRow.pre, tookFocus.length], ["ploceus connect -n b", true, 0]);
+// Of the command line by now: other steps, and who stood on a "Copy" stands on that one again.
+c.page.document.activeElement = c.row("Services on localhost").copy;
+c.page.state.envs = [{ name: "b" }];
+c.page.redrawConnect();
+assert(c.row("Credentials for this environment") && !c.row("Sign in"), c.said());
+assert.equal(tookFocus.length, 0, "a part that kept its commands takes no focus");
+// Catches: the focus dropped to the document when the "Copy" it stands on goes: its part takes it, which it can only so.
+c.page.state.envs = [{ name: "b", team: "blue" }];
+c.page.redrawConnect();
+c.page.document.activeElement = c.row("Sign in").copy;
+tookFocus.length = 0;
+c.page.state.envs = [{ name: "b" }];
+c.page.redrawConnect();
+assert.deepEqual([tookFocus.length, tookFocus[0]?.tabIndex, beneath(tookFocus[0]).some(e => e.textContent === "2. Credentials for this environment")], [1, -1, true]);
+// And the commands of a tab, where the one for a folder goes for who is a global admin by now.
+c = connect();
+c.page.document.activeElement = c.row("Send your last commit").copy;
+tookFocus.length = 0;
+c.page.state.me = { login: "ada", admin: true };
+c.page.redrawConnect();
+assert.deepEqual([tookFocus.length, tookFocus[0]?.tabIndex], [1, -1], c.said());
+c.page.document.activeElement = null;
+
+// Catches: an open panel that keeps the commands of the environment before, on the page of a terminal or of an
+// environment that the server may not look into.
+for (const here of ["terminal", "ns"]) {
+  let redrawn = 0;
+  const page = vm.createContext({ state: { cluster: true }, turn: 0, route: () => ({ page: here, ns: "b" }), requests: async () => {}, drawWho: () => {}, drawTeams: () => {},
+    api: async path => { if (path === "environments") return [{ name: "b" }]; if (path === "jobs") return []; throw Object.assign(new Error("no"), { status: 403 }); },
+    nsPath: ns => ns, environmentBar: () => {}, terminalQuestion: () => {}, closedPage: () => {}, fresh: () => {}, fail: e => { throw e; }, redrawConnect: () => redrawn++ });
+  vm.runInContext("let drawnPage;\n" + piece("async function refresh()", "drawnPage = at.page;") + "}", page);
+  await page.refresh();
+  assert.equal(redrawn, 1, here);
+}
+
+// Catches: a link to a heading that the guide or the guidelines don't have, and one that reaches back to this page.
+const anchors = text => [...text.matchAll(/^#+ (.+)$/gm)].map(m => m[1].toLowerCase().replace(/[^a-z0-9 -]/g, "").replace(/ /g, "-"));
+const repo = "https://github.com/vbrhino/ploceus/blob/main/";
+c = connect();
+for (const t of ["My machine", "AI agent", "IDE"]) {
+  c.open(t);
+  const guide = c.all().filter(e => e.tag === "a" && e.textContent === "Guide");
+  assert.equal(guide.length, 1);
+  const [file, heading] = guide[0].href.replace(repo, "").split("#");
+  assert.deepEqual([file, guide[0].target, guide[0].rel, anchors(read("../docs/guide.md")).filter(a => a === heading).length], ["docs/guide.md", "_blank", "noopener", 1], `${t}: ${heading}`);
+}
+assert(anchors(read("../CONTRIBUTING.md")).includes(c.row("Get ploceus").link.split("#")[1]), "how to build it");
+
+// Catches: a command that names a subcommand or a flag that ploceus doesn't have.
+const usage = read("../cmd/ploceus/main.go").match(/const usage = `([\s\S]*?)`/)[1].split("\n").slice(2);
+const blocks = usage.reduce((all, line) => (/^ {2}\S/.test(line) ? all.push(line.trim()) : all.push(all.pop() + " " + line.trim()), all), []);
+const flagsOf = text => text.match(/(?<![\w-])--?[a-z][a-z-]*/g) || [];
+let checked = 0;
+for (const how of [{}, { envs: [{ name: "a" }] }]) {
+  c = connect(how);
+  c.open("AI agent");
+  c.readOnly(true);
+  for (const command of [...c.every(), c.open("AI agent") || c.row("Claude Code").command]) {
+    const line = command.split("ploceus -- ").at(-1).split(" -- <")[0];
+    if (!line.startsWith("ploceus ")) continue;
+    const [, verb, second] = line.split(" "), name = verb === "env" ? `env ${second}` : verb;
+    const block = blocks.find(b => b.startsWith(name + " "));
+    assert(block, "no command " + name);
+    for (const flag of flagsOf(line)) assert(flagsOf(block).includes(flag), `${name} has no ${flag}`);
+    checked++;
+  }
+  c.readOnly(false);
+}
+assert(checked > 15, String(checked));
+
+// Catches: the panel on a page of Admin taking the name of the page for that of an environment.
+c = connect({ at: { page: "admin", ns: "people" } });
+assert(c.commands().every(t => !t.includes("-n people")) && c.commands().some(t => t.includes("-n <namespace>")), c.said());
 
 // Catches: "Can't expire" without its reason on focus or under the pointer, a reason that Escape or the pointer can't get
 // rid of, or that goes while the pointer is on it; an Escape that closes more than the reason; a click that opens nothing.
@@ -5433,9 +5672,9 @@ assert(!shows(), "not for the focus of a pointer");
 tag().matches = () => true;
 tag().onfocus();
 assert(shows(), "on focus");
-bar.page.$("drawer").dataset.panel = "help";
+bar.page.$("drawer").dataset.panel = "connect";
 bar.escape();
-assert.deepEqual([shows(), bar.page.$("drawer").dataset.panel], [false, "help"], "Escape closes the reason and nothing else");
+assert.deepEqual([shows(), bar.page.$("drawer").dataset.panel], [false, "connect"], "Escape closes the reason and nothing else");
 bar.escape();
 assert.equal(bar.page.$("drawer").dataset.panel, undefined, "and the next one what stands behind it");
 wrap().onmouseenter();

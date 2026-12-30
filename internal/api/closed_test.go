@@ -44,9 +44,6 @@ func TestAClosedEnvironmentTakesNoWork(t *testing.T) {
 			}
 		}
 		calls()
-		if r.Laptop {
-			continue
-		}
 		local := ask(machine, r.Method, address(r), bodyOf(r))
 		if closed := local.Code == http.StatusConflict && strings.Contains(local.Body.String(), said); closed != slices.Contains(needOpen, r.Action) {
 			t.Errorf("laptop %s: %d %s", r.Action, local.Code, local.Body)

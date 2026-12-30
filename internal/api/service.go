@@ -74,7 +74,6 @@ func (s *Service) Routes() []Route {
 	post := func(right people.Right, action, about string) Route {
 		return Route{Method: http.MethodPost, Path: environment, Action: action, About: about, Changes: true, Right: right}
 	}
-	onLaptop := func(r Route) Route { r.Laptop = true; return r }
 	needsOpen := func(r Route) Route { r.NeedsOpen = true; return r }
 	open := func(who Access, r Route) Route { r.Who = who; return r }
 	decision := func(right people.Right, action, about string) Route {
@@ -134,7 +133,7 @@ func (s *Service) Routes() []Route {
 		route(get(people.RightEach, "/api/catalog", "Repositories that can be deployed"), s.catalog),
 		route(get(people.RightEach, "/api/catalog/organisations", "The organisations whose public repositories are in the catalog, and when they were read"), s.organisations),
 		route(get(people.RightEach, "/api/environments", "The environments that you may see"), s.environments),
-		route(get(people.RightSee, environment, "What runs in an environment, and whether it is on localhost"), s.environment),
+		route(get(people.RightSee, environment, "What runs in an environment"), s.environment),
 		route(get(people.RightSee, environment+"/logs/{name}", "Last log lines of a workload"), s.logs),
 		route(get(people.RightSee, environment+"/yaml/{kind}/{name}", "YAML of a workload or a volume, never of a secret"), s.yaml),
 		route(get(people.RightSee, environment+"/deploylog/{repo}", "Output of the last deploy of a repository: that of this machine, on the server that of the Job of its last deploy, empty when that ran elsewhere"), s.deployLog),
@@ -146,8 +145,6 @@ func (s *Service) Routes() []Route {
 		route(needsOpen(post(people.RightChange, "sleep", "Stop everything; volumes stay")), s.sleep),
 		route(needsOpen(post(people.RightChange, "wake", "Queue what sleeps to start")), s.wake),
 		route(needsOpen(post(people.RightChange, "restart", "Restart a workload")), s.restart),
-		route(onLaptop(post(people.RightChange, "connect", "Put every service on localhost")), s.link(true)),
-		route(onLaptop(post(people.RightChange, "disconnect", "Take its services off localhost again")), s.link(false)),
 		route(needsOpen(post(people.RightChange, "deploy", "Deploy a repository; without ref the working copy, on the server the branch of the catalog. Answers with the job")), s.deploy),
 		route(needsOpen(post(people.RightChange, "destroy", "Remove a repository and the infra only it needed; confirm repeats its name. Answers with the job")), s.destroy),
 		route(post(people.RightChange, "cancel", "Stop a deploy or a removal that runs, after the step it is in, or one that waits"), s.cancel),
@@ -181,8 +178,6 @@ func (s *Service) Routes() []Route {
 				rows[i].log, rows[i].turnedAway, rows[i].running = log, &s.turnedAway, &s.running
 			}
 			switch {
-			case rows[i].Laptop:
-				rows[i].read = elsewhere(rows[i].Action)
 			case rows[i].Action == "add":
 				rows[i] = s.keyInTheLog(rows[i])
 			case rows[i].Action == "create": // its environment need not exist yet
@@ -326,12 +321,6 @@ type inCancel struct {
 type inJob struct {
 	ID   string `path:"id" json:"-"`
 	From int    `query:"from" json:"-"`
-}
-
-// Environment is an environment as the page shows it.
-type Environment struct {
-	view.Environment
-	Local *Local `json:"local,omitempty"` // left out without a laptop: it can't be connected there
 }
 
 // Output is what the command line would print.
@@ -522,20 +511,14 @@ func (s *Service) opens(ctx context.Context, d people.Directory, e *Listed, at w
 	return nil
 }
 
-func (s *Service) environment(ctx context.Context, in inEnvironment) (Environment, error) {
-	e, err := shared(ctx, s, "environment/"+in.NS, func(ctx context.Context) (view.Environment, error) {
+func (s *Service) environment(ctx context.Context, in inEnvironment) (view.Environment, error) {
+	return shared(ctx, s, "environment/"+in.NS, func(ctx context.Context) (view.Environment, error) {
 		k, err := s.developer(ctx, in.NS)
 		if err != nil {
 			return view.Environment{}, err
 		}
 		return view.Read(k)
 	})
-	answer := Environment{Environment: e}
-	if s.Laptop != nil && kube.EnvironmentName(in.NS) {
-		local := s.Laptop.Local(in.NS)
-		answer.Local = &local
-	}
-	return answer, err
 }
 
 func (s *Service) logs(ctx context.Context, in inLogs) (Output, error) {
@@ -657,15 +640,7 @@ func (s *Service) restart(_ context.Context, in inRestart) (Output, error) {
 	})
 }
 
-// link puts an environment on localhost for as long as the UI runs, or ends that. Services that sleep follow once awake.
-func (s *Service) link(on bool) func(context.Context, inEnvironment) (Empty, error) {
-	return func(_ context.Context, in inEnvironment) (Empty, error) { return Empty{}, s.Laptop.Connect(in.NS, on) }
-}
-
 func (s *Service) remove(_ context.Context, in inDelete) (Output, error) {
-	if s.Laptop != nil {
-		_ = s.Laptop.Connect(in.NS, false) // what this UI keeps on localhost; it refuses when it keeps nothing
-	}
 	return output(func(out io.Writer) error {
 		if s.Laptop != nil {
 			return lifetime.Delete(out, in.NS, true)

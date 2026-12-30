@@ -133,7 +133,7 @@ function signedOut(why) {
   closePanel();
   $("dialog").close();
   closeMenu();
-  for (const id of ["nshead", "who"]) $(id).replaceChildren();
+  for (const id of ["nshead", "connecting", "who"]) $(id).replaceChildren();
   state.whoStamp = ""; // the name is drawn again for whoever signs in next
   state.copies = ""; // what the server said of its copies is nobody else's to read
   delete $("nshead").dataset.stamp;
@@ -204,18 +204,35 @@ async function approved() {
   }
   return true;
 }
-// The name at the right of the bar: one button with the number of what waits for who looks, and their menu. On your own
-// machine nobody has a name, and the button is "Menu". It is drawn in place and takes the focus back, so that a poll takes
-// none away, and it decides nothing itself.
+// "Connect" is for whoever is approved, on every page. It is drawn once, so a poll takes no focus away. On the server a
+// narrow screen hides it, and the menu at the name has a line for it: the style alone decides.
+function drawConnecting() {
+  const slot = $("connecting");
+  if (state.cluster && (!state.me || state.me.state)) {
+    if ($("drawer").dataset.panel === "connect") closePanel();
+    slot.replaceChildren();
+    return;
+  }
+  if (slot.children.length) return;
+  // Focused by hand, as a click doesn't do that in every browser: the panel gives the focus back to it.
+  const at = button("Connect", "", () => { at.focus(); openPanel("connect"); },
+    { id: "connect", "data-panel": "connect", "aria-expanded": String($("drawer").dataset.panel === "connect"), "aria-controls": "drawer" });
+  slot.replaceChildren(at);
+}
+// What stands right of the environment in the bar: "Connect", and on the server the name of who is signed in, one button
+// with the number of what waits for them, and their menu. It is drawn in place and takes the focus back, so that a poll
+// takes none away, and it decides nothing itself.
 function drawWho() {
   // An answer that was still on its way brings no name back to the sign-in page; before "place" nobody knows where the page runs.
   if (state.signedOut || state.cluster === undefined) return;
-  const waits = state.cluster && !state.me?.state;
+  drawConnecting();
+  if (!state.cluster) return; // nobody has a name on your own machine
+  const waits = !state.me?.state;
   const list = waits ? notices() : [];
   // While the list of who waits was never read, nobody can say that nobody waits. An answer still on its way is no failure.
   const unreadYet = waits && !list.length && !!adminHere() && !state.requests && !!state.polled && !!state.unheard;
-  const name = state.cluster ? state.me?.login : "Menu";
-  const stamp = JSON.stringify([state.cluster, name, state.me?.state, !!adminHere(), unreadYet, list]);
+  const name = state.me?.login;
+  const stamp = JSON.stringify([name, state.me?.state, !!adminHere(), unreadYet, list]);
   if (state.whoStamp === stamp) return;
   state.whoStamp = stamp;
   const focused = $("who").contains?.(document.activeElement); // asked first: a line of the menu goes with the menu
@@ -232,24 +249,24 @@ const signOutButton = () => button("Sign out", "", guarded(async () => {
   localStorage.removeItem("session");
   signedOut("");
 }));
-// Local and Help slide out over the page. The line goes with the menu, so the button under it has the focus first: the
-// panel gives it back there when it closes.
-const panelLine = (name, title) => button(title, "", () => {
+// A panel slides out over the page. The line goes with the menu, so the button under it has the focus first: the panel
+// gives it back there when it closes.
+const panelLine = (name, title, props) => button(title, "", () => {
   const at = menuButton, again = $("drawer").dataset.panel === name;
   closeMenu();
   closePanel();
   at.focus();
   if (!again) openPanel(name);
-}, { "data-panel": name, "aria-expanded": String($("drawer").dataset.panel === name), "aria-controls": "drawer" });
-// What waits for who looks, the way to Admin, what the page says of your own machine and of itself, and the way out.
-// Who isn't approved yet has the way out only.
+}, { "data-panel": name, "aria-expanded": String($("drawer").dataset.panel === name), "aria-controls": "drawer", ...props });
+// What waits for who looks, the way to Admin, "Connect" where the bar has no room for it, and the way out. Who isn't
+// approved yet has the way out only.
 function whoMenu(list, unreadYet) {
   if (state.me?.state) return [signOutButton()];
   // A line of the server has no page to go to: it is text, so that it doesn't look clickable.
   return [...list.map(n => n.href ? el("a", { href: n.href, className: "notice", textContent: n.text, onclick: closeMenu }) : el("p", { className: "notice", textContent: n.text })),
     unreadYet && el("p", { textContent: "Who waits can't be read yet." }),
     adminHere() && el("a", { href: "#/admin", textContent: "Admin", onclick: closeMenu }),
-    panelLine("local", "Local"), panelLine("help", "Help"), state.cluster && signOutButton()];
+    panelLine("connect", "Connect", { className: "narrow" }), signOutButton()];
 }
 // Whether a name that the server gives is who looks here. The page knows no key of a person, so this decides only what
 // the menu of the name shows, never a right. A Job names who started it by their login; the name on an environment is that login as
@@ -440,7 +457,7 @@ function namespacePage(ns) {
   }
   drawActions(ns);
   drawHead(ns);
-  if ($("drawer").dataset.panel === "local" && localStamp() !== $("drawer").dataset.stamp) redrawLocal();
+  redrawConnect();
   // The panel is of the environment it was opened for: another one on the page closes it, with what was typed in it.
   if ($("drawer").dataset.panel !== "workspace") workspace = null;
   else if (workspace?.ns !== ns) {
@@ -484,21 +501,19 @@ function drawTrouble(ns) {
   if (focused) (band.querySelector("button") || $("workspace"))?.focus();
 }
 
-/* The ending band warns before an environment is deleted, also when that is not the one on screen. */
+/* The ending band warns before the environment on screen is deleted. */
 const ending = e => new Date(e.deleteAt) < new Date() ? "any moment now" : "on " + later(e.deleteAt, 0);
 function drawEnding(ns) {
-  const here = state.envs.find(e => e.name === ns && e.deleteAt), others = state.envs.filter(e => e.name !== ns && e.deleteAt && mine(e));
+  const here = state.envs.find(e => e.name === ns && e.deleteAt);
   const title = here && `${ns} will be deleted ${ending(here)}`, change = may(ns, "change");
   const text = here && `It has not been used for a long time. ${here.later ? "That date is later than the policy gives. " : ""}${here.volumes ? `Its ${here.volumes === 1 ? "volume" : here.volumes + " volumes"} and all data in ${here.volumes === 1 ? "it" : "them"} will be lost. ` : ""}${change ? "Extend to start its idle time again." : ""}`;
-  const band = $("ending"), stamp = JSON.stringify([title, text, change, others.map(e => [e.name, ending(e)])]);
+  const band = $("ending"), stamp = JSON.stringify([title, text, change]);
   if (band.dataset.stamp === stamp) return;
-  const focus = state.toEnding === ns ? ns : band.contains(document.activeElement) && document.activeElement.dataset.env;
-  state.toEnding = "";
+  const focus = band.contains(document.activeElement) && document.activeElement.dataset.env;
   band.dataset.stamp = stamp;
-  band.hidden = !here && !others.length;
+  band.hidden = !here;
   band.replaceChildren(...(here ? [el("div", {}, el("b", { textContent: title }), el("span", { className: "soft", textContent: text })),
-      change ? button("Extend", "", guarded(async () => { await act(ns, { action: "extend" }); await refresh(); $("workspace")?.focus(); }), { className: "primary", "data-env": ns, "aria-label": "Extend " + ns }) : ""] : []),
-    ...(others.length ? [el("p", {}, here ? "Also:" : "Will be deleted:", others.map(e => button(`${e.name} ${ending(e)}`, "", () => { state.toEnding = e.name; go(e.name); }, { "data-env": e.name })))] : []));
+      change ? button("Extend", "", guarded(async () => { await act(ns, { action: "extend" }); await refresh(); $("workspace")?.focus(); }), { className: "primary", "data-env": ns, "aria-label": "Extend " + ns }) : ""] : []));
   if (focus) ([...band.querySelectorAll("button")].find(b => b.dataset.env === focus) || $("workspace"))?.focus();
 }
 
@@ -1579,20 +1594,13 @@ async function newDialog() {
 let opener = null;
 function openPanel(name) {
   if ($("drawer").dataset.panel === name) return closePanel();
-  if (!$("drawer").dataset.panel) opener = document.activeElement;
+  if (!$("drawer").contains?.(document.activeElement)) opener = document.activeElement;
   $("drawer").dataset.panel = name;
   $("drawer").replaceChildren(...panels[name]());
-  $("drawer").dataset.stamp = localStamp();
   $("drawer").setAttribute("aria-label", $("drawer").querySelector("h1").textContent);
   $("drawer").scrollTop = 0;
   showPanel(name);
-  ($("drawer").querySelector("input") || $("drawer")).focus({ preventScroll: true });
-}
-const localStamp = () => JSON.stringify([shownEnv(), state.view?.local]);
-function redrawLocal() {
-  $("drawer").dataset.stamp = localStamp();
-  $("drawer").replaceChildren(...panels.local());
-  $("drawer").focus({ preventScroll: true });
+  (name === "workspace" && $("drawer").querySelector("input") || $("drawer")).focus({ preventScroll: true });
 }
 function closePanel() {
   if (!$("drawer").dataset.panel) return;
@@ -1767,50 +1775,134 @@ const panels = {
     });
     return [panelHead(`Workspace: ${ns}`), bar, rest];
   },
-  local() {
-    const ns = shownEnv(), view = state.view, title = panelHead("Work on your own machine");
-    const block = (t, note, c) => [el("h2", { textContent: t }), el("p", { className: "soft", textContent: note }), el("pre", { textContent: c })];
-    if (state.cluster) {
-      const at = ns || "<namespace>", env = state.envs.find(e => e.name === ns);
-      // One that is made here has a person and a team; one of the command line has neither, and credentials of its own.
-      const person = !env || !!env.team; // not env.person: only who owns it gets that
-      // The commands of a repository never get the key of a global admin, so there is no deploy from their machine.
-      const refused = person && isAdmin();
-      const deploys = (t, note, c) => refused
-        ? [el("h2", { textContent: t }), el("p", { className: "soft", textContent: `As a global admin you can't do this from your machine, where the commands of the repository would get your key. Use "Workspace" on this page.` })]
-        : block(t, note, c);
-      return [title, el("p", { className: "soft", textContent: "This page comes from the server in the cluster. What follows runs on your own machine." }),
-        ...(person
-          ? block("Sign in first", "The commands below use the key of your sign-in, which may change what you may change on this page. Once in 12 hours.", "ploceus login")
-          : block("Credentials for this environment", "It was made from the command line, and deploy, connect and run use its credentials. This command writes them, for cluster admins: if it has times of its own, add them with --sleep-after and --delete-after, or it follows the policy again. <who> is the name on the label of the environment, not a login.", `ploceus env create ${at} --owner <who>`)),
-        ...deploys("Deploy a repository", (state.noDeploys ? "Deploys can't be started from this page." : "This page deploys a branch or commit of the catalog. Your machine also deploys what isn't pushed.") + (person ? " The commands of the repository get your key, for an hour." : ""), `ploceus deploy <folder> -n ${at}`),
-        ...block("Services on localhost", "Every service gets its own port on your machine.", `ploceus connect -n ${at}`),
-        ...block("Run a service here", "It gets the variables it has in the environment.", `ploceus run <workload> -n ${at} -- <command>`),
-        ...deploys("Send your last commit", "Add --watch to send every new commit. Run it in the folder of the repo.", `ploceus push -n ${at}`)].flat();
-    }
-    if (!ns || !view) return [title, el("p", { className: "soft", textContent: "Create an environment first." })];
-    const { on, here, ports } = view.local;
-    const toggle = action => guarded(async () => { await act(ns, { action }); await refresh(); });
-    const service = view.workloads.find(w => w.repo && w.kind === "Deployment")?.name || "<workload>";
-    return [title,
-      el("div", { className: "switch" }, el("div", {}, el("b", { textContent: on ? `${ns} is on localhost` : `Put ${ns} on localhost` }),
-        el("span", { className: "soft", textContent: on ? here ? "Until you disconnect or stop the UI. Services that restart come back by themselves." : "Connected from a terminal." : "Every service gets its own port on this machine. Sleeping services wake first." })),
-        on ? here && button("Disconnect", "", toggle("disconnect")) : shut(ns) && view.workloads.some(w => w.asleep && !w.queued) ? "" : button("Connect", "", toggle("connect"), { className: "primary" })), // connecting wakes first
-      on && el("dl", { className: "ports" }, Object.entries(ports).sort().map(([key, port]) => el("div", {}, el("dt", { textContent: key }),
-        el("dd", {}, el("code", { textContent: `localhost:${port}` }), button("Copy", "", async e => { const b = e.currentTarget; await navigator.clipboard.writeText(`localhost:${port}`); b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy"; }, 1500); }, { "aria-label": `Copy the address of ${key}` }))))),
-      ...block("Run a service here", "It gets the variables it has in the environment, with localhost addresses. For an IDE, use --env-file <file> instead of a command.", `ploceus run ${service} -n ${ns} -- <command>`),
-      ...block("Run it in place of the one in the cluster", "Its traffic comes to your machine and it stops in the cluster until your command ends, so messages are handled once.", `ploceus run ${service} --replace -n ${ns} -- <command>`),
-      ...block("Debug it from your IDE", `In place of the one in the cluster too, but your IDE starts the program. Disconnect ${ns} first, and start it with the variables of that file when the command says so. To end, press Ctrl-C and stop the program yourself: Ploceus can't, and a program that still runs can reach the environment when you connect again.`, `ploceus run ${service} --replace -n ${ns} --env-file .env`),
-      ...block("Deploy what isn't committed", "The page deploys a branch or a commit of the catalog. This sends the files as they are, also those that aren't committed.", `ploceus deploy <folder> -n ${ns}`),
-      ...block("Send your last commit", "Add --watch to send every new commit. Run it in the folder of the repo.", `ploceus push -n ${ns}`)].filter(Boolean);
-  },
-  help() {
-    const ns = shownEnv() || last() || "<namespace>", block = (t, c) => [el("h2", { textContent: t }), el("pre", { textContent: c })];
-    return [panelHead("Help"), el("p", { className: "soft", textContent: "Everything in this UI is also a command." }),
-      ...block("Deploy a repository", `ploceus deploy <folder> -n ${ns}`), ...block("Status", `ploceus status -n ${ns}`),
-      ...block("Use it from an AI agent (MCP over stdio)", "ploceus mcp")];
+  connect() {
+    const said = el("p", { className: "soft", role: "status" });
+    const guide = el("a", { target: "_blank", rel: "noopener", textContent: "Guide" });
+    const setup = el("div", { className: "setup" }), rows = el("div", { tabIndex: -1 }), about = el("p", { className: "soft" });
+    const box = el("input", { type: "checkbox", checked: readOnly, "aria-label": "Read only", onchange: e => { readOnly = e.target.checked; draw(); } });
+    const check = el("label", { className: "check" }, box, "Read only");
+    const pane = el("div", { id: "connectpane", role: "tabpanel" }, about, check, rows);
+    const tabs = connectTabs.map(t => button(t.title, "", () => choose(t), { role: "tab", id: "tab-" + t.id, "aria-controls": "connectpane" }));
+    const choose = tab => {
+      connectTab = tab.id;
+      said.textContent = "";
+      draw();
+    };
+    const move = e => {
+      const at = connectTabs.findIndex(t => t.id === connectTab), n = connectTabs.length;
+      const to = { ArrowLeft: at + n - 1, ArrowRight: at + 1, Home: 0, End: n - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      choose(connectTabs[to % n]);
+      tabs[to % n].focus();
+    };
+    // Each command stays in its node while the same ones are there: a selection and the focus outlive a poll.
+    const fill = (at, list, numbered) => {
+      const shape = JSON.stringify(list.map(r => [r.title, !!r.command]));
+      if (at.shape !== shape) {
+        const was = held(at);
+        at.shape = shape;
+        at.parts = list.map((r, i) => {
+          const note = el("p", { className: "soft" }), pre = r.command ? el("pre") : null;
+          const copy = pre && button("Copy", "", async () => {
+            let done = true;
+            try { await navigator.clipboard.writeText(pre.textContent); } catch { done = false; getSelection().selectAllChildren(pre); } // no clipboard over plain http
+            copy.textContent = done ? "Copied" : "Selected";
+            said.textContent = done ? "Copied" : "The browser gives no clipboard: the text is selected, copy it yourself.";
+            setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+          }, { "aria-label": "Copy: " + r.title });
+          const link = r.link && el("a", { href: r.link[1], target: "_blank", rel: "noopener", textContent: r.link[0] });
+          const head = el("div", { className: "want" }, el("h3", { textContent: (numbered ? `${i + 1}. ` : "") + r.title }), copy);
+          return { note, pre, node: el("div", { className: "cmd" }, ...[head, note, link, pre].filter(Boolean)) };
+        });
+        at.replaceChildren(...at.parts.map(p => p.node));
+        focusAgain(at, was);
+      }
+      list.forEach((r, i) => {
+        const { note, pre } = at.parts[i];
+        if (note.textContent !== r.note) note.textContent = r.note;
+        if (pre && pre.textContent !== r.command) pre.textContent = r.command;
+      });
+    };
+    const steps = el("div", { tabIndex: -1 }); // takes the focus of a "Copy" that is gone
+    setup.append(el("h2", { textContent: "Set up" }), steps);
+    const draw = () => {
+      const c = connectContext(), tab = connectTabs.find(t => t.id === connectTab);
+      connectTabs.forEach((t, i) => { tabs[i].setAttribute("aria-selected", String(t === tab)); tabs[i].tabIndex = t === tab ? 0 : -1; });
+      pane.setAttribute("aria-labelledby", "tab-" + tab.id);
+      const first = commandsOf("setup", c);
+      setup.hidden = !first.length;
+      fill(steps, first, true);
+      const text = tab.about?.(c) || "";
+      about.hidden = !text;
+      if (about.textContent !== text) about.textContent = text;
+      check.hidden = !tab.readOnly;
+      fill(rows, commandsOf(tab.id, c));
+      guide.href = `${repository}/blob/main/docs/guide.md#${tab.guide}`;
+    };
+    connected = draw;
+    draw();
+    return [panelHead("Connect"), el("div", { className: "tabs", role: "tablist", "aria-label": "What to connect", onkeydown: move }, tabs), setup, pane, said, guide];
   },
 };
+/* "Connect": what runs on your own machine starts with a command, and the page only shows it. */
+const repository = "https://github.com/vbrhino/ploceus";
+// The tab and the box stay as they were chosen, while the page stands.
+let connectTab = "machine", readOnly = false, connected = null; // connected: draws the panel that stands
+function redrawConnect() { if ($("drawer").dataset.panel === "connect") connected(); }
+// As "ploceus login" takes it: https, and http only on this machine.
+const loginTakes = origin => /^https:|^http:\/\/(127\.0\.0\.1|localhost|[^/:]*\.localhost)(:\d+)?$/.test(origin);
+function connectContext() {
+  const ns = shownEnv(), env = state.envs.find(e => e.name === ns), server = !!state.cluster;
+  // One that is made here has a person and a team; one of the command line has neither, and credentials of its own.
+  const person = !env || !!env.team; // not env.person: only who owns it gets that
+  const workload = ns && state.viewOf === ns && state.view?.workloads.find(w => w.repo && w.kind === "Deployment")?.name;
+  const admin = server && !!isAdmin();
+  return { server, person, admin, ns, at: ns || "<namespace>", workload: workload || "<workload>", mcp: readOnly ? ["mcp", "--read-only"] : ["mcp"] };
+}
+const connectTabs = [
+  { id: "machine", title: "My machine", guide: "work-on-your-own-machine" },
+  { id: "agent", title: "AI agent", guide: "coding-agents", readOnly: true,
+    about: c => "The agent runs on your machine with your rights. It can look, explain, deploy, restart, wake and sleep, with \"Read only\" look alone; it makes and deletes no environment. Logs and output can hold text that tries to steer it, so let it ask before it deploys." +
+      (c.admin ? " As a global admin it can't deploy to an environment of a person: your key never goes to the commands of a repository." : "") },
+  { id: "ide", title: "IDE", guide: "from-an-ide" },
+];
+// A new command is a row here. where: "server" or "laptop"; who: whose the environment is, "person" or "command line";
+// keyed: it runs the commands of the repository with your key, which a global admin's never is.
+const connectCommands = [
+  { tab: "setup", where: "server", title: "Get ploceus", note: () => "There is no release yet.", link: ["Build it yourself", `${repository}/blob/main/CONTRIBUTING.md#build-and-test`] },
+  { tab: "setup", where: "server", who: "person", title: "Sign in",
+    note: () => loginTakes(location.origin) ? "The commands below use the key of your sign-in, which may change what you may change on this page. Once in 12 hours."
+      : "\"ploceus login\" doesn't take the address of this page: it takes https, and http only on your own machine.",
+    command: () => loginTakes(location.origin) && `ploceus login ${location.origin}` },
+  { tab: "setup", where: "server", who: "command line", title: "Credentials for this environment",
+    note: () => "It was made from the command line, and deploy, connect and run use its credentials. This command writes them, for cluster admins: if it has times of its own, add them with --sleep-after and --delete-after, or it follows the policy again. <who> is the name on the label of the environment, not a login.",
+    command: c => `ploceus env create ${c.at} --owner <who>` },
+  { tab: "machine", title: "See what runs", note: () => "Every workload, its state and its address.", command: c => `ploceus status -n ${c.at}` },
+  { tab: "machine", title: "Services on localhost", note: () => "Every service gets its own port on your machine, and each address is printed. Sleeping services are woken and answer once they run; Ctrl-C ends it.", command: c => `ploceus connect -n ${c.at}` },
+  { tab: "machine", title: "Run a service here", note: () => "It gets the variables it has in the environment, with localhost addresses.", command: c => `ploceus run ${c.workload} -n ${c.at} -- <command>` },
+  { tab: "machine", title: "Run it in place of the one in the cluster", note: () => "Its traffic comes to your machine and it stops in the cluster until your command ends, so messages are handled once.", command: c => `ploceus run ${c.workload} --replace -n ${c.at} -- <command>` },
+  { tab: "machine", title: "Deploy a repository", keyed: true,
+    note: c => (state.noDeploys ? "Deploys can't be started from this page." : "The page deploys a branch or a commit of the catalog.") + " This sends the files as they are, also those that aren't committed." +
+      (c.server && c.person ? " The commands of the repository get your key, for an hour." : ""),
+    command: c => `ploceus deploy <folder> -n ${c.at}` },
+  { tab: "machine", title: "Send your last commit", keyed: true, note: () => "Add --watch to send every new commit. Run it in the folder of the repo.", command: c => `ploceus push -n ${c.at}` },
+  { tab: "ide", title: "Start a service from your IDE", note: () => "It writes the variables the service has in the environment, with localhost addresses, to that file, and connects until Ctrl-C. Start the program with them.",
+    command: c => `ploceus run ${c.workload} -n ${c.at} --env-file .env` },
+  { tab: "ide", title: "Debug it from your IDE", note: c => `In place of the one in the cluster too, but your IDE starts the program. End "ploceus connect" of ${c.at} first, and start it with the variables of that file when the command says so. To end, press Ctrl-C and stop the program yourself: Ploceus can't, and a program that still runs can reach the environment when you connect again.`,
+    command: c => `ploceus run ${c.workload} --replace -n ${c.at} --env-file .env` },
+  // Everything after "--" goes to the server, and without "--scope user" it holds only in the folder where it is typed.
+  { tab: "agent", title: "Claude Code", note: () => "\"claude mcp get ploceus\" says whether it is connected.", command: c => `claude mcp add --scope user ploceus -- ploceus ${c.mcp.join(" ")}` },
+  { tab: "agent", title: "Another agent", note: () => "Most take a configuration like this. /path/to/ploceus is the full path of the program.",
+    command: c => JSON.stringify({ mcpServers: { ploceus: { command: "/path/to/ploceus", args: c.mcp } } }, null, 2) },
+  { tab: "agent", title: "Try", note: () => "A question to ask it.", command: c => c.ns ? `Why doesn't ${c.ns} run?` : "Which environments are there?" },
+];
+function commandsOf(tab, c) {
+  return connectCommands.filter(r => r.tab === tab && (!r.where || r.where === (c.server ? "server" : "laptop")) && (!r.who || r.who === (c.person ? "person" : "command line")))
+    .map(r => r.keyed && c.person && c.admin
+      ? { title: r.title, note: "As a global admin you can't do this from your machine, where the commands of the repository would get your key. Use \"Workspace\" on the page of the environment.", command: "" }
+      : { title: r.title, link: r.link, note: r.note(c), command: r.command?.(c) || "" });
+}
 // Who waits, for a global admin of the server or an admin of a team, with who else is known and the teams: the latter of
 // their teams only. Who is told that they are neither any more isn't asked about it again.
 const isAdmin = () => !!state.me?.admin && !state.notAdmin;
@@ -2351,7 +2443,7 @@ function adminPage() {
   const page = Object.hasOwn(adminPages, asked) ? adminPages[asked] : null, right = seen.join();
   if (adminShown && adminShown.at === (part || "") && adminShown.right === right && $("app").children[0] === adminShown.node) return;
   const inPages = document.querySelector(".pages")?.contains?.(document.activeElement);
-  // Coming here closes what slid over the page before; drawing anew leaves "Local" or "Help" that is open on Admin.
+  // Coming here closes what slid over the page before; drawing anew leaves "Connect" that is open on Admin.
   if (!$("here").firstChild || $("drawer").dataset.panel === "workspace") closePanel();
   environmentBar(false);
   $("nshead").replaceChildren(); delete $("nshead").dataset.stamp; // the environment is drawn anew when you go back
@@ -2415,6 +2507,7 @@ async function refresh() {
   if (page === "terminal" && state.cluster) {
     drawnPage = page; // whatever comes after it is drawn again
     terminalQuestion();
+    redrawConnect();
     return fresh();
   }
   const [envs, jobs] = await Promise.all([api("environments"), api("jobs")]);
@@ -2425,11 +2518,13 @@ async function refresh() {
   if (page === "admin") {
     drawnPage = page; // the ordinary page is drawn anew afterwards
     adminPage();
+    redrawConnect();
     return fresh();
   }
   if (page === "environments" && state.cluster) {
     drawnPage = page;
     environmentsPage();
+    redrawConnect();
     document.title = "Environments - Ploceus";
     return fresh();
   }
@@ -2443,11 +2538,11 @@ async function refresh() {
     let view;
     try { view = await api(nsPath(at.ns)); } catch (e) {
       if (e.status !== 403) throw e;
-      if (mine === turn) { closedPage(at.ns, e.message); fresh(); }
+      if (mine === turn) { closedPage(at.ns, e.message); redrawConnect(); fresh(); }
       return;
     }
     if (mine !== turn) return;
-    state.view = view;
+    Object.assign(state, { view, viewOf: at.ns });
     localStorage.setItem("ns", at.ns);
     namespacePage(at.ns);
   } else {
@@ -2456,6 +2551,7 @@ async function refresh() {
     if (drawnPage !== at.page || !$("app").childNodes.length || unanswered() || said && said !== String(envs.length > 0)) {
       $("nshead").replaceChildren(); $("actions").replaceChildren(); emptyPage();
     }
+    redrawConnect();
   }
   drawnPage = at.page;
   document.title = (at.ns || "Environments") + " - Ploceus";
@@ -2512,6 +2608,7 @@ async function start() {
     if (state.nowhere) environmentBar(true); // the pages to sign in and to wait hide them again by themselves
     state.nowhere = false;
     Object.assign(state, { cluster: place.cluster, noDeploys: !place.deploys, signIn: place.signIn });
+    document.body.classList.toggle("server", !!state.cluster); // for the style: what a narrow screen of the server hides
     if (!state.cluster) drawWho(); // nobody signs in there
     else if (!await signedIn()) return;
     state.items = await api("catalog").catch(e => { fail(e); return []; }); // the environments show without it

@@ -442,17 +442,6 @@ func (s *Service) job(ctx context.Context, k kube.Cluster, r jobs.Request) (Star
 	return Started{name}, conflict(err)
 }
 
-// elsewhere refuses what needs a laptop, before its input is read, and says what to do there.
-func elsewhere(action string) func(*http.Request, json.RawMessage) (call, error) {
-	return func(r *http.Request, _ json.RawMessage) (call, error) {
-		ns, command := r.PathValue("ns"), "ploceus ui"
-		if action == "connect" {
-			command = "ploceus connect -n " + ns
-		}
-		return call{}, Problem{http.StatusConflict, "this works only on your own machine: " + command}
-	}
-}
-
 // inItsOwnTime runs a route that may take minutes in places of its own, so that it holds up nobody who only asks.
 func (s *Service) inItsOwnTime(r Route) Route {
 	read := r.read

@@ -6,8 +6,6 @@ type Laptop interface {
 	// KnowsRef says whether git on this machine knows that name in the checkout of that repository. It answers before a
 	// job starts, so what nobody can deploy is refused without one.
 	KnowsRef(repo, ref string) error
-	Local(ns string) Local
-	Connect(ns string, on bool) error
 	// Start runs a deploy or a destroy of a repository in a process of its own, with extra arguments. It gives the id of the job.
 	Start(ns, repo, kind string, extra ...string) (string, error)
 	Jobs() []Job
@@ -39,13 +37,6 @@ type Organisation struct {
 	NextAt       string `json:"nextAt,omitempty" doc:"when it is asked again"`
 	// Only a global admin hears which team chose what.
 	Teams []string `json:"teams,omitempty" doc:"for a global admin: the teams that chose it, or repositories of it"`
-}
-
-// Local says which services are on localhost, and whether this UI or a command in a terminal keeps them there.
-type Local struct {
-	On    bool           `json:"on"`
-	Here  bool           `json:"here"`
-	Ports map[string]int `json:"ports"`
 }
 
 // Job is one deploy or removal, without its output.

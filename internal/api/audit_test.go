@@ -134,7 +134,7 @@ func changes(t *testing.T) (map[string]change, func() string) {
 	t.Setenv("PLOCEUS_BUILDCTL_IMAGE", "moby/buildkit")
 	all := map[string]change{}
 	for _, r := range (signed(&Service{})).Routes() {
-		if !r.Changes || r.Laptop {
+		if !r.Changes {
 			continue
 		}
 		body := `{"action":"` + r.Action + `"}`
@@ -401,7 +401,7 @@ func TestWhatCanNeverHappenIsNotLogged(t *testing.T) {
 			return nil
 		}
 		for _, c := range [][2]string{{"gone", `{"action":"sleep"}`}, {"alpha", `{"action":"restart","workload":"No"}`},
-			{"alpha", `{"action":"delete","confirm":"x"}`}, {"alpha", `{"action":"create","owner":""}`}, {"alpha", `{"action":"connect"}`},
+			{"alpha", `{"action":"delete","confirm":"x"}`}, {"alpha", `{"action":"create","owner":""}`},
 			{"beta", `{"action":"create","team":"red"}`}, {"beta", `{"action":"create","owner":"bob","team":"blue"}`}, {"beta", `{"action":"create","owner":"bob"}`}} {
 			if res := post(s, c[0], c[1]); res.Code < 400 {
 				t.Errorf("%v: %d %s", c, res.Code, res.Body)

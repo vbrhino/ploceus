@@ -310,9 +310,6 @@ func (l *laptop) KnowsRef(_, ref string) error {
 	}
 	return errors.New("unknown ref " + ref)
 }
-func (l *laptop) Local(ns string) Local {
-	return Local{On: true, Ports: map[string]int{ns + ":6379": 4}}
-}
 func (l *laptop) Jobs() []Job { return []Job{} }
 func (l *laptop) JobLog(string, int) (JobLog, error) {
 	return JobLog{}, Problem{http.StatusNotFound, "404 page not found"}
@@ -322,22 +319,16 @@ func (l *laptop) Cancel(ns, id string) error {
 	l.asked = append(l.asked, fmt.Sprint(ns, " cancel ", id))
 	return nil
 }
-func (l *laptop) Connect(ns string, on bool) error {
-	l.asked = append(l.asked, fmt.Sprint(ns, " ", on))
-	return nil
-}
 func (l *laptop) Start(ns, repo, kind string, extra ...string) (string, error) {
 	l.asked = append(l.asked, fmt.Sprint(ns, " ", repo, " ", kind, extra))
 	return "1", nil
 }
 
-// Catches: connect and disconnect swapped, a branch that gets lost so the working copy goes out, a removal that the
-// laptop is told wrong, or a deleted environment that stays connected.
+// Catches: a branch that gets lost so the working copy goes out, or a removal that the laptop is told wrong.
 func TestTheLaptopIsAskedWhatTheActionSays(t *testing.T) {
 	cluster(t)
 	l := &laptop{}
-	for _, body := range []string{`{"action":"connect"}`, `{"action":"disconnect"}`, `{"action":"destroy","repo":"shop","confirm":"shop"}`,
-		`{"action":"deploy","repo":"shop","ref":"main"}`, `{"action":"delete","confirm":"alpha"}`} {
+	for _, body := range []string{`{"action":"destroy","repo":"shop","confirm":"shop"}`, `{"action":"deploy","repo":"shop","ref":"main"}`} {
 		if res := ask(&Service{Laptop: l}, "POST", "/api/environments/alpha", body); res.Code != 200 {
 			t.Errorf("%s: %d %s", body, res.Code, res.Body)
 		}
@@ -354,27 +345,12 @@ func TestTheLaptopIsAskedWhatTheActionSays(t *testing.T) {
 			t.Errorf("%s: %d %s", c.body, res.Code, res.Body)
 		}
 	}
-	if want := []string{"alpha true", "alpha false", "alpha shop destroy[]", "alpha shop deploy[--ref main]", "alpha false"}; !slices.Equal(l.asked, want) {
+	if want := []string{"alpha shop destroy[]", "alpha shop deploy[--ref main]"}; !slices.Equal(l.asked, want) {
 		t.Errorf("%v", l.asked)
 	}
 }
 
-// Catches: the page not told what is on localhost, or told that nothing is where nothing can be.
-func TestAnEnvironmentSaysWhatIsOnLocalhost(t *testing.T) {
-	cluster(t)
-	for _, c := range []struct {
-		s    *Service
-		want string
-	}{{&Service{Laptop: &laptop{}}, `"local":{"on":true,"here":false,"ports":{"alpha:6379":4}}`}, {signed(&Service{}), ""}} {
-		res := ask(c.s, "GET", "/api/environments/alpha", "")
-		if got := res.Body.String(); res.Code != 200 || !strings.Contains(got, c.want) || c.want == "" && strings.Contains(got, `"local"`) {
-			t.Errorf("laptop %v: %d %s", c.s.Laptop != nil, res.Code, got)
-		}
-	}
-}
-
-// Catches: a route that needs a laptop without saying so, or one that says so and still needs one for its input. In the
-// server either is a crash at the first click.
+// Catches: a route that needs a laptop, which in the server is a crash at the first click.
 func TestWithoutALaptopItSaysWhereItWorks(t *testing.T) {
 	cluster(t)
 	// Catches: a route of the server that starts a build tool, which the server doesn't have.
@@ -395,7 +371,7 @@ func TestWithoutALaptopItSaysWhereItWorks(t *testing.T) {
 			}
 		}
 		res := ask(s, r.Method, paths.Replace(r.Path), body)
-		if (res.Code == 409) != r.Laptop || r.Laptop && !strings.Contains(res.Body.String(), "own machine: ploceus ") {
+		if res.Code == http.StatusConflict {
 			t.Errorf("%s %s %s: %d %s", r.Method, r.Path, r.Action, res.Code, res.Body)
 		}
 	}

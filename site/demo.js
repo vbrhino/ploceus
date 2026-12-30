@@ -40,7 +40,7 @@ const waiting = w => w.ready < w.wanted;
 const names = list => list.map(w => w.name).join(", ");
 
 function newEnv(name, owner, at = Date.now()) {
-  return envs[name] = { name, owner, created: at, last: at, persistent: false, deleteAt: 0, cantExpire: "", repos: {}, deploys: {}, logs: {}, times: {}, workloads: [], components: [], shared: [], linked: false };
+  return envs[name] = { name, owner, created: at, last: at, persistent: false, deleteAt: 0, cantExpire: "", repos: {}, deploys: {}, logs: {}, times: {}, workloads: [], components: [], shared: [] };
 }
 const seconds = ms => (ms / 1000).toFixed(1) + " s";
 const rounded = (ms, to) => Math.round(ms / to) * to;
@@ -200,12 +200,6 @@ function cancel(env, id, uid) {
   Object.assign(job, { cancelled: true, at: Date.now(), todo: [[1.5, "error: stopped before the end"], [0, "==> Failed"], [0, j => { j.failed = true; }]] });
 }
 
-function ports(env) {
-  const list = {};
-  let spare = 18100; // 8080 stays free for the service you run yourself
-  for (const w of scaled(env)) list[`${w.name}:${w.port}`] = w.port === 8080 ? spare++ : w.port;
-  return list;
-}
 const said = {
   postgres: ["checkpoint starting: time", "checkpoint complete: wrote 14 buffers"], redis: ["Background saving started", "DB saved on disk"],
   rabbitmq: ["accepting AMQP connection", "connection authenticated"], opensearch: ["cluster health is GREEN", "refreshed index products"],
@@ -236,7 +230,7 @@ const shown = w => ({ name: w.name, kind: w.kind, ready: w.ready || 0, wanted: w
 // As internal/view works it out: a failed deploy that was applied, and everything of it runs by now.
 const outcome = (env, name, d) => d.state === "failed" && d.applied && own(env, name).length && own(env, name).every(w => w.ready && !waiting(w)) ? { ...d, state: "recovered" } : d;
 const view = e => ({ closed: false, last: iso(e.last), infra: { chart: "", version: e.components.length ? version : "", components: e.components, shared: e.shared },
-  workloads: e.workloads.map(shown), repos: e.repos, deploys: Object.fromEntries(Object.entries(e.deploys).map(([name, d]) => [name, outcome(e, name, d)])), times: e.times, local: { on: e.linked, here: e.linked, ports: e.linked ? ports(e) : {} } });
+  workloads: e.workloads.map(shown), repos: e.repos, deploys: Object.fromEntries(Object.entries(e.deploys).map(([name, d]) => [name, outcome(e, name, d)])), times: e.times });
 
 const actions = {
   create: (env, { ns, owner }) => {
@@ -253,8 +247,6 @@ const actions = {
   extend: touch,
   sleep,
   wake: env => { touch(env); wake(env); },
-  connect: env => { touch(env); wake(env); env.linked = true; },
-  disconnect: env => { env.linked = false; },
   restart: (env, { workload }) => { touch(env); Object.assign(env.workloads.find(w => w.name === workload), { ready: 0, updated: Date.now(), readyAt: Date.now() + 4000, restarts: "", pod: hex(5) }); },
   destroy: (env, { repo }) => destroy(env, repo),
   cancel: (env, { job, uid }) => cancel(env, job, uid),

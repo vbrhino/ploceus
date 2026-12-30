@@ -20,7 +20,6 @@ type Route struct {
 	Action       string       // only for POST: the field "action" of the body
 	About        string       // one sentence, for docs/api.md
 	Changes      bool         // changes something
-	Laptop       bool         // needs the machine of the person who asks
 	Who          Access       // of the server: who may ask. Left out, an approved person
 	Right        people.Right // what it takes; a row without one is refused
 	NeedsOpen    bool         // refused while the environment is closed, which is no matter of rights
