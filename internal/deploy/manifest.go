@@ -142,18 +142,66 @@ func (m *manifest) wantText(where string, v any) (string, bool) {
 	return s, ok
 }
 
+// wantNames gives the names of a list. What YAML makes a number or a yes is a name as text, as elsewhere where text
+// goes; only a list or a map in the list is no name, and then the whole list is refused.
+func (m *manifest) wantNames(where string, v any) ([]string, bool) {
+	if v == nil {
+		return nil, false
+	}
+	items := list(v)
+	if items == nil {
+		m.issue("%s takes a list of names", where)
+		return nil, false
+	}
+	names := make([]string, 0, len(items))
+	for _, item := range items {
+		s, ok := text(item)
+		if !ok {
+			m.issue("%s takes a list of names", where)
+			return nil, false
+		}
+		names = append(names, s)
+	}
+	return names, true
+}
+
 func isList(v any) bool { _, ok := v.([]any); return ok }
 func isMap(v any) bool  { _, ok := v.(map[string]any); return ok }
 
+// parseInfra looks at the section before it turns it into what a deploy needs: an issue then names a key of the file,
+// not what the reader of YAML made of it. The strict reading of the section stays behind the looking: needs must be
+// there, own may only name what needs names, and the version must be a version.
 func (m *manifest) parseInfra(value any) {
-	raw, err := yaml.Marshal(value)
-	if err == nil {
-		m.infra = &kube.Needs{}
-		err = yaml.UnmarshalStrict(raw, m.infra)
+	// The file says something about infra even where what stands there is wrong: the catalog and a deploy tell a
+	// broken section from no section at all.
+	m.infra = &kube.Needs{}
+	if value != nil && !isMap(value) {
+		m.issue("infra takes a map with needs")
+		return
+	}
+	before := len(m.issues)
+	for key, v := range object(value) {
+		switch key {
+		case "version":
+			if s, ok := m.wantText("infra.version", v); ok {
+				m.infra.Version = s
+			}
+		case "needs", "own":
+			to := &m.infra.Needs
+			if key == "own" {
+				to = &m.infra.Own
+			}
+			if names, ok := m.wantNames("infra."+key, v); ok {
+				*to = names
+			}
+		default:
+			m.issue("infra.%s is not supported", key)
+		}
+	}
+	if len(m.issues) > before {
+		return // the looking said what is wrong; the strict reading would only say it worse
 	}
 	switch {
-	case err != nil:
-		m.issue("infra: %v", err)
 	case m.infra.Needs == nil:
 		m.issue("infra has no needs; use needs: [] to drop everything")
 	case slices.ContainsFunc(m.infra.Own, func(name string) bool { return !slices.Contains(m.infra.Needs, name) }):
@@ -295,27 +343,33 @@ func (m *manifest) parseDeploy(value any) {
 		m.issue("deploy takes a list of commands")
 		return
 	}
-	for _, c := range commands {
-		m.parseCommand(c)
+	for n, c := range commands {
+		m.parseCommand(n+1, c)
 	}
 }
 
-// parseCommand reads one command: a line of the shell, or a map with that line and a name to show. A number or a yes is
-// no command: yes would run as true, and the deploy would succeed without doing anything.
-func (m *manifest) parseCommand(c any) {
+// parseCommand reads the n-th command of the section: a line of the shell, or a map with that line and a name to show.
+// A number or a yes is no command: yes would run as true, and the deploy would succeed without doing anything.
+func (m *manifest) parseCommand(n int, c any) {
+	where := fmt.Sprintf("deploy command %d", n)
 	var line, name string
 	if s, ok := c.(string); ok {
 		line = s
 	} else if spec := object(c); spec != nil {
 		command, ok := spec["command"].(string)
 		if !ok {
-			m.issue("deploy command takes text or a map with command")
+			m.issue("%s takes text or a map with command", where)
 			return
 		}
 		line = command
-		name, _ = m.wantText("deploy command name", spec["name"])
+		name, _ = m.wantText(where+" name", spec["name"])
+		for key := range spec {
+			if key != "command" && key != "name" {
+				m.issue("%s: %s is not supported", where, key)
+			}
+		}
 	} else {
-		m.issue("deploy command takes text or a map with command")
+		m.issue("%s takes text or a map with command", where)
 		return
 	}
 	if name == "" {
@@ -381,8 +435,11 @@ func Describe(dir string) (d Description) {
 }
 
 // Check looks at every folder and says what it found. It ends with an error when one of them can't be deployed, so
-// that a pipeline that runs it goes red.
+// that a pipeline that runs it goes red. Given no folder it prints nothing and says to name one.
 func Check(out io.Writer, dirs []string) error {
+	if len(dirs) == 0 {
+		return errors.New("name a folder, such as: ploceus check .") //nolint:staticcheck // the words end with the command to type
+	}
 	ok := 0
 	for _, dir := range dirs {
 		m, err := load(dir)

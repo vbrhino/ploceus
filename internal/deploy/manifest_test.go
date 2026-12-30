@@ -89,6 +89,14 @@ func TestAnotherTypeIsAnIssue(t *testing.T) {
 	for text, want := range map[string][]string{
 		"name: [shop]":                             {"name takes the name of the repository"},
 		"name: {first: shop}":                      {"name takes the name of the repository"},
+		"infra: 5":                                 {"infra takes a map with needs"},
+		"infra: [a]":                               {"infra takes a map with needs"},
+		"infra: {needs: a}":                        {"infra.needs takes a list of names"},
+		"infra: {needs: {a: b}}":                   {"infra.needs takes a list of names"},
+		"infra: {needs: [[a]]}":                    {"infra.needs takes a list of names"},
+		"infra: {needs: [a], own: [a, [b]]}":       {"infra.own takes a list of names"},
+		"infra: {needs: [a], version: [1]}":        {"infra.version takes text"},
+		"infra: {needs: [a], extra: 1, more: 2}":   {"infra.extra is not supported", "infra.more is not supported"},
 		"build: hello":                             {"build takes a map of images"},
 		"build: [web]":                             {"build takes a map of images"},
 		"build: 5":                                 {"build takes a map of images"},
@@ -103,24 +111,27 @@ func TestAnotherTypeIsAnIssue(t *testing.T) {
 		"build: {web: {args: {W: {x: 1}}}}":        {"build.web.args.W takes text"},
 		"build: {web: {args: [[a], x, {b: c}]}}": {
 			"build.web.args entry 1 takes text", "build.web.args entry 3 takes text"},
-		"deploy: [{command: echo, name: [a, b]}]": {"deploy command name takes text"},
-		"deploy: [{command: echo, name: {a: b}}]": {"deploy command name takes text"},
-		"deploy: 5":                             {"deploy takes a list of commands"},
-		"deploy: hello":                         {"deploy takes a list of commands"},
-		"deploy: {web: .}":                      {"deploy.web is not supported"},
-		"deploy: {commands: hello}":             {"deploy.commands takes a list of commands"},
-		"deploy: {commands: {a: b}}":            {"deploy.commands takes a list of commands"},
-		"deploy: [[echo]]":                      {"deploy command takes text or a map with command"},
-		"deploy: [{}]":                          {"deploy command takes text or a map with command"},
-		"deploy: [yes]":                         {"deploy command takes text or a map with command"},
-		"deploy: [5]":                           {"deploy command takes text or a map with command"},
-		"deploy: [{command: yes}]":              {"deploy command takes text or a map with command"},
-		"deploy: [{name: Apply}]":               {"deploy command takes text or a map with command"},
-		"deploy: [{command: [kubectl, apply]}]": {"deploy command takes text or a map with command"},
-		"dev: hello":                            {"dev takes a map of names"},
-		"dev: [web]":                            {"dev takes a map of names"},
-		"dev: {web: 5}":                         {"dev.web takes a map"},
-		"dev: {web: [a]}":                       {"dev.web takes a map"},
+		"deploy: [{command: echo, name: [a, b]}]": {"deploy command 1 name takes text"},
+		"deploy: [{command: echo, name: {a: b}}]": {"deploy command 1 name takes text"},
+		"deploy: 5":                               {"deploy takes a list of commands"},
+		"deploy: hello":                           {"deploy takes a list of commands"},
+		"deploy: {web: .}":                        {"deploy.web is not supported"},
+		"deploy: {commands: hello}":               {"deploy.commands takes a list of commands"},
+		"deploy: {commands: {a: b}}":              {"deploy.commands takes a list of commands"},
+		"deploy: [[echo]]":                        {"deploy command 1 takes text or a map with command"},
+		"deploy: [{}]":                            {"deploy command 1 takes text or a map with command"},
+		"deploy: [yes]":                           {"deploy command 1 takes text or a map with command"},
+		"deploy: [5]":                             {"deploy command 1 takes text or a map with command"},
+		"deploy: [echo, 5]":                       {"deploy command 2 takes text or a map with command"},
+		"deploy: [{command: yes}]":                {"deploy command 1 takes text or a map with command"},
+		"deploy: [{name: Apply}]":                 {"deploy command 1 takes text or a map with command"},
+		"deploy: [{command: [kubectl, apply]}]":   {"deploy command 1 takes text or a map with command"},
+		"deploy: [{command: echo, nmae: a}]":      {"deploy command 1: nmae is not supported"}, //nolint:misspell // a key of the file that is wrong on purpose
+		"deploy: [echo, {command: helm, nam: e}]": {"deploy command 2: nam is not supported"},
+		"dev: hello":                              {"dev takes a map of names"},
+		"dev: [web]":                              {"dev takes a map of names"},
+		"dev: {web: 5}":                           {"dev.web takes a map"},
+		"dev: {web: [a]}":                         {"dev.web takes a map"},
 	} {
 		if got := manifestOf(t, text).issues; !slices.Equal(got, want) {
 			t.Errorf("%s: want %v, got %v", text, want, got)
@@ -131,10 +142,13 @@ func TestAnotherTypeIsAnIssue(t *testing.T) {
 // Catches: what YAML makes of an ordinary value being refused where text goes, so that a file that is fine today is
 // held for broken: a build argument of 1.2, a target of 1, the name 3 of a command.
 func TestAValueOfAnOrdinaryTypeStaysWhereTextGoes(t *testing.T) {
-	m := manifestOf(t, "name: 2024\nbuild: {web: {context: 1, dockerfile: 2, target: 1.2, args: {FROM: 1.2, TO: yes}}}\n"+
+	m := manifestOf(t, "name: 2024\ninfra: {needs: [redis, 2], version: 1.4}\nbuild: {web: {context: 1, dockerfile: 2, target: 1.2, args: {FROM: 1.2, TO: yes}}}\n"+
 		"deploy: [echo, {name: 3, command: '4'}]\n")
 	if len(m.issues) > 0 {
 		t.Fatalf("%v", m.issues)
+	}
+	if m.infra == nil || m.infra.Version != "1.4" || !slices.Equal(m.infra.Needs, []string{"redis", "2"}) {
+		t.Errorf("the infra: %+v", m.infra)
 	}
 	if m.name != "2024" {
 		t.Errorf("name %q", m.name)
@@ -145,6 +159,17 @@ func TestAValueOfAnOrdinaryTypeStaysWhereTextGoes(t *testing.T) {
 	}
 	if !slices.Equal(m.deploy, []string{"echo", "4"}) || !slices.Equal(m.deployNames, []string{"echo", "3"}) {
 		t.Errorf("the commands: %v %v", m.deploy, m.deployNames)
+	}
+}
+
+// Catches: a broken infra section being read as no section at all, which the catalog tells as needs nobody knows of,
+// and a deploy as nothing to prepare.
+func TestABrokenInfraSectionIsStillASection(t *testing.T) {
+	for _, text := range []string{"infra:", "infra: 5", "infra: [a]", "infra: {needs: a}", "infra: {needs: [a], extra: 1}"} {
+		m := manifestOf(t, text)
+		if m.infra == nil || len(m.issues) == 0 {
+			t.Errorf("%s: infra %+v, issues %v", text, m.infra, m.issues)
+		}
 	}
 }
 
@@ -270,6 +295,18 @@ func TestWhatCantBeDeployedIsOneRule(t *testing.T) {
 	}
 	if last, want := lines[len(order)], fmt.Sprintf("%d of %d can be deployed", len(order)-bad, len(order)); last != want {
 		t.Errorf("%q, want %q", last, want)
+	}
+}
+
+// Catches: a pipeline that names no folder and goes green on "0 of 0 can be deployed".
+func TestCheckWithoutAFolderSaysSo(t *testing.T) {
+	said := &strings.Builder{}
+	err := Check(said, nil)
+	if err == nil || err.Error() != "name a folder, such as: ploceus check ." {
+		t.Errorf("%v", err)
+	}
+	if said.String() != "" {
+		t.Errorf("it printed %q", said.String())
 	}
 }
 
