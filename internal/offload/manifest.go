@@ -157,6 +157,9 @@ func open(root *os.Root, p string, seen fs.FileInfo) (*os.File, error) {
 	return f, nil
 }
 
+// chunkHashed follows every chunk that is described. A variable, so that a test can change the file meanwhile.
+var chunkHashed = func(path string) {}
+
 func hashChunks(root *os.Root, e *Entry, seen fs.FileInfo, buf []byte) error {
 	f, err := open(root, e.Path, seen)
 	if err != nil {
@@ -169,6 +172,16 @@ func hashChunks(root *os.Root, e *Entry, seen fs.FileInfo, buf []byte) error {
 			return fmt.Errorf("%w: %w", ErrChanged, err)
 		}
 		e.Chunks = append(e.Chunks, sum(content))
+		chunkHashed(e.Path)
+	}
+	// A file that is written while it is read gives chunks of two states of it, which was never on disk. Not all of
+	// them are read again when they are sent.
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() != seen.Size() || !info.ModTime().Equal(seen.ModTime()) {
+		return ErrChanged
 	}
 	return nil
 }
@@ -228,6 +241,10 @@ func ReadManifest(r io.Reader) (Manifest, error) {
 	}
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) && syntax.Offset >= int64(len(data)) { // it ends too soon
+			err = fmt.Errorf("%w: %w", err, io.ErrUnexpectedEOF)
+		}
 		return Manifest{}, fmt.Errorf("manifest: %w", err)
 	}
 	if err := check(m); err != nil {

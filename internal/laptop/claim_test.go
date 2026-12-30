@@ -9,6 +9,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
+	"github.com/vbrhino/ploceus/internal/wake"
 )
 
 // Catches: a connection, or the wake before it, that goes on in an environment that is being deleted.
@@ -26,7 +27,7 @@ func TestNothingConnectsToAClaimedEnvironment(t *testing.T) {
 		t.Error("connect:", err, c.Writes())
 	}
 	c = claimed()
-	if err := wakeAll(kube.Cluster{NS: "alpha"}, io.Discard); !errors.As(err, &gone) || len(c.Writes()) != 1 {
+	if err := wake.All(kube.Cluster{NS: "alpha"}, io.Discard); !errors.As(err, &gone) || len(c.Writes()) != 1 {
 		t.Error("wake:", err, c.Writes())
 	}
 }

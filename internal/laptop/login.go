@@ -102,7 +102,7 @@ func Login(out io.Writer, address, addr string, noBrowser bool, now func() time.
 		return err
 	}
 	if _, err := currentKey(ctx, dir, true, now, nil); err != nil {
-		return fmt.Errorf("signed in, but there is no key yet: %w", err)
+		return signInAdvice(fmt.Errorf("signed in, but there is no key yet: %w", err))
 	}
 	return nil
 }
@@ -165,8 +165,14 @@ func takeCluster(out io.Writer, s signedIn, typed bool, now time.Time) error {
 	if !chosen && local {
 		return nil
 	}
-	if !local && (kube.OnThisMachine(s.Cluster) || !chosen && !typed) {
+	if !local && kube.OnThisMachine(s.Cluster) {
 		return errNotHere
+	}
+	if !local && !chosen && !typed {
+		if s.Server == "" || kube.OnThisMachine(s.Server) {
+			return errNotHere
+		}
+		return unusable("this folder has no cluster yet, and the server names one elsewhere: type its address to choose it: ploceus login " + s.Server)
 	}
 	c, err := kube.Named(s.Cluster, s.Authority)
 	if err != nil {

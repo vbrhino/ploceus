@@ -35,7 +35,7 @@ subjects: [{apiGroup: rbac.authorization.k8s.io, kind: Group, name: "system:serv
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: ploceus-relay, namespace: ploceus-shared}
-data: {image: "{{ .Values.image }}"}
+data: {image: "{{ .Values.image }}", runs: "1"}
 ---
 apiVersion: v1
 kind: ServiceAccount

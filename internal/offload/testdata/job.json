@@ -1,0 +1,216 @@
+{
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": {
+    "annotations": {
+      "ploceus.dev/run-by": "ada",
+      "ploceus.dev/run-command": "sh -c echo $(HOME) $$ go test ./...",
+      "ploceus.dev/run-repo": "Shop",
+      "ploceus.dev/run-start": "nonce"
+    },
+    "labels": {
+      "ploceus.dev/run": "shop-abc123"
+    },
+    "name": "exec-shop-abc123-1"
+  },
+  "spec": {
+    "activeDeadlineSeconds": 16800,
+    "backoffLimit": 0,
+    "suspend": true,
+    "template": {
+      "metadata": {
+        "labels": {
+          "ploceus.dev/run": "shop-abc123"
+        }
+      },
+      "spec": {
+        "automountServiceAccountToken": false,
+        "containers": [
+          {
+            "args": [
+              "offload",
+              "run",
+              "--dir=api",
+              "--timeout=1h0m0s",
+              "--",
+              "sh",
+              "-c",
+              "echo $$(HOME) $$$$\ngo test ./..."
+            ],
+            "command": [
+              "/tools/ploceus"
+            ],
+            "envFrom": [
+              {
+                "secretRef": {
+                  "name": "ploceus-variables",
+                  "optional": true
+                }
+              }
+            ],
+            "image": "golang:1",
+            "name": "run",
+            "resources": {
+              "limits": {
+                "cpu": "2",
+                "memory": "4Gi"
+              },
+              "requests": {
+                "cpu": "100m",
+                "memory": "4Gi"
+              }
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "capabilities": {
+                "drop": [
+                  "NET_RAW"
+                ]
+              }
+            },
+            "volumeMounts": [
+              {
+                "mountPath": "/tools",
+                "name": "tools",
+                "readOnly": true
+              },
+              {
+                "mountPath": "/chunks",
+                "name": "chunks",
+                "readOnly": true
+              },
+              {
+                "mountPath": "/ctl",
+                "name": "ctl",
+                "readOnly": true
+              },
+              {
+                "mountPath": "/work",
+                "name": "work"
+              },
+              {
+                "mountPath": "/out",
+                "name": "out"
+              }
+            ]
+          },
+          {
+            "args": [
+              "offload",
+              "io"
+            ],
+            "image": "ploceus:1",
+            "name": "io",
+            "resources": {
+              "limits": {
+                "memory": "256Mi"
+              },
+              "requests": {
+                "memory": "32Mi"
+              }
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "readOnlyRootFilesystem": true,
+              "runAsNonRoot": true,
+              "runAsUser": 65534
+            },
+            "volumeMounts": [
+              {
+                "mountPath": "/chunks",
+                "name": "chunks"
+              },
+              {
+                "mountPath": "/ctl",
+                "name": "ctl"
+              },
+              {
+                "mountPath": "/out",
+                "name": "out",
+                "readOnly": true
+              }
+            ]
+          }
+        ],
+        "enableServiceLinks": false,
+        "initContainers": [
+          {
+            "args": [
+              "offload",
+              "prepare"
+            ],
+            "image": "ploceus:1",
+            "name": "prepare",
+            "resources": {
+              "limits": {
+                "memory": "256Mi"
+              },
+              "requests": {
+                "memory": "32Mi"
+              }
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "readOnlyRootFilesystem": true,
+              "runAsNonRoot": true,
+              "runAsUser": 65534
+            },
+            "volumeMounts": [
+              {
+                "mountPath": "/tools",
+                "name": "tools"
+              }
+            ]
+          }
+        ],
+        "restartPolicy": "Never",
+        "securityContext": {
+          "fsGroup": 65534,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        },
+        "terminationGracePeriodSeconds": 45,
+        "volumes": [
+          {
+            "emptyDir": {},
+            "name": "tools"
+          },
+          {
+            "emptyDir": {
+              "sizeLimit": "1Gi"
+            },
+            "name": "chunks"
+          },
+          {
+            "emptyDir": {},
+            "name": "ctl"
+          },
+          {
+            "emptyDir": {
+              "sizeLimit": "10Gi"
+            },
+            "name": "work"
+          },
+          {
+            "emptyDir": {
+              "sizeLimit": "2Gi"
+            },
+            "name": "out"
+          }
+        ]
+      }
+    },
+    "ttlSecondsAfterFinished": 604800
+  }
+}

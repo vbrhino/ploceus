@@ -232,8 +232,8 @@ func stubbed(t *testing.T, edit func(string) string, extra map[string]string, ar
 	var stubs strings.Builder
 	for _, r := range rows(t) {
 		name, pause := r.group, "0.05"
-		if name == "jobs" {
-			name = "jobs_"
+		if name == "jobs" || name == "exec" {
+			name += "_"
 		}
 		switch r.how {
 		case "first":
@@ -384,8 +384,12 @@ func TestNoFunctionHasTheNameOfAGroup(t *testing.T) {
 		defined[m[1]]++
 	}
 	for _, r := range rows(t) {
-		if r.group != "jobs" && defined[r.group] != 1 {
-			t.Errorf("%d functions are called %s", defined[r.group], r.group)
+		name := r.group
+		if name == "jobs" || name == "exec" {
+			name += "_"
+		}
+		if defined[name] != 1 {
+			t.Errorf("%d functions are called %s", defined[name], name)
 		}
 	}
 }

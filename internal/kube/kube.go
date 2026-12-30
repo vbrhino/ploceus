@@ -34,7 +34,9 @@ func InCluster() bool { return !outside && os.Getenv("KUBERNETES_SERVICE_HOST") 
 const PodKubeconfig = "PLOCEUS_KUBECONFIG"
 
 // RunLimit is the longest that one call may take of the waker, the janitor, the loops of the server and its audit log,
-// one about the people, and one of a change for the page. The other reads for the page end with their request.
+// one about the people, one of a change for the page, one of the start of a run and of the look at its pod while its
+// source is sent, and the follow of a run: its reads and its question for the end. The other reads for the page end with
+// their request.
 const RunLimit = 30 * time.Second
 
 // Cluster talks to the API server with one identity: a developer (namespace) or the admin.

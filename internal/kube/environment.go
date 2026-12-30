@@ -236,6 +236,8 @@ func (d Deleting) Error() string {
 const (
 	SharedNS   = "ploceus-shared"
 	AliasLabel = "ploceus.dev/shared-alias"
+	// RelayState is the ConfigMap in SharedNS that names the image of Ploceus, for the pods it has in environments.
+	RelayState = "ploceus-relay"
 )
 
 // HeldRecord is a ConfigMap that stays although it was deleted.

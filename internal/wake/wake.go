@@ -574,6 +574,27 @@ func Queue(out io.Writer, k kube.Cluster, repo string) error {
 	return err
 }
 
+// Use records that somebody is here. A closed environment takes no record of that, and can still be reached.
+func Use(k kube.Cluster) error {
+	if err := k.Touch(); !kube.RefusedAsClosed(err) {
+		return err
+	}
+	return nil
+}
+
+// All wakes everything that sleeps in the environment and waits for it.
+func All(k kube.Cluster, out io.Writer) error {
+	if err := Use(k); err != nil { // before anything is started there
+		return err
+	}
+	n, err := Request(k, "")
+	if err != nil || n == 0 {
+		return err
+	}
+	fmt.Fprintf(out, "waking %s first\n", k.NS)
+	return Await(k, out, Everything)
+}
+
 // Await reports progress until nothing is queued or starting among the workloads that pick returns.
 func Await(k kube.Cluster, out io.Writer, pick func([]kube.Workload) []kube.Workload) error {
 	said, begun := "", time.Now()

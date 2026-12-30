@@ -24,8 +24,8 @@ type deletion struct {
 // jobs are those with the label kube.RunLabel, pods those of the environment ns.
 //
 // A run that never got a pod loses its Job. One with a pod loses that alone, so the Job stays as failed and the run in
-// the list.
-func decide(ns, run string, jobs []Job, pods []kube.Pod) (*deletion, string, error) {
+// the list. With held, a run whose command ended loses the pod that only holds its log.
+func decide(ns, run string, held bool, jobs []Job, pods []kube.Pod) (*deletion, string, error) {
 	var found []Job
 	for _, j := range jobs {
 		if id(j) == run {
@@ -41,7 +41,7 @@ func decide(ns, run string, jobs []Job, pods []kube.Pod) (*deletion, string, err
 	j := found[0]
 	p := newest(j.Metadata.UID, pods)
 	// The command can have ended long before the Job: its pod still holds the log and the results.
-	if state, _, _, _ := stand(j, p); j.Over() || over(state) {
+	if state, _, _, _ := stand(j, p); j.Over() || over(state) && !held {
 		return nil, "run " + run + " has ended already", nil
 	}
 	suspended := j.Spec.Suspend != nil && *j.Spec.Suspend
@@ -58,7 +58,12 @@ func decide(ns, run string, jobs []Job, pods []kube.Pod) (*deletion, string, err
 }
 
 // Stop ends the run with this id in the environment of k, and says in one sentence what it did.
-func Stop(k kube.Cluster, run string) (string, error) {
+func Stop(k kube.Cluster, run string) (string, error) { return stop(k, run, false) }
+
+// Release is Stop that also takes away the pod of a run whose command ended, and with it the log.
+func Release(k kube.Cluster, run string) (string, error) { return stop(k, run, true) }
+
+func stop(k kube.Cluster, run string, held bool) (string, error) {
 	for range 5 {
 		// The Jobs first: a pod that is made between the two reads is then seen.
 		var jobs struct{ Items []Job }
@@ -69,7 +74,7 @@ func Stop(k kube.Cluster, run string) (string, error) {
 		if err := k.Get(&pods, "pods"); err != nil {
 			return "", err
 		}
-		d, said, err := decide(k.NS, run, jobs.Items, pods.Items)
+		d, said, err := decide(k.NS, run, held, jobs.Items, pods.Items)
 		if err != nil || d == nil {
 			return said, err
 		}
@@ -93,11 +98,20 @@ func remove(k kube.Cluster, d deletion) error {
 	if d.job {
 		options["propagationPolicy"] = "Background"
 	}
-	options["preconditions"] = map[string]string{"uid": d.uid, "resourceVersion": d.version}
+	preconditions := map[string]string{"uid": d.uid}
+	if d.version != "" {
+		preconditions["resourceVersion"] = d.version
+	}
+	options["preconditions"] = preconditions
 	raw, err := json.Marshal(options)
 	if err != nil {
 		return err
 	}
 	_, err = k.Run(raw, "delete", "--raw", d.path, "-f", "-")
 	return err
+}
+
+// Discard takes away the Job of this name, and its pods, while it has this UID, however it changed meanwhile.
+func Discard(k kube.Cluster, job, uid string) error {
+	return remove(k, deletion{job: true, path: "/apis/batch/v1/namespaces/" + k.NS + "/jobs/" + job, uid: uid})
 }

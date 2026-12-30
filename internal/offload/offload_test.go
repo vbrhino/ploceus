@@ -2,6 +2,8 @@ package offload
 
 import (
 	"bytes"
+	"compress/gzip"
+	"errors"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -104,4 +106,16 @@ func allChunks(m Manifest) (all []string) {
 		}
 	}
 	return all
+}
+
+// zipped is a batch as it comes to "io".
+func zipped(t *testing.T, batch []byte) *bytes.Buffer {
+	t.Helper()
+	var b bytes.Buffer
+	z := gzip.NewWriter(&b)
+	_, err := z.Write(batch)
+	if err := errors.Join(err, z.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return &b
 }

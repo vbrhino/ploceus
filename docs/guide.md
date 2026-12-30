@@ -7,6 +7,7 @@
 - [When a deploy fails](#when-a-deploy-fails)
 - [The infra chart](#the-infra-chart)
 - [Work on your own machine](#work-on-your-own-machine)
+- [Run a build in the cluster](#run-a-build-in-the-cluster)
 - [Open the server for a team](#open-the-server-for-a-team)
 - [One address for a team](#one-address-for-a-team)
 - [Repositories for the server](#repositories-for-the-server)
@@ -206,7 +207,7 @@ What works in such a folder:
 |---|---|
 | `env list`, `env persist`, `env delete`, `policy`, `people`, `backup`, `restore`, `audit`, `server check` | yes, with the key of the cluster admin |
 | `ui --cluster` | yes, while the server has no address with a name |
-| `status`, `logs`, `explain`, `compare`, `sleep`, `wake`, `restart`, `env extend`, `connect`, `run` | with the key of `ploceus login`, or a file `<environment>.yaml` of that cluster in the folder: `cluster use` writes none |
+| `status`, `logs`, `exec`, `explain`, `compare`, `sleep`, `wake`, `restart`, `env extend`, `connect`, `run` | with the key of `ploceus login`, or a file `<environment>.yaml` of that cluster in the folder: `cluster use` writes none |
 | [MCP](#coding-agents) | `environments`; of one environment as the row above |
 | `deploy` (also over MCP), `push` (also `--watch`), `destroy`, `env create`, `shared install` | no: use the page of the server |
 | `ui` | no: its page has no login and uses the key of a cluster admin. A page that runs already stops answering |
@@ -225,6 +226,11 @@ A `ploceus.yaml` in the root of the repository:
 
 ```yaml
 name: shop
+exec:
+  image: maven:3-eclipse-temurin-21
+  memory: 4Gi     # request and limit
+  cpu: "2"
+  timeout: 1h     # at most 6h
 infra:
   needs: [postgres, redis]     # components of the infra chart
   version: ~1.4                # optional; without it the latest release
@@ -236,6 +242,11 @@ deploy:
   - name: Apply
     command: kubectl apply -k k8s
 ```
+
+The `exec` section holds the settings of builds and tests in the cluster; a flag of `ploceus exec` replaces a
+setting. An empty `image` is refused; an empty `memory` or `cpu` is left out, as is `timeout:` with nothing after it,
+while `timeout: ""` is refused. A server of an older version refuses a `ploceus.yaml` with it, so upgrade the server
+first.
 
 `ploceus check <dir>...` reads the `ploceus.yaml` of every folder it is given and says what stands in the way of a deploy, each time naming the place that is wrong: something of another type than what goes at a place of the file, such as `build: hello`, `infra takes a map with needs` or `infra.version takes text`; a key it doesn't know, such as `infra.extra is not supported` or `deploy command 1: nmae is not supported`; a command that is no text, named by its number, such as `deploy command 2 takes text or a map with command`; a name that says more than a name; a build argument that tells the builder what to do; a section it doesn't know; a file with no deploy section. Given no folder it prints nothing and says to name one. `build`, `dev`, a key of a build or a build argument with nothing behind it is left out: `build:` alone is no problem. A command is text too: `yes` or a number is refused. `name` is taken as written. Elsewhere, where text goes, an unquoted number or `yes` is what YAML makes of it: `1.20` becomes `1.2`, `yes` becomes `true` and a long number can come out with an exponent. Put quotes around it to keep it as written.
 
@@ -433,7 +444,7 @@ Without `--ref`, `deploy` sends the files as they are. With it, what isn't commi
 
 ### With which key
 
-[`ploceus login`](#signing-in-on-the-command-line) is all that an environment of a person needs: every command above takes its key, and so do `status`, `explain`, `logs`, `sleep`, `wake`, `restart`, `destroy`, `compare` and `mcp`. It may what you may: change the environments that you [may change](#who-may-do-what).
+[`ploceus login`](#signing-in-on-the-command-line) is all that an environment of a person needs: every command above takes its key, and so do `status`, `exec`, `explain`, `logs`, `sleep`, `wake`, `restart`, `destroy`, `compare` and `mcp`. It may what you may: change the environments that you [may change](#who-may-do-what).
 
 | The folder of the credentials has | What is used |
 |---|---|
@@ -478,6 +489,34 @@ Leave out the command and name a file:
 - A suspended Ploceus (`kill -STOP`) acts like a sleeping laptop.
 - The file stays, for your run configuration. It can hold secrets, so keep it out of git.
 - A service without a TCP port can't be replaced this way; use a command.
+
+## Run a build in the cluster
+
+```bash
+ploceus exec -n demo --image maven:3-eclipse-temurin-21 -- mvn verify
+```
+
+`-n <environment>` names the environment; it can be left out only when the folder of the credentials has a file of `ploceus env create`: then the command uses the one remembered for the folder or the only one there is, from those files. `exec` sends the working copy of the repository to a pod of that environment, runs the command in the image where you stand in the repository, prints its log as it goes and ends with its exit code. Put `image`, `memory`, `cpu` and `timeout` under `exec:` in `ploceus.yaml` instead of the flags; [Describe a repository](#describe-a-repository) shows the section.
+
+**What goes along.** What git tracks and what is new and not ignored, as it is on disk now, including initialised submodules up to 10 deep. `.git` never goes, and neither does a new file whose name looks like a secret; a tracked and committed file goes, whatever its name. `--include <path>` (relative to where you stand) sends one file that stays behind only because it looks like a secret; a path that git ignores, a folder or another reason is an error. Links that leave the repository, other repositories, special files and uninitialised submodules stay behind. The limits are 20,000 entries (files and links), 200 MiB of file content and 20,000 folders, with paths of at most 4096 bytes and 50 folders deep. The names in `not sent:` are printed before the run is made, and again if something changes while it is sent, at most 20 and then how many more each time.
+
+**How it ends.**
+
+| Exit code | What it means |
+|---|---|
+| the command's | the command ran and exited with it; 0 succeeds |
+| 124 | the command reached its time limit and was stopped |
+| 125 | Ploceus couldn't start or finish the run, or no end was recorded |
+| 130, 143 | the run was stopped by `SIGINT` (Ctrl-C) or `SIGTERM` |
+| 137 | the command was killed, often for lack of memory (`OOMKilled`) |
+
+When the command runs, the first Ctrl-C asks to stop the run: Ploceus stops its pod, keeps printing what it writes and ends with 130 (143 for `SIGTERM`) if it was still running, or ends after at most 40 seconds, saying `run <id> may go on` if the stop hasn't returned. A second Ctrl-C ends at once with the same code, says `run <id> may go on in <ns>`, and leaves the run. Before the command has all the source, a signal cancels the start and takes its Job away, or names a Job that may be left. Once the source is there and the command runs, closing the terminal or the laptop leaves the run going in the cluster until its time limit.
+
+**The run.** Each environment has one run at a time per repository, and at most three in all. It has 1 hour unless `--timeout` or `exec.timeout` says otherwise, up to 6 hours. `--memory` (4Gi by default) is both its request and its limit, and `--cpu` (2 by default) is its CPU limit, requested as 100m or less. The Job is made suspended and waits in the queue of the waker like every workload. `exec` does not wake a sleeping environment: the command runs, but its services don't answer. `--wake` wakes the environment first and waits for it. The command gets the variables that the settings name under `environments.variables`.
+
+**What isn't there.** Ploceus gives the pod no Docker daemon or socket, so Docker and Testcontainers aren't there; use the services of the environment. `.git` is not sent. The work folder is empty for every run, nothing is kept between two runs, and no files come back: only the log and the exit code.
+
+**Where it shows.** `ploceus status -n <ns>` lists runs under `Runs`, newest first, with all that go on and at most five that ended: id, state and exit code or why it waits, time, command and who started it. The page does not show runs, though the environment API returns them in `runs`. `ploceus restart` refuses a run with `a run can't be restarted`. `kubectl -n <ns> get jobs -l ploceus.dev/run` names the Jobs of the runs; `ploceus logs <job name> -n <ns>` shows the log of the command of a run, not the containers of Ploceus, while its pod is there.
 
 ## Open the server for a team
 
@@ -1102,7 +1141,7 @@ ploceus logout
 The command prints a short code, such as `K7QX-2MPA`, and the page asks you to type it; case, spaces and the dash don't matter, and the page never shows it. That gives that terminal your rights for 12 hours: it can do what you can. **Say no when you didn't just run `ploceus login` yourself**, also when somebody gives you a code to type. The name of the machine on that page is what the link says; nobody checks it.
 
 - The browser has to be on the machine of the terminal, so this doesn't work over ssh.
-- `ploceus login` without an argument signs in at the address that is kept, else at `http://ui.ploceus.localhost:18088`; in a folder of [a cluster elsewhere](#a-cluster-elsewhere) without a kept address it says to name the address of the server. It opens no port-forward. When a server on this machine doesn't answer, it says to look whether `local/up.sh` opened the address.
+- `ploceus login` without an argument signs in at the address that is kept, else at `http://ui.ploceus.localhost:18088`; in a folder of [a cluster elsewhere](#a-cluster-elsewhere) without a kept address it says to name the address of the server. A kept address elsewhere in a folder without a record is refused until its address is typed: that is what chooses the cluster. It opens no port-forward. When a server on this machine doesn't answer, it says to look whether `local/up.sh` opened the address.
 - `--addr 127.0.0.1:<port>` reaches the server by a port-forward instead, with the key of a cluster admin, and the page is at that port. It works only while the settings give a loopback address; with a named one it names it and fails. When something else listens there, it has to be `ploceus ui --cluster`; the command then talks to the server through a port of its own.
 - A sign-in that was made through a port-forward goes on working for who has the key of a cluster admin, while the address is closed. Anybody else reads `ploceus login <address>`; nothing of what is kept is lost by that.
 - With an address the command opens no port-forward and reads no file of the cluster, also later: keys, `deploy` and `logout` go to the address that it keeps. `ploceus logout` forgets it. `--addr` doesn't go with it.
@@ -1112,7 +1151,7 @@ The command prints a short code, such as `K7QX-2MPA`, and the page asks you to t
 - When the server can't tell where the cluster is, `ploceus login` ends at once and says so: an admin sets `cluster.address`, or reads in the output of the server what is wrong.
 - `connect` and `run` never give a service the port of the environments' addresses, nor that of a kept address on this machine; with `run --replace`, give your program another one with `--port`.
 - The key opens no way to the server. Like every account in the cluster it may connect to the shared infra. In the environments that you may change it is [`admin`](#in-kubernetes), and [`deploy`, `connect` and `run`](#with-which-key) use it there.
-- `kubectl` gets a new key from `ploceus` by itself while the session lasts. After that it says to run `ploceus login` again.
+- `kubectl` gets a new key from `ploceus` by itself while the session lasts. After that it says to run `ploceus login` again, with the address of the server in a folder of [a cluster elsewhere](#a-cluster-elsewhere).
 - A key goes only to the cluster of your sign-in. `this kubeconfig is of another cluster than your sign-in: start the command again, or run ploceus login <address> for the other one` comes after a sign-in at another cluster, in a `kubectl` or a deploy that was running meanwhile, or with a copy of `login_key.yaml`. Started again, a command uses the cluster of your sign-in, and a copy has to be made again; for the other one, sign in there with `ploceus login <address>`, the address of its server.
 - The server writes about people one change at a time, and lets only a few requests of one person wait for that: enough for two terminals and a page at once. More are answered with "too many of your requests are being worked on; try again in a moment", which `ploceus` does by itself a few times.
 - You have one account, `person-<key>`, for all your machines. A logout on one ends the keys of all of them within about ten seconds; run `ploceus login` on the others, which needs no browser while their session lasts.

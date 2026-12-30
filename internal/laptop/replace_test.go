@@ -511,10 +511,32 @@ var portCursor = struct {
 	next int // 0 until the first call has picked a place
 }{}
 
+// portLocks is one file for every test program of this user, with a byte for each port. A lock on that byte keeps the
+// port to one program until it ends: between the look of freePort and the app that listens there, another program that
+// runs its tests would see it free too. The system gives the locks up with the program, however it ends.
+var portLocks = sync.OnceValues(func() (*os.File, error) {
+	return os.OpenFile(filepath.Join(os.TempDir(), "ploceus-test-ports-"+strconv.Itoa(os.Getuid())), os.O_RDWR|os.O_CREATE, 0o600)
+})
+
+// claimPort says whether this program has the port now; not when another one has it.
+func claimPort(t *testing.T, port int) bool {
+	t.Helper()
+	file, err := portLocks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = syscall.FcntlFlock(file.Fd(), syscall.F_SETLK, &syscall.Flock_t{Type: syscall.F_WRLCK, Start: int64(port), Len: 1})
+	if err != nil && !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EACCES) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
 // freePort gives a port for the app of a test, one that nothing listens on right now. It doesn't ask the system for one
 // with port 0: the system gives numbers of its ephemeral range, and it can hand the same number to anything else that
 // asks for port 0 or connects out in the seconds before the app of the test takes that port. So freePort goes over a
-// range of its own, below that of Linux and of a Mac, and gives a number only where it can listen now.
+// range of its own, below that of Linux and of a Mac, and gives a number only where it can listen now and no other test
+// program has it.
 func freePort(t *testing.T) int {
 	portCursor.mu.Lock()
 	defer portCursor.mu.Unlock()
@@ -527,7 +549,8 @@ func freePort(t *testing.T) int {
 		if portCursor.next > portHigh {
 			portCursor.next = portLow
 		}
-		if isFree(port) {
+		// The claim first: isFree listens for a moment, which the app of the program that has the port must not meet.
+		if claimPort(t, port) && isFree(port) {
 			return port
 		}
 	}
@@ -571,6 +594,23 @@ func TestAPortForTheAppOfATest(t *testing.T) {
 	defer l.Close()
 	if got := freePort(t); got == port {
 		t.Errorf("freePort gave %d, which this test listens on itself", port)
+	}
+}
+
+// Catches: a port that two test programs hand to their apps, so that one of them can't listen.
+func TestAPortOfATestBelongsToOneProgram(t *testing.T) {
+	if other := os.Getenv("PORT_OF_ANOTHER"); other != "" {
+		kubetest.EndsWithin(2 * time.Minute)
+		port, err := strconv.Atoi(other)
+		if err != nil || claimPort(t, port) {
+			t.Error("claimed the port of another program:", other, err)
+		}
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.v", "-test.run=^TestAPortOfATestBelongsToOneProgram$")
+	cmd.Env = append(os.Environ(), "PORT_OF_ANOTHER="+strconv.Itoa(freePort(t)))
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "--- PASS") {
+		t.Errorf("%v: %s", err, out)
 	}
 }
 

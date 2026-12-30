@@ -253,7 +253,7 @@ func items(all []any) answer { return encode(map[string]any{"items": all}) }
 
 // make keeps what `create -f -` and `apply -f -` bring. What is no object the fake knows, a chart of YAML for
 // one, is left alone as it was before.
-func (c *Cluster) make(ns string, apply bool, stdin []byte) answer {
+func (c *Cluster) make(ns string, apply bool, stdin []byte, back bool) answer {
 	var o map[string]any
 	if err := json.Unmarshal(stdin, &o); err != nil {
 		return answer{}
@@ -263,6 +263,9 @@ func (c *Cluster) make(ns string, apply bool, stdin []byte) answer {
 		a := c.stamp(ns, apply, o, c.jobs, "jobs.batch", "j")
 		if a.Err == "" {
 			c.release(ns, o)
+			if back { // with "-o json" kubectl answers what it made
+				return encode(o)
+			}
 		}
 		return a
 	case "Pod":

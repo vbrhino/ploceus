@@ -54,6 +54,9 @@ const usage = `ploceus <command> [args] [flags]
       [--replace]                       in its place: its traffic comes here and it stops in the cluster;
                                         without a command and with --env-file: you start and stop it yourself, from an IDE
       [--port 8080:9090]                with --replace: your program listens on 9090 instead of 8080
+  exec [-n <ns>] [--image <image>] [--memory 4Gi] [--cpu 2] [--timeout 1h]
+      [--include <path>]... [--wake] -- <command>
+                                        run a command or the tests of a build in the environment, from the working copy
   shared install [--version v]          for cluster admins: run the shareable infra once for everyone
   ui [--addr 127.0.0.1:18090]           catalog and environments in the browser
       [--cluster]                       those of the server in the cluster, at 18091: for cluster admins, by a
@@ -128,6 +131,35 @@ func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 		positional = append(positional, fs.Arg(0))
 		args = fs.Args()[1:]
 	}
+}
+
+// firstWord is the first argument that is no flag, for a command whose flags didn't parse.
+func firstWord(fs *flag.FlagSet, args []string) string {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		}
+		if a == "-" || !strings.HasPrefix(a, "-") {
+			return a
+		}
+		name := strings.TrimLeft(a, "-")
+		if name == "" || strings.Contains(name, "=") {
+			continue
+		}
+		f := fs.Lookup(name)
+		if f == nil {
+			continue
+		}
+		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+			continue
+		}
+		i++
+	}
+	return ""
 }
 
 // leaveCluster is called for a command that a person types. Only main sets it: kube.Outside holds for the whole process.
@@ -209,8 +241,15 @@ func dispatch(args []string, out io.Writer) error {
 	fs.StringVar(&folders.Ctl, "ctl", folders.Ctl, "")
 	fs.StringVar(&folders.Work, "work", folders.Work, "")
 	fs.StringVar(&folders.Out, "out", folders.Out, "")
+	tools := fs.String("tools", offload.ToolsDir, "")
 	dir := fs.String("dir", "", "")
 	timeout := fs.Duration("timeout", 0, "")
+	image := fs.String("image", "", "")
+	memory := fs.String("memory", "", "")
+	cpu := fs.String("cpu", "", "")
+	wakeFlag := fs.Bool("wake", false, "")
+	var include []string
+	fs.Func("include", "", func(s string) error { include = append(include, s); return nil })
 	from := fs.Int64("from", 0, "")
 	ports := map[int]int{}
 	fs.Func("port", "", func(s string) error { return laptop.AddPort(ports, s) })
@@ -218,23 +257,37 @@ func dispatch(args []string, out io.Writer) error {
 	if i := slices.Index(args, "--"); i >= 0 {
 		args, command = args[:i], args[i+1:]
 	}
+	failExec := func(err error) error {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return exitCode(125)
+	}
 	pos, err := parse(fs, args)
 	if err != nil {
+		if firstWord(fs, args) == "exec" {
+			return failExec(err)
+		}
 		return err
 	}
+	isExec := len(pos) > 0 && pos[0] == "exec"
 	if !inAPod(pos) {
 		leaveCluster()
 	}
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	// A command that would take them for its cluster would act on that of the folder.
 	if !slices.Equal(pos[:min(len(pos), 2)], []string{"cluster", "use"}) {
-		var given []string
-		fs.Visit(func(f *flag.Flag) {
-			if f.Name == "kubeconfig" || f.Name == "context" {
-				given = append(given, "--"+f.Name)
+		var takes []string
+		for _, name := range []string{"kubeconfig", "context"} {
+			if given[name] {
+				takes = append(takes, "--"+name)
 			}
-		})
-		if len(given) > 0 {
-			return fmt.Errorf("only ploceus cluster use takes %s", strings.Join(given, " and "))
+		}
+		if len(takes) > 0 {
+			err := fmt.Errorf("only ploceus cluster use takes %s", strings.Join(takes, " and "))
+			if isExec {
+				return failExec(err)
+			}
+			return err
 		}
 	}
 	if len(pos) > 0 && pos[0] == "guard" {
@@ -254,7 +307,7 @@ func dispatch(args []string, out io.Writer) error {
 	}
 	// The pod of a run, in an image that Ploceus doesn't know: before any config.
 	if len(pos) > 0 && pos[0] == "offload" {
-		return offloadInPod(out, folders, pos[1:], offload.Command{Args: command, Dir: *dir, Timeout: *timeout}, *from)
+		return offloadInPod(out, folders, *tools, pos[1:], offload.Command{Args: command, Dir: *dir, Timeout: *timeout}, *from)
 	}
 	if len(pos) > 0 && pos[0] == "version" { // a broken config doesn't stop it
 		return printVersion(out)
@@ -263,6 +316,9 @@ func dispatch(args []string, out io.Writer) error {
 		return laptop.Credentials(out, time.Now)
 	}
 	if err := config.Load(); err != nil {
+		if isExec {
+			return failExec(err)
+		}
 		return err
 	}
 	if len(pos) > 0 && pos[0] == "job" {
@@ -310,20 +366,38 @@ func dispatch(args []string, out io.Writer) error {
 		return checkout.Deploy(arg(1), *ns, *ref, *build)
 	case "push":
 		return checkout.Push(out, arg(1), *ns, *watch)
-	case "connect", "run":
+	case "connect", "run", "exec":
+		if verb == "exec" && len(pos) > 1 {
+			return failExec(fmt.Errorf("ploceus exec takes no %q before --; put the command after --", pos[1]))
+		}
 		if *ns == "" {
 			root, err := checkout.RepoRoot("")
 			if err == nil {
 				*ns, err = checkout.DefaultEnvironment(root)
 			}
 			if err != nil {
-				return errors.New("which environment? add -n <ns>")
+				err = errors.New("which environment? add -n <ns>")
+				if verb == "exec" {
+					return failExec(err)
+				}
+				return err
 			}
 		}
 		if verb == "connect" {
 			return laptop.Connect(out, *ns)
 		}
-		return laptop.Run(out, *ns, arg(1), *envFile, command, *replace, ports)
+		if verb == "run" {
+			return laptop.Run(out, *ns, arg(1), *envFile, command, *replace, ports)
+		}
+		if err := runExec(out, os.Stderr, execOptions{NS: *ns, Image: *image, Memory: *memory, CPU: *cpu, Timeout: *timeout,
+			Given: given, Include: include, Wake: *wakeFlag, Command: command}); err != nil {
+			var code exitCode
+			if errors.As(err, &code) {
+				return err
+			}
+			return failExec(err)
+		}
+		return nil
 	case "audit":
 		return showAudit(out, os.Stderr, *ns, *person, *since)
 	case "people":
@@ -388,9 +462,9 @@ func dispatch(args []string, out io.Writer) error {
 	return fmt.Errorf("unknown command\n%s", usage)
 }
 
-// offloadInPod is what runs in the two containers of the pod of a run, and what
+// offloadInPod is what runs in the containers of the pod of a run, and what
 // kubectl exec asks in "io".
-func offloadInPod(out io.Writer, folders offload.Folders, pos []string, command offload.Command, from int64) error {
+func offloadInPod(out io.Writer, folders offload.Folders, tools string, pos []string, command offload.Command, from int64) error {
 	verb := strings.Join(pos, " ")
 	switch verb {
 	case "run":
@@ -408,14 +482,15 @@ func offloadInPod(out io.Writer, folders offload.Folders, pos []string, command 
 			return exitCode(end.Exit)
 		}
 		return err
+	case "prepare":
+		return offload.Prepare(tools)
 	case "io":
 		return folders.Hold()
-	case "missing":
-		return folders.Missing(os.Stdin, out)
-	case "receive":
-		return folders.Receive(os.Stdin)
-	case "start":
-		return folders.Start()
+	case "missing", "receive", "start":
+		if code := folders.Answer(verb, os.Stdin, out, os.Stderr); code != 0 {
+			return exitCode(code)
+		}
+		return nil
 	case "log":
 		return folders.Log(from, out)
 	case "end":

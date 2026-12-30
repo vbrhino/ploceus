@@ -394,7 +394,7 @@ clusterPage:
 			`{"name":"PLOCEUS_STORAGE_CLASS","value":"fast"}`, `"secretName":"hook-cert"`}},
 		{"waker", all["Deployment ploceus-system/waker"], []string{`"image":` + newImage, `{"name":"PLOCEUS_MAX_NODES","value":"1000000"}`}},
 		{"janitor", all["CronJob ploceus-system/janitor"], []string{`"image":` + newImage}},
-		{"relay", all["ConfigMap ploceus-shared/ploceus-relay"], []string{`"image":` + newImage}},
+		{"relay", all["ConfigMap ploceus-shared/ploceus-relay"], []string{`"image":` + newImage, `"runs":"1"`}},
 		{"network check", all["Pod ploceus-system/network-check"], []string{`"image":` + newImage}},
 		{"authority", all["MutatingWebhookConfiguration /ploceus"], []string{`"caBundle":"LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCmJtOTBJR0VnY21WaGJDQnZibVU9Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K"`}},
 		{"builder", builder, []string{`"hostAliases":` + aliases, `"secretName":"builder-cert"`, `"ploceus.dev/certificate":"AB:CD"`, `"storageClassName":"fast"`}},

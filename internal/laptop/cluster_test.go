@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -211,4 +212,102 @@ func TestASignInWithoutACertificateGivesNoKey(t *testing.T) {
 	}
 	t.Setenv("KUBERNETES_EXEC_INFO", execInfo(execCluster(theCluster, "")))
 	asks(t, server, dir, true)
+}
+
+// Catches: a sign-in that is missing or over without the address of the server of a cluster elsewhere, an empty
+// Login written as an empty address, a record that can't be read with more than its sentence, and an address for
+// the local cluster.
+func TestASignInElsewhereNamesTheAddress(t *testing.T) {
+	for name, c := range map[string]struct {
+		prepare func(*testing.T, *stubServer, string)
+		want    string
+		is      error
+	}{
+		"not signed in": {
+			prepare: func(t *testing.T, _ *stubServer, _ string) { recorded(t, kube.ByLoginAt) },
+			want:    "not signed in: run ploceus login " + serverElsewhere,
+			is:      errNotSignedIn,
+		},
+		"the session is over": {
+			prepare: func(t *testing.T, server *stubServer, dir string) {
+				recorded(t, kube.ByLoginAt)
+				keep(t, dir, signedIn{Session: "SESSION-MARK", Until: time.Now().Add(time.Hour), Server: serverElsewhere,
+					Cluster: clusterElsewhere, Authority: server.authority})
+				server.status["key"] = 401
+			},
+			want: "your session is over: run ploceus login " + serverElsewhere,
+			is:   errSessionOver,
+		},
+		"no address of the login": {
+			prepare: func(t *testing.T, _ *stubServer, _ string) { recorded(t, kube.ByAdmin) },
+			want:    "not signed in: run ploceus login <address of its server>",
+			is:      errNotSignedIn,
+		},
+		"an admin's record with a kept address after a session that is over": {
+			prepare: func(t *testing.T, server *stubServer, dir string) {
+				recorded(t, kube.ByAdmin)
+				keep(t, dir, signedIn{Session: "SESSION-MARK", Login: "bea", Until: time.Now().Add(time.Hour), Server: serverElsewhere,
+					Cluster: clusterElsewhere, Authority: server.authority})
+				server.status["key"] = 401
+			},
+			want: "your session is over: run ploceus login " + serverElsewhere,
+			is:   errSessionOver,
+		},
+		"an admin's record with a kept address and no session": {
+			prepare: func(t *testing.T, _ *stubServer, dir string) {
+				recorded(t, kube.ByAdmin)
+				keep(t, dir, signedIn{Server: serverElsewhere})
+			},
+			want: "not signed in: run ploceus login " + serverElsewhere,
+			is:   errNotSignedIn,
+		},
+		"a record that can't be read": {
+			prepare: func(t *testing.T, _ *stubServer, _ string) {
+				recorded(t, kube.ByLoginAt)
+				if err := os.WriteFile(kube.ChoiceFile(), []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "not signed in: run ploceus login",
+			is:   errNotSignedIn,
+		},
+		"the local cluster": {
+			prepare: func(t *testing.T, _ *stubServer, _ string) {
+				if err := kube.WriteChoice(kube.Choice{Server: theCluster, Certificate: sumOf(t, pemOf("CERTIFICATE", "chosen")),
+					How: kube.ByLoginAt, Login: serverElsewhere, Chosen: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "not signed in: run ploceus login",
+			is:   errNotSignedIn,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, dir, _ := serverAway(t)
+			c.prepare(t, server, dir)
+			var out bytes.Buffer
+			if err := Credentials(&out, time.Now); err == nil || err.Error() != c.want || !errors.Is(err, c.is) || out.Len() != 0 {
+				t.Error(err, out.String())
+			}
+		})
+	}
+	for name, check := range map[string]func(*stubServer, string) error{
+		"Account": func(_ *stubServer, _ string) error {
+			_, err := Account(context.Background(), here, time.Now)
+			return err
+		},
+		"Key": func(*stubServer, string) error {
+			_, _, err := Key(context.Background(), here, time.Now)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, dir, _ := serverAway(t)
+			recorded(t, kube.ByLoginAt)
+			err := check(server, dir)
+			if want := "not signed in: run ploceus login " + serverElsewhere; err == nil || err.Error() != want || !errors.Is(err, errNotSignedIn) {
+				t.Error(err)
+			}
+		})
+	}
 }

@@ -17,7 +17,20 @@ import (
 	"time"
 )
 
-var errCut = errors.New("the batch was cut")
+var (
+	errCut  = errors.New("the batch was cut")
+	errMuch = errors.New("a batch of more than")
+)
+
+// fileError is what went wrong with one file of a batch.
+type fileError struct {
+	path string
+	err  error
+}
+
+func (e *fileError) Error() string { return fmt.Sprintf("%q: %v", e.path, e.err) }
+
+func (e *fileError) Unwrap() error { return e.err }
 
 func chunkFile(store, hash string) string {
 	return filepath.Join(store, hash[:2], hash)
@@ -104,10 +117,10 @@ func Batch(w io.Writer, root *os.Root, m Manifest, hashes []string) ([]string, e
 		}
 		total += len(content)
 		if err := readChunk(root, at, content); err != nil {
-			return nil, fmt.Errorf("%q: %w", at.entry.Path, err)
+			return nil, &fileError{at.entry.Path, err}
 		}
 		if sum(content) != h {
-			return nil, fmt.Errorf("%q: %w", at.entry.Path, ErrChanged)
+			return nil, &fileError{at.entry.Path, ErrChanged}
 		}
 		raw, err := hex.DecodeString(h)
 		if err != nil {
@@ -145,8 +158,9 @@ func readChunk(root *os.Root, at place, content []byte) error {
 	return nil
 }
 
-// Receive keeps the chunks of a batch. Of a cut one it keeps every whole chunk.
+// Receive keeps the chunks of a batch. Of a cut one it keeps every whole chunk, of one that holds too much none.
 func Receive(store string, r io.Reader) error {
+	var added []string // the files that this batch made
 	buf := make([]byte, chunkSize)
 	total := 0
 	read := func(into []byte) error {
@@ -168,7 +182,12 @@ func Receive(store string, r io.Reader) error {
 			return fmt.Errorf("a chunk of %d bytes, more than %d", n, chunkSize)
 		}
 		if total += int(n); total > maxBatch {
-			return fmt.Errorf("a batch of more than %d bytes", maxBatch)
+			for _, name := range added {
+				if err := os.Remove(name); err != nil {
+					return err
+				}
+			}
+			return fmt.Errorf("%w %d bytes", errMuch, maxBatch)
 		}
 		var hash [sha256.Size]byte
 		if err := read(hash[:]); err != nil {
@@ -182,8 +201,12 @@ func Receive(store string, r io.Reader) error {
 		if sum(content) != h {
 			return fmt.Errorf("chunk %s has another hash", h)
 		}
+		was := has(store, h, len(content))
 		if err := put(store, h, content); err != nil {
 			return err
+		}
+		if !was {
+			added = append(added, chunkFile(store, h))
 		}
 	}
 }

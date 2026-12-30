@@ -5,6 +5,7 @@ package laptop
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,26 @@ var (
 	// One text for every reason, with nothing of what was read.
 	errOtherCluster = errors.New("this kubeconfig is of another cluster than your sign-in: start the command again, or run ploceus login <address> for the other one")
 )
+
+// signInAdvice names the address of a cluster elsewhere, which a login without one refuses.
+func signInAdvice(err error) error {
+	if !errors.Is(err, errNotSignedIn) && !errors.Is(err, errSessionOver) {
+		return err
+	}
+	c, chosen, readErr := kube.ReadChoice()
+	if readErr != nil || !chosen || kube.Local(c.Server) {
+		return err
+	}
+	address := c.Login
+	if address == "" {
+		if dir, err := filepath.Abs(config.Home()); err == nil {
+			if s, _ := readKept(dir); s.Server != "" {
+				address = s.Server
+			}
+		}
+	}
+	return fmt.Errorf("%w %s", err, cmp.Or(address, "<address of its server>"))
+}
 
 // signedIn is what is kept of a sign-in. The times are of the clock of this machine.
 type signedIn struct {
@@ -477,7 +498,7 @@ func Key(ctx context.Context, at kube.Endpoint, now func() time.Time) (string, t
 	}
 	s, err := currentKey(ctx, dir, false, now, fits(at))
 	if err != nil {
-		return "", time.Time{}, err
+		return "", time.Time{}, signInAdvice(err)
 	}
 	return s.Key, s.Renew.Add(keyMargin), nil
 }
@@ -492,7 +513,8 @@ type Who struct {
 
 // Account asks the server who is signed in, and whether as a global admin, and gives the key of that same sign-in, for
 // the cluster at.
-func Account(ctx context.Context, at kube.Endpoint, now func() time.Time) (Who, error) {
+func Account(ctx context.Context, at kube.Endpoint, now func() time.Time) (who Who, err error) {
+	defer func() { err = signInAdvice(err) }()
 	dir, err := filepath.Abs(config.Home())
 	if err != nil {
 		return Who{}, err
@@ -550,7 +572,7 @@ func Credentials(out io.Writer, now func() time.Time) error {
 		return fits(at)(s)
 	})
 	if err != nil {
-		return err
+		return signInAdvice(err)
 	}
 	return json.NewEncoder(out).Encode(map[string]any{
 		"apiVersion": "client.authentication.k8s.io/v1", "kind": "ExecCredential",

@@ -27,8 +27,6 @@ import (
 	"github.com/vbrhino/ploceus/internal/relay"
 )
 
-const relayState = "ploceus-relay" // ConfigMap in the shared namespace that names the image of the relay
-
 var (
 	stopTimeout   = 5 * time.Minute // for the pods of the original
 	returnTimeout = 90 * time.Second
@@ -232,11 +230,11 @@ func prepareReplace(k kube.Cluster, out io.Writer, name string, command []string
 		return nil, err
 	}
 	var cm struct{ Data map[string]string }
-	if err := k.In(kube.SharedNS).Get(&cm, "configmap", relayState); err != nil {
+	if err := k.In(kube.SharedNS).Get(&cm, "configmap", kube.RelayState); err != nil {
 		return nil, fmt.Errorf("the image of the relay: %w", err)
 	}
 	if cm.Data["image"] == "" {
-		return nil, fmt.Errorf("ConfigMap %s in %s doesn't say which image the relay has", relayState, kube.SharedNS)
+		return nil, fmt.Errorf("ConfigMap %s in %s doesn't say which image the relay has", kube.RelayState, kube.SharedNS)
 	}
 	r.image, r.listen = cm.Data["image"], r.ports(services.Items)
 	if r.byHand && len(r.listen) == 0 {

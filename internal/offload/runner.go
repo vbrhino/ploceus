@@ -1,6 +1,6 @@
 package offload
 
-// A run is a pod with two containers that share folders. In "io" the chunks of
+// The pod of a run has two containers that share folders. In "io" the chunks of
 // the source come in and the output goes out; in "run", an image that Ploceus
 // doesn't know, Run is process 1: it builds the folder and runs the command.
 
@@ -55,6 +55,30 @@ const (
 )
 
 const failedExit = 125
+
+// Prepare puts this program into dir as "ploceus", for the container of an image that hasn't got it: whole or not at
+// all.
+func Prepare(dir string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	from, err := os.Open(self)
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	to, err := os.CreateTemp(dir, ".new-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(to.Name()) // gone already after the rename
+	_, err = io.Copy(to, from)
+	if err := errors.Join(err, to.Chmod(0o755), to.Close()); err != nil {
+		return err
+	}
+	return os.Rename(to.Name(), filepath.Join(dir, "ploceus"))
+}
 
 // Command is what a run runs.
 type Command struct {

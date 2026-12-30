@@ -10,8 +10,11 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/runs"
 	goyaml "go.yaml.in/yaml/v2"
 	"sigs.k8s.io/yaml"
 )
@@ -28,7 +31,15 @@ type manifest struct {
 	text        string
 	infra       *kube.Needs // nil when the repo says nothing about infra
 	dev         map[string]map[string]any
+	exec        Exec
+	execIssues  []string
 	issues      []string
+}
+
+// Exec is the exec section: the settings of builds and tests in the cluster.
+type Exec struct {
+	Image, Memory, CPU string
+	Timeout            time.Duration
 }
 
 type buildSpec struct {
@@ -67,14 +78,18 @@ func loadInside(dir, name string) (*manifest, error) {
 }
 
 func read(src tree, fallback string) (*manifest, error) {
-	dir := src.dir
 	raw, err := src.read("ploceus.yaml")
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("no ploceus.yaml in %s", filepath.Base(dir))
+		return nil, fmt.Errorf("no ploceus.yaml in %s", filepath.Base(src.dir))
 	}
 	if err != nil {
 		return nil, err
 	}
+	return parseManifest(src, fallback, raw)
+}
+
+func parseManifest(src tree, fallback string, raw []byte) (*manifest, error) {
+	dir := src.dir
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("ploceus.yaml: %w", err)
@@ -103,11 +118,14 @@ func read(src tree, fallback string) (*manifest, error) {
 			m.parseDeploy(value)
 		case "dev":
 			m.parseDev(value)
+		case "exec":
+			m.parseExec(value)
 		default:
 			m.issue("section %q is not supported", key)
 		}
 	}
 	sort.Strings(m.issues)
+	sort.Strings(m.execIssues)
 	return m, nil
 }
 
@@ -300,6 +318,73 @@ func (m *manifest) parseDev(value any) {
 	}
 }
 
+func (m *manifest) parseExec(value any) {
+	before := len(m.issues)
+	defer func() { m.execIssues = append(m.execIssues, m.issues[before:]...) }()
+	if value == nil {
+		return
+	}
+	if !isMap(value) {
+		m.issue("exec takes a map")
+		return
+	}
+	hasTimeout := false
+	for key, v := range object(value) {
+		switch key {
+		case "image":
+			if v == nil {
+				m.issue("exec.image takes the name of an image")
+				continue
+			}
+			s, ok := m.wantText("exec.image", v)
+			if !ok {
+				continue
+			}
+			if s == "" || strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+				m.issue("exec.image takes the name of an image")
+				continue
+			}
+			m.exec.Image = s
+		case "memory":
+			if s, ok := m.wantText("exec.memory", v); ok {
+				m.exec.Memory = s
+			}
+		case "cpu":
+			if s, ok := m.wantText("exec.cpu", v); ok {
+				m.exec.CPU = s
+			}
+		case "timeout":
+			if v == nil {
+				continue
+			}
+			s, ok := text(v)
+			if !ok {
+				m.issue("exec.timeout takes a time such as 30m or 1h")
+				continue
+			}
+			d, err := time.ParseDuration(s)
+			if err != nil {
+				m.issue("exec.timeout takes a time such as 30m or 1h")
+				continue
+			}
+			hasTimeout, m.exec.Timeout = true, d
+		default:
+			m.issue("exec.%s is not supported", key)
+		}
+	}
+	if err := runs.MemoryLimit(m.exec.Memory); err != nil {
+		m.issue("exec: %v", err)
+	}
+	if err := runs.CPULimit(m.exec.CPU); err != nil {
+		m.issue("exec: %v", err)
+	}
+	if hasTimeout {
+		if err := runs.TimeoutLimit(m.exec.Timeout); err != nil {
+			m.issue("exec: %v", err)
+		}
+	}
+}
+
 // checkName refuses what could say more than a name: those of the repository and of a build stand in the line that tells
 // the builder where to push, and a comma there starts another setting.
 func (m *manifest) checkName(of, name string) {
@@ -393,6 +478,34 @@ func (m *manifest) cantDeploy() []string {
 	return nil
 }
 
+// ExecOf reads the exec section of the ploceus.yaml in dir. No file gives an empty Exec; issues of other sections
+// don't matter.
+func ExecOf(dir string) (Exec, error) {
+	if dir == "" {
+		return Exec{}, errors.New("missing project directory")
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return Exec{}, err
+	}
+	src := tree{dir: dir}
+	raw, err := src.read("ploceus.yaml")
+	if errors.Is(err, os.ErrNotExist) {
+		return Exec{}, nil
+	}
+	if err != nil {
+		return Exec{}, err
+	}
+	m, err := parseManifest(src, filepath.Base(dir), raw)
+	if err != nil {
+		return Exec{}, err
+	}
+	if len(m.execIssues) > 0 {
+		return Exec{}, fmt.Errorf("ploceus.yaml: %s", strings.Join(m.execIssues, "; "))
+	}
+	return m.exec, nil
+}
+
 // Issues says why the ploceus.yaml in dir can't be deployed; nothing means that it can.
 func Issues(dir string) ([]string, error) {
 	m, err := load(dir)
@@ -400,6 +513,19 @@ func Issues(dir string) ([]string, error) {
 		return nil, err
 	}
 	return m.cantDeploy(), nil
+}
+
+// Name is the name of the repository in dir: the name in its ploceus.yaml, else the name of the folder.
+// What else that file says doesn't matter here.
+func Name(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		abs = dir
+	}
+	if m, err := load(abs); err == nil {
+		return m.name
+	}
+	return filepath.Base(abs)
 }
 
 // Description is what the catalog shows of a folder.

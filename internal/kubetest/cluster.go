@@ -69,6 +69,8 @@ type Object struct {
 type Cluster struct {
 	mu         sync.Mutex
 	before     func(args string) string
+	after      func(args string) string
+	events     map[string][]any // by namespace
 	ahead      time.Duration
 	namespaces map[string]*Object
 	records    map[string]*Object // by "<namespace>/<name>"
@@ -87,7 +89,7 @@ type Cluster struct {
 func Fake(t *testing.T) *Cluster {
 	t.Helper()
 	c := &Cluster{namespaces: map[string]*Object{}, records: map[string]*Object{},
-		jobs: shelf{}, pods: shelf{}, logs: map[string]string{}, conns: map[net.Conn]struct{}{}}
+		jobs: shelf{}, pods: shelf{}, events: map[string][]any{}, logs: map[string]string{}, conns: map[net.Conn]struct{}{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in call
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -128,6 +130,24 @@ func (c *Cluster) Before(do func(args string) string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.before = do
+}
+
+// After has do run when a call from here on has done its work. What it returns is the error of that call all the same,
+// as when an answer gets lost on its way.
+func (c *Cluster) After(do func(args string) string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.after = do
+}
+
+// Events are those of a namespace, as kubectl gives them.
+func (c *Cluster) Events(ns string, events ...map[string]any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.events[ns] = nil
+	for _, e := range events {
+		c.events[ns] = append(c.events[ns], e)
+	}
 }
 
 // Ahead sets how far the clock of the cluster is ahead of ours.
@@ -246,16 +266,26 @@ func (c *Cluster) serve(in call) answer {
 	said := strings.Join(in.Args, " ")
 	c.mu.Lock()
 	c.calls = append(c.calls, said)
-	before, refused := c.before, ""
+	before, after, refused := c.before, c.after, ""
 	c.mu.Unlock()
 	if before != nil {
 		refused = before(said)
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if refused != "" {
 		return answer{Err: refused}
 	}
+	a := c.answered(in)
+	if after != nil {
+		if lost := after(said); lost != "" {
+			return answer{Err: lost}
+		}
+	}
+	return a
+}
+
+func (c *Cluster) answered(in call) answer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	ns, args := "", in.Args
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		if args[0] == "-n" {
@@ -276,7 +306,7 @@ func (c *Cluster) serve(in call) answer {
 	case len(args) > 2 && args[0] == "create" && args[1] == "configmap":
 		return c.create(ns, args[2], args[3:])
 	case len(args) > 2 && (args[0] == "create" || args[0] == "apply") && args[1] == "-f":
-		return c.make(ns, args[0] == "apply", in.Stdin)
+		return c.make(ns, args[0] == "apply", in.Stdin, slices.Contains(args, "json"))
 	case len(args) > 1 && args[0] == "logs":
 		return c.log(ns, args)
 	}
@@ -287,6 +317,8 @@ func (c *Cluster) get(ns string, args []string) answer {
 	switch args[0] {
 	case "job", "jobs", "pod", "pods", "jobs,pods":
 		return c.read(ns, args)
+	case "events":
+		return items(slices.Concat([]any{}, c.events[ns]))
 	case "namespaces":
 		all := []any{}
 		for _, name := range slices.Sorted(maps.Keys(c.namespaces)) {

@@ -407,3 +407,29 @@ func TestTheCallsOfTheWakerReachAJob(t *testing.T) {
 		t.Errorf("a patch of a Job that isn't there: %v", err)
 	}
 }
+
+// Catches: a fake that tells nothing of what it made or of events, or that drops
+// the call whose answer gets lost.
+func TestWhatAStartReadsBack(t *testing.T) {
+	c := Fake(t)
+	c.Environment("shop", time.Hour, nil)
+	raw, err := json.Marshal(aJob("one"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := at("shop").Run(raw, "create", "-f", "-", "-o", "json")
+	if err != nil || !strings.Contains(out, said(oneJob(t, "shop", "one"), "metadata", "uid")) {
+		t.Error(out, err)
+	}
+	c.After(func(string) string { return "lost" })
+	_, err = put(t, "shop", aJob("two"))
+	c.After(nil)
+	if err == nil || oneJob(t, "shop", "two") == nil {
+		t.Error("the call that lost its answer:", err)
+	}
+	c.Events("shop", map[string]any{"reason": "FailedCreate"})
+	all, err := at("shop").Events()
+	if err != nil || len(all) != 1 || all[0].Reason != "FailedCreate" {
+		t.Error(all, err)
+	}
+}

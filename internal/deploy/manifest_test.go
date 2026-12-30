@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // manifestOf reads a ploceus.yaml of a test.
@@ -63,6 +64,32 @@ func TestManifest(t *testing.T) {
 	}
 	if _, err := load(t.TempDir()); err == nil || !strings.Contains(err.Error(), "no ploceus.yaml") {
 		t.Errorf("missing manifest: %v", err)
+	}
+}
+
+// Catches: the name of a repository read from the folder although ploceus.yaml names it, or a broken section
+// keeping the name out of it.
+func TestTheNameOfARepository(t *testing.T) {
+	for name, c := range map[string]struct {
+		text, want string
+	}{
+		"name in the file": {text: "name: file-name\ndeploy: [echo]\n", want: "file-name"},
+		"a broken section": {text: "name: kept\nbuild: hello\n", want: "kept"},
+		"no name":          {text: "deploy: [echo]\n", want: "folder-name"},
+		"no file":          {text: "", want: "folder-name"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "folder-name")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if c.text != "" {
+				put(t, dir, c.text)
+			}
+			if got := Name(dir); got != c.want {
+				t.Errorf("%q, want %q", got, c.want)
+			}
+		})
 	}
 }
 
@@ -132,6 +159,18 @@ func TestAnotherTypeIsAnIssue(t *testing.T) {
 		"dev: [web]":                              {"dev takes a map of names"},
 		"dev: {web: 5}":                           {"dev.web takes a map"},
 		"dev: {web: [a]}":                         {"dev.web takes a map"},
+		"exec: hello":                             {"exec takes a map"},
+		"exec: [a]":                               {"exec takes a map"},
+		"exec: 5":                                 {"exec takes a map"},
+		"exec: {image: [a]}":                      {"exec.image takes text"},
+		"exec: {memory: {a: b}}":                  {"exec.memory takes text"},
+		"exec: {cpu: [2]}":                        {"exec.cpu takes text"},
+		"exec: {imagee: x}":                       {"exec.imagee is not supported"},
+		"exec: {cache: x}":                        {"exec.cache is not supported"},
+		"exec: {reports: x}":                      {"exec.reports is not supported"},
+		"exec: {timeout: [1h]}":                   {"exec.timeout takes a time such as 30m or 1h"},
+		"exec: {timeout: {a: b}}":                 {"exec.timeout takes a time such as 30m or 1h"},
+		"exec: {timeout: \"90\"}":                 {"exec.timeout takes a time such as 30m or 1h"},
 	} {
 		if got := manifestOf(t, text).issues; !slices.Equal(got, want) {
 			t.Errorf("%s: want %v, got %v", text, want, got)
@@ -377,4 +416,115 @@ func guideExamples(md string) []string {
 		}
 	}
 	return out
+}
+
+// Catches: an exec section that is refused by a typo or an old key, and a written value that can't work.
+func TestTheExecSection(t *testing.T) {
+	for text, want := range map[string][]string{
+		"exec:":      nil,
+		"exec: {}\n": nil,
+		"exec: {image: maven:3-eclipse-temurin-21}\n": nil,
+		"exec: {image: }\n":                           {"exec.image takes the name of an image"},
+		"exec: {image: \"\"}\n":                       {"exec.image takes the name of an image"},
+		"exec: {image: \"a b\"}\n":                    {"exec.image takes the name of an image"},
+		"exec:\n  image: \"a\\tb\"\n":                 {"exec.image takes the name of an image"},
+		"exec: {timeout: 7h}\n":                       {"exec: timeout 7h0m0s: give more than 0 and at most 6h0m0s"},
+		"exec: {memory: 1Mi}\n":                       {`exec: memory "1Mi": give at least 128Mi, such as 2Gi`},
+		"exec: {cpu: \"-1\"}\n":                       {`exec: cpu "-1": give a number of processors, such as 2 or 500m`},
+		"exec: {timeout: 0s}\n":                       {"exec: timeout 0s: give more than 0 and at most 6h0m0s"},
+		"exec: {memory: 1Mi, cpu: \"-1\", timeout: 7h}\n": {
+			`exec: cpu "-1": give a number of processors, such as 2 or 500m`,
+			`exec: memory "1Mi": give at least 128Mi, such as 2Gi`,
+			"exec: timeout 7h0m0s: give more than 0 and at most 6h0m0s",
+		},
+		"exec: {memory: 1Mi, cpu: \"-1\", timeout: 0s}\n": {
+			`exec: cpu "-1": give a number of processors, such as 2 or 500m`,
+			`exec: memory "1Mi": give at least 128Mi, such as 2Gi`,
+			"exec: timeout 0s: give more than 0 and at most 6h0m0s",
+		},
+		"exec: {memory: \"\", cpu: \"\", timeout: }\n": nil,
+		"exec: {imagee: x}\n":                          {"exec.imagee is not supported"},
+		"exec: {cache: x}\n":                           {"exec.cache is not supported"},
+		"exec: {reports: x, cache: y}\n":               {"exec.cache is not supported", "exec.reports is not supported"},
+	} {
+		if got := manifestOf(t, text).issues; !slices.Equal(got, want) {
+			t.Errorf("%s: want %v, got %v", text, want, got)
+		}
+	}
+}
+
+// Catches: a number written for cpu being refused or read back as something else than the text YAML made of it.
+func TestExecNumbersAreText(t *testing.T) {
+	for text, want := range map[string]Exec{
+		"exec: {cpu: 2}\n":      {CPU: "2"},
+		"exec: {cpu: 0.5}\n":    {CPU: "0.5"},
+		"exec: {memory: 4Gi}\n": {Memory: "4Gi"},
+	} {
+		dir := t.TempDir()
+		put(t, dir, text)
+		got, err := ExecOf(dir)
+		if err != nil {
+			t.Errorf("%s: %v", text, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("%s: got %+v, want %+v", text, got, want)
+		}
+	}
+}
+
+// Catches: ExecOf failing on another section, on a missing file, or returning exec issues it didn't find itself.
+func TestExecOf(t *testing.T) {
+	t.Run("no file", func(t *testing.T) {
+		got, err := ExecOf(t.TempDir())
+		if err != nil || got != (Exec{}) {
+			t.Errorf("%+v, %v", got, err)
+		}
+	})
+	t.Run("another section has an issue", func(t *testing.T) {
+		dir := t.TempDir()
+		put(t, dir, "build: hello\nexec: {image: maven:3, memory: 4Gi, cpu: 2, timeout: 1h}\n")
+		got, err := ExecOf(dir)
+		want := Exec{Image: "maven:3", Memory: "4Gi", CPU: "2", Timeout: time.Hour}
+		if err != nil || got != want {
+			t.Errorf("%+v, %v; want %+v", got, err, want)
+		}
+	})
+	t.Run("exec issues", func(t *testing.T) {
+		dir := t.TempDir()
+		put(t, dir, "build: hello\nname: [a]\nexec: {imagee: x, cache: y}\n")
+		_, err := ExecOf(dir)
+		want := "ploceus.yaml: exec.cache is not supported; exec.imagee is not supported"
+		if err == nil || err.Error() != want {
+			t.Errorf("%v, want %q", err, want)
+		}
+	})
+	t.Run("every wrong limit", func(t *testing.T) {
+		dir := t.TempDir()
+		put(t, dir, "exec: {memory: 1Mi, cpu: \"-1\", timeout: 0s}\n")
+		_, err := ExecOf(dir)
+		want := `ploceus.yaml: exec: cpu "-1": give a number of processors, such as 2 or 500m; ` +
+			`exec: memory "1Mi": give at least 128Mi, such as 2Gi; ` +
+			"exec: timeout 0s: give more than 0 and at most 6h0m0s"
+		if err == nil || err.Error() != want {
+			t.Errorf("%v, want %q", err, want)
+		}
+	})
+}
+
+// Catches: an exec section making a repository undeployable, changing the deploy commands, or standing in for a
+// missing deploy section.
+func TestExecDoesNotChangeADeploy(t *testing.T) {
+	without := manifestOf(t, "deploy: [echo]\n")
+	with := manifestOf(t, "exec: {image: maven:3, memory: 4Gi, cpu: \"2\", timeout: 1h}\ndeploy: [echo]\n")
+	if len(with.issues) > 0 || with.exec != (Exec{Image: "maven:3", Memory: "4Gi", CPU: "2", Timeout: time.Hour}) {
+		t.Errorf("issues %v, exec %+v", with.issues, with.exec)
+	}
+	if !slices.Equal(with.deploy, without.deploy) || !slices.Equal(with.deployNames, without.deployNames) {
+		t.Errorf("commands %v %v", with.deploy, with.deployNames)
+	}
+	only := manifestOf(t, "exec: {image: maven:3}\n")
+	if got := only.cantDeploy(); !slices.Equal(got, []string{noDeploy}) {
+		t.Errorf("cantDeploy %v", got)
+	}
 }

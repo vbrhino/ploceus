@@ -124,6 +124,17 @@ func asFile(t *testing.T, dir, name, server, authority string) {
 
 const notHere = "the server names a cluster that isn't at 127.0.0.1, and only one on this machine can be used; an admin looks at cluster.address in the values of the chart"
 
+// Catches: a key that fails right after signing in, with advice that doesn't name the address.
+func TestAKeyThatFailsRightAfterSigningInNamesTheAddress(t *testing.T) {
+	server, _, _ := serverAway(t)
+	server.status["key"] = 401
+	said, err := signIn(t, server, serverElsewhere, "")
+	want := "signed in, but there is no key yet: your session is over: run ploceus login " + serverElsewhere
+	if err == nil || err.Error() != want {
+		t.Error(err, said)
+	}
+}
+
 // Catches: a typed address that chooses nothing, a record that isn't what the server named, a cluster that isn't
 // printed, and a sign-in that the folder then refuses to use.
 func TestATypedAddressChoosesTheClusterElsewhere(t *testing.T) {
@@ -153,16 +164,20 @@ func TestATypedAddressChoosesTheClusterElsewhere(t *testing.T) {
 	}
 }
 
-// Catches: an address that was kept taken as a choice.
+// Catches: an address that was kept taken as a choice, or refused without saying how to choose it.
 func TestAKeptAddressChoosesNothing(t *testing.T) {
 	server, dir, _ := serverAway(t)
 	if err := writeLogin(dir, signedIn{Server: serverElsewhere}); err != nil {
 		t.Fatal(err)
 	}
-	if said, err := signIn(t, server, "", ""); err == nil || err.Error() != notHere {
+	want := "this folder has no cluster yet, and the server names one elsewhere: type its address to choose it: ploceus login " + serverElsewhere
+	if said, err := signIn(t, server, "", ""); err == nil || err.Error() != want {
 		t.Error(err, said)
 	}
 	absent(t, dir, "cluster.json", loginKubeconfig)
+	if s, err := readKept(dir); err != nil || s.Server != serverElsewhere || s.Session != "" || s.Cluster != "" || s.Key != "" {
+		t.Error("a sign-in was kept", s, err)
+	}
 	// With the record it is taken.
 	recorded(t, kube.ByLoginAt)
 	if said, err := signIn(t, server, "", ""); err != nil {

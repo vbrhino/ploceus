@@ -31,7 +31,7 @@ func TestMain(m *testing.M) {
 			asCommand(os.Args[2], os.Args[3:])
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(kubetest.Run(m))
 }
 
 // Catches: a helper mode of the test program that runs on without an end.
@@ -218,7 +218,7 @@ func give(t *testing.T, f Folders, files map[string][]byte) {
 		if hashes, err = Batch(&b, root, m, hashes); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.Receive(&b); err != nil {
+		if err := f.Receive(zipped(t, b.Bytes())); err != nil {
 			t.Fatal(err)
 		}
 	}

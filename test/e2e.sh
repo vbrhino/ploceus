@@ -33,6 +33,7 @@ rights leaving    13 turn
 server giving     3  turn
 server machine    7  beside
 jobs   jobs       49 turn
+jobs   exec       11 beside
 jobs   openid      5 alone
 jobs   switching   6 alone
 apps   room        7 alone
@@ -936,6 +937,74 @@ Y
   idle_since "$ns" "$(jq -nr 'now - 3000 | todate')"
   run_janitor "runs-over-$R" "$ns"; is "and then the environment sleeps" "$(replicas "$ns")" "web=0 "
   $P env delete "$ns" --yes >/dev/null
+}
+
+exec_() {
+  G="exec"; local ns=exec-$R d=$T/exec-$R out=$T/exec-$R.out err=$T/exec-$R.err
+  local at pl=$PWD/ploceus rc first_out first_err
+  command -v timeout >/dev/null || { bad "timeout is missing on this machine"; return; }
+  timeout 120 "$P" env create "$ns" --owner alice >/dev/null || bad "env create"
+  mkdir -p "$d/sub"
+  printf '#!/bin/sh\necho before\n' > "$d/build.sh"; chmod +x "$d/build.sh"
+  printf 'name: shop\n' > "$d/ploceus.yaml"
+  printf 'x\n' > "$d/sub/keep"
+  git -C "$d" init -q -b main
+  git -C "$d" add -A; git -C "$d" -c user.name=t -c user.email=t@localhost commit -qm one
+  edit 's/before/changed/' "$d/build.sh"; chmod +x "$d/build.sh"
+  printf 'SECRET=1\n' > "$d/.env"
+  at=$d
+  # Every call ends within its limit, and the command's output and Ploceus's are kept apart. One comes right after the
+  # other: a run that is refused because the one before it still counts fails its check.
+  run_one() {
+    (cd "$at" && timeout 180 "$pl" exec -n "$ns" --image busybox:1.37 --memory 128Mi --cpu 500m "$@") > "$out" 2> "$err"
+  }
+  run_one -- ./build.sh
+  rc=$?; first_out=$(cat "$out"); first_err=$(cat "$err")
+  is "the working copy as it is now runs, with its executable bit" "$rc$first_out" 0changed
+  run_one -- sh -c 'exit 7'
+  rc=$?
+  is "the exit code of the command comes back" "$rc" 7
+  is "every word of Ploceus is on stderr" \
+    "$(grep -cE "^run [0-9a-f]{8} in $ns\$" <<<"$first_err")$(grep -cE '^run [0-9a-f]{8} in ' <<<"$first_out")" 10
+  at=$d/sub
+  run_one -- pwd
+  rc=$?
+  is "from a folder below the root, the command starts there" "$rc$(grep -c '/sub$' "$out")" 01
+  at=$d
+  run_one --timeout 5s -- sleep 600
+  rc=$?
+  is "a time limit ends it with 124" "$rc$(grep -cF 'stopped after 5s, its time limit' "$err")" 1241
+  run_one -- ls -a
+  rc=$?
+  is "a .env that isn't committed stays behind and is named" \
+    "$rc$(grep -cF '.env' "$out")$(grep -cF '  .env: looks like a secret' "$err")" 001
+  run_one -- sh -c '[ -e /var/run/secrets/kubernetes.io ] && echo has || echo none'
+  rc=$?
+  is "the pod has no key of the cluster" "$rc$(cat "$out")" 0none
+  run_one --timeout 5s -- sh -c "trap 'echo stopped; exit 0' TERM; sleep 600 & wait \$!"
+  is "a command that ends with TERM gets it" "$(cat "$out")" stopped
+  shown_runs() {
+    local rows
+    rows=$(timeout 60 $P status -n "$ns")
+    echo "$(grep -cE '^[0-9a-f]{8} +ended, exit 0 +[^ ]+ +sh -c trap' <<<"$rows")" \
+      "$(grep -cE '^[0-9a-f]{8} +(ended, exit 0 +[^ ]+ +pwd|lost +.*pwd)( |$)' <<<"$rows")" \
+      "$(grep -cE '^[0-9a-f]{8} +(ended, exit 143 +[^ ]+ +sleep 600|lost +.*sleep 600)( |$)' <<<"$rows")" \
+      "$(grep -cE '^[0-9a-f]{8} +(ended, exit 0 +[^ ]+ +ls -a|lost +.*ls -a)( |$)' <<<"$rows")" \
+      "$(grep -cE '^[0-9a-f]{8} +(ended, exit 0 +[^ ]+ +sh -c \[ -e /var/run/secrets/kubernetes.io|lost +.*sh -c \[ -e /var/run/secrets/kubernetes.io)( |$)' <<<"$rows")"
+  }
+  until_is "ploceus status shows the latest run under its command, ended, and the earlier ones ended or lost" \
+    shown_runs "1 1 1 1 1" 90
+  run_one -- seq 1 200000
+  rc=$?
+  is "the log of a long run comes whole" "$rc $(wc -l < "$out" | tr -d ' ') $(tail -n 1 "$out")" "0 200000 200000"
+  kubectl -n "$ns" create deployment web --image=registry.k8s.io/pause:3.10 >/dev/null
+  kubectl -n "$ns" rollout status deploy/web --timeout=90s >/dev/null || bad "web of $ns runs"
+  timeout 60 "$P" sleep -n "$ns" >/dev/null
+  run_one -- echo awake
+  rc=$?
+  is "an environment that was idle and asleep: the run still goes, and the services stay asleep" \
+    "$rc$(cat "$out") $(replicas "$ns")" "0awake web=0 "
+  timeout 120 "$P" env delete "$ns" --yes >/dev/null
 }
 
 laptop() {
@@ -3511,7 +3580,7 @@ left() { kubectl get ns -l ploceus.dev/env=true -o name | grep -c -- "-$R\$"; }
 having() { awk -v how="$1" '$4==how {print $2}' <<<"$rows"; }
 # A shell of its own for every group: what one defines or exports reaches no other.
 run() {
-  local group=$1; [ "$group" != jobs ] || group=jobs_ # "jobs" is a command of the shell
+  local group=$1; [ "$group" != jobs ] || group=jobs_; [ "$group" != exec ] || group=exec_ # both are words of the shell
   ( "$group" ) > "$T/$1.out" 2>&1
 }
 start=$SECONDS

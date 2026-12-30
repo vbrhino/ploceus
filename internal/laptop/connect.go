@@ -405,7 +405,7 @@ func Open(k kube.Cluster, ctx context.Context, out io.Writer, here map[string]in
 	if c := ReadConnection(k.NS); c.Alive() {
 		return c, func() {}, nil // somebody on this machine already keeps it open
 	}
-	if err := use(k); err != nil {
+	if err := wake.Use(k); err != nil {
 		return Connection{}, nil, err
 	}
 	all, err := endpoints(k)
@@ -475,26 +475,6 @@ func Open(k kube.Cluster, ctx context.Context, out io.Writer, here map[string]in
 		f.close()
 		_ = Connection{Ports: f.ports}.write(k.NS)
 	}, nil
-}
-
-// use records that somebody is here. A closed environment takes no record of that, and can still be reached.
-func use(k kube.Cluster) error {
-	if err := k.Touch(); !kube.RefusedAsClosed(err) {
-		return err
-	}
-	return nil
-}
-
-func wakeAll(k kube.Cluster, out io.Writer) error {
-	if err := use(k); err != nil { // before anything is started there
-		return err
-	}
-	n, err := wake.Request(k, "")
-	if err != nil || n == 0 {
-		return err
-	}
-	fmt.Fprintf(out, "waking %s first\n", k.NS)
-	return wake.Await(k, out, wake.Everything)
 }
 
 func interruptible() (context.Context, context.CancelFunc) {
@@ -760,7 +740,7 @@ func Run(out io.Writer, ns, workload, envFile string, command []string, replace 
 		}
 		here = r.here
 	}
-	if err := wakeAll(k, out); err != nil {
+	if err := wake.All(k, out); err != nil {
 		return err
 	}
 	vars, skipped, err := environmentOf(out, k, workload)

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/vbrhino/ploceus/internal/kubetest"
@@ -33,6 +34,7 @@ func TestHelperModesEnd(t *testing.T) {
 		{"guard", self, []string{"guard", ""}, nil},
 		{"reaper", self, []string{"reaper"}, nil},
 		{"testapp", self, []string{"testapp", "-1"}, nil},
+		{"port child", self, []string{"-test.run=^TestAPortOfATestBelongsToOneProgram$"}, []string{"PORT_OF_ANOTHER=" + strconv.Itoa(freePort(t))}},
 	}
 	for _, m := range modes {
 		t.Run(m.name, func(t *testing.T) {

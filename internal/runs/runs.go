@@ -78,8 +78,28 @@ func From(jobs []Job, pods []kube.Pod) []Run {
 	return list
 }
 
+// Open are all runs that have a pod to come or one that still is there: those that go on, and those whose command
+// ended while the pod holds its log.
+func Open(jobs []Job, pods []kube.Pod) (unfinished, held []Run) {
+	for _, j := range jobs {
+		if j.Over() {
+			continue
+		}
+		r := Run{ID: id(j), Job: j.Metadata.Name, Repo: j.Metadata.Annotations[kube.RunRepoKey], By: j.Metadata.Annotations[kube.RunByKey]}
+		if r.State, _, _, _ = stand(j, newest(j.Metadata.UID, pods)); over(r.State) {
+			held = append(held, r)
+		} else {
+			unfinished = append(unfinished, r)
+		}
+	}
+	return unfinished, held
+}
+
+// ID is what a run with this UID of a Job is called.
+func ID(uid string) string { return uid[:min(8, len(uid))] }
+
 // id is what a run is called.
-func id(j Job) string { return j.Metadata.UID[:min(8, len(j.Metadata.UID))] }
+func id(j Job) string { return ID(j.Metadata.UID) }
 
 // over says whether a run is done with, whatever it did.
 func over(state string) bool {

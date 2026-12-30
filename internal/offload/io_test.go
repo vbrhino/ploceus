@@ -2,6 +2,7 @@ package offload
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -108,7 +109,7 @@ func TestStartGivesTheRunnerAWholeManifestOnce(t *testing.T) {
 	if _, err := Batch(&batch, root, m, strings.Fields(hashes.String())); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Receive(&batch); err != nil {
+	if err := f.Receive(zipped(t, batch.Bytes())); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Start(); err != nil {
@@ -172,13 +173,17 @@ func TestIOWaitsForASourceAsLongAsItComes(t *testing.T) {
 	raw := append(binary.BigEndian.AppendUint32(nil, uint32(len(content))), make([]byte, 32)...)
 	raw = append(raw, content...)
 	// One batch that takes longer than the limit, and no other question meanwhile.
-	if _, err := w.Write(raw[:36]); err != nil {
-		t.Fatal(err)
-	}
-	for i := 36; i < 36+30; i++ {
-		if _, err := w.Write(raw[i : i+1]); err != nil {
+	z := gzip.NewWriter(w)
+	part := func(p []byte) {
+		t.Helper()
+		_, err := z.Write(p)
+		if err := errors.Join(err, z.Flush()); err != nil {
 			t.Fatal(err)
 		}
+	}
+	part(raw[:36])
+	for i := 36; i < 36+30; i++ {
+		part(raw[i : i+1])
 		h.holds(100 * time.Millisecond)
 	}
 	w.Close()

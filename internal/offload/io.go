@@ -7,6 +7,7 @@ package offload
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/vbrhino/ploceus/internal/kube"
 )
 
 var (
@@ -166,13 +169,56 @@ func (f Folders) Missing(manifest io.Reader, hashes io.Writer) error {
 	return nil
 }
 
-// Receive keeps the chunks of a batch. A slow one counts as a sign of life for
+// Refused is the exit code of a question that "io" says no to. Any other end of kubectl exec says nothing of the run.
+const Refused = 9
+
+// wholeLine ends the answer of a question, so that a cut one never looks whole.
+const wholeLine = "whole"
+
+// Answer does what kubectl exec asks with a source — missing, receive or start — and gives the exit code of it.
+func (f Folders) Answer(verb string, in io.Reader, out, errs io.Writer) int {
+	var err error
+	switch verb {
+	case "missing":
+		err = f.Missing(in, out)
+	case "receive":
+		err = f.Receive(in)
+	case "start":
+		err = f.Start()
+	default:
+		fmt.Fprintf(errs, "no question %q\n", verb)
+		return 1
+	}
+	if err == nil {
+		if _, err = fmt.Fprintln(out, wholeLine); err == nil {
+			return 0
+		}
+		return 1
+	}
+	fmt.Fprintln(errs, kube.OneLine(err.Error(), whyLimit))
+	// What didn't arrive whole is the line, not a no.
+	if errors.Is(err, errCut) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return 1
+	}
+	return Refused
+}
+
+// Receive keeps the chunks of a batch, which comes compressed with gzip. A slow one counts as a sign of life for
 // as long as it comes.
 func (f Folders) Receive(batch io.Reader) error {
 	if err := f.sign(); err != nil {
 		return err
 	}
-	return Receive(f.Chunks, signing{batch, f})
+	z, err := gzip.NewReader(signing{batch, f})
+	if err != nil {
+		return fmt.Errorf("%w: %w", errCut, err)
+	}
+	z.Multistream(false)
+	if err := Receive(f.Chunks, z); err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(z, 1)) // up to the end, so that nothing is left on the way
+	return nil
 }
 
 type signing struct {
@@ -183,7 +229,10 @@ type signing struct {
 func (s signing) Read(p []byte) (int, error) {
 	n, err := s.r.Read(p)
 	if n > 0 {
-		err = errors.Join(s.f.sign(), err)
+		// Not joined when it goes well: a wrapped end is no end to gzip.
+		if signed := s.f.sign(); signed != nil {
+			err = errors.Join(signed, err)
+		}
 	}
 	return n, err
 }

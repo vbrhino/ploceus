@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -60,12 +61,27 @@ func TestARunThroughTheHiddenCommands(t *testing.T) {
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
 	manifest := `{"version":1,"entries":[{"path":"sub/file","size":7,"chunks":["` + hash + `"]}]}`
 	raw := sha256.Sum256([]byte(content))
-	batch := string(binary.BigEndian.AppendUint32(nil, 7)) + string(raw[:]) + content + "\x00\x00\x00\x00"
+	var zipped strings.Builder
+	z := gzip.NewWriter(&zipped)
+	_, err := z.Write([]byte(string(binary.BigEndian.AppendUint32(nil, 7)) + string(raw[:]) + content + "\x00\x00\x00\x00"))
+	if err := errors.Join(err, z.Close()); err != nil {
+		t.Fatal(err)
+	}
+	batch := zipped.String()
 
+	tools := filepath.Join(base, "tools")
+	if err := os.Mkdir(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ploceus("", 0, "prepare", "--tools", tools)
+	if _, err := os.Stat(filepath.Join(tools, "ploceus")); err != nil {
+		t.Error("prepare:", err)
+	}
 	ploceus("", 3, "end")
-	if said := ploceus(manifest, 0, "missing"); said != hash+"\n" {
+	if said := ploceus(manifest, 0, "missing"); said != hash+"\nwhole\n" {
 		t.Errorf("missing %q", said)
 	}
+	ploceus("", 9, "start") // before its chunk: a no, which no broken line gives
 	ploceus(batch, 0, "receive")
 	ploceus("", 0, "start")
 	self, err := filepath.Abs(os.Args[0])

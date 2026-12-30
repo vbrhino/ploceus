@@ -240,7 +240,7 @@ func TestReceiveRefuses(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "a batch of more than") {
 			t.Error("one over:", err)
 		}
-		if got := kept(t, store); !slices.Equal(got, []string{sum(a)}) {
+		if got := kept(t, store); len(got) != 0 {
 			t.Error("kept", got)
 		}
 	})
