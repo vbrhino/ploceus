@@ -796,6 +796,34 @@ func TestPodsWithoutTheLabelsOfTheSettingAreNamed(t *testing.T) {
 // Catches: a policy of before that lets out, which nobody hears of until it is changed; one of no environment or of one
 // that is being deleted that is named; a list that can't be read and is taken to be right; and the policy that keeps
 // ploceus-machine, or its binding in the shared infra, that may be gone.
+// Catches: policies named by a check that could not read network.machine, which names what the webhook would not
+// refuse, or breaks on the nil setting; and an item that is no policy, taken for one of no environment instead of
+// said to be unread.
+func TestNetworkPoliciesReadWithoutTheSettingsOfTheMachine(t *testing.T) {
+	const (
+		settings = "-n ploceus-system get -o json configmap server-deploys"
+		all      = "get -o json networkpolicies --all-namespaces"
+	)
+	// A policy the webhook would refuse if the settings were known, and an item that is no policy.
+	policies := items(object("NetworkPolicy", "demo", "wide", `{"podSelector":{},"egress":[{}]}`), `5`)
+	cluster := clean()
+	cluster[settings] = "nonsense"
+	cluster[all] = policies
+	lines, _, err := check(t, "", cluster)
+	said := strings.Join(lines, "\n")
+	if err == nil || strings.Contains(said, "NetworkPolicy ") {
+		t.Errorf("%v %q", err, lines)
+	}
+	// With the settings read, the item that is no policy is said to be unread, and the policy named.
+	cluster = clean()
+	cluster[all] = policies
+	lines, _, err = check(t, "", cluster)
+	said = strings.Join(lines, "\n")
+	if err == nil || !strings.Contains(said, "couldn't read a NetworkPolicy:") || !strings.Contains(said, "NetworkPolicy demo/wide") {
+		t.Errorf("%v %q", err, lines)
+	}
+}
+
 func TestAPolicyThatWouldBeRefusedNowIsNamed(t *testing.T) {
 	const all = "get -o json networkpolicies --all-namespaces"
 	of := func(ns, name, egress string) string {

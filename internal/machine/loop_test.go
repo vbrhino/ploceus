@@ -2,6 +2,7 @@ package machine
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/netip"
 	"os"
@@ -20,7 +21,7 @@ func TestMain(m *testing.M) { os.Exit(kubetest.Run(m)) }
 const address = "192.168.65.254:18088"
 
 // cluster is a kubectl with the environments of a list and these policies. A write to "broken" fails, one to "raced"
-// finds that somebody else wrote.
+// finds that somebody else wrote it already, and one to "lost" that somebody wrote it at the same moment.
 func cluster(t *testing.T, environments, policies string) (calls func() string) {
 	t.Helper()
 	kubetest.Kubectl(t, "false")
@@ -33,7 +34,8 @@ case "$*" in
 *'get -o json networkpolicies'*) cat policies;;
 *'create -f -') made=$(cat); echo "create $made" >> writes
   case $made in *'"namespace":"broken"'*) echo 'Error from server (Forbidden): no' >&2; exit 1;;
-  *'"namespace":"raced"'*) echo 'Error from server (AlreadyExists): there' >&2; exit 1;; esac;;
+  *'"namespace":"raced"'*) echo 'Error from server (AlreadyExists): there' >&2; exit 1;;
+  *'"namespace":"lost"'*) echo 'Error from server (Conflict): someone' >&2; exit 1;; esac;;
 *'patch networkpolicy'*) echo "$*" >> writes;;
 *) exit 1;;
 esac
@@ -131,6 +133,35 @@ func TestWhatIsSaidOnce(t *testing.T) {
 	say(&log, said, []string{"w"}, []string{"a", "b"})
 	if log.String() != "machine: w\nmachine: a\nmachine: w\nmachine: b\n" {
 		t.Errorf("%q", log.String())
+	}
+}
+
+// Catches: a write that somebody else was just ahead of told as a fault, or keeping the others from theirs.
+func TestAConflictIsNoFault(t *testing.T) {
+	at, err := Parse(address, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster(t, environments("lost", "missing"), `{"items":[]}`)
+	k, err := kube.Admin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, failed := round(k, at)
+	if !slices.Equal(written, []string{"networkpolicy ploceus-machine of missing written"}) || len(failed) != 0 {
+		t.Errorf("said %q %q", written, failed)
+	}
+}
+
+// Catches: the policy written into an environment that bears no ploceus label, which is not a ploceus environment.
+func TestAnEnvironmentWithoutTheLabelIsLeft(t *testing.T) {
+	var list struct{ Items []kube.Namespace }
+	raw := `{"items":[{"metadata":{"name":"other"}},{"metadata":{"name":"demo","labels":{` + `"` + kube.EnvLabel + `":"true"}}}]}`
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		t.Fatal(err)
+	}
+	if got := plan(list.Items, nil, Settings{}); len(got) != 1 || got[0].ns != "demo" {
+		t.Errorf("%v", got)
 	}
 }
 

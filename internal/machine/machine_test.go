@@ -144,6 +144,49 @@ func TestAnotherPolicyDiffers(t *testing.T) {
 	}
 }
 
+// Catches: at the first or the last port, a port range whose end is before its start or beyond 65535, which the
+// cluster would refuse; and at the first port, that port of the machine let out.
+func TestAtTheEdgePortsTheRangesAreWhole(t *testing.T) {
+	for _, at := range []string{"192.168.65.254:1", "192.168.65.254:65535"} {
+		s, err := Parse(at, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(spec(s))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Egress []struct {
+				Ports []struct {
+					Protocol string
+					Port     int
+					EndPort  *int
+				} `json:"ports"`
+			} `json:"egress"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		for _, rule := range doc.Egress {
+			for _, p := range rule.Ports {
+				if p.Port < 1 || p.Port > 65535 || p.EndPort != nil && (*p.EndPort < p.Port || *p.EndPort > 65535) {
+					t.Errorf("%s: %s from %d is no whole range: %s", at, p.Protocol, p.Port, raw)
+				}
+			}
+		}
+		if at == "192.168.65.254:1" {
+			var r rules
+			if err := json.Unmarshal(raw, &r); err != nil {
+				t.Fatal(err)
+			}
+			if lets(r, "192.168.65.254", false, "TCP", 1) {
+				t.Errorf("%s: TCP 1 of the machine is let out", at)
+			}
+		}
+	}
+}
+
 // Catches: environments of a cluster without any setting that the loop leaves without the policy.
 func TestWithoutSettingsEveryEnvironmentNeedsThePolicy(t *testing.T) {
 	cluster(t, environments("one"), `{"items":[]}`)

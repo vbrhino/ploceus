@@ -3,6 +3,7 @@
 - [Install a release](#install-a-release)
 - [Install with the chart](#install-with-the-chart)
 - [A cluster elsewhere](#a-cluster-elsewhere)
+- [On AKS](#on-aks)
 - [Describe a repository](#describe-a-repository)
 - [When a deploy fails](#when-a-deploy-fails)
 - [The infra chart](#the-infra-chart)
@@ -300,6 +301,98 @@ The builder, the registry on a port of this machine, the container network and t
 To undo it, `ploceus cluster forget` removes `admin.yaml`, the copies `admin.yaml.<digits>` that an interrupted write leaves, and the record. It keeps them all, and says why, when `admin.yaml` is of another cluster or can't be read (remove it by hand), or when the folder holds a sign-in: run `ploceus logout` first.
 
 Tried: at another address of a local cluster, by the cluster tests. Not tried: a sign-in over https at a real host, and a cluster in a cloud.
+
+## On AKS
+
+What this section says comes from the documentation of Azure and from reading the code. Nobody tried it on AKS yet.
+
+**The cluster.** AKS Standard; AKS Automatic refuses privileged pods, and the builder is one.
+
+- Network policies aren't on by themselves: choose them when the cluster is made, with the Cilium data plane (`--network-dataplane cilium`, `--network-plugin azure --network-plugin-mode overlay`).
+- With Cilium an address range in a policy never counts a pod or a node. The policies of Ploceus let out to pods by a selector, which goes on working. What runs on the network of a node isn't reached from an environment there.
+- A node carries few disks: 4 for a D2s_v5, 8 for a D4s_v5. The [queue](#with-a-node-autoscaler) counts them: every volume of an environment is a disk.
+- LocalDNS gives pods a name server on the node, `169.254.10.11`. Whether it is on: the `nameserver` in `/etc/resolv.conf` of a pod starts with `169.254`. Then [set `network.dns`](#install-with-the-chart).
+- Azure has a lock of its own for the address where it answers machines, in preview (`--enable-imds-restriction`). It comes on top of the policy of Ploceus, and some add-ons don't go with it.
+
+**Traefik.** In a namespace of its own, `traefik`, with the chart of Traefik; not in `kube-system`, as [the chart](#install-with-the-chart) says for a managed cluster. On its Service:
+
+| Setting | Why |
+|---|---|
+| `service.spec.externalTrafficPolicy: Local` | the server tells who asks by what Traefik says |
+| the annotation `service.beta.kubernetes.io/azure-load-balancer-internal: "true"` | an address inside the network of the company only. Without it every service of every environment is open to the internet |
+
+With `scheme: https`, Traefik needs a wildcard certificate: [step 2 of Open the server for a team](#open-the-server-for-a-team).
+
+**The registry**, Azure Container Registry. The nodes:
+
+```bash
+az aks update --resource-group <group> --name <cluster> --attach-acr <registry>
+```
+
+The builder and the deploys: a token of the registry in the Secret of [`registry.login`](#which-secrets-are-missing), with a scope map that may read and write `*`; then a push makes a repository that isn't there. Such a token doesn't end by itself: note when to renew it. Its certificate is of a public authority: no `registry.ca`.
+
+The login of the nodes covers images named without a port, such as `image` below. The images that Ploceus builds are named with the port of `registry.address`, which the chart demands, so without more their pods stay in `ImagePullBackOff`. In every environment they take a pull Secret for `example.azurecr.io:443`, in the [form of the registry's Secret](#install-with-the-chart), with another token that may only read, of the repositories of that environment: whoever is admin there can read it.
+
+```bash
+kubectl -n <environment> create secret generic registry-pull --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=pull.json
+```
+
+The pod templates of the application name it: `imagePullSecrets: [{name: registry-pull}]`.
+
+**The kubeconfig** of a [cluster admin](#a-cluster-elsewhere), before `ploceus cluster check`:
+
+```bash
+az aks get-credentials --resource-group <group> --name <cluster> --file admin.conf
+ploceus cluster use --kubeconfig admin.conf --context <cluster> --yes
+```
+
+A file that signs in with `kubelogin` works.
+
+**The values**, as `values.yaml` for the [`helm upgrade`](#install-with-the-chart). Names and public addresses are examples.
+
+```yaml
+image: example.azurecr.io/ploceus@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  # no port: see "The registry"
+domain: dev.example.test
+scheme: https                                    # Traefik needs a wildcard certificate: see "Traefik" above
+storage: {class: managed-csi}                    # a class of AKS, so no provisioner; it waits for the first pod and deletes along
+registry:
+  address: "example.azurecr.io:443"              # the chart asks for the port
+  login: registry-login                          # the Secret of "The registry" above
+network:
+  pods: 10.244.0.0/16                            # the pods, by default in overlay mode
+  inside: [10.224.0.0/16, 192.0.2.10/32]         # the nodes by default, and the public address the cluster goes out with
+  dns: [169.254.10.11]                           # only where LocalDNS is on: see "The cluster" above
+ingress:
+  namespace: traefik
+  labels: {app.kubernetes.io/name: traefik}
+cluster: {address: "https://api.example.test:443"}              # the API server as laptops reach it
+login:
+  clientID: <client ID of the GitHub App>
+  address: https://ploceus.example.test
+  admin: {name: <your account>, id: "<your account number>"}     # the first global admin, as step 3 of "Open the server for a team" says
+page: {open: false}                              # true after step 4 of "Open the server for a team"
+wake: {maxNodes: 5}                              # the autoscaler of the cluster; see "With a node autoscaler"
+# certificates.webhook.ca: "ploceus server secrets --make --yes" prints it; paste it here, or give it with
+# --set-file certificates.webhook.ca=webhook-ca.pem
+```
+
+**The checks.** Install in the order of [Install with the chart](#install-with-the-chart), with its `helm test` commands and their logs. When a check fails:
+
+| The check says | What it means |
+|---|---|
+| `this cluster ignores network policies: every pod can reach the server` | the policies aren't enforced: the cluster was made without a network policy engine. Don't go on |
+| `builds can't look up names` | no names: LocalDNS, so [set `network.dns`](#install-with-the-chart). It lets out to a range, and whether Cilium counts a name server on the node in one is untried: when the check goes on failing, report it |
+| `builds can't reach the API server (curl: …)` | the API server isn't reached: its address may be one that Cilium doesn't count in a range. This is the point to report, with what the test said |
+| `builds can reach other pods: this cluster doesn't enforce the policy "builds"` | as `network-check`: the policies aren't enforced. Don't go on |
+| `builds can reach the address where a cloud hands out keys` | a build can get the rights of the machine in Azure. Don't go on |
+| `this pod can't reach anything` | the network of the pods itself doesn't work, so the check says nothing about the policies |
+
+**What differs for applications.**
+
+- A disk of Azure belongs to root and holds a folder `lost+found`: a pod that doesn't run as root needs `fsGroup`, and Postgres a folder below the mount (`PGDATA`). On the local cluster neither shows.
+- A disk is at one node at a time. A Deployment with a volume needs `strategy: {type: Recreate}`, or its new version waits for the disk of the old one; `ploceus explain` says so.
+- With more than one zone, `managed-csi` makes disks that every zone can use from Kubernetes 1.29 on. A class of your own with LRS ties an environment to one zone.
+- An app that got its rights in Azure from the machine gets none in an environment: [give it a key of its own as a Secret](#closed-for-other-environments).
 
 ## Describe a repository
 

@@ -219,3 +219,80 @@ func TestAStartWithoutADiskLeftIsStillSpread(t *testing.T) {
 		t.Errorf("released %v", ids(p))
 	}
 }
+
+// The workloads that a wake has left ready: it wakes no disks, so it must not have the limits read for it.
+const restedWake = `{"kind":"Deployment","metadata":{"name":"db","namespace":"env0","resourceVersion":"2","annotations":{"ploceus.dev/replicas":"1","ploceus.dev/wake-requested":"2030-01-01T09:00:00Z","ploceus.dev/waking":"2030-01-01T09:00:00Z"}},"status":{"observedGeneration":3,"readyReplicas":1},"spec":{"replicas":1,"template":{"spec":{"volumes":[{"emptyDir":{}},{"persistentVolumeClaim":{"claimName":"data"}}],"containers":[{"name":"c","resources":{"requests":{"memory":"100Mi"}}}]}}}}`
+
+// Catches: a wake that is ready already asking the cluster for the limits of the disks it no longer waits for.
+func TestARestedWakeAsksNothingOfTheDisks(t *testing.T) {
+	asked, _ := diskCluster(t, []diskNode{full("a")}, nil, restedWake)
+	round(t, 4)
+	var got []string
+	for _, call := range asked() {
+		if fields := strings.Fields(call); len(fields) == 4 && slices.Contains([]string{"storageclasses", "csinodes", "volumeattachments"}, fields[3]) {
+			got = append(got, fields[3])
+		}
+	}
+	if len(got) != 0 {
+		t.Errorf("a rested wake asked for %v", got)
+	}
+}
+
+// Catches: a start for no pods that takes no memory at all, so that a pod too large for any node starts anyway.
+func TestZeroPodsStillTakesOne(t *testing.T) {
+	nodes := []node{{name: "a", memTotal: 8000, cpuTotal: 8}}
+	p := planWake([]kube.Workload{queued("env0", "zero", 9000, 0, start)}, nodes, 4, start)
+	if len(p.release) != 0 {
+		t.Errorf("released %v", ids(p))
+	}
+}
+
+// Catches: a node that is taken past its room counting against the room of the others, in the count of places.
+func TestATooFullNodeGrantsNoRoom(t *testing.T) {
+	nodes := []node{{name: "a", memTotal: 8000, cpuTotal: 8, memUsed: 7000}, {name: "b", memTotal: 2000, cpuTotal: 8}}
+	if got := places(nodes, 1000); got != 1 {
+		t.Errorf("places: %v", got)
+	}
+}
+
+// Catches: the disks of a node taken below none, by a take of more than it carries.
+func TestTakeStopsAtNone(t *testing.T) {
+	n := node{disks: 1}
+	n.take(3)
+	if n.disks != 0 {
+		t.Errorf("disks: %d", n.disks)
+	}
+}
+
+// Catches: more disks attached than a node carries leaving it a few below none.
+func TestMoreAttachedThanTheLimitLeavesNone(t *testing.T) {
+	diskCluster(t, []diskNode{{"a", 10000, 1, 3}}, nil)
+	nodes := []node{{name: "a"}}
+	if err := readDisks(kube.Cluster{}, nodes); err != nil {
+		t.Fatal(err)
+	}
+	if !nodes[0].limited || nodes[0].disks != 0 {
+		t.Errorf("%+v", nodes[0])
+	}
+}
+
+// Catches: the second pod of a claim taken on a node that has it already taking another claim on a node that was
+// passed over, and so one disk the pods don't use.
+func TestASharedClaimIsTakenOnce(t *testing.T) {
+	nodes := []node{{name: "a", memTotal: 4000, cpuTotal: 8, limited: true, disks: 2},
+		{name: "b", memTotal: 6000, cpuTotal: 8, limited: true, disks: 1}}
+	reserve(nodes, 1000, 2, volumes{shared: 1})
+	if nodes[0].pending != 0 || nodes[0].disks != 2 {
+		t.Errorf("%+v %+v", nodes[0], nodes[1])
+	}
+}
+
+// Catches: pods of a start that fit no node spread over the roomless nodes one by one, instead of all on the one
+// with the most room, where the room can never come.
+func TestWhatFitsNowIsReservedInOne(t *testing.T) {
+	nodes := []node{{name: "a", memTotal: 3600}, {name: "b", memTotal: 200}}
+	reserve(nodes, 4000, 3, volumes{})
+	if nodes[1].pending != 0 || nodes[0].pending != 12000 {
+		t.Errorf("%+v %+v", nodes[0], nodes[1])
+	}
+}

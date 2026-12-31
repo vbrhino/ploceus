@@ -50,6 +50,23 @@ func TestTheCauseNamesWhatThePodWaitsFor(t *testing.T) {
 	}
 }
 
+// Catches: a job that still runs told as a failed one, and the failure of one that Kubernetes gave up on told as
+// nothing, which hides the deploy that fails beside it.
+func TestOnlyAJobThatFailedIsToldAsFailed(t *testing.T) {
+	for name, c := range map[string]struct {
+		kind, phase, want string
+	}{
+		"a job that failed": {"Job", "Failed", "job_failed"},
+		"a job that runs":   {"Job", "Running", ""},
+		"a job that waits":  {"Job", "", ""},
+		"no job":            {"Deployment", "Failed", ""},
+	} {
+		if got := causeOf(view.Workload{Kind: c.kind, Phase: c.phase}); got != c.want {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
 // Catches: an early "Caused by" lost in a long log, and one line or many failures that fill the answer.
 func TestTellingLines(t *testing.T) {
 	log := "start\nerror 0 " + strings.Repeat("x", 500) + "\nCaused by: no such host db\n"

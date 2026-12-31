@@ -3,6 +3,7 @@ package webhook
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
@@ -316,6 +317,28 @@ func TestTheWebhookRefusesWhatLetsOut(t *testing.T) {
 	}
 	if code, _ := ask(t, "", `"x"`); code != 400 {
 		t.Errorf("an unreadable request: %d", code)
+	}
+}
+
+// Catches: a review without a request, which took a nil as one, and one over the size the webhook reads, which the
+// server had to read in full.
+func TestAReviewWithoutARequestOrTooBigIsRefused(t *testing.T) {
+	t.Setenv("PLOCEUS_DNS", "")
+	c, _ := onDisk(t, newPair(t, "webhook"))
+	server, err := newServer(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"no request": `{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview"}`,
+		"a null one": `{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","request":null}`,
+		"a big one":  `{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","request":{"uid":"u","namespace":"alpha","operation":"CREATE","object":{"kind":"NetworkPolicy","spec":{},"pad":"` + strings.Repeat("a", 5<<20) + `"}}}`,
+	} {
+		w := httptest.NewRecorder()
+		server.Handler.ServeHTTP(w, httptest.NewRequest("POST", "/validate", strings.NewReader(body)))
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d", name, w.Code)
+		}
 	}
 }
 

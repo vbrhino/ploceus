@@ -213,6 +213,20 @@ func TestARunThatChangedMeanwhileIsNotReleased(t *testing.T) {
 	}
 }
 
+// Catches: a run whose count of replicas is not a number, released with a count that was never read.
+func TestARunWithABrokenCountIsNotReleased(t *testing.T) {
+	patches := runClusterOf(t, 100, "exit 0", runJob("env0", "run-a", true, "", ""), "")
+	var w kube.Workload
+	w.Kind, w.Metadata.Namespace, w.Metadata.Name, w.Metadata.Annotations = "Job", "env0", "run-a", map[string]string{kube.ReplicasKey: "many"}
+	var log strings.Builder
+	if err := release(kube.Cluster{}, &log, w, start); err == nil {
+		t.Errorf("released a run whose count is not a number, logged %q", log.String())
+	}
+	if got := patches(); len(got) != 0 {
+		t.Errorf("patched %q", got)
+	}
+}
+
 // Catches: a run that waits without saying why, and a message that is written again every round.
 func TestAWaitingRunSaysWhyOnce(t *testing.T) {
 	patches := runClusterOf(t, 700, "", runJob("env0", "run-a", true, "", ""), "")
