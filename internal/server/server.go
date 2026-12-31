@@ -42,7 +42,7 @@ func Run() error {
 	if err != nil {
 		return err
 	}
-	around, err := machine.Address()
+	around, err := machine.Here()
 	if err != nil {
 		return err
 	}
@@ -146,7 +146,7 @@ func cluster(address, file string) (addr, authority, scheme, port string, err er
 }
 
 // serve works and listens once the fence stands, and until ctx ends.
-func serve(ctx context.Context, at doors, log *audit.Log, closer *clean.Closer, writer *rights.Writer, memory *limits.Writer, organisations *catalog.Organisations, around netip.AddrPort, admin *first, every time.Duration) error {
+func serve(ctx context.Context, at doors, log *audit.Log, closer *clean.Closer, writer *rights.Writer, memory *limits.Writer, organisations *catalog.Organisations, around machine.Settings, admin *first, every time.Duration) error {
 	k, err := kube.Admin()
 	if err != nil {
 		return err

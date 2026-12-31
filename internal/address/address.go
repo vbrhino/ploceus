@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/netip"
 	"net/url"
 	"reflect"
 	"slices"
@@ -33,7 +32,7 @@ type look struct {
 	going        map[string]bool               // environments that are being deleted
 	shared       bool                          // the namespace of the shared infra is there
 	controller   *ingresscontroller.Controller // nil when the setting couldn't be read
-	at           netip.AddrPort                // network.machine of the chart
+	way          *machine.Settings             // network.machine and network.dns; nil when they couldn't be read
 	web          map[int]bool                  // the ports of Traefik's web and websecure; nil when they aren't known
 	ingressPods  []map[string]string           // the labels of the pod templates of the ingress controller
 	found        []string
@@ -269,12 +268,12 @@ func (l *look) readEnvironments() {
 	}
 }
 
-// serverSettings reads what the chart told the server: where the ingress controller is, and the way by the machine.
+// serverSettings reads what the chart told the server: where the ingress controller is, and network.machine and dns.
 func (l *look) serverSettings() {
 	const where = " of the chart, in ConfigMap " + system + "/" + ingresscontroller.SettingsMap
 	var settings struct{ Data map[string]string }
 	if err := l.k.In(system).Get(&settings, "configmap", ingresscontroller.SettingsMap); err != nil {
-		l.missed("ingress and network.machine"+where, err)
+		l.missed("ingress, network.machine and network.dns"+where, err)
 		return
 	}
 	if c, err := ingresscontroller.Parse(settings.Data[ingresscontroller.Setting]); err != nil {
@@ -282,12 +281,12 @@ func (l *look) serverSettings() {
 	} else {
 		l.controller = &c
 	}
-	at, err := machine.Parse(settings.Data[machine.Setting])
+	way, err := machine.Parse(settings.Data[machine.Setting], settings.Data[machine.DNSSetting])
 	if err != nil {
-		l.missed("network.machine"+where, err)
+		l.missed("network.machine or network.dns"+where, err)
 		return
 	}
-	l.at = at
+	l.way = &way
 }
 
 // ingressNamespace names the namespace of the ingress controller when it is an environment: its people could make a pod
@@ -327,11 +326,9 @@ func (l *look) letsIn() {
 	}
 }
 
-// machine names the environments that reach the page by way of the machine of the cluster, when the settings of the
-// server say that there is such a way, and the shared infra when it does.
+// machine names the environments and the shared infra without the server's NetworkPolicy ploceus-machine.
 func (l *look) machine() {
-	at := l.at
-	if !at.IsValid() {
+	if l.way == nil {
 		return
 	}
 	policies := list[machine.Policy](l, l.k, "the NetworkPolicies "+machine.Name, machine.ListArgs()...)
@@ -344,14 +341,18 @@ func (l *look) machine() {
 	}
 	check := func(ns, of, todo string) {
 		p, has := by[ns]
-		if has && !p.Differs(at) {
+		if has && !p.Differs(*l.way) {
 			return
 		}
 		why := "has no NetworkPolicy " + machine.Name
 		if has {
 			why = "has a NetworkPolicy " + machine.Name + " that isn't the one of " + of
 		}
-		l.name("Namespace", meta{Name: ns}, []string{why + ", so its pods may reach the page at " + at.String()}, todo)
+		why += ", so its pods may reach addresses of the machine that they shouldn't"
+		if l.way.At.IsValid() {
+			why += ", and the page at " + l.way.At.String()
+		}
+		l.name("Namespace", meta{Name: ns}, []string{why}, todo)
 	}
 	for _, ns := range slices.Sorted(maps.Keys(l.environments)) {
 		if !l.going[ns] {

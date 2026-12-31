@@ -483,7 +483,7 @@ clusterPage:
 		{"what deploys need", all["ConfigMap ploceus-system/server-deploys"], []string{`"PLOCEUS_HOST_ALIASES":` + text(t, aliases), `"PLOCEUS_REGISTRY_LOGIN_SECRET":"images-login"`}},
 		{"sign-in", all["ConfigMap ploceus-system/ploceus-login"], []string{`address: https://ploceus.example`, `authorize: https://git.example/authorize`,
 			`clientID: an-app`, `insecure: false`, `- acme`, `token: https://git.example/token`, `api: https://git.example/api`}},
-		{"pods of deploys", all["NetworkPolicy ploceus-builds/builds"], []string{`"except":["198.51.100.0/24","169.254.0.0/16"]`}},
+		{"pods of deploys", all["NetworkPolicy ploceus-builds/builds"], []string{`"except":["198.51.100.0/24","169.254.0.0/16","168.63.129.16/32"]`}},
 		{"the cluster's use", all["ConfigMap ploceus-system/ploceus-defaults"], []string{`"cluster-dashboard":"https://boards.example"`,
 			`"cluster-group-0":"Runners"`, `"cluster-group-0-namespaces":"runners"`}},
 	} {
@@ -562,7 +562,7 @@ func TestTheServerHasTheSettingsOfTheInstallation(t *testing.T) {
 	}
 	// The pods of k3s, and the port that local/up.sh publishes.
 	for key, want := range map[string]string{
-		"NetworkPolicy ploceus-builds/builds": `"except":["10.42.0.0/16","169.254.0.0/16"]`,
+		"NetworkPolicy ploceus-builds/builds": `"except":["10.42.0.0/16","169.254.0.0/16","168.63.129.16/32"]`,
 		"Service ploceus-system/buildkit":     `"nodePort":31234`,
 		// The registry of local/up.sh speaks TLS, with the authority that chart.sh adds.
 		"StatefulSet ploceus-system/server": `{"name":"PLOCEUS_PLAIN_HTTP","value":"false"}`,

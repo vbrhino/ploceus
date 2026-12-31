@@ -176,6 +176,21 @@ func TestUpClosesAnOpenAddress(t *testing.T) {
 	inOrder(t, calls()[was:], "ploceus server check", "delete ingress server --ignore-not-found", "delete networkpolicy address --ignore-not-found", closedAt, "delete pod server-0")
 }
 
+// Catches: an address that closes at an upgrade, as the server hasn't written its policy into every environment yet.
+func TestUpWaitsForThePolicyOfTheServer(t *testing.T) {
+	withStandIn(t)
+	dir, calls := cluster(t)
+	up(t, dir)
+	was := len(calls())
+	write(t, filepath.Join(dir, "ploceus"), "#!/bin/sh\necho \"ploceus $*\" >> '"+dir+"/calls'\n"+
+		"case \"$1 $2\" in 'server check') [ -e '"+dir+"/looked' ] || { touch '"+dir+"/looked'; echo 'Namespace demo: has no NetworkPolicy ploceus-machine'; exit 1; };; esac\n")
+	if out, err := run(dir, "local/up.sh"); err != nil || strings.Contains(out, "is closed now") {
+		t.Errorf("%v %s", err, out)
+	}
+	isOpen(t, dir, true)
+	inOrder(t, calls()[was:], "ploceus server check", "ploceus server check")
+}
+
 // Catches: an open address that stays open because what may be in its way can't be read at the last look, and a check
 // that isn't asked then.
 func TestUpClosesWhenWhatMayBeInTheWayCantBeRead(t *testing.T) {

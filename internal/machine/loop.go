@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/netip"
 	"strings"
 	"time"
 
@@ -22,21 +21,20 @@ type change struct {
 	create      bool
 }
 
-// Tend writes until ctx ends. What it wrote and what goes wrong is said once, not every round. Without a way round
-// there is nothing to write, and what was written stays.
-func Tend(ctx context.Context, log io.Writer, at netip.AddrPort) {
+// Tend writes until ctx ends. Every write is said; what goes wrong is said once, not every round.
+func Tend(ctx context.Context, log io.Writer, s Settings) {
 	said := map[string]bool{}
-	for at.IsValid() {
+	for {
 		k, err := kube.Admin()
 		k.Steady, k.OwnClock = true, true
 		k.Limit = kube.RunLimit
-		var lines []string
+		var written, failed []string
 		if err == nil {
-			lines = round(k, at)
+			written, failed = round(k, s)
 		} else {
-			lines = []string{err.Error()}
+			failed = []string{err.Error()}
 		}
-		said = say(log, said, lines)
+		said = say(log, said, written, failed)
 		select {
 		case <-ctx.Done():
 			return
@@ -45,10 +43,14 @@ func Tend(ctx context.Context, log io.Writer, at netip.AddrPort) {
 	}
 }
 
-// say writes the lines that the round before didn't have, and gives those of this one.
-func say(log io.Writer, before map[string]bool, lines []string) map[string]bool {
+// say writes every write, so that one that repeats shows, and the failures that the round before didn't have. It gives
+// those of this one.
+func say(log io.Writer, before map[string]bool, written, failed []string) map[string]bool {
+	for _, line := range written {
+		fmt.Fprintln(log, "machine:", line)
+	}
 	now := map[string]bool{}
-	for _, line := range lines {
+	for _, line := range failed {
 		if !before[line] && !now[line] {
 			fmt.Fprintln(log, "machine:", line)
 		}
@@ -57,31 +59,32 @@ func say(log io.Writer, before map[string]bool, lines []string) map[string]bool 
 	return now
 }
 
-// round reads once for all environments and writes where the policy is missing or differs. It gives what to say.
-func round(k kube.Cluster, at netip.AddrPort) (lines []string) {
+// round reads once for all environments and writes where the policy is missing or differs. It gives what it wrote and
+// what failed.
+func round(k kube.Cluster, s Settings) (written, failed []string) {
 	envs, err := k.Environments()
 	if err != nil {
-		return []string{err.Error()}
+		return nil, []string{err.Error()}
 	}
 	var list struct{ Items []Policy }
 	if err := k.Get(&list, ListArgs()...); err != nil {
-		return []string{err.Error()}
+		return nil, []string{err.Error()}
 	}
-	for _, c := range plan(envs, list.Items, at) {
-		switch err := write(k, c, at); {
+	for _, c := range plan(envs, list.Items, s) {
+		switch err := write(k, c, s); {
 		case err == nil:
-			lines = append(lines, "networkpolicy "+Name+" of "+c.ns+" written")
+			written = append(written, "networkpolicy "+Name+" of "+c.ns+" written")
 		// Somebody else wrote it meanwhile: the next round reads it again.
 		case strings.Contains(err.Error(), "(Conflict)") || strings.Contains(err.Error(), "(AlreadyExists)"):
 		default:
-			lines = append(lines, c.ns+": "+err.Error())
+			failed = append(failed, c.ns+": "+err.Error())
 		}
 	}
-	return lines
+	return written, failed
 }
 
 // plan is what the environments need, without those that are right or being deleted.
-func plan(envs []kube.Namespace, have []Policy, at netip.AddrPort) (changes []change) {
+func plan(envs []kube.Namespace, have []Policy, s Settings) (changes []change) {
 	by := map[string]Policy{}
 	for _, p := range have {
 		by[p.Metadata.Namespace] = p
@@ -91,7 +94,7 @@ func plan(envs []kube.Namespace, have []Policy, at netip.AddrPort) (changes []ch
 			continue
 		}
 		p, has := by[n.Metadata.Name]
-		if !has || p.Differs(at) {
+		if !has || p.Differs(s) {
 			changes = append(changes, change{n.Metadata.Name, p.Metadata.ResourceVersion, !has})
 		}
 	}
@@ -99,9 +102,9 @@ func plan(envs []kube.Namespace, have []Policy, at netip.AddrPort) (changes []ch
 }
 
 // write makes the policy, or replaces its whole spec: a merge would leave what somebody added to a selector.
-func write(k kube.Cluster, c change, at netip.AddrPort) error {
+func write(k kube.Cluster, c change, s Settings) error {
 	if c.create {
-		object, err := Object(c.ns, at)
+		object, err := Object(c.ns, s)
 		if err != nil {
 			return err
 		}
@@ -110,7 +113,7 @@ func write(k kube.Cluster, c change, at netip.AddrPort) error {
 	}
 	patch, err := json.Marshal([]any{
 		map[string]any{"op": "replace", "path": "/metadata/resourceVersion", "value": c.version},
-		map[string]any{"op": "replace", "path": "/spec", "value": spec(at)},
+		map[string]any{"op": "replace", "path": "/spec", "value": spec(s)},
 	})
 	if err != nil {
 		return err

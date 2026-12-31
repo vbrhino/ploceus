@@ -54,15 +54,29 @@ func rule(verbs ...string) string {
 	return `{"rules":[{"apiGroups":[""],"resources":["endpoints","pods"],"verbs":["` + strings.Join(verbs, `","`) + `"]}]}`
 }
 
+// ofTheMachines is the list of the policies of these namespaces on a cluster without network.machine and network.dns.
+func ofTheMachines(namespaces ...string) string {
+	var all []string
+	for _, ns := range namespaces {
+		raw, err := machine.Object(ns, machine.Settings{})
+		if err != nil {
+			panic(err)
+		}
+		all = append(all, string(raw))
+	}
+	return items(all...)
+}
+
 // clean is a cluster with one environment, demo, and nothing in the way: what each read answers, by its arguments.
 func clean() map[string]string {
 	binding := func(p string) string {
 		return `{"metadata":{"name":"` + p + `"},"spec":{"policyName":"` + p + `","validationActions":["Deny"]}}`
 	}
 	return map[string]string{
-		"-n ploceus-system get -o json configmap server-deploys": `{"data":{}}`,
-		"-n ploceus-system get -o json statefulset server":       server(`,"value":":18088"`),
-		"-n ploceus-system get -o json configmap ploceus-login":  `{"data":{"login.yaml":"address: http://127.0.0.1:18091"}}`,
+		"-n ploceus-system get -o json configmap server-deploys":                                      `{"data":{}}`,
+		"get -o json networkpolicies --all-namespaces --field-selector metadata.name=ploceus-machine": ofTheMachines("ploceus-shared", "demo", "gateway", "apart", "empty", "new", "none", "old", "wider"),
+		"-n ploceus-system get -o json statefulset server":                                            server(`,"value":":18088"`),
+		"-n ploceus-system get -o json configmap ploceus-login":                                       `{"data":{"login.yaml":"address: http://127.0.0.1:18091"}}`,
 		readShared: "namespace/ploceus-shared\n",
 		"get -o json validatingadmissionpolicies.admissionregistration.k8s.io": items(`{"metadata":{"name":"ploceus-services"}}`, `{"metadata":{"name":"ploceus-pods"}}`,
 			`{"metadata":{"name":"ploceus-ingresses"}}`),
@@ -529,7 +543,7 @@ func TestTheWayByTheMachine(t *testing.T) {
 		policies = "get -o json networkpolicies --all-namespaces --field-selector metadata.name=ploceus-machine"
 		services = "get -o json services --all-namespaces"
 	)
-	at, err := machine.Parse("192.168.65.254:18088")
+	at, err := machine.Parse("192.168.65.254:18088", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -554,16 +568,45 @@ func TestTheWayByTheMachine(t *testing.T) {
 		t.Error("it passes")
 	}
 	expect(t, lines, "Namespace changed", "Namespace without", "Service kube-system/traefik")
+	if !strings.Contains(strings.Join(lines, "\n"), "that they shouldn't, and the page at 192.168.65.254:18088; ") {
+		t.Errorf("the page isn't named: %q", lines)
+	}
 
 	cluster[services] = traefikService("Local")
 	cluster[policies] = items(policy("ploceus-shared"), policy("right"), policy("without"), policy("changed"))
 	if lines, _, err := check(t, "", cluster); err != nil {
 		t.Errorf("all is right: %v %q", err, lines)
 	}
-	// A cluster without such a way has no use for the policy.
+	// A cluster without such a way needs the policy too, and is told of no page.
 	cluster[settings], cluster[policies] = `{"data":{}}`, items()
-	if lines, calls, err := check(t, "", cluster); err != nil || strings.Contains(calls, "metadata.name=ploceus-machine") {
+	lines, _, err = check(t, "", cluster)
+	all := strings.Join(lines, "\n")
+	if err == nil || !strings.Contains(all, "Namespace right: has no NetworkPolicy ploceus-machine, so its pods may reach addresses of the machine that they shouldn't; ") ||
+		strings.Contains(all, "the page at") {
 		t.Errorf("without the value: %v %q", err, lines)
+	}
+	// The addresses of network.dns are part of the policy.
+	cluster[settings] = `{"data":{"PLOCEUS_DNS":"169.254.10.11"}}`
+	withDNS, err := machine.Parse("", "169.254.10.11")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var right []string
+	for _, ns := range []string{"ploceus-shared", "right", "without", "changed"} {
+		raw, err := machine.Object(ns, withDNS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		right = append(right, string(raw))
+	}
+	cluster[policies] = items(right...)
+	if lines, _, err := check(t, "", cluster); err != nil {
+		t.Errorf("with network.dns: %v %q", err, lines)
+	}
+	// Settings that can't be read give no word about policies.
+	cluster[settings] = "nonsense"
+	if lines, calls, err := check(t, "", cluster); err == nil || strings.Contains(calls, "metadata.name=ploceus-machine") {
+		t.Errorf("unreadable settings: %v %q", err, lines)
 	}
 	// What can't be read isn't taken to be right.
 	cluster[settings] = `{"data":{"PLOCEUS_MACHINE":"nonsense"}}`
@@ -598,7 +641,7 @@ func TestTheSharedInfraIsLookedAtToo(t *testing.T) {
 		ingress  = "get -o json ingresses.networking.k8s.io --all-namespaces"
 		own      = "x-ploceus-shared.dev.example"
 	)
-	at, err := machine.Parse("192.168.65.254:18088")
+	at, err := machine.Parse("192.168.65.254:18088", "")
 	if err != nil {
 		t.Fatal(err)
 	}

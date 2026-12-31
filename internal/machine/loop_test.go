@@ -61,7 +61,7 @@ func environments(names ...string) string {
 // Catches: only new environments safe; one that somebody changed staying open; a write for each environment at every
 // round; and one failure that keeps the others from the policy.
 func TestARoundWritesWhereItIsMissingOrDiffers(t *testing.T) {
-	at, err := Parse(address)
+	at, err := Parse(address, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,11 +79,11 @@ func TestARoundWritesWhereItIsMissingOrDiffers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := round(k, at)
-	want := []string{"broken: kubectl create: Error from server (Forbidden): no", "networkpolicy ploceus-machine of missing written",
-		"networkpolicy ploceus-machine of changed written"}
-	if len(lines) != 3 || !slices.Equal([]string{lines[0][:len(want[0])], lines[1], lines[2]}, want) {
-		t.Errorf("said %q", lines)
+	written, failed := round(k, at)
+	const broken = "broken: kubectl create: Error from server (Forbidden): no"
+	if !slices.Equal(written, []string{"networkpolicy ploceus-machine of missing written", "networkpolicy ploceus-machine of changed written"}) ||
+		len(failed) != 1 || !strings.HasPrefix(failed[0], broken) {
+		t.Errorf("said %q %q", written, failed)
 	}
 	got := writes()
 	var to []string
@@ -101,35 +101,46 @@ func TestARoundWritesWhereItIsMissingOrDiffers(t *testing.T) {
 
 // Catches: a setting that is read as another address, or one that silently closes nothing.
 func TestTheSetting(t *testing.T) {
-	for _, bad := range []string{"host.docker.internal:18088", "192.168.65.254", "192.168.65.254:0", "192.168.65.254:70000", "[::1]:18088"} {
+	for _, bad := range []string{"host.docker.internal:18088", "192.168.65.254", "192.168.65.254:0", "192.168.65.254:70000", "[::1]:18088", "169.254.1.2:18088", "168.63.129.16:80"} {
 		t.Setenv(Setting, bad)
-		if at, err := Address(); err == nil || at.IsValid() || !strings.Contains(err.Error(), "network.machine") {
-			t.Errorf("%s: %v %v", bad, at, err)
+		if s, err := Here(); err == nil || s.At.IsValid() || !strings.Contains(err.Error(), "network.machine") {
+			t.Errorf("%s: %v %v", bad, s, err)
 		}
 	}
 	t.Setenv(Setting, "")
-	if at, err := Address(); err != nil || at.IsValid() {
-		t.Errorf("none: %v %v", at, err)
+	for _, bad := range []string{"node.local", "169.254.10.11:53", "169.254.10.11/32", "fd00::a", "::ffff:169.254.10.11", "169.254.10.11,", "169.254.10.11, 169.254.10.12"} {
+		t.Setenv(DNSSetting, bad)
+		if s, err := Here(); err == nil || s.DNS != nil || !strings.Contains(err.Error(), "network.dns") {
+			t.Errorf("%s: %v %v", bad, s, err)
+		}
+	}
+	t.Setenv(DNSSetting, "169.254.10.11,10.0.0.53")
+	if s, err := Here(); err != nil || s.At.IsValid() || !slices.Equal(s.DNS, []netip.Addr{netip.MustParseAddr("169.254.10.11"), netip.MustParseAddr("10.0.0.53")}) {
+		t.Errorf("two: %v %v", s, err)
+	}
+	t.Setenv(DNSSetting, "")
+	if s, err := Here(); err != nil || s.At.IsValid() || s.DNS != nil {
+		t.Errorf("none: %v %v", s, err)
 	}
 }
 
-// Catches: a failure that is printed every round.
+// Catches: a failure that is printed every round, and a policy that is written over and over without the log showing it.
 func TestWhatIsSaidOnce(t *testing.T) {
 	var log strings.Builder
-	said := say(&log, nil, []string{"a", "a"})
-	say(&log, said, []string{"a", "b"})
-	if log.String() != "machine: a\nmachine: b\n" {
+	said := say(&log, nil, []string{"w"}, []string{"a", "a"})
+	say(&log, said, []string{"w"}, []string{"a", "b"})
+	if log.String() != "machine: w\nmachine: a\nmachine: w\nmachine: b\n" {
 		t.Errorf("%q", log.String())
 	}
 }
 
-// Catches: a cluster without a way by the machine that gets a policy of no address.
-func TestWithoutAWayNothingIsWritten(t *testing.T) {
+// Catches: a cluster without a way by the machine whose environments get no policy.
+func TestWithoutAWayByTheMachineThePolicyIsWritten(t *testing.T) {
 	writes := cluster(t, environments("missing"), `{"items":[]}`)
 	ctx, stop := context.WithCancel(context.Background())
 	stop()
-	Tend(ctx, io.Discard, netip.AddrPort{})
-	if got := writes(); got != "" {
-		t.Error(got)
+	Tend(ctx, io.Discard, Settings{})
+	if got := writes(); !strings.Contains(got, `"namespace":"missing"`) || !strings.Contains(got, "169.254.0.0/16") {
+		t.Errorf("wrote %q", got)
 	}
 }

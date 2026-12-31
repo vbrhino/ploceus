@@ -282,13 +282,13 @@ func CreateIn(out io.Writer, k kube.Cluster, n kube.Namespace, p Policy) error {
 	return settle(out, k, doc, ns, owner, p, nil, records...)
 }
 
-// fenced adds the policy that closes the way by the machine, so that it stands before the first pod.
+// fenced adds the policy ploceus-machine, so that it stands before the first pod.
 func fenced(doc []byte, ns string) ([]byte, error) {
-	at, err := machine.Address()
-	if err != nil || !at.IsValid() {
-		return doc, err
+	s, err := machine.Here()
+	if err != nil {
+		return nil, err
 	}
-	policy, err := machine.Object(ns, at)
+	policy, err := machine.Object(ns, s)
 	return slices.Concat(doc, []byte("\n---\n"), policy), err
 }
 

@@ -31,7 +31,7 @@ server operate    52 turn
 rights rights     20 turn
 rights leaving    13 turn
 server giving     3  turn
-server machine    7  beside
+server machine   12  beside
 jobs   jobs       49 turn
 jobs   exec       19 beside
 jobs   openid      6 alone
@@ -3657,48 +3657,83 @@ Y
   done_with; trap - EXIT
 )
 
-# No pod reaches the page by way of the machine the cluster runs on. With Docker Desktop that way is the address of
-# host.docker.internal, and the machine's other ports stay open; without it, the gateway of the network of the cluster
-# answers nothing. Read only, but for the policy of an environment of its own.
+# Nothing that people run reaches the addresses where a cloud answers its machines, nor the page by way of the machine
+# the cluster runs on. The node gets two of those addresses for as long as this group runs. With Docker Desktop the way
+# to the page is the address of host.docker.internal, and the machine's other ports stay open; without it, the gateway of
+# the network of the cluster answers nothing.
 machine() {
-  G=machine; local ns=way-$R d=$T/way-$R set at want system image
-  mkdir -p "$d"
+  G=machine; local ns=way-$R d=$T/way-$R set at want system image word=way-$R outside
+  local port=8099 pl=$PWD/ploceus # not 80: the ingress controller has that port of the node
+  open=way-open-$R addresses="169.254.169.254 168.63.129.16" # not local: the trap reads them after the function
+  mkdir -p "$d/run"
   set=$(kubectl -n ploceus-system get configmap server-deploys -o jsonpath='{.data.PLOCEUS_MACHINE}')
   system=$(docker info --format '{{.OperatingSystem}}')
   case $system in *'Docker Desktop'*) want='set' ;; *) want=none ;; esac
-  is "the cluster has the rule where there is a way by the machine" "$([ -n "$set" ] && echo set || echo none)" "$want"
+  is "the server is told of a way by the machine where there is one" "$([ -n "$set" ] && echo set || echo none)" "$want"
   if [ -n "$set" ]; then at=${set%:*} want="closed reached"; else
     at=$(docker exec ploceus-k3s ip route | awk '/^default/ {print $3; exit}') want="closed closed"
   fi
   # Both over plain http, so that any answer of the two ports counts: 000 is none.
   local ask='for p in 18088 16443; do [ "$(curl -s -m 5 -o /dev/null -w "%{http_code}" http://'$at':$p/)" = 000 ] && printf "closed " || printf "reached "; done'
+  local cloud='for to in '$addresses'; do [ "$(curl -s -m 5 http://$to:'$port'/)" = '$word' ] && printf "reached " || printf "closed "; done'
   image=$(kubectl -n ploceus-system get sts server -o jsonpath='{.spec.template.spec.containers[0].image}')
-  # pod <namespace>: what a pod there gets from both ports.
+  # pod <namespace> <script>: what the script prints in a pod there.
   pod() {
-    jq -n --arg name "way-$R" --arg image "$image" --arg ask "sleep 5; $ask" '{apiVersion: "v1", kind: "Pod", metadata: {name: $name},
+    jq -n --arg name "way-$R" --arg image "$image" --arg ask "sleep 5; $2" '{apiVersion: "v1", kind: "Pod", metadata: {name: $name},
       spec: {restartPolicy: "Never", securityContext: {runAsNonRoot: true, runAsUser: 65534, seccompProfile: {type: "RuntimeDefault"}},
         containers: [{name: "c", image: $image, command: ["sh", "-c", $ask],
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}}]}}' | kubectl -n "$1" create -f - >/dev/null
     for _ in $(seq 90); do case $(kubectl -n "$1" get pod "way-$R" -o jsonpath='{.status.phase}') in Succeeded | Failed) break ;; esac; sleep 1; done
     kubectl -n "$1" logs "way-$R" | sed 's/ $//'
+    kubectl -n "$1" delete pod "way-$R" --wait=true >/dev/null
   }
-  trap 'for at in ploceus-builds ploceus-shared; do kubectl -n "$at" delete pod "way-$R" --ignore-not-found --wait=false >/dev/null; done' EXIT
+  # However this ends, the addresses and the namespace go away.
+  trap 'for to in $addresses; do docker exec ploceus-k3s ip addr del "$to/32" dev lo 2>/dev/null; done
+    for to in ploceus-builds ploceus-shared; do kubectl -n "$to" delete pod "way-$R" --ignore-not-found --wait=false >/dev/null; done
+    kubectl delete namespace "$open" --ignore-not-found >/dev/null' EXIT
+  for to in $addresses; do docker exec ploceus-k3s ip addr add "$to/32" dev lo || bad "the node doesn't take $to"; done
+  kubectl create namespace "$open" >/dev/null
+  jq -n --arg say "mkdir -p /tmp/www && echo $word > /tmp/www/index.html && exec httpd -f -p $port -h /tmp/www" '{apiVersion: "v1", kind: "Pod",
+    metadata: {name: "serve"}, spec: {hostNetwork: true, containers: [{name: "c", image: "busybox:1.37", command: ["sh", "-c", $say]}]}}' |
+    kubectl -n "$open" create -f - >/dev/null
+  kubectl -n "$open" wait --for=condition=Ready pod/serve --timeout=180s >/dev/null || bad "nothing serves on the node"
+  is "a pod of a namespace that is no environment gets the word from both addresses" "$(pod "$open" "$cloud")" "reached reached"
+
   $P env create "$ns" --owner alice >/dev/null || bad "env create"
   # One that the command line made gets the rule at the next round of the server, as one of before does.
   rule() { kubectl -n "$ns" get networkpolicy ploceus-machine --ignore-not-found -o name; }
-  local there=''
-  [ -z "$set" ] || there=networkpolicy.networking.k8s.io/ploceus-machine
-  for _ in $(seq 60); do [ "$(rule)" = "$there" ] && break; sleep 1; done
-  is "a pod of an environment doesn't reach the page by the machine" "$(rule) $(pod "$ns")" "$there $want"
-  is "a pod of the deploys doesn't either" "$(pod ploceus-builds)" "$want"
-  is "nor does one of the shared infra" "$(pod ploceus-shared)" "$want"
-  printf 'FROM %s\nCOPY mark /\nRUN echo "way=$(%s)"\n' "$image" "$ask" > "$d/Dockerfile"
+  spec() { kubectl -n "$ns" get networkpolicy ploceus-machine --ignore-not-found -o jsonpath='{.spec}'; }
+  local there=networkpolicy.networking.k8s.io/ploceus-machine
+  for _ in $(seq 120); do [ "$(rule)" = "$there" ] && break; sleep 1; done
+  local right; right=$(spec)
+  written() { kubectl -n ploceus-system logs server-0 | grep -c "networkpolicy ploceus-machine of $ns written"; }
+
+  is "a pod of an environment reaches neither the page by the machine nor the addresses" "$(rule) $(pod "$ns" "$ask; $cloud")" "$there $want closed closed"
+  is "a pod of the deploys reaches neither" "$(pod ploceus-builds "$ask; $cloud")" "$want closed closed"
+  is "nor does one of the shared infra" "$(pod ploceus-shared "$ask; $cloud")" "$want closed closed"
+  printf 'name: way\n' > "$d/run/ploceus.yaml"
+  git -C "$d/run" init -q -b main
+  git -C "$d/run" add -A; git -C "$d/run" -c user.name=t -c user.email=t@localhost commit -qm one
+  is "nor does a run" "$(cd "$d/run" && timeout 300 "$pl" exec -n "$ns" --image "$image" --memory 128Mi --cpu 500m -- sh -c "sleep 5; $cloud" 2>"$T/way-run-$R.log" | sed 's/ $//')" "closed closed"
+  printf 'FROM %s\nCOPY mark /\nRUN echo "way=$(%s)"\n' "$image" "$ask; $cloud" > "$d/Dockerfile"
   echo "$R" > "$d/mark"
   printf 'name: way\nbuild: {app: .}\ndeploy:\n  - "true"\n' > "$d/ploceus.yaml"
   $P deploy "$d" -n "$ns" > "$T/way-$R.log" 2>&1
-  is "nor does a step of a build" "$(grep -E '^#[0-9]+ [0-9.]+ way=' "$T/way-$R.log" | sed 's/^.*way=//; s/ $//')" "$want"
-  [ -z "$set" ] || kubectl -n "$ns" delete networkpolicy ploceus-machine >/dev/null
-  until_is "the rule that was taken away comes back" rule "$there" 60
+  is "nor does a step of a build" "$(grep -E '^#[0-9]+ [0-9.]+ way=' "$T/way-$R.log" | sed 's/^.*way=//; s/ $//')" "$want closed closed"
+
+  kubectl -n "$ns" run web --image=busybox:1.37 --labels=app=web -- httpd -f -p 8080 >/dev/null
+  kubectl -n "$ns" expose pod web --port 8080 >/dev/null
+  kubectl -n "$ns" wait --for=condition=Ready pod/web --timeout=180s >/dev/null || bad "web isn't ready"
+  outside=$(docker inspect -f '{{.NetworkSettings.Networks.ploceus.IPAddress}}' ploceus-registry)
+  local found='for to in https://kubernetes.default.svc/version http://web:8080/ https://'$outside':5000/v2/; do [ "$(curl -sk -m 10 -o /dev/null -w "%{http_code}" "$to")" = 000 ] && printf "closed " || printf "reached "; done'
+  is "the pod of the environment still finds a name, a Service of its own and an address outside" "$(pod "$ns" "$found")" "reached reached reached"
+
+  sleep 35 # two rounds of the loop
+  is "a policy that is right is not written over and over" "$(kubectl -n ploceus-system logs server-0 | grep -c . | sed 's/[1-9][0-9]*/yes/') $(($(written) <= 1))" "yes 1"
+  kubectl -n "$ns" delete networkpolicy ploceus-machine >/dev/null
+  until_is "the rule that was taken away comes back" rule "$there" 120
+  kubectl -n "$ns" patch networkpolicy ploceus-machine --type=json -p '[{"op":"add","path":"/spec/egress/-","value":{}}]' >/dev/null
+  until_is "and one that was widened is put right" spec "$right" 120
   is "Traefik passes on who asks" "$(kubectl -n kube-system get service traefik -o jsonpath='{.spec.externalTrafficPolicy}')" Local
   $P env delete "$ns" --yes >/dev/null
 }

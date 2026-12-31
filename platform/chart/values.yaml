@@ -47,6 +47,7 @@ ingress:
 cluster:
   address: "" # of the API server as laptops reach it, such as https://127.0.0.1:16443; without it no command line can sign in
 
+# Environments, shared infra, deploys and build steps never reach the addresses where a cloud answers its machines.
 network:
   pods: "" # the address range of the pods, such as 10.244.0.0/16: deploy commands may not reach it, nor the page at a named address
   # Addresses that pods show when they reach the page around their own, such as those of the nodes and the one that the
@@ -58,7 +59,7 @@ network:
   # pods as addresses, as those of k3s. Empty: there is no such way
   machine: ""
   # The addresses of a DNS server on the node, such as 169.254.10.11, that pods are given instead of that of the DNS
-  # pods; the pods that build may ask them on port 53. Empty: there is none
+  # pods; environments, shared infra, deploys and build steps may ask them on port 53. Empty: there is none
   dns: []
 
 # The cluster makes a copy of what "ploceus backup" writes whenever it changes, on a volume of its own of this size, with

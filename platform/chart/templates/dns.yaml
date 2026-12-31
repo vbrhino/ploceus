@@ -1,6 +1,6 @@
 {{- if .Values.network.dns }}
-# The pods that build may ask the DNS server on the node that network.dns names: templates/builds.yaml leaves the
-# whole 169.254.0.0/16 out, as a cloud hands out its keys at 169.254.169.254.
+# The pods that deploy may ask the DNS server on the node that network.dns names: templates/builds.yaml leaves the
+# whole 169.254.0.0/16 out.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: builds-dns, namespace: ploceus-builds}

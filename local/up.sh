@@ -578,7 +578,12 @@ in_the_way() { # prints why the address can't be open, or nothing
       echo "network.machine of the chart isn't $PLOCEUS_MACHINE, so pods may reach the page by way of this machine"
     fi
   fi
-  said=$(PLOCEUS_HOME=$S ./ploceus server check "$page_address" 2>&1) || echo "${said:-ploceus server check failed}"
+  # The server that just started writes its policy into the environments that lack it: that takes a round of its loop.
+  local end=$((SECONDS + 60))
+  until said=$(PLOCEUS_HOME=$S ./ploceus server check "$page_address" 2>&1); do
+    [[ $said == *"NetworkPolicy ploceus-machine"* ]] && [ $SECONDS -lt $end ] || { echo "${said:-ploceus server check failed}"; break; }
+    sleep 3
+  done
 }
 # The settings are mounted in the server, which sees a change a while after it was made.
 answers() {

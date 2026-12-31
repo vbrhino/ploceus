@@ -33,7 +33,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | copies of the [backup](guide.md#copies-by-themselves) on a volume, by a pod of their own that writes nothing in the cluster but its note | `internal/backup` (`copies.go`), `cmd/ploceus/backup.go` |
 | | clean-up of an environment, in the server | `internal/clean` |
 | | the limit on memory of a team, in the quota of every environment, written by the server and repaired | `internal/limits` |
-| | the policy of every environment that closes the way to the page by the machine of the cluster, written by the server and repaired | `internal/machine` |
+| | the policy of every environment that closes the addresses where a cloud answers its machines and the way to the page by the machine of the cluster, written by the server and repaired | `internal/machine` |
 | | the same rights in Kubernetes: the binding of the people of every environment, written by the server and repaired | `internal/rights` |
 | | what uses the cluster, for global admins: nodes, and use of CPU, memory and volumes by environment, build and group, only read | `internal/usage` |
 | | webhook | `internal/webhook` |

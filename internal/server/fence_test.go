@@ -6,7 +6,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +18,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/limits"
 	"github.com/vbrhino/ploceus/internal/login"
+	"github.com/vbrhino/ploceus/internal/machine"
 	"github.com/vbrhino/ploceus/internal/people"
 	repair "github.com/vbrhino/ploceus/internal/rights"
 )
@@ -150,7 +150,7 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 				return login.Settings{}, errors.New("sign-in is off")
 			}}
 			go func() {
-				ended <- serve(ctx, at, audit.New(os.Stderr), nil, writer, &limits.Writer{People: caps}, nil, netip.AddrPort{}, admin, 10*time.Millisecond)
+				ended <- serve(ctx, at, audit.New(os.Stderr), nil, writer, &limits.Writer{People: caps}, nil, machine.Settings{}, admin, 10*time.Millisecond)
 			}()
 			ports := map[string]bool{} // that answered
 			// One that waits has said so and asked several times again, however slow the machine is.

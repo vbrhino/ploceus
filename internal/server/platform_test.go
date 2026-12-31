@@ -352,7 +352,7 @@ func everything(t *testing.T) (all []object) {
 }
 
 // egressOnly are the templates beside those with rights that hold a NetworkPolicy, with those that each may hold: they
-// are of egress alone, give no rights, and are there with network.machine or network.dns alone.
+// are of egress alone and give no rights.
 var egressOnly = map[string][]string{"builder.yaml": {"ploceus-system/buildkit-machine"}, "machine.yaml": {"ploceus-builds/builds-machine", "ploceus-shared/ploceus-machine"}, "dns.yaml": {"ploceus-builds/builds-dns"}}
 
 // withoutEgress takes that policy out of a template, when it is one of Egress only.
@@ -1208,7 +1208,7 @@ func TestThePodsThatBuildAreFencedIn(t *testing.T) {
 	}
 	want := `{"egress":[{"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],"to":[{"namespaceSelector":{},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]},` +
 		`{"to":[{"namespaceSelector":{"matchLabels":{"ploceus.dev/git":"true"}}}]},` +
-		`{"ports":[{"port":1234,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-system"}},"podSelector":{"matchLabels":{"app":"buildkit"}}}]},{"to":[{"ipBlock":{"cidr":"0.0.0.0/0","except":["{{ .Values.network.pods }}{{ include ` + "`ploceus.machine.except`" + ` . }}","169.254.0.0/16"]}}]}],` +
+		`{"ports":[{"port":1234,"protocol":"TCP"}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-system"}},"podSelector":{"matchLabels":{"app":"buildkit"}}}]},{"to":[{"ipBlock":{"cidr":"0.0.0.0/0","except":["{{ .Values.network.pods }}{{ include ` + "`ploceus.machine.except`" + ` . }}{{ include ` + "`ploceus.closed4.after`" + ` . }}"]}}]}],` +
 		`"podSelector":{},"policyTypes":["Ingress","Egress"]}`
 	if string(raw) != want || all["NetworkPolicy builds"].Metadata.Namespace != "ploceus-builds" {
 		t.Errorf("%s", raw)

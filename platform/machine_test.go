@@ -91,21 +91,25 @@ func TestOnlyThePageOnTheMachineIsClosed(t *testing.T) {
 	ips := []string{machineAt, "192.168.65.253", "192.168.65.255", "172.30.77.1", "8.8.8.8", "10.42.1.2", "169.254.169.254"}
 	for _, port := range []int{18088, 1, 65535} {
 		value := []string{"--set-string", "network.machine=" + machineAt + ":" + strconv.Itoa(port)}
-		at, err := machine.Parse(machineAt + ":" + strconv.Itoa(port))
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, err := machine.Object("demo", at)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var ofAnEnvironment netPolicy
-		if err := yaml.Unmarshal(raw, &ofAnEnvironment); err != nil {
-			t.Fatal(err)
+		ofAnEnvironment := func(at string) netPolicy {
+			t.Helper()
+			s, err := machine.Parse(at, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := machine.Object("demo", s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var p netPolicy
+			if err := yaml.Unmarshal(raw, &p); err != nil {
+				t.Fatal(err)
+			}
+			return p
 		}
 		for name, c := range map[string]struct{ before, with []netPolicy }{
 			// The policy ploceus-environment is of ingress only.
-			"an environment": {nil, []netPolicy{ofAnEnvironment}},
+			"an environment": {[]netPolicy{ofAnEnvironment("")}, []netPolicy{ofAnEnvironment(machineAt + ":" + strconv.Itoa(port))}},
 			"ploceus-builds": {egress(t, "ploceus-builds", ""), egress(t, "ploceus-builds", "", value...)},
 			"the builder":    {egress(t, "ploceus-system", "buildkit"), egress(t, "ploceus-system", "buildkit", value...)},
 		} {
@@ -132,9 +136,9 @@ func TestOnlyThePageOnTheMachineIsClosed(t *testing.T) {
 	}
 }
 
-// Catches: a change for a cluster that has no such way; a server that isn't told of it; a value that isn't an address
-// taken by the chart.
-func TestWithoutAWayByTheMachineTheChartIsAsBefore(t *testing.T) {
+// Catches: a rule of network.machine for a cluster that has no such way; a server that isn't told of the settings; a
+// value that isn't an address taken by the chart.
+func TestTheChartWithoutAWayByTheMachine(t *testing.T) {
 	plain, err := helm(t)
 	if err != nil {
 		t.Fatal(plain)
@@ -142,7 +146,7 @@ func TestWithoutAWayByTheMachineTheChartIsAsBefore(t *testing.T) {
 	if empty, err := helm(t, "--set-string", "network.machine="); err != nil || empty != plain {
 		t.Errorf("an empty value changes the chart: %v", err)
 	}
-	for _, added := range []string{"buildkit-machine", "builds-machine", machine.Setting} {
+	for _, added := range []string{"builds-machine", machine.Setting, machine.DNSSetting} {
 		if strings.Contains(plain, added) {
 			t.Errorf("%s without the value", added)
 		}
@@ -152,7 +156,10 @@ func TestWithoutAWayByTheMachineTheChartIsAsBefore(t *testing.T) {
 			t.Errorf("%s is refused: %s", good, out)
 		}
 	}
-	all := render(t, "--set-string", "network.machine="+machineAt+":18088")
+	all := render(t, "--set-string", "network.machine="+machineAt+":18088", "--set", "network.dns={169.254.10.11,169.254.10.12}")
+	if got := at(all["ConfigMap ploceus-system/server-deploys"], "data", machine.DNSSetting); got != "169.254.10.11,169.254.10.12" {
+		t.Errorf("the server is told %v", got)
+	}
 	if got := at(all["ConfigMap ploceus-system/server-deploys"], "data", machine.Setting); got != machineAt+":18088" {
 		t.Errorf("the server is told %v", got)
 	}
@@ -381,28 +388,52 @@ esac
 	}
 }
 
-// Catches: a policy of the shared infra that drifts from that of an environment, so that "server check" never takes it
-// for right; and one that a cluster without a way by the machine gets.
-func TestTheSharedInfraHasThePolicyOfAnEnvironment(t *testing.T) {
-	const key = "NetworkPolicy ploceus-shared/ploceus-machine"
-	if _, there := render(t)[key]; there {
-		t.Error("there without the value")
+// Catches: a policy of the chart that drifts from that of an environment, so that one of the two closes less, or "server
+// check" never takes that of the shared infra for right.
+func TestTheChartHasThePolicyOfAnEnvironment(t *testing.T) {
+	for _, at := range []string{"", machineAt + ":1", machineAt + ":18088", machineAt + ":65535"} {
+		for _, dns := range []string{"", "169.254.10.11,169.254.10.12"} {
+			s, err := machine.Parse(at, dns)
+			if err != nil {
+				t.Fatal(err)
+			}
+			flags := []string{"--set-string", "network.machine=" + at}
+			if dns != "" {
+				flags = append(flags, "--set", "network.dns={"+dns+"}")
+			}
+			all := render(t, flags...)
+			for _, key := range []string{"NetworkPolicy ploceus-shared/ploceus-machine", "NetworkPolicy ploceus-system/buildkit-machine"} {
+				o := all[key]
+				if o == nil {
+					t.Fatal("no " + key)
+				}
+				// The selector of the builder is its own; the rest is compared.
+				o["spec"].(map[string]any)["podSelector"] = map[string]any{}
+				var got machine.Policy
+				if err := yaml.Unmarshal([]byte(text(t, o)), &got); err != nil {
+					t.Fatal(err)
+				}
+				if got.Differs(s) {
+					t.Errorf("%q %q: %s\n%s", at, dns, key, text(t, o))
+				}
+			}
+		}
 	}
-	for _, port := range []string{"1", "18088", "65535"} {
-		at, err := machine.Parse(machineAt + ":" + port)
-		if err != nil {
-			t.Fatal(err)
+}
+
+// Catches: a deploy from the server that reaches an address where a cloud answers its machines.
+func TestADeployDoesNotReachTheAddressesOfACloud(t *testing.T) {
+	for _, flags := range [][]string{nil, {"--set-string", "network.machine=" + machineAt + ":18088", "--set", "network.dns={169.254.10.11}"}} {
+		builds := egress(t, "ploceus-builds", "", flags...)
+		for _, ip := range []string{"168.63.129.16", "169.254.0.2", "169.254.169.254", "169.254.170.23"} {
+			for _, port := range []int{80, 443} {
+				if lets(t, builds, ip, "TCP", port) {
+					t.Errorf("%v: %s %d is let through", flags, ip, port)
+				}
+			}
 		}
-		o := render(t, "--set-string", "network.machine="+machineAt+":"+port)[key]
-		if o == nil {
-			t.Fatal("no " + key)
-		}
-		var got machine.Policy
-		if err := yaml.Unmarshal([]byte(text(t, o)), &got); err != nil {
-			t.Fatal(err)
-		}
-		if got.Differs(at) {
-			t.Errorf("port %s:\n%s", port, text(t, o))
+		if !lets(t, builds, "8.8.8.8", "TCP", 443) {
+			t.Errorf("%v: the internet is closed", flags)
 		}
 	}
 }
