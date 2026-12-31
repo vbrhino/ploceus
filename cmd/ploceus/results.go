@@ -1,9 +1,11 @@
 package main
 
-// What a run leaves on this machine: a folder for each run with its log, and its reports.
+// What a run leaves on this machine: a folder for each run with its log, and its reports. And the object that --json
+// gives of a run.
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,9 +16,79 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/offload"
 )
+
+// runReport is what --json gives of a run. It is filled where the lines for stderr are made.
+type runReport struct {
+	ID          string    `json:"id,omitempty"`
+	Environment string    `json:"environment"`
+	State       string    `json:"state"`
+	Exit        int       `json:"exit"`
+	Reason      string    `json:"reason"`
+	Seconds     *int64    `json:"seconds,omitempty"`
+	Tests       *runTests `json:"tests,omitempty"`
+	Reports     string    `json:"reports,omitempty"`
+	Log         string    `json:"log,omitempty"`
+}
+
+type runTests struct {
+	Ran      int          `json:"ran"`
+	Failed   int          `json:"failed"`
+	Skipped  int          `json:"skipped"`
+	Failures []runFailure `json:"failures"`
+	Remarks  []string     `json:"remarks"`
+}
+
+type runFailure struct {
+	Suite string `json:"suite"`
+	Name  string `json:"name"`
+	Why   string `json:"why"`
+}
+
+// say prints the line that tells how a run stands, and keeps it.
+func (r *runReport) say(errs io.Writer, state, line string) {
+	fmt.Fprintln(errs, line)
+	r.State, r.Reason = state, line
+}
+
+// launchFailed keeps that a Job may be there after a start that failed.
+func (r *runReport) launchFailed(err error) {
+	if errors.As(err, new(offload.Left)) {
+		r.State = offload.RunGoesOn
+	}
+}
+
+func (r *runReport) took(d time.Duration) {
+	seconds := int64(d.Round(time.Second) / time.Second)
+	r.Seconds = &seconds
+}
+
+// print writes the object when --json asked for it, with every text fit to show; those of the tests are so already.
+// err is what ploceus ends with.
+func (r *runReport) print(asked bool, out io.Writer, err error) {
+	if !asked {
+		return
+	}
+	var code exitCode
+	switch {
+	case errors.As(err, &code):
+		r.Exit = int(code)
+	case err != nil:
+		r.Exit = 1
+	}
+	r.State = cmp.Or(r.State, offload.RunUnknown)
+	for _, text := range []*string{&r.ID, &r.Environment, &r.Reason, &r.Reports, &r.Log} {
+		*text = shown(*text)
+	}
+	e := json.NewEncoder(out)
+	e.SetEscapeHTML(false)
+	_ = e.Encode(r) // an stdout that takes nothing leaves nobody to tell
+}
 
 // keptRuns is how many folders of runs stay for an environment, that of the new run among them.
 const keptRuns = 5
@@ -157,10 +229,18 @@ func (r *runFolder) keep(p []byte) {
 	}
 }
 
-func (r *runFolder) sayLog(errs io.Writer) {
+func (r *runFolder) sayLog(errs io.Writer, report *runReport) {
 	if r.made {
-		fmt.Fprintf(errs, "log: %s\n", filepath.Join(r.dir, logName))
+		report.Log = filepath.Join(r.dir, logName)
+		fmt.Fprintf(errs, "log: %s\n", report.Log)
 	}
+}
+
+// kept says whether the log of the run is on this machine.
+func (r *runFolder) kept() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.made && !r.bad
 }
 
 func (r *runFolder) close() {
@@ -169,6 +249,52 @@ func (r *runFolder) close() {
 	if r.log != nil {
 		_ = r.log.Close()
 		r.log = nil
+	}
+}
+
+// sayTests says what the JUnit XML reports in the folder say, nothing when the folder isn't there or holds no test.
+func sayTests(errs io.Writer, report *runReport, folder string) {
+	if folder == "" {
+		return
+	}
+	if isFolder(folder) {
+		report.Reports = folder
+	}
+	say := func(indent, line string) { fmt.Fprintln(errs, indent+kube.OneLine(line, 700)) }
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			why := "the folder can't be opened: " + err.Error()
+			say("", "reports: "+why)
+			report.Tests = &runTests{Failures: []runFailure{}, Remarks: []string{kube.OneLine(why, 700)}}
+		}
+		return
+	}
+	defer func() { _ = root.Close() }()
+	res := offload.Tests(root)
+	if res.Total > 0 || len(res.Remarks) > 0 {
+		t := &runTests{Ran: res.Total, Failed: len(res.Failed) + res.More, Skipped: res.Skipped,
+			Failures: []runFailure{}, Remarks: append([]string{}, res.Remarks...)}
+		for _, f := range res.Failed {
+			t.Failures = append(t.Failures, runFailure{f.Suite, f.Name, f.Why})
+		}
+		report.Tests = t
+	}
+	if res.Total > 0 {
+		say("", fmt.Sprintf("tests: %d ran, %d failed, %d skipped", res.Total, len(res.Failed)+res.More, res.Skipped))
+	}
+	for _, f := range res.Failed {
+		line := strings.TrimSpace(f.Suite + " " + f.Name)
+		if f.Why != "" {
+			line += ": " + f.Why
+		}
+		say("  ", line)
+	}
+	if res.More > 0 {
+		say("  ", fmt.Sprintf("and %d more", res.More))
+	}
+	for _, remark := range res.Remarks {
+		say("", "reports: "+remark)
 	}
 }
 

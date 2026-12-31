@@ -58,11 +58,14 @@ const usage = `ploceus <command> [args] [flags]
                                         without a command and with --env-file: you start and stop it yourself, from an IDE
       [--port 8080:9090]                with --replace: your program listens on 9090 instead of 8080
   exec [-n <ns>] [--image <image>] [--memory 4Gi] [--cpu 2] [--timeout 1h]
-      [--include <path>]... [--wake] [--report <pattern>]... [--out <folder>] [--detach] -- <command>
+      [--include <path>]... [--wake] [--report <pattern>]... [--out <folder>] [--detach] [--quiet]
+      [--json] -- <command>
                                         run a command or the tests of a build in the environment, from the working copy;
                                         --report brings files back, a pattern from the root of the repository;
-                                        --detach prints the id of the run once it started, and leaves it
-  exec follow <id> [-n <ns>] [--out <folder>]
+                                        --detach prints the id of the run once it started, and leaves it;
+                                        --quiet keeps the log in its file and prints none of it;
+                                        --json does that and prints how the run ended as one JSON object
+  exec follow <id> [-n <ns>] [--out <folder>] [--quiet] [--json]
                                         follow a run by its id: its log, its reports and its exit code
   exec list [-n <ns>]                   list the runs of an environment
   exec stop <id> [-n <ns>]              stop a run, by its id
@@ -262,6 +265,7 @@ func dispatch(args []string, out io.Writer) error {
 	cpu := fs.String("cpu", "", "")
 	wakeFlag := fs.Bool("wake", false, "")
 	detach := fs.Bool("detach", false, "")
+	quiet := fs.Bool("quiet", false, "")
 	var include []string
 	fs.Func("include", "", func(s string) error { include = append(include, s); return nil })
 	var reports []string
@@ -274,8 +278,11 @@ func dispatch(args []string, out io.Writer) error {
 	if i := slices.Index(args, "--"); i >= 0 {
 		args, command, dashed = args[:i], args[i+1:], true
 	}
+	read := false // the flags are read, so --json counts
 	failExec := func(err error) error {
 		fmt.Fprintln(os.Stderr, "error:", err)
+		report := runReport{Environment: *ns, State: offload.RunNotStarted, Reason: err.Error()}
+		report.print(read && *asJSON, out, exitCode(125))
 		return exitCode(125)
 	}
 	pos, err := parse(fs, args)
@@ -286,6 +293,7 @@ func dispatch(args []string, out io.Writer) error {
 		}
 		return err
 	}
+	read = true
 	isExec := len(pos) > 0 && pos[0] == "exec"
 	if !inAPod(pos) {
 		leaveCluster()
@@ -432,6 +440,8 @@ func dispatch(args []string, out io.Writer) error {
 		if verb == "exec" && !dashed && len(pos) > 1 && pos[1] == "follow" {
 			others := maps.Clone(given)
 			delete(others, "out")
+			delete(others, "quiet")
+			delete(others, "json")
 			if err := refuseRunFlags("follow", others); err != nil {
 				return failExec(err)
 			}
@@ -446,7 +456,7 @@ func dispatch(args []string, out io.Writer) error {
 			if err != nil {
 				return failExec(err)
 			}
-			return runFollow(out, os.Stderr, followOptions{NS: env, ID: id, Out: folders.Out, OutGiven: given["out"]})
+			return runFollow(out, os.Stderr, followOptions{NS: env, ID: id, Out: folders.Out, OutGiven: given["out"], Quiet: *quiet, JSON: *asJSON})
 		}
 		if verb == "exec" && len(pos) > 1 {
 			return failExec(fmt.Errorf("ploceus exec takes no %q before --; put the command after --", pos[1]))
@@ -465,7 +475,7 @@ func dispatch(args []string, out io.Writer) error {
 			return laptop.Run(out, env, arg(1), *envFile, command, *replace, ports)
 		}
 		if err := runExec(out, os.Stderr, execOptions{NS: env, Image: *image, Memory: *memory, CPU: *cpu, Timeout: *timeout,
-			Given: given, Include: include, Reports: reports, Out: folders.Out, Wake: *wakeFlag, Detach: *detach, Command: command}); err != nil {
+			Given: given, Include: include, Reports: reports, Out: folders.Out, Wake: *wakeFlag, Detach: *detach, Quiet: *quiet, JSON: *asJSON, Command: command}); err != nil {
 			var code exitCode
 			if errors.As(err, &code) {
 				return err

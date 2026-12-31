@@ -1,7 +1,7 @@
 package offload
 
 // A test run in a pod leaves JUnit XML reports in the folder: a *.xml file per
-// suite, of its own accord or by the runner. Nothing calls this yet.
+// suite, of its own accord or by the runner.
 
 import (
 	"cmp"

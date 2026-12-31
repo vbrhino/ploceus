@@ -700,8 +700,139 @@ func TestTheFollowedRunIsNotPruned(t *testing.T) {
 // Catches: a line that stays down not naming the command that takes the run up again.
 func TestALineThatStaysDownNamesFollow(t *testing.T) {
 	var errs strings.Builder
-	sayFollowError(&errs, offload.Started{ID: "abcd1234"}, "team", errors.Join(offload.ErrLineDown))
+	sayFollowError(&errs, &runReport{}, offload.Started{ID: "abcd1234"}, "team", errors.Join(offload.ErrLineDown))
 	if !strings.Contains(errs.String(), "ploceus exec follow abcd1234 -n team takes it up again") {
 		t.Errorf("said %q", errs.String())
+	}
+}
+
+const elsewhere = "the log isn't kept here: ploceus logs abcd1234 -n team prints its end\n"
+
+// Catches: a quiet follow beside another one printing the log, or not saying that it keeps none.
+func TestFollowQuietBesideAnotherKeepsNoLog(t *testing.T) {
+	s := detached(t)
+	other := newRunFolder(execNS, s.id, func(line string) { t.Error(line) })
+	defer other.close()
+	stdout, stderr, code := s.follow(t, "--quiet")
+	if code != 3 || stdout != "" || !strings.HasSuffix(stderr, elsewhere) || strings.Count(stderr, elsewhere) != 1 {
+		t.Fatalf("exit code %d, stdout %q; stderr:\n%s", code, stdout, stderr)
+	}
+}
+
+// Catches: the log of Kubernetes printed by a quiet follow, or a log named that isn't there.
+func TestFollowQuietAfterThePodLetGo(t *testing.T) {
+	s := detached(t)
+	s.letGo(t, 3, "Error")
+	stdout, stderr, code := s.follow(t, "--quiet")
+	if code != 3 || stdout != "" || !strings.Contains(stderr, elsewhere) || !strings.Contains(stderr, "exit code 3\n") {
+		t.Fatalf("exit code %d, stdout %q; stderr:\n%s", code, stdout, stderr)
+	}
+}
+
+// Catches: a log that is on this machine told as one that isn't, or an empty file named as the log.
+func TestFollowQuietNamesTheLogThatIsHere(t *testing.T) {
+	s := detached(t)
+	if _, stderr, code := s.follow(t); code != 3 {
+		t.Fatalf("exit code %d; stderr:\n%s", code, stderr)
+	}
+	s.letGo(t, 3, "Error")
+	log := filepath.Join(s.folder(), "log")
+	stdout, stderr, code := s.follow(t, "--quiet")
+	if code != 3 || stdout != "" || !strings.Contains(stderr, "log: "+log+"\n") || strings.Contains(stderr, "ploceus logs") {
+		t.Fatalf("exit code %d, stdout %q; stderr:\n%s", code, stdout, stderr)
+	}
+	if got := fileText(t, log); got != followLog {
+		t.Errorf("log %q", got)
+	}
+	if err := os.Truncate(log, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, _ = s.follow(t, "--quiet"); !strings.Contains(stderr, elsewhere) || strings.Contains(stderr, "log: ") {
+		t.Errorf("with an empty file; stderr:\n%s", stderr)
+	}
+}
+
+// Catches: the failed tests of reports that a follow fetched itself not named.
+func TestFollowNamesTheTestsOfReportsThatItFetched(t *testing.T) {
+	s := detached(t, packs(t, 3, map[string]string{"r.xml": shopTests}))
+	_, stderr, code := s.follow(t)
+	if code != 3 || !strings.Contains(stderr, shopSays+"the command ended with exit code 3\n") {
+		t.Fatalf("exit code %d; stderr:\n%s", code, stderr)
+	}
+}
+
+// Catches: a log promised that is gone.
+func TestFollowQuietOfAPodTakenAwayPromisesNoLog(t *testing.T) {
+	s := detached(t)
+	if _, stderr, err := execDispatch(t, "exec", "stop", s.id, "-n", execNS); err != nil {
+		t.Fatalf("%v; %s", err, stderr)
+	}
+	stdout, stderr, code := s.follow(t, "--quiet")
+	if code != 125 || stdout != "" || !strings.Contains(stderr, takenAway) || strings.Contains(stderr, "ploceus logs") {
+		t.Fatalf("exit code %d, stdout %q; stderr:\n%s", code, stdout, stderr)
+	}
+}
+
+// followReportsThere follows a run whose reports are on this machine already.
+func followReportsThere(t *testing.T, letGo bool) {
+	t.Helper()
+	s := detached(t)
+	path := filepath.Join(s.folder(), "reports", "r.xml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(shopTests), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if letGo {
+		s.letGo(t, 3, "Error")
+	}
+	_, stderr, code := s.follow(t)
+	if code != 3 || strings.Count(stderr, shopSays+"the command ended with exit code 3\n") != 1 {
+		t.Fatalf("exit code %d; stderr:\n%s", code, stderr)
+	}
+}
+
+// Catches: the failed tests of reports that are there from before not named while the pod holds the log.
+func TestFollowNamesTheTestsOfReportsThatAreThere(t *testing.T) { followReportsThere(t, false) }
+
+// Catches: the same after the pod let go.
+func TestFollowNamesTheTestsOfReportsThatAreThereAfterThePodLetGo(t *testing.T) {
+	followReportsThere(t, true)
+}
+
+// Catches: a quiet follow of a run that went well printing its log, or saying nothing of its end.
+func TestFollowQuietSaysThatItWentWell(t *testing.T) {
+	at := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	s := detached(t, func(p *execPod) { p.end.Exit, p.end.Start, p.end.End = 0, at, at.Add(192*time.Second) })
+	stdout, stderr, code := s.follow(t, "--quiet")
+	log := filepath.Join(s.folder(), "log")
+	if code != 0 || stdout != "" || !strings.HasSuffix(stderr, "run abcd1234 ended with exit code 0 after 3m12s\nlog: "+log+"\n") {
+		t.Fatalf("exit code %d, stdout %q; stderr:\n%s", code, stdout, stderr)
+	}
+	if got := fileText(t, log); got != followLog {
+		t.Errorf("log %q", got)
+	}
+}
+
+// Catches: the same after the pod let go, where nothing says how long it took.
+func TestFollowQuietSaysThatItWentWellAfterThePodLetGo(t *testing.T) {
+	s := detached(t)
+	s.letGo(t, 0, "Completed")
+	stdout, stderr, code := s.follow(t, "--quiet")
+	if code != 0 || stdout != "" || !strings.Contains(stderr, "run abcd1234 ended with exit code 0\n") {
+		t.Fatalf("exit code %d, stdout %q; stderr:\n%s", code, stdout, stderr)
+	}
+}
+
+// Catches: --quiet taken with --detach, or anything asked of the cluster before it is refused.
+func TestDetachTakesNoQuiet(t *testing.T) {
+	c := reportsRun(t, "", "")
+	_, stderr, err := execDispatch(t, "exec", "-n", execNS, "--image", "maven:3", "--detach", "--quiet", "--", "make")
+	if got := exitCodeOf(t, err); got != 125 || !strings.Contains(stderr, "--detach prints no log: give --quiet to ploceus exec follow") {
+		t.Fatalf("exit code %d; stderr:\n%s", got, stderr)
+	}
+	if calls := c.Calls(); len(calls) != 0 {
+		t.Errorf("asked %v", calls)
 	}
 }

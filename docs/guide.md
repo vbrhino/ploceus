@@ -714,6 +714,31 @@ ploceus exec -n demo --report '**/target/surefire-reports' -- mvn verify
 
 After the command ended, also with a failure or at its time limit, the files come to `reports/` in the folder of the run, or with `--out <folder>` to that folder. `--out` takes a pattern, its folder may not be there yet and its parent must: both are looked at before anything is asked of the cluster. At most 100 MiB and 10,000 regular files come back, and what is left out is counted in the line `reports: ...`. A run that is stopped brings no reports. While the reports come, the command has ended: the first Ctrl-C says so and they go on coming, a second one leaves them, and the exit code stays that of the command. The cluster needs a Ploceus that can bring them back.
 
+From the JUnit XML among the files that came back, or that are there from before, stderr says before the exit code how many tests ran, failed and were skipped, names the first 20 failed ones, and says what couldn't be read; none of this changes the exit code.
+
+With `--quiet`, of `exec` and `exec follow`, stdout stays empty and the log goes to its file alone, while stderr also says how long the run took, and that it ended with 0 when it did. When the log isn't kept on this machine, or the pod let go of the run and Kubernetes still has it, stderr names `ploceus logs`, which prints its end. After the pod let go, a log that the folder of the run already has is named instead, also one of which only a part came.
+
+With `--json`, of `exec` and `exec follow`, all of `--quiet` holds and stdout has one object, also when the run didn't end well:
+
+```json
+{"id":"abcd1234","environment":"demo","state":"failed","exit":1,"reason":"the command ended with exit code 1","seconds":192,
+ "tests":{"ran":214,"failed":3,"skipped":2,"failures":[{"suite":"ShopTest","name":"totals","why":"expected:<3> but was:<4>"}],"remarks":[]},
+ "reports":"/.../reports","log":"/.../log"}
+```
+
+| `state` | What it says |
+|---|---|
+| `succeeded` | the command ended with 0 |
+| `failed` | the command ended with another code, or the run failed in its pod |
+| `timed_out` | the command reached its time limit |
+| `out_of_memory` | the run was killed for memory and left no end; a command that ends with 137 itself is `failed` |
+| `stopped` | the run was stopped |
+| `not_started` | nothing runs |
+| `goes_on` | this command left the run, which may go on |
+| `unknown` | nothing says how it ended, or `follow` couldn't find or read the run |
+
+`exit` is always the exit code of `ploceus`. A run that reached its time limit, ran out of memory or ended with another code than 0 keeps that `state` and `reason` after a Ctrl-C, while `exit` is 130 or 143. `reason` is the line of stderr about the end, or the error, and empty after a run that succeeded. `id` is left out when there is no run yet, `seconds` when the time isn't known, `tests` when no test was read and there is nothing to remark, `reports` and `log` when they aren't on this machine. `failures` names at most 20 tests; `failed` counts all. A flag that can't be read gives no object, and `--detach` takes no `--json`.
+
 Of the runs of an environment the folders of five stay: a new run or a follow removes the older ones, except one that another `ploceus exec` or `exec follow` still writes in, and one that holds something else than `log` and `reports`. A folder of `--out` is yours and is never removed.
 
 **The run.** Each environment has one run at a time per repository, and at most three in all. It has 1 hour unless `--timeout` or `exec.timeout` says otherwise, up to 6 hours. `--memory` (4Gi by default) is both its request and its limit, and `--cpu` (2 by default) is its CPU limit, requested as 100m or less. The Job is made suspended and waits in the queue of the waker like every workload. `exec` does not wake a sleeping environment: the command runs, but its services don't answer. `--wake` wakes the environment first and waits for it. The command gets the variables that the settings name under `environments.variables`.
@@ -729,9 +754,9 @@ id=$(ploceus exec -n demo --report '**/target/surefire-reports' --detach -- mvn 
 ploceus exec follow "$id" -n demo
 ```
 
-`--detach` starts the run as `exec` does, Ctrl-C included, and once the command has all the source prints its id on stdout and ends with 0. It makes no folder and takes no `--out`.
+`--detach` starts the run as `exec` does, Ctrl-C included, and once the command has all the source prints its id on stdout and ends with 0. It makes no folder and takes no `--out`, `--quiet` or `--json`.
 
-`ploceus exec follow <id> [-n <ns>] [--out <folder>]` follows a run by its id, also one that you didn't detach, or one of a teammate whose log you may see. A run that waits its turn is followed from there, and why it waits is said when that changes. As long as the pod of the run holds its log, `follow` gives what `exec` gives: the log from its first byte, the folder of the run, the reports and the exit code. The pod does so until 30 minutes after the command, until whoever started the run has followed it to its end, or until a new run of the same repository starts; a follow of a run of somebody else leaves the pod for them. Who started it is compared by the name of the account on the machine, which nothing checks.
+`ploceus exec follow <id> [-n <ns>] [--out <folder>] [--quiet] [--json]` follows a run by its id, also one that you didn't detach, or one of a teammate whose log you may see. A run that waits its turn is followed from there, and why it waits is said when that changes. As long as the pod of the run holds its log, `follow` gives what `exec` gives: the log from its first byte, the folder of the run, the reports and the exit code. The pod does so until 30 minutes after the command, until whoever started the run has followed it to its end, or until a new run of the same repository starts; a follow of a run of somebody else leaves the pod for them. Who started it is compared by the name of the account on the machine, which nothing checks.
 
 After the pod let go, `follow` prints what Kubernetes still has of the log, as `ploceus logs` does, says that the reports are gone when the run asked for them, and ends with the exit code that Kubernetes recorded, or with 125 without one. A run that was stopped ends with 125. The start of another run of the repository takes the pod of an ended one, also when that start fails or is stopped. Once a pod was taken away, `follow` can't tell this from a stop, so it names both and ends with 125. A follow whose pod lets go while the log comes says at which byte the log stops, as it may be incomplete.
 
@@ -2001,6 +2026,8 @@ Most other agents take a configuration like this, with the full path of the prog
 - `wake` and `restart` count as use: the idle time of the environment starts again and an announced deletion is called off.
 
 With `"args": ["mcp", "--read-only"]` an agent can look and change nothing: `deploy`, `follow`, `cancel`, `restart`, `wake`, `sleep` and `exec_stop` aren't offered, and are refused when it calls them. Each tool also says whether it only reads, so a client can ask you before it calls one that changes something. The limit holds for this server only: an agent with a shell can still run `ploceus` or `kubectl`.
+
+An agent with a shell uses `ploceus exec --quiet`: the failed tests and the exit code, without the log. A script uses `--json`, for [one object](#run-a-build-in-the-cluster).
 
 A deploy that an agent starts ends with the server, so with the session of the agent. What was applied before a cancel stays; deploy again to finish it.
 

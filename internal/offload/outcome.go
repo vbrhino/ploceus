@@ -30,40 +30,58 @@ const messageLimit = 300
 // goneLine is what is left to say when neither the runner nor the pod says how the run ended.
 const goneLine = "the run is gone, and nothing says how it ended"
 
+// How a run stands for a script. Ending never gives the last two: only whoever starts or follows a run knows them.
+const (
+	RunSucceeded   = "succeeded"
+	RunFailed      = "failed"
+	RunTimedOut    = "timed_out"
+	RunOutOfMemory = "out_of_memory"
+	RunStopped     = "stopped"
+	RunUnknown     = "unknown"
+	RunNotStarted  = "not_started"
+	RunGoesOn      = "goes_on"
+)
+
 // Outcome is how a run ended, as an exit code and a line to show. end is what the runner wrote, nil when nothing came;
 // state is how the pod stands, which counts only without end. s holds the memory and the time limit of the run, and
 // gives the standard ones when it says nothing.
 func Outcome(end *End, state string, s Settings) (code int, line string) {
+	code, line, _ = Ending(end, state, s)
+	return code, line
+}
+
+// Ending is Outcome with the state of the run.
+func Ending(end *End, state string, s Settings) (code int, line, how string) {
 	if end == nil {
 		if state == runs.OutOfMemory {
-			return memoryCode, fmt.Sprintf("out of memory at %s: --memory gives it more", runMemory(s))
+			return memoryCode, fmt.Sprintf("out of memory at %s: --memory gives it more", runMemory(s)), RunOutOfMemory
 		}
-		return failedExit, goneLine
+		return failedExit, goneLine, RunUnknown
 	}
 	// end.json was written in the pod, which can have put anything in it.
 	if end.Exit < 0 || end.Exit > 255 {
-		return failedExit, goneLine
+		return failedExit, goneLine, RunUnknown
 	}
 	switch end.Why {
 	case TimedOut:
-		return timeLimitCode, fmt.Sprintf("the command was stopped after %s, its time limit: --timeout gives it more", lifetime.Period(runLimit(s)))
+		return timeLimitCode, fmt.Sprintf("the command was stopped after %s, its time limit: --timeout gives it more", lifetime.Period(runLimit(s))), RunTimedOut
 	case Stopped:
 		if end.Exit == interruptCode {
-			return interruptCode, "the run was stopped"
+			return interruptCode, "the run was stopped", RunStopped
 		}
-		return stopCode, "the run was stopped"
+		return stopCode, "the run was stopped", RunStopped
 	case Failed:
-		return failedExit, "the run failed: " + kube.OneLine(end.Message, messageLimit)
+		return failedExit, "the run failed: " + kube.OneLine(end.Message, messageLimit), RunFailed
 	case Ended: // the command of the run is what ended
 		switch end.Exit {
 		case 0:
-			return 0, ""
+			return 0, "", RunSucceeded
 		case memoryCode:
-			return memoryCode, fmt.Sprintf("the command ended with exit code %d; that is often a lack of memory, %s here: --memory gives it more", memoryCode, runMemory(s))
+			return memoryCode, fmt.Sprintf("the command ended with exit code %d; that is often a lack of memory, %s here: --memory gives it more", memoryCode, runMemory(s)), RunFailed
 		}
-		return end.Exit, fmt.Sprintf("the command ended with exit code %d", end.Exit)
+		return end.Exit, fmt.Sprintf("the command ended with exit code %d", end.Exit), RunFailed
 	default: // a Why nobody knows: as little to say as without end.json
-		return failedExit, goneLine
+		return failedExit, goneLine, RunUnknown
 	}
 }
 

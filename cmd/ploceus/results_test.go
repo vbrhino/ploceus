@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -489,5 +490,191 @@ func TestOnlyOlderRunsGo(t *testing.T) {
 		if _, err := os.Stat(kept); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+// packs gives the run these files as its reports, and a command that ends with exit.
+func packs(t *testing.T, exit int, files map[string]string) func(*execPod) {
+	t.Helper()
+	return func(p *execPod) {
+		var packed bytes.Buffer
+		z := gzip.NewWriter(&packed)
+		w := tar.NewWriter(z)
+		for name, text := range files {
+			if err := w.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(text)), Typeflag: tar.TypeReg}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte(text)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := errors.Join(w.Close(), z.Close()); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(packed.Bytes())
+		p.end.Exit = exit
+		p.end.Reports = &offload.Reports{Size: int64(packed.Len()), Sum: hex.EncodeToString(sum[:]), Files: len(files)}
+		if err := os.WriteFile(filepath.Join(p.f.Out, "reports.tar.gz"), packed.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+const (
+	shopTests = `<testsuite name="ShopTest">` +
+		`<testcase name="totals"><failure message="expected:&lt;3&gt; but was:&lt;4&gt;"/></testcase>` +
+		`<testcase name="pays"><error message="boom"/></testcase>` +
+		`<testcase name="ships"><skipped/></testcase><testcase name="opens"/></testsuite>`
+	shopSays = "tests: 4 ran, 2 failed, 1 skipped\n  ShopTest totals: expected:<3> but was:<4>\n  ShopTest pays: boom\n"
+)
+
+var execReports = []string{"exec", "-n", execNS, "--image", "maven:3", "--report", "target"}
+
+// Catches: the failed tests not named, named after the exit code, or on stdout.
+func TestExecNamesTheFailedTests(t *testing.T) {
+	reportsRun(t, "", "built\n", packs(t, 3, map[string]string{"r.xml": shopTests}))
+	stdout, stderr, err := execDispatch(t, append(execReports, "--", "make")...)
+	if got := exitCodeOf(t, err); got != 3 || stdout != "built\n" {
+		t.Fatalf("exit code %d, stdout %q; stderr:\n%s", got, stdout, stderr)
+	}
+	if !strings.Contains(stderr, shopSays+"the command ended with exit code 3\n") {
+		t.Errorf("stderr:\n%s", stderr)
+	}
+}
+
+// Catches: failed tests past the limit left uncounted and unmentioned.
+func TestExecCountsTheFailedTestsItDoesntName(t *testing.T) {
+	many := "<testsuite>" + strings.Repeat(`<testcase classname="A" name="b"><failure/></testcase>`, 22) + "</testsuite>"
+	reportsRun(t, "", "", packs(t, 0, map[string]string{"r.xml": many}))
+	_, stderr, err := execDispatch(t, append(execReports, "--", "make")...)
+	if got := exitCodeOf(t, err); got != 0 || !strings.Contains(stderr, "tests: 22 ran, 22 failed, 0 skipped\n  A b\n") ||
+		!strings.Contains(stderr, "  A b\n  and 2 more\n") {
+		t.Errorf("exit code %d; stderr:\n%s", got, stderr)
+	}
+}
+
+// endsWithZero runs a command that ends with 0 and brings these files, and gives its stderr.
+func endsWithZero(t *testing.T, files map[string]string) string {
+	t.Helper()
+	reportsRun(t, "", "", packs(t, 0, files))
+	_, stderr, err := execDispatch(t, append(execReports, "--", "make")...)
+	if got := exitCodeOf(t, err); got != 0 {
+		t.Fatalf("exit code %d; stderr:\n%s", got, stderr)
+	}
+	return stderr
+}
+
+// Catches: a failed test changing the exit code.
+func TestAFailedTestLeavesTheExitCode(t *testing.T) {
+	if stderr := endsWithZero(t, map[string]string{"r.xml": shopTests}); !strings.Contains(stderr, shopSays) {
+		t.Errorf("stderr:\n%s", stderr)
+	}
+}
+
+// Catches: a broken report changing the exit code, or passed over in silence.
+func TestABrokenReportLeavesTheExitCode(t *testing.T) {
+	stderr := endsWithZero(t, map[string]string{"r.xml": "<testsuite><testcase"})
+	if !strings.Contains(stderr, "reports: r.xml: the XML is broken\n") {
+		t.Errorf("stderr:\n%s", stderr)
+	}
+}
+
+// Catches: a line about tests for reports that hold none.
+func TestExecSaysNothingOfTestsThatArentThere(t *testing.T) {
+	if stderr := endsWithZero(t, map[string]string{"a.txt": "text"}); strings.Contains(stderr, "tests:") {
+		t.Errorf("stderr:\n%s", stderr)
+	}
+}
+
+var runLine = regexp.MustCompile(`(?m)^run ([0-9a-z]+) in team$`)
+
+const quietLog = "compiles\r\n\x1b[31mtests\nno newline"
+
+// quiet runs a command of that log with --quiet, ending with exit between these times.
+func quiet(t *testing.T, exit int, start, end time.Time) (id, stderr string) {
+	t.Helper()
+	reportsRun(t, "", quietLog, func(p *execPod) { p.end.Exit, p.end.Reports, p.end.Start, p.end.End = exit, nil, start, end })
+	stdout, stderr, err := execDispatch(t, "exec", "-n", execNS, "--image", "maven:3", "--quiet", "--", "make")
+	found := runLine.FindStringSubmatch(stderr)
+	if got := exitCodeOf(t, err); got != exit || stdout != "" || found == nil {
+		t.Fatalf("exit code %d, stdout %q; stderr:\n%s", got, stdout, stderr)
+	}
+	return found[1], stderr
+}
+
+// quietEnds is quiet for a run that took 3m12s, and checks how its stderr ends and what its log holds.
+func quietEnds(t *testing.T, exit int, says func(id string) string) {
+	t.Helper()
+	at := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	id, stderr := quiet(t, exit, at, at.Add(192*time.Second))
+	log := filepath.Join(oneRunFolder(t), "log")
+	if !strings.HasSuffix(stderr, says(id)+"log: "+log+"\n") {
+		t.Errorf("stderr:\n%s", stderr)
+	}
+	if got := fileText(t, log); got != quietLog {
+		t.Errorf("log %q", got)
+	}
+}
+
+// Catches: --quiet printing the log or losing bytes of it, and a good end that says nothing.
+func TestExecQuietSaysThatItWentWell(t *testing.T) {
+	quietEnds(t, 0, func(id string) string { return "run " + id + " ended with exit code 0 after 3m12s\n" })
+}
+
+// Catches: a quiet run that failed without its time.
+func TestExecQuietSaysHowLongAFailedRunTook(t *testing.T) {
+	quietEnds(t, 3, func(string) string { return "the command ended with exit code 3\nit took 3m12s\n" })
+}
+
+// Catches: a time that the pod made up being told.
+func TestExecQuietLeavesOutAnEndBeforeItsStart(t *testing.T) {
+	at := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	id, stderr := quiet(t, 0, at, at.Add(-time.Second))
+	if !strings.Contains(stderr, "run "+id+" ended with exit code 0\nlog: ") || strings.Contains(stderr, "it took") {
+		t.Errorf("stderr:\n%s", stderr)
+	}
+}
+
+// Catches: a time longer than any run, or one of which half is missing, being told.
+func TestQuietEndTellsNoTimeThatCantBe(t *testing.T) {
+	at := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	for name, end := range map[string]offload.End{
+		"an end before it began": {Start: at, End: at.Add(-time.Second)},
+		"longer than any run":    {Start: at, End: at.Add(7 * time.Hour)},
+		"no start":               {End: at},
+		"no end":                 {Start: at},
+	} {
+		var errs strings.Builder
+		sayQuietEnd(&errs, "abcd1234", &end, 3)
+		sayQuietEnd(&errs, "abcd1234", &end, 0)
+		if got := errs.String(); got != "run abcd1234 ended with exit code 0\n" {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// Catches: no time told of a run that was stopped at the longest limit, which ends a little after it.
+func TestARunStoppedAtTheLongestLimitTellsItsTime(t *testing.T) {
+	at := time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC)
+	var errs strings.Builder
+	sayQuietEnd(&errs, "abcd1234", &offload.End{Start: at, End: at.Add(6*time.Hour + 30*time.Second)}, 124)
+	if errs.String() != "it took 6h0m30s\n" {
+		t.Errorf("%q", errs.String())
+	}
+}
+
+// Catches: a quiet run without a log here that doesn't say where it is.
+func TestExecQuietSaysThatTheLogIsntKept(t *testing.T) {
+	reportsRun(t, "", "built\n")
+	if err := os.WriteFile(filepath.Join(os.Getenv("PLOCEUS_HOME"), "runs"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := execDispatch(t, "exec", "-n", execNS, "--image", "maven:3", "--quiet", "--", "make")
+	if got := exitCodeOf(t, err); got != 3 || stdout != "" {
+		t.Fatalf("exit code %d, stdout %q; stderr:\n%s", got, stdout, stderr)
+	}
+	id := runLine.FindStringSubmatch(stderr)
+	if id == nil || !strings.HasSuffix(stderr, "the log isn't kept here: ploceus logs "+id[1]+" -n team prints its end\n") {
+		t.Errorf("stderr:\n%s", stderr)
 	}
 }
