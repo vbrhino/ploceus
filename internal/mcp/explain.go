@@ -22,7 +22,7 @@ type explainAnswer struct {
 }
 
 type problem struct {
-	Cause  string  `json:"cause" enum:"missing_infra,no_room,no_node,refused,image,config,job_failed,crash,not_ready,deploy_failed,queued,asleep"`
+	Cause  string  `json:"cause" enum:"missing_infra,no_room,no_node,refused,image,config,job_failed,crash,disk,not_ready,deploy_failed,queued,asleep"`
 	Of     string  `json:"of" doc:"the workload, or the repository for missing_infra and deploy_failed"`
 	Do     string  `json:"do"`
 	Detail outside `json:"detail,omitempty"`

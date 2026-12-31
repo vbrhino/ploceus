@@ -25,18 +25,22 @@ const issuer = "http://login.test"
 var pods = netip.MustParsePrefix("10.42.0.0/16")
 
 // server has the page at an address, and bea signed in with bea.Key + ".t".
-func server(t *testing.T, address string, named bool) http.Handler {
+func server(t *testing.T, address string, named bool, inside ...string) http.Handler {
 	t.Helper()
 	bea := people.Key(issuer, "1")
 	sum := sha256.Sum256([]byte(bea + ".t"))
 	directory := people.Directory{Admins: map[string]bool{bea: true}, People: map[string]people.Person{bea: {Key: bea, Issuer: issuer, Login: "bea",
 		State: people.Approved, Sessions: []people.Session{{Hash: base64.RawURLEncoding.EncodeToString(sum[:]), Until: time.Now().Add(time.Hour)}}}}}
+	var ranges []netip.Prefix
+	for _, r := range inside {
+		ranges = append(ranges, netip.MustParsePrefix(r))
+	}
 	pages, err := ClusterHandler(&api.Service{
 		People: &people.Cache{Load: func() (people.Directory, error) { return directory, nil }},
 		Login: func() (login.Settings, error) {
 			return login.Settings{Issuer: issuer, Address: address}, nil
 		},
-	}, named, pods)
+	}, named, pods, ranges...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +125,32 @@ func TestWhoCanNotBeToldFromAPodIsRefused(t *testing.T) {
 		res := send(pages, "GET", "/", "ui.example", c.header)
 		if c.said == "" && res.Code != 200 || c.said != "" && (res.Code != 403 || res.Body.String() != c.said) {
 			t.Error(name, res.Code, res.Body)
+		}
+	}
+}
+
+// Catches: only the first of the other ranges counting, the range of the pods no longer counting beside them, a
+// neighbour of a range that is refused, and an answer that tells the two settings apart.
+func TestOtherRangesCountAsInside(t *testing.T) {
+	pages := server(t, "https://ui.example", true, "198.51.100.0/28", "10.224.0.0/16", "192.0.2.10/32")
+	for sender, refused := range map[string]bool{
+		"198.51.100.1": true, "10.224.0.5": true, "192.0.2.10": true, "::ffff:10.224.0.5": true, "10.42.0.9": true,
+		"198.51.100.16": false, "10.223.255.255": false, "10.225.0.0": false, "192.0.2.9": false, "192.0.2.11": false,
+	} {
+		res := send(pages, "GET", "/", "ui.example", from(sender))
+		if refused && (res.Code != 403 || res.Body.String() != "pods can't use this address\n") || !refused && res.Code != 200 {
+			t.Error(sender, res.Code, res.Body)
+		}
+	}
+}
+
+// Catches: a range of the other family that lets that family be told from a pod.
+func TestAnotherRangeDoesNotAddAFamily(t *testing.T) {
+	pages := server(t, "https://ui.example", true, "2001:db8:5::/48")
+	for _, sender := range []string{"2001:db8:5::1", "2001:db8:6::1"} {
+		res := send(pages, "GET", "/", "ui.example", from(sender))
+		if res.Code != 403 || res.Body.String() != "the server can't tell this address from a pod; an admin looks at network.pods\n" {
+			t.Error(sender, res.Code, res.Body)
 		}
 	}
 }

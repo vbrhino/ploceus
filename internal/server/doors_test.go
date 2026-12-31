@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -245,11 +246,16 @@ func TestTheServerAnswersAtItsAddressAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("PLOCEUS_INSIDE", "198.51.100.0/24,::ffff:10.224.0.0/112")
+	inside, err := insideRanges()
+	if err != nil {
+		t.Fatal(err)
+	}
 	settings, broken := login.Settings{Address: "http://ui.example:8088"}, error(nil)
 	pages, err := handler(&api.Service{
 		People: &people.Cache{},
 		Login:  func() (login.Settings, error) { return settings, broken },
-	}, pods)
+	}, pods, inside)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,6 +280,8 @@ func TestTheServerAnswersAtItsAddressAlone(t *testing.T) {
 		"no header":       {"ui.example:8088", ""},
 		"a pod":           {"ui.example:8088", "10.42.1.7"},
 		"a pod that lies": {"ui.example:8088", "203.0.113.7, 10.42.1.7"},
+		"another range":   {"ui.example:8088", "198.51.100.7"},
+		"a range in IPv6": {"ui.example:8088", "10.224.0.5"},
 	} {
 		if got := ask(c.host, c.from); got != 403 {
 			t.Errorf("%s: %d", name, got)
@@ -309,5 +317,37 @@ func TestARangeOfPodsThatIsNone(t *testing.T) {
 	t.Setenv("PLOCEUS_PODS", "10.42.0.0/16")
 	if pods, err := podRange(); err != nil || pods.String() != "10.42.0.0/16" {
 		t.Error(pods, err)
+	}
+}
+
+// Catches: a server that passes over a range that it can't use, and so lets in who the admin meant to refuse.
+func TestARangeInsideThatIsNone(t *testing.T) {
+	for _, given := range []string{"10.0.0.1", "nonsense/8", "10.0.0.7/16", "fd00::1/64", "0.0.0.0/0", "::/0", "::ffff:0:0/96",
+		"10.0.0.0/8,", "10.0.0.0/8,,192.0.2.0/24", ",10.0.0.0/8", "10.0.0.0/8, 192.0.2.0/24"} {
+		t.Setenv("PLOCEUS_INSIDE", given)
+		if inside, err := insideRanges(); err == nil || !strings.Contains(err.Error(), "network.inside") {
+			t.Error(given, inside, err)
+		}
+	}
+	for given, want := range map[string]string{
+		"": "[]", "10.224.0.0/16,fd00:5::/64": "[10.224.0.0/16 fd00:5::/64]", "::ffff:10.224.0.0/112": "[10.224.0.0/16]",
+	} {
+		t.Setenv("PLOCEUS_INSIDE", given)
+		if inside, err := insideRanges(); err != nil || fmt.Sprint(inside) != want {
+			t.Error(given, inside, err)
+		}
+	}
+	t.Setenv("KUBERNETES_SERVICE_HOST", "here")
+	t.Setenv("PLOCEUS_PODS", "10.42.0.0/16")
+	t.Setenv("PLOCEUS_INSIDE", "10.0.0.7/16")
+	refused := make(chan error, 1)
+	go func() { refused <- Run() }()
+	select {
+	case err := <-refused:
+		if err == nil || !strings.Contains(err.Error(), "network.inside") {
+			t.Error(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Error("serves with it")
 	}
 }

@@ -15,6 +15,9 @@ const crashLimit = 5 // restarts after which waiting longer makes no sense
 // Shortage is why a pod has no node when the nodes are full, and not merely unfit for it.
 const Shortage = "Shortage"
 
+// DiskWait is the reason of the warning that a volume can't be attached to the node of the pod.
+const DiskWait = "FailedAttachVolume"
+
 type Pod struct {
 	Metadata struct {
 		Name              string
@@ -67,7 +70,7 @@ func (p Pod) Trouble() Trouble {
 	for _, c := range p.Status.Conditions {
 		if c.Type == "PodScheduled" && c.Status == "False" {
 			t := Trouble{State: "No node", Reason: fmt.Sprintf("%s has no node: %s", p.Metadata.Name, c.Message)}
-			if strings.Contains(c.Message, "Insufficient ") || strings.Contains(c.Message, "Too many pods") {
+			if strings.Contains(c.Message, "Insufficient ") || strings.Contains(c.Message, "Too many pods") || strings.Contains(c.Message, "exceed max volume count") {
 				t.Why = Shortage
 			}
 			return t
@@ -204,16 +207,34 @@ func (w Workload) Trouble(pods []Pod, events []Event) Trouble {
 		about[w.Metadata.UID] = since
 	}
 	var last Event
+	own := map[string]Event{} // pod -> its last warning that isn't the timeout of a mount
 	for _, e := range events {
 		// One from before, such as a node or a volume that came late, is over.
-		if since, ok := about[e.InvolvedObject.UID]; ok && e.At() >= since && e.At() >= last.At() {
-			last = e
+		if since, ok := about[e.InvolvedObject.UID]; ok && e.At() >= since {
+			if e.At() >= last.At() {
+				last = e
+			}
+			if !e.mountTimeout() && e.At() >= own[e.InvolvedObject.UID].At() {
+				own[e.InvolvedObject.UID] = e
+			}
 		}
+	}
+	// The timeout of a mount follows from what failed before it. A disk that isn't attached says more than the timeout.
+	if before := own[last.InvolvedObject.UID]; last.mountTimeout() && before.Reason == DiskWait {
+		last = before
 	}
 	if last.Message == "" {
 		return Trouble{}
 	}
-	return Trouble{State: "Not ready", Reason: last.Reason + ": " + last.Message}
+	t := Trouble{State: "Not ready", Reason: last.Reason + ": " + last.Message}
+	if last.Reason == DiskWait {
+		t.Why = DiskWait // a disk can still come, so this stays as Hopeless as every "Not ready"
+	}
+	return t
+}
+
+func (e Event) mountTimeout() bool {
+	return e.Reason == "FailedMount" && strings.HasPrefix(e.Message, "Unable to attach or mount volumes")
 }
 
 // Runs tells whether a pod needs no explanation, and else when it last got further: a node, or a container that started.

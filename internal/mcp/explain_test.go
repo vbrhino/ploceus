@@ -58,12 +58,14 @@ func TestExplainNamesTheCauses(t *testing.T) {
 	asleep := `"ploceus.dev/replicas":"1"`
 	queued := asleep + `,"ploceus.dev/wake-requested":"x","ploceus.dev/wake-message":"no room yet"`
 	refused := `{"kind":"Deployment","metadata":{"name":"quota","uid":"quota"},"spec":{"replicas":1},"status":{"conditions":[{"type":"ReplicaFailure","status":"True","message":"exceeded quota"}]}},`
-	put(t, "events", `{"items":[{"type":"Warning","reason":"Unhealthy","message":"probe failed","involvedObject":{"uid":"waits-pod"},"eventTime":"2026-01-01T00:00:00Z"}]}`)
+	put(t, "events", `{"items":[{"type":"Warning","reason":"Unhealthy","message":"probe failed","involvedObject":{"uid":"waits-pod"},"eventTime":"2026-01-01T00:00:00Z"},`+
+		`{"type":"Warning","reason":"FailedAttachVolume","message":"Multi-Attach error for volume pvc-1","involvedObject":{"uid":"disk-pod"},"eventTime":"2026-01-01T00:00:00Z"}]}`)
 	volume := pod("volume", `{"conditions":[{"type":"PodScheduled","status":"False","message":"pod has unbound immediate PersistentVolumeClaims"}]}`)
 	job := `{"kind":"Job","metadata":{"name":"migrate","uid":"migrate"},"status":{"conditions":[{"type":"Failed","status":"True"}]}},` +
 		`{"kind":"Job","metadata":{"name":"seed","uid":"seed"},"status":{"conditions":[{"type":"Failed","status":"True"}]}},` +
 		`{"kind":"Pod","metadata":{"name":"seed-1","ownerReferences":[{"kind":"Job","name":"seed","uid":"seed"}]},"status":{"containerStatuses":[{"name":"c","state":{"terminated":{"exitCode":4}}}]}},`
-	put(t, "all", `{"items":[`+job+service("volume", "")+volume+service("zz", "")+pod("zz", crashed)+refused+service("config", "")+service("waits", "")+service("queue", queued)+
+	put(t, "all", `{"items":[`+job+service("volume", "")+volume+service("zz", "")+pod("zz", crashed)+refused+service("config", "")+service("waits", "")+service("disk", "")+service("queue", queued)+
+		`{"kind":"Pod","metadata":{"name":"disk-a-1","uid":"disk-pod","labels":{"pod-template-hash":"a"},"ownerReferences":[{"kind":"ReplicaSet","name":"disk-a"}]},"status":{"phase":"Pending"}},`+
 		`{"kind":"Pod","metadata":{"name":"waits-a-1","uid":"waits-pod","labels":{"pod-template-hash":"a"},"ownerReferences":[{"kind":"ReplicaSet","name":"waits-a"}]},"status":{"containerStatuses":[{"name":"c","state":{"running":{}}}]}},`+
 		pod("config", `{"containerStatuses":[{"name":"c","state":{"waiting":{"reason":"CreateContainerConfigError","message":"no secret"}}}]}`)+
 		service("crash", "")+service("once", "")+service("image", "")+service("full", "")+service("packed", "")+service("fine", "")+
@@ -93,12 +95,12 @@ func TestExplainNamesTheCauses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := causes(got); s != "crash db, missing_infra lacking, no_room full, no_room packed, no_node volume, refused quota, image image, config config, job_failed migrate, crash crash, crash once, crash seed, crash zz, not_ready waits, deploy_failed naps, deploy_failed never, deploy_failed tables, queued queue, asleep rest, slow" {
+	if s := causes(got); s != "crash db, missing_infra lacking, no_room full, no_room packed, no_node volume, refused quota, image image, config config, job_failed migrate, crash crash, crash once, crash seed, crash zz, disk disk, not_ready waits, deploy_failed naps, deploy_failed never, deploy_failed tables, queued queue, asleep rest, slow" {
 		t.Fatal(s)
 	}
 	details := map[string]string{"db": "exit code 3", "lacking": "radis", "full": "Insufficient memory", "volume": "unbound", "quota": "exceeded quota",
 		"image": "ErrImagePull", "config": "no secret", "migrate": "job failed", "crash": "exit code 3", "once": "exit code 1", "zz": "exit code 3",
-		"waits": "probe failed", "naps": "rest did not come", "never": "never ended", "tables": "migrate failed", "packed": "Too many pods", "seed": "exit code 4", "queue": "no room yet", "rest, slow": ""}
+		"waits": "probe failed", "disk": "Multi-Attach", "naps": "rest did not come", "never": "never ended", "tables": "migrate failed", "packed": "Too many pods", "seed": "exit code 4", "queue": "no room yet", "rest, slow": ""}
 	for _, p := range got.Problems {
 		if !strings.Contains(string(p.Detail), details[p.Of]) || p.Do == "" {
 			t.Errorf("%s: detail %q, do %q", p.Of, p.Detail, p.Do)

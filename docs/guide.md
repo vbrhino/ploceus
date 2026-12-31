@@ -700,6 +700,16 @@ kubectl -n ploceus-system delete networkpolicy address
 
 The server takes the last address in `X-Forwarded-For`, which Traefik writes, as the place that a request comes from, and refuses one in `network.pods` ([what that guards](../SECURITY.md)). The Service of Traefik needs `externalTrafficPolicy: Local`, as [local/traefik.yaml](../local/traefik.yaml) sets it on k3s, or it doesn't see who asks.
 
+A pod that goes out and comes back by the public address, or by a node, can show the address of the node or the one that the cluster goes out with, which is not in `network.pods`. Name those in `network.inside`:
+
+```yaml
+network:
+  pods: 10.244.0.0/16
+  inside: [10.224.0.0/16, 192.0.2.10/32]   # the nodes, and the address that the cluster goes out with
+```
+
+`kubectl get nodes -o wide` shows the addresses of the nodes; the outgoing address is a setting of the cloud. The server doesn't start with a range that has bits outside its mask, such as `10.224.0.7/16`. It takes ranges of IPv6 too, but they change nothing: `network.pods` is IPv4, so every IPv6 sender is refused already. The end of this step says how to see whether you need the setting. People who come from such a range, such as over a VPN that ends in the network of the nodes, are refused too.
+
 Without `login.admin` a cluster admin names the first global admin:
 
 ```bash
@@ -707,6 +717,14 @@ ploceus people add <name> --admin                   # shows the account of GitHu
 ```
 
 With another provider than GitHub and no `admin`, the first one signs in on the page, which answers with the command that lets them in.
+
+Once the page opens in your browser, ask it from a pod of an environment, at the same address:
+
+| The pod gets | It means |
+|---|---|
+| 403, `pods can't use this address` | refused as a pod: good |
+| 200, the page | a way around: the pod shows an address that neither `network.pods` nor `network.inside` has. Name its range in `network.inside` and ask again |
+| no connection, or none in time | the pod doesn't reach the page: no way around |
 
 **6. What a developer types**, on a machine that reaches both the page and `cluster.address`:
 

@@ -39,20 +39,24 @@ func TestTroubleNamesTheCause(t *testing.T) {
 		status, want string
 		hopeless     bool
 	}{
-		"fine":      {`{"containerStatuses":[{"ready":true,"restartCount":9,"lastState":{"terminated":{"exitCode":1}}}]}`, "", false},
-		"starting":  {`{"containerStatuses":[{"ready":false,"state":{"running":{}}}]}`, "", false},
-		"memory":    {`{"containerStatuses":[{"restartCount":2,"state":{"waiting":{"reason":"CrashLoopBackOff"}},"lastState":{"terminated":{"reason":"OOMKilled","exitCode":137}}}]}`, "out of memory", false},
-		"crashing":  {`{"containerStatuses":[{"restartCount":5,"state":{"running":{}},"lastState":{"terminated":{"reason":"Error","exitCode":1}}}]}`, "crashed 5 times: exit code 1", true},
-		"no image":  {`{"containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff","message":"not found"}}}]}`, "ImagePullBackOff not found", false},
-		"no node":   {`{"conditions":[{"type":"PodScheduled","status":"False","message":"0/1 nodes: Insufficient memory"}]}`, "Insufficient memory", false},
-		"init":      {`{"initContainerStatuses":[{"restartCount":1,"state":{"waiting":{"reason":"CrashLoopBackOff"}},"lastState":{"terminated":{"exitCode":3}}}]}`, "exit code 3", false},
-		"completed": {`{"phase":"Succeeded","containerStatuses":[{"ready":false,"state":{"terminated":{"exitCode":0}}}]}`, "", false},
+		"fine":            {`{"containerStatuses":[{"ready":true,"restartCount":9,"lastState":{"terminated":{"exitCode":1}}}]}`, "", false},
+		"starting":        {`{"containerStatuses":[{"ready":false,"state":{"running":{}}}]}`, "", false},
+		"memory":          {`{"containerStatuses":[{"restartCount":2,"state":{"waiting":{"reason":"CrashLoopBackOff"}},"lastState":{"terminated":{"reason":"OOMKilled","exitCode":137}}}]}`, "out of memory", false},
+		"crashing":        {`{"containerStatuses":[{"restartCount":5,"state":{"running":{}},"lastState":{"terminated":{"reason":"Error","exitCode":1}}}]}`, "crashed 5 times: exit code 1", true},
+		"no image":        {`{"containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff","message":"not found"}}}]}`, "ImagePullBackOff not found", false},
+		"no node":         {`{"conditions":[{"type":"PodScheduled","status":"False","message":"0/1 nodes: Insufficient memory"}]}`, "Insufficient memory", false},
+		"no disks":        {`{"conditions":[{"type":"PodScheduled","status":"False","message":"0/2 nodes are available: 2 node(s) exceed max volume count."}]}`, "exceed max volume count", false},
+		"no selector fit": {`{"conditions":[{"type":"PodScheduled","status":"False","message":"0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector."}]}`, "didn't match Pod's node affinity/selector", false},
+		"init":            {`{"initContainerStatuses":[{"restartCount":1,"state":{"waiting":{"reason":"CrashLoopBackOff"}},"lastState":{"terminated":{"exitCode":3}}}]}`, "exit code 3", false},
+		"completed":       {`{"phase":"Succeeded","containerStatuses":[{"ready":false,"state":{"terminated":{"exitCode":0}}}]}`, "", false},
 	} {
 		var p Pod
 		if err := json.Unmarshal([]byte(`{"metadata":{"name":"app-1"},"status":`+c.status+`}`), &p); err != nil {
 			t.Fatal(err)
 		}
-		if got := p.Trouble(); (c.want == "") != (got.State == "") || !strings.Contains(got.Reason, c.want) || got.Hopeless != c.hopeless {
+		// The full nodes say Shortage; a node that doesn't fit the pod, or a selector it misses, says nothing.
+		shortage := name == "no node" || name == "no disks"
+		if got := p.Trouble(); (c.want == "") != (got.State == "") || !strings.Contains(got.Reason, c.want) || got.Hopeless != c.hopeless || shortage != (got.Why == Shortage) {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}
@@ -92,6 +96,10 @@ func TestTroubleIsThatOfTheNewestPodsOfThisWorkload(t *testing.T) {
 	revision := func(uid, hash, made, status string) string {
 		return strings.Replace(pod(uid, `{"kind":"StatefulSet","name":"db","uid":"s1"}`, hash, made, status), "pod-template-hash", "controller-revision-hash", 1)
 	}
+	const (
+		attachLost = `{"reason":"FailedAttachVolume","message":"Multi-Attach error for volume pvc-1","lastTimestamp":"2030-01-01T09:01:00Z","involvedObject":{"uid":"p"}}`
+		mountLost  = `{"reason":"FailedMount","message":"Unable to attach or mount volumes: timed out waiting for the condition","lastTimestamp":"2030-01-01T09:03:00Z","involvedObject":{"uid":"p"}}`
+	)
 	for name, c := range map[string]struct{ workload, pods, events, want string }{
 		"crash of the new version beside the old one": {shop, pod("old", set("shop-a"), "a", "08:00:00", fine) + "," + pod("new", set("shop-b"), "b", "09:00:00", crash), "", "exit code 7"},
 		"crash of the old version":                    {shop, pod("old", set("shop-a"), "a", "08:00:00", crash) + "," + pod("new", set("shop-b"), "b", "09:00:00", fine), "", ""},
@@ -119,6 +127,15 @@ func TestTroubleIsThatOfTheNewestPodsOfThisWorkload(t *testing.T) {
 		"pod that is going away":                      {shop, strings.Replace(pod("p", set("shop-b"), "b", "09:00:00", slow), `"uid":"p",`, `"uid":"p","deletionTimestamp":"2030-01-01T09:00:30Z",`, 1), event("p", "09:01:00", "probe"), ""},
 		"warning with an event time only":             {shop, pod("p", set("shop-b"), "b", "09:00:00", slow), strings.Replace(event("p", "09:01:00", "probe"), "lastTimestamp", "eventTime", 1), "R: probe"},
 		"refusal from before the last pod":            {pair, pod("db-0", `{"kind":"StatefulSet","name":"db","uid":"s1"}`, "", "09:00:00", fine), event("s1", "08:00:00", "forbidden"), ""},
+		"disk still at another node":                  {shop, pod("p", set("shop-b"), "b", "09:00:00", slow), `{"reason":"FailedAttachVolume","message":"Multi-Attach error for volume pvc-1: already used by pod(s) web-old","lastTimestamp":"2030-01-01T09:01:00Z","involvedObject":{"uid":"p"}}`, "Multi-Attach"},
+		"mount fails, no disk waits":                  {shop, pod("p", set("shop-b"), "b", "09:00:00", slow), `{"reason":"FailedMount","message":"Unable to attach or mount volumes","lastTimestamp":"2030-01-01T09:01:00Z","involvedObject":{"uid":"p"}}`, "FailedMount"},
+		"probe unhealthy, no disk waits":              {shop, pod("p", set("shop-b"), "b", "09:00:00", slow), `{"reason":"Unhealthy","message":"Readiness probe failed","lastTimestamp":"2030-01-01T09:01:00Z","involvedObject":{"uid":"p"}}`, "Unhealthy"},
+		"mount gives up on a disk that waits":         {shop, pod("p", set("shop-b"), "b", "09:00:00", slow), mountLost + "," + attachLost, "Multi-Attach"},
+		"mount fails, the disk wait is over":          {shop, pod("p", set("shop-b"), "b", "09:00:00", strings.Replace(pulling, "09:00:00", "09:02:00", 1)), attachLost + "," + mountLost, "FailedMount"},
+		"mount fails, the disk of another pod waits":  {shop, pod("p", set("shop-b"), "b", "09:00:00", slow) + "," + pod("q", set("shop-b"), "b", "09:00:00", slow), strings.Replace(attachLost, `"uid":"p"`, `"uid":"q"`, 1) + "," + mountLost, "FailedMount"},
+		"another mount fails after a disk wait":       {shop, pod("p", set("shop-b"), "b", "09:00:00", slow), attachLost + "," + strings.Replace(mountLost, "Unable to attach or mount volumes", "MountVolume.SetUp failed: configmap not found", 1), "configmap not found"},
+		"mount gives up after another mount failed":   {shop, pod("p", set("shop-b"), "b", "09:00:00", slow), attachLost + "," + strings.NewReplacer("Unable to attach or mount volumes", "MountVolume.SetUp failed: configmap not found", "09:03", "09:02").Replace(mountLost) + "," + mountLost, "FailedMount: Unable"},
+		"probe fails after a disk wait":               {shop, pod("p", set("shop-b"), "b", "09:00:00", slow), attachLost + "," + strings.Replace(mountLost, "FailedMount", "Unhealthy", 1), "Unhealthy"},
 	} {
 		var w Workload
 		var pods []Pod
@@ -133,6 +150,13 @@ func TestTroubleIsThatOfTheNewestPodsOfThisWorkload(t *testing.T) {
 		}
 		if got := w.Trouble(pods, events); (c.want == "") != (got.State == "") || !strings.Contains(got.Reason, c.want) {
 			t.Errorf("%s: %+v", name, got)
+		}
+		why := "" // only the event of a disk that waits names itself in Why
+		if name == "disk still at another node" || name == "mount gives up on a disk that waits" {
+			why = "FailedAttachVolume"
+		}
+		if got := w.Trouble(pods, events); got.Why != why {
+			t.Errorf("%s: Why %q, want %q", name, got.Why, why)
 		}
 	}
 }

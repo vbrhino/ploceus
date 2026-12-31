@@ -40,6 +40,8 @@ apps   room        7 alone
 server chart       7 alone
 server address     7 alone
 server elsewhere  15 alone
+server opened      9 alone
+server made        6 alone
 all    cleanup     2 last
 T
 }
@@ -191,6 +193,14 @@ PY
 address_said() {
   echo "$(kubectl -n ploceus-system get cm ploceus-login -o 'jsonpath={.data.login\.yaml}' | sed -n 's/^address: *//p' | tr -d "\"'") $(
     [ "$(kubectl -n ploceus-system get ingress/server networkpolicy/address --ignore-not-found -o name | grep -c .)" = 2 ] && echo open || echo closed)"
+}
+# last_step: the end of local/up.sh, which opens or closes the address; what is before it builds and installs.
+last_step() {
+  bash -c 'set -euo pipefail; S=$PWD/.state; export KUBECONFIG=$S/admin.yaml; . local/cluster.sh
+    points=$(pointing) has=$(client_secret) way_round=
+    PLOCEUS_MACHINE=$(kubectl -n ploceus-system get configmap server-deploys -o "jsonpath={.data.PLOCEUS_MACHINE}")
+    export PLOCEUS_MACHINE
+    eval "$(sed -n "/^# The address of the server:/,\$p" local/up.sh)"'
 }
 # got <curl arguments>: asks with the session of the group.
 got() { curl -s -H "Authorization: Bearer $token" "$@"; }
@@ -3293,19 +3303,19 @@ address() {
   trap 'kubectl delete clusterrole "e2e-endpoints-$R" --ignore-not-found >/dev/null; kubectl delete namespace "$ahead" "$old" --ignore-not-found --wait=false >/dev/null' EXIT
   kubectl create namespace "$ahead" >/dev/null; kubectl create namespace "$old" >/dev/null
   local backend='{"service":{"name":"web","port":{"number":80}}}' name host out code
-  # made <namespace> <name> <spec>
-  made() { echo "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"Ingress\",\"metadata\":{\"name\":\"$2\"},\"spec\":$3}" | kubectl -n "$1" create -f - >/dev/null; }
+  # routed <namespace> <name> <spec>
+  routed() { echo "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"Ingress\",\"metadata\":{\"name\":\"$2\"},\"spec\":$3}" | kubectl -n "$1" create -f - >/dev/null; }
   to() { echo "{\"rules\":[{${1:+\"host\":\"$1\",}\"http\":{\"paths\":[{\"path\":\"/\",\"pathType\":\"Prefix\",\"backend\":$backend}]}}]}"; }
   # Catches: a route of somebody else that leads to the server by a Service of another name. 403 would be the server.
   kubectl -n "$ahead" create service externalname server --external-name=server.ploceus-system.svc.cluster.local --tcp=8080:8080 >/dev/null
-  made "$ahead" by-name '{"rules":[{"host":"by-name.ploceus.localhost","http":{"paths":[{"path":"/","pathType":"Prefix","backend":{"service":{"name":"server","port":{"number":8080}}}}]}}]}'
+  routed "$ahead" by-name '{"rules":[{"host":"by-name.ploceus.localhost","http":{"paths":[{"path":"/","pathType":"Prefix","backend":{"service":{"name":"server","port":{"number":8080}}}}]}}]}'
   sleep 10 # that Traefik has read it
   is "an Ingress on an ExternalName of the server gives no page" "$(curl -s -o /dev/null -w '%{http_code}' http://by-name.ploceus.localhost:18088/)" 404
   kubectl -n "$ahead" delete ingress/by-name service/server >/dev/null
   for name in same=ui.ploceus.localhost 'wide=*.ploceus.localhost' below=a.ui.ploceus.localhost nohost= other=tools.invalid; do
-    host=${name#*=}; made "$ahead" "${name%%=*}" "$(to "$host")"
+    host=${name#*=}; routed "$ahead" "${name%%=*}" "$(to "$host")"
   done
-  made "$ahead" fallback "{\"defaultBackend\":$backend}"
+  routed "$ahead" fallback "{\"defaultBackend\":$backend}"
   kubectl -n "$ahead" apply -f - >/dev/null <<'Y'
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
@@ -3313,7 +3323,7 @@ metadata: {name: route}
 spec: {entryPoints: [web], routes: [{kind: Rule, match: "Host(`ui.ploceus.localhost`)", services: [{name: web, port: 80}]}]}
 Y
   # From before the namespace is an environment: the policies let what is there stay.
-  made "$old" foreign "$(to older.invalid)"
+  routed "$old" foreign "$(to older.invalid)"
   kubectl -n "$old" create service nodeport open --tcp=80 >/dev/null
   for _ in $(seq 30); do kubectl -n "$old" get serviceaccount default >/dev/null 2>&1 && break; sleep 1; done
   kubectl -n "$old" run held --image=busybox:1.37 --overrides='{"spec":{"terminationGracePeriodSeconds":0}}' -- sleep 99999 >/dev/null
@@ -3335,15 +3345,7 @@ Y
   # Catches: the dashboard of Traefik or the sign-in of the local cluster taken to be in the way.
   is "what k3s and the local cluster bring is not in the way, and everything could be read" \
     "$($P server check 2>&1 | grep -cE "(kube-system|ploceus-login|ploceus-system)/|^couldn't read|^ClusterRole admin")" 0
-  # last_step: the end of local/up.sh, which opens or closes the address; what is before it builds and installs.
-  last_step() {
-    bash -c 'set -euo pipefail; S=$PWD/.state; export KUBECONFIG=$S/admin.yaml; . local/cluster.sh
-      points=$(pointing) has=$(client_secret) way_round=
-      PLOCEUS_MACHINE=$(kubectl -n ploceus-system get configmap server-deploys -o "jsonpath={.data.PLOCEUS_MACHINE}")
-      export PLOCEUS_MACHINE
-      eval "$(sed -n "/^# The address of the server:/,\$p" local/up.sh)"'
-  }
-  made "$ahead" same "$(to ui.ploceus.localhost)"
+  routed "$ahead" same "$(to ui.ploceus.localhost)"
   out=$(last_step 2>&1); code=$?
   is "an Ingress of before with the host closes the address at the next run of up.sh, and is named" \
     "$code $(grep -c "Ingress $ahead/same" <<<"$out") $(address_said)" "1 1 http://127.0.0.1:18091 closed"
@@ -3467,6 +3469,192 @@ Y
   is "after logout and cluster forget the folder has no record and no key" \
     "$code $(find "$at" -name cluster.json -o -name 'admin.yaml*' -o -name login.json | wc -l | tr -d ' ')" "0 0"
   server_teardown
+)
+
+# The page of the server as the chart opens it: over https alone, for who is outside the cluster. It replaces the
+# objects of the local address and changes the settings of the server, so it runs alone.
+opened() (
+  G=opened; why="opened not tried: the node of the cluster doesn't answer at its own address from this machine"
+  ns=opened-$R name=ui.ploceus.localhost crt=$T/opened-$R.crt key=$T/opened-$R.key log=$T/opened-$R.log
+  node=$(kubectl get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+  node=${node%% *}
+  if ! curl -sk -m 5 -o /dev/null "https://$node/"; then
+    if [ -n "${CI:-}" ]; then bad "$why"; else echo "$why"; fi
+    return
+  fi
+  # upgraded [flags]: the chart again, and the server that it makes. Not page_answers: the local address can be shut.
+  upgraded() {
+    ./local/chart.sh upgrade "$@" > "$T/opened-chart-$R.log" 2>&1 &&
+      kubectl -n ploceus-system rollout status statefulset/server --timeout=180s >/dev/null ||
+      bad "the chart can't be upgraded with \"$*\": $(tail -n 3 "$T/opened-chart-$R.log")"
+  }
+  opening=(--set page.open=true --set-string "login.address=https://$name")
+  # However this ends: the local address comes back.
+  back() {
+    kubectl -n ploceus-system delete secret ploceus-tls --ignore-not-found >/dev/null
+    kubectl delete namespace "$ns" --ignore-not-found --wait=false >/dev/null
+    upgraded
+    out=$(last_step 2>&1); code=$?
+    [ "$code $(address_said)" = "0 $page open" ] || sed 's/^/  | /' <<<"$out"
+  }
+  # over_https [curl arguments]: asks the page at the node, and takes no other certificate than its own.
+  over_https() { curl -s -m 5 --cacert "$crt" --resolve "$name:443:$node" "$@" "https://$name/"; }
+  explain() { over_https -S -i 2>&1 | awk '{print "  | " $0}'; }
+
+  trap back EXIT
+  kubectl delete -f local/address.yaml >/dev/null
+  $P server secrets > "$log" 2>&1; code=$?
+  is "without the address every Secret is there" "$code" 0
+  [ "$code" = 0 ] || awk '{print "  | " $0}' "$log" >&2
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$key" -out "$crt" -subj "/CN=$name" \
+    -addext "subjectAltName=DNS:$name" 2>/dev/null
+  upgraded "${opening[@]}"
+
+  $P server secrets > "$log" 2>&1; code=$?
+  got="$code $(grep -c "^Secret ploceus-system/ploceus-tls: isn't there" "$log")"
+  is "an open page without its certificate fails the check of the Secrets, which names it" "$got" "1 1"
+  [ "$got" = "1 1" ] || awk '{print "  | " $0}' "$log" >&2
+  kubectl -n ploceus-system create secret tls ploceus-tls --cert="$crt" --key="$key" >/dev/null
+  $P server secrets > "$log" 2>&1; code=$?
+  is "and passes with it" "$code" 0
+  [ "$code" = 0 ] || awk '{print "  | " $0}' "$log" >&2
+
+  until_is "outside the cluster the page is there over https, with that certificate" \
+    "over_https -o /dev/null -w '%{http_code}'" 200 90
+  is "and not over plain http" \
+    "$(curl -s -m 5 -o /dev/null -w '%{http_code}' --resolve "$name:80:$node" "http://$name/")" 404
+
+  kubectl create namespace "$ns" >/dev/null
+  for _ in $(seq 30); do kubectl -n "$ns" get serviceaccount default >/dev/null 2>&1 && break; sleep 1; done
+  kubectl -n "$ns" create configmap ca --from-file=ca.crt="$crt" >/dev/null
+  # The image of the server, which the node has and which has curl.
+  image=$(kubectl -n ploceus-system get sts server -o jsonpath='{.spec.template.spec.containers[0].image}')
+  jq -n --arg image "$image" '{apiVersion: "v1", kind: "Pod", metadata: {name: "ask"},
+    spec: {terminationGracePeriodSeconds: 0, volumes: [{name: "ca", configMap: {name: "ca"}}],
+      containers: [{name: "c", image: $image, command: ["sleep", "99999"], volumeMounts: [{name: "ca", mountPath: "/ca"}]}]}}' |
+    kubectl -n "$ns" create -f - >/dev/null
+  kubectl -n "$ns" wait --for=condition=Ready pod/ask --timeout=90s >/dev/null
+  service=$(kubectl -n kube-system get service traefik -o jsonpath='{.spec.clusterIP}')
+  from_pod() {
+    kubectl -n "$ns" exec ask -- curl -sS -m 5 --cacert /ca/ca.crt --resolve "$name:443:$service" -w ' %{http_code}' \
+      "https://$name/" | tr -d '\n'
+  }
+  refused="pods can't use this address 403"
+  explain() { from_pod 2>&1 | awk '{print "  | " $0}'; }
+  until_is "a pod, by the Service of the ingress controller, is refused as a pod" from_pod "$refused" 60
+  explain() { over_https -S -i 2>&1 | awk '{print "  | " $0}'; }
+
+  # The range in which this machine reaches the node: all that differs from the 200 above.
+  range=$(docker network inspect ploceus | jq -r '[.[0].IPAM.Config[].Subnet|select(contains(":")|not)][0]')
+  upgraded "${opening[@]}" --set-string "network.inside[0]=$range"
+  until_is "and so is this machine, with its network in network.inside" "over_https -w ' %{http_code}' | tr -d '\n'" "$refused" 90
+
+  upgraded --set page.open=false
+  out=$(kubectl -n ploceus-system get ingress/server networkpolicy/address --ignore-not-found -o name 2>&1); code=$?
+  is "a page that is closed again leaves no Ingress and no policy of the address" "$code $out" "0 "
+
+  back; trap - EXIT
+  is "the local address is open as before and answers" \
+    "$code $(address_said) $(curl -s -o /dev/null -w '%{http_code}' "$page/api/place")" "0 $page open 200"
+)
+
+# "server secrets --make" in place of the certificates of the builder, which restarts it, so it runs alone.
+made() (
+  G=made; ns=made-$R kept_server=$T/made-$R-server.json kept_client=$T/made-$R-client.json log=$T/made-$R.log
+  secrets_there() {
+    { kubectl -n ploceus-system get secret buildkit-tls --ignore-not-found -o name
+      kubectl -n ploceus-builds get secret builder-client --ignore-not-found -o name; } | grep -c .
+  }
+  # What kubectl says here can repeat a key, so none of it is shown.
+  (umask 077
+    kubectl -n ploceus-system get secret buildkit-tls -o json > "$kept_server" 2>/dev/null
+    kubectl -n ploceus-builds get secret builder-client -o json > "$kept_client" 2>/dev/null)
+  for f in "$kept_server" "$kept_client"; do
+    jq -e '.data|[."ca.pem", ."cert.pem", ."key.pem"]|all' "$f" >/dev/null 2>&1 ||
+      { bad "the Secrets of the builder can't be kept, so nothing is deleted"; return; }
+  done
+  restarted() {
+    kubectl -n ploceus-system rollout restart statefulset/buildkit >/dev/null &&
+      kubectl -n ploceus-system rollout status statefulset/buildkit --timeout=180s >/dev/null ||
+      bad "the builder doesn't restart"
+  }
+  # put_back <namespace> <name> <file>
+  put_back() {
+    kubectl -n "$1" delete secret "$2" --ignore-not-found >/dev/null
+    jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields)' "$3" |
+      kubectl -n "$1" create -f - >/dev/null 2>&1
+  }
+  as_kept() { # <namespace> <name> <file>
+    [ "$(kubectl -n "$1" get secret "$2" -o json 2>/dev/null | jq -cS '{type, data}')" = "$(jq -cS '{type, data}' "$3")" ]
+  }
+  # However this ends: both Secrets as they were, and a builder that has them. The files stay while one isn't back.
+  back() {
+    put_back ploceus-system buildkit-tls "$kept_server"; put_back ploceus-builds builder-client "$kept_client"
+    restarted
+    same=no
+    if as_kept ploceus-system buildkit-tls "$kept_server" && as_kept ploceus-builds builder-client "$kept_client"; then
+      same=yes
+    fi
+  }
+  done_with() {
+    kubectl delete namespace "$ns" --ignore-not-found --wait=false >/dev/null
+    [ "$same" != yes ] || rm -f "$kept_server" "$kept_client"
+  }
+  trap 'back; done_with' EXIT
+  kubectl -n ploceus-system delete secret buildkit-tls >/dev/null
+  kubectl -n ploceus-builds delete secret builder-client >/dev/null
+
+  said=$($P server secrets --make 2>&1); code=$?
+  got="$code $(grep -c '^Secret ploceus-builds/builder-client and ploceus-system/buildkit-tls: would be made' <<<"$said") $(secrets_there)"
+  is "without --yes the two Secrets of the builder are named and not made" "$got" "0 1 0"
+  [ "$got" = "0 1 0" ] || awk '{print "  | " $0}' <<<"$said" >&2
+  said=$($P server secrets --make --yes 2>&1); code=$?
+  got="$code $(secrets_there)"
+  is "with it both are made" "$got" "0 2"
+  [ "$got" = "0 2" ] || awk '{print "  | " $0}' <<<"$said" >&2
+  restarted
+
+  kubectl create namespace "$ns" >/dev/null
+  for _ in $(seq 30); do kubectl -n "$ns" get serviceaccount default >/dev/null 2>&1 && break; sleep 1; done
+  # copied <name> <command that gives the Secret>: the client of the builder, for the pod that asks.
+  copied() {
+    local as=$1; shift
+    "$@" 2>/dev/null | jq --arg n "$as" '{apiVersion: "v1", kind: "Secret", metadata: {name: $n}, data}' |
+      kubectl -n "$ns" create -f - >/dev/null 2>&1 || bad "the Secret $as of $ns can't be made"
+  }
+  copied old cat "$kept_client"
+  copied new kubectl -n ploceus-builds get secret builder-client -o json
+  bk=$(grep -oE 'moby/buildkit:v[0-9.]+' platform/chart/templates/builder.yaml)
+  kubectl -n "$ns" apply -f - >/dev/null <<Y
+apiVersion: v1
+kind: Pod
+metadata: {name: ask}
+spec:
+  terminationGracePeriodSeconds: 0
+  containers: [{name: c, image: "$bk", command: [sleep, "99999"], volumeMounts: [{name: old, mountPath: /old}, {name: new, mountPath: /new}]}]
+  volumes: [{name: old, secret: {secretName: old}}, {name: new, secret: {secretName: new}}]
+Y
+  kubectl -n "$ns" wait --for=condition=Ready pod/ask --timeout=90s >/dev/null
+  # built <client> <authority>: "built" or "refused", for a small build with the certificate of the one, old or new,
+  # that takes the builder to be of the other.
+  built() {
+    # shellcheck disable=SC2016
+    if kubectl -n "$ns" exec ask -- sh -c 'cd "$(mktemp -d)" && echo "$3" > mark && printf "FROM scratch\nCOPY mark /\n" > Dockerfile &&
+      timeout 30 buildctl --addr tcp://buildkit.ploceus-system:1234 --tlscacert "/$2/ca.pem" --tlscert "/$1/cert.pem" --tlskey "/$1/key.pem" \
+        build --frontend dockerfile.v0 --local context=. --local dockerfile=.' sh "$1" "$2" "$R" > "$log" 2>&1
+    then echo built; else echo refused; fi
+  }
+  explain() { awk '{print "  | " $0}' "$log"; }
+  until_is "the restarted builder builds for who has the new certificate" "built new new" built 5
+  # With the new authority: with the old one it is the client that would refuse the builder.
+  got=$(built old new)
+  is "and refuses the old one" "$got" refused
+  [ "$got" = refused ] || explain >&2
+
+  back; trap done_with EXIT
+  is "both Secrets are as they were" "$same" yes
+  until_is "and the builder builds with the old certificate again" "built old old" built 5
+  done_with; trap - EXIT
 )
 
 # No pod reaches the page by way of the machine the cluster runs on. With Docker Desktop that way is the address of
@@ -3708,7 +3896,7 @@ G=cleanup; { is "no test namespace is left behind" "$(left)" 0; is "no copies of
 outs=()
 while read -r _ G expected _; do
   outs+=("$T/$G.out")
-  if grep -qE '^(room|elsewhere) not tried' "$T/$G.out"; then expected=0; fi
+  if grep -qE '^(room|elsewhere|opened) not tried' "$T/$G.out"; then expected=0; fi
   n=$(grep -cE '^(PASS|FAIL)' "$T/$G.out"); [ "$n" = "$expected" ] || bad "ran $n checks, expected $expected" >> "$T/$G.out"
 done <<<"$rows"
 cat "${outs[@]}" | grep -E '^(PASS|FAIL)'

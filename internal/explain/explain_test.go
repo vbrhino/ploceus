@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/vbrhino/ploceus/internal/kube"
+	"github.com/vbrhino/ploceus/internal/view"
 )
 
 // Catches: a service told before the database that it lacks.
@@ -25,6 +28,25 @@ func TestTheAdvicePointsAtWordsThatExist(t *testing.T) {
 		if got := (Words{}).Do(r.Cause); strings.Contains(got, "{{") {
 			t.Errorf("%s: %q names a tool or command that Words hasn't", r.Cause, got)
 		}
+	}
+}
+
+// Catches: a pod that waits for its disk told as one that waits for a probe, nodes that carry no more disks told as
+// nodes unfit for the pod, and a cause without advice, which panics the Words below.
+func TestTheCauseNamesWhatThePodWaitsFor(t *testing.T) {
+	for name, c := range map[string]struct {
+		trouble kube.Trouble
+		want    string
+	}{
+		"disks full":       {kube.Trouble{State: "No node", Why: kube.Shortage}, "no_room"},
+		"selector, no fit": {kube.Trouble{State: "No node"}, "no_node"},
+		"disk waits":       {kube.Trouble{State: "Not ready", Why: "FailedAttachVolume"}, "disk"},
+		"probe fails":      {kube.Trouble{State: "Not ready"}, "not_ready"},
+	} {
+		if got := causeOf(view.Workload{Trouble: c.trouble}); got != c.want {
+			t.Errorf("%s: %s", name, got)
+		}
+		Words{}.Do(c.want)
 	}
 }
 

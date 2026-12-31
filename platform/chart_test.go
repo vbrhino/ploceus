@@ -182,6 +182,16 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"no registry":                          {[]string{"--set", "registry.address="}, `registry[./]address`},
 		"registry with scheme":                 {[]string{"--set", "registry.address=http://registry.local:5000"}, `registry[./]address`},
 		"no pod network":                       {[]string{"--set", "network.pods="}, `network[./]pods`},
+		"a range inside without a list":        {[]string{"--set", "network.inside=10.0.0.0/8"}, `(?s)network[./]inside.*array`},
+		"an address inside without a mask":     {[]string{"--set", "network.inside={10.0.0.1}"}, `network[./]inside`},
+		"a name inside":                        {[]string{"--set", "network.inside={nodes/16}"}, `network[./]inside`},
+		"everybody inside":                     {[]string{"--set", "network.inside={0.0.0.0/0}"}, `network[./]inside`},
+		"all of IPv6 inside":                   {[]string{"--set", "network.inside={::/0}"}, `network[./]inside`},
+		"an octet of 256 inside":               {[]string{"--set", "network.inside={256.0.0.0/8}"}, `network[./]inside`},
+		"a mask of 33 inside":                  {[]string{"--set", "network.inside={10.0.0.0/33}"}, `network[./]inside`},
+		"a mask of 129 inside":                 {[]string{"--set", "network.inside={fd00::/129}"}, `network[./]inside`},
+		"an empty range inside":                {[]string{"--set-json", `network.inside=[""]`}, `network[./]inside`},
+		"two ranges in one inside":             {[]string{"--set-json", `network.inside=["10.0.0.0/8,192.0.2.0/24"]`}, `network[./]inside`},
 		"a DNS address range":                  {[]string{"--set", "network.dns={169.254.0.0/16}"}, `network[./]dns`},
 		"a DNS address without a list":         {[]string{"--set", "network.dns=169.254.10.11"}, `(?s)network[./]dns.*array`},
 		"a DNS name":                           {[]string{"--set", "network.dns={kube-dns}"}, `network[./]dns`},
@@ -395,7 +405,7 @@ certificates:
   webhook: {secret: hook-cert}
   builder: {secret: builder-cert, fingerprint: "AB:CD"}
 builder: {nodePort: 32000}
-network: {pods: 198.51.100.0/24}
+network: {pods: 198.51.100.0/24, inside: [10.0.0.0/8, 203.0.113.0/24, "FD00:5::/64", "::ffff:10.0.0.0/112", 192.0.2.10/32]}
 cluster: {address: "https://k8s.example:6443"}
 wake: {maxNodes: 1000000}
 environments:
@@ -434,7 +444,8 @@ clusterPage:
 		{"server", server, []string{`"image":` + newImage, `{"name":"PLOCEUS_JOB_IMAGE","value":` + newImage + `}`,
 			`{"name":"PLOCEUS_DOMAIN","value":"apps.example"}`, `{"name":"PLOCEUS_HTTP_PORT","value":""}`,
 			`{"name":"PLOCEUS_REGISTRY","value":"images.example:443"}`, `{"name":"PLOCEUS_PLAIN_HTTP","value":"false"}`,
-			`{"name":"PLOCEUS_PODS","value":"198.51.100.0/24"}`, `{"name":"PLOCEUS_CLUSTER_ADDRESS","value":"https://k8s.example:6443"}`, `"readinessProbe":{"httpGet":{"path":"/healthz","port":8081}`}},
+			`{"name":"PLOCEUS_PODS","value":"198.51.100.0/24"}`,
+			`{"name":"PLOCEUS_INSIDE","value":"10.0.0.0/8,203.0.113.0/24,FD00:5::/64,::ffff:10.0.0.0/112,192.0.2.10/32"}`, `{"name":"PLOCEUS_CLUSTER_ADDRESS","value":"https://k8s.example:6443"}`, `"readinessProbe":{"httpGet":{"path":"/healthz","port":8081}`}},
 		{"webhook", webhook, []string{`"image":` + newImage, `{"name":"PLOCEUS_DOMAIN","value":"apps.example"}`,
 			`{"name":"PLOCEUS_STORAGE_CLASS","value":"fast"}`, `"secretName":"hook-cert"`}},
 		{"waker", all["Deployment ploceus-system/waker"], []string{`"image":` + newImage, `{"name":"PLOCEUS_MAX_NODES","value":"1000000"}`}},
@@ -532,12 +543,14 @@ func TestTheServerHasTheSettingsOfTheInstallation(t *testing.T) {
 		"Service ploceus-system/buildkit":     `"nodePort":31234`,
 		// The registry of local/up.sh speaks TLS, with the authority that chart.sh adds.
 		"StatefulSet ploceus-system/server": `{"name":"PLOCEUS_PLAIN_HTTP","value":"false"}`,
+		// No other range counts as inside unless the values name one.
+		"StatefulSet ploceus-system/server//inside": `{"name":"PLOCEUS_INSIDE","value":""}`,
 		// Where local/up.sh publishes the API server.
 		"StatefulSet ploceus-system/server//cluster": `{"name":"PLOCEUS_CLUSTER_ADDRESS","value":"https://127.0.0.1:16443"}`,
 		// The Secret that local/up.sh makes.
 		"ConfigMap ploceus-system/server-deploys": `"PLOCEUS_REGISTRY_LOGIN_SECRET":"registry-login"`,
 	} {
-		if got := text(t, all[strings.TrimSuffix(key, "//cluster")]); !strings.Contains(got, want) {
+		if got := text(t, all[strings.SplitN(key, "//", 2)[0]]); !strings.Contains(got, want) {
 			t.Errorf("%s: no %s in %s", key, want, got)
 		}
 	}

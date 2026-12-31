@@ -48,6 +48,10 @@ cluster:
 
 network:
   pods: "" # the address range of the pods, such as 10.244.0.0/16: deploy commands may not reach it, nor the page at a named address
+  # Addresses that pods show when they reach the page around their own, such as those of the nodes and the one that the
+  # cluster goes out with: the page at a named address refuses them too. Ranges, such as [10.224.0.0/16]. Those of IPv6
+  # change nothing: pods is IPv4, so that page refuses every IPv6 sender
+  inside: []
   # Where pods reach that page around the ingress controller, by way of the machine the cluster runs on, such as
   # 192.168.65.254:18088: no environment, deploy or build step reaches that port there. For network policies that count
   # pods as addresses, as those of k3s. Empty: there is no such way

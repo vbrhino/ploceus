@@ -37,6 +37,10 @@ func Run() error {
 	if err != nil {
 		return err
 	}
+	inside, err := insideRanges()
+	if err != nil {
+		return err
+	}
 	around, err := machine.Address()
 	if err != nil {
 		return err
@@ -49,7 +53,7 @@ func Run() error {
 	if err != nil {
 		return err
 	}
-	pages, err := handler(service, pods)
+	pages, err := handler(service, pods, inside)
 	if err != nil {
 		return err
 	}
@@ -71,9 +75,38 @@ func podRange() (netip.Prefix, error) {
 	return pods, nil
 }
 
+// insideRanges are the other ranges that the chart gives as inside the cluster, written as the server compares them.
+func insideRanges() ([]netip.Prefix, error) {
+	given := os.Getenv("PLOCEUS_INSIDE")
+	if given == "" {
+		return nil, nil
+	}
+	var inside []netip.Prefix
+	for _, item := range strings.Split(given, ",") {
+		wrong := func(why string) ([]netip.Prefix, error) {
+			return nil, fmt.Errorf("PLOCEUS_INSIDE, the setting network.inside of the chart, has %q, %s", item, why)
+		}
+		p, err := netip.ParsePrefix(item)
+		if err != nil {
+			return wrong("which is no range such as 10.0.0.0/24")
+		}
+		if p != p.Masked() {
+			return wrong("which has bits outside its mask: the range is " + p.Masked().String())
+		}
+		if p.Addr().Is4In6() { // a sender is judged as IPv4, so its range is too
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
+		if p.Bits() == 0 { // after the line above: ::ffff:0:0/96 is every IPv4 address
+			return wrong("which holds everybody: nobody could sign in")
+		}
+		inside = append(inside, p)
+	}
+	return inside, nil
+}
+
 // handler answers at the address of the settings: with a name for a host at that host alone, else at this machine.
-func handler(service *api.Service, pods netip.Prefix) (http.Handler, error) {
-	return ui.ClusterHandler(service, true, pods)
+func handler(service *api.Service, pods netip.Prefix, inside []netip.Prefix) (http.Handler, error) {
+	return ui.ClusterHandler(service, true, pods, inside...)
 }
 
 // service is what the server answers with: it lets in who signed in, as the settings and the people say.

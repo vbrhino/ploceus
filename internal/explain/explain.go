@@ -40,13 +40,14 @@ type Remedy struct{ Cause, Do string }
 // Advice is in the order of the chain: what comes first makes the rest fail too.
 var Advice = []Remedy{
 	{"missing_infra", "Detail says why the infra isn't there. When it names a component or version, correct infra in ploceus.yaml; then deploy again"},
-	{"no_room", "Let an environment sleep that nobody uses, or lower what it requests"},
+	{"no_room", "Let an environment sleep that nobody uses, or lower what it requests; when detail says max volume count, the nodes carry no more disks: only the first helps, or another node"},
 	{"no_node", "Detail says why no node takes it: correct the volume, node selector or taint that it names, then deploy again"},
 	{"refused", "Kubernetes makes no pod: ask for less than the limit in detail, or let something else in this environment stop"},
 	{"image", "Correct the name or tag of the image, or log in to its registry, then deploy again"},
 	{"config", "Correct what detail names, such as a missing ConfigMap, Secret or key, or the command or user of the image, then deploy again"},
 	{"job_failed", "Kubernetes gave up on it; events may say why. Correct that, then deploy again"},
 	{"crash", "Find the cause in log, or with {{logs}}, and correct it, then deploy again"},
+	{"disk", "Its disk isn't at its node yet. When detail says Multi-Attach, the old pod still has it: put strategy.type Recreate in the Deployment, or make it a StatefulSet; else wait a few minutes"},
 	{"not_ready", "Detail says what it waits for. When that is a probe: compare it with the port and path that it listens on"},
 	{"deploy_failed", "When detail names a fault, correct it; then deploy again"},
 	{"queued", "Wait; follow it with {{status}}"},
@@ -165,6 +166,8 @@ func causeOf(w view.Workload) string {
 		return "no_node"
 	case t.State == "Crashing":
 		return "crash"
+	case t.State == "Not ready" && t.Why == kube.DiskWait:
+		return "disk"
 	case t.State == "Not ready":
 		return "not_ready"
 	case t.State == "" && w.Kind == "Job" && w.Phase == "Failed":

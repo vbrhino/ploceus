@@ -5,6 +5,7 @@ package ui
 import (
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 
@@ -16,9 +17,10 @@ const requestsOfPlace = 64
 
 // behindProxy tells apart who reaches the server through the ingress controller.
 type behindProxy struct {
-	pods netip.Prefix
-	mu   sync.Mutex
-	busy map[string]int
+	pods   netip.Prefix
+	inside []netip.Prefix // where pods also show from
+	mu     sync.Mutex
+	busy   map[string]int
 }
 
 // admit lets a request in that names the address of the page and comes from outside the cluster, and marks it with its
@@ -47,7 +49,7 @@ func (b *behindProxy) admit(r *http.Request, address string) (marked *http.Reque
 }
 
 // place is where a request comes from: the address that the proxy wrote last, for IPv6 its /64, which one machine has
-// all of. Who can't be told, or is a pod, has none. A refusal repeats nothing that was sent.
+// all of. Who can't be told, or counts as a pod, has none. A refusal repeats nothing that was sent.
 func (b *behindProxy) place(header http.Header) (string, error) {
 	refused := func(why string) (string, error) { return "", api.Problem{Status: http.StatusForbidden, Text: why} }
 	const unsaid = "the ingress controller doesn't say where the request comes from; an admin looks at its settings"
@@ -64,7 +66,7 @@ func (b *behindProxy) place(header http.Header) (string, error) {
 	if !b.pods.IsValid() || from.Is4() != b.pods.Addr().Is4() {
 		return refused("the server can't tell this address from a pod; an admin looks at network.pods")
 	}
-	if b.pods.Contains(from) {
+	if b.pods.Contains(from) || slices.ContainsFunc(b.inside, func(p netip.Prefix) bool { return p.Contains(from) }) {
 		return refused("pods can't use this address")
 	}
 	if from.Is4() {

@@ -73,9 +73,9 @@ func stillHere(next http.Handler) http.Handler {
 // the address is theirs to choose.
 //
 // With named on, and settings that give the page a named address, the server is reached through a proxy at that address
-// only, and by nothing in pods, the range of the pods. With named on and settings that can't be read, it lets nobody in
-// and only says that sign-in is off.
-func ClusterHandler(service *api.Service, named bool, pods netip.Prefix) (http.Handler, error) {
+// only, and by nothing in pods, the range of the pods, or in one of the ranges of inside. With named on and settings
+// that can't be read, it lets nobody in and only says that sign-in is off.
+func ClusterHandler(service *api.Service, named bool, pods netip.Prefix, inside ...netip.Prefix) (http.Handler, error) {
 	pages, err := page(service)
 	if err != nil {
 		return nil, err
@@ -87,7 +87,7 @@ func ClusterHandler(service *api.Service, named bool, pods netip.Prefix) (http.H
 		}
 		return name == "127.0.0.1" || name == "localhost"
 	})
-	proxy := &behindProxy{pods: pods, busy: map[string]int{}}
+	proxy := &behindProxy{pods: pods, inside: inside, busy: map[string]int{}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		admit := local
 		if named {
