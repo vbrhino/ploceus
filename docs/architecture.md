@@ -36,7 +36,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | the policy of every environment that closes the addresses where a cloud answers its machines and the way to the page by the machine of the cluster, written by the server and repaired | `internal/machine` |
 | | the same rights in Kubernetes: the binding of the people of every environment, written by the server and repaired | `internal/rights` |
 | | what uses the cluster, for global admins: nodes, and use of CPU, memory and volumes by environment, build and group, only read | `internal/usage` |
-| | webhook | `internal/webhook` |
+| | webhook: what it fills in, and which NetworkPolicy it refuses, by `internal/machine` | `internal/webhook` |
 | | fetch, the first container of a pod that builds: one commit of one repository | `internal/fetch` |
 | | a working copy in chunks, between a folder here and one there: the manifest, which chunks are missing, a batch of them, building the folder; and what the JUnit XML reports in a folder say about the tests that ran there | `internal/offload` |
 | | packing the reports of a run into `reports.tar.gz` after its command ended, with the size and sha256 of what is written: patterns, regular files only, within limits; a stop leaves no reports | `internal/offload` (`collect.go`, `runner.go`) |
@@ -78,7 +78,7 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 
 1. **State lives in the cluster**, as annotations on the workload or in a ConfigMap of the environment. No database, and nothing on a laptop that somebody else needs.
 2. **Everything can be repeated.** A command that was interrupted is run again and finishes the work.
-3. **Read, decide, write.** A decision is a function without side effects: `planWake`, `planLeases`, `runs.decide`, `lifetime.next`, `lifetime.wouldDelete`, `clean.plan`, `rights.decide`, `limits.decide`, `machine.plan`, `readiness.outside`, `readiness.storage`, `mutate`, `usage.divide`, `backup.surplus`, `people.Directory.First`. It gets the time as an argument, so a test can cover every case.
+3. **Read, decide, write.** A decision is a function without side effects: `planWake`, `planLeases`, `runs.decide`, `lifetime.next`, `lifetime.wouldDelete`, `clean.plan`, `rights.decide`, `limits.decide`, `machine.plan`, `machine.Refuse`, `readiness.outside`, `readiness.storage`, `mutate`, `usage.divide`, `backup.surplus`, `people.Directory.First`. It gets the time as an argument, so a test can cover every case.
 4. **Never overwrite somebody else's change.** A write carries the `resourceVersion` that the decision was based on. On a conflict, read and decide again.
 5. **When in doubt, do nothing.** What can't be read never leads to sleeping or deleting. One exception: a request for access whose time can't be read counts as gone, or a broken one would fill the list for ever.
 6. **An order that someone can see halfway is part of the design.** The waker may look between any two writes.

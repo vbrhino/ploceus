@@ -3,6 +3,7 @@ package address
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -76,6 +77,7 @@ func Check(out io.Writer, address string, policies []string) error {
 	l.routes()
 	l.admin()
 	l.machine()
+	l.letsOut()
 	l.letsIn()
 	for _, line := range append(slices.Clone(l.found), l.unread...) {
 		fmt.Fprintln(out, line)
@@ -245,7 +247,7 @@ func (l *look) fences(policies []string) {
 }
 
 // alsoShared are the policies of environments that hold in the shared infra too, by a binding of their own.
-var alsoShared = []string{"ploceus-ingresses", "ploceus-pods"}
+var alsoShared = []string{"ploceus-ingresses", "ploceus-pods", "ploceus-machine"}
 
 // readShared looks whether there is shared infra, which follows the rules of environments without being one.
 func (l *look) readShared() {
@@ -297,6 +299,26 @@ func (l *look) ingressNamespace() {
 	}
 	l.name("Namespace", meta{Name: l.controller.Namespace}, []string{"is an environment and the namespace of the ingress controller of the settings, so who has it reaches every environment"},
 		"set ingress.namespace of the chart to a namespace that is no environment, with the ingress controller in it")
+}
+
+// letsOut names the NetworkPolicies of environments and of the shared infra that the webhook would refuse now.
+func (l *look) letsOut() {
+	if l.way == nil {
+		return
+	}
+	for _, raw := range list[json.RawMessage](l, l.k, "the NetworkPolicies", "networkpolicies", "--all-namespaces") {
+		var p struct{ Metadata meta }
+		if err := json.Unmarshal(raw, &p); err != nil {
+			l.missed("a NetworkPolicy", err)
+			continue
+		}
+		if ns := p.Metadata.Namespace; !l.guarded(ns) || l.going[ns] {
+			continue
+		}
+		if err := machine.Refuse(*l.way, raw); err != nil {
+			l.name("NetworkPolicy", p.Metadata, []string{err.Error()}, "change it, or delete it")
+		}
+	}
 }
 
 // letsIn names the environments of which the policy has no entry for the ingress controller of the settings. One

@@ -207,7 +207,7 @@ func TestAnUnfitSecret(t *testing.T) {
 		"an empty key": {secret, given("Opaque", "-client-secret"), 4,
 			"Secret ploceus-system/ploceus-login: client-secret is empty; sign-in is off without it"},
 		"no key": {hookTLS, given("kubernetes.io/tls", "+tls.crt"), 0,
-			"Secret ploceus-system/webhook-tls: it has no tls.key; the webhook can't start without it, and without the webhook no pod, Ingress or volume is made in an environment, and no pod or Ingress in the shared infra"},
+			"Secret ploceus-system/webhook-tls: it has no tls.key; the webhook can't start without it, and without the webhook no pod, Ingress, volume or NetworkPolicy is made in an environment, and no pod, Ingress or NetworkPolicy in the shared infra"},
 		"no data": {client, `"Opaque"` + "\n", 2,
 			"Secret ploceus-builds/builder-client: it has no ca.pem, it has no cert.pem, it has no key.pem; no deploy of the server goes through without it"},
 		"a wrong type": {registry, given("Opaque", "+.dockerconfigjson"), 3,

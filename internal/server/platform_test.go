@@ -478,12 +478,13 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 		"policy-server: |configmaps|ploceus-copies|get",
 		"policy-server: |configmaps|ploceus-defaults|get",
 		"policy-server: |configmaps|ploceus-policy|get,patch",
-		// In a namespace that holds nothing: what the server asks before it answers.
+		// In a namespace that runs nothing: what the server asks before it answers.
 		"probe: external-secrets.io|externalsecrets||create",
 		"probe: rbac.authorization.k8s.io|rolebindings|ploceus-server|delete",
 		"probe: |serviceaccounts/token|default|create",
 		"probe: |services||create",
 		"probe: networking.k8s.io|ingresses||create",
+		"probe: networking.k8s.io|networkpolicies|ploceus-machine|delete",
 		"probe-closed: |configmaps||create",
 		"probe-pods: |pods||create",
 		"server-jobs: batch|jobs||get,list,create,patch,delete",
@@ -822,6 +823,15 @@ func TestThePolicyFencesTheServer(t *testing.T) {
 			"ploceus-pods-probe": `{"matchResources":{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-probe-pods"}}},` +
 				`"policyName":"ploceus-pods","validationActions":["Deny"]}`,
 		}},
+		"ploceus-machine": {"environments.yaml", `[{"apiGroups":["networking.k8s.io"],"apiVersions":["v1"],"operations":["UPDATE","DELETE"],"resources":["networkpolicies"]}]`, "null",
+			[]string{`oldObject.metadata.name == "ploceus-machine"`}, map[string]string{
+				"ploceus-machine": `{"matchResources":{"namespaceSelector":{"matchExpressions":[{"key":"ploceus.dev/env","operator":"Exists"}]}},` +
+					`"policyName":"ploceus-machine","validationActions":["Deny"]}`,
+				"ploceus-machine-shared": `{"matchResources":{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-shared"}}},` +
+					`"policyName":"ploceus-machine","validationActions":["Deny"]}`,
+				"ploceus-machine-probe": `{"matchResources":{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"ploceus-probe"}}},` +
+					`"policyName":"ploceus-machine","validationActions":["Deny"]}`,
+			}},
 	}
 	var awaited, installed, named []string
 	for _, f := range fences {
@@ -1121,6 +1131,40 @@ func TestTheRulesOfAClosedEnvironment(t *testing.T) {
 	probe := platform(t, "environments.yaml")["Namespace ploceus-probe-closed"]
 	if want := map[string]string{"ploceus.dev/closed": "true", "pod-security.kubernetes.io/enforce": "restricted"}; !maps.Equal(probe.Metadata.Labels, want) {
 		t.Errorf("labels of the probe %v", probe.Metadata.Labels)
+	}
+}
+
+// Catches: a ploceus-machine that the admin of an environment can change or delete, one that the server can delete or
+// can't put back, a deletion of all policies at once that passes by, or a right in one namespace that counts as one in the
+// whole cluster.
+func TestTheRulesOfThePolicyThatStays(t *testing.T) {
+	var spec struct {
+		Variables   []struct{ Name, Expression string }
+		Validations []struct{ Expression, Reason string }
+	}
+	raw, _ := json.Marshal(platform(t, "environments.yaml")["ValidatingAdmissionPolicy ploceus-machine"].Spec)
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, v := range spec.Variables {
+		got = append(got, v.Name+" = "+v.Expression)
+	}
+	for _, v := range spec.Validations {
+		got = append(got, v.Expression)
+		if v.Reason != "" {
+			t.Errorf("%+v", v)
+		}
+	}
+	// By the object, and with no namespace: that asks for the right in the whole cluster.
+	const asked = `authorizer.group("networking.k8s.io").resource("networkpolicies").name(oldObject.metadata.name).check(`
+	want := []string{
+		`may = ` + asked + `request.operation == "DELETE" ? "delete" : "update").allowed()`,
+		`patches = request.operation == "UPDATE" && ` + asked + `"patch").allowed()`,
+		`request.operation == "UPDATE" && request.userInfo.username == "system:serviceaccount:ploceus-system:server" || variables.may || variables.patches`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%s", strings.Join(got, "\n"))
 	}
 }
 

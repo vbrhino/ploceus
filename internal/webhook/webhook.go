@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"reflect"
 	"slices"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/machine"
 )
 
 const generateHost = "ploceus.dev/generate-host"
@@ -39,6 +42,13 @@ type response struct {
 	Allowed   bool   `json:"allowed"`
 	PatchType string `json:"patchType,omitempty"`
 	Patch     []byte `json:"patch,omitempty"`
+	// Status says why a request is refused.
+	Status *status `json:"status,omitempty"`
+}
+
+type status struct {
+	Message string `json:"message"`
+	Code    int    `json:"code"`
 }
 
 type operation struct {
@@ -123,6 +133,22 @@ func mutate(in request, storageClass string) (ops []operation) {
 	return ops
 }
 
+// validate refuses a NetworkPolicy that lets out to a closed address. An update that leaves the spec as it was passes,
+// or one from before the rule could never lose its finalizer, and its environment could not be deleted.
+func validate(in request, s machine.Settings) *response {
+	if in.Operation == "UPDATE" && in.Object["spec"] != nil && reflect.DeepEqual(in.Object["spec"], in.OldObject["spec"]) {
+		return &response{Allowed: true}
+	}
+	raw, err := json.Marshal(in.Object)
+	if err == nil {
+		err = machine.Refuse(s, raw)
+	}
+	if err != nil {
+		return &response{Status: &status{err.Error(), http.StatusForbidden}}
+	}
+	return &response{Allowed: true}
+}
+
 func Serve() error {
 	server, err := newServer(newCertificate(CertFile, KeyFile))
 	if err != nil {
@@ -139,27 +165,41 @@ func newServer(c *certificate) (*http.Server, error) {
 	}
 	c.looked = time.Now()
 	storageClass := config.Env("PLOCEUS_STORAGE_CLASS", "ploceus")
+	// Only network.dns matters to what is refused.
+	closed, err := machine.Parse("", os.Getenv(machine.DNSSetting))
+	if err != nil {
+		return nil, err
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "ok") })
-	mux.HandleFunc("/mutate", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/mutate", admit(func(in request) *response {
+		res := &response{Allowed: true}
+		if ops := mutate(in, storageClass); len(ops) > 0 {
+			patch, err := json.Marshal(ops)
+			if err != nil {
+				return &response{Status: &status{err.Error(), http.StatusInternalServerError}}
+			}
+			res.PatchType, res.Patch = "JSONPatch", patch
+		}
+		return res
+	}))
+	mux.HandleFunc("/validate", admit(func(in request) *response { return validate(in, closed) }))
+	// No Certificates beside GetCertificate: one there is given to a client without SNI.
+	return &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second,
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: c.get}}, nil
+}
+
+// admit reads an admission review and answers it.
+func admit(answer func(request) *response) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		var in review
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&in); err != nil || in.Request == nil {
 			http.Error(w, "bad admission review", http.StatusBadRequest)
 			return
 		}
-		res := &response{UID: in.Request.UID, Allowed: true}
-		if ops := mutate(*in.Request, storageClass); len(ops) > 0 {
-			patch, err := json.Marshal(ops)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			res.PatchType, res.Patch = "JSONPatch", patch
-		}
+		res := answer(*in.Request)
+		res.UID = in.Request.UID
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(review{APIVersion: in.APIVersion, Kind: in.Kind, Response: res})
-	})
-	// No Certificates beside GetCertificate: one there is given to a client without SNI.
-	return &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second,
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: c.get}}, nil
+	}
 }

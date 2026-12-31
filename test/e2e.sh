@@ -31,7 +31,7 @@ server operate    52 turn
 rights rights     20 turn
 rights leaving    13 turn
 server giving     3  turn
-server machine   12  beside
+server machine   18  beside
 jobs   jobs       49 turn
 jobs   exec       19 beside
 jobs   openid      6 alone
@@ -3735,10 +3735,30 @@ machine() {
   is "a policy that is right is not written over and over" "$(kubectl -n ploceus-system logs server-0 | grep -c . | sed 's/[1-9][0-9]*/yes/') $(($(written) <= 1))" "yes 1"
   kubectl -n "$ns" delete networkpolicy ploceus-machine >/dev/null
   until_is "the rule that was taken away comes back" rule "$there" 120
-  kubectl -n "$ns" patch networkpolicy ploceus-machine --type=json -p '[{"op":"add","path":"/spec/egress/-","value":{}}]' >/dev/null
+  # With a range that the webhook lets through, or the patch is refused and there is nothing to put right.
+  kubectl -n "$ns" patch networkpolicy ploceus-machine --type=json -p '[{"op":"add","path":"/spec/egress/-","value":{"to":[{"ipBlock":{"cidr":"192.0.2.0/24"}}]}}]' >/dev/null
   until_is "and one that was widened is put right" spec "$right" 120
+
+  # An account that is admin of the environment, as a developer is.
+  kubectl -n "$ns" create serviceaccount way-admin >/dev/null
+  kubectl -n "$ns" create rolebinding way-admin --clusterrole=admin --serviceaccount="$ns:way-admin" >/dev/null
+  admin() { kubectl --as="system:serviceaccount:$ns:way-admin" -n "$ns" "$@" 2>&1; }
+  lets() {
+    jq -n --argjson egress "$1" '{apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: {name: "way-own"},
+      spec: {podSelector: {}, policyTypes: ["Egress"], egress: $egress}}' | admin create --dry-run=server -f -
+  }
+  is "its admin is refused a policy that lets everything out" "$(lets '[{}]' | grep -cF 'spec.egress[0] lets out to')" 1
+  is "a cluster admin is refused the same in the shared infra" "$(jq -n '{apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: {name: "way-own"},
+    spec: {podSelector: {}, policyTypes: ["Egress"], egress: [{}]}}' | kubectl -n ploceus-shared create --dry-run=server -f - 2>&1 | grep -cF 'spec.egress[0] lets out to')" 1
+  is "the admin of an environment passes with one that leaves the closed addresses out" \
+    "$(lets "$(jq -c '[.egress[] | select(any(.to[]; .ipBlock.cidr == "0.0.0.0/0"))]' <<<"$right")" | grep -c 'created (server dry run)')" 1
+  is "and can't change ploceus-machine, not even by what the webhook lets through" \
+    "$(admin patch networkpolicy ploceus-machine --dry-run=server --type=json -p '[{"op":"add","path":"/spec/egress/-","value":{"to":[{"ipBlock":{"cidr":"192.0.2.0/24"}}]}}]' | grep -c "ValidatingAdmissionPolicy 'ploceus-machine'")" 1
+  is "nor take it away, alone or with all others" \
+    "$(admin delete networkpolicy ploceus-machine --dry-run=server | grep -c "ValidatingAdmissionPolicy 'ploceus-machine'") $(admin delete --raw "/apis/networking.k8s.io/v1/namespaces/$ns/networkpolicies?dryRun=All" | grep -c "ValidatingAdmissionPolicy 'ploceus-machine'")" "1 1"
   is "Traefik passes on who asks" "$(kubectl -n kube-system get service traefik -o jsonpath='{.spec.externalTrafficPolicy}')" Local
   $P env delete "$ns" --yes >/dev/null
+  until_is "and the environment is deleted as before" "kubectl get namespace $ns --ignore-not-found -o name && echo gone" gone 180
 }
 
 # A full cluster asks for a node. No autoscaler runs here, so the request stays a pod that no node takes. What fits no

@@ -14,7 +14,7 @@ import (
 // fences are the admission policies that the server relies on, each with a request that it has to refuse: two keep the
 // server to environments, one keeps it to the accounts of people, three keep what is made in an environment with a
 // person, one keeps a closed environment as it is, two keep the Services and the Ingresses of every environment to
-// their environment, one keeps NET_RAW from its pods.
+// their environment, one keeps NET_RAW from its pods, one keeps the policy that closes addresses to them.
 var fences = []struct {
 	policy string
 	args   []string
@@ -47,6 +47,7 @@ spec:
   automountServiceAccountToken: false
   containers: [{name: fence, image: "registry.k8s.io/pause:3.10"}]
 `},
+	{"ploceus-machine", []string{"-n", "ploceus-probe", "delete", "networkpolicy", "ploceus-machine", "--dry-run=server"}, ""},
 }
 
 // Policies are the names of the admission policies that the server relies on.

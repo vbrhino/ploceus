@@ -34,7 +34,7 @@ type need struct {
 
 var (
 	webhookNeed = need{keys: []string{path.Base(webhook.CertFile), path.Base(webhook.KeyFile)},
-		waits: "the webhook can't start without it, and without the webhook no pod, Ingress or volume is made in an environment, and no pod or Ingress in the shared infra"}
+		waits: "the webhook can't start without it, and without the webhook no pod, Ingress, volume or NetworkPolicy is made in an environment, and no pod, Ingress or NetworkPolicy in the shared infra"}
 	builderKeys = []string{deploy.BuilderCA, deploy.BuilderCert, deploy.BuilderKey}
 	builderNeed = need{keys: builderKeys, waits: "the builder can't start without it, and without the builder no image is built"}
 	clientNeed  = need{namespace: jobs.Namespace, name: jobs.BuilderSecret, keys: builderKeys, waits: "no deploy of the server goes through without it"}

@@ -3,6 +3,7 @@ package webhook
 import (
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"regexp"
@@ -261,5 +262,68 @@ func TestTheWebhookAndThePolicyOnPodsAgree(t *testing.T) {
 	// Every list that drops is one that the policy asks for what the webhook gives.
 	if n := strings.Count(all, `"`+given[1]+`" in c.?securityContext.?capabilities.?drop.orValue([])`); n != len(asked) {
 		t.Errorf("%d rules ask for %s: %s", n, given[1], all)
+	}
+}
+
+// ask sends a review to the webhook that runs with this network.dns, and gives its answer.
+func ask(t *testing.T, dns, request string) (int, *response) {
+	t.Helper()
+	t.Setenv("PLOCEUS_DNS", dns)
+	c, _ := onDisk(t, newPair(t, "webhook"))
+	server, err := newServer(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	server.Handler.ServeHTTP(w, httptest.NewRequest("POST", "/validate",
+		strings.NewReader(`{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","request":`+request+`}`)))
+	var out review
+	if w.Code == 200 {
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Response == nil || out.Response.UID != "u" || out.APIVersion != "admission.k8s.io/v1" {
+			t.Fatalf("%v %s", err, w.Body)
+		}
+	}
+	return w.Code, out.Response
+}
+
+// Catches: a webhook that lets a policy through, or one that it can't read, that doesn't know network.dns, or that
+// refuses to change an older policy although the spec stays, so that its finalizer can't come off.
+func TestTheWebhookRefusesWhatLetsOut(t *testing.T) {
+	const (
+		open = `{"kind":"NetworkPolicy","spec":{"egress":[{}]}}`
+		dns  = `{"kind":"NetworkPolicy","spec":{"egress":[{"to":[{"ipBlock":{"cidr":"169.254.10.11/32"}}],"ports":[{"port":53}]}]}}`
+	)
+	of := func(operation, object, old string) string {
+		return `{"uid":"u","namespace":"alpha","operation":"` + operation + `","object":` + object + `,"oldObject":` + old + `}`
+	}
+	for name, c := range map[string]struct {
+		setting, request string
+		allowed          bool
+	}{
+		"a new one that lets out":          {"", of("CREATE", open, "null"), false},
+		"a change that lets out":           {"", of("UPDATE", open, `{"spec":{}}`), false},
+		"an older one with the same spec":  {"", of("UPDATE", open, open), true},
+		"a new one with the same old spec": {"", of("CREATE", open, open), false},
+		"DNS of the settings":              {"169.254.10.11", of("CREATE", dns, "null"), true},
+		"without that setting":             {"", of("CREATE", dns, "null"), false},
+		"no object":                        {"", of("CREATE", "null", "null"), false},
+		"no object at an update":           {"", of("UPDATE", "null", "null"), false},
+	} {
+		_, got := ask(t, c.setting, c.request)
+		if got == nil || got.Allowed != c.allowed || !c.allowed && (got.Status == nil || got.Status.Message == "" || got.Status.Code != 403) {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	if code, _ := ask(t, "", `"x"`); code != 400 {
+		t.Errorf("an unreadable request: %d", code)
+	}
+}
+
+// Catches: a webhook that goes on with a network.dns that it can't read, and refuses what the server writes.
+func TestAWrongDNSStopsTheWebhook(t *testing.T) {
+	t.Setenv("PLOCEUS_DNS", "nonsense")
+	c, _ := onDisk(t, newPair(t, "webhook"))
+	if _, err := newServer(c); err == nil || !strings.Contains(err.Error(), "network.dns") {
+		t.Error(err)
 	}
 }

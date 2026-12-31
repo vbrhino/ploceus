@@ -1,9 +1,9 @@
 # What may be made in an environment with a person: every key there belongs to a pod, nobody from outside gets rights in
 # it, and the secret store gives only what the settings name. A closed environment stays as it is, a Service or an
-# Ingress of any environment reaches no further than its environment, and no pod of one has NET_RAW. The API server
-# itself refuses the rest.
+# Ingress of any environment reaches no further than its environment, no pod of one has NET_RAW, and the policy that
+# closes addresses to its pods stays. The API server itself refuses the rest.
 
-# Holds nothing. The server asks here for what the policies refuse, before there is any environment to ask it in.
+# Runs nothing. The server asks here for what the policies refuse, before there is any environment to ask it in.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -21,6 +21,13 @@ rules:
   - {apiGroups: [external-secrets.io], resources: [externalsecrets], verbs: [create]}
   - {apiGroups: [""], resources: [services], verbs: [create]}
   - {apiGroups: [networking.k8s.io], resources: [ingresses], verbs: [create]}
+  - {apiGroups: [networking.k8s.io], resources: [networkpolicies], resourceNames: [ploceus-machine], verbs: [delete]}
+---
+# There to be asked about: of one that isn't there, the API server says NotFound before it asks the policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: ploceus-machine, namespace: ploceus-probe}
+spec: {podSelector: {}, policyTypes: [Ingress]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -392,3 +399,61 @@ spec:
   matchResources:
     namespaceSelector:
       matchLabels: {kubernetes.io/metadata.name: ploceus-probe-pods}
+---
+# The NetworkPolicy of the server that closes addresses stays as the server wrote it, whoever is admin of the
+# environment. Who may delete or change it in the whole cluster goes on, such as the controller that empties a namespace.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: ploceus-machine}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules: [{apiGroups: [networking.k8s.io], apiVersions: [v1], resources: [networkpolicies], operations: [UPDATE, DELETE]}]
+  # By the object: a deletion of a collection has no request.name.
+  matchConditions:
+    - name: of-ploceus
+      expression: >-
+        oldObject.metadata.name == "ploceus-machine"
+  variables:
+    - name: may
+      expression: >-
+        authorizer.group("networking.k8s.io").resource("networkpolicies").name(oldObject.metadata.name).check(request.operation == "DELETE" ? "delete" : "update").allowed()
+    - name: patches
+      expression: >-
+        request.operation == "UPDATE" && authorizer.group("networking.k8s.io").resource("networkpolicies").name(oldObject.metadata.name).check("patch").allowed()
+  validations:
+    # The server puts it back, and never deletes it: its rights on it are those of each environment.
+    - expression: >-
+        request.operation == "UPDATE" && request.userInfo.username == "system:serviceaccount:ploceus-system:server"
+        || variables.may || variables.patches
+      message: the NetworkPolicy ploceus-machine is Ploceus's and stays as it is; write one of your own with another name
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-machine}
+spec:
+  policyName: ploceus-machine
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions: [{key: ploceus.dev/env, operator: Exists}]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-machine-shared}
+spec:
+  policyName: ploceus-machine
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: ploceus-shared}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: ploceus-machine-probe}
+spec:
+  policyName: ploceus-machine
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: ploceus-probe}

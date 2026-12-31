@@ -192,7 +192,7 @@ spec:
   selector: {matchLabels: {app: webhook}}
   template:
     # Another authority makes new pods. A renewed certificate in the Secret is taken up by the pods that run.
-    metadata: {labels: {app: webhook}, annotations: {checksum/authority: "{{ .Values.certificates.webhook.ca | sha256sum }}"}}
+    metadata: {labels: {app: webhook}, annotations: {checksum/authority: "{{ .Values.certificates.webhook.ca | sha256sum }}", checksum/dns: "{{ .Values.network.dns | toJson | sha256sum }}"}}
     spec:
       automountServiceAccountToken: false
       containers:
@@ -200,6 +200,8 @@ spec:
           image: "{{ .Values.image }}"
           args: [webhook]
           env: [{name: PLOCEUS_DOMAIN, value: "{{ .Values.domain }}"}, {name: PLOCEUS_STORAGE_CLASS, value: "{{ .Values.storage.class }}"}]
+          # network.dns, from where the server has it.
+          envFrom: [{configMapRef: {name: server-deploys, optional: true}}]
           readinessProbe: {httpGet: {path: /healthz, port: 8443, scheme: HTTPS}, periodSeconds: 2}
           resources: {requests: {memory: 16Mi}, limits: {memory: 64Mi}}
           volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
@@ -243,3 +245,27 @@ webhooks:
       - {apiGroups: [networking.k8s.io], apiVersions: [v1], resources: [ingresses], operations: [CREATE, UPDATE]}
       - {apiGroups: [""], apiVersions: [v1], resources: [pods], operations: [CREATE]}
       - {apiGroups: [""], apiVersions: [v1], resources: [pods/ephemeralcontainers], operations: [UPDATE]}
+---
+# No NetworkPolicy of an environment or of the shared infra lets out to a closed address: policies only add up.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata: {name: ploceus}
+webhooks:
+  - name: validate.ploceus.dev
+    admissionReviewVersions: [v1]
+    sideEffects: None
+    failurePolicy: Fail
+    timeoutSeconds: 5
+    namespaceSelector: {matchLabels: {ploceus.dev/env: "true"}}
+    clientConfig: {service: {name: webhook, namespace: ploceus-system, path: /validate}, caBundle: "{{ .Values.certificates.webhook.ca | b64enc }}"}
+    rules:
+      - {apiGroups: [networking.k8s.io], apiVersions: [v1], resources: [networkpolicies], operations: [CREATE, UPDATE]}
+  - name: validate-shared.ploceus.dev
+    admissionReviewVersions: [v1]
+    sideEffects: None
+    failurePolicy: Fail
+    timeoutSeconds: 5
+    namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ploceus-shared}}
+    clientConfig: {service: {name: webhook, namespace: ploceus-system, path: /validate}, caBundle: "{{ .Values.certificates.webhook.ca | b64enc }}"}
+    rules:
+      - {apiGroups: [networking.k8s.io], apiVersions: [v1], resources: [networkpolicies], operations: [CREATE, UPDATE]}

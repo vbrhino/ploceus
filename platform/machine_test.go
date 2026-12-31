@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -434,6 +435,66 @@ func TestADeployDoesNotReachTheAddressesOfACloud(t *testing.T) {
 		}
 		if !lets(t, builds, "8.8.8.8", "TCP", 443) {
 			t.Errorf("%v: the internet is closed", flags)
+		}
+	}
+}
+
+// Catches: a kind of request that the webhook isn't asked about, a namespace that it passes by, one that goes through
+// while it is away, or a webhook with another network.dns than the server, which then refuses its policy.
+func TestTheWebhookIsAskedAboutNetworkPolicies(t *testing.T) {
+	const way, dns = "192.168.65.254:18088", "169.254.10.11"
+	all := render(t, "--set-string", "network.machine="+way, "--set", "network.dns={"+dns+",10.0.0.1}")
+	configuration := all["ValidatingWebhookConfiguration /ploceus"]
+	webhooks, _ := at(configuration, "webhooks").([]any)
+	if len(webhooks) != 2 {
+		t.Fatalf("%v", configuration)
+	}
+	for i, selector := range []string{`{"ploceus.dev/env":"true"}`, `{"kubernetes.io/metadata.name":"ploceus-shared"}`} {
+		w := webhooks[i]
+		client := at(all["MutatingWebhookConfiguration /ploceus"], "webhooks", 0, "clientConfig")
+		if got := text(t, at(w, "namespaceSelector", "matchLabels")); got != selector {
+			t.Errorf("%d: %s", i, got)
+		}
+		if got := text(t, at(w, "rules")); got != `[{"apiGroups":["networking.k8s.io"],"apiVersions":["v1"],"operations":["CREATE","UPDATE"],"resources":["networkpolicies"]}]` {
+			t.Errorf("%d: %s", i, got)
+		}
+		if at(w, "failurePolicy") != "Fail" || at(w, "sideEffects") != "None" || at(w, "objectSelector") != nil || at(w, "matchConditions") != nil ||
+			at(w, "clientConfig", "caBundle") != at(client, "caBundle") || at(w, "clientConfig", "service", "path") != "/validate" ||
+			text(t, at(w, "clientConfig", "service", "name")) != text(t, at(client, "service", "name")) {
+			t.Errorf("%d: %v", i, w)
+		}
+	}
+	// The same value from the same place as the server, and new pods when it changes: they read it at their start.
+	from := text(t, at(all["Deployment ploceus-system/webhook"], "spec", "template", "spec", "containers", 0, "envFrom"))
+	if from != `[{"configMapRef":{"name":"server-deploys","optional":true}}]` {
+		t.Errorf("the webhook reads %s", from)
+	}
+	given, _ := at(all["ConfigMap ploceus-system/server-deploys"], "data", machine.DNSSetting).(string)
+	annotations := func(all map[string]object) any {
+		return at(all["Deployment ploceus-system/webhook"], "spec", "template", "metadata", "annotations")
+	}
+	if given != dns+",10.0.0.1" || reflect.DeepEqual(annotations(all), annotations(render(t))) {
+		t.Errorf("%q, and the pods of the webhook: %v", given, annotations(all))
+	}
+	s, err := machine.Parse("", given)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := machine.Refuse(s, []byte(text(t, all["NetworkPolicy ploceus-shared/ploceus-machine"]))); err != nil {
+		t.Errorf("the policy of the shared infra: %v", err)
+	}
+	for _, flags := range [][]string{nil, {"--set-string", "network.machine=" + way}, {"--set", "network.dns={" + dns + "}"}, {"--set", "network.dns=null"}} {
+		all := render(t, flags...)
+		only := ""
+		if strings.Contains(strings.Join(flags, " "), dns) {
+			only = dns
+		}
+		s, err := machine.Parse("", only)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := machine.Refuse(s, []byte(text(t, all["NetworkPolicy ploceus-shared/ploceus-machine"]))); err != nil {
+			t.Errorf("%v: %v", flags, err)
 		}
 	}
 }

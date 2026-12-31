@@ -92,6 +92,7 @@ func clean() map[string]string {
 		"get -o json ingressroutetcps.traefik.io --all-namespaces":          items(),
 		"get -o json gateways.gateway.networking.k8s.io --all-namespaces":   items(),
 		"get -o json httproutes.gateway.networking.k8s.io --all-namespaces": items(),
+		"get -o json networkpolicies --all-namespaces":                      items(),
 		readOwn:   items(),
 		readRole:  rule("get", "list", "watch"),
 		readProxy: traefik(),
@@ -790,4 +791,42 @@ func TestPodsWithoutTheLabelsOfTheSettingAreNamed(t *testing.T) {
 	if err == nil || !strings.Contains(strings.Join(lines, "\n"), "has ingress.labels but its pods don't") {
 		t.Error(err, lines)
 	}
+}
+
+// Catches: a policy of before that lets out, which nobody hears of until it is changed; one of no environment or of one
+// that is being deleted that is named; a list that can't be read and is taken to be right; and the policy that keeps
+// ploceus-machine, or its binding in the shared infra, that may be gone.
+func TestAPolicyThatWouldBeRefusedNowIsNamed(t *testing.T) {
+	const all = "get -o json networkpolicies --all-namespaces"
+	of := func(ns, name, egress string) string {
+		return object("NetworkPolicy", ns, name, `{"podSelector":{},"egress":[`+egress+`]}`)
+	}
+	cluster := clean()
+	cluster["get -o json namespaces -l ploceus.dev/env"] = items(`{"metadata":{"name":"demo"}}`,
+		`{"metadata":{"name":"new","deletionTimestamp":"2026-01-02T03:04:05Z"}}`)
+	cluster[all] = items(of("demo", "fine", `{"to":[{"podSelector":{}}]}`), of("demo", "wide", `{"to":[{"podSelector":{}}]},{}`),
+		of("ploceus-shared", "out", `{"to":[{"ipBlock":{"cidr":"0.0.0.0/0"}}]}`), of("new", "going", `{}`), of("tools", "theirs", `{}`))
+	lines, _, err := check(t, "", cluster)
+	if err == nil {
+		t.Error("it passes")
+	}
+	expect(t, lines, "NetworkPolicy demo/wide", "NetworkPolicy ploceus-shared/out")
+	if said := strings.Join(lines, "\n"); !strings.Contains(said, "NetworkPolicy demo/wide: spec.egress[1] lets out to 169.254.0.0/16") ||
+		!strings.Contains(said, "; change it, or delete it") {
+		t.Error(said)
+	}
+	delete(cluster, all)
+	if lines, _, err := check(t, "", cluster); err == nil || !strings.Contains(strings.Join(lines, "\n"), "couldn't read the NetworkPolicies:") {
+		t.Errorf("%v %q", err, lines)
+	}
+
+	cluster = clean()
+	const bindings = "get -o json validatingadmissionpolicybindings.admissionregistration.k8s.io"
+	cluster["get -o json validatingadmissionpolicies.admissionregistration.k8s.io"] = items(`{"metadata":{"name":"ploceus-machine"}}`)
+	cluster[bindings] = items(`{"metadata":{"name":"ploceus-machine"},"spec":{"policyName":"ploceus-machine","validationActions":["Deny"]}}`)
+	policiesWas := policies
+	policies = []string{"ploceus-machine"}
+	t.Cleanup(func() { policies = policiesWas })
+	lines, _, _ = check(t, "", cluster)
+	expect(t, lines, "ValidatingAdmissionPolicyBinding ploceus-machine-shared")
 }
