@@ -3658,12 +3658,13 @@ Y
 )
 
 # Nothing that people run reaches the addresses where a cloud answers its machines, nor the page by way of the machine
-# the cluster runs on. The node gets two of those addresses for as long as this group runs. With Docker Desktop the way
+# the cluster runs on. A container beside the cluster answers at two of those addresses for as long as this group runs, for
+# pods alone: the machines of a cloud, those of GitHub too, find their names at one of them. With Docker Desktop the way
 # to the page is the address of host.docker.internal, and the machine's other ports stay open; without it, the gateway of
 # the network of the cluster answers nothing.
 machine() {
   G=machine; local ns=way-$R d=$T/way-$R set at want system image word=way-$R outside
-  local port=8099 pl=$PWD/ploceus # not 80: the ingress controller has that port of the node
+  local port=8099 pl=$PWD/ploceus
   open=way-open-$R addresses="169.254.169.254 168.63.129.16" # not local: the trap reads them after the function
   mkdir -p "$d/run"
   set=$(kubectl -n ploceus-system get configmap server-deploys -o jsonpath='{.data.PLOCEUS_MACHINE}')
@@ -3687,16 +3688,18 @@ machine() {
     kubectl -n "$1" logs "way-$R" | sed 's/ $//'
     kubectl -n "$1" delete pod "way-$R" --wait=true >/dev/null
   }
-  # However this ends, the addresses and the namespace go away.
-  trap 'for to in $addresses; do docker exec ploceus-k3s ip addr del "$to/32" dev lo 2>/dev/null; done
+  # However this ends, the way to the addresses, the container and the namespace go away.
+  trap 'for to in $addresses; do docker exec ploceus-k3s ip rule del iif cni0 to "$to/32" lookup 100 2>/dev/null; done
+    docker exec ploceus-k3s ip route flush table 100 2>/dev/null; docker rm -f "$open" >/dev/null 2>&1
     for to in ploceus-builds ploceus-shared; do kubectl -n "$to" delete pod "way-$R" --ignore-not-found --wait=false >/dev/null; done
     kubectl delete namespace "$open" --ignore-not-found >/dev/null' EXIT
-  for to in $addresses; do docker exec ploceus-k3s ip addr add "$to/32" dev lo || bad "the node doesn't take $to"; done
+  docker run -d --name "$open" --network ploceus --cap-add NET_ADMIN busybox:1.37 sh -c "for to in $addresses; do ip addr add \$to/32 dev lo; done
+    mkdir /tmp/www && echo $word > /tmp/www/index.html && exec httpd -f -p $port -h /tmp/www" >/dev/null || bad "nothing serves beside the cluster"
+  local beside; beside=$(docker inspect -f '{{.NetworkSettings.Networks.ploceus.IPAddress}}' "$open")
+  for to in $addresses; do # only what comes from a pod goes there: the node itself goes its own way
+    docker exec ploceus-k3s sh -c "ip rule add iif cni0 to $to/32 lookup 100 && ip route add $to/32 via $beside table 100" || bad "the node has no way to $to"
+  done
   kubectl create namespace "$open" >/dev/null
-  jq -n --arg say "mkdir -p /tmp/www && echo $word > /tmp/www/index.html && exec httpd -f -p $port -h /tmp/www" '{apiVersion: "v1", kind: "Pod",
-    metadata: {name: "serve"}, spec: {hostNetwork: true, containers: [{name: "c", image: "busybox:1.37", command: ["sh", "-c", $say]}]}}' |
-    kubectl -n "$open" create -f - >/dev/null
-  kubectl -n "$open" wait --for=condition=Ready pod/serve --timeout=180s >/dev/null || bad "nothing serves on the node"
   is "a pod of a namespace that is no environment gets the word from both addresses" "$(pod "$open" "$cloud")" "reached reached"
 
   $P env create "$ns" --owner alice >/dev/null || bad "env create"
