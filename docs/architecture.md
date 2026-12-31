@@ -23,6 +23,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | what is in the way of an address of the server, only read, for cluster admins (`server check`) | `internal/address` |
 | | signing in: the settings and the provider | `internal/login`; a stand-in for tests on the local cluster: `local/login`, which nothing else imports. Sign-in there is off until `local/sign-in.sh github`; only `PLOCEUS_STAND_IN=1 local/up.sh` and `local/sign-in.sh stand-in` install the stand-in; what the scripts ask the cluster about sign-in and `network.machine` is in `local/cluster.sh` |
 | In the cluster | server | `internal/server`: the web UI and its API. On the local cluster `local/address.yaml` opens its address and `local/up.sh` closes it when something is in the way; while closed, `internal/laptop` opens it by `ui --cluster`. Its catalog of repositories, from `ploceus-catalog` and from the public repositories of the organisations of the values and of those that teams chose: `internal/catalog` |
+| | the [first global admin](guide.md#global-admins) that the values name, written by the server while there is none | `internal/server`, decided by `people.Directory.First` |
 | | waker | `internal/wake` (queue of workloads and runs, measured memory, asking for a node), `internal/lease` (who runs a replaced service) |
 | | audit log of the server | `internal/audit` |
 | | janitor | `internal/lifetime` (environments, policy, sleeping, deleting) |
@@ -74,7 +75,7 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 
 1. **State lives in the cluster**, as annotations on the workload or in a ConfigMap of the environment. No database, and nothing on a laptop that somebody else needs.
 2. **Everything can be repeated.** A command that was interrupted is run again and finishes the work.
-3. **Read, decide, write.** A decision is a function without side effects: `planWake`, `planLeases`, `runs.decide`, `lifetime.next`, `lifetime.wouldDelete`, `clean.plan`, `rights.decide`, `limits.decide`, `machine.plan`, `mutate`, `usage.divide`, `backup.surplus`. It gets the time as an argument, so a test can cover every case.
+3. **Read, decide, write.** A decision is a function without side effects: `planWake`, `planLeases`, `runs.decide`, `lifetime.next`, `lifetime.wouldDelete`, `clean.plan`, `rights.decide`, `limits.decide`, `machine.plan`, `mutate`, `usage.divide`, `backup.surplus`, `people.Directory.First`. It gets the time as an argument, so a test can cover every case.
 4. **Never overwrite somebody else's change.** A write carries the `resourceVersion` that the decision was based on. On a conflict, read and decide again.
 5. **When in doubt, do nothing.** What can't be read never leads to sleeping or deleting. One exception: a request for access whose time can't be read counts as gone, or a broken one would fill the list for ever.
 6. **An order that someone can see halfway is part of the design.** The waker may look between any two writes.

@@ -70,20 +70,13 @@ const notApproved = "you aren't approved for this installation; ask an admin"
 
 // noAdmin says what who installs runs. Only GitHub can be asked for the number of a name.
 func noAdmin(issuer string) error {
-	command := "ploceus people add <name>"
-	if issuer != people.GitHub {
-		command += " --id <number or sub> --issuer " + quoted(issuer)
-	}
-	return Problem{http.StatusServiceUnavailable, "No admin has been named yet: " + command + " --admin"}
+	return Problem{http.StatusServiceUnavailable, "No admin has been named yet: " + people.AddAdmin(issuer)}
 }
-
-// quoted is for a shell, where the words of a provider end up.
-func quoted(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // firstAdmin says what who installs runs after a sign-in of their own, with the name and the sub of the provider.
 func firstAdmin(who login.Identity, issuer string) error {
-	return Problem{http.StatusServiceUnavailable, "No admin has been named yet: ploceus people add " + quoted(who.Login) +
-		" --id " + quoted(who.Subject) + " --issuer " + quoted(issuer) + " --admin"}
+	return Problem{http.StatusServiceUnavailable, "No admin has been named yet: ploceus people add " + people.Quoted(who.Login) +
+		" --id " + people.Quoted(who.Subject) + " --issuer " + people.Quoted(issuer) + " --admin"}
 }
 
 // Address is the address of the page as the settings have it now, and whether it is one of a name. Without settings it

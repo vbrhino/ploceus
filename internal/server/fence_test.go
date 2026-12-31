@@ -18,6 +18,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/limits"
+	"github.com/vbrhino/ploceus/internal/login"
 	"github.com/vbrhino/ploceus/internal/people"
 	repair "github.com/vbrhino/ploceus/internal/rights"
 )
@@ -139,9 +140,17 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 				}
 				return "", errors.New("no provider here")
 			}}
-			caps := make(peopleAsked, 1) // as does a round of the memory limits
+			caps := make(peopleAsked, 1)     // as does a round of the memory limits
+			looked := make(chan struct{}, 1) // and a look for the first admin, for the settings
+			admin := &first{settings: func() (login.Settings, error) {
+				select {
+				case looked <- struct{}{}:
+				default:
+				}
+				return login.Settings{}, errors.New("sign-in is off")
+			}}
 			go func() {
-				ended <- serve(ctx, at, audit.New(os.Stderr), nil, writer, &limits.Writer{People: caps}, nil, netip.AddrPort{}, 10*time.Millisecond)
+				ended <- serve(ctx, at, audit.New(os.Stderr), nil, writer, &limits.Writer{People: caps}, nil, netip.AddrPort{}, admin, 10*time.Millisecond)
 			}()
 			ports := map[string]bool{} // that answered
 			// One that waits has said so and asked several times again, however slow the machine is.
@@ -188,7 +197,12 @@ func TestTheServerWaitsForItsFence(t *testing.T) {
 				case <-time.After(30 * time.Second):
 					t.Error("the loop of the memory limits isn't started")
 				}
-			} else if len(repairs)+len(caps) != 0 {
+				select {
+				case <-looked:
+				case <-time.After(30 * time.Second):
+					t.Error("the loop of the first admin isn't started")
+				}
+			} else if len(repairs)+len(caps)+len(looked) != 0 {
 				t.Error("the repair works without the fence")
 			}
 			cancel()

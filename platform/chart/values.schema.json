@@ -99,7 +99,16 @@
         "token": {"type": "string", "pattern": "^https?://[^@?# ]+$"},
         "api": {"type": "string", "pattern": "^https?://[^@?# ]+$"},
         "issuer": {"type": "string", "pattern": "^https?://[^@?# ]+$"},
-        "insecure": {"type": "boolean"}
+        "insecure": {"type": "boolean"},
+        "admin": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "id"],
+          "properties": {
+            "name": {"type": "string", "minLength": 1},
+            "id": {"type": "string", "minLength": 1}
+          }
+        }
       }
     },
     "backup": {

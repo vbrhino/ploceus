@@ -51,7 +51,7 @@ func Run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return serve(ctx, doorsOf(pages), log, service.Closer(), service.Rights(), &limits.Writer{People: service.People}, service.Organisations, around, 2*time.Second)
+	return serve(ctx, doorsOf(pages), log, service.Closer(), service.Rights(), &limits.Writer{People: service.People}, service.Organisations, around, &first{settings: service.Login, people: service.People, log: log}, 2*time.Second)
 }
 
 // podRange is that of the cluster, as the chart gives it; none without it.
@@ -102,7 +102,7 @@ func cluster(address, file string) (string, string, error) {
 }
 
 // serve works and listens once the fence stands, and until ctx ends.
-func serve(ctx context.Context, at doors, log *audit.Log, closer *clean.Closer, writer *rights.Writer, memory *limits.Writer, organisations *catalog.Organisations, around netip.AddrPort, every time.Duration) error {
+func serve(ctx context.Context, at doors, log *audit.Log, closer *clean.Closer, writer *rights.Writer, memory *limits.Writer, organisations *catalog.Organisations, around netip.AddrPort, admin *first, every time.Duration) error {
 	k, err := kube.Admin()
 	if err != nil {
 		return err
@@ -114,6 +114,7 @@ func serve(ctx context.Context, at doors, log *audit.Log, closer *clean.Closer, 
 	go jobs.Tend(ctx, os.Stderr)
 	go clean.Tend(ctx, os.Stderr, closer)
 	go rights.Tend(ctx, os.Stderr, writer) // a loop of its own: a pass of a clean-up can make many deletions
+	go admin.tend(ctx, os.Stderr)
 	go limits.Tend(ctx, os.Stderr, memory)
 	go machine.Tend(ctx, os.Stderr, around)
 	go catalog.Tend(ctx, os.Stderr, organisations)

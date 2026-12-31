@@ -208,6 +208,10 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"a client secret as a value":           {[]string{"--set", "login.clientSecret=x"}, `clientSecret`},
 		"a cluster over plain http":            {[]string{"--set", "cluster.address=http://127.0.0.1:6443"}, `cluster[./]address`},
 		"an address with a path":               {[]string{"--set", "login.address=https://a.example/page"}, `login[./]address`},
+		"an admin with a number for an id":     {[]string{"--set", "login.admin.name=octocat,login.admin.id=583231"}, `login[./]admin[./]id`},
+		"an admin without an id":               {[]string{"--set", "login.admin.name=octocat"}, `login[./]admin\b.*\bid\b`},
+		"an admin without a name":              {[]string{"--set-string", "login.admin.id=1"}, `login[./]admin\b.*\bname\b`},
+		"an admin with more":                   {[]string{"--set-string", "login.admin.name=octocat,login.admin.id=1,login.admin.issuer=x"}, `login[./]admin\b.*\bissuer\b`},
 		"an organisation with a path":          {[]string{"--set", "login.organisations[0]=a/b"}, `login[./]organisations`},
 		// What passed here and can't be read afterwards would stop the janitor.
 		"a time that is no period":    {[]string{"--set", "policy.sleepAfter=soon"}, `policy[./]sleepAfter`},
@@ -428,6 +432,20 @@ clusterPage:
 	}
 	if s := text(t, bare["Service ploceus-system/buildkit"]); strings.Contains(s, "NodePort") || strings.Contains(s, "nodePort") {
 		t.Errorf("builder outside the cluster: %s", s)
+	}
+}
+
+// Catches: an id of the first admin that arrives as another one, and a setting that appears without the values.
+func TestTheFirstAdminArrivesAsWritten(t *testing.T) {
+	login := func(flags ...string) string {
+		return text(t, render(t, flags...)["ConfigMap ploceus-system/ploceus-login"]["data"])
+	}
+	const id = "12345678901234567890"
+	if got := login("--set-string", "login.admin.name=octocat,login.admin.id="+id); !strings.Contains(got, `id: \"`+id+`\"`) || !strings.Contains(got, "name: octocat") {
+		t.Error(got)
+	}
+	if got := login(); strings.Contains(got, "admin") {
+		t.Error(got)
 	}
 }
 

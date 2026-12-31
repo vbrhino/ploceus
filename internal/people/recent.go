@@ -167,6 +167,16 @@ func (c *Cache) LetIn(ctx context.Context, a Account, team, by string, now time.
 	return got, err
 }
 
+// Environments are those of the cluster.
+func (c *Cache) Environments() ([]kube.Namespace, error) { return c.K.Environments() }
+
+// First is that of this package, after which the next read asks again.
+func (c *Cache) First(ctx context.Context, a Account, now time.Time) (bool, error) {
+	named, err := First(ctx, c.K, a, now)
+	c.changed(err)
+	return named, err
+}
+
 // ChangeTeam is that of this package, after which the next read asks again.
 func (c *Cache) ChangeTeam(ctx context.Context, t TeamChange, now time.Time) error {
 	err := ChangeTeam(ctx, c.K, t, now)

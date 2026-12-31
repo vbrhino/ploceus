@@ -599,15 +599,16 @@ The server takes the last address in `X-Forwarded-For`, which Traefik writes, as
 login:
   clientID: <client ID of the GitHub App>
   address: https://ploceus.example.test
+  admin: {name: octocat, id: "583231"}   # the first global admin: your account
 ```
 
-Then the client secret, in the Secret `ploceus-login`: see [Signing in](#signing-in), and [another provider than GitHub](#another-provider-than-github). The server answers nobody until there is a [global admin](#global-admins):
+Then the client secret, in the Secret `ploceus-login`: see [Signing in](#signing-in), and [another provider than GitHub](#another-provider-than-github). The server answers nobody until there is a [global admin](#global-admins). `admin` names the first one, by the number of the account at GitHub (your own: `gh api user -q .id`), or its `sub` at another provider, in quotes. Without the setting a cluster admin names one:
 
 ```bash
 ploceus people add <name> --admin                   # shows the account of GitHub; again with --yes
 ```
 
-With another provider than GitHub the first one signs in on the page, which answers with the command that lets them in.
+With another provider than GitHub and no `admin`, the first one signs in on the page, which answers with the command that lets them in.
 
 **7. What a developer types**, on a machine that reaches both the page and `cluster.address`:
 
@@ -681,6 +682,7 @@ On the page of the server, global admins and team admins read it on the page "Lo
 | Member | nothing |
 
 - An entry without a team is for global admins only.
+- The [first global admin](#global-admins) that `login.admin` names is one entry, with `installation` as who did it and no team.
 - A team admin sees the older entries of their team too, from before they became its admin, also those of a team with the same name that was removed.
 - The person is the whole name as the log shows it, in any case of letters; the environment is the whole name. A period is such as `8h` or `7d`.
 - The page shows at most the 500 newest entries that fit, and says when there are others: choose a person or an environment. A shorter period gives the same newest 500.
@@ -777,7 +779,7 @@ Every key in such an environment belongs to a pod there, and nobody from outside
 
 ### Who is let in
 
-Who installs names a first global admin. Until there is one, nobody gets a session. Everybody else [asks](#asking-to-be-let-in), is [let in by name](#let-somebody-in-by-name) by a global admin, or is added with the command.
+Who installs names a first global admin, with `login.admin` in the [settings](#signing-in) or with the command. Until there is one, nobody gets a session. Everybody else [asks](#asking-to-be-let-in), is [let in by name](#let-somebody-in-by-name) by a global admin, or is added with the command.
 
 ```bash
 ploceus people add octocat --admin         # shows number, name and age of the account at GitHub
@@ -850,6 +852,8 @@ A global admin lets in somebody who never signed in. On the page of People, "Let
 ### Global admins
 
 A global admin may do everything: every environment, every team and all people. Global admins appoint and remove each other on the page of People, under "Everybody else", and one always remains. A team admin does neither.
+
+`login.admin` of the [settings](#signing-in) names the first one only. It counts while there is no global admin of the provider that signs in: the server then makes that account one within seconds, lets it in when it waits or is new, and writes it in the [log](#one-address-for-a-team). It does nothing for an account that is blocked or refused, while something of the people can't be read, or where there was a list that is lost: an environment is of a person who isn't on it, or people are approved and the ConfigMap `admins` is missing. The output of the server says why; there, [put the list back](#put-back) with `ploceus restore`, or name an admin with `ploceus people add --admin`. A change of the setting later does nothing while there is an admin. Whoever takes the last admin away with `kubectl` takes the setting out too, or the account comes back.
 
 What is of the server itself stands on pages of their own: under the name, "Admin", at `#/admin`. There are "People" (`#/admin/people`), "Teams" (`#/admin/teams`), "Shared infra" (`#/admin/infra`), "Cluster" (`#/admin/cluster`), "Settings" (`#/admin/settings`) and "Log" (`#/admin/log`), in that order; after "Teams", "Environments" leads to [the page of all environments](#the-list-of-environments-and-the-page-of-all-of-them), which is everybody's. A global admin sees all six pages; an admin of a team "People", "Teams" and "Log", and who is neither sees no page of them and no "Admin" under their name. An address of a page that isn't theirs says "Only for global admins" for "Shared infra", "Cluster" and "Settings" and "Only for admins" for the rest, and "Ask a global admin." on every one of them. "Workspace" is hidden there, and "Back to environments" leads back.
 
@@ -1076,7 +1080,10 @@ login:
   clientID: <client ID of the GitHub App>
   address: https://ploceus.example      # where the page is, port included: the only place codes are sent to
   organisations: [my-org]               # optional: only active members of one of these
+  admin: {name: octocat, id: "583231"}  # optional: the first global admin
 ```
+
+`admin` names the [first global admin](#global-admins): `name` is the account's, `id` its number at GitHub, or its `sub` at an [OpenID Connect provider](#another-provider-than-github), always in quotes. A wrong one names nobody, which the output of the server says; sign-in stays on.
 
 No environment may be able to take the page's address: its host isn't the `domain` or a parent of it, and below the `domain` it has no dash, such as `ui.<domain>`. The chart refuses the rest.
 
@@ -1194,7 +1201,7 @@ The client secret goes in the Secret `ploceus-login`, as above. At the provider,
 
 The name that is shown is `preferred_username` in the ID token, up to the first `@`. A provider that leaves it out there shows people by their `sub`. A `sub` with a space at either end is refused.
 
-**The first admin.** A `sub` can differ per application, so only a sign-in tells it. With no global admin of the provider, a sign-in gives no session and answers with the command:
+**The first admin.** A `sub` can differ per application, so only a sign-in tells it. With no global admin of the provider, a sign-in gives no session and answers with the command, which has the `sub`; `login.admin` in the [settings](#signing-in) takes the same `sub`:
 
 1. Sign in yourself on the page.
 2. Run the command of your own sign-in, and no other: whoever has an account at the provider and reaches the page gets one. It shows name and `sub`.
@@ -1685,7 +1692,7 @@ ploceus restore ploceus-backup-2026-12-29.yaml --take catalog/shop --take limits
 
 It is for cluster admins. **What holds here wins; the file only adds.** First people and teams:
 
-- **On a new cluster:** [install](#install-with-the-chart), make the Secrets that `secrets` names and those of the chart, put back, then set up sign-in.
+- **On a new cluster:** [install](#install-with-the-chart), make the Secrets that `secrets` names and those of the chart, put back, then set up sign-in. Leave [`login.admin`](#global-admins) out until it is put back, or its account is in before a block of the file.
 - **On this cluster:** run it without `--yes`, read, then repeat.
 
 The command tells by `list` whether the file is of this list of people. Of this list, who isn't here was removed. Of another list (a new cluster, or a list that was lost with its namespace), this list never decided about them. A request or refusal that is over counts as not here.

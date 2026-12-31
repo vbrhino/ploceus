@@ -34,7 +34,7 @@ server giving     3  turn
 server machine    7  beside
 jobs   jobs       49 turn
 jobs   exec       16 beside
-jobs   openid      5 alone
+jobs   openid      6 alone
 jobs   switching   6 alone
 apps   room        7 alone
 server chart       5 alone
@@ -3541,19 +3541,21 @@ openid() (
   before=$(kubectl -n ploceus-system get cm ploceus-login -o json | jq -c '{data}')
   after=$(jq -c --arg i "$idp" '{data:{"login.yaml":((.data["login.yaml"]|split("\n")|map(select(test("^(clientID|address):")))|join("\n"))+"\ninsecure: true\nissuer: "+$i+"\n")}}' <<<"$before")
   person=$(printf '%s\n%s' "$idp" "u-72$R" | shasum -a 256 | cut -c1-20)
-  # The settings come back and the admin of this run goes, however this ends.
+  # The settings come back and the admin of this run goes, however this ends. The settings first: a server that still
+  # has them would name the admin again.
   restore() {
-    settings "$before"
+    settings "$before"; reopen
     kubectl -n ploceus-people patch cm admins --type=merge -p "{\"data\":{\"$person\":null}}" >/dev/null
     kubectl -n ploceus-people delete cm "person-$person" --ignore-not-found >/dev/null
-    reopen
   }
   trap restore EXIT
   settings "$after"; reopen
   is "after a change of provider the session of the old admin counts no more" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "$base/api/me")" 401
   is "with no admin of it, a sign-in gives no session and says who to name" "$(enter "$olga:72$R")" \
     "No admin has been named yet: ploceus people add '$olga' --id 'u-72$R' --issuer '$idp' --admin"
-  $P people add "$olga" --id "u-72$R" --issuer "$idp" --admin --yes >/dev/null || bad "people add"
+  settings "$(jq -c --arg n "$olga" --arg i "u-72$R" '{data:{"login.yaml":(.data["login.yaml"]+"admin: {name: "+$n+", id: \""+$i+"\"}\n")}}' <<<"$after")"; reopen
+  until_is "named by the settings, they are a global admin" \
+    "kubectl -n ploceus-people get cm admins -o json | jq -r '.data[\"$person\"]' | grep -c installation" 1
   start=$(begin "$base"); back=$(approved "$start" "$olga:72$R")
   is "named that way they sign in" "$(me "$(redeem "$base" "$start" "$back" | jq -r .session)" | jq -r .login)" "$olga"
   is "and the same code again gives no session" "$(redeem "$base" "$start" "$back" | grep -c '"session"')" 0

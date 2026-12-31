@@ -34,9 +34,38 @@ type Settings struct {
 	// OpenID is the setting "issuer": the address of an OpenID Connect provider, as written. It takes the place of the
 	// addresses above and of the organisations.
 	OpenID string `json:"issuer"`
+	// Admin names the first global admin; see FirstAdmin.
+	Admin *Admin `json:"admin"`
 
 	Secret string `json:"-"`
 	Issuer string `json:"-"` // of OpenID, else the start of Authorize: it decides whose accounts these are
+}
+
+// Admin is the setting "admin": an account of the provider of these settings.
+type Admin struct {
+	Name string `json:"name"`
+	ID   string `json:"id"` // the number of the account at GitHub, the sub at an OpenID provider
+}
+
+// FirstAdmin is the account of the setting "admin", nil without one. A wrong one names nobody and turns nothing off.
+func (s Settings) FirstAdmin() (*people.Account, error) {
+	if s.Admin == nil {
+		return nil, nil
+	}
+	wrong := func(format string, args ...any) error {
+		return fmt.Errorf("login.admin names nobody: "+format, args...)
+	}
+	name := kube.OneLine(s.Admin.Name, 60)
+	subject, ok := people.Subject(s.OpenID == "", s.Admin.ID)
+	switch {
+	case name == "":
+		return nil, wrong("it has no name")
+	case ok && subject != "":
+		return &people.Account{Issuer: s.Issuer, Subject: subject, Login: name}, nil
+	case s.OpenID == "":
+		return nil, wrong("id is the number of the account at GitHub, not %q", s.Admin.ID)
+	}
+	return nil, wrong("id is the sub of the account, not %q: %s", s.Admin.ID, people.SubRule)
 }
 
 // Where the pod of the server has the two files: platform/chart/templates/server.yaml mounts them there.

@@ -37,6 +37,19 @@ const OnlyAdmins = "only a global admin may do that"
 // onlyAdmin is why the last global admin keeps the right.
 const onlyAdmin = "you are the only global admin; a cluster admin names another one with: ploceus people add <name> --admin"
 
+// AddAdmin is the command by which a cluster admin names a global admin of a provider. Only GitHub can be asked for the
+// number of a name, and without the issuer the command takes the account of GitHub.
+func AddAdmin(issuer string) string {
+	command := "ploceus people add <name>"
+	if issuer != GitHub {
+		command += " --id <number or sub> --issuer " + Quoted(issuer)
+	}
+	return command + " --admin"
+}
+
+// Quoted is for a shell, where the words of a provider end up.
+func Quoted(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
 // ErrFull is who asks while openRequests wait already.
 var ErrFull = errors.New("too many people are waiting")
 
