@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -123,6 +124,20 @@ func mutate(in request, storageClass string) (ops []operation) {
 }
 
 func Serve() error {
+	server, err := newServer(newCertificate(CertFile, KeyFile))
+	if err != nil {
+		return err
+	}
+	server.Addr = ":8443"
+	return server.ListenAndServeTLS("", "")
+}
+
+// newServer is the webhook with the certificate of these files, which it can't be without at its start.
+func newServer(c *certificate) (*http.Server, error) {
+	if err := c.load(); err != nil {
+		return nil, err
+	}
+	c.looked = time.Now()
 	storageClass := config.Env("PLOCEUS_STORAGE_CLASS", "ploceus")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "ok") })
@@ -144,6 +159,7 @@ func Serve() error {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(review{APIVersion: in.APIVersion, Kind: in.Kind, Response: res})
 	})
-	server := &http.Server{Addr: ":8443", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	return server.ListenAndServeTLS(CertFile, KeyFile)
+	// No Certificates beside GetCertificate: one there is given to a client without SNI.
+	return &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second,
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: c.get}}, nil
 }

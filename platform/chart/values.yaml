@@ -19,10 +19,10 @@ registry:
 certificates:
   webhook:
     secret: webhook-tls # a Secret of type kubernetes.io/tls in ploceus-system, for webhook.ploceus-system.svc
-    ca: ""              # the certificate of its authority, PEM: --set-file certificates.webhook.ca=ca.pem
+    ca: ""              # the certificate of its authority, PEM, as text or by --set-file; two, one after the other, are both trusted
   builder:
     secret: buildkit-tls # a Secret in ploceus-system with ca.pem, cert.pem and key.pem
-    fingerprint: ""      # of cert.pem there: other certificates then make a new builder
+    fingerprint: ""      # optional, of cert.pem there: another one then makes a new builder; without, restart it yourself
 
 builder:
   nodePort: 0 # 30000 to 32767 to reach the builder from outside the cluster; 0: inside only

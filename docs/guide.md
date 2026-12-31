@@ -73,11 +73,18 @@ A file with what differs per cluster, `values.yaml`. [platform/chart/values.yaml
 image: registry.example:443/ploceus@sha256:<digest>
 domain: dev.example
 storage: {class: ploceus, provisioner: rancher.io/local-path}   # leave provisioner out for a class that exists
-registry: {address: "registry.example:443", login: registry-login}   # no login for a registry without one
+registry:
+  address: "registry.example:443"
+  login: registry-login                      # no login for a registry without one
+  ca: |                                      # leave out for a certificate of a public authority
+    <the whole of registry-ca.pem, every line indented like this one>
 network: {pods: 10.244.0.0/16}   # machine: only for a cluster that reaches its own page around the ingress controller
 cluster: {address: "https://127.0.0.1:6443"}   # the API server as laptops reach it; without it no command line signs in
 certificates:
-  builder: {fingerprint: "<openssl x509 -noout -fingerprint -sha256 -in cert.pem | cut -d= -f2>"}   # another one restarts the builder
+  webhook:
+    ca: |
+      <the whole of webhook-ca.pem, every line indented like this one>
+  builder: {fingerprint: "<openssl x509 -noout -fingerprint -sha256 -in cert.pem | cut -d= -f2>"}   # optional: another one restarts the builder
 environments:
   secretStore: vault
   variables: {API_TOKEN: api-token}
@@ -88,7 +95,7 @@ catalog: {organisations: [example]}   # optional: their public repositories, see
 ```
 
 ```bash
-helm upgrade --install ploceus platform/chart -n ploceus-system -f values.yaml --set-file certificates.webhook.ca=webhook-ca.pem
+helm upgrade --install ploceus platform/chart -n ploceus-system -f values.yaml
 kubectl -n ploceus-builds create secret generic builder-client --from-file=ca.pem --from-file=cert.pem=client.pem --from-file=key.pem=client-key.pem
 kubectl -n ploceus-system rollout status statefulset/server
 ploceus server secrets                       # which Secrets are missing: see "Which Secrets are missing"
@@ -101,10 +108,12 @@ For a registry that asks for a login, builds need it in a Secret in `ploceus-bui
 kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=registry.json
 ```
 
-The registry is asked over TLS. For one with a certificate of an authority of its own, give the authority to the chart, `--set-file registry.ca=registry-ca.pem`. The builder, deploys, removals and the server's deploys then check the registry against it. A registry that shows a certificate that this authority didn't sign gets no login, and the deploy says so. The chart gives the nodes nothing: they need the authority in their own settings. A deploy from a laptop gets nothing from the chart either: it needs the authority in `.state/registry-ca.pem`, or in the file that `PLOCEUS_REGISTRY_CA` names, and the login in `.state/registry.json` or `PLOCEUS_REGISTRY_LOGIN`. Another authority, or another setting of the builder, restarts the builder, which ends the builds that run.
+The registry is asked over TLS. For one with a certificate of an authority of its own, give the authority to the chart as `registry.ca`. The builder, deploys, removals and the server's deploys then check the registry against it. A registry that shows a certificate that this authority didn't sign gets no login, and the deploy says so. The chart gives the nodes nothing: they need the authority in their own settings. A deploy from a laptop gets nothing from the chart either: it needs the authority in `.state/registry-ca.pem`, or in the file that `PLOCEUS_REGISTRY_CA` names, and the login in `.state/registry.json` or `PLOCEUS_REGISTRY_LOGIN`. Another authority, or another setting of the builder, restarts the builder, which ends the builds that run.
 
 `registry: {insecure: true}` asks over plain http, only for a registry without a login: together with `registry.login` or `registry.ca` it is refused. A deploy from a laptop to a registry of your own over plain http needs `PLOCEUS_PLAIN_HTTP=true`.
 
+- The two `ca` values are certificates as text; `--set-file certificates.webhook.ca=webhook-ca.pem` and `--set-file registry.ca=registry-ca.pem` do the same from a file.
+- The `fingerprint` of the builder's certificate is optional: with it, an upgrade with another one, or that leaves it out, restarts the builder; without, restart it yourself after a renewal.
 - `webhook-ca.pem` is the certificate of the authority that signed `webhook.pem`; for a self-signed one it is `webhook.pem` itself. `'not' failed` on `certificates.webhook.ca` or `registry.ca` means that the file doesn't start with `-----BEGIN CERTIFICATE-----`, or holds a private key.
 - Run `helm test` after the server is ready: one that isn't there looks as closed as one behind a policy.
 - The server answers only after the API server refused what each of its ten admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
@@ -148,7 +157,7 @@ It asks the cluster which Secrets the installation needs, and says of each wheth
 
 | Secret | Read by | Without it | One that comes after the chart | One that is replaced |
 |---|---|---|---|---|
-| `ploceus-system/webhook-tls`: `tls.crt`, `tls.key` | webhook | it doesn't start; no pod, Ingress or volume is made in an environment, and no pod or Ingress in the shared infra | taken up: the pod waits for it | read at start: `kubectl -n ploceus-system rollout restart deployment/webhook`. Another `certificates.webhook.ca` does it too |
+| `ploceus-system/webhook-tls`: `tls.crt`, `tls.key` | webhook | it doesn't start; no pod, Ingress or volume is made in an environment, and no pod or Ingress in the shared infra | taken up: the pod waits for it | taken up within about a minute and a half, without a restart; one of another authority needs that one in `certificates.webhook.ca` first |
 | `ploceus-system/buildkit-tls`: `ca.pem`, `cert.pem`, `key.pem` | builder | it doesn't start; no image is built | taken up: the pod waits for it | read at start: `kubectl -n ploceus-system rollout restart statefulset/buildkit`, which ends the builds that run. Another `certificates.builder.fingerprint` does it too |
 | `ploceus-builds/builder-client`: `ca.pem`, `cert.pem`, `key.pem` | each deploy of the server | the deploy waits, and fails after an hour | taken up by a deploy that still waits and by each next one | taken up by the next deploy |
 | the Secret of `registry.login`, in `ploceus-builds`: `.dockerconfigjson`, type `kubernetes.io/dockerconfigjson` | each deploy, removal and shared install of the server | it waits, and fails after an hour | taken up by one that still waits and by each next one | taken up by the next one |
@@ -156,7 +165,9 @@ It asks the cluster which Secrets the installation needs, and says of each wheth
 
 At most four deploys, removals and shared installs go on at the same time. One that waits for its Secret counts, so four of them hold up every other one.
 
-External Secrets or another tool can make them, in the namespaces of the table; `ploceus-builds` is made by the chart. A certificate that such a tool renews needs the restart of the table.
+External Secrets or another tool can make them, in the namespaces of the table; `ploceus-builds` is made by the chart. The webhook takes up a certificate that such a tool renews; the builder needs the restart of the table.
+
+A renewal of the webhook by another authority, which every new self-signed certificate is, needs the new authority in `certificates.webhook.ca`: between the renewal and the upgrade, no pod is made in an environment. To bridge that, put both in `ca`, the old and the new one after the other, and upgrade; then renew the Secret; then, after a minute and a half, leave out the old one and upgrade again.
 
 ### What is in the way of an address
 

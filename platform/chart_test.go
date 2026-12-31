@@ -157,8 +157,6 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"image by tag":                         {[]string{"--set", "image=registry.local:5000/ploceus/ploceus:dev"}, `\bimage\b`},
 		"no domain":                            {[]string{"--set", "domain="}, `\bdomain\b`},
 		"a domain that is taken away":          {[]string{"--set", "domain=null"}, `\bdomain\b`},
-		"no fingerprint of the builder":        {[]string{"--set", "certificates.builder.fingerprint="}, `fingerprint`},
-		"a fingerprint that is taken away":     {[]string{"--set", "certificates.builder.fingerprint=null"}, `fingerprint`},
 		"a login that is no name":              {[]string{"--set", "registry.login=a/b"}, `registry[./]login`},
 		"domain with scheme":                   {[]string{"--set", "domain=https://ploceus.localhost"}, `\bdomain\b`},
 		"port without colon":                   {[]string{"--set-string", "port=80"}, `\bport\b`},
@@ -302,6 +300,41 @@ func TestWhatWorksIsLetThrough(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			render(t, flags...)
 		})
+	}
+}
+
+// Catches: a fingerprint of the builder that has to be given.
+func TestTheBuilderNeedsNoFingerprint(t *testing.T) {
+	for name, value := range map[string]string{"empty": "", "left out": "null"} {
+		all := render(t, "--set", "certificates.builder.fingerprint="+value)
+		got := at(all["StatefulSet ploceus-system/buildkit"], "spec", "template", "metadata", "annotations", "ploceus.dev/certificate")
+		if got != "" {
+			t.Errorf("%s: %#v", name, got)
+		}
+	}
+}
+
+// Catches: a fingerprint that no longer makes a new builder.
+func TestAnotherFingerprintMakesANewBuilder(t *testing.T) {
+	pod := func(fingerprint string) string {
+		all := render(t, "--set-string", "certificates.builder.fingerprint="+fingerprint)
+		return text(t, at(all["StatefulSet ploceus-system/buildkit"], "spec", "template"))
+	}
+	if one, two := pod("AA:01"), pod("AA:02"); one == two {
+		t.Error(one)
+	}
+}
+
+// Catches: a second authority of the webhook, the old one beside the new, that is refused or cut off.
+func TestBothAuthoritiesOfTheWebhookArrive(t *testing.T) {
+	two := ca + "-----BEGIN CERTIFICATE-----\nbm9yIHRoaXMgb25l\n-----END CERTIFICATE-----\n"
+	all := render(t, "--set-file", "certificates.webhook.ca="+write(t, filepath.Join(t.TempDir(), "two.pem"), two))
+	webhooks := all["MutatingWebhookConfiguration /ploceus"]
+	for i := range 2 {
+		bundle, _ := at(webhooks, "webhooks", i, "clientConfig", "caBundle").(string)
+		if got, err := base64.StdEncoding.DecodeString(bundle); err != nil || string(got) != two {
+			t.Errorf("webhook %d: %v %q", i, err, got)
+		}
 	}
 }
 
