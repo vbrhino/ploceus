@@ -65,6 +65,10 @@ type execPod struct {
 	log   string
 	end   *offload.End
 	logFn func(e kubetest.Exec, from int64) int
+	// before runs ahead of every question, with its verb.
+	before func(verb string)
+	mu     sync.Mutex
+	verbs  []string
 	// reportFn answers "reports" in place of the pod.
 	reportFn func(e kubetest.Exec, from int64) int
 }
@@ -86,10 +90,31 @@ func newExecPod(t *testing.T, logText string, end *offload.End) *execPod {
 	return &execPod{t: t, f: f, log: logText, end: end}
 }
 
+// onLog answers "log" with fn from now on, also in a pod that is asked already.
+func (p *execPod) onLog(fn func(e kubetest.Exec, from int64) int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.logFn = fn
+}
+
+// onReports is onLog for "reports".
+func (p *execPod) onReports(fn func(e kubetest.Exec, from int64) int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reportFn = fn
+}
+
 func (p *execPod) answer(e kubetest.Exec) int {
 	if e.Container != "io" || len(e.Args) < 3 || e.Args[0] != "ploceus" || e.Args[1] != "offload" {
 		p.t.Errorf("asked %q in %q", e.Args, e.Container)
 		return 1
+	}
+	p.mu.Lock()
+	p.verbs = append(p.verbs, e.Args[2])
+	logFn, reportFn := p.logFn, p.reportFn
+	p.mu.Unlock()
+	if p.before != nil {
+		p.before(e.Args[2])
 	}
 	switch verb := e.Args[2]; verb {
 	case "missing", "receive", "start":
@@ -103,8 +128,8 @@ func (p *execPod) answer(e kubetest.Exec) int {
 		if len(e.Args) >= 5 && e.Args[3] == "--from" {
 			from, _ = strconv.ParseInt(e.Args[4], 10, 64)
 		}
-		if p.logFn != nil {
-			return p.logFn(e, from)
+		if logFn != nil {
+			return logFn(e, from)
 		}
 		if err := p.f.Log(from, e.Out); err != nil {
 			fmt.Fprintln(e.Err, err)
@@ -123,8 +148,8 @@ func (p *execPod) answer(e kubetest.Exec) int {
 		return 0
 	case "reports":
 		from, _ := strconv.ParseInt(e.Args[4], 10, 64)
-		if p.reportFn != nil {
-			return p.reportFn(e, from)
+		if reportFn != nil {
+			return reportFn(e, from)
 		}
 		return p.f.AnswerReport(from, e.Out, e.Err)
 	case "done":
@@ -155,6 +180,17 @@ func (p *execPod) finish() {
 		}
 		_ = os.WriteFile(filepath.Join(p.f.Out, "end.json"), data, 0o644)
 	}
+}
+
+func (p *execPod) asked(verb string) (n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, v := range p.verbs {
+		if v == verb {
+			n++
+		}
+	}
+	return n
 }
 
 // execJobs are the Jobs of the fake environment.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,7 +37,7 @@ type following struct {
 	w         io.Writer
 	say       func(string)
 	reports   string
-	fetching  []func(bool)
+	opts      FollowOptions
 	n         atomic.Int64 // bytes of the log that w took
 	down      time.Time    // since the first break of an outage, zero when the line answered or took bytes
 	short     time.Time    // since log ends with 0 and no byte while an end asks for more, zero else
@@ -45,14 +46,24 @@ type following struct {
 	told      bool         // the line is down was said in this outage
 }
 
+// ErrLineDown says that a follow gave up on the line.
+var ErrLineDown = errors.New("the line stays down")
+
+// FollowOptions is what a follow does beside the log. The zero value is what the start of a run does.
+type FollowOptions struct {
+	Ended     func()     // told when the end and the whole log are there
+	Fetching  func(bool) // told when the fetching of reports begins and ends: the command has ended by then
+	Unfetched func()     // the reports didn't come and the pod is kept, so a later follow can bring them
+	KeepPod   bool       // don't say done: the pod holds its log for another follower
+	Silent    bool       // say nothing of an end without reports, as who follows didn't ask for them
+}
+
 // Follow writes the log of a run to w until the runner wrote how it ended, or until the run is over without an end.
 // It gives that end, or nil and the state of the run as internal/runs names it. say gets what a person wants to know
 // meanwhile. With reports, they are fetched into that folder, which mustn't be there. Nothing in the cluster is deleted;
 // on this machine, the archive that was fetched is removed, and the folder that was made after a failure or when no file
 // matched.
-//
-// fetching is told when the fetching of reports begins and ends: the command has ended by then.
-func Follow(ctx context.Context, k kube.Cluster, run Started, w io.Writer, say func(string), reports string, fetching ...func(bool)) (*End, string, error) {
+func Follow(ctx context.Context, k kube.Cluster, run Started, w io.Writer, say func(string), reports string, opts FollowOptions) (*End, string, error) {
 	if w == nil {
 		w = io.Discard
 	}
@@ -61,7 +72,7 @@ func Follow(ctx context.Context, k kube.Cluster, run Started, w io.Writer, say f
 	}
 	// Steady: the Ctrl-C that ends ctx must not end the reads of the follow either; command has a group of its own.
 	k.Steady, k.Context, k.Limit = true, ctx, kube.RunLimit
-	f := &following{talk: talk{ctx: ctx, k: k, run: run}, w: w, say: say, reports: reports, fetching: fetching}
+	f := &following{talk: talk{ctx: ctx, k: k, run: run}, w: w, say: say, reports: reports, opts: opts}
 	return f.follow()
 }
 
@@ -112,23 +123,27 @@ func (f *following) follow() (*End, string, error) {
 			continue
 		}
 		f.short, f.shortWant = time.Time{}, 0
-		if f.reports != "" {
-			f.fetch(end)
+		if f.opts.Ended != nil {
+			f.opts.Ended()
 		}
-		f.doneOnce()
-		f.waitOver()
+		again := f.reports != "" && f.fetch(end)
+		switch {
+		case again && f.opts.Unfetched != nil:
+			f.opts.Unfetched()
+		case !again && !f.opts.KeepPod:
+			f.doneOnce()
+			f.waitOver()
+		}
 		return end, "", nil
 	}
 }
 
-func (f *following) fetch(end *End) {
-	if end.Reports != nil {
-		for _, told := range f.fetching {
-			told(true)
-			defer told(false)
-		}
+func (f *following) fetch(end *End) (again bool) {
+	if told := f.opts.Fetching; end.Reports != nil && told != nil {
+		told(true)
+		defer told(false)
 	}
-	fetchReports(f.talk, end, f.reports, f.say)
+	return fetchReports(f.talk, end, f.reports, f.opts.Silent, f.say)
 }
 
 func (f *following) sawByte() {
@@ -153,7 +168,7 @@ func (f *following) sayDown() {
 }
 
 func (f *following) lineDownError() error {
-	return fmt.Errorf("the line stays down; run %s goes on", f.run.ID)
+	return fmt.Errorf("%w; run %s goes on", ErrLineDown, f.run.ID)
 }
 
 // afterLog asks how the run ended, after a log call ended with 0. That says nothing by itself: a cut can do it too.
@@ -577,4 +592,162 @@ func (f *following) doneOnce() {
 	cmd := f.command(ctx, "done", nil, false)
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	_ = cmd.Run()
+}
+
+// Found is a run that was started elsewhere or earlier, as the environment has it.
+type Found struct {
+	Run     Started
+	By      string
+	Memory  string
+	Timeout time.Duration
+	Reports bool   // its Job names patterns
+	State   string // as internal/runs names it
+	Exit    *int   // of the command, nil while none is recorded
+	Holds   bool   // its pod has the log and answers
+	Stopped bool   // somebody stopped it: its Job went while it waited, or its pod is being deleted under a command that goes on
+	Taken   bool   // its pod was taken away, by a stop or, once its command had ended, by the start of another run
+	gone    bool   // no pod of it holds or will hold its log
+	waits   string // why it waits its turn
+}
+
+type foundJob struct {
+	Spec struct {
+		Template struct {
+			Spec struct {
+				Containers []struct {
+					Name      string
+					Args      []string
+					Resources struct{ Limits map[string]string }
+				}
+			}
+		}
+	}
+	Status struct{ Conditions []condition }
+}
+
+// Look reads the run with this id. Without one it gives runs.ErrNone.
+func Look(ctx context.Context, k kube.Cluster, id string) (Found, error) {
+	k.Steady, k.Context, k.Limit = true, ctx, kube.RunLimit
+	var list struct{ Items []json.RawMessage }
+	if err := k.Get(&list, "jobs", "-l", kube.RunLabel); err != nil {
+		return Found{}, clean{err}
+	}
+	jobs := make([]runs.Job, len(list.Items))
+	for i, raw := range list.Items {
+		if err := json.Unmarshal(raw, &jobs[i]); err != nil {
+			return Found{}, err
+		}
+	}
+	job, err := runs.Find(jobs, id)
+	if err != nil {
+		return Found{}, err
+	}
+	var more foundJob
+	for i := range jobs {
+		if jobs[i].Metadata.UID == job.Metadata.UID {
+			if err := json.Unmarshal(list.Items[i], &more); err != nil {
+				return Found{}, err
+			}
+		}
+	}
+	var pods struct{ Items []kube.Pod }
+	if err := k.Get(&pods, "pods"); err != nil {
+		return Found{}, clean{err}
+	}
+	return found(job, more, pods.Items), nil
+}
+
+func found(job runs.Job, more foundJob, pods []kube.Pod) Found {
+	r := runs.From([]runs.Job{job}, pods)[0]
+	f := Found{Run: Started{Job: job.Metadata.Name, UID: job.Metadata.UID, ID: r.ID}, By: r.By, State: r.State, Exit: r.Exit}
+	for _, c := range more.Spec.Template.Spec.Containers {
+		if c.Name != kube.RunContainer {
+			continue
+		}
+		f.Memory = c.Resources.Limits["memory"]
+		for _, arg := range c.Args {
+			if arg == "--" {
+				break
+			}
+			if value, ok := strings.CutPrefix(arg, "--timeout="); ok {
+				f.Timeout, _ = time.ParseDuration(value) // without one the standard is named
+			}
+			f.Reports = f.Reports || strings.HasPrefix(arg, "--report=")
+		}
+	}
+	pod := runs.Pod(job.Metadata.UID, pods)
+	if pod == nil {
+		f.gone = job.Over()
+		f.Taken = f.gone && job.Status.Succeeded == 0 && lostItsPod(more.Status.Conditions)
+	} else {
+		f.Run.Pod = pod.Metadata.Name
+		deleting := pod.Metadata.DeletionTimestamp != nil
+		f.Stopped, f.Taken = deleting && r.Exit == nil, deleting && r.Exit != nil
+		io, command := false, false
+		ioOver := false
+		for _, c := range pod.Status.ContainerStatuses {
+			switch c.Name {
+			case "io":
+				io, ioOver = c.State.Running != nil, c.State.Terminated != nil
+			case kube.RunContainer:
+				command = c.State.Running != nil || c.State.Terminated != nil
+			}
+		}
+		f.gone = deleting || ioOver || job.Over() || pod.Status.Phase == "Succeeded" || pod.Status.Phase == "Failed"
+		f.Holds = !f.gone && io && command
+	}
+	if f.gone && f.Exit == nil && f.State != runs.OutOfMemory {
+		f.State = runs.Lost
+	}
+	if r.State == runs.Queued {
+		f.waits = r.Why
+	}
+	return f
+}
+
+// lostItsPod says whether a Job without a pod failed because that was taken: one fails too when its own time is up,
+// and then nobody stopped it.
+func lostItsPod(all []condition) bool {
+	return slices.ContainsFunc(all, func(c condition) bool {
+		return c.Type == "Failed" && c.Status == "True" && c.Reason != "DeadlineExceeded"
+	})
+}
+
+// Await comes back with the run once its pod holds its log, or once none will. say gets why it waits its turn, each
+// time that changes.
+func Await(ctx context.Context, k kube.Cluster, id string, say func(string)) (Found, error) {
+	var unread time.Time
+	var seen *Found
+	told := ""
+	for {
+		f, err := Look(ctx, k, id)
+		switch {
+		case ctx.Err() != nil:
+			return Found{}, ctx.Err()
+		case errors.Is(err, runs.ErrNone) && seen != nil:
+			// Stopping a run that waits takes its Job away.
+			seen.gone, seen.Stopped, seen.Taken, seen.Run.Pod = true, true, false, ""
+			return *seen, nil
+		case err != nil && seen == nil: // nothing is known of it, so nothing is waited for
+			return Found{}, err
+		case err != nil && unread.IsZero():
+			unread = time.Now()
+		case err != nil && time.Since(unread) >= unreadLimit:
+			return Found{}, fmt.Errorf("run %s can't be followed: %w", id, err)
+		case err == nil:
+			unread, seen = time.Time{}, &f
+			if f.Holds || f.gone {
+				return f, nil
+			}
+			if f.waits != "" && f.waits != told {
+				told = f.waits
+				say("waits its turn: " + f.waits)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return Found{}, ctx.Err()
+		case <-time.After(startLook):
+		}
+	}
 }

@@ -544,7 +544,7 @@ ploceus exec -n demo --image maven:3-eclipse-temurin-21 -- mvn verify
 | 130, 143 | the run was stopped by `SIGINT` (Ctrl-C) or `SIGTERM` |
 | 137 | the command was killed, often for lack of memory (`OOMKilled`) |
 
-When the command runs, the first Ctrl-C asks to stop the run: Ploceus stops its pod, keeps printing what it writes and ends with 130 (143 for `SIGTERM`) if it was still running, or ends after at most 40 seconds, saying `run <id> may go on` if the stop hasn't returned. A second Ctrl-C ends at once with the same code, says `run <id> may go on in <ns>`, and leaves the run. Before the command has all the source, a signal cancels the start and takes its Job away, or names a Job that may be left. Once the source is there and the command runs, closing the terminal or the laptop leaves the run going in the cluster until its time limit. `ploceus exec list [-n <ns>]` lists the runs of the environment, with their ids and how they stand.
+When the command runs, the first Ctrl-C asks to stop the run: Ploceus stops its pod, keeps printing what it writes and ends with 130 (143 for `SIGTERM`) if it was still running, or ends after at most 40 seconds, saying `run <id> may go on` if the stop hasn't returned. A second Ctrl-C ends at once with the same code, says `run <id> may go on in <ns>`, and leaves the run. Before the command has all the source, a signal cancels the start and takes its Job away, or names a Job that may be left. Once the source is there and the command runs, closing the terminal or the laptop leaves the run going in the cluster until its time limit: [`exec follow`](#leave-a-run-and-take-it-up-again) takes it up again. `ploceus exec list [-n <ns>]` lists the runs of the environment, with their ids and how they stand.
 `ploceus exec stop <id> [-n <ns>]` ends a run left running in this way; the flags of a run are refused with `list` or `stop`.
 
 **What comes back.** The log goes to stdout and is kept on this machine, byte for byte, in the folder of the run: `.state/runs/<environment>/<id>/log`, beside the program, or under `PLOCEUS_HOME`. A run ends its stderr with `log: <path>`. A log that can't be written is said once and stops nothing.
@@ -557,13 +557,30 @@ ploceus exec -n demo --report '**/target/surefire-reports' -- mvn verify
 
 After the command ended, also with a failure or at its time limit, the files come to `reports/` in the folder of the run, or with `--out <folder>` to that folder. `--out` takes a pattern, its folder may not be there yet and its parent must: both are looked at before anything is asked of the cluster. At most 100 MiB and 10,000 regular files come back, and what is left out is counted in the line `reports: ...`. A run that is stopped brings no reports. While the reports come, the command has ended: the first Ctrl-C says so and they go on coming, a second one leaves them, and the exit code stays that of the command. The cluster needs a Ploceus that can bring them back.
 
-Of the runs of an environment the folders of five stay: a new run removes the older ones, except one that another `ploceus exec` still writes in, and one that holds something else than `log` and `reports`. A folder of `--out` is yours and is never removed.
+Of the runs of an environment the folders of five stay: a new run or a follow removes the older ones, except one that another `ploceus exec` or `exec follow` still writes in, and one that holds something else than `log` and `reports`. A folder of `--out` is yours and is never removed.
 
 **The run.** Each environment has one run at a time per repository, and at most three in all. It has 1 hour unless `--timeout` or `exec.timeout` says otherwise, up to 6 hours. `--memory` (4Gi by default) is both its request and its limit, and `--cpu` (2 by default) is its CPU limit, requested as 100m or less. The Job is made suspended and waits in the queue of the waker like every workload. `exec` does not wake a sleeping environment: the command runs, but its services don't answer. `--wake` wakes the environment first and waits for it. The command gets the variables that the settings name under `environments.variables`.
 
 **What isn't there.** Ploceus gives the pod no Docker daemon or socket, so Docker and Testcontainers aren't there; use the services of the environment. `.git` is not sent. The work folder is empty for every run, and nothing is kept in the cluster between two runs.
 
 **Where it shows.** `ploceus status -n <ns>` lists runs under `Runs`, newest first, with all that go on and at most five that ended: id, state and exit code or why it waits, time, command and who started it. The page lists runs under `Runs` in their environment too, with the command, its duration and its state. A run opens with its log, which follows it while it goes on and is read once more after it ends, with its id, repository, who started it (not checked), start, time taken, and why it waits. Whoever may change the environment can stop a run that waits or runs, also in a closed environment; the page asks first and says that what the run wrote stays in the log as long as its pod is there. The page starts no run. `ploceus restart` refuses a run with `a run can't be restarted`. `kubectl -n <ns> get jobs -l ploceus.dev/run` names the Jobs of the runs; `ploceus logs -n <ns> <id>` shows the log of the command of a run, not the containers of Ploceus, while its pod is there.
+
+### Leave a run and take it up again
+
+```bash
+id=$(ploceus exec -n demo --report '**/target/surefire-reports' --detach -- mvn verify)
+ploceus exec follow "$id" -n demo
+```
+
+`--detach` starts the run as `exec` does, Ctrl-C included, and once the command has all the source prints its id on stdout and ends with 0. It makes no folder and takes no `--out`.
+
+`ploceus exec follow <id> [-n <ns>] [--out <folder>]` follows a run by its id, also one that you didn't detach, or one of a teammate whose log you may see. A run that waits its turn is followed from there, and why it waits is said when that changes. As long as the pod of the run holds its log, `follow` gives what `exec` gives: the log from its first byte, the folder of the run, the reports and the exit code. The pod does so until 30 minutes after the command, until whoever started the run has followed it to its end, or until a new run of the same repository starts; a follow of a run of somebody else leaves the pod for them. Who started it is compared by the name of the account on the machine, which nothing checks.
+
+After the pod let go, `follow` prints what Kubernetes still has of the log, as `ploceus logs` does, says that the reports are gone when the run asked for them, and ends with the exit code that Kubernetes recorded, or with 125 without one. A run that was stopped ends with 125. The start of another run of the repository takes the pod of an ended one, also when that start fails or is stopped. Once a pod was taken away, `follow` can't tell this from a stop, so it names both and ends with 125. A follow whose pod lets go while the log comes says at which byte the log stops, as it may be incomplete.
+
+A log that is there is written anew, and `reports/` that is there stays and isn't fetched again. Two follows of one run on one machine: the second prints the log and keeps nothing.
+
+Ctrl-C or `SIGTERM` ends a follow and nothing else: a run that goes on stays so, and `follow` ends with 130 or 143. While the reports come, another `follow` fetches them again within those 30 minutes. In the `exec` that started the run, Ctrl-C stops the run.
 
 ## Open the server for a team
 

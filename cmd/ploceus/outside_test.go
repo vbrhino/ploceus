@@ -102,7 +102,7 @@ func TestEveryTypedCommandNeedsCredentialsInAPodToo(t *testing.T) {
 		"check": none("check ."), "deploy": asks("deploy " + project + " -n alpha"), "push": asks("push " + project + " -n alpha"),
 		"connect": asks("connect -n alpha"), "run": asks("run web -n alpha -- true"),
 		"exec": asks("exec -n alpha --image img -- true"), "exec list": asks("exec list -n alpha"),
-		"exec stop": asks("exec stop abcd1234 -n alpha"), "shared install": asks("shared install"),
+		"exec stop": asks("exec stop abcd1234 -n alpha"), "exec follow": asks("exec follow abcd1234 -n alpha"), "shared install": asks("shared install"),
 		"ui": forwards("ui --cluster"), "server check": asks("server check http://ui.example"),
 		"server secrets": asks("server secrets"),
 		"login":          forwards("login --addr 127.0.0.1:0 --no-browser"), "logout": none("logout"), "credentials": none("credentials"),

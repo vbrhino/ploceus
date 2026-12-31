@@ -3,6 +3,7 @@
 package runs
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -94,6 +95,31 @@ func Open(jobs []Job, pods []kube.Pod) (unfinished, held []Run) {
 	}
 	return unfinished, held
 }
+
+// Find is the Job of the run with this id.
+func Find(jobs []Job, run string) (Job, error) {
+	switch found := withID(jobs, run); len(found) {
+	case 0:
+		return Job{}, ErrNone
+	case 1:
+		return found[0], nil
+	default:
+		return Job{}, fmt.Errorf("%d runs have the id %s", len(found), run)
+	}
+}
+
+func withID(jobs []Job, run string) []Job {
+	var found []Job
+	for _, j := range jobs {
+		if id(j) == run {
+			found = append(found, j)
+		}
+	}
+	return found
+}
+
+// Pod is the pod of the Job with this UID, nil without one.
+func Pod(uid string, pods []kube.Pod) *kube.Pod { return newest(uid, pods) }
 
 // ID is what a run with this UID of a Job is called.
 func ID(uid string) string { return uid[:min(kube.RunIDLength, len(uid))] }

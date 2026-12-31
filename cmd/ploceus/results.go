@@ -37,7 +37,15 @@ func outFolder(patterns []string, o execOptions) (string, error) {
 	if len(patterns) == 0 {
 		return "", errors.New("--out takes the reports of a run: name them with --report or exec.reports")
 	}
-	folder, err := filepath.Abs(o.Out)
+	return newOutFolder(o.Out)
+}
+
+// newOutFolder is out as a full path of a folder that isn't there, in one that is.
+func newOutFolder(out string) (string, error) {
+	if out == "" {
+		return "", errors.New("--out needs a value")
+	}
+	folder, err := filepath.Abs(out)
 	if err != nil {
 		return "", fmt.Errorf("--out: %w", err)
 	}
@@ -62,20 +70,21 @@ type runFolder struct {
 	dir  string
 	say  func(string)
 	mu   sync.Mutex
-	log  *os.File // nil when it couldn't be made, and after close
+	log  *os.File // nil when it couldn't be made, is another's, and after close
+	busy bool     // another process writes in the folder
 	made bool
 	bad  bool
 }
 
-// newRunFolder makes the folder of a run, after the older ones of the environment went. What fails is said and stops
-// nothing.
+// newRunFolder takes the folder of a run, after the older ones of the environment went. A log that is there is written
+// anew, unless another process writes it. What fails is said and stops nothing.
 func newRunFolder(env, id string, say func(string)) *runFolder {
 	parent := filepath.Join(config.Home(), "runs", env)
 	if abs, err := filepath.Abs(parent); err == nil {
 		parent = abs
 	}
 	r := &runFolder{dir: filepath.Join(parent, id), say: say}
-	pruneRuns(parent)
+	pruneRuns(parent, id)
 	if err := r.create(); err != nil {
 		r.cantWrite(err)
 	}
@@ -86,12 +95,25 @@ func (r *runFolder) create() error {
 	if err := os.MkdirAll(r.dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(r.dir, logName), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(filepath.Join(r.dir, logName), os.O_WRONLY|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}
+	// The lock first: only its holder may empty the log.
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			r.busy = true
+			return nil
+		}
+		return err
+	}
+	if err := f.Truncate(0); err != nil {
+		_ = f.Close()
+		return err
+	}
 	r.log, r.made = f, true
-	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	return nil
 }
 
 func (r *runFolder) cantWrite(err error) {
@@ -150,9 +172,9 @@ func (r *runFolder) close() {
 	}
 }
 
-// pruneRuns removes the folders of older runs, so that with the one to come keptRuns stay. Only real folders with the
-// id of a run as name are counted. An error leaves the folder.
-func pruneRuns(parent string) {
+// pruneRuns removes the folders of older runs, so that with that of the run id keptRuns stay. Only real folders with
+// the id of a run as name are counted. An error leaves the folder.
+func pruneRuns(parent, id string) {
 	root, err := os.OpenRoot(parent)
 	if err != nil {
 		return
@@ -164,7 +186,7 @@ func pruneRuns(parent string) {
 	}
 	var folders []fs.FileInfo
 	for _, e := range entries {
-		if info, err := root.Lstat(e.Name()); err == nil && info.IsDir() && validRunID(e.Name()) {
+		if info, err := root.Lstat(e.Name()); err == nil && info.IsDir() && validRunID(e.Name()) && e.Name() != id {
 			folders = append(folders, info)
 		}
 	}
@@ -185,7 +207,7 @@ func removeRun(parent *os.Root, name string) {
 	if err != nil {
 		return
 	}
-	var parts []string // of an archive whose fetching was killed
+	var parts []string // of reports whose fetching was killed
 	for _, e := range entries {
 		switch {
 		case e.Name() == logName && e.Type().IsRegular():
@@ -198,14 +220,14 @@ func removeRun(parent *os.Root, name string) {
 				return
 			}
 		case e.Name() == reportsName && e.IsDir():
-		case strings.HasPrefix(e.Name(), "."+reportsName+"-") && e.Type().IsRegular():
+		case strings.HasPrefix(e.Name(), "."+reportsName+"-") && (e.Type().IsRegular() || e.IsDir()):
 			parts = append(parts, e.Name())
 		default:
 			return
 		}
 	}
 	for _, part := range parts {
-		if root.Remove(part) != nil {
+		if root.RemoveAll(part) != nil {
 			return
 		}
 	}

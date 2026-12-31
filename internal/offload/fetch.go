@@ -33,26 +33,46 @@ const fetchHead = 4 << 10
 
 var errTooManyBytes = errors.New("the reports are more than their size")
 
-// fetchReports says why no reports came when there are none, or fetches them and says what came.
-func fetchReports(t talk, end *End, folder string, say func(string)) {
+// fetchReports says why no reports came when there are none, or fetches them and says what came. again says that they
+// didn't come for a reason of this machine or of the line, so asking the pod once more can bring them. With silent,
+// nothing is said of an end without reports.
+func fetchReports(t talk, end *End, folder string, silent bool, say func(string)) (again bool) {
 	if end.Reports == nil {
-		if end.Why == Stopped {
+		switch {
+		case silent:
+		case end.Why == Stopped:
 			say("no reports: the run was stopped")
-		} else {
+		default:
 			say("no reports came back")
 		}
-		return
+		return false
 	}
 	if err := fetchInto(t, end.Reports, folder, say); err != nil {
 		if t.ctx.Err() != nil {
 			say("no reports came: the fetching was ended")
-			return
+			return false
 		}
 		say("the reports couldn't be fetched: " + quiet(err.Error()))
+		return mayComeAgain(err)
 	}
+	return false
 }
 
-// fetchInto makes folder and fills it. Everything after its parent goes by one name in that parent: a path with
+// thereAlready is the error for a folder of the reports that isn't made, as something has its name.
+type thereAlready string
+
+func (t thereAlready) Error() string {
+	return fmt.Sprintf("the folder %s is there already: no reports are written over it", string(t))
+}
+
+// mayComeAgain tells a failure of the line, or of this machine, from an archive that is wrong.
+func mayComeAgain(err error) bool {
+	var file *fs.PathError
+	var link *os.LinkError
+	return errors.As(err, new(broken)) || errors.As(err, new(thereAlready)) || errors.As(err, &file) || errors.As(err, &link)
+}
+
+// fetchInto fills folder, which appears when it is whole. Everything after its parent goes by one name in that parent: a path with
 // "link/.." in it would else be one folder to look at and another to remove.
 func fetchInto(t talk, r *Reports, folder string, say func(string)) error {
 	switch {
@@ -71,7 +91,7 @@ func fetchInto(t talk, r *Reports, folder string, say func(string)) error {
 		return err
 	}
 	defer func() { _ = parentRoot.Close() }()
-	there := fmt.Errorf("the folder %s is there already: no reports are written over it", folder)
+	there := thereAlready(folder)
 	if _, err := parentRoot.Lstat(base); err == nil {
 		return there
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -120,9 +140,6 @@ func fetchInto(t talk, r *Reports, folder string, say func(string)) error {
 		return err
 	}
 	if got.Files == 0 {
-		if err := parentRoot.RemoveAll(base); err != nil {
-			return err
-		}
 		say("reports: no file matched")
 		return nil
 	}
@@ -137,35 +154,59 @@ func fetchInto(t talk, r *Reports, folder string, say func(string)) error {
 	return nil
 }
 
-// unpackInto makes the folder base in parent and unpacks the archive into it. After an error, also the end of ctx,
-// the folder that it made is gone. there is the error for a folder that it didn't make.
+// unpack is Unpack. A variable, so that a test can end a process or fail in the middle of it.
+var unpack = Unpack
+
+// unpackInto unpacks the archive into a new folder beside base in parent, and gives it that name when it is whole.
+// After an error, also the end of ctx, that folder is gone, and so it is when no file matched. there is the error for a
+// base that came meanwhile.
 func unpackInto(ctx context.Context, parent *os.Root, base string, archive *os.File, there error) (got Unpacked, err error) {
-	if err := parent.Mkdir(base, 0o755); err != nil {
+	temp, err := os.MkdirTemp(parent.Name(), "."+base+"-*")
+	if err != nil {
+		return got, err
+	}
+	temp = filepath.Base(temp)
+	whole := false
+	defer func() {
+		if cerr := ctx.Err(); cerr != nil && !whole {
+			err = cerr
+		}
+		if !whole {
+			err = errors.Join(err, parent.RemoveAll(temp))
+		}
+	}()
+	if err := parent.Chmod(temp, 0o755); err != nil {
+		return got, err
+	}
+	root, err := parent.OpenRoot(temp)
+	if err != nil {
+		return got, err
+	}
+	defer func() { _ = root.Close() }()
+	if _, err := archive.Seek(0, io.SeekStart); err != nil {
+		return got, err
+	}
+	got, err = unpack(checkContext{r: archive, ctx: ctx}, root)
+	if err != nil || got.Files == 0 {
+		return got, err
+	}
+	if err := ctx.Err(); err != nil {
+		return got, err
+	}
+	// A rename would take the place of an empty folder.
+	if _, err := parent.Lstat(base); err == nil {
+		return got, there
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return got, err
+	}
+	if err := parent.Rename(temp, base); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return got, there
 		}
 		return got, err
 	}
-	defer func() {
-		if cerr := ctx.Err(); cerr != nil {
-			err = cerr
-		}
-		if err != nil {
-			err = errors.Join(err, parent.RemoveAll(base))
-		}
-	}()
-	if err := parent.Chmod(base, 0o755); err != nil {
-		return got, err
-	}
-	root, err := parent.OpenRoot(base)
-	if err != nil {
-		return got, err
-	}
-	defer func() { err = errors.Join(err, root.Close()) }()
-	if _, err := archive.Seek(0, io.SeekStart); err != nil {
-		return got, err
-	}
-	return Unpack(checkContext{r: archive, ctx: ctx}, root)
+	whole = true
+	return got, nil
 }
 
 type checkContext struct {

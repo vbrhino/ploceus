@@ -33,7 +33,7 @@ rights leaving    13 turn
 server giving     3  turn
 server machine    7  beside
 jobs   jobs       49 turn
-jobs   exec       16 beside
+jobs   exec       19 beside
 jobs   openid      6 alone
 jobs   switching   6 alone
 apps   room        7 alone
@@ -1030,6 +1030,35 @@ exec_() {
   rc=$?
   is "a folder of --out that is there is refused, and nothing in it changes" \
     "$rc $(find "$to" -type f | wc -l | tr -d ' ') $(cat "$to/sub/target/surefire-reports/TEST-a.xml")" "125 1 from-the-pod"
+  # The command goes on until it finds the file, so the id comes while it runs.
+  run_one --report '**/surefire-reports' --detach -- sh -c 'mkdir -p target/surefire-reports && echo later > target/surefire-reports/TEST-b.xml; echo ready; until [ -e /tmp/go ]; do sleep 1; done; exit 3'
+  rc=$? id=$(cat "$out")
+  is "--detach gives the id while the command still runs" \
+    "$rc ${#id} $(timeout 60 "$P" exec list -n "$ns" | grep -cE "^$id +running ")" "0 8 1"
+  job=$(kubectl -n "$ns" get jobs -l ploceus.dev/run -o json | jq -r --arg id "${id:-none}" '.items[]|select(.metadata.uid|startswith($id))|.metadata.name')
+  (cd "$at" && exec timeout 180 "$pl" exec follow "$id" -n "$ns") > "$out" 2> "$err" &
+  bg=$!
+  line_in "$out" ready "$bg"
+  kubectl -n "$ns" exec "job/$job" -c run -- touch /tmp/go >/dev/null
+  wait "$bg"; rc=$?
+  log=$(sed -n 's/^log: //p' "$err")
+  is "follow of it gives the log, the exit code of the command and the report" \
+    "$rc $(cat "$out") $(cat "${log%log}reports/target/surefire-reports/TEST-b.xml")" "3 ready later"
+  run_one --detach -- sh -c 'echo ready; sleep 600'
+  id=$(cat "$out")
+  (cd "$at" && exec "$pl" exec follow "$id" -n "$ns") > "$out" 2> "$err" &
+  bg=$!
+  line_in "$out" ready "$bg"
+  kill -INT "$bg"
+  wait "$bg"; rc=$?
+  is "a Ctrl-C ends a follow with 130 and leaves the run running" \
+    "$rc $(timeout 60 "$P" exec list -n "$ns" | grep -cE "^$id +running ")" "130 1"
+  timeout 60 "$P" exec stop "$id" -n "$ns" >/dev/null
+  # A repository has one run at a time: nothing runs any more before the next one.
+  for _ in $(seq 90); do
+    [ -z "$(timeout 60 "$P" exec list -n "$ns" | grep -E "^$id +running ")" ] && break
+    sleep 1
+  done
   kubectl -n "$ns" create deployment web --image=registry.k8s.io/pause:3.10 >/dev/null
   kubectl -n "$ns" rollout status deploy/web --timeout=90s >/dev/null || bad "web of $ns runs"
   timeout 60 "$P" sleep -n "$ns" >/dev/null

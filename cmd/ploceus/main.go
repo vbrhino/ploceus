@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"runtime/debug"
@@ -56,9 +57,12 @@ const usage = `ploceus <command> [args] [flags]
                                         without a command and with --env-file: you start and stop it yourself, from an IDE
       [--port 8080:9090]                with --replace: your program listens on 9090 instead of 8080
   exec [-n <ns>] [--image <image>] [--memory 4Gi] [--cpu 2] [--timeout 1h]
-      [--include <path>]... [--wake] [--report <pattern>]... [--out <folder>] -- <command>
+      [--include <path>]... [--wake] [--report <pattern>]... [--out <folder>] [--detach] -- <command>
                                         run a command or the tests of a build in the environment, from the working copy;
-                                        --report brings files back, a pattern from the root of the repository
+                                        --report brings files back, a pattern from the root of the repository;
+                                        --detach prints the id of the run once it started, and leaves it
+  exec follow <id> [-n <ns>] [--out <folder>]
+                                        follow a run by its id: its log, its reports and its exit code
   exec list [-n <ns>]                   list the runs of an environment
   exec stop <id> [-n <ns>]              stop a run, by its id
   shared install [--version v]          for cluster admins: run the shareable infra once for everyone
@@ -250,6 +254,7 @@ func dispatch(args []string, out io.Writer) error {
 	memory := fs.String("memory", "", "")
 	cpu := fs.String("cpu", "", "")
 	wakeFlag := fs.Bool("wake", false, "")
+	detach := fs.Bool("detach", false, "")
 	var include []string
 	fs.Func("include", "", func(s string) error { include = append(include, s); return nil })
 	var reports []string
@@ -405,6 +410,25 @@ func dispatch(args []string, out io.Writer) error {
 				return stopRun(out, ns, id)
 			}
 		}
+		if verb == "exec" && !dashed && len(pos) > 1 && pos[1] == "follow" {
+			others := maps.Clone(given)
+			delete(others, "out")
+			if err := refuseRunFlags("follow", others); err != nil {
+				return failExec(err)
+			}
+			if len(pos) != 3 {
+				return failExec(errors.New("ploceus exec follow takes one id"))
+			}
+			id := pos[2]
+			if !validRunID(id) {
+				return failExec(fmt.Errorf("%q is no run id: it is 8 characters of 0-9 and a-f", id))
+			}
+			env, err := execEnvironment(*ns)
+			if err != nil {
+				return failExec(err)
+			}
+			return runFollow(out, os.Stderr, followOptions{NS: env, ID: id, Out: folders.Out, OutGiven: given["out"]})
+		}
 		if verb == "exec" && len(pos) > 1 {
 			return failExec(fmt.Errorf("ploceus exec takes no %q before --; put the command after --", pos[1]))
 		}
@@ -422,7 +446,7 @@ func dispatch(args []string, out io.Writer) error {
 			return laptop.Run(out, env, arg(1), *envFile, command, *replace, ports)
 		}
 		if err := runExec(out, os.Stderr, execOptions{NS: env, Image: *image, Memory: *memory, CPU: *cpu, Timeout: *timeout,
-			Given: given, Include: include, Reports: reports, Out: folders.Out, Wake: *wakeFlag, Command: command}); err != nil {
+			Given: given, Include: include, Reports: reports, Out: folders.Out, Wake: *wakeFlag, Detach: *detach, Command: command}); err != nil {
 			var code exitCode
 			if errors.As(err, &code) {
 				return err

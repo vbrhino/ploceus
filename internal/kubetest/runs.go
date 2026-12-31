@@ -506,8 +506,12 @@ func (c *Cluster) log(ns string, args []string) answer {
 			pod = arg
 		}
 	}
-	if c.pods.of(ns, pod) == nil {
+	found := c.pods.of(ns, pod)
+	if job, ok := strings.CutPrefix(pod, "job/"); ok {
+		found = c.podOf(ns, job)
+	}
+	if found == nil {
 		return notFound("pods", pod)
 	}
-	return answer{Out: c.logs[ns+"/"+pod+"/"+container]}
+	return answer{Out: c.logs[ns+"/"+said(found, "metadata", "name")+"/"+container]}
 }

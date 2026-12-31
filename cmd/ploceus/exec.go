@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/checkout"
+	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/deploy"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/offload"
@@ -34,6 +36,7 @@ type execOptions struct {
 	Reports []string
 	Out     string
 	Wake    bool
+	Detach  bool
 	Command []string
 
 	signals <-chan os.Signal
@@ -161,6 +164,9 @@ func execCommand(ctx context.Context, out, errs io.Writer, o execOptions) error 
 	if len(o.Command) == 0 {
 		return fail(errors.New("ploceus exec needs a command after --"))
 	}
+	if o.Detach && o.Given["out"] {
+		return fail(errors.New("--detach fetches nothing: give --out to ploceus exec follow"))
+	}
 	root, err := checkout.RepoRoot("")
 	if err != nil {
 		return fail(err)
@@ -259,6 +265,14 @@ func execCommand(ctx context.Context, out, errs io.Writer, o execOptions) error 
 		return fail(startAgain(err))
 	}
 	fmt.Fprintf(errs, "run %s in %s\n", run.ID, o.NS)
+	if o.Detach && first == nil {
+		pendingSignal(o.signals, &first, func(error) {})
+		if first == nil {
+			fmt.Fprintf(errs, "ploceus exec follow %s -n %s\n", run.ID, o.NS)
+			fmt.Fprintln(out, run.ID)
+			return nil
+		}
+	}
 	folder := newRunFolder(o.NS, run.ID, say)
 	defer folder.close()
 	err = followRun(ctx, k, run, s, folder.alongside(out), errs, say, first, o.signals, o.NS, folder.reports(cfg.Reports, reportsTo))
@@ -423,7 +437,10 @@ func followRun(ctx context.Context, k kube.Cluster, run offload.Started, s offlo
 	leaving := false
 	late := false // the limit passed where it mustn't cut the follow, so a stop isn't waited for after it
 	go func() {
-		end, state, err := offload.Follow(followCtx, k, run, out, say, reports, fetching.Store)
+		end, state, err := offload.Follow(followCtx, k, run, out, say, reports, offload.FollowOptions{
+			Fetching:  fetching.Store,
+			Unfetched: func() { fmt.Fprintln(errs, fetchAgain(run.ID, ns)) },
+		})
 		followDone <- followResult{end, state, err}
 	}()
 	st := &runStop{k: k, run: run, ns: ns, errs: errs}
@@ -477,7 +494,9 @@ func followRun(ctx context.Context, k kube.Cluster, run offload.Started, s offlo
 					continue
 				}
 				cancelFollow()
-				return finishFollow(<-followDone, st, s, errs, run, ctx)
+				fr := <-followDone
+				fmt.Fprintln(errs, fetchAgain(run.ID, ns))
+				return finishFollow(fr, st, s, errs, run, ctx)
 			}
 			if !st.started {
 				st.begin(stoppedBy{code: signalCode(sg)})
@@ -514,19 +533,10 @@ func finishFollow(fr followResult, st *runStop, s offload.Settings, errs io.Writ
 			fmt.Fprintf(errs, "run %s goes on in %s\n", run.ID, st.ns)
 			return exitCode(stoppedCode(ctx))
 		}
-		fmt.Fprintln(errs, "error:", followStatus(run, fr.err))
+		sayFollowError(errs, run, st.ns, fr.err)
 		return exitCode(125)
 	}
-	code, line := offload.Outcome(fr.end, fr.state, s)
-	if fr.end != nil && fr.end.Message != "" {
-		msg := kube.OneLine(fr.end.Message, 300)
-		if !strings.Contains(line, msg) {
-			fmt.Fprintln(errs, msg)
-		}
-	}
-	if line != "" {
-		fmt.Fprintln(errs, line)
-	}
+	code := sayOutcome(errs, fr.end, fr.state, s)
 	if st.started && !st.ended {
 		code = st.first.code
 	}
@@ -534,6 +544,277 @@ func finishFollow(fr followResult, st *runStop, s offload.Settings, errs io.Writ
 		return exitCode(code)
 	}
 	return nil
+}
+
+// sayOutcome says how a run ended and gives its exit code.
+func sayOutcome(errs io.Writer, end *offload.End, state string, s offload.Settings) int {
+	code, line := offload.Outcome(end, state, s)
+	if end != nil && end.Message != "" {
+		msg := kube.OneLine(end.Message, 300)
+		if !strings.Contains(line, msg) {
+			fmt.Fprintln(errs, msg)
+		}
+	}
+	if line != "" {
+		fmt.Fprintln(errs, line)
+	}
+	return code
+}
+
+func sayFollowError(errs io.Writer, run offload.Started, ns string, err error) {
+	said := followStatus(run, err).Error()
+	if errors.Is(err, offload.ErrLineDown) {
+		said += fmt.Sprintf("; ploceus exec follow %s -n %s takes it up again", run.ID, ns)
+	}
+	fmt.Fprintln(errs, "error:", said)
+}
+
+// fetchAgain says how to get the reports that didn't come, while the pod keeps them.
+func fetchAgain(id, ns string) string {
+	return fmt.Sprintf("ploceus exec follow %s -n %s fetches the reports again within 30 minutes of the end of the command", id, ns)
+}
+
+// followOptions are the words and flags of ploceus exec follow.
+type followOptions struct {
+	NS, ID   string
+	Out      string
+	OutGiven bool
+
+	signals <-chan os.Signal
+}
+
+// runFollow runs exec follow with the signals of a person: they end the follow and nothing else.
+func runFollow(out, errs io.Writer, o followOptions) error {
+	sigs := make(chan os.Signal, 4)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	o.signals = sigs
+	return followCommand(context.Background(), out, errs, o)
+}
+
+// leaveLimit is how long a follow that a signal ends waits for its calls to end.
+const leaveLimit = 5 * time.Second
+
+// errLeft ends a follow whose context ended: whoever ended it has the exit code.
+var errLeft = exitCode(130)
+
+// follower is one exec follow.
+type follower struct {
+	k         kube.Cluster
+	o         followOptions
+	out, errs io.Writer
+	reportsTo string // the folder of --out
+	fetching  atomic.Bool
+	over      atomic.Bool // the run has ended and nothing more of it is waited for
+	ended     atomic.Bool // its command had ended while its pod still held the log
+}
+
+// followCommand takes up a run that was started elsewhere or earlier.
+func followCommand(ctx context.Context, out, errs io.Writer, o followOptions) error {
+	gout, gerrs := &gate{w: out}, &gate{w: errs}
+	defer gout.close()
+	defer gerrs.close()
+	f := &follower{o: o, out: gout, errs: gerrs}
+	fail := func(err error) error {
+		fmt.Fprintln(f.errs, "error:", err)
+		return exitCode(125)
+	}
+	var err error
+	if o.OutGiven {
+		if f.reportsTo, err = newOutFolder(o.Out); err != nil {
+			return fail(err)
+		}
+	}
+	if f.k, err = kube.Developer(o.NS); err != nil {
+		return fail(err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- f.follow(ctx) }()
+	for {
+		select {
+		case err := <-done:
+			return err
+		case sg := <-o.signals:
+			if !stopSignal(sg) {
+				continue
+			}
+			switch {
+			case f.fetching.Load():
+				fmt.Fprintln(f.errs, fetchAgain(o.ID, o.NS))
+			case f.over.Load():
+			case f.ended.Load():
+				fmt.Fprintf(f.errs, "run %s has ended; ploceus exec follow %s -n %s prints its log again\n", o.ID, o.ID, o.NS)
+			default:
+				fmt.Fprintf(f.errs, "run %s goes on in %s; ploceus exec stop %s -n %s stops it\n", o.ID, o.NS, o.ID, o.NS)
+			}
+			cancel()
+			awaitFollow(done)
+			return exitCode(signalCode(sg))
+		}
+	}
+}
+
+// awaitFollow waits for a follow that was ended, so that no kubectl of it is left.
+func awaitFollow(done <-chan error) {
+	select {
+	case err := <-done:
+		_ = err // the signal gives the exit code
+	case <-time.After(leaveLimit): // a writer of the output can block for ever
+	}
+}
+
+// follow gives an exit code. After the end of ctx nothing more is said of what failed.
+func (f *follower) follow(ctx context.Context) error {
+	say := func(line string) { fmt.Fprintln(f.errs, kube.OneLine(line, 600)) }
+	run, err := offload.Await(ctx, f.k, f.o.ID, say)
+	switch {
+	case ctx.Err() != nil:
+		return errLeft
+	case errors.Is(err, runs.ErrNone):
+		fmt.Fprintf(f.errs, "error: there is no run %s in %s; ploceus exec list shows them\n", f.o.ID, f.o.NS)
+		return exitCode(125)
+	case err != nil:
+		fmt.Fprintln(f.errs, "error:", kube.OneLine(err.Error(), 600))
+		return exitCode(125)
+	case !run.Holds:
+		return f.past(ctx, run, 0)
+	}
+	return f.held(ctx, run, say)
+}
+
+// held follows a run whose pod has its log, into the folder of the run.
+func (f *follower) held(ctx context.Context, run offload.Found, say func(string)) error {
+	folder := newRunFolder(f.o.NS, run.Run.ID, say)
+	defer folder.close()
+	defer folder.sayLog(f.errs)
+	f.ended.Store(run.Exit != nil)
+	// Only courtesy, as nobody checks the name: done ends the pod for everybody.
+	own := run.By != "" && run.By == kube.OneLine(userName(), 200)
+	opts := offload.FollowOptions{
+		Ended:     func() { f.over.Store(true) },
+		Fetching:  f.fetching.Store,
+		Unfetched: func() { fmt.Fprintln(f.errs, fetchAgain(run.Run.ID, f.o.NS)) },
+		KeepPod:   !own,
+		Silent:    !f.o.OutGiven,
+	}
+	reports := cmp.Or(f.reportsTo, filepath.Join(folder.dir, reportsName))
+	there := ""
+	switch {
+	case folder.busy:
+		say("another ploceus on this machine follows run " + run.Run.ID + ": this follow keeps nothing")
+		reports, opts.KeepPod = "", true
+	case f.reportsTo == "" && isFolder(reports):
+		reports, there = "", reports
+	}
+	log := &counted{w: folder.alongside(f.out)}
+	end, state, err := offload.Follow(ctx, f.k, run.Run, log, say, reports, opts)
+	if ctx.Err() != nil && end == nil {
+		return errLeft
+	}
+	if err != nil {
+		sayFollowError(f.errs, run.Run, f.o.NS, err)
+		return exitCode(125)
+	}
+	f.over.Store(true)
+	if there != "" {
+		say("reports: in " + there)
+	}
+	settings := offload.Settings{Memory: run.Memory, Timeout: run.Timeout}
+	if end != nil || state == runs.OutOfMemory {
+		return codeError(sayOutcome(f.errs, end, state, settings))
+	}
+	// Without an end, what Kubernetes recorded says how it went.
+	later, err := offload.Look(ctx, f.k, f.o.ID)
+	switch {
+	case ctx.Err() != nil:
+		return errLeft
+	case errors.Is(err, runs.ErrNone): // no stop takes the Job of a run that has a pod
+		later = run
+		later.Run.Pod, later.State = "", runs.Lost
+	case err != nil:
+		fmt.Fprintln(f.errs, "error:", kube.OneLine(err.Error(), 600))
+		return exitCode(125)
+	}
+	switch {
+	case run.Exit != nil: // no stop takes the pod of a command that had ended
+		later.State, later.Exit, later.Stopped, later.Taken = run.State, run.Exit, false, false
+	case later.Run.Pod == "" && later.State != runs.Lost: // it had one a moment ago, and its Job is behind
+		later.Taken = true
+	}
+	return f.past(ctx, later, log.n)
+}
+
+// past is a run whose pod let go of it: the log that Kubernetes still has, unless some was printed, and its exit code.
+func (f *follower) past(ctx context.Context, run offload.Found, printed int) error {
+	f.over.Store(true)
+	id := run.Run.ID
+	switch {
+	case printed > 0:
+		// Without its end nothing says how long the log is.
+		cut := fmt.Sprintf("the log stops at %d bytes and may be incomplete", printed)
+		if run.Run.Pod != "" {
+			cut += fmt.Sprintf("; ploceus logs -n %s %s shows what Kubernetes still has", f.o.NS, id)
+		}
+		fmt.Fprintln(f.errs, cut)
+	case !run.Stopped && !run.Taken || run.Run.Pod != "":
+		k := f.k
+		k.Steady, k.Context, k.Limit = true, ctx, kube.RunLimit
+		if err := k.PrintLogs(f.out, run.Run.Job); err != nil && ctx.Err() == nil {
+			fmt.Fprintln(f.errs, kube.OneLine(err.Error(), 600))
+		}
+	}
+	switch {
+	case ctx.Err() != nil:
+		return errLeft
+	case run.Taken:
+		fmt.Fprintf(f.errs, "the pod of run %s was taken away, by ploceus exec stop or by the start of another run of the repository, so how it ended isn't known\n", id)
+		return exitCode(125)
+	case run.Stopped:
+		fmt.Fprintf(f.errs, "run %s was stopped\n", id)
+		return exitCode(125)
+	}
+	if run.Reports {
+		if there := filepath.Join(config.Home(), "runs", f.o.NS, id, reportsName); isFolder(there) {
+			fmt.Fprintln(f.errs, "reports: in "+there)
+		} else {
+			fmt.Fprintf(f.errs, "the reports of run %s are gone: its pod let go of them\n", id)
+		}
+	}
+	if run.Exit == nil {
+		fmt.Fprintf(f.errs, "run %s is %s, and nothing says how it ended\n", id, run.State)
+		return exitCode(125)
+	}
+	end, state := &offload.End{Why: offload.Ended, Exit: *run.Exit}, ""
+	if run.State == runs.OutOfMemory {
+		end, state = nil, run.State
+	}
+	return codeError(sayOutcome(f.errs, end, state, offload.Settings{Memory: run.Memory, Timeout: run.Timeout}))
+}
+
+func codeError(code int) error {
+	if code != 0 {
+		return exitCode(code)
+	}
+	return nil
+}
+
+func isFolder(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.IsDir()
+}
+
+// counted counts the bytes that w took.
+type counted struct {
+	w io.Writer
+	n int
+}
+
+func (c *counted) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += n
+	return n, err
 }
 
 // mergeExec applies the flags that were given over the section of ploceus.yaml.

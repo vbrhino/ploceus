@@ -26,12 +26,7 @@ type deletion struct {
 // A run that never got a pod loses its Job. One with a pod loses that alone, so the Job stays as failed and the run in
 // the list. With held, a run whose command ended loses the pod that only holds its log.
 func decide(ns, run string, held bool, jobs []Job, pods []kube.Pod) (*deletion, string, error) {
-	var found []Job
-	for _, j := range jobs {
-		if id(j) == run {
-			found = append(found, j)
-		}
-	}
+	found := withID(jobs, run)
 	switch {
 	case len(found) == 0:
 		return nil, "", ErrNone

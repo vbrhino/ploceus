@@ -224,6 +224,9 @@ func TestExecSignalsWhileTheReportsCome(t *testing.T) {
 			if got := exitCodeOf(t, err); got != code || !strings.Contains(stderr, "the command ended with exit code 3\n") {
 				t.Fatalf("exit code %d; stderr:\n%s", got, stderr)
 			}
+			if again := strings.Contains(stderr, "ploceus exec follow "); again != leaves {
+				t.Errorf("names the follow command: %v; stderr:\n%s", again, stderr)
+			}
 			want := "reports: 1 files in " + out
 			if leaves {
 				want = "no reports came: the fetching was ended"
@@ -450,7 +453,7 @@ func TestOnlyOlderRunsGo(t *testing.T) {
 	add("notes", time.Hour)
 	add("aaaaaaaa", time.Hour, "mine.txt")
 	add("bbbbbbbb", time.Hour, "reports/r.xml")
-	add("cccccccc", time.Hour, ".reports-123", "reports/r.xml") // of a fetch that was killed
+	add("cccccccc", time.Hour, ".reports-123", ".reports-456/half.xml", "reports/r.xml") // of fetches that were killed
 	held, err := os.Open(filepath.Join(parent, "bbbbbbbb", "log"))
 	if err != nil {
 		t.Fatal(err)

@@ -35,7 +35,7 @@ func followInto(t *testing.T, ctx context.Context, run Started, w *bytes.Buffer,
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return Follow(ctx, env(), run, w, lines.say, folder)
+	return Follow(ctx, env(), run, w, lines.say, folder, FollowOptions{})
 }
 
 func entriesIn(t *testing.T, dir string) []string {
@@ -535,7 +535,7 @@ func TestFetchLeavesNoArchiveBehind(t *testing.T) {
 		}
 		done := make(chan result, 1)
 		go func() {
-			end, state, err := Follow(ctx, env(), run, &out, lines.say, folder)
+			end, state, err := Follow(ctx, env(), run, &out, lines.say, folder, FollowOptions{})
 			done <- result{end, state, err}
 		}()
 		select {

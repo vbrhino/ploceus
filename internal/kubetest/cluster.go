@@ -295,6 +295,9 @@ func (c *Cluster) answered(in call) answer {
 		}
 	}
 	switch {
+	// As "ploceus logs" asks for the Job of a run.
+	case len(args) == 5 && args[0] == "get" && args[1] == "job" && args[3] == "-o" && marks(under(c.jobs.of(ns, args[2]), "metadata"), "labels")[kube.RunLabel] != "":
+		return c.get(ns, args[1:3])
 	case len(args) > 3 && args[0] == "get":
 		return c.get(ns, args[3:])
 	case len(args) > 4 && args[0] == "patch":

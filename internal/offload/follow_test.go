@@ -213,7 +213,7 @@ func followWith(t *testing.T, ctx context.Context, run Started, w io.Writer, lin
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return Follow(ctx, env(), run, w, lines.say, "")
+	return Follow(ctx, env(), run, w, lines.say, "", FollowOptions{})
 }
 
 func putLog(t *testing.T, f Folders, text string) {
@@ -378,7 +378,7 @@ func TestAPodThatIsDeletedEndsWithItsState(t *testing.T) {
 	var out bytes.Buffer
 	var lines heard
 	c.OnExec(p.answer)
-	end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
+	end, state, err := Follow(ctx, env(), run, &out, lines.say, "", FollowOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +469,7 @@ func TestAQuietLogIsAskedAgain(t *testing.T) {
 	var out bytes.Buffer
 	var lines heard
 	c.OnExec(p.answer)
-	end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
+	end, state, err := Follow(ctx, env(), run, &out, lines.say, "", FollowOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -507,7 +507,7 @@ func TestTheEndOfTheContextEndsKubectlAndDeletesNothing(t *testing.T) {
 	c.OnExec(p.answer)
 	finished := make(chan struct{})
 	go func() {
-		_, _, err = Follow(ctx, env(), run, &out, lines.say, "")
+		_, _, err = Follow(ctx, env(), run, &out, lines.say, "", FollowOptions{})
 		close(finished)
 	}()
 	select {
@@ -559,7 +559,7 @@ func TestALineThatStaysDownGivesUp(t *testing.T) {
 	var lines heard
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
+	end, state, err := Follow(ctx, env(), run, &out, lines.say, "", FollowOptions{})
 	if err == nil || err.Error() != "the line stays down; run "+run.ID+" goes on" {
 		t.Fatalf("end %+v state %q err %v", end, state, err)
 	}
@@ -588,7 +588,7 @@ func TestAWriterThatFailsEndsTheFollow(t *testing.T) {
 	defer cancel()
 	var lines heard
 	c.OnExec(p.answer)
-	end, state, err := Follow(ctx, env(), run, failingWriter{want}, lines.say, "")
+	end, state, err := Follow(ctx, env(), run, failingWriter{want}, lines.say, "", FollowOptions{})
 	if !errors.Is(err, want) || end != nil || state != "" {
 		t.Fatalf("end %+v state %q err %v", end, state, err)
 	}
@@ -668,7 +668,7 @@ func TestADoneThatHangsEndsAtItsLimit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	c.OnExec(p.answer)
-	end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
+	end, state, err := Follow(ctx, env(), run, &out, lines.say, "", FollowOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -742,7 +742,7 @@ func TestAPodBeingDeletedWithEveryExecFailingGivesUp(t *testing.T) {
 	var out bytes.Buffer
 	var lines heard
 	c.OnExec(p.answer)
-	end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
+	end, state, err := Follow(ctx, env(), run, &out, lines.say, "", FollowOptions{})
 	want := "the line stays down; run " + run.ID + " goes on"
 	if err == nil || err.Error() != want {
 		t.Fatalf("end %+v state %q err %v out %d said %v lines %q", end, state, err, out.Len(), p.said(), lines)
@@ -769,7 +769,7 @@ func TestAnEndThatAsksForMoreLogThanCameDoesNotSpin(t *testing.T) {
 	c.OnExec(p.answer)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
+	end, state, err := Follow(ctx, env(), run, &out, lines.say, "", FollowOptions{})
 	if err == nil || !strings.Contains(err.Error(), run.ID) || !strings.Contains(err.Error(), "the log stops at 0 of 100 bytes") {
 		t.Fatalf("end %+v state %q err %v", end, state, err)
 	}
@@ -819,7 +819,7 @@ func TestAnEndThatAsksForMoreLogThanCameGivesUpBeforeHoldEnds(t *testing.T) {
 	c.OnExec(p.answer)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
+	end, state, err := Follow(ctx, env(), run, &out, lines.say, "", FollowOptions{})
 	if err == nil || !strings.Contains(err.Error(), run.ID) || !strings.Contains(err.Error(), "incomplete") {
 		t.Fatalf("end %+v state %q err %v", end, state, err)
 	}
@@ -1185,7 +1185,7 @@ func TestAContextThatEndsDuringTheWaitStillGivesTheEnd(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
+		end, state, err := Follow(ctx, env(), run, &out, lines.say, "", FollowOptions{})
 		done <- result{end, state, err}
 	}()
 	select {
