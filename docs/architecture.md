@@ -38,6 +38,8 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | job, the containers that build and deploy, and what the server does with their Jobs | `internal/jobs` |
 | | relay, one per replaced service | `internal/relay` (both ends of its protocol) |
 
+`io`, the container of a run that holds its pod, takes `SIGTERM` itself: it ends at once before the run starts, and otherwise when the run is over and `done` is there or it has been over for ten seconds, so what the command writes after TERM still reaches the log.
+
 In `internal/deploy`: what is read from a repository (manifest), the infra chart (infra, shared infra), when a deploy is ready, how the last deploy ended, where its time went, and whether a source was built before. Which infra a service waits for: `internal/wake`.
 
 `ploceus compare` and its MCP tool read and compare two environments with `internal/compare`, which only reads and lets no value of a variable out.
@@ -88,7 +90,7 @@ Shared by all of these: `internal/config` (settings), `internal/kube` (calling `
 | | Proves |
 |---|---|
 | Unit tests | the decisions, with time and cluster as input |
-| Process tests | `ploceus exec` in a process of its own against the fake cluster: a signal to its group stops the run, ends with its code, leaves no child and deletes its pod |
+| Process tests | `ploceus exec` in a process of its own against the fake cluster: a signal to its group stops the run, ends with its code, leaves no child and deletes its pod; `offload io` in a process of its own: TERM keeps it through the rest of the log and the end until `done` |
 | `test/e2e.sh` | the behaviour in a real cluster, one group per subject, in parts that each run on a cluster of their own |
 | `test/upgrade.sh` | an upgrade from the version before is noticed by no environment |
 | `test/speed.sh` | an unchanged deploy and a wake stay within a limit |

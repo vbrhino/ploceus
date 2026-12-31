@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"syscall"
 	"time"
@@ -26,6 +27,7 @@ var (
 	ioIdle     = 10 * time.Minute // before the start, without a new chunk or question
 	ioTotal    = 3 * time.Hour    // before the runner shows itself
 	ioAfter    = 30 * time.Minute // after the end, for who doesn't say done
+	ioStop     = 10 * time.Second // after TERM, once the run is over, for who doesn't say done
 )
 
 const (
@@ -50,6 +52,9 @@ func exists(name string) bool {
 
 // Hold returns when the pod of a run isn't needed any more.
 func (f Folders) Hold() error {
+	stops := make(chan os.Signal, 8)
+	signal.Notify(stops, syscall.SIGTERM)
+	defer signal.Stop(stops)
 	out, err := os.OpenRoot(f.Out)
 	if err != nil {
 		return err
@@ -59,7 +64,13 @@ func (f Folders) Hold() error {
 	lastSign, asked := start, time.Time{}
 	var ended, silent time.Time // since when end.json is there, or the runner gone
 	var runner pulse
-	for ; ; time.Sleep(look) {
+	stopped := false
+	for {
+		select {
+		case <-stops:
+			stopped = true
+		default:
+		}
 		if info, err := os.Lstat(f.ctl(askedName)); err == nil && !info.ModTime().Equal(asked) {
 			asked, lastSign = info.ModTime(), time.Now()
 		}
@@ -81,6 +92,13 @@ func (f Folders) Hold() error {
 		if over.IsZero() {
 			over = silent
 		}
+		if stopped {
+			if f.afterTerm(started, over) {
+				return nil
+			}
+			time.Sleep(look)
+			continue
+		}
 		switch {
 		case !over.IsZero():
 			if exists(f.ctl(doneName)) || time.Since(over) >= ioAfter {
@@ -95,6 +113,29 @@ func (f Folders) Hold() error {
 		case runner.since.IsZero() && time.Since(start) >= ioTotal:
 			return nil
 		}
+		if waitTerm(stops) {
+			stopped = true
+		}
+	}
+}
+
+// afterTerm is whether io may end after it was told to stop.
+func (f Folders) afterTerm(started bool, over time.Time) bool {
+	if !started {
+		return true
+	}
+	return !over.IsZero() && (exists(f.ctl(doneName)) || time.Since(over) >= ioStop)
+}
+
+// waitTerm looks again at once when TERM arrives.
+func waitTerm(stops <-chan os.Signal) bool {
+	timer := time.NewTimer(look)
+	defer timer.Stop()
+	select {
+	case <-stops:
+		return true
+	case <-timer.C:
+		return false
 	}
 }
 

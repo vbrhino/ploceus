@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -68,6 +69,30 @@ func (h *held) holds(d time.Duration) {
 	case <-h.done:
 		h.t.Fatalf("io ended: %v", h.err)
 	case <-time.After(d):
+	}
+}
+
+// term sends TERM until Hold takes it. The guard keeps an early one from ending
+// the test process before Hold is ready for it.
+func term(t *testing.T, h *held, within time.Duration) time.Duration {
+	t.Helper()
+	guard := make(chan os.Signal, 1)
+	signal.Notify(guard, syscall.SIGTERM)
+	defer signal.Stop(guard)
+	began, deadline := time.Now(), time.Now().Add(within)
+	for {
+		select {
+		case <-h.done:
+			return time.Since(began)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("io goes on after TERM")
+		}
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -264,6 +289,55 @@ func TestIOEndsAfterTheRunWhenToldOrInTime(t *testing.T) {
 	hold(t, f).ends()
 	if waited := time.Since(began); waited < 300*time.Millisecond {
 		t.Errorf("ended after %v", waited)
+	}
+}
+
+// Catches: io that ends at TERM before the run has even started.
+func TestIOEndsAfterTermWithoutAManifest(t *testing.T) {
+	quick(t)
+	f, _ := folders1(t)
+	h := hold(t, f)
+	waited := term(t, h, 5*time.Second)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	if waited > time.Second {
+		t.Errorf("ended after %v", waited)
+	}
+}
+
+// Catches: io that waits ioAfter after TERM when nobody says done, rather than ioStop.
+func TestIOAfterTermEndsAtIOStopWithoutDone(t *testing.T) {
+	quick(t)
+	set(t, &ioStop, 2*time.Second)
+	set(t, &ioAfter, 30*time.Second)
+	f := ready(t)
+	h := hold(t, f)
+	run(t, f, how{}, "exit", "0").end(0, Ended)
+	waited := term(t, h, 20*time.Second)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	if waited < 500*time.Millisecond || waited > 15*time.Second {
+		t.Errorf("ended after %v, not after ioStop", waited)
+	}
+}
+
+// Catches: a run that ended before TERM held for the whole ioStop again.
+func TestIOAfterTermEndsAtOnceForARunThatEndedLongAgo(t *testing.T) {
+	quick(t)
+	set(t, &ioStop, time.Second)
+	set(t, &ioAfter, 30*time.Second)
+	f := ready(t)
+	h := hold(t, f)
+	run(t, f, how{}, "exit", "0").end(0, Ended)
+	time.Sleep(ioStop + 500*time.Millisecond)
+	waited := term(t, h, 5*time.Second)
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
+	if waited > 900*time.Millisecond {
+		t.Errorf("ended after %v, not at once", waited)
 	}
 }
 
