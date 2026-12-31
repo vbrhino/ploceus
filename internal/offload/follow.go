@@ -35,6 +35,8 @@ type following struct {
 	talk
 	w         io.Writer
 	say       func(string)
+	reports   string
+	fetching  []func(bool)
 	n         atomic.Int64 // bytes of the log that w took
 	down      time.Time    // since the first break of an outage, zero when the line answered or took bytes
 	short     time.Time    // since log ends with 0 and no byte while an end asks for more, zero else
@@ -45,8 +47,12 @@ type following struct {
 
 // Follow writes the log of a run to w until the runner wrote how it ended, or until the run is over without an end.
 // It gives that end, or nil and the state of the run as internal/runs names it. say gets what a person wants to know
-// meanwhile. Nothing here deletes anything.
-func Follow(ctx context.Context, k kube.Cluster, run Started, w io.Writer, say func(string)) (*End, string, error) {
+// meanwhile. With reports, they are fetched into that folder, which mustn't be there. Nothing in the cluster is deleted;
+// on this machine, the archive that was fetched is removed, and the folder that was made after a failure or when no file
+// matched.
+//
+// fetching is told when the fetching of reports begins and ends: the command has ended by then.
+func Follow(ctx context.Context, k kube.Cluster, run Started, w io.Writer, say func(string), reports string, fetching ...func(bool)) (*End, string, error) {
 	if w == nil {
 		w = io.Discard
 	}
@@ -55,7 +61,7 @@ func Follow(ctx context.Context, k kube.Cluster, run Started, w io.Writer, say f
 	}
 	// Steady: the Ctrl-C that ends ctx must not end the reads of the follow either; command has a group of its own.
 	k.Steady, k.Context, k.Limit = true, ctx, kube.RunLimit
-	f := &following{talk: talk{ctx: ctx, k: k, run: run}, w: w, say: say}
+	f := &following{talk: talk{ctx: ctx, k: k, run: run}, w: w, say: say, reports: reports, fetching: fetching}
 	return f.follow()
 }
 
@@ -106,10 +112,23 @@ func (f *following) follow() (*End, string, error) {
 			continue
 		}
 		f.short, f.shortWant = time.Time{}, 0
+		if f.reports != "" {
+			f.fetch(end)
+		}
 		f.doneOnce()
 		f.waitOver()
 		return end, "", nil
 	}
+}
+
+func (f *following) fetch(end *End) {
+	if end.Reports != nil {
+		for _, told := range f.fetching {
+			told(true)
+			defer told(false)
+		}
+	}
+	fetchReports(f.talk, end, f.reports, f.say)
 }
 
 func (f *following) sawByte() {

@@ -333,6 +333,66 @@ func (f Folders) End(w io.Writer) error {
 	return err
 }
 
+// refusedForGood is an answer of the pod that stays the same however often it is asked.
+type refusedForGood struct{ error }
+
+// AnswerReport does what kubectl exec asks with "reports --from" and gives the exit code of it: 3 before the end,
+// Refused when asking again changes nothing.
+func (f Folders) AnswerReport(from int64, w, errs io.Writer) int {
+	err := f.Report(from, w)
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, ErrNoEnd):
+		return 3
+	}
+	fmt.Fprintln(errs, kube.OneLine(err.Error(), whyLimit))
+	if errors.As(err, new(refusedForGood)) {
+		return Refused
+	}
+	return 1
+}
+
+// Report writes the archive of the reports of a run from byte from up to the
+// length that end.json says. It waits for nothing.
+func (f Folders) Report(from int64, w io.Writer) error {
+	if err := f.sign(); err != nil {
+		return err
+	}
+	if from < 0 {
+		return fmt.Errorf("the reports from byte %d", from)
+	}
+	out, err := os.OpenRoot(f.Out)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = out.Close() }()
+	_, end := readEnd(out)
+	if end == nil {
+		return ErrNoEnd
+	}
+	if end.Reports == nil {
+		return refusedForGood{errors.New("this run has no reports")}
+	}
+	if from > end.Reports.Size {
+		return refusedForGood{fmt.Errorf("the reports from byte %d, beyond their %d bytes", from, end.Reports.Size)}
+	}
+	info, err := lstat(out, reportsName)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return refusedForGood{errors.New("the archive of the reports is missing")}
+	case err == nil && !info.Mode().IsRegular():
+		return refusedForGood{fmt.Errorf("%q isn't a file", reportsName)}
+	}
+	file, err := openPlain(out, reportsName)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = io.Copy(w, io.NewSectionReader(file, from, end.Reports.Size-from))
+	return err
+}
+
 // Log writes the log from a byte and follows it until the run ended and all of
 // it is written, or the runner is gone.
 func (f Folders) Log(from int64, w io.Writer) error {

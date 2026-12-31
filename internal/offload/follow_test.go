@@ -27,17 +27,19 @@ type followPod struct {
 	t *testing.T
 	f Folders
 
-	mu    sync.Mutex
-	verbs []string
-	logs  int
-	ends  int
-	dones int
+	mu      sync.Mutex
+	verbs   []string
+	logs    int
+	ends    int
+	reports int
+	dones   int
 
-	logFn  func(e kubetest.Exec, from int64, n int) int
-	endFn  func(e kubetest.Exec, n int) int
-	doneFn func(e kubetest.Exec) int
-	before func(verb string, e kubetest.Exec)
-	after  func(verb string, code int) int
+	logFn    func(e kubetest.Exec, from int64, n int) int
+	endFn    func(e kubetest.Exec, n int) int
+	reportFn func(e kubetest.Exec, from int64) int
+	doneFn   func(e kubetest.Exec) int
+	before   func(verb string, e kubetest.Exec)
+	after    func(verb string, code int) int
 }
 
 func (p *followPod) answer(e kubetest.Exec) int {
@@ -82,6 +84,25 @@ func (p *followPod) answer(e kubetest.Exec) int {
 		} else {
 			code = p.doEnd(e)
 		}
+	case "reports":
+		if len(e.Args) != 5 || e.Args[3] != "--from" {
+			p.t.Errorf("reports asked as %q", e.Args)
+			return 1
+		}
+		from, err := strconv.ParseInt(e.Args[4], 10, 64)
+		if err != nil {
+			p.t.Errorf("reports from %q: %v", e.Args[4], err)
+			return 1
+		}
+		p.mu.Lock()
+		p.reports++
+		p.verbs = append(p.verbs, "reports "+e.Args[4])
+		p.mu.Unlock()
+		if p.reportFn != nil {
+			code = p.reportFn(e, from)
+		} else {
+			code = p.doReport(e, from)
+		}
 	case "done":
 		p.mu.Lock()
 		p.dones++
@@ -122,6 +143,14 @@ func (p *followPod) doEnd(e kubetest.Exec) int {
 	return 0
 }
 
+func (p *followPod) doReport(e kubetest.Exec, from int64) int {
+	if err := p.f.Report(from, e.Out); err != nil {
+		fmt.Fprintln(e.Err, err)
+		return 1
+	}
+	return 0
+}
+
 func (p *followPod) doDone(e kubetest.Exec) int {
 	if err := p.f.Done(); err != nil {
 		fmt.Fprintln(e.Err, err)
@@ -144,6 +173,8 @@ func (p *followPod) count(verb string) int {
 		return p.logs
 	case "end":
 		return p.ends
+	case "reports":
+		return p.reports
 	case "done":
 		return p.dones
 	}
@@ -182,7 +213,7 @@ func followWith(t *testing.T, ctx context.Context, run Started, w io.Writer, lin
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return Follow(ctx, env(), run, w, lines.say)
+	return Follow(ctx, env(), run, w, lines.say, "")
 }
 
 func putLog(t *testing.T, f Folders, text string) {
@@ -347,7 +378,7 @@ func TestAPodThatIsDeletedEndsWithItsState(t *testing.T) {
 	var out bytes.Buffer
 	var lines heard
 	c.OnExec(p.answer)
-	end, state, err := Follow(ctx, env(), run, &out, lines.say)
+	end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +469,7 @@ func TestAQuietLogIsAskedAgain(t *testing.T) {
 	var out bytes.Buffer
 	var lines heard
 	c.OnExec(p.answer)
-	end, state, err := Follow(ctx, env(), run, &out, lines.say)
+	end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +507,7 @@ func TestTheEndOfTheContextEndsKubectlAndDeletesNothing(t *testing.T) {
 	c.OnExec(p.answer)
 	finished := make(chan struct{})
 	go func() {
-		_, _, err = Follow(ctx, env(), run, &out, lines.say)
+		_, _, err = Follow(ctx, env(), run, &out, lines.say, "")
 		close(finished)
 	}()
 	select {
@@ -528,7 +559,7 @@ func TestALineThatStaysDownGivesUp(t *testing.T) {
 	var lines heard
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	end, state, err := Follow(ctx, env(), run, &out, lines.say)
+	end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
 	if err == nil || err.Error() != "the line stays down; run "+run.ID+" goes on" {
 		t.Fatalf("end %+v state %q err %v", end, state, err)
 	}
@@ -557,7 +588,7 @@ func TestAWriterThatFailsEndsTheFollow(t *testing.T) {
 	defer cancel()
 	var lines heard
 	c.OnExec(p.answer)
-	end, state, err := Follow(ctx, env(), run, failingWriter{want}, lines.say)
+	end, state, err := Follow(ctx, env(), run, failingWriter{want}, lines.say, "")
 	if !errors.Is(err, want) || end != nil || state != "" {
 		t.Fatalf("end %+v state %q err %v", end, state, err)
 	}
@@ -637,7 +668,7 @@ func TestADoneThatHangsEndsAtItsLimit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	c.OnExec(p.answer)
-	end, state, err := Follow(ctx, env(), run, &out, lines.say)
+	end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -711,7 +742,7 @@ func TestAPodBeingDeletedWithEveryExecFailingGivesUp(t *testing.T) {
 	var out bytes.Buffer
 	var lines heard
 	c.OnExec(p.answer)
-	end, state, err := Follow(ctx, env(), run, &out, lines.say)
+	end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
 	want := "the line stays down; run " + run.ID + " goes on"
 	if err == nil || err.Error() != want {
 		t.Fatalf("end %+v state %q err %v out %d said %v lines %q", end, state, err, out.Len(), p.said(), lines)
@@ -738,7 +769,7 @@ func TestAnEndThatAsksForMoreLogThanCameDoesNotSpin(t *testing.T) {
 	c.OnExec(p.answer)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	end, state, err := Follow(ctx, env(), run, &out, lines.say)
+	end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
 	if err == nil || !strings.Contains(err.Error(), run.ID) || !strings.Contains(err.Error(), "the log stops at 0 of 100 bytes") {
 		t.Fatalf("end %+v state %q err %v", end, state, err)
 	}
@@ -788,7 +819,7 @@ func TestAnEndThatAsksForMoreLogThanCameGivesUpBeforeHoldEnds(t *testing.T) {
 	c.OnExec(p.answer)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	end, state, err := Follow(ctx, env(), run, &out, lines.say)
+	end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
 	if err == nil || !strings.Contains(err.Error(), run.ID) || !strings.Contains(err.Error(), "incomplete") {
 		t.Fatalf("end %+v state %q err %v", end, state, err)
 	}
@@ -1154,7 +1185,7 @@ func TestAContextThatEndsDuringTheWaitStillGivesTheEnd(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		end, state, err := Follow(ctx, env(), run, &out, lines.say)
+		end, state, err := Follow(ctx, env(), run, &out, lines.say, "")
 		done <- result{end, state, err}
 	}()
 	select {

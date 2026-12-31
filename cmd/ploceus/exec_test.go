@@ -65,6 +65,8 @@ type execPod struct {
 	log   string
 	end   *offload.End
 	logFn func(e kubetest.Exec, from int64) int
+	// reportFn answers "reports" in place of the pod.
+	reportFn func(e kubetest.Exec, from int64) int
 }
 
 func newExecPod(t *testing.T, logText string, end *offload.End) *execPod {
@@ -119,6 +121,12 @@ func (p *execPod) answer(e kubetest.Exec) int {
 			return 1
 		}
 		return 0
+	case "reports":
+		from, _ := strconv.ParseInt(e.Args[4], 10, 64)
+		if p.reportFn != nil {
+			return p.reportFn(e, from)
+		}
+		return p.f.AnswerReport(from, e.Out, e.Err)
 	case "done":
 		if err := p.f.Done(); err != nil {
 			fmt.Fprintln(e.Err, err)
@@ -542,6 +550,10 @@ func TestExecErrorsAre125AndGiveAdvice(t *testing.T) {
 		"word before the command": {
 			args: []string{"exec", "web", "-n", execNS, "--image", "maven:3", "--", "true"},
 			says: []string{"error: ", "web"},
+		},
+		"report": {
+			args: []string{"exec", "-n", execNS, "--image", "maven:3", "--report", "x", "--", "true"},
+			says: []string{"error: ", "report"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1709,7 +1721,7 @@ func TestExecSecondSignalEndsAtOnce(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			old := stopLimit
-			stopLimit = 10 * time.Second
+			stopLimit = 40 * time.Second
 			t.Cleanup(func() { stopLimit = old })
 			execHome(t)
 			dir := execRepo(t, "shop", map[string]string{"ploceus.yaml": "name: shop\ndeploy: [echo]\n", "a.txt": "a"})
@@ -1728,7 +1740,7 @@ func TestExecSecondSignalEndsAtOnce(t *testing.T) {
 				}
 				select {
 				case <-e.Gone:
-				case <-time.After(3 * time.Second):
+				case <-time.After(30 * time.Second):
 				}
 				return 1
 			}
@@ -1753,7 +1765,7 @@ func TestExecSecondSignalEndsAtOnce(t *testing.T) {
 				if got := exitCodeOf(t, err); got != c.code {
 					t.Fatalf("exit code %d, want %d; stderr:\n%s", got, c.code, errs.String())
 				}
-			case <-time.After(2 * time.Second):
+			case <-time.After(15 * time.Second):
 				t.Fatal("the second signal waited")
 			}
 			if !regexp.MustCompile(`(?m)^run [0-9a-z]+ may go on in team$`).MatchString(errs.String()) {

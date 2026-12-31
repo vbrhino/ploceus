@@ -11,7 +11,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/people"
 )
 
-// Problem is an error that knows its status. Every other error is answered with 502.
+// Problem is an error that knows its status. reply gives the others theirs, 502 unless it knows better.
 type Problem struct {
 	Status int
 	Text   string
@@ -45,11 +45,14 @@ func reply(w http.ResponseWriter, v any, err error) {
 		status := http.StatusBadGateway
 		var p Problem
 		var gone kube.Deleting
+		var noPod kube.NoPod
 		switch {
 		case errors.As(err, &p):
 			status = p.Status
 		case errors.As(err, &gone):
 			status = http.StatusConflict
+		case errors.As(err, &noPod): // an answer of the cluster, not a failure to reach it: the page stops asking
+			status = http.StatusNotFound
 		}
 		http.Error(w, err.Error(), status)
 		return

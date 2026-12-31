@@ -17,7 +17,7 @@ From a tool for one developer to a platform that a whole organisation shares. No
 | **2. In the cluster** (partly) | One installation with one address, on any cluster | A small team that trusts each other |
 | **3. Login, teams and admins** (partly) | Everybody signs in, is approved, and can do only what the role allows | An organisation with several teams |
 | **4. Every day** (partly) | Fast, for a price that an admin sets; works from an IDE, syncs files, grows the cluster when needed | Developers who use it all day |
-| **5. Automation** | Environments for pull requests, tests and agents | CI, and coding agents anywhere |
+| **5. Automation** | Test reports on the page, and environments for agents | Developers, and coding agents anywhere |
 
 ## How it fits together
 
@@ -40,9 +40,10 @@ flowchart LR
   A --> K["4.2 Queue asks for a node"]
   J --> L["4.3 File sync"]
   B --> M["4.4 Wake on visit"]
-  R --> N["5.1 Pull requests"]
-  K --> N
-  N --> O["5.2 Tests"]
+  D --> U["4.7 Runs from the laptop"]
+  G --> U
+  K --> U
+  U --> O["5.2 Test report"]
   R --> P["5.3 Agents anywhere"]
   Q --> P
 ```
@@ -53,7 +54,7 @@ flowchart LR
 - **Agents come in two steps.** First an MCP server on the laptop, with the credentials of the developer (1.3). Later one in the cluster, with login and limits (5.3).
 - **Speed comes in two steps.** First stop the waiting that has no use, for free (1.4). Then buy more speed with memory, disk or CPU, where an admin finds it worth the price (4.5).
 - **4.1 and 4.2 only wait for 1.1.** They can go on next to stages 2 and 3.
-- **Stage 5 multiplies the load**, so it needs the queue (4.2) and the limits per team (3.2).
+- **Agents multiply the load**, so 5.3 needs the limits per team (3.2).
 
 ## The stages in steps
 
@@ -220,15 +221,14 @@ Off by default. The UI shows what each option costs and saves. When a node gets 
 
 | Step | What | Needs | Now |
 |:---|:---|:---|:---|
-| 4.7.1 | One command sends the working copy, also what isn't committed, and runs a build or its tests in an environment: the log as it goes, the exit code, and the reports back | 2.3.3, 3.2, 4.2 | ◐ `ploceus exec` sends the working copy and runs a command with the log as it goes and the exit code; no reports come back |
-| 4.7.2 | Follow and stop a run in the UI, in its environment; an agent starts and follows one through MCP | 4.7.1 | – |
+| 4.7.1 | One command sends the working copy, also what isn't committed, and runs a build or its tests in an environment: the log as it goes, the exit code, and the reports back | 2.3.3, 3.2, 4.2 | ✓ `ploceus exec` |
+| 4.7.2 | Follow and stop a run in the UI, in its environment; an agent starts and follows one through MCP | 4.7.1 | ◐ The page lists runs in their environment, follows the log and stops a run; an agent sees and stops one over MCP, and doesn't start one yet |
 
 ### 5. Automation
 
 | Step | What | Needs |
 |:---|:---|:---|
-| 5.1 · [#18](https://github.com/vbrhino/ploceus/issues/18) | An environment per pull request; code from a fork gets no secrets | 2.3, 3.2.5, 4.2 |
-| 5.2 · [#19](https://github.com/vbrhino/ploceus/issues/19) | Tests in an environment, with the report in the UI | 5.1, 4.7 |
+| 5.2 · [#19](https://github.com/vbrhino/ploceus/issues/19) | The test report of a run on the page | 4.7 |
 
 **5.3 Agents anywhere** · [#20](https://github.com/vbrhino/ploceus/issues/20)
 
@@ -253,3 +253,5 @@ Off by default. The UI shows what each option costs and saves. When a node gets 
 ## Not planned
 
 A browser IDE, a VPN or daemon on the laptop, a service mesh, a CI system, production deployments. Good tools exist for those.
+
+An environment per pull request: one for each that is open quickly costs a lot of infra. What does work: deploy the branch into an environment of your own, and run its tests with `ploceus exec`.

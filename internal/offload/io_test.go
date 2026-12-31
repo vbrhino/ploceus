@@ -574,3 +574,59 @@ func TestTheRunnerWritesItsEndOverWhatIsThere(t *testing.T) {
 		t.Errorf("%q %v", got.String(), err)
 	}
 }
+
+// Catches: reports that wait, ignore the end or its length, or follow what isn't a file.
+func TestReportsAreReadFromAByteUpToTheSizeOfTheEnd(t *testing.T) {
+	quick(t)
+	f, _ := folders1(t)
+	var got bytes.Buffer
+	if err := f.Report(0, &got); !errors.Is(err, ErrNoEnd) || got.Len() != 0 {
+		t.Fatalf("before an end: %d bytes, %v", got.Len(), err)
+	}
+	if _, err := os.Stat(f.ctl(askedName)); err != nil {
+		t.Error("no sign of life", err)
+	}
+	archive := []byte("0123456789")
+	write(t, f.Out, reportsName, archive, 0o644)
+	data, err := json.Marshal(End{Why: Ended, Reports: &Reports{Size: int64(len(archive)), Sum: "sum"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, f.Out, endName, data, 0o644)
+	got.Reset()
+	if err := f.Report(0, &got); err != nil || got.String() != string(archive) {
+		t.Errorf("whole: %q %v", got.String(), err)
+	}
+	var rest bytes.Buffer
+	if err := f.Report(4, &rest); err != nil || rest.String() != string(archive[4:]) {
+		t.Errorf("middle: %q %v", rest.String(), err)
+	}
+	if got.String()[:4]+rest.String() != string(archive) {
+		t.Error("the two parts don't give the whole")
+	}
+	var empty bytes.Buffer
+	if err := f.Report(int64(len(archive)), &empty); err != nil || empty.Len() != 0 {
+		t.Errorf("at the end: %q %v", empty.String(), err)
+	}
+	for _, from := range []int64{-1, int64(len(archive)) + 1} {
+		if err := f.Report(from, io.Discard); err == nil {
+			t.Errorf("from %d passed", from)
+		}
+	}
+	write(t, f.Out, endName, []byte(`{"why":"ended"}`), 0o644)
+	if err := f.Report(0, io.Discard); err == nil || !strings.Contains(err.Error(), "no reports") {
+		t.Errorf("without reports: %v", err)
+	}
+	f2, _ := folders1(t)
+	write(t, f2.Out, endName, data, 0o644)
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(other, archive, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(f2.Out, reportsName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f2.Report(0, io.Discard); err == nil {
+		t.Error("a link was followed")
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,23 @@ func TestTheJobOfARun(t *testing.T) {
 	}
 	if string(got)+"\n" != string(want) {
 		t.Errorf("the Job changed:\n%s", got)
+	}
+}
+
+// Catches: report patterns not given to the command before --, or not kept literal.
+func TestTheJobOfARunCarriesItsReports(t *testing.T) {
+	s, err := Settings{Repo: "Shop", Image: "golang:1", Dir: "api", Who: "ada",
+		Reports: []string{"**/*.xml", "out/$x/*.junit"}, Command: []string{"sh", "-c", "go test ./..."}}.checked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := jobOf(s, "exec-shop-abc123-1", "shop-abc123", "ploceus:1", "nonce")
+	pod := job["spec"].(object)["template"].(object)["spec"].(object)
+	run := pod["containers"].([]object)[0]
+	got := run["args"].([]string)
+	want := []string{"offload", "run", "--dir=api", "--timeout=1h0m0s", "--report=**/*.xml", "--report=out/$$x/*.junit", "--", "sh", "-c", "go test ./..."}
+	if !slices.Equal(got, want) {
+		t.Errorf("args = %v, want %v", got, want)
 	}
 }
 

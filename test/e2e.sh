@@ -33,7 +33,7 @@ rights leaving    13 turn
 server giving     3  turn
 server machine    7  beside
 jobs   jobs       49 turn
-jobs   exec       13 beside
+jobs   exec       16 beside
 jobs   openid      5 alone
 jobs   switching   6 alone
 apps   room        7 alone
@@ -1007,6 +1007,29 @@ exec_() {
   run_one -- seq 1 200000
   rc=$?
   is "the log of a long run comes whole" "$rc $(wc -l < "$out" | tr -d ' ') $(tail -n 1 "$out")" "0 200000 200000"
+  (cd "$at" && exec "$pl" exec -n "$ns" --image busybox:1.37 --memory 128Mi --cpu 500m -- sleep 601) > "$out" 2> "$err" &
+  bg=$!
+  local id job
+  for _ in $(seq 90); do
+    id=$(timeout 60 "$P" exec list -n "$ns" | awk '/ running .*sleep 601/ {print $1; exit}')
+    [ -n "$id" ] && break
+    sleep 1
+  done
+  job=$(kubectl -n "$ns" get jobs -l ploceus.dev/run -o json | jq -r --arg id "${id:-none}" '.items[]|select(.metadata.uid|startswith($id))|.metadata.name')
+  timeout 60 "$P" exec stop "$id" -n "$ns" >/dev/null
+  wait "$bg"
+  until_is "exec list names a run that runs, and exec stop ends it: its pod is gone and its Job is over" \
+    "echo \"\${#id} \$(kubectl -n $ns get pods -l job-name=$job -o name | wc -l | tr -d ' ') \$(kubectl -n $ns get job $job -o jsonpath='{.status.active}')\"" "8 0 " 90
+  local to=$d-reports log
+  run_one --report '**/surefire-reports' --out "$to" -- sh -c 'mkdir -p sub/target/surefire-reports && echo from-the-pod > sub/target/surefire-reports/TEST-a.xml; echo built; exit 3'
+  rc=$?
+  log=$(sed -n 's/^log: //p' "$err")
+  is "the reports come back with the exit code of the command, and its folder has the log" \
+    "$rc $(cat "$to/sub/target/surefire-reports/TEST-a.xml") $(cat "$log")" "3 from-the-pod built"
+  run_one --report '**/surefire-reports' --out "$to" -- echo again
+  rc=$?
+  is "a folder of --out that is there is refused, and nothing in it changes" \
+    "$rc $(find "$to" -type f | wc -l | tr -d ' ') $(cat "$to/sub/target/surefire-reports/TEST-a.xml")" "125 1 from-the-pod"
   kubectl -n "$ns" create deployment web --image=registry.k8s.io/pause:3.10 >/dev/null
   kubectl -n "$ns" rollout status deploy/web --timeout=90s >/dev/null || bad "web of $ns runs"
   timeout 60 "$P" sleep -n "$ns" >/dev/null

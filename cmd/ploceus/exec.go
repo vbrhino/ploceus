@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -30,6 +31,8 @@ type execOptions struct {
 	Timeout time.Duration
 	Given   map[string]bool
 	Include []string
+	Reports []string
+	Out     string
 	Wake    bool
 	Command []string
 
@@ -173,6 +176,10 @@ func execCommand(ctx context.Context, out, errs io.Writer, o execOptions) error 
 	if cfg.Image == "" {
 		return fail(errors.New("name the image that the command runs in: --image maven:3-eclipse-temurin-21, or exec.image in ploceus.yaml"))
 	}
+	reportsTo, err := outFolder(cfg.Reports, o)
+	if err != nil {
+		return fail(err)
+	}
 	k, err := kube.Developer(o.NS)
 	if err != nil {
 		return fail(err)
@@ -202,6 +209,7 @@ func execCommand(ctx context.Context, out, errs io.Writer, o execOptions) error 
 		CPU:     cfg.CPU,
 		Timeout: cfg.Timeout,
 		Who:     userName(),
+		Reports: cfg.Reports,
 	}
 	first, code, stop, err := beforeLaunch(ctx, k, errs, o)
 	if stop {
@@ -251,7 +259,11 @@ func execCommand(ctx context.Context, out, errs io.Writer, o execOptions) error 
 		return fail(startAgain(err))
 	}
 	fmt.Fprintf(errs, "run %s in %s\n", run.ID, o.NS)
-	return followRun(ctx, k, run, s, out, errs, say, first, o.signals, o.NS)
+	folder := newRunFolder(o.NS, run.ID, say)
+	defer folder.close()
+	err = followRun(ctx, k, run, s, folder.alongside(out), errs, say, first, o.signals, o.NS, folder.reports(cfg.Reports, reportsTo))
+	folder.sayLog(errs)
+	return err
 }
 
 // beforeLaunch checks whether the environment sleeps and wakes it when asked, listening for signals meanwhile.
@@ -403,12 +415,15 @@ func (s *runStop) clear() {
 
 // followRun follows a started run and handles the signals that ask it to stop.
 func followRun(ctx context.Context, k kube.Cluster, run offload.Started, s offload.Settings, out, errs io.Writer,
-	say func(string), first *stoppedBy, signals <-chan os.Signal, ns string) error {
+	say func(string), first *stoppedBy, signals <-chan os.Signal, ns, reports string) error {
 	followCtx, cancelFollow := context.WithCancel(ctx)
 	defer cancelFollow()
 	followDone := make(chan followResult, 1)
+	var fetching atomic.Bool // the command has ended and its reports come
+	leaving := false
+	late := false // the limit passed where it mustn't cut the follow, so a stop isn't waited for after it
 	go func() {
-		end, state, err := offload.Follow(followCtx, k, run, out, say)
+		end, state, err := offload.Follow(followCtx, k, run, out, say, reports, fetching.Store)
 		followDone <- followResult{end, state, err}
 	}()
 	st := &runStop{k: k, run: run, ns: ns, errs: errs}
@@ -430,7 +445,7 @@ func followRun(ctx context.Context, k kube.Cluster, run offload.Started, s offlo
 				}
 			}
 		followEnded:
-			if st.started && !st.returned {
+			if st.started && !st.returned && !late {
 				for !st.returned {
 					select {
 					case sr := <-st.done:
@@ -454,6 +469,16 @@ func followRun(ctx context.Context, k kube.Cluster, run offload.Started, s offlo
 			if !stopSignal(sg) {
 				continue
 			}
+			if fetching.Load() {
+				// Nothing is left to stop, so a signal is about the reports alone.
+				if !st.started && !leaving {
+					leaving = true
+					fmt.Fprintf(errs, "run %s has ended; once more leaves its reports\n", run.ID)
+					continue
+				}
+				cancelFollow()
+				return finishFollow(<-followDone, st, s, errs, run, ctx)
+			}
 			if !st.started {
 				st.begin(stoppedBy{code: signalCode(sg)})
 				continue
@@ -465,6 +490,11 @@ func followRun(ctx context.Context, k kube.Cluster, run offload.Started, s offlo
 		case sr := <-st.done:
 			st.handle(sr)
 		case <-st.timerC:
+			// The limit is for a command that stops: one that has ended takes what its log and reports take.
+			if st.ended || fetching.Load() {
+				st.timerC, late = nil, true
+				continue
+			}
 			if !st.returned {
 				st.sayMayGoOn()
 			}
@@ -529,6 +559,12 @@ func mergeExec(file deploy.Exec, o execOptions) (deploy.Exec, error) {
 			return cfg, fmt.Errorf("--timeout: %w", err)
 		}
 		cfg.Timeout = o.Timeout
+	}
+	if o.Given["report"] {
+		if err := runs.Reports(o.Reports); err != nil {
+			return cfg, fmt.Errorf("--report: %w", err)
+		}
+		cfg.Reports = o.Reports
 	}
 	return cfg, nil
 }

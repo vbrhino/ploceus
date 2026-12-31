@@ -106,8 +106,11 @@ func cluster(t *testing.T) (calls func() string) {
 		"all": `{"items":[` + workloads + `,
  {"kind":"Pod","metadata":{"name":"shop-a-1","labels":{"pod-template-hash":"a"},"ownerReferences":[{"kind":"ReplicaSet","name":"shop-a"}]},"status":{"containerStatuses":[{"name":"c","state":{"terminated":{"exitCode":1}}}]}},
  {"kind":"ConfigMap","metadata":{"name":"ploceus-repos"},"data":{"shop":` + mustJSON(`{"commit":"c1","ref":`+h+`,"resources":["deployment.apps/shop"]}`) + `}}]}`,
-		"workloads":  `{"items":[` + workloads + `]}`,
-		"jobs":       `{"items":[{"kind":"Job","metadata":{"name":"seed"}}]}`,
+		"workloads": `{"items":[` + workloads + `]}`,
+		"jobs": `{"items":[{"kind":"Job","metadata":{"name":"seed"}},
+ {"kind":"Job","metadata":{"name":"run-1","uid":"abcd1234-0001","labels":{"ploceus.dev/run":"shop"}}},
+ {"kind":"Job","metadata":{"name":"run-2","uid":"abcd1234-0002","labels":{"ploceus.dev/run":"shop"}}},
+ {"kind":"Job","metadata":{"name":"run-3","uid":"beef5678-0001","labels":{"ploceus.dev/run":"shop"}},"spec":{"suspend":true}}]}`,
 		"events":     `{"items":[{"type":"Warning","reason":"Failed","message":` + h + `,"involvedObject":{"kind":"Pod","name":` + mustJSON("shop-"+hostile) + `},"eventTime":"2026-01-01T00:00:00Z"}]}`,
 		"logs":       awkward + "\n",
 		"namespaces": `{"items":[{"metadata":{"name":"alpha","labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice"}}}]}`,
@@ -134,6 +137,7 @@ case "$*" in
   *"get -o json deployments,statefulsets,jobs"*) cat all;;
   *"get -o json deployments,statefulsets"*) cat workloads;;
   *"get -o json jobs"*) cat jobs;;
+  *"get -o json pods") cat empty;;
   *" logs deployment/gone "*) echo 'Error from server (NotFound): deployments.apps "gone" not found' >&2; exit 1;;
   *" logs once-a-1 "*--previous*) echo "previous terminated container not found" >&2; exit 1;;
   *" logs ended-a-1 "*--previous*|*" logs lost-a-1 "*) printf 'unable to retrieve container logs for containerd://0a1b';;
@@ -318,7 +322,8 @@ func examples() map[string][]string {
 		"explain":              {`{"namespace":"alpha"}`, `{"namespace":"alpha","workload":"shop"}`},
 		"events":               {`{"namespace":"alpha"}`, `{"namespace":"alpha","workload":"none"}`}, "logs": {`{"namespace":"alpha","workload":"shop","lines":5}`},
 		"restart": {`{"namespace":"alpha","workload":"shop"}`}, "wake": {`{"namespace":"alpha"}`}, "sleep": {`{"namespace":"alpha"}`},
-		"deploy": {`{"dir":"` + home + `/shop","namespace":"alpha"}`},
+		"deploy":    {`{"dir":"` + home + `/shop","namespace":"alpha"}`},
+		"exec_stop": {`{"namespace":"alpha","run":"beef5678"}`},
 	}
 }
 
@@ -490,6 +495,7 @@ func TestEveryToolSaysWhatItChanges(t *testing.T) {
 		"catalog": read, "check": read, "environments": read, "status": read, "compare_environments": read, "explain": read, "events": read, "logs": read,
 		"follow": read, "cancel": change(true, true),
 		"wake": change(false, true), "deploy": change(true, false), "restart": change(true, false), "sleep": change(true, true),
+		"exec_stop": change(true, true),
 	}
 	got := map[string]map[string]bool{}
 	for _, l := range c.read().Result.Tools {
@@ -637,6 +643,11 @@ func TestAFailureSaysWhatToDo(t *testing.T) {
 	says("logs", `{"namespace":"alpha","workload":"api"}`, `{"error":"api sleeps; wake starts it"}`)
 	// Nor does it end in a tool without a name where none helps.
 	says("logs", `{"namespace":"alpha","workload":"seed"}`, `deploy its repository again"}`)
+	// Two runs with one id name both Jobs, in our own words and not marked as text from outside.
+	says("logs", `{"namespace":"alpha","workload":"abcd1234"}`, "more than one run has the id abcd1234: give logs the name of one of these Jobs: run-1, run-2")
+	if r := c.call("logs", `{"namespace":"alpha","workload":"abcd1234"}`); strings.Contains(r.Result.Content[0].Text, `"outside_text"`) {
+		t.Errorf("the error of two runs is marked as outside text: %s", r.Result.Content[0].Text)
+	}
 	says("status", `{"namespace":"gamma"}`, "environments lists")
 	says("sleep", `{"namespace":"gamma"}`, "environments lists")
 	says("restart", `{"namespace":"alpha","workload":"none"}`, "status lists them")
@@ -966,15 +977,19 @@ func TestEveryListSaysHowManyItLeavesOut(t *testing.T) {
 	for n := 1; n <= maxItems+7; n++ {
 		problems = append(problems, fmt.Sprintf("%d: x", n))
 	}
-	put(t, "all", `{"items":[`+strings.Join(workloads, ",")+`,
+	var going []string
+	for n := range maxItems + 7 {
+		going = append(going, fmt.Sprintf(`{"kind":"Job","metadata":{"name":"r%02d","uid":"%08d","labels":{"ploceus.dev/run":"shop"}}}`, n, n))
+	}
+	put(t, "all", `{"items":[`+strings.Join(workloads, ",")+`,`+strings.Join(going, ",")+`,
 		{"kind":"ConfigMap","metadata":{"name":"ploceus-repos"},"data":{`+strings.Join(repos, ",")+`}}]}`)
 	put(t, "namespaces", `{"items":[`+strings.Join(namespaces, ",")+`]}`)
 	// What is wrong with a ploceus.yaml comes sorted, so no file can be right in its first 50 problems and wrong only
 	// after them: 57 of them stay 57 reasons not to deploy, and 50 of them come in the answer.
 	put(t, "many/ploceus.yaml", "name: many\ndeploy: [echo]\n"+strings.Join(problems, "\n")+"\n")
 
-	if a := data[statusAnswer](c, "status", `{"namespace":"alpha"}`); len(a.Workloads) != maxItems || len(a.Repositories) != maxItems || a.More != 14 {
-		t.Errorf("status: %d workloads, %d repositories, %d more", len(a.Workloads), len(a.Repositories), a.More)
+	if a := data[statusAnswer](c, "status", `{"namespace":"alpha"}`); len(a.Workloads) != maxItems || len(a.Repositories) != maxItems || len(a.Runs) != maxItems || a.More != 21 {
+		t.Errorf("status: %d workloads, %d repositories, %d runs, %d more", len(a.Workloads), len(a.Repositories), len(a.Runs), a.More)
 	} else if got := a.Workloads[0].Name + " " + a.Workloads[maxItems-1].Name + " " + a.Repositories[0].Name + " " + a.Repositories[maxItems-1].Name; got != "w00 w49 w00 w49" {
 		t.Errorf("status kept %s", got)
 	}

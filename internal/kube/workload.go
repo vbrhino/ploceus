@@ -34,6 +34,8 @@ const (
 	// RunContainer is the container of a run's pod that runs the command. Another one goes on after it, so the pod
 	// outlives the command.
 	RunContainer = "run"
+
+	RunIDLength = 8
 )
 
 func (w Workload) ReplacedBy() string { return w.Metadata.Annotations[ReplacedKey] }
@@ -201,7 +203,8 @@ func (s JobStatus) Over() bool {
 	})
 }
 
-// Logs gives the last lines of every pod of a deployment, statefulset or job; of a run, those of its command alone.
+// Logs gives the last lines of every pod of a deployment, statefulset or job; of a run, by the name of its Job or its
+// id, those of its command alone.
 func (k Cluster) Logs(name string, lines int) (string, error) {
 	if !NamePattern.MatchString(name) {
 		return "", errors.New("logs needs a workload name")
@@ -215,16 +218,37 @@ func (k Cluster) Logs(name string, lines int) (string, error) {
 			}
 		}
 	}
-	var job struct {
-		Metadata struct{ Labels map[string]string }
-		Spec     struct{ Suspend bool }
-		Status   JobStatus
+	type jobInfo struct {
+		Metadata struct {
+			Name, UID string
+			Labels    map[string]string
+		}
+		Spec   struct{ Suspend bool }
+		Status JobStatus
 	}
+	var job jobInfo
 	run := false
 	if text, err := k.Run(nil, "get", "job", name, "-o", "json"); err == nil {
 		kind, found = "job", &Workload{Kind: "Job"}
 		if json.Unmarshal([]byte(text), &job) == nil {
 			_, run = job.Metadata.Labels[RunLabel]
+		}
+	} else if found == nil && isRunID(name) {
+		var jobs struct{ Items []jobInfo }
+		if err := k.Get(&jobs, "jobs", "-l", RunLabel); err != nil {
+			return "", err
+		}
+		var names []string
+		for _, j := range jobs.Items {
+			if strings.HasPrefix(j.Metadata.UID, name) {
+				job, names = j, append(names, j.Metadata.Name)
+			}
+		}
+		if len(names) > 1 {
+			return "", NoPod{Why: fmt.Sprintf("more than one run has the id %s: give logs the name of one of these Jobs: %s", name, strings.Join(names, ", "))}
+		}
+		if len(names) == 1 {
+			kind, found, run, name = "job", &Workload{Kind: "Job"}, true, names[0]
 		}
 	}
 	containers := []string{"--all-containers", "--all-pods", "--prefix"}
@@ -246,6 +270,18 @@ func (k Cluster) Logs(name string, lines int) (string, error) {
 		return "", k.noPod(name, *found)
 	}
 	return out, err
+}
+
+func isRunID(name string) bool {
+	if len(name) != RunIDLength {
+		return false
+	}
+	for _, c := range name {
+		if !strings.ContainsRune("0123456789abcdef", c) {
+			return false
+		}
+	}
+	return true
 }
 
 // NoPod says in our own words why there is no pod to read logs of. Where a command of Ploceus helps, Tool names it: a

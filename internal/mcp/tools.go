@@ -72,7 +72,8 @@ type statusAnswer struct {
 	Infra        infra      `json:"infra"`
 	Repositories []deployed `json:"repositories"`
 	Workloads    []workload `json:"workloads"`
-	More         int        `json:"more" doc:"entries of the two lists left out; ploceus status shows all but the jobs that aren't runs, kubectl get jobs -n <namespace> shows those, with KUBECONFIG set to the file of ploceus env create or the one ploceus login prints"`
+	Runs         []runEntry `json:"runs" doc:"builds and tests run there, newest first, with at most five of those that ended"`
+	More         int        `json:"more" doc:"entries of the three lists left out; ploceus status shows all but the jobs that aren't runs, kubectl get jobs -n <namespace> shows those, with KUBECONFIG set to the file of ploceus env create or the one ploceus login prints"`
 }
 
 type infra struct {
@@ -119,7 +120,7 @@ type event struct {
 
 type inLogs struct {
 	Namespace string `json:"namespace"`
-	Workload  string `json:"workload"`
+	Workload  string `json:"workload" doc:"name of a workload, or the id of a run"`
 	Lines     int    `json:"lines,omitempty" doc:"per container; default 100, at most 500"`
 }
 
@@ -156,16 +157,17 @@ func (s *server) allTools() []tool {
 		define("catalog", "Repositories that can be deployed, and where their checkout is", reads, catalog),
 		define("check", "Is the ploceus.yaml of a checkout valid?", reads, check),
 		define("environments", "All environments. Only a person can create or delete one", reads, environments),
-		define("status", "What runs in an environment, at which address, and from which commit", reads, status),
+		define("status", "What runs in an environment, at which address, and from which commit; and the builds and tests that run or ran there", reads, status),
 		define("compare_environments", "What differs between two environments: commits, infra, workloads and which variables, never their values", reads, compareEnvironments),
 		define("explain", "Why something in an environment doesn't run: the causes in order, with what to do and the telling log lines. Ask this first when a deploy fails", reads, explained),
 		define("events", "What Kubernetes reports about an environment, newest first", reads, events),
-		define("logs", "Last log lines of a workload, of all its pods", reads, logs),
+		define("logs", "Last log lines of a workload, of all its pods; of a run by its id, of its command alone", reads, logs),
 		define("deploy", "Build a checkout and roll it out. Answers at once with an id; use follow. Runs the commands in its ploceus.yaml on this machine", renewed, s.deploy),
 		defineWaiting("follow", "Wait for a deploy: answers when it ends, or after wait seconds with the new output", reads, s.follow),
 		define("cancel", "End a deploy after the step it is in. What it already applied stays", stops, s.cancel),
 		define("restart", "Restart a workload. This counts as use: idle time starts again and an announced deletion is called off", renewed, restart),
 		define("wake", "Queue what sleeps in an environment to start; status shows the progress. This counts as use: idle time starts again and an announced deletion is called off", adds, wakeUp),
+		define("exec_stop", "Stop a build or test that runs in an environment, by its id from status. What it wrote stays in logs while its pod is there", stops, execStop),
 		define("sleep", "Stop everything in an environment. Volumes stay; wake brings it back. Builds and tests that run there go on; runs says how many", stops, sleep),
 	}
 }
@@ -250,7 +252,7 @@ func status(in inEnvironment) (statusAnswer, error) {
 	if err != nil {
 		return statusAnswer{}, err
 	}
-	a := statusAnswer{Infra: infra{e.Infra.Version, orEmpty(e.Infra.Components), orEmpty(e.Infra.Shared)}, Repositories: []deployed{}, Workloads: []workload{}}
+	a := statusAnswer{Infra: infra{e.Infra.Version, orEmpty(e.Infra.Components), orEmpty(e.Infra.Shared)}, Repositories: []deployed{}, Workloads: []workload{}, Runs: runEntries(e.Runs)}
 	for name, r := range e.Repos {
 		a.Repositories = append(a.Repositories, deployed{name, short(r.Ref), r.Commit, r.At})
 	}
@@ -265,7 +267,8 @@ func status(in inEnvironment) (statusAnswer, error) {
 	// workloads in name order.
 	repos, moreRepos := first(a.Repositories)
 	works, moreWorks := first(a.Workloads)
-	a.Repositories, a.Workloads, a.More = repos, works, moreRepos+moreWorks
+	ran, moreRan := first(a.Runs)
+	a.Repositories, a.Workloads, a.Runs, a.More = repos, works, ran, moreRepos+moreWorks+moreRan
 	return a, nil
 }
 

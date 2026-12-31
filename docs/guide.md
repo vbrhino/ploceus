@@ -231,6 +231,7 @@ exec:
   memory: 4Gi     # request and limit
   cpu: "2"
   timeout: 1h     # at most 6h
+  reports: ["**/target/surefire-reports"]   # files that come back
 infra:
   needs: [postgres, redis]     # components of the infra chart
   version: ~1.4                # optional; without it the latest release
@@ -245,7 +246,8 @@ deploy:
 
 The `exec` section holds the settings of builds and tests in the cluster; a flag of `ploceus exec` replaces a
 setting. An empty `image` is refused; an empty `memory` or `cpu` is left out, as is `timeout:` with nothing after it,
-while `timeout: ""` is refused. A server of an older version refuses a `ploceus.yaml` with it, so upgrade the server
+while `timeout: ""` is refused. `reports` is a list of patterns of the files that come back from a run, relative to the
+root of the repository; `ploceus check` names a wrong one, and `--report` replaces the whole list. A server of an older version refuses a `ploceus.yaml` with it, so upgrade the server
 first.
 
 `ploceus check <dir>...` reads the `ploceus.yaml` of every folder it is given and says what stands in the way of a deploy, each time naming the place that is wrong: something of another type than what goes at a place of the file, such as `build: hello`, `infra takes a map with needs` or `infra.version takes text`; a key it doesn't know, such as `infra.extra is not supported` or `deploy command 1: nmae is not supported`; a command that is no text, named by its number, such as `deploy command 2 takes text or a map with command`; a name that says more than a name; a build argument that tells the builder what to do; a section it doesn't know; a file with no deploy section. Given no folder it prints nothing and says to name one. `build`, `dev`, a key of a build or a build argument with nothing behind it is left out: `build:` alone is no problem. A command is text too: `yes` or a number is refused. `name` is taken as written. Elsewhere, where text goes, an unquoted number or `yes` is what YAML makes of it: `1.20` becomes `1.2`, `yes` becomes `true` and a long number can come out with an exponent. Put quotes around it to keep it as written.
@@ -496,7 +498,7 @@ Leave out the command and name a file:
 ploceus exec -n demo --image maven:3-eclipse-temurin-21 -- mvn verify
 ```
 
-`-n <environment>` names the environment; it can be left out only when the folder of the credentials has a file of `ploceus env create`: then the command uses the one remembered for the folder or the only one there is, from those files. `exec` sends the working copy of the repository to a pod of that environment, runs the command in the image where you stand in the repository, prints its log as it goes and ends with its exit code. Put `image`, `memory`, `cpu` and `timeout` under `exec:` in `ploceus.yaml` instead of the flags; [Describe a repository](#describe-a-repository) shows the section.
+`-n <environment>` names the environment; it can be left out only when the folder of the credentials has a file of `ploceus env create`: then the command uses the one remembered for the folder or the only one there is, from those files. `exec` sends the working copy of the repository to a pod of that environment, runs the command in the image where you stand in the repository, prints its log as it goes and ends with its exit code. With `--report` it brings files back too. Put `image`, `memory`, `cpu`, `timeout` and `reports` under `exec:` in `ploceus.yaml` instead of the flags; [Describe a repository](#describe-a-repository) shows the section.
 
 **What goes along.** What git tracks and what is new and not ignored, as it is on disk now, including initialised submodules up to 10 deep. `.git` never goes, and neither does a new file whose name looks like a secret; a tracked and committed file goes, whatever its name. `--include <path>` (relative to where you stand) sends one file that stays behind only because it looks like a secret; a path that git ignores, a folder or another reason is an error. Links that leave the repository, other repositories, special files and uninitialised submodules stay behind. The limits are 20,000 entries (files and links), 200 MiB of file content and 20,000 folders, with paths of at most 4096 bytes and 50 folders deep. The names in `not sent:` are printed before the run is made, and again if something changes while it is sent, at most 20 and then how many more each time.
 
@@ -510,13 +512,26 @@ ploceus exec -n demo --image maven:3-eclipse-temurin-21 -- mvn verify
 | 130, 143 | the run was stopped by `SIGINT` (Ctrl-C) or `SIGTERM` |
 | 137 | the command was killed, often for lack of memory (`OOMKilled`) |
 
-When the command runs, the first Ctrl-C asks to stop the run: Ploceus stops its pod, keeps printing what it writes and ends with 130 (143 for `SIGTERM`) if it was still running, or ends after at most 40 seconds, saying `run <id> may go on` if the stop hasn't returned. A second Ctrl-C ends at once with the same code, says `run <id> may go on in <ns>`, and leaves the run. Before the command has all the source, a signal cancels the start and takes its Job away, or names a Job that may be left. Once the source is there and the command runs, closing the terminal or the laptop leaves the run going in the cluster until its time limit.
+When the command runs, the first Ctrl-C asks to stop the run: Ploceus stops its pod, keeps printing what it writes and ends with 130 (143 for `SIGTERM`) if it was still running, or ends after at most 40 seconds, saying `run <id> may go on` if the stop hasn't returned. A second Ctrl-C ends at once with the same code, says `run <id> may go on in <ns>`, and leaves the run. Before the command has all the source, a signal cancels the start and takes its Job away, or names a Job that may be left. Once the source is there and the command runs, closing the terminal or the laptop leaves the run going in the cluster until its time limit. `ploceus exec list [-n <ns>]` lists the runs of the environment, with their ids and how they stand.
+`ploceus exec stop <id> [-n <ns>]` ends a run left running in this way; the flags of a run are refused with `list` or `stop`.
+
+**What comes back.** The log goes to stdout and is kept on this machine, byte for byte, in the folder of the run: `.state/runs/<environment>/<id>/log`, beside the program, or under `PLOCEUS_HOME`. A run ends its stderr with `log: <path>`. A log that can't be written is said once and stops nothing.
+
+`--report <pattern>`, more than once, or `exec.reports`, also brings files back, such as test reports. A pattern is relative to the root of the repository, wherever you stand; `*` and `?` stay within one folder, `**` stands for any number of folders, and a folder that matches comes whole. The flag replaces the whole list of the setting.
+
+```bash
+ploceus exec -n demo --report '**/target/surefire-reports' -- mvn verify
+```
+
+After the command ended, also with a failure or at its time limit, the files come to `reports/` in the folder of the run, or with `--out <folder>` to that folder. `--out` takes a pattern, its folder may not be there yet and its parent must: both are looked at before anything is asked of the cluster. At most 100 MiB and 10,000 regular files come back, and what is left out is counted in the line `reports: ...`. A run that is stopped brings no reports. While the reports come, the command has ended: the first Ctrl-C says so and they go on coming, a second one leaves them, and the exit code stays that of the command. The cluster needs a Ploceus that can bring them back.
+
+Of the runs of an environment the folders of five stay: a new run removes the older ones, except one that another `ploceus exec` still writes in, and one that holds something else than `log` and `reports`. A folder of `--out` is yours and is never removed.
 
 **The run.** Each environment has one run at a time per repository, and at most three in all. It has 1 hour unless `--timeout` or `exec.timeout` says otherwise, up to 6 hours. `--memory` (4Gi by default) is both its request and its limit, and `--cpu` (2 by default) is its CPU limit, requested as 100m or less. The Job is made suspended and waits in the queue of the waker like every workload. `exec` does not wake a sleeping environment: the command runs, but its services don't answer. `--wake` wakes the environment first and waits for it. The command gets the variables that the settings name under `environments.variables`.
 
-**What isn't there.** Ploceus gives the pod no Docker daemon or socket, so Docker and Testcontainers aren't there; use the services of the environment. `.git` is not sent. The work folder is empty for every run, nothing is kept between two runs, and no files come back: only the log and the exit code.
+**What isn't there.** Ploceus gives the pod no Docker daemon or socket, so Docker and Testcontainers aren't there; use the services of the environment. `.git` is not sent. The work folder is empty for every run, and nothing is kept in the cluster between two runs.
 
-**Where it shows.** `ploceus status -n <ns>` lists runs under `Runs`, newest first, with all that go on and at most five that ended: id, state and exit code or why it waits, time, command and who started it. The page does not show runs, though the environment API returns them in `runs`. `ploceus restart` refuses a run with `a run can't be restarted`. `kubectl -n <ns> get jobs -l ploceus.dev/run` names the Jobs of the runs; `ploceus logs <job name> -n <ns>` shows the log of the command of a run, not the containers of Ploceus, while its pod is there.
+**Where it shows.** `ploceus status -n <ns>` lists runs under `Runs`, newest first, with all that go on and at most five that ended: id, state and exit code or why it waits, time, command and who started it. The page lists runs under `Runs` in their environment too, with the command, its duration and its state. A run opens with its log, which follows it while it goes on and is read once more after it ends, with its id, repository, who started it (not checked), start, time taken, and why it waits. Whoever may change the environment can stop a run that waits or runs, also in a closed environment; the page asks first and says that what the run wrote stays in the log as long as its pod is there. The page starts no run. `ploceus restart` refuses a run with `a run can't be restarted`. `kubectl -n <ns> get jobs -l ploceus.dev/run` names the Jobs of the runs; `ploceus logs -n <ns> <id>` shows the log of the command of a run, not the containers of Ploceus, while its pod is there.
 
 ## Open the server for a team
 
@@ -1731,24 +1746,25 @@ Most other agents take a configuration like this, with the full path of the prog
 | `catalog`, `check` | which repositories there are, where their checkout is, and whether its `ploceus.yaml` is valid |
 | `compare_environments` | what differs between two environments, as `ploceus compare` says it |
 | `explain` | why something doesn't run: the causes in order, what to do, and the telling log lines, in one answer of at most 12 KB; `ploceus explain` says the same on the command line |
-| `environments`, `status`, `events`, `logs` | what exists, what runs at which address, and what Kubernetes and the services say about it |
+| `environments`, `status`, `events`, `logs` | what exists, what runs at which address, and what Kubernetes and the services say about it; `status` has the builds and tests run there in `runs` |
+| `exec_stop` | stops a build or test that runs in an environment, by its id from `status`; what it wrote stays in `logs` while its pod is there |
 | `deploy` | the files of a checkout as they are now, or a branch or commit with `ref`; `HEAD` is the last commit |
 | `follow`, `cancel` | `deploy` answers at once with an id; `follow` gives what is new and how it ended, `cancel` stops it after the step it is in |
 | `restart`, `wake`, `sleep` | what the commands do; `sleep` says in `runs` how many builds and tests go on there, left out when they can't be read |
 
 - A list of `status`, `environments` or `check` holds at most 50 entries, and `more` says how many are left out. `ploceus status`, `ploceus env list` and `ploceus check` show the rest.
-- `ploceus status` shows what was run in the environment under `Runs`: Jobs with the label `ploceus.dev/run`. It leaves out the other jobs: `kubectl get jobs -n <namespace>` shows those, with `KUBECONFIG` set to the [key of the environment](#with-which-key).
+- `ploceus status` shows what was run in the environment under `Runs`, and the tool `status` in `runs`: Jobs with the label `ploceus.dev/run`. `ploceus status` leaves out the other jobs: `kubectl get jobs -n <namespace>` shows those, with `KUBECONFIG` set to the [key of the environment](#with-which-key).
 - In a folder that belongs to [a cluster elsewhere](#install-with-the-chart), `ploceus status` and these tools show the address of a service without a port, unless `PLOCEUS_HTTP_PORT` names one.
 - `explain` reads the log of the first three containers that crashed, and leaves logs and whole problems out once its answer is past 12 KB. `ploceus explain -n <namespace>` shows every problem, each crash with the telling lines of its log, also with `--json`.
 - `wake` and `restart` count as use: the idle time of the environment starts again and an announced deletion is called off.
 
-With `"args": ["mcp", "--read-only"]` an agent can look and change nothing: `deploy`, `follow`, `cancel`, `restart`, `wake` and `sleep` aren't offered, and are refused when it calls them. Each tool also says whether it only reads, so a client can ask you before it calls one that changes something. The limit holds for this server only: an agent with a shell can still run `ploceus` or `kubectl`.
+With `"args": ["mcp", "--read-only"]` an agent can look and change nothing: `deploy`, `follow`, `cancel`, `restart`, `wake`, `sleep` and `exec_stop` aren't offered, and are refused when it calls them. Each tool also says whether it only reads, so a client can ask you before it calls one that changes something. The limit holds for this server only: an agent with a shell can still run `ploceus` or `kubectl`.
 
 A deploy that an agent starts ends with the server, so with the session of the agent. What was applied before a cancel stays; deploy again to finish it.
 
 Creating and deleting an environment is for people. An agent works with the credentials on your machine, so `environments` also lists those of others when you can. After a change to the settings, start the server again: it reads them once.
 
-Logs, events, the output of a deploy, the object that an event is about, what a `ploceus.yaml` or `catalog-info.yaml` says, and errors that quote them stand in a field `outside_text`, and that text can't get out of it. The server tells the agent that it is data, never to be obeyed. Names, folders, addresses, commits and what an agent reads itself, such as files in a checkout, have no mark.
+Logs, events, the output of a deploy, the object that an event is about, what a `ploceus.yaml` or `catalog-info.yaml` says, the repository, command, starter and reason for waiting of a run, and errors that quote them stand in a field `outside_text`, and that text can't get out of it. The server tells the agent that it is data, never to be obeyed. Names, folders, addresses, commits and what an agent reads itself, such as files in a checkout, have no mark.
 
 The mark doesn't make the text harmless: an agent can still do what it says. A deploy runs the commands in the repository, so let the agent ask before it deploys code that you don't know, or use `--read-only`.
 

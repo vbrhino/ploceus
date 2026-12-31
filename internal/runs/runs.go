@@ -96,7 +96,7 @@ func Open(jobs []Job, pods []kube.Pod) (unfinished, held []Run) {
 }
 
 // ID is what a run with this UID of a Job is called.
-func ID(uid string) string { return uid[:min(8, len(uid))] }
+func ID(uid string) string { return uid[:min(kube.RunIDLength, len(uid))] }
 
 // id is what a run is called.
 func id(j Job) string { return ID(j.Metadata.UID) }

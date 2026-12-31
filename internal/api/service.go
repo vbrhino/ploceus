@@ -136,7 +136,7 @@ func (s *Service) Routes() []Route {
 		route(get(people.RightEach, "/api/catalog/organisations", "The organisations whose public repositories are in the catalog, and when they were read"), s.organisations),
 		route(get(people.RightEach, "/api/environments", "The environments that you may see"), s.environments),
 		route(get(people.RightSee, environment, "What runs in an environment"), s.environment),
-		route(get(people.RightSee, environment+"/logs/{name}", "Last log lines of a workload; of a run, by the name of its Job, those of its command alone"), s.logs),
+		route(get(people.RightSee, environment+"/logs/{name}", "Last log lines of a workload; of a run, by its id or the name of its Job, those of its command alone"), s.logs),
 		route(get(people.RightSee, environment+"/yaml/{kind}/{name}", "YAML of a workload or a volume, never of a secret"), s.yaml),
 		route(get(people.RightSee, environment+"/deploylog/{repo}", "Output of the last deploy of a repository: that of this machine, on the server that of the Job of its last deploy, empty when that ran elsewhere"), s.deployLog),
 		route(post(people.RightCreate, "create", "Create the environment; on the server in a team, on your own machine for an owner"), s.create),

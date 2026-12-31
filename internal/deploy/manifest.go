@@ -40,6 +40,7 @@ type manifest struct {
 type Exec struct {
 	Image, Memory, CPU string
 	Timeout            time.Duration
+	Reports            []string // patterns, relative to the root of the repository
 }
 
 type buildSpec struct {
@@ -368,6 +369,8 @@ func (m *manifest) parseExec(value any) {
 				continue
 			}
 			hasTimeout, m.exec.Timeout = true, d
+		case "reports":
+			m.parseExecReports(v)
 		default:
 			m.issue("exec.%s is not supported", key)
 		}
@@ -382,6 +385,24 @@ func (m *manifest) parseExec(value any) {
 		if err := runs.TimeoutLimit(m.exec.Timeout); err != nil {
 			m.issue("exec: %v", err)
 		}
+	}
+}
+
+func (m *manifest) parseExecReports(v any) {
+	if v == nil {
+		return
+	}
+	if !isList(v) {
+		m.issue("exec.reports takes a list of patterns")
+		return
+	}
+	for _, item := range list(v) {
+		if s, ok := m.wantText("exec.reports", item); ok {
+			m.exec.Reports = append(m.exec.Reports, s)
+		}
+	}
+	if err := runs.Reports(m.exec.Reports); err != nil {
+		m.issue("exec.reports: %v", err)
 	}
 }
 

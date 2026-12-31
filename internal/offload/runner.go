@@ -5,9 +5,12 @@ package offload
 // doesn't know, Run is process 1: it builds the folder and runs the command.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -44,6 +47,7 @@ const (
 	aliveName    = "alive"
 	endName      = "end.json"
 	logName      = "log"
+	reportsName  = "reports.tar.gz"
 )
 
 // Why a run ended.
@@ -83,6 +87,7 @@ func Prepare(dir string) error {
 // Command is what a run runs.
 type Command struct {
 	Args    []string
+	Reports []string
 	Dir     string        // relative to the folder of the source
 	Timeout time.Duration // none when 0
 }
@@ -95,6 +100,16 @@ type End struct {
 	Start   time.Time `json:"start"`
 	End     time.Time `json:"end"`
 	Log     int64     `json:"log"` // the length of the log
+	Reports *Reports  `json:"reports,omitempty"`
+}
+
+// Reports is the archive of the reports of a run, as end.json holds it.
+type Reports struct {
+	Size       int64  `json:"size"`
+	Sum        string `json:"sum"`
+	Files      int    `json:"files"`
+	Skipped    int    `json:"skipped"`
+	Incomplete bool   `json:"incomplete"`
 }
 
 // Run waits for the manifest, builds the folder, runs the command in it and
@@ -125,6 +140,7 @@ func Run(f Folders, c Command, stdout io.Writer) (End, error) {
 
 	built := make(chan error, 1)
 	go func() { built <- build(f) }()
+	var stopped bool
 	select {
 	case sig := <-stops:
 		end.Why, end.Exit = Stopped, 128+int(sig.(syscall.Signal))
@@ -135,14 +151,18 @@ func Run(f Folders, c Command, stdout io.Writer) (End, error) {
 		case err != nil:
 			end = end.failed("the folder couldn't be built: %v", err)
 		default:
-			end = execute(f, c, end, io.MultiWriter(log, ignoring{stdout}), stops, children)
+			end, stopped = execute(f, c, end, io.MultiWriter(log, ignoring{stdout}), stops, children)
 		}
 	}
-	stopAlive()
-	end.End, end.Log = time.Now(), log.size
+	end.Log = log.size
 	if log.err != nil && end.Message == "" {
 		end.Message = fmt.Sprintf("the log couldn't be written: %v", log.err)
 	}
+	if len(c.Reports) > 0 && !stopped && (end.Why == Ended || end.Why == TimedOut) {
+		packReports(f, c.Reports, &end, stops)
+	}
+	stopAlive()
+	end.End = time.Now()
 	data, err := json.Marshal(end)
 	if err == nil {
 		// The command can have put anything in its place, such as a folder.
@@ -154,6 +174,123 @@ func Run(f Folders, c Command, stdout io.Writer) (End, error) {
 func (e End) failed(format string, args ...any) End {
 	e.Why, e.Exit, e.Message = Failed, failedExit, fmt.Sprintf(format, args...)
 	return e
+}
+
+var errPackStopped = errors.New("the stop ended the packing of the reports")
+
+// packReports writes the archive of the reports of a run before end.json. A
+// stop ends the packing and leaves no archive, without changing the end.
+func packReports(f Folders, patterns []string, end *End, stops <-chan os.Signal) {
+	select {
+	case <-stops:
+		return
+	default:
+	}
+	path := filepath.Join(f.Out, reportsName)
+	fail := func(err error) {
+		_ = os.RemoveAll(path)
+		if end.Message == "" {
+			end.Message = fmt.Sprintf("the reports couldn't be packed: %v", err)
+		}
+	}
+	if err := os.RemoveAll(path); err != nil {
+		fail(err)
+		return
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		fail(err)
+		return
+	}
+	if err := file.Chmod(0o644); err != nil {
+		_ = file.Close()
+		fail(err)
+		return
+	}
+	work, err := os.OpenRoot(f.Work)
+	if err != nil {
+		_ = file.Close()
+		fail(err)
+		return
+	}
+	var closeOnce sync.Once
+	closeFile := func() error {
+		var err error
+		closeOnce.Do(func() { err = file.Close() })
+		return err
+	}
+	abort := make(chan struct{})
+	var abortOnce sync.Once
+	stopPacking := func() { abortOnce.Do(func() { close(abort) }) }
+	type packed struct {
+		collected Collected
+		size      int64
+		sum       string
+		err       error
+	}
+	done := make(chan packed, 1)
+	go func() {
+		defer func() { _ = work.Close() }()
+		h := sha256.New()
+		w := &reportWriter{w: file, sum: h, abort: abort}
+		collected, err := Collect(work, patterns, w)
+		if err == nil {
+			err = closeFile()
+		} else {
+			_ = closeFile()
+		}
+		if err != nil {
+			done <- packed{err: err}
+			return
+		}
+		done <- packed{collected: collected, size: w.n, sum: hex.EncodeToString(h.Sum(nil))}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			fail(r.err)
+			return
+		}
+		select {
+		case <-stops:
+			_ = os.RemoveAll(path)
+			return
+		default:
+		}
+		end.Reports = &Reports{Size: r.size, Sum: r.sum, Files: r.collected.Files, Skipped: r.collected.Skipped, Incomplete: r.collected.Incomplete}
+	case <-stops:
+		stopPacking()
+		_ = closeFile()
+		_ = os.RemoveAll(path)
+	}
+}
+
+type reportWriter struct {
+	w     io.Writer
+	sum   hash.Hash
+	n     int64
+	abort <-chan struct{}
+}
+
+func (w *reportWriter) Write(p []byte) (int, error) {
+	select {
+	case <-w.abort:
+		return 0, errPackStopped
+	default:
+	}
+	n, err := w.w.Write(p)
+	if n > 0 {
+		_, _ = w.sum.Write(p[:n])
+		w.n += int64(n)
+	}
+	if err == nil && n == len(p) {
+		select {
+		case <-w.abort:
+			return n, errPackStopped
+		default:
+		}
+	}
+	return n, err
 }
 
 var errNoSource = errors.New("the source never came")
@@ -187,14 +324,14 @@ func build(f Folders) error {
 
 // execute runs the command in a process group of its own until nothing of that
 // group is left.
-func execute(f Folders, c Command, end End, output io.Writer, stops, children <-chan os.Signal) End {
+func execute(f Folders, c Command, end End, output io.Writer, stops, children <-chan os.Signal) (End, bool) {
 	dir, err := folderOf(f.Work, c.Dir)
 	if err != nil {
-		return end.failed("%v", err)
+		return end.failed("%v", err), false
 	}
 	r, w, err := os.Pipe()
 	if err != nil {
-		return end.failed("the command %q couldn't be started: %v", c.Args[0], err)
+		return end.failed("the command %q couldn't be started: %v", c.Args[0], err), false
 	}
 	defer r.Close()
 	cmd := exec.Command(c.Args[0], c.Args[1:]...)
@@ -204,7 +341,7 @@ func execute(f Folders, c Command, end End, output io.Writer, stops, children <-
 	err = cmd.Start()
 	w.Close()
 	if err != nil {
-		return end.failed("the command %q couldn't be started: %v", c.Args[0], err)
+		return end.failed("the command %q couldn't be started: %v", c.Args[0], err), false
 	}
 	pid := cmd.Process.Pid
 	_ = cmd.Process.Release() // wait is the one that waits
@@ -214,7 +351,7 @@ func execute(f Folders, c Command, end End, output io.Writer, stops, children <-
 		defer close(copied)
 		_, _ = io.Copy(output, r)
 	}()
-	status, why := wait(pid, c.Timeout, stops, children)
+	status, why, stopped := wait(pid, c.Timeout, stops, children)
 	end.Why, end.Exit = why, status.ExitStatus()
 	if status.Signaled() {
 		end.Exit = 128 + int(status.Signal())
@@ -222,7 +359,7 @@ func execute(f Folders, c Command, end End, output io.Writer, stops, children <-
 	// A process that left the group can hold the output open for ever.
 	_ = r.SetReadDeadline(time.Now().Add(drainGrace))
 	<-copied
-	return end
+	return end, stopped
 }
 
 func folderOf(work, dir string) (string, error) {
@@ -245,7 +382,7 @@ func folderOf(work, dir string) (string, error) {
 
 // wait gives the status of the command when it and its group are gone. It is the
 // only one that waits for children, those that lost their parent too.
-func wait(pid int, timeout time.Duration, stops, children <-chan os.Signal) (status syscall.WaitStatus, why string) {
+func wait(pid int, timeout time.Duration, stops, children <-chan os.Signal) (status syscall.WaitStatus, why string, stopped bool) {
 	why = Ended
 	var limit, kill <-chan time.Time
 	if timeout > 0 {
@@ -272,10 +409,11 @@ func wait(pid int, timeout time.Duration, stops, children <-chan os.Signal) (sta
 			}
 		}
 		if exited && (killed || errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH)) {
-			return status, why
+			return status, why, stopped
 		}
 		select {
 		case sig := <-stops:
+			stopped = true
 			if !exited {
 				if why == Ended {
 					why = Stopped

@@ -1003,6 +1003,54 @@ func TestTwoStartsAtOnceKeepTheEnvironmentWithinItsRuns(t *testing.T) {
 	}
 }
 
+// Catches: a cluster that can't bring reports back taking a run with patterns, or an old one refused without them.
+func TestReportsNeedAClusterThatBringsThemBack(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		runs    string
+		reports bool
+		ok      bool
+		want    string
+	}{
+		{"1 without patterns", "1", false, true, ""},
+		{"1 with patterns", "1", true, false, "this cluster can't bring reports back yet: upgrade Ploceus there"},
+		{"3 without patterns", "3", false, true, ""},
+		{"3 with patterns", "3", true, true, ""},
+		{"x without patterns", "x", false, false, "this cluster can't run builds and tests yet: upgrade Ploceus there"},
+		{"x with patterns", "x", true, false, "this cluster can't bring reports back yet: upgrade Ploceus there"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cluster := aCluster(t)
+			cluster.Put(kube.SharedNS, kube.RelayState, map[string]string{"image": "ploceus:1", "runs": c.runs})
+			if c.ok {
+				getsReady(t, cluster)
+			}
+			s := aStart("shop")
+			if c.reports {
+				s.Reports = []string{"**/*.xml"}
+			}
+			ctx, done := context.WithTimeout(context.Background(), 2*time.Second)
+			defer done()
+			_, err := Start(ctx, env(), s, nil)
+			if c.ok {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(jobs(t)) != 1 {
+					t.Errorf("%d jobs", len(jobs(t)))
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("err %v, want %q", err, c.want)
+			}
+			if len(jobs(t)) != 0 {
+				t.Error("a Job was made")
+			}
+		})
+	}
+}
+
 // Catches: a Job on a cluster whose Ploceus would leave it waiting for ever, or
 // in an environment that takes none, or of settings that can't work.
 func TestNothingIsMade(t *testing.T) {
@@ -1033,6 +1081,7 @@ func TestNothingIsMade(t *testing.T) {
 		"no command":    {change: func(s *Settings) { s.Command = nil }, want: "no command"},
 		"no repository": {change: func(s *Settings) { s.Repo = "" }, want: "repository"},
 		"long command":  {change: func(s *Settings) { s.Command = []string{"echo", strings.Repeat("x", 100<<10)} }, want: "longer than 100 KiB"},
+		"bad report":    {change: func(s *Settings) { s.Reports = []string{"../x"} }, want: ".."},
 		"little memory": {change: func(s *Settings) { s.Memory = "127Mi" }, want: "at least 128Mi"},
 		"no quantity":   {change: func(s *Settings) { s.Memory = "infG" }, want: "memory"},
 		"no cpu":        {change: func(s *Settings) { s.CPU = "0" }, want: "cpu"},

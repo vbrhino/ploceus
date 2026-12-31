@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -167,7 +168,9 @@ func TestAnotherTypeIsAnIssue(t *testing.T) {
 		"exec: {cpu: [2]}":                        {"exec.cpu takes text"},
 		"exec: {imagee: x}":                       {"exec.imagee is not supported"},
 		"exec: {cache: x}":                        {"exec.cache is not supported"},
-		"exec: {reports: x}":                      {"exec.reports is not supported"},
+		"exec: {reports: x}":                      {"exec.reports takes a list of patterns"},
+		"exec: {reports: [[a]]}":                  {"exec.reports takes text"},
+		"exec: {reports: [../x]}":                 {`exec.reports: "../x": a pattern with a .. part`},
 		"exec: {timeout: [1h]}":                   {"exec.timeout takes a time such as 30m or 1h"},
 		"exec: {timeout: {a: b}}":                 {"exec.timeout takes a time such as 30m or 1h"},
 		"exec: {timeout: \"90\"}":                 {"exec.timeout takes a time such as 30m or 1h"},
@@ -445,7 +448,7 @@ func TestTheExecSection(t *testing.T) {
 		"exec: {memory: \"\", cpu: \"\", timeout: }\n": nil,
 		"exec: {imagee: x}\n":                          {"exec.imagee is not supported"},
 		"exec: {cache: x}\n":                           {"exec.cache is not supported"},
-		"exec: {reports: x, cache: y}\n":               {"exec.cache is not supported", "exec.reports is not supported"},
+		"exec: {reports: x, cache: y}\n":               {"exec.cache is not supported", "exec.reports takes a list of patterns"},
 	} {
 		if got := manifestOf(t, text).issues; !slices.Equal(got, want) {
 			t.Errorf("%s: want %v, got %v", text, want, got)
@@ -456,9 +459,10 @@ func TestTheExecSection(t *testing.T) {
 // Catches: a number written for cpu being refused or read back as something else than the text YAML made of it.
 func TestExecNumbersAreText(t *testing.T) {
 	for text, want := range map[string]Exec{
-		"exec: {cpu: 2}\n":      {CPU: "2"},
-		"exec: {cpu: 0.5}\n":    {CPU: "0.5"},
-		"exec: {memory: 4Gi}\n": {Memory: "4Gi"},
+		"exec: {cpu: 2}\n":               {CPU: "2"},
+		"exec: {reports: [a, '**/b']}\n": {Reports: []string{"a", "**/b"}},
+		"exec: {cpu: 0.5}\n":             {CPU: "0.5"},
+		"exec: {memory: 4Gi}\n":          {Memory: "4Gi"},
 	} {
 		dir := t.TempDir()
 		put(t, dir, text)
@@ -467,7 +471,7 @@ func TestExecNumbersAreText(t *testing.T) {
 			t.Errorf("%s: %v", text, err)
 			continue
 		}
-		if got != want {
+		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %+v, want %+v", text, got, want)
 		}
 	}
@@ -477,7 +481,7 @@ func TestExecNumbersAreText(t *testing.T) {
 func TestExecOf(t *testing.T) {
 	t.Run("no file", func(t *testing.T) {
 		got, err := ExecOf(t.TempDir())
-		if err != nil || got != (Exec{}) {
+		if err != nil || !reflect.DeepEqual(got, Exec{}) {
 			t.Errorf("%+v, %v", got, err)
 		}
 	})
@@ -486,7 +490,7 @@ func TestExecOf(t *testing.T) {
 		put(t, dir, "build: hello\nexec: {image: maven:3, memory: 4Gi, cpu: 2, timeout: 1h}\n")
 		got, err := ExecOf(dir)
 		want := Exec{Image: "maven:3", Memory: "4Gi", CPU: "2", Timeout: time.Hour}
-		if err != nil || got != want {
+		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%+v, %v; want %+v", got, err, want)
 		}
 	})
@@ -517,7 +521,7 @@ func TestExecOf(t *testing.T) {
 func TestExecDoesNotChangeADeploy(t *testing.T) {
 	without := manifestOf(t, "deploy: [echo]\n")
 	with := manifestOf(t, "exec: {image: maven:3, memory: 4Gi, cpu: \"2\", timeout: 1h}\ndeploy: [echo]\n")
-	if len(with.issues) > 0 || with.exec != (Exec{Image: "maven:3", Memory: "4Gi", CPU: "2", Timeout: time.Hour}) {
+	if len(with.issues) > 0 || !reflect.DeepEqual(with.exec, Exec{Image: "maven:3", Memory: "4Gi", CPU: "2", Timeout: time.Hour}) {
 		t.Errorf("issues %v, exec %+v", with.issues, with.exec)
 	}
 	if !slices.Equal(with.deploy, without.deploy) || !slices.Equal(with.deployNames, without.deployNames) {

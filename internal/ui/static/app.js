@@ -354,6 +354,19 @@ const last = () => { const n = localStorage.getItem("ns"), own = state.envs.filt
 // The list without what changes by itself, for what is drawn anew only when something else did: an open choice closes.
 const steady = envs => envs.map(({ lastUse, goes, memoryGi, ...e }) => e);
 const kinds = { PersistentVolumeClaim: "Volume" };
+const took = (from, to) => { const s = Math.round((new Date(to) - new Date(from)) / 1000); return !from || !to || s < 0 ? "" : s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
+const runOpen = run => ["queued", "starting", "running"].includes(run.state);
+function runStatus(run) {
+  if (run.state === "queued") return ["wait", "Queued"];
+  if (run.state === "starting") return ["wait", "Starting"];
+  if (run.state === "running") return ["wait", "Running"];
+  if (run.state === "ended") return run.exit === 0 ? ["ok", "Succeeded"] : ["bad", `Exit ${run.exit ?? "?"}`];
+  if (run.state === "out of memory") return ["bad", "Out of memory"];
+  if (run.state === "lost") return ["bad", "Lost"];
+  return ["", run.state || ""];
+}
+const runName = run => (run.command || "").replace(/\s+/g, " ").trim() || run.id;
+const runTook = run => took(run.started, run.ended || new Date(Date.now()).toISOString());
 // Whether who looks may do this there: "change", "own" or "times". On a laptop everything; on the server only what "may" names.
 const may = (ns, what) => !state.cluster || !!state.envs.find(e => e.name === ns)?.may?.includes(what);
 // A closed environment takes no work until it is open again, whoever asks.
@@ -440,9 +453,14 @@ function tree(ns) {
   const infra = v.workloads.filter(w => w.infra && !w.repo).map(leaf);
   if (infra.length) nodes.push({ key: "infra", name: "Infra", kind: "Version " + v.infra.version, children: infra,
     status: infra.some(c => c.status[0] === "bad") ? ["bad", "Has a problem"] : infra.some(c => c.status[0] === "wait") ? ["wait", "Starting"] : infra.every(c => c.status[1] === "Sleeping") ? ["", "Sleeping"] : ["ok", "Live"] });
-  return nodes.concat(v.workloads.filter(w => !w.infra && !w.repo).map(leaf));
+  const all = nodes.concat(v.workloads.filter(w => !w.infra && !w.repo).map(leaf));
+  const runs = (v.runs || []).map(run => ({ key: "run/" + run.id, name: runName(run), kind: runTook(run), title: run.command || run.id, status: runStatus(run), run }));
+  if (runs.length) all.push({ key: "runs", name: "Runs", kind: "", children: runs });
+  return all;
 }
 const find = (nodes, key) => nodes.flatMap(n => [n, ...(n.children || [])]).find(n => n.key === key);
+// The group Runs opens its first run; a run never opens of itself.
+const nodeFor = (nodes, key) => (key === "runs" ? find(nodes, "runs")?.children?.[0] : find(nodes, key)) || nodes.find(n => n.key !== "runs");
 
 /* Namespace page */
 function namespacePage(ns) {
@@ -717,13 +735,16 @@ function drawHead(ns) {
 }
 
 function drawTree(ns) {
-  const nodes = tree(ns), selected = route().key || nodes[0]?.key;
+  const nodes = tree(ns), selected = nodeFor(nodes, route().key)?.key;
   const hit = n => (n.name + " " + n.kind).toLowerCase().includes(state.filter);
-  const pick = (n, className, ...content) => el("button", { type: "button", className: "pick " + className, "data-key": n.key, "aria-current": String(n.key === selected), onclick: () => go(ns, n.key) }, content);
+  const pick = (n, className, ...content) => el("button", { type: "button", className: "pick " + className, "data-key": n.key, "aria-current": String(n.key === selected), ...(n.title && { title: n.title }), onclick: () => go(ns, n.key) }, content);
   // The head only names the group. Every part shows its own state, so the head adds only what the parts can't tell.
-  const head = n => pick(n, "head", el("b", { textContent: n.name }), el("small", { textContent: n.record || n.deploy ? (n.record || n.deploy).ref || "Working copy" : n.kind }),
-    (n.job?.running || n.job?.failed || endings[n.deploy?.state] || !n.children.length) && el("span", { className: "state" }, dot(n.status[0]), n.status[1]));
-  const part = n => pick(n, "part", dot(n.status[0]), el("b", { textContent: n.name }), el("small", { textContent: n.status[0] === "ok" ? n.kind + (n.w.noProbe ? ", no probe" : "") : n.status[1] }));
+  const head = n => {
+    const sub = n.record || n.deploy ? (n.record || n.deploy).ref || "Working copy" : n.kind;
+    return pick(n, "head", el("b", { textContent: n.name }), sub && el("small", { textContent: sub }),
+      (n.job?.running || n.job?.failed || endings[n.deploy?.state] || !n.children.length) && el("span", { className: "state" }, dot(n.status[0]), n.status[1]));
+  };
+  const part = n => pick(n, "part" + (n.run ? " runline" : ""), dot(n.status[0]), el("b", { textContent: n.name }), el("small", { textContent: n.run ? [n.status[1], n.kind].filter(Boolean).join(", ") : n.status[0] === "ok" ? n.kind + (n.w?.noProbe ? ", no probe" : "") : n.status[1] }));
   const cards = nodes.filter(n => hit(n) || n.children?.some(hit)).map(n => {
     if (!n.children) return el("div", { className: "nest" }, part(n));
     return el("div", { className: "nest" }, head(n), n.children.filter(c => hit(n) || hit(c)).map(part));
@@ -774,11 +795,13 @@ function toggleMenu(at, ...items) {
 /* Detail panel */
 let token = 0;
 function detail(ns) {
-  const nodes = tree(ns), node = find(nodes, route().key) || nodes[0], box = $("detail");
+  const nodes = tree(ns), node = nodeFor(nodes, route().key), box = $("detail");
   const change = may(ns, "change"), work = works(ns);
-  const stamp = JSON.stringify([ns, node ? { ...node, children: node.children?.map(c => [c.key, c.w.url, c.w.trouble.reason, c.status]) } : [state.view.last, steady(state.envs.filter(e => e.name === ns))], state.tab, change, work]);
-  if (stamp === detail.shown) return;
-  const same = detail.key === ns + "/" + node?.key + "/" + state.tab + "/" + (node?.job?.id || "") + "/" + (node?.record?.at || "") + "/" + (node?.deploy?.ended || "");
+  // The duration of a run differs at every poll. Drawn anew for it, the log would jump to its top each time.
+  const stamp = JSON.stringify([ns, node ? { ...node, ...(node.run && { kind: "" }), children: node.children?.map(c => [c.key, c.w?.url, c.w?.trouble.reason, c.status, c.run]) } : [state.view.last, steady(state.envs.filter(e => e.name === ns))], state.tab, change, work]);
+  const run = node?.run;
+  if (stamp === detail.shown) { if (run) detail.times(run); return; }
+  const same = detail.key === ns + "/" + node?.key + "/" + state.tab + "/" + (node?.job?.id || "") + "/" + (node?.record?.at || "") + "/" + (node?.deploy?.ended || "") + "/" + (run ? JSON.stringify(run) : "");
   detail.shown = stamp;
   const was = held(box);
   if (!node) {
@@ -789,14 +812,25 @@ function detail(ns) {
     focusAgain(box, was);
     return;
   }
-  detail.key = ns + "/" + node.key + "/" + state.tab + "/" + (node.job?.id || "") + "/" + (node.record?.at || "") + "/" + (node.deploy?.ended || "");
+  detail.key = ns + "/" + node.key + "/" + state.tab + "/" + (node.job?.id || "") + "/" + (node.record?.at || "") + "/" + (node.deploy?.ended || "") + "/" + (run ? JSON.stringify(run) : "");
   const w = node.w, env = node.key.startsWith("env/"), busy = node.job?.running || node.deploy?.state === "running", item = env && state.items.find(i => i.name === node.name && takes(ns, i));
-  const actions = !change ? [] : env ? [node.job?.running && !node.job.cancelled && button("Cancel", "", () => cancelDialog(ns, node.job)),
+  const actions = !change ? [] : run ? (runOpen(run) ? [button("Stop", "", () => stopRunDialog(ns, run), { className: "danger" })] : [])
+    : env ? [node.job?.running && !node.job.cancelled && button("Cancel", "", () => cancelDialog(ns, node.job)),
       work && item && !item.blocker && !state.noDeploys && button("Deploy again", "", () => openWorkspace(ns, node.name, (node.record || node.deploy)?.ref), { disabled: !!busy }),
       work && !state.noDeploys && (node.record || node.deploy) && button("Remove", "", () => destroyDialog(ns, node.name), { disabled: !!busy })]
     : work && w && ["Deployment", "StatefulSet"].includes(w.kind) ? [!w.asleep && !w.laptop && button("Restart", "", guarded(async () => { await act(ns, { action: "restart", workload: w.name }); await refresh(); }))] : [];
-  const urls = (env ? node.children.map(c => c.w.url) : [w?.url]).filter(Boolean);
-  const facts = [urls.length && ["Open", urls.map(u => el("a", { href: u, target: "_blank", rel: "noopener", textContent: u }))],
+  const urls = (env ? node.children.map(c => c.w.url) : w ? [w.url] : []).filter(Boolean);
+  const began = el("span"), lasted = el("span");
+  detail.times = run => { began.textContent = ago(run.started); lasted.textContent = runTook(run); };
+  if (run) detail.times(run);
+  const facts = run ? [
+    ["Run", [run.id]],
+    run.repo && ["Repository", [run.repo]],
+    run.by && ["Started by", [`${run.by} (not checked)`]],
+    run.started && ["Started", [began]],
+    run.started && ["Took", [lasted]],
+    run.why && ["Waits", [run.why]],
+  ].filter(Boolean) : [urls.length && ["Open", urls.map(u => el("a", { href: u, target: "_blank", rel: "noopener", textContent: u }))],
     item?.repository && ["Source", [el("a", { href: item.repository, target: "_blank", rel: "noopener", textContent: item.repository })]],
     node.record && ["Version", [node.record.ref || "Working copy"]], node.record?.commit && ["Commit", [node.record.commit.slice(0, 7)]],
     w && ["Deployment", "StatefulSet"].includes(w.kind) && ["Replicas", [`${w.ready}/${w.wanted}`]], w?.memory && ["Memory", [w.memory]], w?.restarts && ["Restarted", [w.restarts]], w?.noProbe && ["Readiness", [`No readiness probe on container ${w.noProbe}: a container without one counts as ready as soon as it starts. Add a readinessProbe.`]], w?.laptop && ["Runs", [w.laptop]],
@@ -805,7 +839,7 @@ function detail(ns) {
     (node.record?.created || w?.created) && ["Created", [ago(node.record?.created || w.created)]], (node.record?.at || w?.updated) && ["Updated", [ago(node.record?.at || w.updated)]]].filter(Boolean);
   const told = env && !busy && deployNews(node), recovered = node.deploy?.state === "recovered", started = env && jobNews(node.job);
   const news = [told, ...causes(node)].filter(Boolean);
-  const tabs = node.key === "infra" || w?.kind === "PersistentVolumeClaim" ? (w ? ["yaml"] : []) : w?.kind === "Job" ? ["logs", "yaml"] : ["logs", "times", "yaml"];
+  const tabs = run ? ["logs"] : node.key === "infra" || w?.kind === "PersistentVolumeClaim" ? (w ? ["yaml"] : []) : w?.kind === "Job" ? ["logs", "yaml"] : ["logs", "times", "yaml"];
   const tab = tabs.includes(state.tab) ? state.tab : tabs[0];
   const pane = same && box.querySelector(".pane") || el("div", { className: "pane" });
   box.replaceChildren(el("header", {}, el("h2", { textContent: node.name }), badge(node.status), actions.some(Boolean) && el("div", { className: "do" }, actions)),
@@ -819,7 +853,7 @@ function detail(ns) {
   if (same || !tabs.length) return;
   const mine = ++token, live = () => mine === token && pane.isConnected;
   const load = tab === "yaml" ? env ? showText(pane, async () => node.record?.manifest || "") : showText(pane, async () => (await api(nsPath(ns, `/yaml/${w.kind}/${encodeURIComponent(w.name)}`))).output)
-    : env ? deployLogs(pane, ns, node, live) : workloadLogs(pane, ns, w, live);
+    : run ? runLogs(pane, ns, run, live) : env ? deployLogs(pane, ns, node, live) : workloadLogs(pane, ns, w, live);
   load.catch(e => { if (live()) pane.replaceChildren(el("div", { className: "empty", textContent: e.message })); });
 }
 
@@ -853,8 +887,6 @@ function steps(text) {
   const closed = ["Done", "Failed"].includes(list.at(-1)?.name) ? list.pop() : null, end = closed?.name || "", endAt = closed?.at;
   return { list, end, endAt };
 }
-
-const took = (from, to) => { const s = Math.round((new Date(to) - new Date(from)) / 1000); return !from || !to || s < 0 ? "" : s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
 
 // A deploy that was cancelled while it waits leaves no Job and no log of its own.
 const noLog = () => state.cluster ? "No log of this deploy here: it ran on another machine, it was cancelled before it started, or its log is no longer kept." : "No deploy log on this machine.";
@@ -923,6 +955,39 @@ async function workloadLogs(pane, ns, w, live) {
         draw();
       }
     }
+    await new Promise(r => setTimeout(r, 3000));
+  }
+}
+
+const runOver = state => ["ended", "out of memory", "lost"].includes(state);
+// The log of a run is that of its command alone: plain lines with a timestamp and no pod or container.
+async function runLogs(pane, ns, run, live) {
+  const box = el("div", { className: "scroll", tabIndex: 0 });
+  const stamps = el("input", { type: "checkbox", checked: localStorage.getItem("stamps") !== "off" });
+  let lines = [], drawn = "";
+  const draw = () => {
+    const bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    box.replaceChildren(...(lines.length ? lines.map(l => el("div", {}, stamps.checked && l.at && el("span", { className: "t", textContent: l.at.slice(0, 22).replace("T", " ") + "  " }), l.text)) : ["No output."]));
+    if (bottom) box.scrollTop = box.scrollHeight;
+  };
+  stamps.onchange = () => { localStorage.setItem("stamps", stamps.checked ? "on" : "off"); draw(); };
+  pane.replaceChildren(el("div", { className: "opts" }, el("label", {}, stamps, "Timestamps")), box);
+  while (live()) {
+    // A run that ended is left alone only once the server answered: not while hidden, nor after a lost connection.
+    let answered = false;
+    if (!document.hidden) {
+      const { output } = await api(nsPath(ns, "/logs/" + encodeURIComponent(run.job))).then(a => (answered = true, a), e => (answered = e.status < 500, { output: e.message }));
+      if (!live()) return;
+      if (output !== drawn || !box.childNodes.length) {
+        drawn = output;
+        lines = output.split("\n").filter(Boolean).map(line => {
+          const m = /^(\d{4}-\S+) ?(.*)$/.exec(line);
+          return m ? { at: m[1], text: m[2] } : { text: line };
+        });
+        draw();
+      }
+    }
+    if (answered && runOver(run.state)) return;
     await new Promise(r => setTimeout(r, 3000));
   }
 }
@@ -1395,6 +1460,11 @@ function cancelDialog(ns, job) {
   const removal = job.kind === "destroy";
   dialog(`Stop ${removal ? "removing" : "deploying"} ${job.repo}?`, ["Stop", "danger", "Keep going"], () => act(ns, { action: "cancel", job: job.id, uid: job.uid }),
     el("p", { textContent: removal ? "What it already removed stays removed." : "What it already applied stays." }));
+}
+function stopRunDialog(ns, run) {
+  dialog("Stop this run?", ["Stop", "danger", "Keep going"], () => act(ns, { action: "stop", run: run.id }),
+    el("p", { textContent: run.command || run.id }),
+    el("p", { textContent: "What it wrote so far stays in the log as long as its pod is there." }));
 }
 function deleteDialog(ns) {
   const typed = el("input", { autocomplete: "off", required: true });

@@ -1520,7 +1520,7 @@ assert(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(app), "tex
 assert.equal(app.match(/\bfetch\(/g).length, 1, "app.js must only fetch in api()");
 await ask("environments/sam-dev", { action: "deploy", repo: "shop", ref: "main" });
 const w = { kind: "Deployment", name: "shop-web" };
-const sample = { ns: "sam-dev", p: { key: "0123456789abcdef0123", name: "sam" }, w, node: { name: "shop", job: { id: 1 } }, item: { name: "shop" }, open: { item: { name: "shop" } }, at: { ns: "sam-dev" }, from: 0, body: undefined, job: { id: "1" }, wanted: "", name: { value: "sam" }, who: { number: "1", login: "sam" }, team: "blue", choice: { value: "blue" }, repositories: [], now: { chosen: [] }, encodeURIComponent };
+const sample = { ns: "sam-dev", p: { key: "0123456789abcdef0123", name: "sam" }, w, node: { name: "shop", job: { id: 1 } }, item: { name: "shop" }, open: { item: { name: "shop" } }, at: { ns: "sam-dev" }, from: 0, body: undefined, job: { id: "1" }, run: { id: "5a1e2b3c", job: "run-shop-5a1e2b3c" }, wanted: "", name: { value: "sam" }, who: { number: "1", login: "sam" }, team: "blue", choice: { value: "blue" }, repositories: [], now: { chosen: [] }, encodeURIComponent };
 sample.nsPath = (name, rest = "") => "environments/" + name + rest;
 let calls = 0;
 for (const { index } of app.matchAll(/(?<!function )\bapi\(/g)) {
@@ -1560,6 +1560,7 @@ for (const action of [...actions].filter(a => !last.includes(a) && a !== "cancel
     await ask("people", { action, number: "1001", login: "eve", team: "blue" });
     continue;
   }
+  if (action === "stop") continue; // the seeded run and its stop have a check of their own
   const person = ["approve", "refuse", "block", "unblock", "appoint", "dismiss"].includes(action), team = ["make", "admin", "member", "drop", "remove", "limit", "catalog"].includes(action);
   await ask(person ? "people/0123456789abcdef0123" : team ? "teams/blue" : "environments/showcase", { action, owner: "sam", repo: "search", ref: "", workload: "search", confirm: action === "delete" ? "showcase" : "search" });
   await pass(90, async () => (await ask("jobs")).every(j => !j.running));
@@ -6498,6 +6499,259 @@ assert.equal(texts(headOf().children[0].children[0]).join(""), "a");
   [, buttons] = band({ redeploy: ["shop"] });
   await buttons[1].onclick();
   assert.equal(JSON.stringify(sent), JSON.stringify([{ action: "open", deploy: true }, { action: "open" }]));
+}
+
+// Runs on the page: list, state, detail, log, stop, gone run, and the demo.
+{
+  const runView = (runs, more = {}) => ({ closed: false, last: "", infra: { chart: "", version: "", components: [], shared: [] }, workloads: [], runs, repos: {}, deploys: {}, times: {}, ...more });
+  const runState = { cluster: false, envs: [{ name: "sam-dev" }], jobs: [], items: [], view: runView([]), filter: "", tab: "logs", noDeploys: false, me: undefined };
+  const runNodes = {}, runButtons = [], runActs = [], runFailures = [], runRefreshes = [], runStore = new Map(), current = { key: "" };
+  let stopAnswer = { output: "" };
+  const runNode = id => runNodes[id] ||= Object.assign(element("div", { id }), { dataset: {}, showModal() { this.open = true; }, close() { this.open = false; } });
+  const runCtx = vm.createContext({
+    state: runState, el: element, $: runNode, setTimeout: () => 0, current,
+    badge: ([kind, text]) => element("span", { className: "pill " + kind }, element("span", { className: "dot " + kind }), text),
+    dot: kind => element("span", { className: "dot " + kind }),
+    button: (textContent, _, onclick, props = {}) => { const b = Object.assign(element("button", { textContent, ...props }), { onclick }); runButtons.push(b); return b; },
+    icon: name => element("svg", { name }),
+    guarded: action => async event => {
+      event?.preventDefault?.();
+      runFailures.length = 0;
+      try { await action(event); } catch (e) { runNodes.dialog?.close?.(); runFailures.push(e.message); }
+    },
+    act: async (ns, body) => { runActs.push([ns, body]); return stopAnswer; },
+    fail: e => { if (e) runFailures.push(e.message); },
+    refresh: async () => runRefreshes.push("refresh"),
+    api: async () => ({ output: "" }),
+    nsPath: (ns, rest = "") => "environments/" + ns + rest,
+    localStorage: { getItem: k => runStore.has(k) ? runStore.get(k) : null, setItem: (k, v) => runStore.set(k, String(v)) },
+    document: { hidden: false, activeElement: null },
+    location: { hash: "", origin: "https://ploceus.example" },
+    encodeURIComponent, innerWidth: 800, innerHeight: 600,
+    deployLogs: async () => {}, openWorkspace: () => {}, openPanel: () => {}, closePanel: () => {},
+  });
+  vm.runInContext(piece("/* A part that is drawn anew", "/* Signing in") + piece("const later =", "/* Namespace page */") +
+    piece("/* Detail panel */", "async function showText") + piece("function drawTree(", "/* The menu under") +
+    piece("function dialog(", "function destroyDialog(") + piece("function cancelDialog(", "function deleteDialog(") +
+    piece("async function workloadLogs", "/* The catalog, and what it can go into"), runCtx);
+  vm.runInContext("route = () => ({ key: current.key }); runLogs = async () => {};", runCtx);
+  const runTexts = e => texts(e);
+  const ended = (id, exit, command = "cmd " + id, state = "ended") => ({ id, job: "job-" + id, repo: "shop", command, by: "alice", state, ...(exit !== undefined && { exit }), started: "2020-01-01T10:00:00Z", ended: "2020-01-01T10:01:05Z", why: "" });
+
+  // State as word with a dot; the head of Runs has no state of its own.
+  const states = vm.runInContext(`[
+    runStatus({ state: "queued" }), runStatus({ state: "starting" }), runStatus({ state: "running" }),
+    runStatus({ state: "ended", exit: 0 }), runStatus({ state: "ended", exit: 1 }),
+    runStatus({ state: "out of memory", exit: 137 }), runStatus({ state: "lost" })
+  ]`, runCtx);
+  assert.deepEqual(JSON.parse(JSON.stringify(states)), [["wait", "Queued"], ["wait", "Starting"], ["wait", "Running"], ["ok", "Succeeded"], ["bad", "Exit 1"], ["bad", "Out of memory"], ["bad", "Lost"]]);
+
+  // Catches: an empty group shown for an environment without runs, or one whose answer has no runs at all.
+  const withoutRuns = runView([]); delete withoutRuns.runs;
+  for (const view of [runView([]), withoutRuns]) {
+    runState.view = view;
+    assert(!runCtx.tree("sam-dev").some(n => n.key === "runs"), JSON.stringify(view));
+  }
+
+  // List: after everything else; command on one line; empty command is the id; duration and long title.
+  const multiline = "mvn test\n  -q <b>tag</b>";
+  const longCommand = "echo zebra <b>x</b> " + "x".repeat(300);
+  const run1 = ended("r1", 0, multiline);
+  const run2 = { id: "r2", job: "job-r2", repo: "shop", command: "", by: "", state: "running", started: "2020-01-01T10:00:00Z", ended: "", why: "waits for its turn" };
+  const run3 = ended("r3", 1, longCommand);
+  runState.cluster = false; runState.envs = [{ name: "sam-dev" }]; runState.filter = "";
+  runState.view = runView([run1, run2, run3]);
+  const listed = runCtx.tree("sam-dev"), group = listed.at(-1);
+  assert.deepEqual([group.key, group.name, group.kind, listed.filter(n => n.key === "runs").length, group.children.length], ["runs", "Runs", "", 1, 3]);
+  assert.deepEqual(group.children.map(c => [c.key, c.name, c.status[0], c.status[1]]), [
+    ["run/r1", "mvn test -q <b>tag</b>", "ok", "Succeeded"],
+    ["run/r2", "r2", "wait", "Running"],
+    ["run/r3", "echo zebra <b>x</b> " + "x".repeat(300), "bad", "Exit 1"],
+  ]);
+  assert.equal(group.children[0].kind, "1 min 5 s");
+  assert.match(group.children[1].kind, /^\d+ (s|min)/, group.children[1].kind);
+  assert.equal(group.children[0].title, multiline);
+  assert.equal(group.children[2].title, longCommand);
+  const css = read("../internal/ui/static/style.css");
+  assert(/\.part\.runline b\{[^}]*overflow:hidden[^}]*text-overflow:ellipsis[^}]*white-space:nowrap/.test(css), "the run command is cut by the style");
+
+  // Catches: Runs standing before a repository, Infra or a workload of its own.
+  runState.view = runView([run1], {
+    repos: { shop: { ref: "main", commit: "a".repeat(40), at: "2020-01-01T10:00:00Z", created: "2020-01-01T10:00:00Z", manifest: "" } },
+    workloads: [{ repo: "shop", name: "shop-web" }, { infra: true, name: "redis" }, { name: "loose" }].map(w => ({ kind: "Deployment", wanted: 1, ready: 1, trouble: { state: "", reason: "" }, ...w })),
+  });
+  assert.deepEqual(Array.from(runCtx.tree("sam-dev"), n => n.key), ["env/shop", "infra", "Deployment/loose", "runs"]);
+  runState.view = runView([run1, run2, run3]);
+
+  // The list filter finds a run by its command; the group head shows no state; the long name carries the whole in title.
+  current.key = "";
+  runCtx.drawTree("sam-dev");
+  const headNode = beneath(runNode("rows")).find(e => e["data-key"] === "runs");
+  assert(headNode && !beneath(headNode).some(e => (e.className || "").split(" ").includes("state")), "the head of Runs shows no state of its own");
+  const longButton = beneath(runNode("rows")).find(e => e["data-key"] === "run/r3");
+  assert.equal(longButton.title, longCommand);
+  // Catches: a row that shows the state or the duration of a run, and not both.
+  const rowOf = id => runTexts(beneath(runNode("rows")).find(e => e["data-key"] === "run/" + id)).join("|");
+  assert(rowOf("r1").includes("Succeeded, 1 min 5 s"), rowOf("r1"));
+  assert.match(rowOf("r2"), /Running, \d+ min \d+ s/);
+  runState.filter = "zebra";
+  runCtx.drawTree("sam-dev");
+  const filteredText = runTexts(runNode("rows")).join("|");
+  assert(filteredText.includes("zebra") && !filteredText.includes("mvn test"), filteredText);
+  runState.filter = "";
+
+  // Catches: a run opening by itself before the repositories; runs alone leave the empty nest and stand as a group.
+  runState.view = runView([run1, run2, run3]);
+  current.key = "";
+  runCtx.detail.shown = ""; runCtx.detail.key = "";
+  runCtx.detail("sam-dev");
+  assert(runTexts(runNode("detail")).includes("This nest is still empty"), runTexts(runNode("detail")).join("|"));
+  runCtx.drawTree("sam-dev");
+  assert(beneath(runNode("rows")).some(e => e["data-key"] === "runs"), "the group stands in the list with runs alone");
+  const withRepo = runView([run1, run2, run3], {
+    repos: { shop: { ref: "main", commit: "a".repeat(40), at: "2020-01-01T10:00:00Z", created: "2020-01-01T10:00:00Z", manifest: "" } },
+    workloads: [{ kind: "Deployment", name: "shop-web", repo: "shop", wanted: 1, ready: 1, trouble: { state: "", reason: "" } }],
+  });
+  runState.view = withRepo;
+  current.key = "";
+  runCtx.detail.shown = ""; runCtx.detail.key = "";
+  runCtx.detail("sam-dev");
+  assert.equal(beneath(runNode("detail")).find(e => e.tag === "h2").textContent, "shop", "the repository opens, not a run");
+
+  // The group runs opens its first run; a run gone while open falls back to what opens by itself.
+  current.key = "runs";
+  runCtx.detail.shown = ""; runCtx.detail.key = "";
+  runCtx.detail("sam-dev");
+  assert.equal(beneath(runNode("detail")).find(e => e.tag === "h2").textContent, "mvn test -q <b>tag</b>");
+  current.key = "run/gone";
+  runCtx.detail.shown = ""; runCtx.detail.key = "";
+  runCtx.detail("sam-dev");
+  assert.equal(beneath(runNode("detail")).find(e => e.tag === "h2").textContent, "shop", "a run gone while open goes on to the repository");
+
+  // Detail: the command as text, badge, facts, Logs only, and Stop only for who may change an unfinished run.
+  const openRun = { id: "rr1", job: "job-rr1", repo: "shop", command: "make <b>test</b>", by: "alice", state: "running", started: "2020-01-01T10:00:00Z", ended: "", why: "waits for its turn" };
+  const showRun = (run, { may = ["change"], closed = false, cluster = true, key } = {}) => {
+    runButtons.length = 0; runActs.length = 0; runFailures.length = 0; runRefreshes.length = 0;
+    runState.cluster = cluster; runState.envs = [{ name: "sam-dev", may, closed, persistent: true }]; runState.view = runView([run]);
+    current.key = key ?? "run/" + run.id;
+    runCtx.detail.shown = ""; runCtx.detail.key = "";
+    runCtx.detail("sam-dev");
+    return runButtons.slice();
+  };
+  let shownButtons = showRun(openRun);
+  const detailText = runTexts(runNode("detail"));
+  const joinedDetail = detailText.join("|");
+  assert.equal(beneath(runNode("detail")).find(e => e.tag === "h2").textContent, "make <b>test</b>");
+  assert(beneath(runNode("detail")).find(e => e.tag === "h2").children.length === 0, "the command is text, never HTML");
+  for (const part of ["Running", "Run", "rr1", "Repository", "shop", "Started by", "alice (not checked)", "Started", "Took", "Waits", "waits for its turn"]) assert(joinedDetail.includes(part), part + ": " + joinedDetail);
+  const tabButtons = beneath(runNode("detail")).filter(e => e.role === "tab");
+  assert.deepEqual(tabButtons.map(b => b.textContent), ["Logs"]);
+  assert(shownButtons.some(b => b.textContent === "Stop"), "Stop for who may change a running run");
+
+  // Stop is not offered to who may only see, nor for one that ended; it is offered in a closed environment too.
+  assert(!showRun(openRun, { may: [] }).some(b => b.textContent === "Stop"), "no Stop for who may only see");
+  for (const run of [ended("done", 0, "true"), ended("bad", 1, "false"), { ...ended("oom", 137, "true"), state: "out of memory" }, { ...ended("lost", undefined, "true"), state: "lost" }]) {
+    assert(!showRun(run).some(b => b.textContent === "Stop"), run.state + " ended, no Stop");
+  }
+  for (const state of ["queued", "starting", "running"]) assert(showRun({ ...openRun, state }, { closed: true }).some(b => b.textContent === "Stop"), state + " in a closed environment");
+
+  // Catches: the wrong run stopped, a command with <b> shown as HTML in the question, the refresh missing, or a stop that worked in the red box of errors.
+  const another = { ...openRun, id: "rr2", job: "job-rr2", command: "other <b>run</b>" };
+  runButtons.length = 0;
+  runState.cluster = true; runState.envs = [{ name: "sam-dev", may: ["change"], closed: true }]; runState.view = runView([openRun, another]);
+  current.key = "run/rr2";
+  runCtx.detail.shown = ""; runCtx.detail.key = ""; runCtx.detail("sam-dev");
+  runButtons.find(b => b.textContent === "Stop").onclick();
+  const stopForm = runNode("dialog").children[0];
+  const questionText = runTexts(stopForm).join("|");
+  assert(questionText.includes("Stop this run?"), questionText);
+  assert(questionText.includes("other <b>run</b>"), questionText);
+  assert(questionText.includes("stays in the log as long as its pod is there"), questionText);
+  assert(!beneath(stopForm).some(e => e.tag === "b"), "the command in the question is text, never HTML");
+  stopAnswer = { output: "run rr2 is being stopped" };
+  await stopForm.onsubmit({ preventDefault() {} });
+  assert.deepEqual(JSON.parse(JSON.stringify(runActs)), [["sam-dev", { action: "stop", run: "rr2" }]]);
+  assert.deepEqual([runNode("dialog").open, runRefreshes.length, runFailures.length], [false, 1, 0]);
+
+  // Catches: a run that opens without its log, and a log that isn't read once more when its run ends.
+  const opened = [];
+  runCtx.opened = opened;
+  vm.runInContext("runLogs = async (pane, ns, run) => { opened.push([ns, run.id, run.state]); };", runCtx);
+  runNode("detail").querySelector = () => runNode("detail").children.find(c => c.className === "pane");
+  showRun(openRun);
+  runState.view = runView([{ ...openRun, state: "ended", exit: 0, ended: "2020-01-01T10:01:05Z" }]);
+  runCtx.detail("sam-dev");
+  assert.deepEqual(JSON.parse(JSON.stringify(opened)), [["sam-dev", "rr1", "running"], ["sam-dev", "rr1", "ended"]]);
+
+  // Catches: a log that jumps to its top at every poll, since the pane is taken out for a duration that went on; and a duration that stands still.
+  vm.runInContext("clock = 0; Date.now = () => clock;", runCtx);
+  const at = seconds => vm.runInContext(`clock = Date.parse("2020-01-01T10:00:00Z") + ${seconds} * 1000`, runCtx);
+  const factOf = name => runTexts(beneath(runNode("detail")).find(e => e.tag === "dl").children.find(f => runTexts(f)[0] === name)).slice(1).join("");
+  at(5);
+  showRun(openRun);
+  const { replaceChildren } = runNode("detail");
+  let redrawn = 0;
+  runNode("detail").replaceChildren = (...all) => { redrawn++; replaceChildren(...all); };
+  assert.equal(factOf("Took"), "5 s");
+  const startedAt5 = factOf("Started");
+  at(3 * 3600 + 8);
+  runState.view = runView([{ ...openRun }]);
+  runCtx.detail("sam-dev");
+  assert.deepEqual([redrawn, factOf("Took")], [0, "180 min 8 s"], "the pane stays where it is and Took goes on");
+  assert.notEqual(factOf("Started"), startedAt5, "Started goes on too");
+  runNode("detail").replaceChildren = replaceChildren;
+
+  // Catches: the log of a run asked for ever after it ended; the path is that of its Job, plain timestamp lines and no pod choice.
+  const logCalls = [], logDelays = [];
+  const pane = { replaceChildren(...all) { pane.all = all; pane.box = all.at(-1); } };
+  const logCtx = vm.createContext({
+    el: (tag, props, ...children) => Object.assign(element(tag, props, ...children), { childNodes: [] }),
+    api: async path => { logCalls.push(path); return { output: "2026-01-01T00:00:00Z hello <b>world</b>\n" }; },
+    nsPath: (ns, rest = "") => "environments/" + ns + rest,
+    localStorage: { getItem: () => null, setItem() {} }, document: { hidden: false },
+    setTimeout: next => { logDelays.push(3000); next(); }, state: {},
+  });
+  vm.runInContext(piece("async function workloadLogs", "/* The catalog, and what it can go into"), logCtx);
+  await logCtx.runLogs(pane, "sam-dev", { ...run1, state: "ended" }, () => logCalls.length < 3);
+  assert.deepEqual(logCalls, ["environments/sam-dev/logs/job-r1"], "the log of an ended run is read once");
+  assert.deepEqual(logDelays, [], "an ended run is left alone");
+  assert(runTexts(pane.all[0]).some(t => t.includes("Timestamps")) && !runTexts(pane.all[0]).some(t => /Pod:|Container:/.test(t)), runTexts(pane.all[0]).join("|"));
+  const logText = runTexts(pane.box).join("|");
+  assert(logText.includes("2026-01-01 00:00:00Z") && logText.includes("hello <b>world</b>"), logText);
+  logCalls.length = 0; logDelays.length = 0;
+  await logCtx.runLogs(pane, "sam-dev", { ...run1, state: "running", ended: "" }, () => logCalls.length < 3);
+  assert.equal(logCalls.length, 3, "a running run asks again");
+  assert.deepEqual(logDelays, [3000, 3000], "every 3 s");
+
+  // Catches: an ended run whose log stays empty, since its one read was skipped on a hidden page or got no answer.
+  const readEnded = async (failures, hiddenFor = 0) => {
+    let reads = 0, rounds = 0;
+    logCtx.document.hidden = hiddenFor > 0;
+    logCtx.setTimeout = next => { logCtx.document.hidden = ++rounds < hiddenFor; next(); };
+    logCtx.api = async () => {
+      const status = failures[reads++];
+      if (status !== undefined) throw Object.assign(new Error("failed " + status), status && { status });
+      return { output: "2026-01-01T00:00:00Z done\n" };
+    };
+    await logCtx.runLogs(pane, "sam-dev", run1, () => rounds < 10);
+    return [reads, rounds, runTexts(pane.box).join("|").replace(/.*(done|failed \w+).*/, "$1")];
+  };
+  assert.deepEqual(await readEnded([], 2), [1, 2, "done"], "read when the page is looked at again");
+  assert.deepEqual(await readEnded([0, 502]), [3, 2, "done"], "asked again until the server answers");
+  assert.deepEqual(await readEnded([404]), [1, 0, "failed 404"], "that the pod is gone is final");
+
+  // Demo: one environment with a run that goes on and one that failed with exit 1, logs for both, and stop works.
+  const withRuns = await env("sam-dev");
+  const going = withRuns.runs.find(r => r.state === "running"), failed = withRuns.runs.find(r => r.state === "ended" && r.exit === 1);
+  assert(going && failed, JSON.stringify(withRuns.runs));
+  for (const run of [going, failed]) {
+    const { output } = await ask("environments/sam-dev/logs/" + run.job);
+    assert.match(output, /^\d{4}-\S+ /, run.job + ": " + output);
+  }
+  const stopped = await ask("environments/sam-dev", { action: "stop", run: going.id });
+  assert.match(stopped.output, new RegExp("run " + going.id + " is being stopped"));
+  const afterStop = await env("sam-dev");
+  assert.deepEqual([afterStop.runs.find(r => r.id === going.id).state, afterStop.runs.find(r => r.id === going.id).exit], ["ended", 143]);
 }
 
 console.log(`ok: ${calls} calls, ${actions.size} actions (${[...actions].join(", ")})`);

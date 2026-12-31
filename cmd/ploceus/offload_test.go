@@ -79,6 +79,7 @@ func TestARunThroughTheHiddenCommands(t *testing.T) {
 		t.Error("prepare:", err)
 	}
 	ploceus("", 3, "end")
+	ploceus("", 3, "reports", "--from", "0")
 	if said := ploceus(manifest, 0, "missing"); said != hash+"\nwhole\n" {
 		t.Errorf("missing %q", said)
 	}
@@ -89,14 +90,14 @@ func TestARunThroughTheHiddenCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	said := ploceus("", 4, "run", "--dir", "sub", "--timeout", "1m", "--", self, "-test.run=^TestACommandOfARun$", "--", "--out", "file")
+	said := ploceus("", 4, "run", "--dir", "sub", "--timeout", "1m", "--report=sub/file", "--", self, "-test.run=^TestACommandOfARun$", "--", "--out", "file")
 	if !strings.Contains(said, `[--out file] content`) {
 		t.Errorf("run said %q", said)
 	}
 	if said := ploceus("", 0, "log", "--from", "1"); !strings.Contains(said, `--out file] content`) || strings.HasPrefix(said, "[") {
 		t.Errorf("log %q", said)
 	}
-	if said := ploceus("", 0, "end"); !strings.Contains(said, `"exit":4,"why":"ended"`) {
+	if said := ploceus("", 0, "end"); !strings.Contains(said, `"exit":4,"why":"ended"`) || !strings.Contains(said, `"reports":{`) {
 		t.Errorf("end %q", said)
 	}
 	ploceus("", 0, "done")

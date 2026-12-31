@@ -25,7 +25,7 @@ Ploceus gives every developer their own environment, and lets them wake only as 
 | **One command to deploy** | Your repository and only the infra it asks for. Or one click in the catalog. |
 | **A cluster that stays up** | Idle environments sleep. They wake through a queue that looks at what the nodes really use, and tells you why you wait. |
 | **Your laptop in the loop** | Run one service locally in place of the one in the cluster. It gets the real traffic, and the rest stays where it is. |
-| **Builds and tests in the environment** | `ploceus exec` sends your working copy, uncommitted files included, and runs a command there with its log and exit code. |
+| **Builds and tests in the environment** | `ploceus exec` sends your working copy, uncommitted files included, and runs a command there with its log, exit code and the reports you name. |
 | **Ready for coding agents** | An [MCP server](docs/guide.md#coding-agents) to deploy, follow and cancel, ask why something doesn't run, read logs, sleep and wake. |
 | **No forgotten environments** | What nobody uses is deleted, after a warning of three days. |
 | **Little to approve** | Self-hosted, no agent on the nodes, no database, and a controller that can't read pods or secrets. |
@@ -43,7 +43,7 @@ There are good tools for parts of this. Ploceus brings the parts together, and *
 | **Telepresence, mirrord, Gefyra** | Connecting your laptop to an environment that exists | Also creates the environment, fills it and cleans it up |
 | **Tilt, Skaffold, DevSpace** | A fast build and deploy loop for one developer | Also protects the cluster that the whole team shares |
 
-**Choose something else** when you need previews per pull request, file sync or single sign-on today. They are on the [roadmap](ROADMAP.md).
+**Choose something else** when you need previews per pull request: they are [not planned](ROADMAP.md#not-planned). Or when you need file sync today, which is on the [roadmap](ROADMAP.md), or single sign-on that is proven with your provider: OpenID Connect is tried only with a stand-in.
 
 ## Try it
 

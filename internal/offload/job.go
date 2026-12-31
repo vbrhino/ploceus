@@ -33,7 +33,11 @@ func jobOf(s Settings, name, short, image, start string) object {
 	if kube.Quantity(s.CPU) < kube.Quantity(cpuAsked) {
 		cpu = s.CPU // a request above the limit is refused
 	}
-	command := []string{"offload", "run", "--dir=" + literal(s.Dir), "--timeout=" + s.Timeout.String(), "--"}
+	command := []string{"offload", "run", "--dir=" + literal(s.Dir), "--timeout=" + s.Timeout.String()}
+	for _, report := range s.Reports {
+		command = append(command, "--report="+literal(report))
+	}
+	command = append(command, "--")
 	for _, arg := range s.Command {
 		command = append(command, literal(arg))
 	}

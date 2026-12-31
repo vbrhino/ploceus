@@ -36,16 +36,27 @@ const (
 	longestCommand = 100 << 10 // it stands in the Job, which has a limit
 	runsPerRepo    = 1
 	runsPerEnv     = 3
-	// runsVersion is what the ConfigMap kube.RelayState says of a cluster whose Ploceus can run these.
-	runsVersion = "1"
+	// runsVersion is what the chart writes for a cluster whose Ploceus can bring reports back.
+	runsVersion = "2"
 )
 
 var errTooOld = errors.New("this cluster can't run builds and tests yet: upgrade Ploceus there")
+
+var errReportsTooOld = tooOldForReports{}
+
+type tooOldForReports struct{}
+
+func (tooOldForReports) Error() string {
+	return "this cluster can't bring reports back yet: upgrade Ploceus there"
+}
+
+func (tooOldForReports) Unwrap() error { return errTooOld }
 
 // Settings are what a run is started with.
 type Settings struct {
 	Repo    string
 	Command []string
+	Reports []string
 	Dir     string // the folder of the source the command runs in
 	Image   string
 	Memory  string // 4Gi when empty
@@ -80,6 +91,9 @@ func (s Settings) checked() (Settings, error) {
 		return s, errors.New("there is no command to run")
 	case size > longestCommand:
 		return s, fmt.Errorf("the command is longer than %d KiB: put it in a script of the repository", longestCommand>>10)
+	}
+	if err := runs.Reports(s.Reports); err != nil {
+		return s, err
 	}
 	if err := runs.Limits(s.Memory, s.CPU, s.Timeout); err != nil {
 		return s, err
@@ -125,7 +139,7 @@ func Start(ctx context.Context, k kube.Cluster, s Settings, say func(string)) (_
 		}
 		last = line
 	}
-	image, err := imageOfRuns(k)
+	image, err := imageOfRuns(k, len(s.Reports) > 0)
 	if err != nil {
 		return Started{}, err
 	}
@@ -154,14 +168,25 @@ func Start(ctx context.Context, k kube.Cluster, s Settings, say func(string)) (_
 	return run, nil
 }
 
-// imageOfRuns is the image of Ploceus, of a cluster that can run these.
-func imageOfRuns(k kube.Cluster) (string, error) {
+// imageOfRuns is the image of Ploceus, of a cluster that can run these and, with reports, bring them back.
+func imageOfRuns(k kube.Cluster, reports bool) (string, error) {
 	var cm struct{ Data map[string]string }
 	err := k.In(kube.SharedNS).Get(&cm, "configmap", kube.RelayState)
 	switch {
 	case err != nil && !strings.Contains(err.Error(), "(NotFound)"):
 		return "", fmt.Errorf("the image of Ploceus: %w", clean{err})
-	case cm.Data["image"] == "" || cm.Data["runs"] != runsVersion:
+	case cm.Data["image"] == "":
+		return "", errTooOld
+	}
+	version, err := strconv.Atoi(cm.Data["runs"])
+	if err != nil {
+		version = 0
+	}
+	if reports {
+		if version < 2 {
+			return "", errReportsTooOld
+		}
+	} else if version < 1 {
 		return "", errTooOld
 	}
 	return cm.Data["image"], nil

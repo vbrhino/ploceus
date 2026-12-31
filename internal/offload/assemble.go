@@ -15,7 +15,7 @@ func Assemble(store string, m Manifest, root *os.Root) error {
 	if err := check(m); err != nil {
 		return err
 	}
-	if err := empty(root); err != nil {
+	if err := empty(root, "assemble in"); err != nil {
 		return err
 	}
 	made := map[string]bool{".": true}
@@ -47,7 +47,7 @@ func Assemble(store string, m Manifest, root *os.Root) error {
 	return nil
 }
 
-func empty(root *os.Root) error {
+func empty(root *os.Root, what string) error {
 	dir, err := root.Open(".")
 	if err != nil {
 		return err
@@ -59,22 +59,39 @@ func empty(root *os.Root) error {
 	case err != nil:
 		return err
 	}
-	return errors.New("the folder to assemble in isn't empty")
+	return fmt.Errorf("the folder to %s isn't empty: use an empty folder", what)
 }
 
 // folders makes a folder and those above it, with 0755 whatever the umask.
 func folders(root *os.Root, dir string, made map[string]bool) error {
+	return makeFolders(root, dir, made, nil)
+}
+
+func makeFolders(root *os.Root, dir string, made map[string]bool, madeNow func() error) error {
 	if made[dir] {
 		return nil
 	}
-	if err := folders(root, path.Dir(dir), made); err != nil {
+	if err := makeFolders(root, path.Dir(dir), made, madeNow); err != nil {
 		return err
 	}
 	if err := root.Mkdir(dir, 0o755); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			info, lerr := root.Lstat(dir)
+			if lerr == nil && info.IsDir() {
+				made[dir] = true
+				return nil
+			}
+		}
 		return err
 	}
 	made[dir] = true
-	return root.Chmod(dir, 0o755)
+	if err := root.Chmod(dir, 0o755); err != nil {
+		return err
+	}
+	if madeNow != nil {
+		return madeNow()
+	}
+	return nil
 }
 
 func writeFile(store string, root *os.Root, e Entry) (err error) {

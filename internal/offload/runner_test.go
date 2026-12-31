@@ -2,6 +2,8 @@ package offload
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,7 +82,26 @@ func asRunner(args []string) {
 	timeout, _ := time.ParseDuration(args[2])
 	strays, _ := strconv.Atoi(args[3])
 	leaveStrays(strays)
-	end, err := Run(under(args[0]), Command{Args: args[5:], Dir: args[1], Timeout: timeout}, os.Stdout)
+	var reports []string
+	if raw := os.Getenv("OFFLOAD_TEST_REPORTS"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &reports); err != nil {
+			panic(err)
+		}
+	}
+	if hold := os.Getenv("OFFLOAD_TEST_REPORT_HOLD"); hold != "" {
+		d, err := time.ParseDuration(hold)
+		if err != nil {
+			panic(err)
+		}
+		marker := os.Getenv("OFFLOAD_TEST_REPORT_MARKER")
+		beforeReportCopy = func(string) {
+			if marker != "" {
+				_ = os.WriteFile(marker, nil, 0o644)
+			}
+			time.Sleep(d)
+		}
+	}
+	end, err := Run(under(args[0]), Command{Args: args[5:], Reports: reports, Dir: args[1], Timeout: timeout}, os.Stdout)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(98)
@@ -157,6 +178,9 @@ func asCommand(what string, args []string) {
 		}
 		time.Sleep(time.Hour)
 	case "leave", "detach": // a child that holds the output open
+		if len(args) > 0 && args[0] == "say-parent" {
+			fmt.Println("parent", os.Getpid())
+		}
 		self(&syscall.SysProcAttr{Setsid: what == "detach"}, "ignore", strconv.Itoa(os.Getpid()))
 		<-signals // once it ignores TERM and said its pid
 		os.Exit(0)
@@ -180,8 +204,54 @@ func asCommand(what string, args []string) {
 			time.Sleep(2 * time.Millisecond)
 		}
 		os.Exit(0)
+	case "reports":
+		for i := 1; i+1 < len(args); i += 2 {
+			writeReport(args[i], []byte(args[i+1]))
+		}
+		os.Exit(number())
+	case "reports-stay":
+		writeReport(args[0], []byte(args[1]))
+		fmt.Println("ready")
+		time.Sleep(time.Hour)
+	case "reports-big":
+		size, _ := strconv.Atoi(args[1])
+		x := uint32(1)
+		for n := range number() {
+			buf := make([]byte, size)
+			for i := range buf {
+				x ^= x << 13
+				x ^= x >> 17
+				x ^= x << 5
+				buf[i] = byte(x)
+			}
+			writeReport(fmt.Sprintf("r%d.xml", n), buf)
+		}
+		os.Exit(0)
+	case "takeover":
+		at := filepath.Join(os.Getenv("OFFLOAD_TEST_OUT"), "reports.tar.gz")
+		switch args[0] {
+		case "folder":
+			if err := os.MkdirAll(filepath.Join(at, "in-the-way"), 0o755); err != nil {
+				panic(err)
+			}
+		case "link":
+			if err := os.Symlink(args[1], at); err != nil {
+				panic(err)
+			}
+		}
+		writeReport(args[2], []byte(args[3]))
+		os.Exit(0)
 	}
 	os.Exit(2)
+}
+
+func writeReport(name string, content []byte) {
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(name, content, 0o644); err != nil {
+		panic(err)
+	}
 }
 
 func under(base string) Folders {
@@ -264,13 +334,16 @@ type runner struct {
 }
 
 type how struct {
-	dir     string
-	timeout time.Duration
-	strays  int
-	times   map[string]time.Duration
-	limit   int64
-	full    int64    // no file of the runner gets longer
-	stdout  *os.File // of the runner, instead of one that the test reads
+	dir          string
+	timeout      time.Duration
+	strays       int
+	times        map[string]time.Duration
+	limit        int64
+	full         int64    // no file of the runner gets longer
+	stdout       *os.File // of the runner, instead of one that the test reads
+	reports      []string
+	reportHold   time.Duration
+	reportMarker string
 }
 
 // run starts a runner with a command of this binary.
@@ -299,7 +372,19 @@ func runProgram(t *testing.T, f Folders, h how, command ...string) *runner {
 	r := &runner{t: t, f: f, done: make(chan struct{})}
 	args := append([]string{"as-runner", filepath.Dir(f.Out), h.dir, h.timeout.String(), strconv.Itoa(h.strays), "--"}, command...)
 	r.cmd = exec.Command(os.Args[0], args...)
-	r.cmd.Env = append(os.Environ(), timesVariable+"="+strings.Join(set, " "), "FROM_CONTAINER=kept", "GORACE=atexit_sleep_ms=0")
+	env := append(os.Environ(), timesVariable+"="+strings.Join(set, " "), "FROM_CONTAINER=kept", "GORACE=atexit_sleep_ms=0",
+		"OFFLOAD_TEST_OUT="+f.Out)
+	if len(h.reports) > 0 {
+		raw, err := json.Marshal(h.reports)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env = append(env, "OFFLOAD_TEST_REPORTS="+string(raw))
+	}
+	if h.reportHold > 0 {
+		env = append(env, "OFFLOAD_TEST_REPORT_HOLD="+h.reportHold.String(), "OFFLOAD_TEST_REPORT_MARKER="+h.reportMarker)
+	}
+	r.cmd.Env = env
 	r.cmd.Stdout, r.cmd.Stderr = &r.stdout, &r.stderr
 	r.cmd.WaitDelay = time.Second
 	if h.stdout != nil {
@@ -586,5 +671,257 @@ func TestARunThatCannotStartSaysWhy(t *testing.T) {
 	write(t, f.Work, "there", nil, 0o644)
 	if end := run(t, f, how{}, "exit", "0").end(125, Failed); !strings.HasPrefix(end.Message, "the folder couldn't be built") {
 		t.Errorf("%q", end.Message)
+	}
+}
+
+func unpackReports(t *testing.T, f Folders) (Unpacked, string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.Out, reportsName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	got, err := Unpack(bytes.NewReader(data), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got, dir
+}
+
+// Catches: reports packed only when the command ended with 0.
+func TestAFailedCommandStillBringsItsReports(t *testing.T) {
+	f := ready(t)
+	end := run(t, f, how{reports: []string{"**/*.xml"}}, "reports", "7", "reports/out.xml", "failed").end(7, Ended)
+	if end.Reports == nil {
+		t.Fatal("no reports")
+	}
+	got, dir := unpackReports(t, f)
+	content, err := os.ReadFile(filepath.Join(dir, "reports", "out.xml"))
+	if err != nil || string(content) != "failed" || got.Files != 1 || got.Bytes != 6 {
+		t.Errorf("unpacked %+v, %q %v", got, content, err)
+	}
+	if info, err := os.Stat(filepath.Join(f.Out, reportsName)); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("archive: %v %v", info, err)
+	}
+}
+
+// Catches: reports packed only when the command didn't reach its time limit.
+func TestTheTimeLimitStillBringsItsReports(t *testing.T) {
+	f := ready(t)
+	end := run(t, f, how{timeout: time.Second, reports: []string{"r.xml"}}, "reports-stay", "r.xml", "slow").end(143, TimedOut)
+	if end.Reports == nil {
+		t.Fatal("no reports")
+	}
+	got, dir := unpackReports(t, f)
+	content, err := os.ReadFile(filepath.Join(dir, "r.xml"))
+	if err != nil || string(content) != "slow" || got.Files != 1 || got.Bytes != 4 {
+		t.Errorf("unpacked %+v, %q %v", got, content, err)
+	}
+}
+
+// Catches: a stop that comes while a timed-out command is still ending not keeping its reports back.
+func TestAStopAfterTheTimeLimitLeavesNoReports(t *testing.T) {
+	f := ready(t)
+	r := run(t, f, how{timeout: 300 * time.Millisecond,
+		times:      map[string]time.Duration{"stopGrace": 600 * time.Millisecond},
+		reports:    []string{"**/here"},
+		reportHold: 4 * time.Second,
+	}, "ignore")
+	r.says("pid")
+	time.Sleep(500 * time.Millisecond)
+	began := time.Now()
+	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	end := r.end(137, TimedOut)
+	if waited := time.Since(began); waited > 3*time.Second {
+		t.Errorf("the end came after %v", waited)
+	}
+	if end.Reports != nil {
+		t.Errorf("reports = %+v", end.Reports)
+	}
+	if _, err := os.Lstat(filepath.Join(f.Out, reportsName)); !os.IsNotExist(err) {
+		t.Errorf("an archive was left: %v", err)
+	}
+}
+
+// Catches: a stop while what is left of the command's group lingers not keeping its reports back.
+func TestAStopWhileAChildLingersLeavesNoReports(t *testing.T) {
+	f := ready(t)
+	r := run(t, f, how{
+		times:      map[string]time.Duration{"leftGrace": 2 * time.Second},
+		reports:    []string{"**/here"},
+		reportHold: 4 * time.Second,
+	}, "leave", "say-parent")
+	r.says("pid")
+	r.says("parent")
+	parent := 0
+	for line := range strings.Lines(r.stdout.String()) {
+		if number, ok := strings.CutPrefix(strings.TrimSpace(line), "parent "); ok {
+			parent, _ = strconv.Atoi(number)
+		}
+	}
+	if parent == 0 {
+		t.Fatalf("no parent pid in %q", r.stdout.String())
+	}
+	eventually(t, "the command to be reaped", func() bool {
+		return errors.Is(syscall.Kill(parent, 0), syscall.ESRCH)
+	})
+	began := time.Now()
+	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	end := r.end(0, Ended)
+	if waited := time.Since(began); waited > 3*time.Second {
+		t.Errorf("the end came after %v", waited)
+	}
+	if end.Reports != nil {
+		t.Errorf("reports = %+v", end.Reports)
+	}
+	if _, err := os.Lstat(filepath.Join(f.Out, reportsName)); !os.IsNotExist(err) {
+		t.Errorf("an archive was left: %v", err)
+	}
+}
+
+// Catches: a stop during the packing waited for or taken for the end of the command.
+func TestAStopDuringPackingLeavesNoReportsAndStillWritesTheEnd(t *testing.T) {
+	f := ready(t)
+	marker := filepath.Join(t.TempDir(), "packing")
+	r := run(t, f, how{reports: []string{"**/*.xml"}, reportHold: 5 * time.Second, reportMarker: marker},
+		"reports", "0", "r.xml", "body")
+	eventually(t, "the packing to begin", func() bool { _, err := os.Stat(marker); return err == nil })
+	began := time.Now()
+	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	end := r.end(0, Ended)
+	if waited := time.Since(began); waited > 2*time.Second {
+		t.Errorf("the end came after %v", waited)
+	}
+	if end.Reports != nil {
+		t.Error("reports after a stop")
+	}
+	if _, err := os.Lstat(filepath.Join(f.Out, reportsName)); !os.IsNotExist(err) {
+		t.Errorf("an archive was left: %v", err)
+	}
+}
+
+// Catches: a sign of life that stops while the reports are packed.
+func TestTheSignOfLifeGoesOnWhileReportsArePacked(t *testing.T) {
+	f := ready(t)
+	marker := filepath.Join(t.TempDir(), "packing")
+	r := run(t, f, how{reports: []string{"**/*.xml"}, reportHold: 700 * time.Millisecond, reportMarker: marker,
+		times: map[string]time.Duration{"aliveEvery": 20 * time.Millisecond}},
+		"reports", "0", "r.xml", "body")
+	eventually(t, "the packing to begin", func() bool { _, err := os.Stat(marker); return err == nil })
+	alive := filepath.Join(f.Out, aliveName)
+	before, err := os.Stat(alive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a newer sign of life while packing", func() bool {
+		info, err := os.Stat(alive)
+		return err == nil && info.ModTime().After(before.ModTime())
+	})
+	if end := r.end(0, Ended); end.Reports == nil {
+		t.Error("no reports")
+	}
+}
+
+// Catches: a sum and a size not taken from the bytes written into the archive.
+func TestReportsSizeAndSumAreOfTheWrittenArchive(t *testing.T) {
+	f := ready(t)
+	end := run(t, f, how{reports: []string{"**/*.xml"}}, "reports", "0", "r.xml", "abc").end(0, Ended)
+	if end.Reports == nil {
+		t.Fatal("no reports")
+	}
+	data, err := os.ReadFile(filepath.Join(f.Out, reportsName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	want := Reports{Size: int64(len(data)), Sum: hex.EncodeToString(sum[:]), Files: 1, Skipped: 0, Incomplete: false}
+	if *end.Reports != want {
+		t.Errorf("reports = %+v, want %+v", *end.Reports, want)
+	}
+}
+
+// Catches: no archive made when no file matched, or a report counted that didn't match.
+func TestNoMatchingReportStillMakesAnArchive(t *testing.T) {
+	f := ready(t)
+	end := run(t, f, how{reports: []string{"none.xml"}}, "exit", "0").end(0, Ended)
+	if end.Reports == nil || end.Reports.Files != 0 {
+		t.Fatalf("reports = %+v", end.Reports)
+	}
+	got, _ := unpackReports(t, f)
+	if got.Files != 0 {
+		t.Errorf("unpacked %+v", got)
+	}
+}
+
+// Catches: the folder or link that the command left as reports.tar.gz believed or followed.
+func TestTheCommandsOwnReportsArchiveIsReplaced(t *testing.T) {
+	for _, kind := range []string{"folder", "link"} {
+		t.Run(kind, func(t *testing.T) {
+			f := ready(t)
+			outsideDir := t.TempDir()
+			write(t, outsideDir, "outside.txt", []byte("keep"), 0o644)
+			outside := filepath.Join(outsideDir, "outside.txt")
+			end := run(t, f, how{reports: []string{"**/*.xml"}}, "takeover", kind, outside, "r.xml", "content").end(0, Ended)
+			if end.Reports == nil {
+				t.Fatal("no reports")
+			}
+			info, err := os.Lstat(filepath.Join(f.Out, reportsName))
+			if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o644 {
+				t.Errorf("archive: %v %v", info, err)
+			}
+			if content, err := os.ReadFile(outside); err != nil || string(content) != "keep" {
+				t.Errorf("outside changed: %q %v", content, err)
+			}
+			got, dir := unpackReports(t, f)
+			content, err := os.ReadFile(filepath.Join(dir, "r.xml"))
+			if err != nil || string(content) != "content" || got.Files != 1 {
+				t.Errorf("unpacked %+v, %q %v", got, content, err)
+			}
+		})
+	}
+}
+
+// Catches: a run without patterns that makes reports or changes end.json.
+func TestARunWithoutPatternsHasNoReports(t *testing.T) {
+	f := ready(t)
+	end := run(t, f, how{}, "exit", "0").end(0, Ended)
+	if end.Reports != nil {
+		t.Errorf("reports = %+v", end.Reports)
+	}
+	data, err := os.ReadFile(filepath.Join(f.Out, endName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(`"reports"`)) {
+		t.Errorf("end.json has reports: %s", data)
+	}
+	if _, err := os.Lstat(filepath.Join(f.Out, reportsName)); !os.IsNotExist(err) {
+		t.Errorf("an archive was made: %v", err)
+	}
+}
+
+// Catches: a full disk while packing that changes the exit code, leaves an archive, or says nothing.
+func TestFailedPackingLeavesNoArchiveAndNoReportsButSaysWhy(t *testing.T) {
+	f := ready(t)
+	end := run(t, f, how{full: 1024, reports: []string{"**/*.xml"}}, "reports-big", "3", "800").end(0, Ended)
+	if end.Reports != nil {
+		t.Errorf("reports = %+v", end.Reports)
+	}
+	if end.Message == "" || !strings.Contains(end.Message, "reports") {
+		t.Errorf("message %q", end.Message)
+	}
+	if _, err := os.Lstat(filepath.Join(f.Out, reportsName)); !os.IsNotExist(err) {
+		t.Errorf("an archive was left: %v", err)
 	}
 }

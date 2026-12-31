@@ -55,8 +55,11 @@ const usage = `ploceus <command> [args] [flags]
                                         without a command and with --env-file: you start and stop it yourself, from an IDE
       [--port 8080:9090]                with --replace: your program listens on 9090 instead of 8080
   exec [-n <ns>] [--image <image>] [--memory 4Gi] [--cpu 2] [--timeout 1h]
-      [--include <path>]... [--wake] -- <command>
-                                        run a command or the tests of a build in the environment, from the working copy
+      [--include <path>]... [--wake] [--report <pattern>]... [--out <folder>] -- <command>
+                                        run a command or the tests of a build in the environment, from the working copy;
+                                        --report brings files back, a pattern from the root of the repository
+  exec list [-n <ns>]                   list the runs of an environment
+  exec stop <id> [-n <ns>]              stop a run, by its id
   shared install [--version v]          for cluster admins: run the shareable infra once for everyone
   ui [--addr 127.0.0.1:18090]           catalog and environments in the browser
       [--cluster]                       those of the server in the cluster, at 18091: for cluster admins, by a
@@ -89,7 +92,8 @@ const usage = `ploceus <command> [args] [flags]
   compare <a> <b>                       what differs between two environments: commits, infra, workloads and which
                                         variables, never their values
   wake [repo] -n <ns> [--no-wait]       queue what sleeps; infra first, and only while a node has room
-  logs | restart <workload>  -n <ns>
+  logs <workload|id> -n <ns>            last log lines of a workload, or of a run by its id
+  restart <workload>  -n <ns>
   destroy <repo>  -n <ns>               remove a repo and the infra only it needed; volumes stay
   mcp [--read-only]                     MCP server on stdio; with --read-only an agent can look and change nothing
   server | janitor | waker | webhook | relay | copies
@@ -133,18 +137,13 @@ func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-// firstWord is the first argument that is no flag, for a command whose flags didn't parse.
-func firstWord(fs *flag.FlagSet, args []string) string {
-	for i := 0; i < len(args); i++ {
+// firstWords are the first two arguments that are no flags, for a command whose flags didn't parse.
+func firstWords(fs *flag.FlagSet, args []string) (words []string) {
+	for i := 0; i < len(args) && len(words) < 2; i++ {
 		a := args[i]
-		if a == "--" {
-			if i+1 < len(args) {
-				return args[i+1]
-			}
-			return ""
-		}
 		if a == "-" || !strings.HasPrefix(a, "-") {
-			return a
+			words = append(words, a)
+			continue
 		}
 		name := strings.TrimLeft(a, "-")
 		if name == "" || strings.Contains(name, "=") {
@@ -159,7 +158,7 @@ func firstWord(fs *flag.FlagSet, args []string) string {
 		}
 		i++
 	}
-	return ""
+	return words
 }
 
 // leaveCluster is called for a command that a person types. Only main sets it: kube.Outside holds for the whole process.
@@ -250,12 +249,15 @@ func dispatch(args []string, out io.Writer) error {
 	wakeFlag := fs.Bool("wake", false, "")
 	var include []string
 	fs.Func("include", "", func(s string) error { include = append(include, s); return nil })
+	var reports []string
+	fs.Func("report", "", func(s string) error { reports = append(reports, s); return nil })
 	from := fs.Int64("from", 0, "")
 	ports := map[int]int{}
 	fs.Func("port", "", func(s string) error { return laptop.AddPort(ports, s) })
 	var command []string
+	dashed := false
 	if i := slices.Index(args, "--"); i >= 0 {
-		args, command = args[:i], args[i+1:]
+		args, command, dashed = args[:i], args[i+1:], true
 	}
 	failExec := func(err error) error {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -263,7 +265,8 @@ func dispatch(args []string, out io.Writer) error {
 	}
 	pos, err := parse(fs, args)
 	if err != nil {
-		if firstWord(fs, args) == "exec" {
+		words := firstWords(fs, args)
+		if len(words) > 0 && words[0] == "exec" && (dashed || len(words) == 1 || words[1] != "list" && words[1] != "stop") {
 			return failExec(err)
 		}
 		return err
@@ -284,7 +287,7 @@ func dispatch(args []string, out io.Writer) error {
 		}
 		if len(takes) > 0 {
 			err := fmt.Errorf("only ploceus cluster use takes %s", strings.Join(takes, " and "))
-			if isExec {
+			if isExec && !execListStop(pos, dashed) {
 				return failExec(err)
 			}
 			return err
@@ -307,7 +310,7 @@ func dispatch(args []string, out io.Writer) error {
 	}
 	// The pod of a run, in an image that Ploceus doesn't know: before any config.
 	if len(pos) > 0 && pos[0] == "offload" {
-		return offloadInPod(out, folders, *tools, pos[1:], offload.Command{Args: command, Dir: *dir, Timeout: *timeout}, *from)
+		return offloadInPod(out, folders, *tools, pos[1:], offload.Command{Args: command, Reports: reports, Dir: *dir, Timeout: *timeout}, *from)
 	}
 	if len(pos) > 0 && pos[0] == "version" { // a broken config doesn't stop it
 		return printVersion(out)
@@ -316,7 +319,7 @@ func dispatch(args []string, out io.Writer) error {
 		return laptop.Credentials(out, time.Now)
 	}
 	if err := config.Load(); err != nil {
-		if isExec {
+		if isExec && !execListStop(pos, dashed) {
 			return failExec(err)
 		}
 		return err
@@ -367,30 +370,56 @@ func dispatch(args []string, out io.Writer) error {
 	case "push":
 		return checkout.Push(out, arg(1), *ns, *watch)
 	case "connect", "run", "exec":
+		if execListStop(pos, dashed) {
+			switch pos[1] {
+			case "list":
+				if err := refuseRunFlags("list", given); err != nil {
+					return err
+				}
+				if len(pos) != 2 {
+					return errors.New("ploceus exec list takes no more words")
+				}
+				ns, err := execEnvironment(*ns)
+				if err != nil {
+					return err
+				}
+				return listRuns(out, ns)
+			case "stop":
+				if err := refuseRunFlags("stop", given); err != nil {
+					return err
+				}
+				if len(pos) != 3 {
+					return errors.New("ploceus exec stop takes one id")
+				}
+				id := pos[2]
+				if !validRunID(id) {
+					return fmt.Errorf("%q is no run id: it is 8 characters of 0-9 and a-f", id)
+				}
+				ns, err := execEnvironment(*ns)
+				if err != nil {
+					return err
+				}
+				return stopRun(out, ns, id)
+			}
+		}
 		if verb == "exec" && len(pos) > 1 {
 			return failExec(fmt.Errorf("ploceus exec takes no %q before --; put the command after --", pos[1]))
 		}
-		if *ns == "" {
-			root, err := checkout.RepoRoot("")
-			if err == nil {
-				*ns, err = checkout.DefaultEnvironment(root)
+		env, err := execEnvironment(*ns)
+		if err != nil {
+			if verb == "exec" {
+				return failExec(err)
 			}
-			if err != nil {
-				err = errors.New("which environment? add -n <ns>")
-				if verb == "exec" {
-					return failExec(err)
-				}
-				return err
-			}
+			return err
 		}
 		if verb == "connect" {
-			return laptop.Connect(out, *ns)
+			return laptop.Connect(out, env)
 		}
 		if verb == "run" {
-			return laptop.Run(out, *ns, arg(1), *envFile, command, *replace, ports)
+			return laptop.Run(out, env, arg(1), *envFile, command, *replace, ports)
 		}
-		if err := runExec(out, os.Stderr, execOptions{NS: *ns, Image: *image, Memory: *memory, CPU: *cpu, Timeout: *timeout,
-			Given: given, Include: include, Wake: *wakeFlag, Command: command}); err != nil {
+		if err := runExec(out, os.Stderr, execOptions{NS: env, Image: *image, Memory: *memory, CPU: *cpu, Timeout: *timeout,
+			Given: given, Include: include, Reports: reports, Out: folders.Out, Wake: *wakeFlag, Command: command}); err != nil {
 			var code exitCode
 			if errors.As(err, &code) {
 				return err
@@ -499,6 +528,11 @@ func offloadInPod(out io.Writer, folders offload.Folders, tools string, pos []st
 			return exitCode(3)
 		}
 		return err
+	case "reports":
+		if code := folders.AnswerReport(from, out, os.Stderr); code != 0 {
+			return exitCode(code)
+		}
+		return nil
 	case "done":
 		return folders.Done()
 	}

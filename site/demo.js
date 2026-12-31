@@ -40,7 +40,7 @@ const waiting = w => w.ready < w.wanted;
 const names = list => list.map(w => w.name).join(", ");
 
 function newEnv(name, owner, at = Date.now()) {
-  return envs[name] = { name, owner, created: at, last: at, persistent: false, deleteAt: 0, cantExpire: "", repos: {}, deploys: {}, logs: {}, times: {}, workloads: [], components: [], shared: [] };
+  return envs[name] = { name, owner, created: at, last: at, persistent: false, deleteAt: 0, cantExpire: "", repos: {}, deploys: {}, logs: {}, times: {}, runs: [], runLogs: {}, workloads: [], components: [], shared: [] };
 }
 const seconds = ms => (ms / 1000).toFixed(1) + " s";
 const rounded = (ms, to) => Math.round(ms / to) * to;
@@ -230,7 +230,7 @@ const shown = w => ({ name: w.name, kind: w.kind, ready: w.ready || 0, wanted: w
 // As internal/view works it out: a failed deploy that was applied, and everything of it runs by now.
 const outcome = (env, name, d) => d.state === "failed" && d.applied && own(env, name).length && own(env, name).every(w => w.ready && !waiting(w)) ? { ...d, state: "recovered" } : d;
 const view = e => ({ closed: false, last: iso(e.last), infra: { chart: "", version: e.components.length ? version : "", components: e.components, shared: e.shared },
-  workloads: e.workloads.map(shown), repos: e.repos, deploys: Object.fromEntries(Object.entries(e.deploys).map(([name, d]) => [name, outcome(e, name, d)])), times: e.times });
+  workloads: e.workloads.map(shown), runs: e.runs, repos: e.repos, deploys: Object.fromEntries(Object.entries(e.deploys).map(([name, d]) => [name, outcome(e, name, d)])), times: e.times });
 
 const actions = {
   create: (env, { ns, owner }) => {
@@ -250,6 +250,14 @@ const actions = {
   restart: (env, { workload }) => { touch(env); Object.assign(env.workloads.find(w => w.name === workload), { ready: 0, updated: Date.now(), readyAt: Date.now() + 4000, restarts: "", pod: hex(5) }); },
   destroy: (env, { repo }) => destroy(env, repo),
   cancel: (env, { job, uid }) => cancel(env, job, uid),
+  stop: (env, { run }) => {
+    const found = (env.runs || []).find(r => r.id === run);
+    if (!found) throw new Error(`there is no run ${run} here`);
+    if (!["queued", "starting", "running"].includes(found.state)) return { output: `run ${run} has ended already` };
+    Object.assign(found, { state: "ended", exit: 143, ended: iso(Date.now()), why: "" });
+    env.runLogs[found.job] = (env.runLogs[found.job] || "") + `${iso(Date.now())} stopped\n`;
+    return { output: `run ${run} is being stopped` };
+  },
   share: () => {}, // the demo is a laptop: nothing is shared there
   clean: () => {}, // nor is anything cleaned up or opened
   open: () => {},
@@ -301,6 +309,10 @@ function answer(path, query, body) {
   if (!env) return;
   if (!sub) return view(env);
   if (sub === "deploylog") return { output: env.logs[a] || "" };
+  if (sub === "logs") {
+    const run = (env.runs || []).find(r => r.job === a || r.id === a);
+    if (run) return { output: env.runLogs?.[run.job] || "" };
+  }
   const w = env.workloads.find(x => x.name === (sub === "yaml" ? b : a));
   if (w && sub === "logs") return { output: logs(env, w) };
   if (w && sub === "yaml") return { output: yaml(env, a, w) };
@@ -345,6 +357,15 @@ const payments = dev.workloads.find(w => w.name === "payments");
 Object.assign(payments, { ready: 0, readyAt: Date.now() + 1.5 * minute, trouble: crash, restarts: "6 times, last after exit code 1" });
 Object.assign(dev.deploys.payments, { state: "failed", reason: `deployed, but not running: payments; payments-7d9f6c5b8-${payments.pod} ${crash}` });
 dev.logs.payments = dev.logs.payments.replace(/==> (\S+) Done\n+$/, `error: ${dev.deploys.payments.reason}\nKubernetes keeps trying, so it may still start by itself; ploceus status -n sam-dev tells. Deploy again only when you changed something.\n==> $1 Failed\n`);
+const runStart = Date.now() - 4 * minute, failedStart = Date.now() - 25 * minute;
+dev.runs = [
+  { id: "5a1e2b3c", job: "run-shop-5a1e2b3c", repo: "shop", command: "go test ./...", by: "sam", state: "running", started: iso(runStart), ended: "", why: "" },
+  { id: "7d4f6a8b", job: "run-shop-7d4f6a8b", repo: "shop", command: "npm test", by: "sam", state: "ended", exit: 1, started: iso(failedStart), ended: iso(Date.now() - 18 * minute), why: "" },
+];
+dev.runLogs = {
+  "run-shop-5a1e2b3c": `${iso(runStart)} === RUN   TestCart\n${iso(runStart + 15e3)} --- PASS: TestCart (0.02s)\n${iso(runStart + 45e3)} === RUN   TestCheckout\n`,
+  "run-shop-7d4f6a8b": `${iso(failedStart)} > shop@1.0.0 test\n${iso(failedStart + minute)} Cannot find module './cart'\n${iso(Date.now() - 18 * minute)} npm test failed\n`,
+};
 const old = seed("sam-test", 40 * day, 16 * day, [["reports", "trunk", 16 * day]]);
 sleep(old);
 old.deleteAt = Date.now() + 2 * day;
