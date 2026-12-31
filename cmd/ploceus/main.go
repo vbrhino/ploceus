@@ -25,6 +25,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/mcp"
 	"github.com/vbrhino/ploceus/internal/offload"
 	"github.com/vbrhino/ploceus/internal/relay"
+	"github.com/vbrhino/ploceus/internal/secrets"
 	"github.com/vbrhino/ploceus/internal/server"
 	"github.com/vbrhino/ploceus/internal/stop"
 	"github.com/vbrhino/ploceus/internal/wake"
@@ -65,6 +66,8 @@ const usage = `ploceus <command> [args] [flags]
       [--cluster]                       those of the server in the cluster, at 18091: for cluster admins, by a
                                         port-forward, while the server has no address with a name
   server check [address]                for cluster admins: what keeps an address of the server from coming on; only reads
+  server secrets                        for cluster admins: which Secrets of the installation are missing or
+                                        unfit, and what waits for each; only reads, never a value
   login [<address>] [--no-browser]      sign in to the server through the browser; kubectl then gets keys of an hour.
                                         Without an address: the last one, else that of the local cluster.
                                         A cluster elsewhere is chosen by typing its server's address
@@ -171,7 +174,7 @@ func inAPod(pos []string) bool {
 	}
 	switch pos[0] {
 	case "server":
-		return len(pos) == 1 // "server check" is typed
+		return len(pos) == 1 // "server check" and "server secrets" are typed
 	case "janitor", "waker", "webhook", "relay", "fetch", "credential", "job", "offload", "copies":
 		return true
 	}
@@ -477,6 +480,11 @@ func dispatch(args []string, out io.Writer) error {
 		return laptop.Logout(out)
 	case "server check":
 		return address.Check(out, arg(2), server.Policies())
+	case "server secrets":
+		if len(pos) > 2 || len(given) > 0 {
+			return errors.New("server secrets takes no words and no flags")
+		}
+		return secrets.Check(out)
 	case "mcp":
 		protocol := os.Stdout
 		os.Stdout = os.Stderr // a stray print must not break the protocol

@@ -12,6 +12,12 @@ import (
 
 const generateHost = "ploceus.dev/generate-host"
 
+// The files of the certificate, which the Secret that the chart names holds under the same names.
+const (
+	CertFile = "/tls/tls.crt"
+	KeyFile  = "/tls/tls.key"
+)
+
 type review struct {
 	APIVersion string    `json:"apiVersion"`
 	Kind       string    `json:"kind"`
@@ -139,5 +145,5 @@ func Serve() error {
 		_ = json.NewEncoder(w).Encode(review{APIVersion: in.APIVersion, Kind: in.Kind, Response: res})
 	})
 	server := &http.Server{Addr: ":8443", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	return server.ListenAndServeTLS("/tls/tls.crt", "/tls/tls.key")
+	return server.ListenAndServeTLS(CertFile, KeyFile)
 }

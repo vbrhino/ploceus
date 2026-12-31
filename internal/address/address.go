@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/vbrhino/ploceus/internal/jobs"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/login"
 	"github.com/vbrhino/ploceus/internal/machine"
@@ -244,9 +245,9 @@ func (l *look) readEnvironments() {
 // machine names the environments that reach the page by way of the machine of the cluster, when the settings of the
 // server say that there is such a way, and the shared infra when it does.
 func (l *look) machine() {
-	const what = "network.machine of the chart, in ConfigMap " + system + "/server-deploys"
+	const what = "network.machine of the chart, in ConfigMap " + system + "/" + jobs.SettingsMap
 	var settings struct{ Data map[string]string }
-	err := l.k.In(system).Get(&settings, "configmap", "server-deploys")
+	err := l.k.In(system).Get(&settings, "configmap", jobs.SettingsMap)
 	at, bad := machine.Parse(settings.Data[machine.Setting])
 	if err = cmp.Or(err, bad); err != nil {
 		l.missed(what, err)

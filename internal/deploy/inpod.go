@@ -52,7 +52,7 @@ func (p inPod) Build(k kube.Cluster, b Build, out io.Writer) (digest string, err
 	defer os.Remove(meta.Name())
 	meta.Close()
 	args := []string{"--addr", builder,
-		"--tlscacert", filepath.Join(p.certs, "ca.pem"), "--tlscert", filepath.Join(p.certs, "cert.pem"), "--tlskey", filepath.Join(p.certs, "key.pem"),
+		"--tlscacert", filepath.Join(p.certs, BuilderCA), "--tlscert", filepath.Join(p.certs, BuilderCert), "--tlskey", filepath.Join(p.certs, BuilderKey),
 		"build", "--frontend", "dockerfile.v0",
 		"--local", "context=" + b.Context, "--local", "dockerfile=" + filepath.Dir(b.Dockerfile), "--opt", "filename=" + filepath.Base(b.Dockerfile),
 		"--output", "type=image,name=" + registry + "/" + b.Repo + ":dev,push=true",

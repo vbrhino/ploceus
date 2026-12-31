@@ -11,6 +11,14 @@ import (
 	"github.com/vbrhino/ploceus/internal/config"
 )
 
+// What the chart names and the Jobs take from it, which "server secrets" asks about too.
+const (
+	SettingsMap   = "server-deploys" // the ConfigMap with the settings of the deploys
+	LoginSetting  = "PLOCEUS_REGISTRY_LOGIN_SECRET"
+	BuilderSecret = "builder-client" // what a deploy shows the builder
+	LoginKey      = ".dockerconfigjson"
+)
+
 // Settings are what the server has of its installation for its Jobs.
 type Settings struct {
 	Image   string // the platform image, which is this program
@@ -28,7 +36,7 @@ func Configured() bool {
 // FromEnv reads the settings of the server.
 func FromEnv() (Settings, error) {
 	s := Settings{Image: config.Env("PLOCEUS_JOB_IMAGE", ""), Builder: config.Env("PLOCEUS_BUILDCTL_IMAGE", ""),
-		Login: config.Env("PLOCEUS_REGISTRY_LOGIN_SECRET", ""), Env: map[string]string{}}
+		Login: config.Env(LoginSetting, ""), Env: map[string]string{}}
 	if !Configured() {
 		return s, errors.New("the server has no settings for deploys; a cluster admin installs Ploceus again with its chart, which makes the ConfigMap server-deploys, and restarts the server")
 	}
@@ -168,12 +176,12 @@ func Spec(name string, r Request, uid, started string, s Settings) object {
 		}
 		last = container("deploy", s.Image, []string{"job", "apply", r.NS, r.Repo}, env, environment, settings, readOnly("source", sourceDir),
 			readOnly("state", stateDir), mount("work", "/work"), mount("tmp-deploy", "/tmp"))
-		volumes = append(volumes, object{"name": "builder", "secret": object{"secretName": "builder-client", "defaultMode": 0o440}})
+		volumes = append(volumes, object{"name": "builder", "secret": object{"secretName": BuilderSecret, "defaultMode": 0o440}})
 		empty("source", "git", "state", "tools", "work", "tmp-fetch", "tmp-build", "tmp-deploy")
 	}
 	if s.Login != "" {
 		volumes = append(volumes, object{"name": "registry-login", "secret": object{"secretName": s.Login, "defaultMode": 0o440,
-			"items": []any{object{"key": ".dockerconfigjson", "path": "config.json"}}}})
+			"items": []any{object{"key": LoginKey, "path": "config.json"}}}})
 	}
 	pod := object{
 		"serviceAccountName": account, "automountServiceAccountToken": false, "enableServiceLinks": false,

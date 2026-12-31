@@ -104,7 +104,8 @@ func TestEveryTypedCommandNeedsCredentialsInAPodToo(t *testing.T) {
 		"exec": asks("exec -n alpha --image img -- true"), "exec list": asks("exec list -n alpha"),
 		"exec stop": asks("exec stop abcd1234 -n alpha"), "shared install": asks("shared install"),
 		"ui": forwards("ui --cluster"), "server check": asks("server check http://ui.example"),
-		"login": forwards("login --addr 127.0.0.1:0 --no-browser"), "logout": none("logout"), "credentials": none("credentials"),
+		"server secrets": asks("server secrets"),
+		"login":          forwards("login --addr 127.0.0.1:0 --no-browser"), "logout": none("logout"), "credentials": none("credentials"),
 		"audit": asks("audit"), "people": asks("people"), "people add": asks("people add bea --id 7 --issuer https://id.example"),
 		"backup": asks("backup"), "backup list": asks("backup list"),
 		"backup get": asks("backup get 2026-12-29T10-00-00Z.yaml"), "copies": role("copies"), "restore": asks("restore " + backup), "status": asks("status -n alpha"),
@@ -178,6 +179,16 @@ func TestARoleStaysInTheCluster(t *testing.T) {
 	for _, call := range strings.Split(strings.TrimSpace(calls), "\n") {
 		if !strings.HasPrefix(call, os.DevNull+"|") {
 			t.Errorf("janitor called %q", call)
+		}
+	}
+}
+
+// Catches: words or flags after "server secrets" passed over, as if they chose something.
+func TestServerSecretsTakesNoWordsAndNoFlags(t *testing.T) {
+	for _, args := range []string{"server secrets webhook-tls", "server secrets -n alpha", "server secrets --yes"} {
+		said, calls := podShell(t).run(t, "", strings.Fields(args))
+		if !strings.Contains(said, "server secrets takes no words and no flags") || calls != "" {
+			t.Errorf("%s said %s\ncalled %s", args, said, calls)
 		}
 	}
 }

@@ -76,17 +76,24 @@ func whyNotBuilt(printed string, sent bool, err error) error {
 	return err
 }
 
+// The files that who asks the builder shows it, and the keys of the Secrets of the builder.
+const (
+	BuilderCA   = "ca.pem"
+	BuilderCert = "cert.pem"
+	BuilderKey  = "key.pem"
+)
+
 // createBuilder gives the arguments that tell buildx where the builder is and with which certificate to ask it.
 func createBuilder() ([]string, error) {
 	certs, err := filepath.Abs(filepath.Join(config.Home(), "builder"))
 	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(filepath.Join(certs, "cert.pem")); err != nil { // no path: the reason goes into the cluster
+	if _, err := os.Stat(filepath.Join(certs, BuilderCert)); err != nil { // no path: the reason goes into the cluster
 		return nil, errors.New("there is no certificate for the builder: local/up.sh makes the folder .state/builder, which belongs beside the credentials")
 	}
 	args := []string{"buildx", "create", "--name", builderName, "--driver", "remote"}
-	for _, opt := range []string{"cacert=ca.pem", "cert=cert.pem", "key=key.pem"} {
+	for _, opt := range []string{"cacert=" + BuilderCA, "cert=" + BuilderCert, "key=" + BuilderKey} {
 		name, file, _ := strings.Cut(opt, "=")
 		args = append(args, "--driver-opt", name+"="+filepath.Join(certs, file))
 	}

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"strings"
 
@@ -73,6 +74,9 @@ const (
 	SettingsFile = "/etc/ploceus-login/login.yaml"
 	SecretFile   = "/etc/ploceus-login-secret/client-secret"
 )
+
+// Object names the ConfigMap with the settings and the Secret with the client secret, both in ploceus-system.
+const Object = "ploceus-login"
 
 // Mounted reads them, each time: a Secret that was made later counts then.
 func Mounted() (Settings, error) { return Read(SettingsFile, SecretFile) }
@@ -331,14 +335,28 @@ func (s Settings) Provider() (Provider, error) {
 
 // ClusterAddress is the address of the settings in the cluster when its host is a name, else "". The secret isn't read.
 func ClusterAddress(k kube.Cluster) (string, error) {
-	var settings struct{ Data map[string]string }
 	var s Settings
-	err := k.In("ploceus-system").Get(&settings, "configmap", "ploceus-login")
+	raw, err := clusterSettings(k)
 	if err == nil {
-		err = yaml.Unmarshal([]byte(settings.Data["login.yaml"]), &s)
+		err = yaml.Unmarshal(raw, &s)
 	}
 	if err != nil || s.Address == "" || !s.Named() {
 		return "", err
 	}
 	return s.Address, nil
+}
+
+// ClusterSet says whether the settings in the cluster name anything: only then the server needs a client secret.
+func ClusterSet(k kube.Cluster) (bool, error) {
+	raw, err := clusterSettings(k)
+	if err != nil {
+		return false, err
+	}
+	return !nothingSet(raw), nil
+}
+
+func clusterSettings(k kube.Cluster) ([]byte, error) {
+	var settings struct{ Data map[string]string }
+	err := k.In("ploceus-system").Get(&settings, "configmap", Object)
+	return []byte(settings.Data[path.Base(SettingsFile)]), err
 }

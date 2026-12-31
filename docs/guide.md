@@ -91,6 +91,7 @@ catalog: {organisations: [example]}   # optional: their public repositories, see
 helm upgrade --install ploceus platform/chart -n ploceus-system -f values.yaml --set-file certificates.webhook.ca=webhook-ca.pem
 kubectl -n ploceus-builds create secret generic builder-client --from-file=ca.pem --from-file=cert.pem=client.pem --from-file=key.pem=client-key.pem
 kubectl -n ploceus-system rollout status statefulset/server
+ploceus server secrets                       # which Secrets are missing: see "Which Secrets are missing"
 helm -n ploceus-system test ploceus --logs     # "closed": this cluster enforces network policies
 ```
 
@@ -136,6 +137,26 @@ The registry is asked over TLS. For one with a certificate of an authority of it
 - `storage.class` can't change after the installation.
 - Without `environments.infraChart` the chart is `oci://registry.local:5000/demo/demo-infra`, that of the local registry.
 - A server whose image didn't start stays stuck, also after a good upgrade: `kubectl -n ploceus-system delete pod server-0`.
+
+### Which Secrets are missing
+
+```bash
+ploceus server secrets      # with the key of a cluster admin
+```
+
+It asks the cluster which Secrets the installation needs, and says of each whether it is there with its keys filled, and what doesn't work without it. It reads the names of the keys and the type, never a value. It ends with 1 when one is missing, unfit or couldn't be read. The names of the webhook's and the builder's Secret are those of the values, the table has the defaults.
+
+| Secret | Read by | Without it | One that comes after the chart | One that is replaced |
+|---|---|---|---|---|
+| `ploceus-system/webhook-tls`: `tls.crt`, `tls.key` | webhook | it doesn't start; no pod, Ingress or volume is made in an environment, and no pod or Ingress in the shared infra | taken up: the pod waits for it | read at start: `kubectl -n ploceus-system rollout restart deployment/webhook`. Another `certificates.webhook.ca` does it too |
+| `ploceus-system/buildkit-tls`: `ca.pem`, `cert.pem`, `key.pem` | builder | it doesn't start; no image is built | taken up: the pod waits for it | read at start: `kubectl -n ploceus-system rollout restart statefulset/buildkit`, which ends the builds that run. Another `certificates.builder.fingerprint` does it too |
+| `ploceus-builds/builder-client`: `ca.pem`, `cert.pem`, `key.pem` | each deploy of the server | the deploy waits, and fails after an hour | taken up by a deploy that still waits and by each next one | taken up by the next deploy |
+| the Secret of `registry.login`, in `ploceus-builds`: `.dockerconfigjson`, type `kubernetes.io/dockerconfigjson` | each deploy, removal and shared install of the server | it waits, and fails after an hour | taken up by one that still waits and by each next one | taken up by the next one |
+| `ploceus-system/ploceus-login`: `client-secret`, only with [sign-in](#signing-in) settings | server | sign-in is off | the server reads the file each time; if sign-in stays off, start the server again | see [Signing in](#signing-in) |
+
+At most four deploys, removals and shared installs go on at the same time. One that waits for its Secret counts, so four of them hold up every other one.
+
+External Secrets or another tool can make them, in the namespaces of the table; `ploceus-builds` is made by the chart. A certificate that such a tool renews needs the restart of the table.
 
 ### What is in the way of an address
 
@@ -205,7 +226,7 @@ What works in such a folder:
 
 | Command | In a folder of a cluster elsewhere |
 |---|---|
-| `env list`, `env persist`, `env delete`, `policy`, `people`, `backup`, `restore`, `audit`, `server check` | yes, with the key of the cluster admin |
+| `env list`, `env persist`, `env delete`, `policy`, `people`, `backup`, `restore`, `audit`, `server check`, `server secrets` | yes, with the key of the cluster admin |
 | `ui --cluster` | yes, while the server has no address with a name |
 | `status`, `logs`, `exec`, `explain`, `compare`, `sleep`, `wake`, `restart`, `env extend`, `connect`, `run` | with the key of `ploceus login`, or a file `<environment>.yaml` of that cluster in the folder: `cluster use` writes none |
 | [MCP](#coding-agents) | `environments`; of one environment as the row above |
@@ -1105,6 +1126,8 @@ kubectl -n ploceus-system create secret generic ploceus-login --from-file=client
 # or from the keyboard
 read -rs secret && printf %s "$secret" | kubectl -n ploceus-system create secret generic ploceus-login --from-file=client-secret=/dev/stdin; unset secret
 ```
+
+[`ploceus server secrets`](#which-secrets-are-missing) says whether it is there and has a value.
 
 - The server reads the settings each time it needs them. It takes a secret that starts with `stand-in-` only when the whole provider is over http, and any other one only when no address of the provider is: a real secret never goes to the stand-in, in whatever order the two are set.
 - A secret that `local/up.sh` or `local/sign-in.sh` made or saw is immutable. To replace it, delete it (`kubectl -n ploceus-system delete secret ploceus-login`), create it, and start the server again (`kubectl -n ploceus-system delete pod server-0`).
