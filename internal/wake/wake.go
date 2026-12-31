@@ -44,6 +44,8 @@ type node struct {
 	name, host                 string  // host is the value of the hostname label
 	memUsed, memTotal          float64 // MiB
 	cpuUsed, cpuTotal, pending float64 // cores; MiB promised to starts in flight
+	disks, limit               int     // how many more volumes it carries, and at most, when limited
+	limited                    bool
 }
 
 func (n node) free() float64 {
@@ -207,11 +209,11 @@ func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakeP
 		empty = emptied(nodes)
 	}
 	l := readLine(all, &p, now, func(w kube.Workload) bool {
-		return countable(w) && (empty == nil || fits(empty, podMemory(w), pods(w)))
+		return countable(w) && (empty == nil || fits(empty, podMemory(w), pods(w), volumes{}))
 	})
 	for _, w := range l.starting {
 		slots--
-		reserve(nodes, podMemory(w), pods(w))
+		reserve(nodes, podMemory(w), pods(w), disksOf(w))
 	}
 	// With nothing queued there is no reason to ask for a node at all, measured or not.
 	p.blind = len(nodes) == 0 && len(l.order) > 0
@@ -228,7 +230,12 @@ func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakeP
 				p.messages[w.ID()] = w.Metadata.Name + " can't start: its annotation " + kube.ReplicasKey + " is no number of pods"
 				continue
 			}
-			size, count := podMemory(w), pods(w)
+			size, count, disks := podMemory(w), pods(w), disksOf(w)
+			// What never gets its disks goes by memory: Kubernetes says why only of a pod that was made.
+			counted := disks
+			if len(nodes) > 0 && !everCarried(nodes, size, count, disks) {
+				counted = volumes{}
+			}
 			asks := unplaced{w.ID(), w.Metadata.UID, size, count}
 			p.queued[asks.id] = asks
 			if missing := missing(w, l.blockers[ns]); len(missing) > 0 {
@@ -239,15 +246,15 @@ func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakeP
 				p.messages[w.ID()], inLine = "waits until its old pods have stopped", true
 				continue
 			}
-			if empty != nil && !fits(empty, size, count) {
+			if empty != nil && !fits(empty, size, count, volumes{}) {
 				p.messages[w.ID()] = fitsNowhere(w, empty, size, count)
 				p.nowhere = append(p.nowhere, asks)
 				continue
 			}
 			inLine = true
 			switch {
-			case len(nodes) > 0 && !fits(nodes, size, count):
-				p.messages[w.ID()] = noRoom(w, nodes, size, count)
+			case len(nodes) > 0 && !fits(nodes, size, count, counted):
+				p.messages[w.ID()] = noRoom(w, nodes, size, count, counted)
 				if len(p.waiting) == 0 {
 					p.need, p.first, first = size, w.ID(), w
 					kept = now.Sub(asked(w, now))%(openTurn+keptTurn) >= openTurn
@@ -263,7 +270,7 @@ func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakeP
 				p.messages[w.ID()] = "waits until other workloads have started"
 			default:
 				slots--
-				reserve(nodes, size, count)
+				reserve(nodes, size, count, disks)
 				p.release = append(p.release, w)
 				p.starts(now)
 			}
@@ -276,7 +283,10 @@ func planWake(all []kube.Workload, nodes []node, slots int, now time.Time) wakeP
 }
 
 // noRoom is the message of a workload whose pods have no place on these nodes now.
-func noRoom(w kube.Workload, nodes []node, size float64, count int) string {
+func noRoom(w kube.Workload, nodes []node, size float64, count int, disks volumes) string {
+	if disks.any() && fits(nodes, size, count, volumes{}) {
+		return noDisks(w, nodes, size, count, disks)
+	}
 	n := roomiest(nodes)
 	emptiest := fmt.Sprintf("the emptiest node (%s) is at %.0f%% memory and %.0f%% CPU", n.name, 100*(n.memUsed+n.pending)/n.memTotal, 100*n.cpuUsed/n.cpuTotal)
 	needs := fmt.Sprintf("%.0f MiB", size)
@@ -412,6 +422,10 @@ func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings, room 
 	if err != nil {
 		return errors.Join(failed, err)
 	}
+	var unlimited error
+	if len(nodes) > 0 && slices.ContainsFunc(all, bringsDisks) {
+		unlimited = readDisks(k, nodes) // without them the queue goes by memory alone
+	}
 	p := planWake(all, nodes, slots, now)
 	p.unread = unread != nil
 	// Before the starts: the pod of the request can have landed on a node that joined, where it has to make way for them.
@@ -419,7 +433,7 @@ func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings, room 
 	if errors.Is(asked, kube.ErrChanged) {
 		p.release = nil // decide again before anything starts
 	}
-	failures := []error{leases, unread, asked}
+	failures := []error{leases, unread, asked, room.unsaid(unlimited)}
 	for _, w := range p.settled {
 		done := map[string]any{kube.WakingKey: nil}
 		if w.Kind != "Job" { // no times are kept of a run

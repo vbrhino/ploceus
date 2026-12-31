@@ -69,12 +69,14 @@ type Workload struct {
 		Annotations                           map[string]string
 	}
 	Spec struct {
-		Replicas *int
-		Template struct {
+		Replicas             *int
+		VolumeClaimTemplates []struct{} // of a StatefulSet: one claim for each, per pod
+		Template             struct {
 			Spec struct {
 				Affinity       *Affinity
 				Containers     []Container
 				InitContainers []Container
+				Volumes        []struct{ PersistentVolumeClaim, Ephemeral *struct{} }
 			}
 		}
 	}

@@ -17,6 +17,7 @@ spec:
           env:
             - {name: HOME, value: /tmp}
             - {name: PLOCEUS_MEASURED_REQUESTS, value: "on"}
+            - {name: PLOCEUS_STORAGE_CLASS, value: "{{ .Values.storage.class }}"}
             {{- if gt (int .Values.wake.maxNodes) 0 }}
             - {name: PLOCEUS_MAX_NODES, value: "{{ int .Values.wake.maxNodes }}"}
             {{- end }}

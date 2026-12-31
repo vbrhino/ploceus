@@ -51,6 +51,8 @@ rules:
   - {apiGroups: [batch], resources: [jobs], verbs: [list, patch]}
   - {apiGroups: ["", metrics.k8s.io], resources: [nodes], verbs: [get, list]}
   - {apiGroups: [metrics.k8s.io], resources: [pods], verbs: [list]}
+  # how many disks each node still carries, for the queue
+  - {apiGroups: [storage.k8s.io], resources: [storageclasses, csinodes, volumeattachments], verbs: [list]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

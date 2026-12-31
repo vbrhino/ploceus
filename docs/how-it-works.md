@@ -53,6 +53,7 @@ A team that wakes everything at once overloads the nodes. So waking is a request
 - Infra first, then the services that use it, then [runs](#runs-in-the-queue). A service waits only for the infra that its own repository asks for, or for all infra when that isn't clear.
 - At most four starts at a time in the whole cluster (`PLOCEUS_WAKE_SLOTS`). One that takes longer than ten minutes gives up its place, one whose start time can't be read or lies ten minutes or more ahead has none, and a Deployment whose pods the [quota refuses](guide.md#limit-on-memory) holds none once no pod of it that was made is still starting. A StatefulSet says that only in events, which the waker can't read, so it keeps its place for the ten minutes.
 - Only when the nodes have room: a place for every pod, each on the node with the most room, below 80% CPU and below 85% memory with the new pods and the starts in progress included. A workload without such places keeps nothing reserved.
+- Only when the nodes can [carry its disks](#disks).
 - A pod counts as Kubernetes counts it: its containers and sidecars together, or an init container with the sidecars before it, whichever is larger. An init container that isn't a sidecar counts with its request only.
 - The first in line that waits for room is overtaken in turns. While it has asked less than 10 minutes ago, whatever fits starts. Then for 10 minutes nobody overtakes it, so that what comes free is for it; then 10 minutes of overtaking again, and so on. A time of asking that can't be read, or lies ahead, counts as now.
 - What has no places even on empty nodes (85% of what each can allocate) says so and what to do, and is no part of the line: it holds up nobody. It is looked at again each round, as nodes come and go.
@@ -66,6 +67,17 @@ A StatefulSet counts a pod that is still stopping as ready. So one that was just
 What waits says why, in the UI and in `ploceus status`.
 
 The waker notes on every workload, in the annotation `ploceus.dev/wakes`, how long it waited and how long its start took, the last five times. It writes this in the patches that start the workload and end the start.
+
+### Disks
+
+A driver of storage can name how many volumes a node carries. A pod whose volume finds no place waits for ever, so the waker counts that too:
+
+- A node carries the limit of its `CSINode` for the driver of the storage class of the environments, less the volumes of that driver that are attached to it. A node without a `CSINode`, or whose `CSINode` names no limit for that driver, counts by memory alone.
+- A pod brings one volume for each claim template of its StatefulSet and each ephemeral volume of its pod template. A claim that the pod template names is shared by the replicas, and counts once on each node. A run brings none.
+- When the pods would have no place even with every disk free, such as one pod with more volumes than any node carries, the workload goes by memory alone, and Kubernetes says why its pods wait.
+- It counts whether there is room now, so a workload waits for a disk like it waits for memory, in the same line, and asks for [another node](#a-full-cluster) by its memory. What fits no node goes by memory alone.
+- A volume stays attached for up to a minute after its workload fell asleep. One of a start can count twice, attached and reserved, until the start ends, at most ten minutes. Others wait a little longer.
+- The waker reads this only while something with a disk is queued or starting. When it can't, it goes by memory alone and logs why once.
 
 ### A full cluster
 

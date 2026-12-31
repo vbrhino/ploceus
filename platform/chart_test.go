@@ -448,7 +448,7 @@ clusterPage:
 			`{"name":"PLOCEUS_INSIDE","value":"10.0.0.0/8,203.0.113.0/24,FD00:5::/64,::ffff:10.0.0.0/112,192.0.2.10/32"}`, `{"name":"PLOCEUS_CLUSTER_ADDRESS","value":"https://k8s.example:6443"}`, `"readinessProbe":{"httpGet":{"path":"/healthz","port":8081}`}},
 		{"webhook", webhook, []string{`"image":` + newImage, `{"name":"PLOCEUS_DOMAIN","value":"apps.example"}`,
 			`{"name":"PLOCEUS_STORAGE_CLASS","value":"fast"}`, `"secretName":"hook-cert"`}},
-		{"waker", all["Deployment ploceus-system/waker"], []string{`"image":` + newImage, `{"name":"PLOCEUS_MAX_NODES","value":"1000000"}`}},
+		{"waker", all["Deployment ploceus-system/waker"], []string{`"image":` + newImage, `{"name":"PLOCEUS_MAX_NODES","value":"1000000"}`, `{"name":"PLOCEUS_STORAGE_CLASS","value":"fast"}`}},
 		{"janitor", all["CronJob ploceus-system/janitor"], []string{`"image":` + newImage}},
 		{"relay", all["ConfigMap ploceus-shared/ploceus-relay"], []string{`"image":` + newImage, `"runs":"2"`}},
 		{"network check", all["Pod ploceus-system/network-check"], []string{`"image":` + newImage}},

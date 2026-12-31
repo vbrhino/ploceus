@@ -512,6 +512,7 @@ func TestTheJanitorHasNoOtherRights(t *testing.T) {
 		"ploceus-janitor: apps|deployments,statefulsets||get,list,patch",
 		"ploceus-janitor: batch|jobs||list,patch",
 		"ploceus-janitor: metrics.k8s.io|pods||list",
+		"ploceus-janitor: storage.k8s.io|storageclasses,csinodes,volumeattachments||list",
 		"ploceus-janitor: |configmaps|ploceus-activity|get,patch",
 		"ploceus-janitor: |namespaces||get,list,delete",
 		"ploceus-janitor: ,metrics.k8s.io|nodes||get,list",

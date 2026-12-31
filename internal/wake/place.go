@@ -61,30 +61,76 @@ func roomiest(nodes []node) *node {
 	return best
 }
 
-// places is how many pods of this size these nodes have a place for, all at once.
+// places is how many pods of this size and with these volumes the node has a place for.
+func (n node) places(size float64, disks volumes) float64 {
+	found := math.Floor(max(n.free(), 0) / size)
+	if !n.limited || !disks.any() {
+		return found
+	}
+	left := n.disks - disks.shared
+	switch {
+	case left < 0:
+		return 0
+	case disks.own == 0:
+		return found
+	}
+	return min(found, float64(left/disks.own))
+}
+
+// places is how many pods of this size these nodes have memory for, all at once.
 func places(nodes []node, size float64) (found float64) {
 	for _, n := range nodes {
-		found += math.Floor(max(n.free(), 0) / size)
+		found += n.places(size, volumes{})
 	}
 	return found
 }
 
-// fits says whether count pods of this size have a place on these nodes.
-func fits(nodes []node, size float64, count int) bool { return places(nodes, size) >= float64(count) }
+// fits says whether count pods of this size, with these volumes, have a place on these nodes.
+func fits(nodes []node, size float64, count int, disks volumes) bool {
+	found := 0.0
+	for _, n := range nodes {
+		found += n.places(size, disks)
+	}
+	return found >= float64(count)
+}
 
-// reserve puts each pod on the node with the most room then. Those without a place count on the roomiest node, all in one:
-// a count from an annotation can be absurd.
-func reserve(nodes []node, size float64, count int) {
+// reserve puts each pod on the node with the most room of those that have a place for it then, or else, as the disks of a
+// start can be attached already, on the node with the most room. Those without memory count there all in one: a count from
+// an annotation can be absurd. What the pods share is taken once on each node.
+func reserve(nodes []node, size float64, count int, disks volumes) {
 	if len(nodes) == 0 {
 		return
 	}
+	there := make([]bool, len(nodes))
 	for ; count > 0; count-- {
-		n := roomiest(nodes)
-		if n.free() < size {
-			n.pending += size * float64(count)
-			return
+		best := -1
+		for i := range nodes {
+			need := disks
+			if there[i] {
+				need.shared = 0
+			}
+			if nodes[i].places(size, need) > 0 && (best < 0 || nodes[i].free() > nodes[best].free()) {
+				best = i
+			}
 		}
-		n.pending += size
+		pods := 1
+		if best < 0 {
+			for i := range nodes {
+				if best < 0 || nodes[i].free() > nodes[best].free() {
+					best = i
+				}
+			}
+			if nodes[best].free() < size {
+				pods = count
+			}
+		}
+		taken := disks.own * pods
+		if !there[best] {
+			taken, there[best] = taken+disks.shared, true
+		}
+		nodes[best].pending += size * float64(pods)
+		nodes[best].take(taken)
+		count -= pods - 1
 	}
 }
 

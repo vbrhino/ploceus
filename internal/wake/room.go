@@ -44,6 +44,8 @@ type NodeRequest struct {
 	// ask for one without end, as an autoscaler removes an empty node.
 	given   map[string]unplaced
 	largest float64
+
+	unreadDisks string // why the limits of disks weren't read, the last time
 }
 
 type request struct {
