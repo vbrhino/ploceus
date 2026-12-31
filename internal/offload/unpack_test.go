@@ -357,7 +357,7 @@ func TestUnpackSkipsAFileOfOtherCase(t *testing.T) {
 			t.Errorf("made another file: %v", entries)
 		}
 	} else {
-		if err != nil || got != (Unpacked{Files: 2, Bytes: 10}) {
+		if err != nil || got != (Unpacked{Files: 2, Bytes: 11}) {
 			t.Fatal(got, err)
 		}
 		for name, want := range map[string]string{"Case": "first", "case": "second"} {

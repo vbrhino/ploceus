@@ -497,7 +497,7 @@ mcp() {
   export PLOCEUS_CONFIG=$d/config.yaml # only here: a group has a shell of its own
   serve "$d"
   ask tools/list '{}'
-  is "deleting is not offered" "$(get '.result.tools|map(.name)|join(" ")')" "catalog check environments status compare_environments explain events logs deploy follow cancel restart wake sleep"
+  is "deleting is not offered" "$(get '.result.tools|map(.name)|join(" ")')" "catalog check environments status compare_environments explain events logs deploy follow cancel restart wake exec_stop sleep"
   call catalog search hell; local dir; dir=$(get '.repositories[0].dir')
   is "an agent finds the checkout" "$dir" "$d/hello"
   call environments; is "and the environment" "$(get ".environments[]|select(.name==\"$ns\").owner")" alice
