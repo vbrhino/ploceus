@@ -156,24 +156,30 @@ func (l *look) servesIngress(ns string, selector map[string]string) bool {
 	})
 }
 
+type service struct {
+	Metadata meta
+	Spec     struct {
+		Type                  string
+		ExternalIPs           []string
+		ExternalTrafficPolicy string
+		Selector              map[string]string
+	}
+}
+
+// passesOn names a Service of the ingress controller that hides who asks.
+func (l *look) passesOn(s service) {
+	if l.servesIngress(s.Metadata.Namespace, s.Spec.Selector) &&
+		(s.Spec.Type == "LoadBalancer" || s.Spec.Type == "NodePort") && s.Spec.ExternalTrafficPolicy != "Local" {
+		l.name("Service", s.Metadata, []string{"doesn't have externalTrafficPolicy Local, so the address can't tell who asks"},
+			"set it, on k3s in the HelmChartConfig traefik")
+	}
+}
+
 // services names those of environments that the policy ploceus-services would refuse now, and a Traefik that doesn't
 // pass on who asks.
 func (l *look) services() {
-	type service struct {
-		Metadata meta
-		Spec     struct {
-			Type                  string
-			ExternalIPs           []string
-			ExternalTrafficPolicy string
-			Selector              map[string]string
-		}
-	}
 	for _, s := range list[service](l, l.k, "the Services", "services", "--all-namespaces") {
-		if traefik := l.servesIngress(s.Metadata.Namespace, s.Spec.Selector); traefik &&
-			(s.Spec.Type == "LoadBalancer" || s.Spec.Type == "NodePort") && s.Spec.ExternalTrafficPolicy != "Local" {
-			l.name("Service", s.Metadata, []string{"doesn't have externalTrafficPolicy Local, so the address can't tell who asks"},
-				"set it, on k3s in the HelmChartConfig traefik")
-		}
+		l.passesOn(s)
 		if !l.environments[s.Metadata.Namespace] {
 			continue
 		}

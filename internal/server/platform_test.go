@@ -268,6 +268,55 @@ func TestTheLocalClusterSignsInThroughTheStandIn(t *testing.T) {
 	}
 }
 
+// pageFile opens the address of the page with page.open. It holds a way in, never rights; the tests of the chart compare
+// what it renders as a whole.
+const pageFile = templates + "page.yaml"
+
+var rightsWords = regexp.MustCompile(`rbac\.authorization\.k8s\.io|admissionregistration|kind: *ServiceAccount\b`)
+
+// unread gives the word of rights, or of a way in, in a file that no test reads as objects; nothing for a file that one
+// reads, or compares as a whole. For the file of the page it gives the words of rights alone.
+func unread(file string, raw []byte) []byte {
+	file = filepath.Clean(file)
+	if file == filepath.Clean(pageFile) {
+		return rightsWords.Find(raw)
+	}
+	for _, read := range []string{standInFile, addressFile} {
+		if file == filepath.Clean(read) {
+			return nil
+		}
+	}
+	if filepath.Dir(file) == filepath.Clean(templates) {
+		if slices.Contains(withRights, filepath.Base(file)) {
+			return nil
+		}
+		raw = withoutEgress(raw, filepath.Base(file))
+	}
+	return grants.Find(raw)
+}
+
+// Catches: a way into the server from another file than the one of the page, and rights from that one.
+func TestAnotherFileOfTheChartCannotOpenTheServer(t *testing.T) {
+	const way = "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: server, namespace: ploceus-system}"
+	for _, file := range []string{templates + "machine.yaml", templates + "new.yaml", templates + "tests/page.yaml", "../../local/page.yaml"} {
+		if unread(file, []byte(way)) == nil {
+			t.Errorf("%s passes", file)
+		}
+	}
+	if found := unread(pageFile, []byte(way)); found != nil {
+		t.Errorf("the file of the page: %q", found)
+	}
+	for _, rights := range []string{
+		"apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding",
+		"apiVersion: v1\nkind: ServiceAccount",
+		"apiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingWebhookConfiguration",
+	} {
+		if unread(pageFile, []byte(rights)) == nil {
+			t.Errorf("the file of the page passes with %q", rights)
+		}
+	}
+}
+
 // everything gives all objects with rights. It fails on any other file that is installed and may hold one: that file
 // would not be read here.
 func everything(t *testing.T) (all []object) {
@@ -284,17 +333,14 @@ func everything(t *testing.T) (all []object) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.IsDir() || filepath.Clean(file) == filepath.Clean(standInFile) || filepath.Clean(file) == filepath.Clean(addressFile) || filepath.Dir(file) == filepath.Clean(templates) && slices.Contains(withRights, filepath.Base(file)) {
+		if info.IsDir() {
 			continue
 		}
 		raw, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if filepath.Dir(file) == filepath.Clean(templates) {
-			raw = withoutEgress(raw, filepath.Base(file))
-		}
-		if found := grants.Find(raw); found != nil {
+		if found := unread(file, raw); found != nil {
 			t.Errorf("%s holds %q: it belongs in one of %v, which these tests read", file, found, withRights)
 		}
 	}
@@ -304,9 +350,9 @@ func everything(t *testing.T) (all []object) {
 	return all
 }
 
-// egressOnly are the templates beside those with rights that hold a NetworkPolicy, with the one that each may hold: it
-// only keeps pods from going somewhere, and is there with network.machine alone.
-var egressOnly = map[string][]string{"builder.yaml": {"ploceus-system/buildkit-machine"}, "machine.yaml": {"ploceus-builds/builds-machine", "ploceus-shared/ploceus-machine"}}
+// egressOnly are the templates beside those with rights that hold a NetworkPolicy, with those that each may hold: they
+// are of egress alone, give no rights, and are there with network.machine or network.dns alone.
+var egressOnly = map[string][]string{"builder.yaml": {"ploceus-system/buildkit-machine"}, "machine.yaml": {"ploceus-builds/builds-machine", "ploceus-shared/ploceus-machine"}, "dns.yaml": {"ploceus-builds/builds-dns"}}
 
 // withoutEgress takes that policy out of a template, when it is one of Egress only.
 func withoutEgress(raw []byte, file string) []byte {

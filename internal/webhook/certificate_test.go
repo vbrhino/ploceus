@@ -168,6 +168,40 @@ func TestFilesThatDoNotFitKeepTheOldCertificate(t *testing.T) {
 	}
 }
 
+// Catches: files that did not change read again: every look makes a new pair and stores it over the one of before.
+func TestUnchangedFilesKeepTheSamePair(t *testing.T) {
+	c, _ := onDisk(t, newPair(t, "one"))
+	if err := c.load(); err != nil {
+		t.Fatal(err)
+	}
+	same := c.current.Load()
+	for range 3 {
+		if err := c.load(); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.current.Load(); got != same {
+			t.Fatal("a new pair from files that did not change")
+		}
+	}
+}
+
+// Catches: half written files remembered while the pair is refused: the next look takes them for unchanged and the
+// trouble goes unseen.
+func TestRefusedFilesAreNotRemembered(t *testing.T) {
+	one, two := newPair(t, "one"), newPair(t, "two")
+	c, _ := onDisk(t, one)
+	if err := c.load(); err != nil {
+		t.Fatal(err)
+	}
+	files(t, c, pair{two.cert, one.key}) // half a swap: a certificate and a key that do not match
+	if err := c.load(); err == nil {
+		t.Fatal("a mismatched pair loads")
+	}
+	if err := c.load(); err == nil {
+		t.Error("the same broken files pass for unchanged")
+	}
+}
+
 func remove(t *testing.T, file string) {
 	t.Helper()
 	if err := os.Remove(file); err != nil {

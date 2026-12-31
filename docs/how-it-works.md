@@ -172,6 +172,8 @@ The server answers at the address of its settings. When that is a loopback one, 
 
 On the local cluster the address is open while [local/address.yaml](../local/address.yaml) is applied: an Ingress in `ploceus-system` for the one host to the Service `server`, and a NetworkPolicy that lets the pods of Traefik reach port 8080. `local/up.sh` applies it when nothing is in the way and removes it when something is: the setting, then the policy, then the Ingress when opening; the reverse when closing. The stand-in's `login.address` is the named one while open and the loopback one while closed.
 
+The chart opens nothing unless `page.open`, which renders the same two objects from [page.yaml](../platform/chart/templates/page.yaml): for the host of `login.address`, on `websecure` with the certificate of `page.tls`, and for the ingress controller of `ingress`.
+
 ## The audit log
 
 The server writes an entry before a change and writes it again with the outcome, and without the first write nothing changes. Each call that writes or tidies the log ends after 30 seconds: a first write without an answer counts as none, though its entry can stand there on `asked`. One person has at most 20 such changes in progress: one more gets no entry and changes nothing, so that what one person asks at once can't move the ring on. The entries are keys in a ring of sixteen ConfigMaps in `ploceus-system`, 500 in each, or fewer when they pass 768 KiB, and the next one is emptied when the current one is full. A choice of repositories stands in its entry as a whole, up to 32 KiB, and so do the repositories that a clean-up deploys again, unless it was refused. A ConfigMap whose newest entry is older than 90 days is emptied too. Each entry also goes to the output of the server.

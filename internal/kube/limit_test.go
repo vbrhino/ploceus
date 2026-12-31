@@ -120,7 +120,7 @@ func TestWhoLimitsItsCalls(t *testing.T) {
 		return nil
 	})
 	slices.Sort(found)
-	want := []string{"audit.New", "backup.newCopier", "catalog.Tend", "clean.Tend", "jobs.Tend", "lifetime.Janitor", "limits.Tend", "machine.Tend", "offload.Follow", "offload.Look", "offload.Send", "offload.Start", "offload.endOnce", "rights.Tend", "server.service", "wake.Run"}
+	want := []string{"audit.New", "backup.newCopier", "catalog.Tend", "clean.Tend", "jobs.Tend", "lifetime.Janitor", "limits.Tend", "machine.Tend", "offload.Follow", "offload.Look", "offload.Send", "offload.Start", "offload.endOnce", "readiness.Check", "rights.Tend", "server.service", "wake.Run"}
 	if err != nil || !slices.Equal(found, want) || kube.RunLimit != 30*time.Second {
 		t.Error(found, kube.RunLimit, err)
 	}

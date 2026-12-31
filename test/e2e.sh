@@ -37,7 +37,7 @@ jobs   exec       19 beside
 jobs   openid      6 alone
 jobs   switching  10 alone
 apps   room        7 alone
-server chart       6 alone
+server chart       7 alone
 server address     7 alone
 server elsewhere  15 alone
 all    cleanup     2 last
@@ -3277,6 +3277,11 @@ chart() {
   checks=$(./local/chart.sh test 2>&1)
   is "the check on network policies passes here" "$(grep -c '^closed' <<<"$checks")" 1
   is "and the check of the builds passes here" "$(grep -c '^builds: in order' <<<"$checks")" 1
+  local cluster got
+  cluster=$($P cluster check -f local/values.yaml 2>&1); got=$?
+  got="$got $(grep -c '^nothing is in the way of an installation' <<<"$cluster")"
+  is "cluster check says that nothing is in the way of these values" "$got" "0 1"
+  [ "$got" = "0 1" ] || echo "$cluster" >&2
 }
 
 # What "server check" names: one of each, in namespaces of its own. Alone, as a route without a host would take the

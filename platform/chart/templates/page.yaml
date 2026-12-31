@@ -1,0 +1,43 @@
+{{- /* The host of the page at login.address, as templates/config.yaml reads it too: it guards that name. */ -}}
+{{- define "ploceus.page.host" -}}
+{{- (urlParse .).hostname | lower | trimSuffix "." -}}
+{{- end -}}
+{{- if (.Values.page | default dict).open }}
+{{- $address := (.Values.login | default dict).address | default "" }}
+{{- if not (hasPrefix "https://" $address) }}
+{{- fail "page.open: login.address has to be the address of the page, https://<name>[:port]" }}
+{{- end }}
+{{- $host := include "ploceus.page.host" $address }}
+{{- /* One name, so no wildcard and never every host. A browser reads a host whose last part is a number as an IPv4 address. */ -}}
+{{- $name := "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$" }}
+{{- if or (not (regexMatch $name $host)) (eq $host "localhost") (regexMatch "(^|\\.)([0-9]+|0x[0-9a-f]*)$" $host) }}
+{{- fail (printf "page.open: login.address needs one name as its host, not %q" $host) }}
+{{- end }}
+{{- $from := .Values.ingress | default dict }}
+{{- /* A selector without them would select everything. */ -}}
+{{- if not (and $from.namespace $from.labels) }}
+{{- fail "page.open: ingress has to say where the ingress controller is, with ingress.namespace and ingress.labels" }}
+{{- end }}
+# The address of the page. The ingress controller alone reaches the server: it says who asks, and a pod is told apart by
+# that. Both selectors are in one entry, so that neither holds by itself.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: address, namespace: ploceus-system}
+spec:
+  podSelector: {matchLabels: {app: server}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $from.namespace | quote }}}}
+          podSelector: {matchLabels: {{ toJson $from.labels }}}
+      ports: [{port: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: server, namespace: ploceus-system, annotations: {traefik.ingress.kubernetes.io/router.entrypoints: websecure}}
+spec:
+  tls: [{hosts: [{{ quote $host }}], secretName: {{ quote .Values.page.tls }}}]
+  rules:
+    - host: {{ quote $host }}
+      http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: server, port: {number: 8080}}}}]}
+{{- end }}

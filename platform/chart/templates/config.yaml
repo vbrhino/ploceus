@@ -34,7 +34,7 @@ data:
 # No environment may be able to take the address of the page, nor stand below it.
 {{- $address := (.Values.login | default dict).address | default "" }}
 {{- if $address }}
-{{- $host := (urlParse $address).hostname | lower | trimSuffix "." }}
+{{- $host := include "ploceus.page.host" $address }}
 {{- $below := printf ".%s" .Values.domain }}
 {{- if or (eq $host .Values.domain) (hasSuffix (printf ".%s" $host) .Values.domain) (and (hasSuffix $below $host) (contains "-" (trimSuffix $below $host))) }}
 {{- fail (printf "login.address: an environment could have %s, or has its addresses below it; give the page an address outside %s, or one below it without a dash, such as ui.%s" $host .Values.domain .Values.domain) }}

@@ -182,6 +182,12 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"no registry":                          {[]string{"--set", "registry.address="}, `registry[./]address`},
 		"registry with scheme":                 {[]string{"--set", "registry.address=http://registry.local:5000"}, `registry[./]address`},
 		"no pod network":                       {[]string{"--set", "network.pods="}, `network[./]pods`},
+		"a DNS address range":                  {[]string{"--set", "network.dns={169.254.0.0/16}"}, `network[./]dns`},
+		"a DNS address without a list":         {[]string{"--set", "network.dns=169.254.10.11"}, `(?s)network[./]dns.*array`},
+		"a DNS name":                           {[]string{"--set", "network.dns={kube-dns}"}, `network[./]dns`},
+		"a DNS IPv6 address":                   {[]string{"--set", "network.dns={fe80::1}"}, `network[./]dns`},
+		"a DNS octet of 256":                   {[]string{"--set", "network.dns={256.0.0.1}"}, `network[./]dns`},
+		"a DNS address twice":                  {[]string{"--set", "network.dns={169.254.10.11,169.254.10.11}"}, `network[./]dns`},
 		"no authority":                         {[]string{"--set-file", "certificates.webhook.ca=" + empty}, `certificates[./]webhook[./]ca`},
 		"a key as authority":                   {[]string{"--set-file", "certificates.webhook.ca=" + key}, `certificates[./]webhook[./]ca`},
 		"a key beside the authority":           {[]string{"--set-file", "certificates.webhook.ca=" + withCA}, `certificates[./]webhook[./]ca`},
@@ -876,6 +882,28 @@ func TestTheNetworkCheckTellsOpenFromClosed(t *testing.T) {
 	}
 }
 
+// Catches: a policy for the DNS on the node that opens more than port 53, sits in another namespace or names the whole
+// 169.254.0.0/16; one that changes the policy "builds" with it; and one that an empty network.dns makes.
+func TestTheDnsOfTheValuesOpensOnlyPort53(t *testing.T) {
+	const key = "NetworkPolicy ploceus-builds/builds-dns"
+	spec := text(t, at(render(t, "--set", "network.dns={169.254.10.11,169.254.20.12}")[key], "spec"))
+	if want := `{"egress":[{"ports":[{"port":53,"protocol":"UDP"},{"port":53,"protocol":"TCP"}],"to":[{"ipBlock":{"cidr":"169.254.10.11/32"}},{"ipBlock":{"cidr":"169.254.20.12/32"}}]}],"podSelector":{},"policyTypes":["Egress"]}`; spec != want {
+		t.Errorf("the spec:\n%s\nwant\n%s", spec, want)
+	}
+	before, after := render(t), render(t, "--set", "network.dns={169.254.10.11}")
+	if !reflect.DeepEqual(before["NetworkPolicy ploceus-builds/builds"], after["NetworkPolicy ploceus-builds/builds"]) {
+		t.Error("the policy builds changes with network.dns")
+	}
+	for name, flags := range map[string][]string{"left out": {"--set", "network.dns=null"}, "an empty list": {"--set-json", "network.dns=[]"}} {
+		if o := render(t, flags...)[key]; o != nil {
+			t.Errorf("%s: %s", name, text(t, o))
+		}
+	}
+	if o := render(t)[key]; o != nil {
+		t.Errorf("the default: %s", text(t, o))
+	}
+}
+
 // Catches: a check of the network of builds that is installed as an ordinary pod, one with a token, or in a namespace
 // the policy "builds" doesn't cover.
 func TestTheBuildsCheckIsATest(t *testing.T) {
@@ -899,7 +927,7 @@ func TestTheBuildsCheckTellsOpenFromClosed(t *testing.T) {
 		ok                          bool
 	}{
 		"in order":            {"0", "0", "28", "7", "builds: in order", true},
-		"no names":            {"6", "0", "28", "7", "builds can't look up names", false},
+		"no names":            {"6", "0", "28", "7", "name the address of a DNS server on the node in network.dns", false},
 		"names are dropped":   {"28 Resolving timed out after 5000 milliseconds", "0", "28", "7", "builds can't look up names", false},
 		"no API server":       {"7", "0", "28", "7", "builds can't reach the API server (curl: 7)", false},
 		"builder refuses us":  {"0", "56", "28", "7", "builds: in order", true},
@@ -1509,6 +1537,154 @@ func TestTheIngressControllerArrives(t *testing.T) {
 	} {
 		if out, err := helm(t, flags...); err == nil || !strings.Contains(out, "ingress") {
 			t.Errorf("%s passes: %v %s", name, err, out)
+		}
+	}
+}
+
+// page renders the chart with the address of the page, closed and then open, and gives what only the open one has.
+func page(t *testing.T, address string, flags ...string) (closed, added map[string]object) {
+	t.Helper()
+	flags = append([]string{"--set", "login.clientID=app", "--set", "login.address=" + address}, flags...)
+	closed, added = render(t, flags...), render(t, append(flags, "--set", "page.open=true")...)
+	for key, o := range closed {
+		if !reflect.DeepEqual(added[key], o) {
+			t.Errorf("page.open changes %s", key)
+		}
+		delete(added, key)
+	}
+	return closed, added
+}
+
+// fromPage counts the objects that templates/page.yaml renders, whatever another file renders too.
+func fromPage(t *testing.T, flags ...string) int {
+	t.Helper()
+	out, err := helm(t, flags...)
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	return strings.Count(out, "# Source: ploceus/templates/page.yaml\n")
+}
+
+// Catches: an object of the file of the page that is there while the page is closed, or one more than the two.
+func TestTheFileOfThePageRendersNothingElse(t *testing.T) {
+	flags := []string{"--set", "login.clientID=app", "--set", "login.address=https://ploceus.example.test"}
+	if n := fromPage(t, flags...); n != 0 {
+		t.Error("closed:", n)
+	}
+	if n := fromPage(t, append(flags, "--set", "page.open=true")...); n != 2 {
+		t.Error("open:", n)
+	}
+}
+
+// Catches: a guide that opens the page without the check before it.
+func TestTheGuideChecksBeforeItOpensThePage(t *testing.T) {
+	_, section, found := strings.Cut(read(t, "../docs/guide.md"), "\n## Open the server for a team\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	// Each step is a paragraph of its own, or it renders inside the one before.
+	check := strings.Index(section, "\n\n**4. The check**")
+	command := strings.Index(section, "\nploceus server check https://")
+	open := strings.Index(section, "\npage: {open: true}\n")
+	if !found || check < 0 || command < check || open < command {
+		t.Error("the check, its command and the opening:", check, command, open)
+	}
+}
+
+// Catches: a way into the server that nobody asked for.
+func TestThePageIsClosedByDefault(t *testing.T) {
+	for name, flags := range map[string][]string{
+		"the default":   nil,
+		"an https page": {"--set", "login.clientID=app", "--set", "login.address=https://ploceus.example.test"},
+		"no setting":    {"--set", "page=null"},
+	} {
+		for key, o := range render(t, flags...) {
+			if strings.HasPrefix(key, "Ingress ") {
+				t.Errorf("%s: %s", name, key)
+			}
+			selector := text(t, at(o, "spec", "podSelector"))
+			if strings.HasPrefix(key, "NetworkPolicy ploceus-system/") && key != "NetworkPolicy ploceus-system/server" &&
+				(selector == "{}" || strings.Contains(selector, `"app":"server"`)) {
+				t.Errorf("%s: %s", name, key)
+			}
+		}
+		if got := text(t, at(render(t, flags...)["NetworkPolicy ploceus-system/server"], "spec", "ingress")); got != "null" {
+			t.Errorf("%s: the server lets in %s", name, got)
+		}
+	}
+}
+
+// Catches: a policy that lets in more than the ingress controller, http, another host, path or Service, no TLS, a host
+// other than the one that the chart keeps environments from, and one object more.
+func TestAnOpenPage(t *testing.T) {
+	const (
+		policy  = "NetworkPolicy ploceus-system/address"
+		ingress = "Ingress ploceus-system/server"
+	)
+	in := func(namespace, labels string) string {
+		return `{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"address","namespace":"ploceus-system"},"spec":{"ingress":[{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"` +
+			namespace + `"}},"podSelector":{"matchLabels":` + labels + `}}],"ports":[{"port":8080}]}],"podSelector":{"matchLabels":{"app":"server"}},"policyTypes":["Ingress"]}}`
+	}
+	to := func(host, secret string) string {
+		return `{"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"annotations":{"traefik.ingress.kubernetes.io/router.entrypoints":"websecure"},"name":"server","namespace":"ploceus-system"},"spec":{"rules":[{"host":"` +
+			host + `","http":{"paths":[{"backend":{"service":{"name":"server","port":{"number":8080}}},"path":"/","pathType":"Prefix"}]}}],"tls":[{"hosts":["` +
+			host + `"],"secretName":"` + secret + `"}]}}`
+	}
+	for name, c := range map[string]struct {
+		address         string
+		flags           []string
+		policy, ingress string
+	}{
+		"the default": {"https://ploceus.example.test", nil,
+			in("kube-system", `{"app.kubernetes.io/name":"traefik"}`), to("ploceus.example.test", "ploceus-tls")},
+		"other settings": {"https://Ploceus.Example.Test.:8443/",
+			[]string{"--set-string", "page.tls=123", "--set", `ingress.namespace=gateway,ingress.labels.app=door,ingress.labels.tier=edge,ingress.labels.app\.kubernetes\.io/name=null`},
+			in("gateway", `{"app":"door","tier":"edge"}`), to("ploceus.example.test", "123")},
+	} {
+		_, added := page(t, c.address, c.flags...)
+		if len(added) != 2 {
+			t.Errorf("%s: %d objects: %s", name, len(added), text(t, added))
+		}
+		for key, want := range map[string]string{policy: c.policy, ingress: c.ingress} {
+			if got := text(t, added[key]); got != want {
+				t.Errorf("%s: %s", name, got)
+			}
+		}
+	}
+}
+
+// Catches: a page opened with a setting that makes no safe address, or a message that doesn't name what to change.
+func TestAPageIsNotOpened(t *testing.T) {
+	const address = "https://ploceus.example.test"
+	render(t, "--set", "page.open=true", "--set", "login.address="+address) // else every case could fail for another reason
+	for name, c := range map[string]struct {
+		address string
+		flags   []string
+		named   string
+	}{
+		"no address":            {"", nil, `login[./]address`},
+		"no settings of login":  {"", []string{"--set", "login=null"}, `page\.open: login\.address`},
+		"over http":             {"http://ploceus.example.test", nil, `login\.address`},
+		"an IPv4 address":       {"https://10.0.0.1", nil, `login\.address`},
+		"an IPv4 address short": {"https://10.1:8443", nil, `login\.address`},
+		"an IPv4 address hex":   {"https://0x0a000001", nil, `login\.address`},
+		"an IPv6 address":       {"https://[2001:db8::1]", nil, `login\.address`},
+		"the IPv6 loopback":     {"https://[::1]", nil, `login\.address`},
+		// Another domain: below ploceus.localhost, config.yaml refuses the name itself.
+		"localhost":             {"https://localhost", []string{"--set", "domain=example.test"}, `page\.open: login\.address`},
+		"localhost otherwise":   {"https://LocalHost.:8443", []string{"--set", "domain=example.test"}, `page\.open: login\.address`},
+		"no host, only a port":  {"https://:8443", nil, `login\.address`},
+		"no host, only a dot":   {"https://.", nil, `login\.address`},
+		"every name of a host":  {"https://*.example.test", nil, `login\.address`},
+		"no pod network":        {address, []string{"--set", "network.pods=null"}, `network\.pods`},
+		"no ingress controller": {address, []string{"--set", "ingress=null"}, `ingress\.namespace`},
+		"a wrong Secret name":   {address, []string{"--set", "page.tls=Page_TLS"}, `page[./]tls`},
+		"no Secret name":        {address, []string{"--set", "page.tls="}, `page[./]tls`},
+		"the name taken away":   {address, []string{"--set", "page.tls=null"}, `\btls\b`},
+		"a word for open":       {address, []string{"--set-string", "page.open=false"}, `page[./]open`},
+		"an unknown setting":    {address, []string{"--set", "page.host=x"}, `page\b.*\bhost\b`},
+	} {
+		out, err := helm(t, append([]string{"--set", "page.open=true", "--set", "login.address=" + c.address}, c.flags...)...)
+		if err == nil || !regexp.MustCompile(c.named).MatchString(out) {
+			t.Errorf("%s: %v: %.600s", name, err, out)
 		}
 	}
 }

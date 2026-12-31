@@ -37,7 +37,7 @@ spec:
           ask https://kubernetes.default.svc/version one 0 || {
             # A policy that drops the packets of a name lookup gives 28, as a server that doesn't answer does.
             case "$got $why" in "6 "* | *"Resolving timed out"*)
-              echo "builds can't look up names: the policy \"builds\" lets them ask the pods labelled k8s-app=kube-dns only" ;;
+              echo "builds can't look up names: the policy \"builds\" lets them ask the pods labelled k8s-app=kube-dns only; name the address of a DNS server on the node in network.dns, or see that the one there is right" ;;
             *) echo "builds can't reach the API server (curl: $got)" ;;
             esac
             exit 1

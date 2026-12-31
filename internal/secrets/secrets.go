@@ -68,6 +68,7 @@ func Check(out io.Writer) error {
 	c.secret(clientNeed)
 	c.registry(deploys, noDeploys)
 	c.signIn()
+	c.page()
 
 	if c.bad > 0 {
 		return fmt.Errorf("%d of %d Secrets aren't in order", c.bad, c.total)
@@ -160,6 +161,27 @@ func (c *check) signIn() {
 		c.unknown("sign-in", "ConfigMap "+system+"/"+login.Object, err)
 	case set:
 		c.secret(need{namespace: system, name: login.Object, keys: []string{path.Base(login.SecretFile)}, waits: "sign-in is off without it"})
+	}
+}
+
+// page is the certificate that the Ingress of the page names, where there is such an Ingress.
+func (c *check) page() {
+	raw, err := c.object("ingress", "server")
+	var ingress struct {
+		Spec struct{ TLS []struct{ SecretName string } }
+	}
+	if err == nil && raw != "" {
+		err = json.Unmarshal([]byte(raw), &ingress)
+	}
+	if err != nil {
+		c.unknown("the page", "Ingress "+system+"/server", err)
+		return
+	}
+	for _, tls := range ingress.Spec.TLS {
+		if tls.SecretName != "" {
+			c.secret(need{namespace: system, name: tls.SecretName, keys: []string{"tls.crt", "tls.key"},
+				waits: "without it browsers get a certificate of the ingress controller that isn't for the page"})
+		}
 	}
 }
 

@@ -1,4 +1,5 @@
-# The web UI as a server in the cluster. It answers who signed in and is approved; the chart lets nobody connect to it.
+# The web UI as a server in the cluster. It answers who signed in and is approved; without
+# page.open the chart lets nobody connect to it.
 # A port-forward to it is for cluster admins; local/address.yaml opens an address on the local cluster.
 
 # One account per person who signed in, and nothing runs here.

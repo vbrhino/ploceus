@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -356,6 +357,62 @@ func TestANoOfThePodEndsTheSend(t *testing.T) {
 	}
 	if want := []string{"missing"}; !slices.Equal(p.asked(), want) {
 		t.Errorf("asked %v", p.asked())
+	}
+	if n := len(jobs(t)); n != 0 {
+		t.Error("jobs left:", n)
+	}
+}
+
+// Catches: the pod asking for a chunk that the folder hasn't got, which else would be sent as nothing and the run
+// started without its source.
+func TestAChunkTheFolderHasNotGotEndsTheSend(t *testing.T) {
+	_, p := sends(t)
+	set(t, &sendGiveUp, 2*time.Second)
+	set(t, &sendWaits, []time.Duration{10 * time.Millisecond})
+	bogus := sum([]byte("not in the folder"))
+	p.before = func(verb string, e kubetest.Exec) {
+		if verb == "missing" {
+			_, _ = fmt.Fprintf(e.Out, "%s\n", bogus)
+		}
+	}
+	var lines heard
+	err := launch(t, context.Background(), source(t, repo(t, map[string][]byte{"a": []byte("one")})), &lines)
+	if err == nil || !strings.Contains(err.Error(), "the pod asks for a chunk that the folder hasn't got") {
+		t.Fatal(err)
+	}
+	if want := []string{"missing"}; !slices.Equal(p.asked(), want) {
+		t.Errorf("asked %v", p.asked())
+	}
+	if p.started() {
+		t.Error("started without its source")
+	}
+	if n := len(jobs(t)); n != 0 {
+		t.Error("jobs left:", n)
+	}
+}
+
+// Catches: an answer of a question longer than its limit, taken for whole when the cap drops the end of it.
+func TestAnAnswerPastItsLimitIsNotWhole(t *testing.T) {
+	_, p := sends(t)
+	set(t, &sendGiveUp, 2*time.Second)
+	set(t, &sendWaits, []time.Duration{10 * time.Millisecond})
+	// Hashes of the folder itself, so that only the length of the answer is at issue.
+	pad := bytes.Repeat([]byte(sum([]byte("one"))+"\n"), answerLimit>>6)
+	p.before = func(verb string, e kubetest.Exec) {
+		if verb == "missing" {
+			_, _ = e.Out.Write(pad)
+		}
+	}
+	var lines heard
+	err := launch(t, context.Background(), source(t, repo(t, map[string][]byte{"a": []byte("one")})), &lines)
+	if err == nil || !strings.Contains(err.Error(), "no new chunk for 2s") {
+		t.Fatal(err)
+	}
+	if asked := p.asked(); len(asked) < 2 || slices.Contains(asked, "receive") || slices.Contains(asked, "start") {
+		t.Errorf("asked %d questions, %v", len(asked), asked[:min(len(asked), 3)])
+	}
+	if p.started() || len(p.received()) != 0 {
+		t.Error("sent to a pod that said nothing whole")
 	}
 	if n := len(jobs(t)); n != 0 {
 		t.Error("jobs left:", n)

@@ -68,7 +68,9 @@ func Check(out io.Writer, address string, policies []string) error {
 	l.readEnvironments()
 	l.serverSettings()
 	l.ingressNamespace()
-	l.traefik() // before the routes, which go by its ports
+	if l.traefik() { // before the routes, which go by its ports
+		l.missed(l.traefikSettings(), errNoTraefik)
+	}
 	l.ingresses()
 	l.services()
 	l.pods()
@@ -87,6 +89,22 @@ func Check(out io.Writer, address string, policies []string) error {
 	}
 	fmt.Fprintln(out, "nothing is in the way of the address")
 	return nil
+}
+
+// Controller says of this ingress controller what Check says of the one in the settings, for a cluster that needs no
+// installation of Ploceus yet: what is in the way, and what couldn't be read.
+func Controller(k kube.Cluster, c ingresscontroller.Controller) (found, unread []string) {
+	l := &look{k: k, controller: &c}
+	l.readEnvironments()
+	l.ingressNamespace()
+	// Unlike Check, an empty list is in the way: it was read, so it isn't there.
+	if l.traefik() {
+		l.found = append(l.found, kube.OneLine(fmt.Sprintf("ingress: there is no Traefik in namespace %s whose Deployment or DaemonSet has the labels %s; install Traefik there, or set ingress of the chart to where it is", c.Namespace, c.Selector()), 1000))
+	}
+	for _, s := range list[service](l, l.k.In(c.Namespace), "the Services in "+c.Namespace, "services") {
+		l.passesOn(s)
+	}
+	return l.found, l.unread
 }
 
 // name adds a line for one object that is in the way, when there is a reason.

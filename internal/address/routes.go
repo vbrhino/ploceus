@@ -130,9 +130,14 @@ var errNoTraefik = errors.New("there is no Traefik there: its Deployment or Daem
 
 var entryPointPort = regexp.MustCompile(`^entrypoints\.(web|websecure)\.address=.*:(\d+)(/tcp)?$`)
 
+func (l *look) traefikSettings() string {
+	return "the settings of Traefik, in the arguments of its container in " + l.controller.Namespace
+}
+
 // traefik names Traefik when an ExternalName Service can be a backend of it: a route then reaches another environment,
-// or the server. It also reads the ports of web and websecure.
-func (l *look) traefik() {
+// or the server; and when its pods lack the labels of the setting. It also reads the ports of web and websecure. It
+// says whether the list that was read is empty.
+func (l *look) traefik() (none bool) {
 	type workload struct {
 		Kind     string
 		Metadata meta
@@ -149,14 +154,18 @@ func (l *look) traefik() {
 		}
 	}
 	if l.controller == nil {
-		return
+		return false
 	}
-	what := "the settings of Traefik, in the arguments of its container in " + l.controller.Namespace
+	what := l.traefikSettings()
 	found := list[workload](l, l.k.In(l.controller.Namespace), what, "deployments,daemonsets", "-l", l.controller.Selector())
 	read := false
 	ports := map[string]int{}
 	for _, w := range found {
 		l.ingressPods = append(l.ingressPods, w.Spec.Template.Metadata.Labels)
+		if !hasAll(w.Spec.Template.Metadata.Labels, l.controller.Labels) {
+			l.name(w.Kind, w.Metadata, []string{"has ingress.labels but its pods don't, so no environment lets them in and no address works"},
+				"give the pods of its template these labels")
+		}
 		for _, c := range w.Spec.Template.Spec.Containers {
 			if c.Name != "traefik" && len(w.Spec.Template.Spec.Containers) > 1 {
 				continue
@@ -175,12 +184,23 @@ func (l *look) traefik() {
 			l.name(w.Kind, w.Metadata, why, "take that out of Traefik's settings; on k3s they are in the HelmChartConfig traefik")
 		}
 	}
-	if !read && found != nil {
+	// A workload whose container isn't recognised is there: what it is set to stays unknown.
+	if !read && len(found) > 0 {
 		l.missed(what, errNoTraefik)
 	}
 	if len(ports) == 2 {
 		l.web = map[int]bool{ports["web"]: true, ports["websecure"]: true}
 	}
+	return found != nil && len(found) == 0
+}
+
+func hasAll(labels, want map[string]string) bool {
+	for key, value := range want {
+		if got, has := labels[key]; !has || got != value {
+			return false
+		}
+	}
+	return true
 }
 
 // allowsExternalNames says whether an argument, in lower case and without dashes before it, turns the option on.

@@ -713,7 +713,7 @@ func TestEnvironmentsThatDontLetInTheIngressController(t *testing.T) {
 	c := clean()
 	c["-n ploceus-system get -o json configmap server-deploys"] = doorSettings
 	delete(c, readProxy)
-	c["-n gateway get -o json deployments,daemonsets -l app=door,tier=edge"] = traefik()
+	c["-n gateway get -o json deployments,daemonsets -l app=door,tier=edge"] = strings.Replace(traefik(), podLabels, `{"app":"door","tier":"edge"}`, 1)
 	c["get -o json namespaces -l ploceus.dev/env"] = items(`{"metadata":{"name":"old"}}`, `{"metadata":{"name":"new"}}`, `{"metadata":{"name":"apart"}}`,
 		`{"metadata":{"name":"wider"}}`, `{"metadata":{"name":"none"}}`, `{"metadata":{"name":"empty"}}`, `{"metadata":{"name":"going","deletionTimestamp":"2030-01-01T00:00:00Z"}}`)
 	apart := strings.Replace(newDoor, `,"podSelector"`, `},{"podSelector"`, 1)
@@ -732,8 +732,19 @@ func TestTheNamespaceOfTheIngressControllerAsAnEnvironment(t *testing.T) {
 	c := clean()
 	c["-n ploceus-system get -o json configmap server-deploys"] = doorSettings
 	delete(c, readProxy)
-	c["-n gateway get -o json deployments,daemonsets -l app=door,tier=edge"] = traefik()
+	c["-n gateway get -o json deployments,daemonsets -l app=door,tier=edge"] = strings.Replace(traefik(), podLabels, `{"app":"door","tier":"edge"}`, 1)
 	c["get -o json namespaces -l ploceus.dev/env"] = items(`{"metadata":{"name":"gateway"}}`)
 	lines, _, _ := check(t, there, c)
 	expect(t, lines, "Namespace gateway")
+}
+
+// Catches: a Traefik with the labels of the setting on itself and not on its pods, which no environment then lets in.
+func TestPodsWithoutTheLabelsOfTheSettingAreNamed(t *testing.T) {
+	c := clean()
+	c[readProxy] = strings.Replace(traefik(), podLabels, `{"app.kubernetes.io/instance":"traefik-kube-system"}`, 1)
+	lines, _, err := check(t, there, c)
+	expect(t, lines, "Deployment kube-system/traefik")
+	if err == nil || !strings.Contains(strings.Join(lines, "\n"), "has ingress.labels but its pods don't") {
+		t.Error(err, lines)
+	}
 }

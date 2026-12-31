@@ -1238,3 +1238,18 @@ func TestARunThatIsOverAtOnceIsLookedAtOnce(t *testing.T) {
 		t.Errorf("%d looks at the Job, want 1", n)
 	}
 }
+
+// Catches: an answer with more than one object, or with words after it, taken for how the run ended.
+func TestOneEndWantsOneObject(t *testing.T) {
+	if end, ok := oneEnd(`{"exit":3,"log":10}`); !ok || end.Exit != 3 || end.Log != 10 {
+		t.Errorf("%+v, %v", end, ok)
+	}
+	if end, ok := oneEnd("  \n {\"exit\":0}\n"); !ok || end == nil {
+		t.Errorf("%+v, %v", end, ok)
+	}
+	for _, s := range []string{"", "null", "not json", "{} {}", `{"exit":0}{"exit":1}`, `{"exit":0} trailing`, `{"exit":0} {"a":1}`} {
+		if end, ok := oneEnd(s); ok {
+			t.Errorf("%q was taken as an end: %+v", s, end)
+		}
+	}
+}

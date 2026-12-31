@@ -30,6 +30,12 @@ builder:
 wake:
   maxNodes: 0 # with a node autoscaler: a full cluster asks for nodes up to this many; 0: it asks for none
 
+# open: true makes the address of the page: an Ingress for the host of login.address, which has to be https:// and a name,
+# served with tls, and a NetworkPolicy that lets the ingress controller of ingress alone reach the server. tls is a Secret
+# of type kubernetes.io/tls in ploceus-system with a certificate for that host. Run "ploceus server check" first, and set
+# open: true only when it names nothing in the way.
+page: {open: false, tls: ploceus-tls}
+
 # Where the ingress controller is: an environment lets in the pods with these labels in this namespace, so whoever can
 # make such a pod reaches every environment. Choose it before the first environment: those that exist keep theirs.
 # Helm adds labels of yours to the one here; "app.kubernetes.io/name: null" leaves that one out.
@@ -46,6 +52,9 @@ network:
   # 192.168.65.254:18088: no environment, deploy or build step reaches that port there. For network policies that count
   # pods as addresses, as those of k3s. Empty: there is no such way
   machine: ""
+  # The addresses of a DNS server on the node, such as 169.254.10.11, that pods are given instead of that of the DNS
+  # pods; the pods that build may ask them on port 53. Empty: there is none
+  dns: []
 
 # The cluster makes a copy of what "ploceus backup" writes whenever it changes, on a volume of its own of this size, with
 # the class of storage.class. copies: false makes no pod; the volume stays.

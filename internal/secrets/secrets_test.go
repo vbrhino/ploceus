@@ -282,3 +282,71 @@ func TestPartOfAnInstallation(t *testing.T) {
 		failed(t, err, "1 of 5 Secrets aren't in order")
 	}
 }
+
+// Catches: a certificate of the page that is missing or unfit and passes, one asked for while the page is closed, a name
+// taken for granted, and an Ingress that can't be read passed over.
+func TestTheCertificateOfThePage(t *testing.T) {
+	const (
+		ingress = "-n ploceus-system get ingress server"
+		tls     = "-n ploceus-system get secret our-page"
+		open    = `{"spec":{"tls":[{"hosts":["ploceus.example.test"],"secretName":"our-page"}]}}`
+		waits   = "without it browsers get a certificate of the ingress controller that isn't for the page"
+	)
+	for name, c := range map[string]struct {
+		ingress, secret string
+		want            string // the line of the page; empty: none
+		bad             bool
+	}{
+		"there":          {open, given("kubernetes.io/tls", "+tls.crt", "+tls.key"), "Secret ploceus-system/our-page: there", false},
+		"missing":        {open, "", "Secret ploceus-system/our-page: isn't there; " + waits, true},
+		"no key":         {open, given("kubernetes.io/tls", "+tls.crt"), "Secret ploceus-system/our-page: it has no tls.key; " + waits, true},
+		"no certificate": {open, given("kubernetes.io/tls", "-tls.crt", "+tls.key"), "Secret ploceus-system/our-page: tls.crt is empty; " + waits, true},
+		"no Ingress":     {"", "", "", false},
+		"no TLS":         {`{"spec":{"rules":[]}}`, "", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			answers := whole()
+			if c.ingress != "" {
+				answers[ingress] = c.ingress
+			}
+			if c.secret != "" {
+				answers[tls] = c.secret
+			}
+			lines, calls, err := run(t, answers, nil)
+			want := slices.Clone(everything[:5])
+			if c.want != "" {
+				want = append(want, c.want)
+			}
+			if c.bad {
+				failed(t, err, "1 of 6 Secrets aren't in order")
+			} else {
+				want = append(want, everything[5])
+				if err != nil {
+					t.Error(err)
+				}
+			}
+			expect(t, lines, want...)
+			if c.want == "" && strings.Contains(strings.Join(calls, "\n"), "our-page") {
+				t.Error(calls)
+			}
+		})
+	}
+	for name, c := range map[string]struct{ answer, refusal string }{
+		"refused":   {"", "Error from server (Forbidden): no"},
+		"no object": {"nonsense", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			answers, refusals := whole(), map[string]string{}
+			if c.refusal != "" {
+				refusals[ingress] = c.refusal
+			} else {
+				answers[ingress] = c.answer
+			}
+			lines, _, err := run(t, answers, refusals)
+			failed(t, err, "1 of 6 Secrets aren't in order")
+			if len(lines) != 6 || !strings.HasPrefix(lines[5], "the Secret of the page: couldn't read Ingress ploceus-system/server: ") {
+				t.Errorf("%q", lines)
+			}
+		})
+	}
+}

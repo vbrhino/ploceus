@@ -25,6 +25,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/lifetime"
 	"github.com/vbrhino/ploceus/internal/mcp"
 	"github.com/vbrhino/ploceus/internal/offload"
+	"github.com/vbrhino/ploceus/internal/readiness"
 	"github.com/vbrhino/ploceus/internal/relay"
 	"github.com/vbrhino/ploceus/internal/secrets"
 	"github.com/vbrhino/ploceus/internal/server"
@@ -115,6 +116,8 @@ const usage = `ploceus <command> [args] [flags]
   cluster use --kubeconfig f --context name [--yes]
                                         for cluster admins: choose a cluster elsewhere, with a copy of their key;
                                         writes only with --yes
+  cluster check -f <values.yaml>        for cluster admins: what in the cluster is in the way of an installation
+                                        with these values of the chart; only reads
   cluster forget                        remove that choice, and the key of the admin who made it
   version                               which build this is`
 
@@ -223,6 +226,7 @@ func dispatch(args []string, out io.Writer) error {
 	makeThem := fs.Bool("make", false, "")
 	ref := fs.String("ref", "", "")
 	since := fs.String("since", "", "")
+	valuesFile := fs.String("f", "", "")
 	person := fs.String("person", "", "")
 	build := fs.Bool("build", false, "")
 	untilEOF := fs.Bool("until-eof", false, "")
@@ -304,6 +308,13 @@ func dispatch(args []string, out io.Writer) error {
 			return err
 		}
 	}
+	if given["f"] && !slices.Equal(pos[:min(len(pos), 2)], []string{"cluster", "check"}) {
+		err := errors.New("only ploceus cluster check takes -f")
+		if isExec && !execListStop(pos, dashed) {
+			return failExec(err)
+		}
+		return err
+	}
 	if len(pos) > 0 && pos[0] == "guard" {
 		return laptop.GuardMain(command)
 	}
@@ -353,6 +364,11 @@ func dispatch(args []string, out io.Writer) error {
 		return showCluster(out)
 	case "cluster use":
 		return useCluster(out, *kubeconfig, *kubeContext, *yes)
+	case "cluster check":
+		if len(pos) != 2 || *valuesFile == "" {
+			return errors.New("cluster check needs -f <values.yaml> and takes no more words")
+		}
+		return readiness.Check(out, *valuesFile)
 	case "cluster forget":
 		return forgetCluster(out)
 	case "env create":

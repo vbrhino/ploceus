@@ -654,3 +654,16 @@ func TestTheLoginsAreNamed(t *testing.T) {
 		}
 	}
 }
+
+// Catches: a run without the admin's credentials that makes something, says nothing, or is not told why it did not.
+func TestOnlyAdminsMake(t *testing.T) {
+	c := fake(t, whole(), nil)
+	if err := os.Remove(filepath.Join(c.home, "admin.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	stdout, said, err := c.run(true)
+	failed(t, err, "server secrets is for cluster admins")
+	if stdout != "" || said != "" || len(c.writes()) != 0 {
+		t.Errorf("%q %q %q", stdout, said, c.writes())
+	}
+}

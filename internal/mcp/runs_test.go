@@ -90,6 +90,20 @@ func TestARunOfStatusMarksWhatItsJobSays(t *testing.T) {
 	}
 }
 
+// Catches: a cut that lands inside a rune, which without the guard of short leaves broken UTF-8 in the answer.
+func TestAShortTextKeepsWholeRunes(t *testing.T) {
+	cluster(t)
+	// 399 bytes: byte 300 falls between the two bytes of an é.
+	long := strings.Repeat("a", 199) + strings.Repeat("é", 100)
+	put(t, "all", `{"items":[{"kind":"Job","metadata":{"name":"run-q","uid":"dddddddd","labels":{"ploceus.dev/run":"shop"},"annotations":{`+
+		`"ploceus.dev/run-repo":`+mustJSON(long)+`}},"spec":{"suspend":true}}]}`)
+	_, got := statusRuns(t, connect(t, false))
+	want := strings.Repeat("a", 199) + strings.Repeat("é", 50) + "..."
+	if m, _ := got["dddddddd"]["repository"].(map[string]any); m["outside_text"] != want {
+		t.Errorf("repository: %.400v", got["dddddddd"]["repository"])
+	}
+}
+
 // twoRuns fakes two environments, each with two runs that wait, and in alpha a Job that is no run.
 func twoRuns(t *testing.T) *kubetest.Cluster {
 	t.Helper()

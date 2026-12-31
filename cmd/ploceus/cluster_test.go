@@ -699,6 +699,23 @@ func TestOnlyClusterUseNamesACluster(t *testing.T) {
 	}
 }
 
+// Catches: the values of another command taken, or "cluster check" without them or with more words asking a cluster.
+func TestOnlyClusterCheckTakesValues(t *testing.T) {
+	_, asked := kept(t, "")
+	for args, want := range map[string]string{
+		"status -n alpha -f values.yaml":            "only ploceus cluster check takes -f",
+		"cluster use -f=":                           "only ploceus cluster check takes -f",
+		"server check -f values.yaml":               "only ploceus cluster check takes -f",
+		"cluster check":                             "cluster check needs -f <values.yaml>",
+		"cluster check more -f values.yaml":         "cluster check needs -f <values.yaml>",
+		"cluster check -f v.yaml --context another": "only ploceus cluster use takes --context",
+	} {
+		if said, err := ploceus(strings.Fields(args)...); err == nil || !strings.Contains(err.Error(), want) || said != "" || asked() {
+			t.Errorf("%s: %q %v", args, said, err)
+		}
+	}
+}
+
 // Catches: a sign-in without the address, which such a folder doesn't take, advised for an environment without a key.
 func TestWithoutAKeyElsewhereASignInNamesAnAddress(t *testing.T) {
 	_, file, _ := admins(t, adminFile("t"))

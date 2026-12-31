@@ -1,0 +1,16 @@
+{{- if .Values.network.dns }}
+# The pods that build may ask the DNS server on the node that network.dns names: templates/builds.yaml leaves the
+# whole 169.254.0.0/16 out, as a cloud hands out its keys at 169.254.169.254.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: builds-dns, namespace: ploceus-builds}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+      {{- range .Values.network.dns }}
+        - {ipBlock: {cidr: "{{ . }}/32"}}
+      {{- end }}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+{{- end }}

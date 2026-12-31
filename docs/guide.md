@@ -70,7 +70,7 @@ ingress:
 - Choose it before the first environment. One that exists keeps its NetworkPolicy, which people may have changed: [`ploceus server check`](#what-is-in-the-way-of-an-address) names it, and making it again brings the new one: on the page, or for one without a person with `ploceus env create`.
 - Helm adds your labels to the default one. `app.kubernetes.io/name: null` in `labels` leaves that one out.
 - Whoever can make a pod with these labels in that namespace reaches every environment, and says to the server who asks: give the namespace to the ingress controller alone. It can't be a namespace of Ploceus (`ploceus-*`).
-- Traefik's Deployment or DaemonSet has these labels itself, not only its pods: `ploceus server check` finds it by them.
+- Traefik's Deployment or DaemonSet has these labels itself, and so do its pods: `ploceus server check` and `ploceus cluster check` find it by the first, and environments let in the second.
 - No new environment can have the name of `ingress.namespace`.
 - Traefik there needs `externalTrafficPolicy: Local` on its Service, no `allowExternalNameServices`, and entry points named `web` and `websecure`.
 
@@ -111,6 +111,23 @@ policy: {deleteAfter: 14d}   # optional: the times that git decides, see "Other 
 teamLimits: {environments: 5}   # optional: the limits of every team, see "Standard limits"
 catalog: {organisations: [example]}   # optional: their public repositories, see "Repositories of organisations"
 ```
+
+Before `helm`, ask the cluster whether it takes these values, with the key of a cluster admin:
+
+```bash
+ploceus cluster check -f values.yaml
+```
+
+Its first line names the API server that it asks; [a cluster elsewhere](#a-cluster-elsewhere) you choose first with `ploceus cluster use`. It only reads, and no Secret; of the file it looks at the settings of this table and shows no other. It ends with 1 when something is in the way or couldn't be read; a remark doesn't change that. It also says what it can't see before the installation.
+
+| It looks at | In the way |
+|---|---|
+| the version of the API server | below 1.30; above 1.37 is a remark |
+| `storage.class` | empty; no such class while `storage.provisioner` is empty; while it is set, a class that the release `ploceus` in `ploceus-system` didn't make. Remarks: without `provisioner`, a `volumeBindingMode` other than `WaitForFirstConsumer` (a disk can be made where its pod can't run) and a `reclaimPolicy` other than `Delete` (volumes of a deleted environment stay) |
+| the pods that run, but those on the network of their node | `network.pods` is empty, or doesn't hold their addresses of its family |
+| `ingress` | no Traefik with `ingress.labels` there; `allowExternalNameServices`; its Service without `externalTrafficPolicy: Local`; its namespace is an environment; pods without the labels |
+| `environments.secretStore`, when set | no External Secrets, or no ClusterSecretStore of that name |
+| `metrics.k8s.io` | not served is a remark: the page shows no use of CPU and memory |
 
 ```bash
 helm upgrade --install ploceus platform/chart -n ploceus-system -f values.yaml
@@ -166,7 +183,9 @@ The registry is asked over TLS. For one with a certificate of an authority of it
     jq -r '[.items[].metadata.name] as $all | $all[] as $a | $all[] as $b | select($b | endswith("-" + $a)) | "\($a) \($b)"'
   ```
 - `network.machine` is an IPv4 address with a port, such as `192.168.65.254:18088`, by which pods reach the page of the server around the ingress controller, as on Docker Desktop. No pod of an environment, of `ploceus-shared` or of `ploceus-builds` and no `RUN` step then reaches that port of it. It takes network policies that count a pod as an address, as those of k3s. Without it, nothing of this is installed.
+- `network.dns` lists the addresses of a DNS server on the node, such as `169.254.10.11`. Set it where the `nameserver` in `/etc/resolv.conf` of a pod of the cluster starts with `169.254`: deploys and builds are kept from that range, so they find no names. The pods of `ploceus-builds` may then ask those addresses on port 53, and nothing else there. `helm test` shows whether it works, as some network engines count an address of the node in another way. Without it, nothing of this is installed.
 - `storage.class` can't change after the installation.
+- `page.open` makes the address of the page, with the certificate of the Secret that `page.tls` names. It is off: [Open the server for a team](#open-the-server-for-a-team) says when to set it.
 - Without `environments.infraChart` the chart is `oci://registry.local:5000/demo/demo-infra`, that of the local registry.
 - A server whose image didn't start stays stuck, also after a good upgrade: `kubectl -n ploceus-system delete pod server-0`.
 
@@ -176,7 +195,7 @@ The registry is asked over TLS. For one with a certificate of an authority of it
 ploceus server secrets      # with the key of a cluster admin
 ```
 
-Without `--make` it asks the cluster which Secrets the installation needs, and says of each whether it is there with its keys filled, and what doesn't work without it. It reads the names of the keys and the type, never a value. It ends with 1 when one is missing, unfit or couldn't be read. The names of the webhook's and the builder's Secret are those of the values, the table has the defaults.
+Without `--make` it asks the cluster which Secrets the installation needs, and says of each whether it is there with its keys filled, and what doesn't work without it. It reads the names of the keys and the type, never a value. It ends with 1 when one is missing, unfit or couldn't be read. The names of the webhook's and the builder's Secret are those of the values, that of the page is read from the Ingress `server`; the table has the defaults.
 
 | Secret | Read by | Without it | One that comes after the chart | One that is replaced |
 |---|---|---|---|---|
@@ -184,11 +203,12 @@ Without `--make` it asks the cluster which Secrets the installation needs, and s
 | `ploceus-system/buildkit-tls`: `ca.pem`, `cert.pem`, `key.pem` | builder | it doesn't start; no image is built | taken up: the pod waits for it | read at start: `kubectl -n ploceus-system rollout restart statefulset/buildkit`, which ends the builds that run. Another `certificates.builder.fingerprint` does it too |
 | `ploceus-builds/builder-client`: `ca.pem`, `cert.pem`, `key.pem` | each deploy of the server | the deploy waits, and fails after an hour | taken up by a deploy that still waits and by each next one | taken up by the next deploy |
 | the Secret of `registry.login`, in `ploceus-builds`: `.dockerconfigjson`, type `kubernetes.io/dockerconfigjson` | each deploy, removal and shared install of the server | it waits, and fails after an hour | taken up by one that still waits and by each next one | taken up by the next one |
+| `ploceus-system/ploceus-tls`: `tls.crt`, `tls.key`, only when the Ingress `server` names it, as with [`page.open`](#open-the-server-for-a-team) | ingress controller | browsers get a certificate of the ingress controller that isn't for the page | taken up by the ingress controller | taken up by the ingress controller |
 | `ploceus-system/ploceus-login`: `client-secret`, only with [sign-in](#signing-in) settings | server | sign-in is off | the server reads the file each time; if sign-in stays off, start the server again | see [Signing in](#signing-in) |
 
 At most four deploys, removals and shared installs go on at the same time. One that waits for its Secret counts, so four of them hold up every other one.
 
-`ploceus server secrets --make` makes the three of the webhook and the builder that are missing, and with `--yes` only; it says of each what it would do without it. It only creates: a Secret that is there stays, also an unfit one, which you delete first. The two of the builder are one set of one authority, whose key is thrown away: they are made only when neither is there, and when the second can't be made, the first is deleted again, unless it was written to meanwhile. Of a webhook Secret that is there it also gives the command that reads its certificate back for the values. Before the chart only the webhook's is made. The login of the registry and `ploceus-login` it only names, and they don't change how it ends: with 1 when a Secret of the webhook or the builder is unfit or only one of the builder's two is there, or when something can't be read or made, else with 0. The certificates are ECDSA P-256, last ten years and are renewed by nothing. The webhook's is self-signed for `webhook.ploceus-system.svc`; the builder's are for `buildkit.ploceus-system` and `127.0.0.1`.
+`ploceus server secrets --make` makes the three of the webhook and the builder that are missing, and with `--yes` only; it says of each what it would do without it. It only creates: a Secret that is there stays, also an unfit one, which you delete first. The two of the builder are one set of one authority, whose key is thrown away: they are made only when neither is there, and when the second can't be made, the first is deleted again, unless it was written to meanwhile. Of a webhook Secret that is there it also gives the command that reads its certificate back for the values. Before the chart only the webhook's is made. The certificate of the page it doesn't make or name. The login of the registry and `ploceus-login` it only names, and they don't change how it ends: with 1 when a Secret of the webhook or the builder is unfit or only one of the builder's two is there, or when something can't be read or made, else with 0. The certificates are ECDSA P-256, last ten years and are renewed by nothing. The webhook's is self-signed for `webhook.ploceus-system.svc`; the builder's are for `buildkit.ploceus-system` and `127.0.0.1`.
 
 External Secrets, cert-manager or another tool can make them instead, in the namespaces of the table; `ploceus-builds` is made by the chart. The webhook takes up a certificate that such a tool renews; the builder needs the restart of the table.
 
@@ -212,6 +232,7 @@ Without an address it takes `login.address` when that has a name for a host, els
 | a route of Traefik (`IngressRoute`, `IngressRouteTCP`) or of Gateway | in an environment every one. Elsewhere one that is on `web` or `websecure`, or doesn't say where, and isn't plainly for other hosts only |
 | the ClusterRole `admin`, which people have in their environments | it may write Endpoints, EndpointSlices or one of those routes |
 | Traefik, the Deployment or DaemonSet in `ingress.namespace` with `ingress.labels` | the arguments of its container have `allowExternalNameServices`: an `ExternalName` Service of an environment can then be the backend of a route |
+| the same Deployment or DaemonSet | it has `ingress.labels` and the pods of its template don't: no environment lets them in, so no address works |
 | an admission policy of Ploceus, or its binding | it isn't there or doesn't deny |
 | an environment or `ploceus-shared` | the settings have `network.machine` and it has no NetworkPolicy [`ploceus-machine`](#closed-for-other-environments), or one that isn't the server's |
 | the Service of Traefik: in `ingress.namespace` of the chart, with a selector that matches the pods of that Deployment or DaemonSet | its `externalTrafficPolicy` isn't `Local`, so the server can't tell who asks |
@@ -264,14 +285,14 @@ What works in such a folder:
 
 | Command | In a folder of a cluster elsewhere |
 |---|---|
-| `env list`, `env persist`, `env delete`, `policy`, `people`, `backup`, `restore`, `audit`, `server check`, `server secrets` | yes, with the key of the cluster admin |
+| `env list`, `env persist`, `env delete`, `policy`, `people`, `backup`, `restore`, `audit`, `server check`, `server secrets`, `cluster check` | yes, with the key of the cluster admin |
 | `ui --cluster` | yes, while the server has no address with a name |
 | `status`, `logs`, `exec`, `explain`, `compare`, `sleep`, `wake`, `restart`, `env extend`, `connect`, `run` | with the key of `ploceus login`, or a file `<environment>.yaml` of that cluster in the folder: `cluster use` writes none |
 | [MCP](#coding-agents) | `environments`; of one environment as the row above |
 | `deploy` (also over MCP), `push` (also `--watch`), `destroy`, `env create`, `shared install` | no: use the page of the server |
 | `ui` | no: its page has no login and uses the key of a cluster admin. A page that runs already stops answering |
 | `login` | yes, at the address of the server of this cluster. Without an address it takes the kept one, else it says to name one |
-| `check`, `version`, `cluster` | need no cluster |
+| `check`, `version`, `cluster`, `cluster use`, `cluster forget` | need no cluster |
 
 The builder, the registry on a port of this machine, the container network and the settings for the secret store are those of this machine alone, and the certificate of the builder and the login of the registry reach the builds and images of every environment: that is why deploys start on the page of the server.
 
@@ -628,48 +649,7 @@ network: {pods: 10.244.0.0/16}   # the address range of the pods of this cluster
 
 Where pods reach the ingress controller by way of the machine that the cluster runs on, also set `network.machine`, as [the chart](#install-with-the-chart) says it: the check names nothing while it is empty.
 
-**3. The NetworkPolicy**, before the Ingress: it lets the ingress controller alone reach the server. The server tells who asks by what that controller says, and tells a pod by it. The selectors are those of [`ingress`](#install-with-the-chart) of the chart, here the default. Traefik of k3s is the only one that is tested.
-
-```yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata: {name: address, namespace: ploceus-system}
-spec:
-  podSelector: {matchLabels: {app: server}}
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
-          podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}
-      ports: [{port: 8080}]
-```
-
-**4. The check**, before anything is open:
-
-```bash
-export PLOCEUS_HOME=$HOME/.ploceus/example          # a folder for this cluster alone
-ploceus cluster use --kubeconfig admin.conf --context example --yes          # see "A cluster elsewhere"
-ploceus server check https://ploceus.example.test
-```
-
-It names [what is in the way of the address](#what-is-in-the-way-of-an-address) and only reads. Solve that first, and run it again after every step below.
-
-**5. The Ingress**, with TLS, for the one host of the page, on `websecure` alone, so that the page is served by https only. `ploceus-tls` is a Secret of type `kubernetes.io/tls` in `ploceus-system` with a certificate for that host.
-
-```yaml
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata: {name: server, namespace: ploceus-system, annotations: {traefik.ingress.kubernetes.io/router.entrypoints: websecure}}
-spec:
-  tls: [{hosts: [ploceus.example.test], secretName: ploceus-tls}]
-  rules:
-    - host: ploceus.example.test
-      http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: server, port: {number: 8080}}}}]}
-```
-
-The server takes the last address in `X-Forwarded-For`, which Traefik writes, as the place that a request comes from, and refuses one in `network.pods` ([what that guards](../SECURITY.md)). The Service of Traefik needs `externalTrafficPolicy: Local`, as [local/traefik.yaml](../local/traefik.yaml) sets it on k3s, or it doesn't see who asks.
-
-**6. Sign-in.** `login.address` is the page. Its host isn't the `domain` or a parent of it, and below the `domain` it has no dash. At the provider the one callback is that address with `/`, here `https://ploceus.example.test/`.
+**3. Sign-in.** `login.address` is the page. Its host isn't the `domain` or a parent of it, and below the `domain` it has no dash. At the provider the one callback is that address with `/`, here `https://ploceus.example.test/`.
 
 ```yaml
 login:
@@ -678,7 +658,49 @@ login:
   admin: {name: octocat, id: "583231"}   # the first global admin: your account
 ```
 
-Then the client secret, in the Secret `ploceus-login`: see [Signing in](#signing-in), and [another provider than GitHub](#another-provider-than-github). The server answers nobody until there is a [global admin](#global-admins). `admin` names the first one, by the number of the account at GitHub (your own: `gh api user -q .id`), or its `sub` at another provider, in quotes. Without the setting a cluster admin names one:
+Then the client secret, in the Secret `ploceus-login`: see [Signing in](#signing-in), and [another provider than GitHub](#another-provider-than-github). The server answers nobody until there is a [global admin](#global-admins). `admin` names the first one, by the number of the account at GitHub (your own: `gh api user -q .id`), or its `sub` at another provider, in quotes.
+
+**4. The check**, before anything is open, after the `helm upgrade` with the settings of steps 1 to 3, as it reads what is in the cluster:
+
+```bash
+export PLOCEUS_HOME=$HOME/.ploceus/example          # a folder for this cluster alone
+ploceus cluster use --kubeconfig admin.conf --context example --yes          # see "A cluster elsewhere"
+ploceus server check https://ploceus.example.test
+```
+
+It names [what is in the way of the address](#what-is-in-the-way-of-an-address) and only reads. Solve that first, and run it again after every change to these settings.
+
+**5. Open the page.** First the certificate for its host, in the Secret `ploceus-tls` of type `kubernetes.io/tls` in `ploceus-system`; [`page.tls`](#install-with-the-chart) names another one.
+
+```bash
+kubectl -n ploceus-system create secret tls ploceus-tls --cert=<certificate and its chain> --key=<its key>
+```
+
+Then, when the check names nothing:
+
+```yaml
+page: {open: true}
+```
+
+The same `helm upgrade` makes, in `ploceus-system`:
+
+| Object | What it does |
+|---|---|
+| NetworkPolicy `address` | lets the ingress controller alone reach the server, on port 8080: the pods of [`ingress`](#install-with-the-chart) of the chart. The server tells who asks by what that controller says, and tells a pod by it. Traefik of k3s is the only one that is tested |
+| Ingress `server` | the host of `login.address` alone, path `/`, on `websecure` alone, so that the page is served by https only, to the Service `server` |
+
+The upgrade is refused when `login.address` isn't `https://<name>[:port]`: a host in numbers and `localhost` don't open a page. [`ploceus server secrets`](#which-secrets-are-missing) says whether the certificate is there. `page: {open: false}` with the next upgrade closes the page.
+
+An Ingress `server` or a NetworkPolicy `address` that you made by hand has to go first, as Helm refuses what it didn't make. The page is away from then until the upgrade is done:
+
+```bash
+kubectl -n ploceus-system delete ingress server
+kubectl -n ploceus-system delete networkpolicy address
+```
+
+The server takes the last address in `X-Forwarded-For`, which Traefik writes, as the place that a request comes from, and refuses one in `network.pods` ([what that guards](../SECURITY.md)). The Service of Traefik needs `externalTrafficPolicy: Local`, as [local/traefik.yaml](../local/traefik.yaml) sets it on k3s, or it doesn't see who asks.
+
+Without `login.admin` a cluster admin names the first global admin:
 
 ```bash
 ploceus people add <name> --admin                   # shows the account of GitHub; again with --yes
@@ -686,7 +708,7 @@ ploceus people add <name> --admin                   # shows the account of GitHu
 
 With another provider than GitHub and no `admin`, the first one signs in on the page, which answers with the command that lets them in.
 
-**7. What a developer types**, on a machine that reaches both the page and `cluster.address`:
+**6. What a developer types**, on a machine that reaches both the page and `cluster.address`:
 
 ```bash
 export PLOCEUS_HOME=$HOME/.ploceus/example          # a folder for this cluster alone
@@ -713,7 +735,7 @@ On the local cluster the page is at `http://ui.ploceus.localhost:18088/`. Signin
 
 #### The address of the server
 
-`local/up.sh` opens the address when nothing is in the way: one Ingress for that host and a NetworkPolicy that lets in Traefik alone, both of [local/address.yaml](../local/address.yaml). It asks the address for a page and closes it again when none comes within a minute. The chart opens nothing: elsewhere nothing connects to the server directly, as there is no Ingress and a network policy lets nobody in; [Open the server for a team](#open-the-server-for-a-team) says how to make both. A cluster that ignores network policies lets every pod in.
+`local/up.sh` opens the address when nothing is in the way: one Ingress for that host and a NetworkPolicy that lets in Traefik alone, both of [local/address.yaml](../local/address.yaml). It asks the address for a page and closes it again when none comes within a minute. The chart opens nothing unless `page.open`: without it nothing connects to the server directly elsewhere, as there is no Ingress and a network policy lets nobody in; [Open the server for a team](#open-the-server-for-a-team) says when to set it. A cluster that ignores network policies lets every pod in.
 
 In the way is whatever [`ploceus server check`](#what-is-in-the-way-of-an-address) names or can't read, a way by the machine that no rule closes, `network.machine` that isn't in force, and settings by which the server signs nobody in.
 
@@ -1346,7 +1368,7 @@ A server that wants a certain user name with it gets a second file, `--from-lite
 | Files | as `git checkout` writes them: `export-ignore` in `.gitattributes` leaves nothing out, unlike a deploy of a branch from your machine |
 | No connection | tried up to 5 times, with about 15 seconds of waiting in between, each said in the log. A try that took 5 seconds or more is a time-out and is the last. An unknown host name, a refused key or a missing branch is not tried again |
 | A moved repository | is refused with the new address, so that the key doesn't go there |
-| Network of `ploceus-builds` | nothing comes in. Out: DNS, the builder, what is outside the cluster (not `169.254.0.0/16`, not IPv6, not the port of `network.machine`), and a Git server inside the cluster whose namespace has the label `ploceus.dev/git: "true"`. The cluster has to enforce network policies |
+| Network of `ploceus-builds` | nothing comes in. Out: DNS (the DNS pods, and with `network.dns` port 53 of those addresses), the builder, what is outside the cluster (not `169.254.0.0/16`, not IPv6, not the port of `network.machine`), and a Git server inside the cluster whose namespace has the label `ploceus.dev/git: "true"`. The cluster has to enforce network policies |
 
 ### Repositories of organisations
 
