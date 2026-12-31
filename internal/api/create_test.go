@@ -230,6 +230,16 @@ func TestANewEnvironmentNeedsATeamOrAnOwner(t *testing.T) {
 	}
 }
 
+// Catches: an environment made in the namespace of the ingress controller, or refused as a failure of the cluster.
+func TestTheNameOfTheIngressNamespaceIsRefused(t *testing.T) {
+	t.Setenv("PLOCEUS_INGRESS", `{"namespace":"beta","labels":{"app":"door"}}`)
+	calls, made := making(t, blueList("bea", "approved", ""), "")
+	res := create(inBlue(), 20*time.Second)
+	if res.Code != 409 || !strings.Contains(res.Body.String(), "it is the namespace of the ingress controller") || strings.Contains(calls(), "create -f -") {
+		t.Errorf("%d %s, made %s, calls %s", res.Code, res.Body, made(), calls())
+	}
+}
+
 // Catches: an environment whose addresses could be of another one, and an answer that names that other one, which who
 // asks may not see.
 func TestANameThatEndsAnotherIsRefusedWithoutNamingIt(t *testing.T) {

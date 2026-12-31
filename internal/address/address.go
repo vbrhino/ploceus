@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/netip"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 
-	"github.com/vbrhino/ploceus/internal/jobs"
+	"github.com/vbrhino/ploceus/internal/ingresscontroller"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/login"
 	"github.com/vbrhino/ploceus/internal/machine"
@@ -19,7 +21,8 @@ import (
 
 const (
 	system = "ploceus-system" // where the server is
-	proxy  = "kube-system"    // where Traefik is: the NetworkPolicy of an environment lets it in from there only
+	// ownPolicy is the policy of an environment that lets in its pods and the ingress controller.
+	ownPolicy = "ploceus-environment"
 )
 
 // look is one check: what the address is, and what was found so far.
@@ -27,9 +30,12 @@ type look struct {
 	k            kube.Cluster
 	host, domain string
 	environments map[string]bool
-	going        map[string]bool // environments that are being deleted
-	shared       bool            // the namespace of the shared infra is there
-	web          map[int]bool    // the ports of Traefik's web and websecure; nil when they aren't known
+	going        map[string]bool               // environments that are being deleted
+	shared       bool                          // the namespace of the shared infra is there
+	controller   *ingresscontroller.Controller // nil when the setting couldn't be read
+	at           netip.AddrPort                // network.machine of the chart
+	web          map[int]bool                  // the ports of Traefik's web and websecure; nil when they aren't known
+	ingressPods  []map[string]string           // the labels of the pod templates of the ingress controller
 	found        []string
 	unread       []string
 }
@@ -60,6 +66,8 @@ func Check(out io.Writer, address string, policies []string) error {
 	l.readShared()
 	l.fences(policies)
 	l.readEnvironments()
+	l.serverSettings()
+	l.ingressNamespace()
 	l.traefik() // before the routes, which go by its ports
 	l.ingresses()
 	l.services()
@@ -67,6 +75,7 @@ func Check(out io.Writer, address string, policies []string) error {
 	l.routes()
 	l.admin()
 	l.machine()
+	l.letsIn()
 	for _, line := range append(slices.Clone(l.found), l.unread...) {
 		fmt.Fprintln(out, line)
 	}
@@ -242,17 +251,68 @@ func (l *look) readEnvironments() {
 	}
 }
 
+// serverSettings reads what the chart told the server: where the ingress controller is, and the way by the machine.
+func (l *look) serverSettings() {
+	const where = " of the chart, in ConfigMap " + system + "/" + ingresscontroller.SettingsMap
+	var settings struct{ Data map[string]string }
+	if err := l.k.In(system).Get(&settings, "configmap", ingresscontroller.SettingsMap); err != nil {
+		l.missed("ingress and network.machine"+where, err)
+		return
+	}
+	if c, err := ingresscontroller.Parse(settings.Data[ingresscontroller.Setting]); err != nil {
+		l.missed("ingress"+where, err)
+	} else {
+		l.controller = &c
+	}
+	at, err := machine.Parse(settings.Data[machine.Setting])
+	if err != nil {
+		l.missed("network.machine"+where, err)
+		return
+	}
+	l.at = at
+}
+
+// ingressNamespace names the namespace of the ingress controller when it is an environment: its people could make a pod
+// that every environment lets in.
+func (l *look) ingressNamespace() {
+	if l.controller == nil || !l.environments[l.controller.Namespace] {
+		return
+	}
+	l.name("Namespace", meta{Name: l.controller.Namespace}, []string{"is an environment and the namespace of the ingress controller of the settings, so who has it reaches every environment"},
+		"set ingress.namespace of the chart to a namespace that is no environment, with the ingress controller in it")
+}
+
+// letsIn names the environments of which the policy has no entry for the ingress controller of the settings. One
+// without the policy is left as it is.
+func (l *look) letsIn() {
+	if l.controller == nil {
+		return
+	}
+	type policy struct {
+		Metadata meta
+		Spec     struct{ Ingress []struct{ From []any } }
+	}
+	entry := l.controller.Entry()
+	for _, p := range list[policy](l, l.k, "the NetworkPolicies "+ownPolicy, "networkpolicies", "--all-namespaces", "--field-selector", "metadata.name="+ownPolicy) {
+		ns := p.Metadata.Namespace
+		if !l.environments[ns] || l.going[ns] {
+			continue
+		}
+		lets := false
+		for _, rule := range p.Spec.Ingress {
+			lets = lets || slices.ContainsFunc(rule.From, func(from any) bool { return reflect.DeepEqual(from, any(entry)) })
+		}
+		if !lets {
+			l.name("Namespace", meta{Name: ns}, []string{"has a NetworkPolicy " + ownPolicy + " that doesn't let in the ingress controller of the settings"},
+				"make it again on the page, or one without a person with ploceus env create")
+		}
+	}
+}
+
 // machine names the environments that reach the page by way of the machine of the cluster, when the settings of the
 // server say that there is such a way, and the shared infra when it does.
 func (l *look) machine() {
-	const what = "network.machine of the chart, in ConfigMap " + system + "/" + jobs.SettingsMap
-	var settings struct{ Data map[string]string }
-	err := l.k.In(system).Get(&settings, "configmap", jobs.SettingsMap)
-	at, bad := machine.Parse(settings.Data[machine.Setting])
-	if err = cmp.Or(err, bad); err != nil {
-		l.missed(what, err)
-		return
-	}
+	at := l.at
 	if !at.IsValid() {
 		return
 	}

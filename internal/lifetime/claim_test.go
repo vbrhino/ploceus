@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vbrhino/ploceus/internal/ingresscontroller"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
 	"github.com/vbrhino/ploceus/internal/wake"
@@ -369,6 +370,7 @@ func TestNothingStartsInAClaimedEnvironment(t *testing.T) {
 	} {
 		c := due(t)
 		c.Workloads(web)
+		c.Put("ploceus-system", ingresscontroller.SettingsMap, nil) // the chart's, which "env create" reads
 		c.Change("alpha", "", func(o *kubetest.Object) { o.Labels[kube.OwnerLabel] = "alice" })
 		c.Change("alpha", kube.Activity, func(o *kubetest.Object) { o.Data[kube.DeletingKey] = kube.Now() })
 		if err := do(); err == nil || err.Error() != gone {

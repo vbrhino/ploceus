@@ -140,6 +140,22 @@ func refused(i ingress, ending string) (why []string) {
 	return why
 }
 
+// servesIngress says whether a Service with this selector sends to pods of the ingress controller. The labels of the
+// setting are those of pods: a selector may have fewer, or others that the pods have.
+func (l *look) servesIngress(ns string, selector map[string]string) bool {
+	if l.controller == nil || ns != l.controller.Namespace || len(selector) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(l.ingressPods, func(labels map[string]string) bool {
+		for key, value := range selector {
+			if got, has := labels[key]; !has || got != value {
+				return false
+			}
+		}
+		return true
+	})
+}
+
 // services names those of environments that the policy ploceus-services would refuse now, and a Traefik that doesn't
 // pass on who asks.
 func (l *look) services() {
@@ -149,10 +165,11 @@ func (l *look) services() {
 			Type                  string
 			ExternalIPs           []string
 			ExternalTrafficPolicy string
+			Selector              map[string]string
 		}
 	}
 	for _, s := range list[service](l, l.k, "the Services", "services", "--all-namespaces") {
-		if traefik := s.Metadata.Namespace == proxy && s.Metadata.Labels["app.kubernetes.io/name"] == "traefik"; traefik &&
+		if traefik := l.servesIngress(s.Metadata.Namespace, s.Spec.Selector); traefik &&
 			(s.Spec.Type == "LoadBalancer" || s.Spec.Type == "NodePort") && s.Spec.ExternalTrafficPolicy != "Local" {
 			l.name("Service", s.Metadata, []string{"doesn't have externalTrafficPolicy Local, so the address can't tell who asks"},
 				"set it, on k3s in the HelmChartConfig traefik")

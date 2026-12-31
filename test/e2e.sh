@@ -35,9 +35,9 @@ server machine    7  beside
 jobs   jobs       49 turn
 jobs   exec       19 beside
 jobs   openid      6 alone
-jobs   switching   6 alone
+jobs   switching  10 alone
 apps   room        7 alone
-server chart       5 alone
+server chart       6 alone
 server address     7 alone
 server elsewhere  15 alone
 all    cleanup     2 last
@@ -3260,7 +3260,7 @@ Y
 # The chart on a cluster that has it. Alone, after the others: Helm refuses a second upgrade beside the first, and the
 # log that it has to keep holds their changes.
 chart() {
-  G=chart; local before log running
+  G=chart; local before log running checks
   # Installing from another checkout would change what runs, and the checks below would say the wrong thing.
   running=$(kubectl -n ploceus-system get sts server -o jsonpath='{.spec.template.spec.containers[0].image}')
   if [ "${running##*@}" != "$(jq -r '."containerimage.digest"' .state/image.json 2>/dev/null)" ]; then
@@ -3274,7 +3274,9 @@ chart() {
   # Entries first: an empty log would stay the same too.
   is "installing again keeps the address and its setting" "$(address_said) $(curl -s -o /dev/null -w '%{http_code}' "$page/api/place")" "$page open 200"
   is "installing again keeps the log" "$([ "$log" != '[]' ] && [ "$(entries)" = "$log" ] && echo kept)" kept
-  is "the check on network policies passes here" "$(./local/chart.sh test 2>&1 | grep -c '^closed')" 1
+  checks=$(./local/chart.sh test 2>&1)
+  is "the check on network policies passes here" "$(grep -c '^closed' <<<"$checks")" 1
+  is "and the check of the builds passes here" "$(grep -c '^builds: in order' <<<"$checks")" 1
 }
 
 # What "server check" names: one of each, in namespaces of its own. Alone, as a route without a host would take the
@@ -3638,6 +3640,44 @@ switching() (
   local start token
   start=$(begin "$base"); token=$(redeem "$base" "$start" "$(approved "$start" alice:1001)" | jq -r .session)
   is "and back, somebody signs in through the stand-in again" "$back $(got "$base/api/me" | jq -r .login)" "0 alice"
+  trap done_with EXIT
+
+  # The ingress controller elsewhere: a namespace and a label of the test's own, for a new environment.
+  local door=door-$R in=in-$R kube_prober=e2e-door-$R was
+  setting() { kubectl -n ploceus-system get cm server-deploys -o jsonpath='{.data.PLOCEUS_INGRESS}'; }
+  was=$(setting)
+  # The setting comes back, however this ends.
+  undoor() {
+    [ "$(setting)" = "$was" ] || ./local/chart.sh upgrade > "$d/undoor.log" 2>&1 || bad "the setting ingress is not back: $(tail -n 3 "$d/undoor.log")"
+    kubectl -n kube-system delete pod "$kube_prober" --ignore-not-found --wait=false >/dev/null
+    $P env delete "$in" --yes >/dev/null 2>&1 && kubectl wait --for=delete "namespace/$in" --timeout=90s >/dev/null 2>&1
+    kubectl delete namespace "$door" --ignore-not-found --wait=false >/dev/null
+  }
+  trap 'undoor; done_with' EXIT
+  ./local/chart.sh upgrade --set "ingress.namespace=$door,ingress.labels.e2e-door=$door,ingress.labels.app\\.kubernetes\\.io/name=null" > "$d/door.log" 2>&1
+  is "an upgrade of the chart sets another ingress controller" "$? $(setting)" "0 {\"labels\":{\"e2e-door\":\"$door\"},\"namespace\":\"$door\"}"
+  kubectl create namespace "$door" >/dev/null
+  $P env create "$in" --owner alice >/dev/null || bad "env create with another ingress controller"
+  # web <namespace>: a Service there that answers.
+  web() {
+    kubectl -n "$1" run web --image=busybox:1.37 --labels=app=web -- httpd -f -p 8080 >/dev/null
+    kubectl -n "$1" expose pod web --port 8080 >/dev/null
+    kubectl -n "$1" wait --for=condition=Ready pod/web --timeout=60s >/dev/null
+  }
+  web "$in"; web "$door"
+  kubectl -n "$door" run prober --image=busybox:1.37 --labels="e2e-door=$door" --command -- sleep 99999 >/dev/null
+  kubectl -n kube-system run "$kube_prober" --image=busybox:1.37 --labels=app.kubernetes.io/name=traefik --command -- sleep 99999 >/dev/null
+  kubectl -n "$door" wait --for=condition=Ready pod/prober --timeout=60s >/dev/null
+  kubectl -n kube-system wait --for=condition=Ready "pod/$kube_prober" --timeout=60s >/dev/null
+  # from <namespace> <pod> <host:port>...: "open" or "closed" for each.
+  from() { local at=$1 pod=$2; shift 2; kubectl -n "$at" exec "$pod" -- sh -c 'for to; do nc -z -w 3 "${to%:*}" "${to#*:}" && echo -n "open " || echo -n "closed "; done' sh "$@"; }
+  # Something open first: a prober that reaches nothing would pass too.
+  until_is "a pod with Traefik's label in kube-system doesn't reach the new environment" "from kube-system $kube_prober web.$door:8080 web.$in:8080" "open closed "
+  until_is "a pod of the ingress controller of the setting does" "from $door prober web.$in:8080" "open "
+  undoor
+  is "and the setting is back as it was" "$(setting)" "$was"
+  kubectl -n ploceus-system rollout status statefulset/server --timeout=180s >/dev/null
+  page_answers
   trap done_with EXIT
 )
 

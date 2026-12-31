@@ -5,10 +5,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
-	"text/template"
 
+	"github.com/vbrhino/ploceus/internal/ingresscontroller"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
 	"sigs.k8s.io/yaml"
@@ -86,26 +87,30 @@ func TestAnEnvironmentOfAPersonGetsNoKeyFile(t *testing.T) {
 
 // Catches: a new environment that the server in the cluster may not look into, or one that gives it more.
 func TestANewEnvironmentLetsTheServerIn(t *testing.T) {
-	var doc strings.Builder
-	if err := template.Must(template.New("env").Parse(envTemplate)).Execute(&doc, map[string]any{"NS": "alpha", "Owner": "alice"}); err != nil {
+	doc := rendered(t, ingresscontroller.Default())
+	const binding = "metadata: {name: ploceus-server, namespace: alpha}\nroleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: ploceus-server-environment}\nsubjects: [{kind: ServiceAccount, name: server, namespace: ploceus-system}]"
+	if !strings.Contains(doc, binding) || strings.Count(doc, "name: server,") != 1 {
+		t.Errorf("%s", doc)
+	}
+}
+
+// rendered is a whole new environment.
+func rendered(t *testing.T, controller ingresscontroller.Controller) string {
+	t.Helper()
+	namespace, rest, err := render(values{NS: "alpha", Owner: "alice", Developer: true, Ingress: controller})
+	if err != nil {
 		t.Fatal(err)
 	}
-	const binding = "metadata: {name: ploceus-server, namespace: alpha}\nroleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: ploceus-server-environment}\nsubjects: [{kind: ServiceAccount, name: server, namespace: ploceus-system}]"
-	if !strings.Contains(doc.String(), binding) || strings.Count(doc.String(), "name: server,") != 1 {
-		t.Errorf("%s", doc.String())
-	}
+	return string(namespace) + string(rest)
 }
 
 // Catches: an environment that others can reach, one that its own pods or its addresses can't, two selectors split so
 // that all of kube-system gets in, and a policy that comes before the right of the server to make it.
 func TestANewEnvironmentIsClosedForOthers(t *testing.T) {
-	var doc strings.Builder
-	if err := template.Must(template.New("env").Parse(envTemplate)).Execute(&doc, map[string]any{"NS": "alpha", "Owner": "alice"}); err != nil {
-		t.Fatal(err)
-	}
+	doc := rendered(t, ingresscontroller.Default())
 	var policies []string
 	binding, policy := -1, -1
-	for i, part := range strings.Split(doc.String(), "\n---\n") {
+	for i, part := range strings.Split(doc, "\n---\n") {
 		var o struct {
 			Kind     string
 			Metadata struct{ Name, Namespace string }
@@ -245,5 +250,65 @@ touch "` + dir + `/tried"; cat "` + dir + `/said" >&2; exit 1`
 				t.Errorf("%v after %d tries", err, got)
 			}
 		})
+	}
+}
+
+// Catches: a setting that doesn't reach the policy, or arrives as two entries, of which either lets in; and a value that
+// YAML reads as something else than the text it is.
+func TestThePolicyLetsInTheIngressControllerOfTheSetting(t *testing.T) {
+	for name, controller := range map[string]ingresscontroller.Controller{
+		"another":  {Namespace: "gateway", Labels: map[string]string{"app": "door", "example.com/Tier": "Edge_1"}},
+		"keywords": {Namespace: "true", Labels: map[string]string{"on": "null", "n": "123", "e": "", "y": "1e5"}},
+	} {
+		var policies []struct {
+			Kind string
+			Spec struct{ Ingress []struct{ From []any } }
+		}
+		for _, part := range strings.Split(rendered(t, controller), "\n---\n") {
+			var o struct {
+				Kind string
+				Spec struct{ Ingress []struct{ From []any } }
+			}
+			if err := yaml.Unmarshal([]byte(part), &o); err != nil {
+				if strings.Contains(part, "kind: NetworkPolicy") {
+					t.Fatal(name, err, part)
+				}
+				continue
+			}
+			if o.Kind == "NetworkPolicy" {
+				policies = append(policies, o)
+			}
+		}
+		if len(policies) != 1 || len(policies[0].Spec.Ingress) != 1 {
+			t.Fatalf("%s: %v", name, policies)
+		}
+		from := policies[0].Spec.Ingress[0].From
+		if len(from) != 2 || !reflect.DeepEqual(from[1], any(controller.Entry())) {
+			t.Errorf("%s: %v", name, from)
+		}
+	}
+}
+
+// Catches: a default that is another one, so that environments of one installation differ by the day they were made.
+func TestWithoutASettingThePolicyIsAsItWas(t *testing.T) {
+	const want = `apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: ploceus-environment, namespace: alpha}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}
+---
+`
+	controller, err := ingresscontroller.Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rendered(t, controller); !strings.Contains(got, want) {
+		t.Errorf("%s", got)
 	}
 }

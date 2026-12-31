@@ -9,14 +9,17 @@ import (
 	"slices"
 
 	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/ingresscontroller"
 )
 
 // What the chart names and the Jobs take from it, which "server secrets" asks about too.
 const (
-	SettingsMap   = "server-deploys" // the ConfigMap with the settings of the deploys
+	SettingsMap   = ingresscontroller.SettingsMap // the ConfigMap with the settings of the deploys
 	LoginSetting  = "PLOCEUS_REGISTRY_LOGIN_SECRET"
 	BuilderSecret = "builder-client" // what a deploy shows the builder
 	LoginKey      = ".dockerconfigjson"
+	// BuilderAddress is where a deploy asks the builder, whose certificate has to be for this name.
+	BuilderAddress = "tcp://buildkit.ploceus-system:1234"
 )
 
 // Settings are what the server has of its installation for its Jobs.
@@ -165,7 +168,7 @@ func Spec(name string, r Request, uid, started string, s Settings) object {
 		build := append([]any{}, env...)
 		for _, v := range [][2]string{{"PLOCEUS_BUILDCTL", path.Join(toolsDir, "buildctl")}, {"PLOCEUS_BUILDER_CERTS", builderDir},
 			// Exactly this: the certificate of the builder has no other name for it.
-			{"PLOCEUS_BUILDKIT", "tcp://buildkit.ploceus-system:1234"}} {
+			{"PLOCEUS_BUILDKIT", BuilderAddress}} {
 			build = append(build, object{"name": v[0], "value": v[1]})
 		}
 		before = []object{

@@ -71,7 +71,9 @@ const usage = `ploceus <command> [args] [flags]
                                         port-forward, while the server has no address with a name
   server check [address]                for cluster admins: what keeps an address of the server from coming on; only reads
   server secrets                        for cluster admins: which Secrets of the installation are missing or
-                                        unfit, and what waits for each; only reads, never a value
+                                        unfit, and what waits for each; without --make it only reads, and never a value
+      [--make] [--yes]                  make those of the webhook and the builder that are missing, never over one that
+                                        is there; --make says what it would do, and --yes does it
   login [<address>] [--no-browser]      sign in to the server through the browser; kubectl then gets keys of an hour.
                                         Without an address: the last one, else that of the local cluster.
                                         A cluster elsewhere is chosen by typing its server's address
@@ -218,6 +220,7 @@ func dispatch(args []string, out io.Writer) error {
 	}
 	off := fs.Bool("off", false, "")
 	yes := fs.Bool("yes", false, "")
+	makeThem := fs.Bool("make", false, "")
 	ref := fs.String("ref", "", "")
 	since := fs.String("since", "", "")
 	person := fs.String("person", "", "")
@@ -505,8 +508,20 @@ func dispatch(args []string, out io.Writer) error {
 	case "server check":
 		return address.Check(out, arg(2), server.Policies())
 	case "server secrets":
-		if len(pos) > 2 || len(given) > 0 {
-			return errors.New("server secrets takes no words and no flags")
+		others := len(given)
+		for _, name := range []string{"make", "yes"} {
+			if given[name] {
+				others--
+			}
+		}
+		if len(pos) > 2 || others > 0 {
+			return errors.New("server secrets takes no words, and no flags but --make and --yes")
+		}
+		if *yes && !*makeThem {
+			return errors.New("server secrets takes --yes with --make only")
+		}
+		if *makeThem {
+			return secrets.Make(out, os.Stderr, *yes)
 		}
 		return secrets.Check(out)
 	case "mcp":

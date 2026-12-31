@@ -183,11 +183,22 @@ func TestARoleStaysInTheCluster(t *testing.T) {
 	}
 }
 
-// Catches: words or flags after "server secrets" passed over, as if they chose something.
-func TestServerSecretsTakesNoWordsAndNoFlags(t *testing.T) {
-	for _, args := range []string{"server secrets webhook-tls", "server secrets -n alpha", "server secrets --yes"} {
+// Catches: words or flags after "server secrets" passed over, as if they chose something, and --yes taken without
+// --make; --make that isn't for cluster admins.
+func TestWhatServerSecretsTakes(t *testing.T) {
+	const others = "server secrets takes no words, and no flags but --make and --yes"
+	for args, want := range map[string]string{
+		"server secrets webhook-tls":        others,
+		"server secrets -n alpha":           others,
+		"server secrets --make --yes -n a":  others,
+		"server secrets --make webhook-tls": others,
+		"server secrets --yes":              "server secrets takes --yes with --make only",
+		"server secrets --yes --make=false": "server secrets takes --yes with --make only",
+		"server secrets --make":             "server secrets is for cluster admins",
+		"server secrets --make --yes":       "server secrets is for cluster admins",
+	} {
 		said, calls := podShell(t).run(t, "", strings.Fields(args))
-		if !strings.Contains(said, "server secrets takes no words and no flags") || calls != "" {
+		if !strings.Contains(said, want) || calls != "" {
 			t.Errorf("%s said %s\ncalled %s", args, said, calls)
 		}
 	}

@@ -59,13 +59,29 @@ docker build platform -t registry.example:443/ploceus:1
 docker push registry.example:443/ploceus:1            # says the digest
 ```
 
-The namespace and the Secrets come first; the chart names them and never holds them. `webhook.pem` is a certificate for `webhook.ploceus-system.svc`, and `ca.pem`, `cert.pem` and `key.pem` are an authority and a server certificate for `buildkit.ploceus-system`. The builder asks who connects for a certificate of the same authority; that one goes to `ploceus-builds`, which the chart makes.
+`ingress` says where the ingress controller is: an environment lets in its own pods and the pods with all of `ingress.labels` in `ingress.namespace`, by default Traefik of k3s in `kube-system`. On a cluster where you shouldn't put things of your own in `kube-system`, as managed clusters advise, give Traefik a namespace of its own:
+
+```yaml
+ingress:
+  namespace: traefik
+  labels: {app.kubernetes.io/name: traefik}
+```
+
+- Choose it before the first environment. One that exists keeps its NetworkPolicy, which people may have changed: [`ploceus server check`](#what-is-in-the-way-of-an-address) names it, and making it again brings the new one: on the page, or for one without a person with `ploceus env create`.
+- Helm adds your labels to the default one. `app.kubernetes.io/name: null` in `labels` leaves that one out.
+- Whoever can make a pod with these labels in that namespace reaches every environment, and says to the server who asks: give the namespace to the ingress controller alone. It can't be a namespace of Ploceus (`ploceus-*`).
+- Traefik's Deployment or DaemonSet has these labels itself, not only its pods: `ploceus server check` finds it by them.
+- No new environment can have the name of `ingress.namespace`.
+- Traefik there needs `externalTrafficPolicy: Local` on its Service, no `allowExternalNameServices`, and entry points named `web` and `websecure`.
+
+The namespace and the Secrets come first; the chart names them and never holds them. `ploceus server secrets --make` makes the certificates, with the key of a cluster admin:
 
 ```bash
-kubectl create namespace ploceus-system
-kubectl -n ploceus-system create secret tls webhook-tls --cert=webhook.pem --key=webhook-key.pem
-kubectl -n ploceus-system create secret generic buildkit-tls --from-file=ca.pem --from-file=cert.pem --from-file=key.pem
+ploceus server secrets --make          # says what it would do, and changes nothing
+ploceus server secrets --make --yes    # does it
 ```
+
+Before the chart it makes the namespace `ploceus-system`, when it isn't there, and the Secret of the webhook, both under the names that the chart has by default; another name in the values needs a Secret by hand. It prints the authority of the webhook as a piece for the values, on stdout. The Secrets of the builder wait for the chart, which makes `ploceus-builds`: run the command again after it. It never replaces a Secret. Its certificates last ten years and nothing renews them; a tool such as External Secrets or cert-manager [may make them instead](#which-secrets-are-missing). By hand, make each of [those Secrets](#which-secrets-are-missing) with `kubectl create secret`, under the names and with the keys of the table there.
 
 A file with what differs per cluster, `values.yaml`. [platform/chart/values.yaml](../platform/chart/values.yaml) explains every setting; a missing or unknown one is refused.
 
@@ -80,11 +96,13 @@ registry:
     <the whole of registry-ca.pem, every line indented like this one>
 network: {pods: 10.244.0.0/16}   # machine: only for a cluster that reaches its own page around the ingress controller
 cluster: {address: "https://127.0.0.1:6443"}   # the API server as laptops reach it; without it no command line signs in
-certificates:
+certificates:                    # the command printed this, down to the last line of the certificate
   webhook:
     ca: |
-      <the whole of webhook-ca.pem, every line indented like this one>
-  builder: {fingerprint: "<openssl x509 -noout -fingerprint -sha256 -in cert.pem | cut -d= -f2>"}   # optional: another one restarts the builder
+      -----BEGIN CERTIFICATE-----
+      <the lines that it printed>
+      -----END CERTIFICATE-----
+  builder: {fingerprint: "<of the builder's certificate>"}   # optional, leave out at first: another one restarts the builder
 environments:
   secretStore: vault
   variables: {API_TOKEN: api-token}
@@ -96,10 +114,14 @@ catalog: {organisations: [example]}   # optional: their public repositories, see
 
 ```bash
 helm upgrade --install ploceus platform/chart -n ploceus-system -f values.yaml
-kubectl -n ploceus-builds create secret generic builder-client --from-file=ca.pem --from-file=cert.pem=client.pem --from-file=key.pem=client-key.pem
+ploceus server secrets --make --yes          # now the Secrets of the builder
 kubectl -n ploceus-system rollout status statefulset/server
 ploceus server secrets                       # which Secrets are missing: see "Which Secrets are missing"
-helm -n ploceus-system test ploceus --logs     # "closed": this cluster enforces network policies
+# One run for each check: Helm stops at the first that fails, and "--logs" doesn't find the pod in ploceus-builds.
+helm -n ploceus-system test ploceus --filter name=network-check
+kubectl -n ploceus-system logs pod/network-check   # "closed": this cluster enforces network policies
+helm -n ploceus-system test ploceus --filter name=builds-check
+kubectl -n ploceus-builds logs pod/builds-check    # "builds: in order": the policy "builds" holds
 ```
 
 For a registry that asks for a login, builds need it in a Secret in `ploceus-builds` too, which `registry.login` in the values names. `registry.json` is in the form of Docker's `config.json`: `{"auths": {"registry.example:443": {"auth": "<base64 of name:password>"}}}`.
@@ -113,9 +135,10 @@ The registry is asked over TLS. For one with a certificate of an authority of it
 `registry: {insecure: true}` asks over plain http, only for a registry without a login: together with `registry.login` or `registry.ca` it is refused. A deploy from a laptop to a registry of your own over plain http needs `PLOCEUS_PLAIN_HTTP=true`.
 
 - The two `ca` values are certificates as text; `--set-file certificates.webhook.ca=webhook-ca.pem` and `--set-file registry.ca=registry-ca.pem` do the same from a file.
-- The `fingerprint` of the builder's certificate is optional: with it, an upgrade with another one, or that leaves it out, restarts the builder; without, restart it yourself after a renewal.
-- `webhook-ca.pem` is the certificate of the authority that signed `webhook.pem`; for a self-signed one it is `webhook.pem` itself. `'not' failed` on `certificates.webhook.ca` or `registry.ca` means that the file doesn't start with `-----BEGIN CERTIFICATE-----`, or holds a private key.
-- Run `helm test` after the server is ready: one that isn't there looks as closed as one behind a policy.
+- The piece for the values is printed once. The certificate is in the Secret too: `kubectl -n ploceus-system get secret webhook-tls -o jsonpath='{.data.tls\.crt}' | base64 -d`.
+- The `fingerprint` of the builder's certificate is optional: with it, an upgrade with another one, or that leaves it out, restarts the builder; without, restart it yourself after a renewal. This prints it: `kubectl -n ploceus-system get secret buildkit-tls -o jsonpath='{.data.cert\.pem}' | base64 -d | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2`.
+- With certificates of your own, `certificates.webhook.ca` is the certificate of the authority that signed `tls.crt`; for a self-signed one it is `tls.crt` itself. `'not' failed` on `certificates.webhook.ca` or `registry.ca` means that the file doesn't start with `-----BEGIN CERTIFICATE-----`, or holds a private key.
+- Run both `helm test` commands after the server is ready and read their logs: a server that isn't there looks as closed as one behind a policy.
 - The server answers only after the API server refused what each of its ten admission policies forbids. Until then it isn't ready, and its log names the policy. In a cluster without External Secrets, with no `environments.secretStore`, there is nothing for one of them to guard: the log says that it is passed over.
 - An upgrade that changes the settings of the builder starts it again, which ends the builds of that moment.
 - A pod that is made in an environment in the first seconds of an installation or upgrade can be [refused](#what-a-pod-may-not-do), until the webhook that serves it is there. Its controller tries again.
@@ -153,7 +176,7 @@ The registry is asked over TLS. For one with a certificate of an authority of it
 ploceus server secrets      # with the key of a cluster admin
 ```
 
-It asks the cluster which Secrets the installation needs, and says of each whether it is there with its keys filled, and what doesn't work without it. It reads the names of the keys and the type, never a value. It ends with 1 when one is missing, unfit or couldn't be read. The names of the webhook's and the builder's Secret are those of the values, the table has the defaults.
+Without `--make` it asks the cluster which Secrets the installation needs, and says of each whether it is there with its keys filled, and what doesn't work without it. It reads the names of the keys and the type, never a value. It ends with 1 when one is missing, unfit or couldn't be read. The names of the webhook's and the builder's Secret are those of the values, the table has the defaults.
 
 | Secret | Read by | Without it | One that comes after the chart | One that is replaced |
 |---|---|---|---|---|
@@ -165,7 +188,9 @@ It asks the cluster which Secrets the installation needs, and says of each wheth
 
 At most four deploys, removals and shared installs go on at the same time. One that waits for its Secret counts, so four of them hold up every other one.
 
-External Secrets or another tool can make them, in the namespaces of the table; `ploceus-builds` is made by the chart. The webhook takes up a certificate that such a tool renews; the builder needs the restart of the table.
+`ploceus server secrets --make` makes the three of the webhook and the builder that are missing, and with `--yes` only; it says of each what it would do without it. It only creates: a Secret that is there stays, also an unfit one, which you delete first. The two of the builder are one set of one authority, whose key is thrown away: they are made only when neither is there, and when the second can't be made, the first is deleted again, unless it was written to meanwhile. Of a webhook Secret that is there it also gives the command that reads its certificate back for the values. Before the chart only the webhook's is made. The login of the registry and `ploceus-login` it only names, and they don't change how it ends: with 1 when a Secret of the webhook or the builder is unfit or only one of the builder's two is there, or when something can't be read or made, else with 0. The certificates are ECDSA P-256, last ten years and are renewed by nothing. The webhook's is self-signed for `webhook.ploceus-system.svc`; the builder's are for `buildkit.ploceus-system` and `127.0.0.1`.
+
+External Secrets, cert-manager or another tool can make them instead, in the namespaces of the table; `ploceus-builds` is made by the chart. The webhook takes up a certificate that such a tool renews; the builder needs the restart of the table.
 
 A renewal of the webhook by another authority, which every new self-signed certificate is, needs the new authority in `certificates.webhook.ca`: between the renewal and the upgrade, no pod is made in an environment. To bridge that, put both in `ca`, the old and the new one after the other, and upgrade; then renew the Secret; then, after a minute and a half, leave out the old one and upgrade again.
 
@@ -186,10 +211,12 @@ Without an address it takes `login.address` when that has a name for a host, els
 | a pod of an environment or of `ploceus-shared` | it has [`NET_RAW`](#what-a-pod-may-not-do). The line says how it starts again; sleeping and waking an environment also gives its Deployments and StatefulSets new pods |
 | a route of Traefik (`IngressRoute`, `IngressRouteTCP`) or of Gateway | in an environment every one. Elsewhere one that is on `web` or `websecure`, or doesn't say where, and isn't plainly for other hosts only |
 | the ClusterRole `admin`, which people have in their environments | it may write Endpoints, EndpointSlices or one of those routes |
-| Traefik | the arguments of its container have `allowExternalNameServices`: an `ExternalName` Service of an environment can then be the backend of a route |
+| Traefik, the Deployment or DaemonSet in `ingress.namespace` with `ingress.labels` | the arguments of its container have `allowExternalNameServices`: an `ExternalName` Service of an environment can then be the backend of a route |
 | an admission policy of Ploceus, or its binding | it isn't there or doesn't deny |
 | an environment or `ploceus-shared` | the settings have `network.machine` and it has no NetworkPolicy [`ploceus-machine`](#closed-for-other-environments), or one that isn't the server's |
-| the Service of Traefik in `kube-system` | its `externalTrafficPolicy` isn't `Local`, so the server can't tell who asks |
+| the Service of Traefik: in `ingress.namespace` of the chart, with a selector that matches the pods of that Deployment or DaemonSet | its `externalTrafficPolicy` isn't `Local`, so the server can't tell who asks |
+| the namespace of `ingress.namespace` | it is an environment |
+| an environment | its NetworkPolicy `ploceus-environment` doesn't let in the pods of [`ingress`](#install-with-the-chart): make it again, on the page or for one without a person with `ploceus env create`. One without that policy isn't named |
 
 An Ingress in any namespace with a path of other characters than letters, digits and `. _ ~ / -` is in the way too. A policy of your own that opens the way by the machine again isn't named.
 
@@ -601,7 +628,7 @@ network: {pods: 10.244.0.0/16}   # the address range of the pods of this cluster
 
 Where pods reach the ingress controller by way of the machine that the cluster runs on, also set `network.machine`, as [the chart](#install-with-the-chart) says it: the check names nothing while it is empty.
 
-**3. The NetworkPolicy**, before the Ingress: it lets the ingress controller alone reach the server. The server tells who asks by what that controller says, and tells a pod by it. Traefik in `kube-system` is the only one that is tested.
+**3. The NetworkPolicy**, before the Ingress: it lets the ingress controller alone reach the server. The server tells who asks by what that controller says, and tells a pod by it. The selectors are those of [`ingress`](#install-with-the-chart) of the chart, here the default. Traefik of k3s is the only one that is tested.
 
 ```yaml
 apiVersion: networking.k8s.io/v1

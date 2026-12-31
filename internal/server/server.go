@@ -17,6 +17,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/audit"
 	"github.com/vbrhino/ploceus/internal/catalog"
 	"github.com/vbrhino/ploceus/internal/clean"
+	"github.com/vbrhino/ploceus/internal/ingresscontroller"
 	"github.com/vbrhino/ploceus/internal/jobs"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/limits"
@@ -38,6 +39,9 @@ func Run() error {
 	}
 	around, err := machine.Address()
 	if err != nil {
+		return err
+	}
+	if _, err := ingresscontroller.Here(); err != nil { // each new environment reads it: a wrong one is said now
 		return err
 	}
 	log := audit.New(os.Stdout)

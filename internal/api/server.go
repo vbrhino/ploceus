@@ -314,6 +314,9 @@ func (s *Service) createHere(ctx context.Context, in inCreate) (Output, error) {
 		if clash := (lifetime.Clash{}); errors.As(err, &clash) {
 			return Problem{http.StatusConflict, "the name " + in.NS + " can't be told apart from another one in addresses; pick another one"}
 		}
+		if taken := (lifetime.OfTheIngress{}); errors.As(err, &taken) {
+			return Problem{http.StatusConflict, taken.Error()}
+		}
 		// Of a name that is taken, only who may see what has it is told why.
 		if err != nil && n.Metadata.Name != "" {
 			who, row := a.who, a.route

@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -33,6 +34,7 @@ cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
   *"get -o json namespaces "*) echo '{"items":[]}';;
   *"get -o json namespace "*) ` + namespace + `;;
+  *"get -o json configmap server-deploys"*) [ ! -f unreadable ] || { echo 'Error from server (Forbidden): no' >&2; exit 1; }; cat settings 2>/dev/null || echo '{}';;
   *"get -o json configmap ploceus-policy"*) echo '{"data":{}}';;
   *"get -o json configmap ploceus-defaults"*) echo 'Error from server (NotFound)' >&2; exit 1;;
   *"apply -f -"*) cat > applied; echo x >> applies; [ $(grep -c x applies) -gt ` + refused + ` ] || { echo '` + reason + `' >&2; exit 1; };;
@@ -323,6 +325,7 @@ cd "` + dir + `"; echo "$*" >> calls
 case "$*" in
   *"get -o json namespaces "*) if [ -f late ]; then rm late; echo '{"items":[]}'; elif [ -f list ]; then cat list; else echo 'Unable to connect to the server' >&2; exit 1; fi;;
   *"get -o json namespace "*) [ -f found ] && cat found || { echo 'Error from server (NotFound): not found' >&2; exit 1; };;
+  *"get -o json configmap server-deploys"*) echo '{}';;
   *"get -o json configmap ploceus-policy"*) echo '{"data":{}}';;
   *"get -o json configmap ploceus-defaults"*) echo 'Error from server (NotFound)' >&2; exit 1;;
   *"create -f -"*) cat >/dev/null; [ ! -f raced ] || { rm raced; echo 'Error from server (AlreadyExists): already exists' >&2; exit 1; };;
@@ -409,5 +412,99 @@ func TestTheNameOfTheSharedInfraIsTaken(t *testing.T) {
 		if (err != nil) != taken || taken && !strings.Contains(err.Error(), "the shared infra in ploceus-shared; pick another name") || taken == strings.Contains(calls(), "create -f -") {
 			t.Errorf("%s: %v", ns, err)
 		}
+	}
+}
+
+const door = `{"namespace":"gateway","labels":{"app":"door"}}`
+
+// doors is the entry of the applied policy for the setting door.
+const doors = "        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gateway}}\n          podSelector: {matchLabels: {app: door}}"
+
+// Catches: the laptop writing the default, or its own variable, over the setting of the cluster; and an environment made
+// without knowing it.
+func TestCreateTakesTheIngressControllerOfTheCluster(t *testing.T) {
+	existing := `echo '{"metadata":{"name":"alpha","labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice"},"annotations":{"ploceus.dev/sleep-after":"1h"}}}'`
+	t.Setenv("PLOCEUS_INGRESS", `{"namespace":"mine","labels":{"a":"b"}}`)
+	for name, namespace := range map[string]string{"new": absent, "made again": existing} {
+		t.Run(name, func(t *testing.T) {
+			calls, applied, dir := server(t, namespace, "0", "")
+			write := func(file, text string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("settings", `{"data":{"PLOCEUS_INGRESS":`+strconv.Quote(door)+`}}`)
+			_ = Create(io.Discard, "alpha", "alice", nil) // what comes after the apply, the files of a key, isn't what this is about
+			if !strings.Contains(applied(), doors) || !strings.Contains(calls(), "-n ploceus-system get -o json configmap server-deploys\n") {
+				t.Errorf("%s\n%s", applied(), calls())
+			}
+			for why, spoil := range map[string]func(){
+				"unreadable": func() { write("unreadable", "") },
+				"wrong":      func() { write("settings", `{"data":{"PLOCEUS_INGRESS":"{}"}}`) },
+			} {
+				_ = os.Remove(filepath.Join(dir, "unreadable"))
+				spoil()
+				was := len(calls())
+				err := Create(io.Discard, "alpha", "alice", nil)
+				if err == nil || !strings.Contains(err.Error(), `environment "alpha" isn't made`) {
+					t.Errorf("%s: %v", why, err)
+				}
+				for _, verb := range []string{"apply", "patch", "annotate", "create"} {
+					if strings.Contains(calls()[was:], verb) {
+						t.Errorf("%s: written: %s", why, calls()[was:])
+					}
+				}
+			}
+		})
+	}
+}
+
+// Catches: the server writing the default although the chart says otherwise, or going on with a wrong setting.
+func TestCreateForTheServerTakesItsVariable(t *testing.T) {
+	t.Setenv("PLOCEUS_INGRESS", door)
+	calls, applied, _ := server(t, absent, "0", "")
+	if err := CreateIn(io.Discard, kube.Cluster{}, made(), DefaultPolicy); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(applied(), doors) || strings.Contains(calls(), "server-deploys") {
+		t.Errorf("%s\n%s", applied(), calls())
+	}
+	t.Setenv("PLOCEUS_INGRESS", "nonsense")
+	calls, _, _ = server(t, absent, "0", "")
+	if err := CreateIn(io.Discard, kube.Cluster{}, made(), DefaultPolicy); err == nil || strings.Contains(calls(), "apply") {
+		t.Error("made with it:", err, calls())
+	}
+}
+
+// Catches: an environment that takes the namespace of the ingress controller before that is there, by the server or by a
+// cluster admin; and one that was there before the setting and can't be made again.
+func TestNoNewEnvironmentInTheNamespaceOfTheIngressController(t *testing.T) {
+	const ours = `echo '{"metadata":{"name":"gateway","labels":{"ploceus.dev/env":"true","ploceus.dev/owner":"alice"}}}'`
+	t.Setenv("PLOCEUS_INGRESS", door)
+	holder := Holder{Person: "k1", Team: "blue", Owner: "alice"}
+	for how, create := range map[string]func() error{
+		"Claim":  func() error { _, err := Claim(kube.Cluster{}, "gateway", holder, anyRoom); return err },
+		"Create": func() error { return Create(io.Discard, "gateway", "alice", nil) },
+	} {
+		calls, _, dir := server(t, absent, "0", "")
+		if err := os.WriteFile(filepath.Join(dir, "settings"), []byte(`{"data":{"PLOCEUS_INGRESS":`+strconv.Quote(door)+`}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := create()
+		if taken := (OfTheIngress{}); !errors.As(err, &taken) || !strings.Contains(err.Error(), "pick another name") {
+			t.Errorf("%s: %v", how, err)
+		}
+		if made := calls(); strings.Contains(made, "apply") || strings.Contains(made, "create") {
+			t.Errorf("%s: written: %s", how, made)
+		}
+	}
+	_, applied, dir := server(t, ours, "0", "")
+	if err := os.WriteFile(filepath.Join(dir, "settings"), []byte(`{"data":{"PLOCEUS_INGRESS":`+strconv.Quote(door)+`}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = Create(io.Discard, "gateway", "alice", nil) // what comes after the apply isn't what this is about
+	if applied() == "" {
+		t.Error("one that is there isn't made again")
 	}
 }

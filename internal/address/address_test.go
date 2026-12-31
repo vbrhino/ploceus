@@ -19,6 +19,7 @@ const (
 	readKinds = "api-resources -o name"
 	readRole  = "get -o json clusterrole admin"
 	readProxy = "-n kube-system get -o json deployments,daemonsets -l app.kubernetes.io/name=traefik"
+	readOwn   = "get -o json networkpolicies --all-namespaces --field-selector metadata.name=ploceus-environment"
 )
 
 var policies = []string{"ploceus-services", "ploceus-pods", "ploceus-ingresses"}
@@ -35,8 +36,10 @@ func server(port string) string {
 	return `{"spec":{"template":{"spec":{"containers":[{"name":"server","env":[{"name":"PLOCEUS_DOMAIN","value":"` + domain + `"},{"name":"PLOCEUS_HTTP_PORT"` + port + `}]}]}}}}`
 }
 
+const podLabels = `{"app.kubernetes.io/name":"traefik","app.kubernetes.io/instance":"traefik-kube-system"}`
+
 func traefik(args ...string) string {
-	return items(`{"kind":"Deployment","metadata":{"namespace":"kube-system","name":"traefik"},"spec":{"template":{"spec":{"containers":[` +
+	return items(`{"kind":"Deployment","metadata":{"namespace":"kube-system","name":"traefik"},"spec":{"template":{"metadata":{"labels":` + podLabels + `},"spec":{"containers":[` +
 		`{"name":"traefik","args":["--entryPoints.web.address=:8000/tcp","--entryPoints.websecure.address=:8443/tcp"` + quote(args) + `]}]}}}}`)
 }
 
@@ -75,6 +78,7 @@ func clean() map[string]string {
 		"get -o json ingressroutetcps.traefik.io --all-namespaces":          items(),
 		"get -o json gateways.gateway.networking.k8s.io --all-namespaces":   items(),
 		"get -o json httproutes.gateway.networking.k8s.io --all-namespaces": items(),
+		readOwn:   items(),
 		readRole:  rule("get", "list", "watch"),
 		readProxy: traefik(),
 	}
@@ -537,7 +541,7 @@ func TestTheWayByTheMachine(t *testing.T) {
 		return string(raw)
 	}
 	traefikService := func(how string) string {
-		return items(`{"metadata":{"namespace":"kube-system","name":"traefik","labels":{"app.kubernetes.io/name":"traefik"}},"spec":{"type":"LoadBalancer","externalTrafficPolicy":"` + how + `"}}`)
+		return items(`{"metadata":{"namespace":"kube-system","name":"traefik","labels":{"app.kubernetes.io/name":"traefik"}},"spec":{"selector":{"app.kubernetes.io/name":"traefik","app.kubernetes.io/instance":"traefik-kube-system"},"type":"LoadBalancer","externalTrafficPolicy":"` + how + `"}}`)
 	}
 	cluster := clean()
 	cluster["get -o json namespaces -l ploceus.dev/env"] = items(`{"metadata":{"name":"right"}}`, `{"metadata":{"name":"without"}}`,
@@ -558,7 +562,7 @@ func TestTheWayByTheMachine(t *testing.T) {
 	}
 	// A cluster without such a way has no use for the policy.
 	cluster[settings], cluster[policies] = `{"data":{}}`, items()
-	if lines, calls, err := check(t, "", cluster); err != nil || strings.Contains(calls, "networkpolicies") {
+	if lines, calls, err := check(t, "", cluster); err != nil || strings.Contains(calls, "metadata.name=ploceus-machine") {
 		t.Errorf("without the value: %v %q", err, lines)
 	}
 	// What can't be read isn't taken to be right.
@@ -647,4 +651,89 @@ func TestTheSharedInfraIsLookedAtToo(t *testing.T) {
 	if lines, _, err := check(t, "", cluster); err != nil {
 		t.Errorf("without shared infra: %v %q", err, lines)
 	}
+}
+
+const doorSettings = `{"data":{"PLOCEUS_INGRESS":"{\"namespace\":\"gateway\",\"labels\":{\"tier\":\"edge\",\"app\":\"door\"}}"}}`
+
+// entry is a policy ploceus-environment that lets in its own pods and these.
+func entry(ns, from string) string {
+	return object("NetworkPolicy", ns, "ploceus-environment", `{"ingress":[{"from":[{"podSelector":{}},`+from+`]}]}`)
+}
+
+const (
+	oldDoor = `{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"traefik"}}}`
+	newDoor = `{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"gateway"}},"podSelector":{"matchLabels":{"app":"door","tier":"edge"}}}`
+)
+
+// Catches: a check that looks in kube-system for an ingress controller that is elsewhere: its arguments, its ports and
+// its Service; a Service that selects its pods by fewer labels than the setting has, which stays unseen; and one of
+// other pods, or of none, that is taken for it.
+func TestTheIngressControllerIsWhereTheSettingSays(t *testing.T) {
+	const read = "-n gateway get -o json deployments,daemonsets -l app=door,tier=edge"
+	service := func(name, selector, how string) string {
+		return object("Service", "gateway", name, `{"selector":{`+selector+`},"type":"LoadBalancer","externalTrafficPolicy":"`+how+`"}`)
+	}
+	c := clean()
+	c["-n ploceus-system get -o json configmap server-deploys"] = doorSettings
+	delete(c, readProxy)
+	c[read] = strings.NewReplacer("kube-system\",", "gateway\",", podLabels, `{"app":"door","tier":"edge","hash":"x"}`).
+		Replace(traefik("--providers.kubernetescrd.allowExternalNameServices"))
+	c["get -o json services --all-namespaces"] = items(service("door", `"app":"door","tier":"edge"`, "Cluster"),
+		service("fewer", `"app":"door"`, "Cluster"), service("others", `"app":"door","other":"y"`, "Cluster"), service("none", ``, "Cluster"), object("Service", "kube-system", "traefik", `{"selector":{"app":"door","tier":"edge"},"type":"LoadBalancer"}`))
+	c["get -o json gateways.gateway.networking.k8s.io --all-namespaces"] = items(object("Gateway", "tools", "on-web", `{"listeners":[{"port":8000}]}`))
+	lines, calls, _ := check(t, there, c)
+	expect(t, lines, "Deployment gateway/traefik", "Service gateway/door", "Service gateway/fewer", "Gateway tools/on-web")
+	if strings.Contains(calls, "-n kube-system") {
+		t.Error(calls)
+	}
+}
+
+// Catches: a setting that can't be read or is wrong taken for that of k3s.
+func TestASettingThatCantBeReadIsNoDefault(t *testing.T) {
+	const settings = "-n ploceus-system get -o json configmap server-deploys"
+	for name, answer := range map[string]string{"unreadable": "", "wrong": `{"data":{"PLOCEUS_INGRESS":"{}"}}`} {
+		c := clean()
+		c[settings] = answer
+		if answer == "" {
+			delete(c, settings)
+		}
+		lines, calls, err := check(t, there, c)
+		if err == nil || !strings.Contains(strings.Join(lines, "\n"), "couldn't read ingress") {
+			t.Errorf("%s: %v %q", name, err, lines)
+		}
+		if strings.Contains(calls, "-n kube-system") || strings.Contains(calls, "metadata.name=ploceus-environment") {
+			t.Errorf("%s: %s", name, calls)
+		}
+	}
+}
+
+// Catches: an environment of before the setting that stays unnamed, one that lets the controller in that is named, one
+// without the policy that is named or breaks the check, and two entries taken for one.
+func TestEnvironmentsThatDontLetInTheIngressController(t *testing.T) {
+	c := clean()
+	c["-n ploceus-system get -o json configmap server-deploys"] = doorSettings
+	delete(c, readProxy)
+	c["-n gateway get -o json deployments,daemonsets -l app=door,tier=edge"] = traefik()
+	c["get -o json namespaces -l ploceus.dev/env"] = items(`{"metadata":{"name":"old"}}`, `{"metadata":{"name":"new"}}`, `{"metadata":{"name":"apart"}}`,
+		`{"metadata":{"name":"wider"}}`, `{"metadata":{"name":"none"}}`, `{"metadata":{"name":"empty"}}`, `{"metadata":{"name":"going","deletionTimestamp":"2030-01-01T00:00:00Z"}}`)
+	apart := strings.Replace(newDoor, `,"podSelector"`, `},{"podSelector"`, 1)
+	wider := strings.Replace(newDoor, `"tier":"edge"}`, `"tier":"edge"},"matchExpressions":[{"key":"x","operator":"Exists"}]`, 1)
+	c[readOwn] = items(entry("old", oldDoor), entry("new", newDoor), entry("apart", apart), entry("wider", wider),
+		object("NetworkPolicy", "empty", "ploceus-environment", `{}`), entry("going", oldDoor), entry("no-environment", oldDoor))
+	lines, _, err := check(t, there, c)
+	expect(t, lines, "Namespace old", "Namespace apart", "Namespace wider", "Namespace empty")
+	if err == nil || !strings.Contains(strings.Join(lines, "\n"), "Namespace old: has a NetworkPolicy ploceus-environment that doesn't let in the ingress controller of the settings; make it again on the page") {
+		t.Error(err, lines)
+	}
+}
+
+// Catches: an ingress controller in an environment, where its people make pods that every environment lets in.
+func TestTheNamespaceOfTheIngressControllerAsAnEnvironment(t *testing.T) {
+	c := clean()
+	c["-n ploceus-system get -o json configmap server-deploys"] = doorSettings
+	delete(c, readProxy)
+	c["-n gateway get -o json deployments,daemonsets -l app=door,tier=edge"] = traefik()
+	c["get -o json namespaces -l ploceus.dev/env"] = items(`{"metadata":{"name":"gateway"}}`)
+	lines, _, _ := check(t, there, c)
+	expect(t, lines, "Namespace gateway")
 }

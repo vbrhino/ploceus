@@ -46,9 +46,20 @@ case $verb in
   upgrade) set -- upgrade --install ploceus /chart --take-ownership --history-max 3 "${settings[@]}" "$@" ;;
   test) # a server that isn't there looks as closed as one behind a policy
     KUBECONFIG=$S/admin.yaml kubectl -n ploceus-system rollout status statefulset/server --timeout=120s >/dev/null
-    set -- test ploceus --logs "$@" ;;
+    set -- test ploceus "$@" ;;
 esac
 # From the toolbox: one version everywhere. Helm 4 refuses objects that kubectl made.
-exec docker run --rm --network ploceus -v "$PWD/platform/chart:/chart:ro" -v "$PWD/local/values.yaml:/values.yaml:ro" -v "$PWD/$login:/login.yaml:ro" \
-  -v "$S/tls.crt:/webhook.pem:ro" -v "$S/registry-ca.pem:/registry-ca.pem:ro" -v "$S/admin.toolbox.yaml:/kubeconfig:ro" -e KUBECONFIG=/kubeconfig \
-  alpine/k8s:1.34.1 helm -n ploceus-system "$@"
+toolbox=(docker run --rm --network ploceus -v "$PWD/platform/chart:/chart:ro" -v "$PWD/local/values.yaml:/values.yaml:ro" -v "$PWD/$login:/login.yaml:ro"
+  -v "$S/tls.crt:/webhook.pem:ro" -v "$S/registry-ca.pem:/registry-ca.pem:ro" -v "$S/admin.toolbox.yaml:/kubeconfig:ro" -e KUBECONFIG=/kubeconfig
+  alpine/k8s:1.34.1)
+if [ "$verb" = test ]; then
+  # A run for each pod: Helm stops at the first test that fails, and the other pod would keep its log of an earlier run.
+  # No "--logs": it reads the namespace of the release only, and the builds check runs in ploceus-builds.
+  code=0
+  for pod in ploceus-system/network-check ploceus-builds/builds-check; do
+    "${toolbox[@]}" helm -n ploceus-system "$@" --filter "name=${pod#*/}" || { got=$?; [ "$code" != 0 ] || code=$got; }
+    KUBECONFIG=$S/admin.yaml kubectl -n "${pod%/*}" logs "pod/${pod#*/}" || :
+  done
+  exit $code
+fi
+exec "${toolbox[@]}" helm -n ploceus-system "$@"

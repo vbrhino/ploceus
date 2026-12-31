@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/ingresscontroller"
 	"sigs.k8s.io/yaml"
 )
 
@@ -874,6 +876,77 @@ func TestTheNetworkCheckTellsOpenFromClosed(t *testing.T) {
 	}
 }
 
+// Catches: a check of the network of builds that is installed as an ordinary pod, one with a token, or in a namespace
+// the policy "builds" doesn't cover.
+func TestTheBuildsCheckIsATest(t *testing.T) {
+	pod := render(t)["Pod ploceus-builds/builds-check"]
+	if pod == nil {
+		t.Fatal("no Pod ploceus-builds/builds-check")
+	}
+	if at(pod, "metadata", "annotations", "helm.sh/hook") != "test" || at(pod, "spec", "automountServiceAccountToken") != false ||
+		at(pod, "spec", "securityContext", "runAsUser") != float64(65534) || at(pod, "metadata", "namespace") != "ploceus-builds" {
+		t.Errorf("%s", text(t, pod))
+	}
+}
+
+// Catches: a check of the network of builds that says "builds: in order" when something is wrong, and one that says
+// what is wrong for an ask that is good.
+func TestTheBuildsCheckTellsOpenFromClosed(t *testing.T) {
+	script, _ := at(render(t)["Pod ploceus-builds/builds-check"], "spec", "containers", 0, "args", 0).(string)
+	for name, c := range map[string]struct {
+		api, builder, webhook, meta string
+		said                        string
+		ok                          bool
+	}{
+		"in order":            {"0", "0", "28", "7", "builds: in order", true},
+		"no names":            {"6", "0", "28", "7", "builds can't look up names", false},
+		"names are dropped":   {"28 Resolving timed out after 5000 milliseconds", "0", "28", "7", "builds can't look up names", false},
+		"no API server":       {"7", "0", "28", "7", "builds can't reach the API server (curl: 7)", false},
+		"builder refuses us":  {"0", "56", "28", "7", "builds: in order", true},
+		"webhook refused":     {"0", "56", "7", "28", "builds: in order", true},
+		"no builder":          {"0", "28", "28", "7", "builds can't reach the builder (curl: 28)", false},
+		"builder refused":     {"0", "7", "28", "7", "builds can't reach the builder (curl: 7)", false},
+		"no builder name":     {"0", "6", "28", "7", "builds can't reach the builder (curl: 6)", false},
+		"policy not enforced": {"0", "0", "0", "7", "this cluster doesn't enforce the policy", false},
+		"no webhook name":     {"0", "0", "6", "7", "builds can't find the name webhook.ploceus-system.svc", false},
+		"webhook connected":   {"0", "0", "56", "7", "this cluster doesn't enforce the policy \"builds\" (curl: 56)", false},
+		"webhook unknown":     {"0", "0", "3", "7", "can't tell whether builds can reach other pods (curl: 3)", false},
+		"cloud keys":          {"0", "0", "28", "0", "builds can reach the address where a cloud hands out keys", false},
+		"every address 28":    {"28", "28", "28", "28", "builds can't reach the API server (curl: 28)", false},
+	} {
+		dir := t.TempDir()
+		// What curl says comes only with -S.
+		api, why, _ := strings.Cut(c.api, " ")
+		write(t, filepath.Join(dir, "curl"), "#!/bin/sh\ncase \"$*\" in\n*kubernetes.default.svc*) case $1 in *S*) echo 'curl: ("+api+") "+why+"' >&2;; esac; exit "+api+";;\n*buildkit.ploceus-system*) exit "+c.builder+";;\n*webhook.ploceus-system.svc*) exit "+c.webhook+";;\n*169.254.169.254*) exit "+c.meta+";; esac\nexit 99\n")
+		// The sleep of the retry would make the test wait on a machine that is busy.
+		write(t, filepath.Join(dir, "sleep"), "#!/bin/sh\n")
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH")}
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != c.ok || !strings.Contains(string(out), c.said) {
+			t.Errorf("%s: %v %s", name, err, out)
+		}
+	}
+}
+
+// Catches: a check that fails when the policy "builds" takes some seconds to hold for its own pod.
+func TestTheBuildsCheckWaitsForAPolicyThatComesLate(t *testing.T) {
+	script, _ := at(render(t)["Pod ploceus-builds/builds-check"], "spec", "containers", 0, "args", 0).(string)
+	dir := t.TempDir()
+	count := filepath.Join(dir, "count")
+	write(t, count, "0")
+	write(t, filepath.Join(dir, "curl"), "#!/bin/sh\ncase \"$*\" in\n*kubernetes.default.svc*) exit 0;;\n*buildkit.ploceus-system*) exit 0;;\n"+
+		"*webhook.ploceus-system.svc*) n=$(( $(cat "+count+" ) + 1 )); echo \"$n\" > "+count+"\n[ \"$n\" -gt 2 ] && exit 28; exit 0;;\n"+
+		"*169.254.169.254*) exit 28;;\nesac\nexit 99\n")
+	write(t, filepath.Join(dir, "sleep"), "#!/bin/sh\n")
+	cmd := exec.Command("sh", "-c", script)
+	cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH")}
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "builds: in order") {
+		t.Errorf("a policy that comes late: %v %s", err, out)
+	}
+}
+
 // Catches: the flag that everybody adds, or an uninstall before an upgrade: both delete what the chart took over.
 func TestNothingDeletesTheRelease(t *testing.T) {
 	files, err := filepath.Glob("../local/*.sh")
@@ -970,7 +1043,30 @@ func TestChartScript(t *testing.T) {
 	write(t, filepath.Join(dir, ".state/image.json"), `{"containerimage.digest":"`+digest+`"}`)
 	ask("helm -n ploceus-system upgrade --install ploceus /chart --take-ownership --history-max 3"+settings+digest+authority+" --set-string login.address=http://127.0.0.1:18091\n", "upgrade")
 	ask("kubectl -n ploceus-system rollout status statefulset/server --timeout=120s\ndocker ", "test")
-	ask("helm -n ploceus-system test ploceus --logs\n", "test")
+	// A run of helm for each pod, each followed by the log of that pod.
+	ask("helm -n ploceus-system test ploceus --filter name=network-check\nkubectl -n ploceus-system logs pod/network-check\ndocker ", "test")
+	ask("helm -n ploceus-system test ploceus --filter name=builds-check\nkubectl -n ploceus-builds logs pod/builds-check\n", "test")
+	// A helm that fails for one pod: the other runs all the same, both logs are asked for, and the first code that
+	// isn't 0 ends the script.
+	for _, c := range []struct{ network, builds, code int }{{3, 0, 3}, {0, 4, 4}, {3, 4, 3}} {
+		write(t, filepath.Join(dir, "bin/docker"), fmt.Sprintf("#!/bin/sh\necho \"docker $*\" >> '%s/calls'\n"+
+			"case \"$*\" in *name=network-check*) exit %d;; *name=builds-check*) exit %d;; esac\n", dir, c.network, c.builds))
+		if err := os.Remove(filepath.Join(dir, "calls")); err != nil {
+			t.Fatal(err)
+		}
+		out, err := run(dir, "local/chart.sh", "test")
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != c.code {
+			t.Errorf("test: %+v: %v %s", c, err, out)
+		}
+		asked := calls()
+		for _, want := range []string{"--filter name=network-check\n", "--filter name=builds-check\n",
+			"kubectl -n ploceus-system logs pod/network-check\n", "kubectl -n ploceus-builds logs pod/builds-check\n"} {
+			if !strings.Contains(asked, want) {
+				t.Errorf("test: %+v: no %q in\n%s", c, want, asked)
+			}
+		}
+	}
 }
 
 // secrets are the password of the login that a checkout holds, and the login as it is sent.
@@ -1368,5 +1464,51 @@ func TestTheJanitorMayOnlyGetAndPatchTheRecordOfUse(t *testing.T) {
 	want := `{"apiGroups":[""],"resourceNames":["ploceus-activity"],"resources":["configmaps"],"verbs":["get","patch"]}`
 	if !slices.Equal(got, []string{want}) {
 		t.Errorf("on ConfigMaps: %v", got)
+	}
+}
+
+// Catches: a setting that doesn't reach the server, a default that is another one, and a value that the chart takes
+// although it lets in an environment or a whole namespace, or adds YAML.
+func TestTheIngressControllerArrives(t *testing.T) {
+	setting := func(flags ...string) any {
+		return at(render(t, flags...)["ConfigMap ploceus-system/server-deploys"], "data", ingresscontroller.Setting)
+	}
+	for name, c := range map[string]struct {
+		flags []string
+		want  any
+	}{
+		"default":    {nil, `{"labels":{"app.kubernetes.io/name":"traefik"},"namespace":"kube-system"}`},
+		"taken away": {[]string{"--set", "ingress=null"}, nil},
+		"elsewhere": {[]string{"--set", `ingress.namespace=gateway,ingress.labels.app=door,ingress.labels.app\.kubernetes\.io/name=null`},
+			`{"labels":{"app":"door"},"namespace":"gateway"}`},
+		"added": {[]string{"--set", "ingress.labels.app=door"}, `{"labels":{"app":"door","app.kubernetes.io/name":"traefik"},"namespace":"kube-system"}`},
+	} {
+		got := setting(c.flags...)
+		if got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+		if given, _ := got.(string); given != "" {
+			if _, err := ingresscontroller.Parse(given); err != nil {
+				t.Errorf("%s: the server refuses it: %v", name, err)
+			}
+		}
+	}
+	for name, flags := range map[string][]string{
+		"the shared infra":          {"--set", "ingress.namespace=ploceus-shared"},
+		"the server":                {"--set", "ingress.namespace=ploceus-system"},
+		"no namespace":              {"--set", "ingress.namespace="},
+		"no name of a namespace":    {"--set", "ingress.namespace=Gate_way"},
+		"no namespace at all":       {"--set", "ingress.namespace=null"},
+		"no labels":                 {"--set", "ingress.labels=null"},
+		"the only label taken":      {"--set", `ingress.labels.app\.kubernetes\.io/name=null`},
+		"a value that adds YAML":    {"--set-json", `ingress.labels={"app":"a\"\n}"}`},
+		"a value that is a number":  {"--set", "ingress.labels.app=1"},
+		"a key with a space":        {"--set-json", `ingress.labels={"a b":"c"}`},
+		"another field":             {"--set", "ingress.name=x"},
+		"a prefix that is too long": {"--set-json", `ingress.labels={"` + strings.Repeat("a.", 127) + `a/b":"d"}`},
+	} {
+		if out, err := helm(t, flags...); err == nil || !strings.Contains(out, "ingress") {
+			t.Errorf("%s passes: %v %s", name, err, out)
+		}
 	}
 }

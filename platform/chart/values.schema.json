@@ -74,6 +74,20 @@
       "additionalProperties": false,
       "properties": {"maxNodes": {"type": "integer", "minimum": 0}}
     },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace", "labels"],
+      "properties": {
+        "namespace": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", "not": {"pattern": "^ploceus-"}},
+        "labels": {
+          "type": "object",
+          "minProperties": 1,
+          "patternProperties": {"^[^/]{254,}/": {"not": {}}, "^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/)?[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$": {"type": "string", "pattern": "^([A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?)?$"}},
+          "additionalProperties": false
+        }
+      }
+    },
     "cluster": {
       "type": "object",
       "additionalProperties": false,

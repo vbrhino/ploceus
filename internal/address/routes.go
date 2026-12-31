@@ -126,7 +126,7 @@ func (l *look) otherHosts(rule string) bool {
 	return named
 }
 
-var errNoTraefik = errors.New("there is no Traefik there")
+var errNoTraefik = errors.New("there is no Traefik there: its Deployment or DaemonSet has to have ingress.labels itself, as its pods")
 
 var entryPointPort = regexp.MustCompile(`^entrypoints\.(web|websecure)\.address=.*:(\d+)(/tcp)?$`)
 
@@ -138,7 +138,8 @@ func (l *look) traefik() {
 		Metadata meta
 		Spec     struct {
 			Template struct {
-				Spec struct {
+				Metadata meta
+				Spec     struct {
 					Containers []struct {
 						Name          string
 						Command, Args []string
@@ -147,11 +148,15 @@ func (l *look) traefik() {
 			}
 		}
 	}
-	const what = "the settings of Traefik, in the arguments of its container in " + proxy
-	found := list[workload](l, l.k.In(proxy), what, "deployments,daemonsets", "-l", "app.kubernetes.io/name=traefik")
+	if l.controller == nil {
+		return
+	}
+	what := "the settings of Traefik, in the arguments of its container in " + l.controller.Namespace
+	found := list[workload](l, l.k.In(l.controller.Namespace), what, "deployments,daemonsets", "-l", l.controller.Selector())
 	read := false
 	ports := map[string]int{}
 	for _, w := range found {
+		l.ingressPods = append(l.ingressPods, w.Spec.Template.Metadata.Labels)
 		for _, c := range w.Spec.Template.Spec.Containers {
 			if c.Name != "traefik" && len(w.Spec.Template.Spec.Containers) > 1 {
 				continue

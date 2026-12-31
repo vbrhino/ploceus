@@ -1,0 +1,59 @@
+# "helm test ploceus": what the policy "builds" lets a pod here reach, and what it keeps out.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: builds-check
+  namespace: ploceus-builds
+  annotations: {helm.sh/hook: test, helm.sh/hook-delete-policy: before-hook-creation}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 65534, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: check
+      image: "{{ .Values.image }}"
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      command: [sh, -c]
+      args:
+        - |
+          # ask <address> <one|none> <codes>: asks with curl until its code is (one) of <codes>, or (none) of them.
+          # At most 10 times, with sleep 2 between: a policy can take some seconds to hold for a new pod. The last
+          # code stays in "got", and what curl said about it in "why".
+          ask() {
+            url=$1 mode=$2; shift 2
+            n=0
+            while :; do
+              why=$(curl -skS -m 5 -o /dev/null "$url" 2>&1); got=$?
+              case " $* " in *" $got "*) found=1;; *) found=;; esac
+              if [ "$mode" = one ]; then
+                [ "$found" = 1 ] && return
+              elif [ -z "$found" ]; then
+                return
+              fi
+              n=$((n + 1)); [ "$n" = 10 ] && return 1
+              sleep 2
+            done
+          }
+          ask https://kubernetes.default.svc/version one 0 || {
+            # A policy that drops the packets of a name lookup gives 28, as a server that doesn't answer does.
+            case "$got $why" in "6 "* | *"Resolving timed out"*)
+              echo "builds can't look up names: the policy \"builds\" lets them ask the pods labelled k8s-app=kube-dns only" ;;
+            *) echo "builds can't reach the API server (curl: $got)" ;;
+            esac
+            exit 1
+          }
+          # The builder refuses who has no certificate, so every answer but a failure of the way is good.
+          ask https://buildkit.ploceus-system:1234/ none 6 7 28 || { echo "builds can't reach the builder (curl: $got)"; exit 1; }
+          # The webhook is a pod of another namespace: a refusal of the connection is the policy at work.
+          ask https://webhook.ploceus-system.svc/healthz one 7 28 || {
+            open="builds can reach other pods: this cluster doesn't enforce the policy \"builds\""
+            case $got in
+              0) echo "$open" ;;
+              35 | 52 | 56) echo "$open (curl: $got)" ;; # these fail after the connection was made
+              6) echo "builds can't find the name webhook.ploceus-system.svc, so whether they reach other pods is unknown (curl: 6)" ;;
+              *) echo "can't tell whether builds can reach other pods (curl: $got)" ;;
+            esac
+            exit 1
+          }
+          ask http://169.254.169.254/ one 7 28 || { echo "builds can reach the address where a cloud hands out keys"; exit 1; }
+          echo "builds: in order"

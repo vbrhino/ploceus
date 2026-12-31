@@ -6,14 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"text/template"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
+	"github.com/vbrhino/ploceus/internal/ingresscontroller"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/machine"
 )
@@ -53,6 +56,11 @@ func Create(out io.Writer, ns, owner string, own map[string]string) error {
 	case err == nil && existing.Closed(): // a cluster admin is let through by the API server
 		return errors.New(kube.ClosedWhy(ns))
 	}
+	// Before anything is written: without it the policy of the environment can't be made.
+	controller, err := ingressOf(k, ns, existing.Metadata.Name == "")
+	if err != nil {
+		return err
+	}
 	if existing.Metadata.Name != "" { // a use, before its times and its rights are written
 		if err := k.In(ns).Touch(); err != nil && !strings.Contains(err.Error(), "NotFound") {
 			return err
@@ -69,7 +77,7 @@ func Create(out io.Writer, ns, owner string, own map[string]string) error {
 		return err
 	}
 	_, person := existing.Metadata.Labels[kube.PersonLabel]
-	namespace, rest, err := render(values{NS: ns, Owner: owner, Own: own, Developer: !person})
+	namespace, rest, err := render(values{NS: ns, Owner: owner, Own: own, Developer: !person, Ingress: controller})
 	if err != nil {
 		return err
 	}
@@ -104,6 +112,26 @@ func clashes(ns string, existing []kube.Namespace) string {
 		}
 	}
 	return ""
+}
+
+// OfTheIngress refuses a new environment in the namespace of the ingress controller: its people could make pods there
+// that every environment lets in.
+type OfTheIngress struct{ NS string }
+
+func (e OfTheIngress) Error() string {
+	return fmt.Sprintf("environment %q can't be made: it is the namespace of the ingress controller, the setting ingress of the chart; pick another name", e.NS)
+}
+
+// ingressOf is the setting of the cluster for an environment that a cluster admin makes or makes again.
+func ingressOf(k kube.Cluster, ns string, isNew bool) (ingresscontroller.Controller, error) {
+	controller, err := ingresscontroller.Read(k)
+	switch {
+	case err != nil:
+		return controller, fmt.Errorf("environment %q isn't made: %w", ns, err)
+	case isNew && ns == controller.Namespace:
+		return controller, OfTheIngress{ns}
+	}
+	return controller, nil
 }
 
 // tellApart says whether an environment that isn't there may be made: not when the others can't be read.
@@ -167,12 +195,19 @@ func Claim(k kube.Cluster, ns string, h Holder, room func() error) (kube.Namespa
 	if err != nil {
 		return n, err
 	}
+	controller, err := ingresscontroller.Here()
+	if err != nil {
+		return n, err
+	}
 	for again := false; ; again = true {
 		switch err := k.Get(&n, "namespace", ns); {
 		case err == nil:
 			return n, mayFinish(n, ns, h)
 		case !strings.Contains(err.Error(), "NotFound"):
 			return n, err
+		}
+		if ns == controller.Namespace {
+			return n, OfTheIngress{ns}
 		}
 		if err := tellApart(k, ns); err != nil {
 			return n, err
@@ -230,7 +265,11 @@ func CreateIn(out io.Writer, k kube.Cluster, n kube.Namespace, p Policy) error {
 		return err
 	}
 	_, person := n.Metadata.Labels[kube.PersonLabel]
-	_, rest, err := render(values{NS: ns, Owner: owner, Developer: !person})
+	controller, err := ingresscontroller.Here()
+	if err != nil {
+		return err
+	}
+	_, rest, err := render(values{NS: ns, Owner: owner, Developer: !person, Ingress: controller})
 	if err != nil {
 		return err
 	}
@@ -268,13 +307,35 @@ type values struct {
 	NS, Owner, Person, Team string
 	Own                     map[string]string // times of its own
 	Developer               bool              // with the account developer: only where the Namespace has no person
+	Ingress                 ingresscontroller.Controller
+}
+
+// bare is a text that YAML reads as that text without quotes, apart from keywords.
+var bare = regexp.MustCompile(`^[a-z][a-z./-]*$`)
+
+// word writes a text into YAML, so that it stays one text and adds nothing.
+func word(s string) string {
+	if bare.MatchString(s) && !slices.Contains([]string{"true", "false", "null", "yes", "no", "on", "off", "y", "n"}, s) {
+		return s
+	}
+	quoted, _ := json.Marshal(s) // of a string it can't fail; JSON is YAML
+	return string(quoted)
+}
+
+// words writes labels as a YAML map in one line, sorted.
+func words(labels map[string]string) string {
+	var all []string
+	for _, key := range slices.Sorted(maps.Keys(labels)) {
+		all = append(all, word(key)+": "+word(labels[key]))
+	}
+	return "{" + strings.Join(all, ", ") + "}"
 }
 
 // render fills in the template: the Namespace, which comes first, and everything in it.
 func render(v values) (namespace, rest []byte, err error) {
 	var doc strings.Builder
-	err = template.Must(template.New("env").Parse(envTemplate)).Execute(&doc, map[string]any{
-		"NS": v.NS, "Owner": v.Owner, "Person": v.Person, "Team": v.Team, "Own": v.Own, "Developer": v.Developer, "Now": kube.Now(),
+	err = template.Must(template.New("env").Funcs(template.FuncMap{"word": word, "words": words}).Parse(envTemplate)).Execute(&doc, map[string]any{
+		"NS": v.NS, "Owner": v.Owner, "Person": v.Person, "Team": v.Team, "Own": v.Own, "Developer": v.Developer, "Now": kube.Now(), "Ingress": v.Ingress,
 		"Store": config.Current.SecretStore, "Variables": config.Current.Variables,
 	})
 	first, others, _ := strings.Cut(doc.String(), "\n---\n")
