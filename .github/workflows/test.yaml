@@ -41,7 +41,7 @@ jobs:
         with: {version: v2.16.0}
   unit:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix: {flags: [-coverprofile=unit.cover -coverpkg=./..., -race -short]}
