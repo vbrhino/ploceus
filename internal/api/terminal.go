@@ -45,6 +45,8 @@ type Terminal struct {
 	Seconds   int    `json:"seconds" doc:"how long the session lasts"`
 	Cluster   string `json:"cluster" doc:"the address of the API server, as a laptop reaches it"`
 	Authority string `json:"authority" doc:"the certificate of the authority of the API server, PEM"`
+	Scheme    string `json:"scheme,omitempty" doc:"http or https, what the server puts before the hosts of the addresses that it shows; absent from a server of before"`
+	Port      string `json:"port,omitempty" doc:"what the server puts after those hosts, such as :8443; absent when it shows no port"`
 }
 
 // Untold is why a command line can't be told the cluster: a sentence for who asks, and what is for the output.
@@ -92,7 +94,7 @@ func (s *Service) redeem(ctx context.Context, in inRedeem) (Terminal, error) {
 		return Terminal{}, err
 	}
 	// Before the code is used: without them the session is of no use, and the code stays good.
-	cluster, authority, err := s.Cluster()
+	cluster, authority, scheme, shownPort, err := s.Cluster()
 	if err != nil {
 		if why := errors.Unwrap(err); why != nil {
 			s.repeating("a command line can't be told the cluster", why) // anybody can cause it
@@ -106,7 +108,7 @@ func (s *Service) redeem(ctx context.Context, in inRedeem) (Terminal, error) {
 	}
 	key, _, _ := strings.Cut(token, ".")
 	s.note("terminal", "done", login, key)
-	return Terminal{token, login, seconds, cluster, authority}, nil
+	return Terminal{token, login, seconds, cluster, authority, scheme, shownPort}, nil
 }
 
 // issueKey writes no line per key: kubectl asks for one every hour.

@@ -15,6 +15,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/audit"
 	"github.com/vbrhino/ploceus/internal/catalog"
+	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/login"
 	"github.com/vbrhino/ploceus/internal/rights"
@@ -1319,7 +1320,7 @@ func TestWhatACommandLineIsToldOfTheCluster(t *testing.T) {
 	says := func(address, want string) {
 		t.Helper()
 		// The file is for the output of the server, not for who asks.
-		if server, authority, err := cluster(address, file); server != "" || authority != "" || err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), file) {
+		if server, authority, _, _, err := cluster(address, file); server != "" || authority != "" || err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), file) {
 			t.Error(server, authority, err)
 		}
 	}
@@ -1332,8 +1333,16 @@ func TestWhatACommandLineIsToldOfTheCluster(t *testing.T) {
 	if err := os.WriteFile(file, []byte(pem), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if server, authority, err := cluster("https://127.0.0.1:16443", file); server != "https://127.0.0.1:16443" || authority != pem || err != nil {
-		t.Error(server, authority, err)
+	// Catches: the scheme and the port of the settings not told beside the address, or an ill scheme told.
+	if server, authority, scheme, port, err := cluster("https://127.0.0.1:16443", file); server != "https://127.0.0.1:16443" || authority != pem || err != nil ||
+		scheme != config.Scheme || port != config.HTTPPort {
+		t.Error(server, authority, scheme, port, err)
+	}
+	was := config.Scheme
+	config.Scheme = "ftp"
+	t.Cleanup(func() { config.Scheme = was })
+	if _, _, scheme, _, _ := cluster("https://127.0.0.1:16443", file); scheme != "" {
+		t.Error(scheme)
 	}
 }
 

@@ -134,6 +134,8 @@ type stubServer struct {
 	bare      bool   // a sign-in without the authority
 	authority string // of a sign-in, when not the usual one
 	name      string // of a sign-in, when not the usual one
+	scheme    string // of a sign-in, when not the usual one: what the server shows before its hosts
+	port      string // of a sign-in, when not the usual one: what the server shows after its hosts
 }
 
 func (s *stubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -205,7 +207,15 @@ func (s *stubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.bare {
 			authority = ""
 		}
-		fmt.Fprintf(w, `{"session":"SESSION-MARK","login":%q,"seconds":43200,"cluster":%q,"authority":%q}`, cmp.Or(s.name, "bea"), cluster, authority)
+		// A server of before tells no scheme nor port, so it says nothing where the fields are empty.
+		extra := ""
+		if s.scheme != "" {
+			extra += fmt.Sprintf(`,"scheme":%q`, s.scheme)
+		}
+		if s.port != "" {
+			extra += fmt.Sprintf(`,"port":%q`, s.port)
+		}
+		fmt.Fprintf(w, `{"session":"SESSION-MARK","login":%q,"seconds":43200,"cluster":%q,"authority":%q%s}`, cmp.Or(s.name, "bea"), cluster, authority, extra)
 	case "key":
 		s.keys++
 		if hold != nil {

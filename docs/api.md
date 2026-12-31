@@ -117,6 +117,8 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `seconds` | integer | how long the session lasts |
 | `cluster` | string | the address of the API server, as a laptop reaches it |
 | `authority` | string | the certificate of the authority of the API server, PEM |
+| `scheme` | string | may be left out; http or https, what the server puts before the hosts of the addresses that it shows; absent from a server of before |
+| `port` | string | may be left out; what the server puts after those hosts, such as :8443; absent when it shows no port |
 
 ### Key
 

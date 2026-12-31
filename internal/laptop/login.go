@@ -155,8 +155,9 @@ const errNotHere = unusable("the server names a cluster that isn't at 127.0.0.1,
 
 // takeCluster refuses the cluster that the server of s named, or makes the record of the folder what it has to be
 // before the sign-in is kept. It runs under the lock of the sign-in. typed says that the address of the server was
-// typed and isn't on this machine.
-func takeCluster(out io.Writer, s signedIn, typed bool, now time.Time) error {
+// typed and isn't on this machine. scheme and port are what the server told for the addresses that it shows, as the
+// record can keep them; a server of before tells none.
+func takeCluster(out io.Writer, s signedIn, typed bool, now time.Time, scheme, port string) error {
 	old, chosen, err := kube.ReadChoice()
 	if err != nil {
 		return unusable(err.Error())
@@ -192,11 +193,17 @@ func takeCluster(out io.Writer, s signedIn, typed bool, now time.Time) error {
 	if _, err := fmt.Fprintln(out, kube.OneLine("cluster "+c.Server+" with certificate "+c.Certificate, 400)); err != nil {
 		return err
 	}
-	// The record of an admin stays theirs, and only a typed address changes where a record says to sign in.
+	// The record of an admin stays theirs, and only a typed address changes where a record says to sign in. What the
+	// server shows is no part of that choice: every sign-in brings it up to date.
 	if chosen && (old.How == kube.ByAdmin || !typed) {
-		return nil
+		if old.Scheme == scheme && old.Port == port {
+			return nil
+		}
+		old.Scheme, old.Port = scheme, port
+		return kube.WriteChoice(old)
 	}
 	c.How, c.Login, c.Chosen = kube.ByLoginAt, s.Server, now.UTC()
+	c.Scheme, c.Port = scheme, port
 	return kube.WriteChoice(c)
 }
 
@@ -313,6 +320,7 @@ func browserSignIn(ctx context.Context, out io.Writer, dir, server, addr string,
 			Session, Login     string
 			Seconds            int
 			Cluster, Authority string
+			Scheme, Port       string
 		}
 		asked := now()
 		if err := post(ctx, forward.address, "terminal/session", "", map[string]string{"code": code, "secret": secret}, &answer); err != nil {
@@ -333,7 +341,8 @@ func browserSignIn(ctx context.Context, out io.Writer, dir, server, addr string,
 			_ = post(ctx, forward.address, "signout", answer.Session, struct{}{}, &left) // as well as it goes
 		}
 		return s, locked(dir, func() error {
-			if err := takeCluster(out, s, typed, now()); err != nil {
+			scheme, port := kube.Fit(answer.Scheme, answer.Port) // a wrong one isn't kept, and the login goes on
+			if err := takeCluster(out, s, typed, now(), scheme, port); err != nil {
 				end() // nobody keeps it
 				return err
 			}

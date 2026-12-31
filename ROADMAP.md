@@ -127,7 +127,7 @@ Done: all of it is in what Ploceus does today.
 |:---|:---|:---|:---|
 | 2.3.1 | Signed images and binaries from CI | | ◐ The workflow is there; there is no release yet |
 | 2.3.2 | A Helm chart with settings for domain, storage, registry and certificates | 2.1.3, 2.3.1 | ✓ From a checkout; the chart isn't published |
-| 2.3.3 | Allow clusters that aren't local, by an explicit choice | 2.3.2, 3.1 | ◐ `ploceus cluster use` and `ploceus login https://…` choose one, `ploceus cluster check` says what in it is in the way of an installation, and `page.open` of the chart makes the address of the page; proven at another address of a local cluster, not yet on one in a cloud |
+| 2.3.3 | Allow clusters that aren't local, by an explicit choice | 2.3.2, 3.1 | ◐ `ploceus cluster use` and `ploceus login https://…` choose one, `ploceus cluster check` says what in it is in the way of an installation, `page.open` of the chart makes the address of the page, and the `scheme` of the values makes the addresses of services https; proven at another address of a local cluster, not yet on one in a cloud |
 | 2.3.4 | Checks on several Kubernetes versions, and for upgrades | 2.3.2 | ✓ The oldest and the newest version, and an upgrade |
 | 2.3.5 | First stable release | 2.3.3, 2.3.4, 2.3.6, 2.3.7, 3.3 | – |
 | 2.3.6 | Install and maintain from a git repository | 2.3.2 | ◐ The standard times and limits, and the first admin from the values; `ploceus server secrets` says which Secrets are missing, and with `--make` makes those of the webhook and the builder; a renewed certificate of the webhook needs no restart; not the rest |

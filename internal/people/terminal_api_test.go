@@ -120,7 +120,7 @@ func TestACommandLineSignsIn(t *testing.T) {
 		}
 		status, body, got := at.redeem(code, secretOfTheCommand)
 		session = got
-		if status != 200 || body != `{"session":"`+session+`","login":"bob","seconds":43200,"cluster":"https://127.0.0.1:16443","authority":"CA"}` {
+		if status != 200 || body != `{"session":"`+session+`","login":"bob","seconds":43200,"cluster":"https://127.0.0.1:16443","authority":"CA","scheme":"http","port":":18088"}` {
 			t.Fatal(status, body)
 		}
 		if status, body, _ := at.grant(session); status != 403 || body != "say yes on the page, in a browser" {

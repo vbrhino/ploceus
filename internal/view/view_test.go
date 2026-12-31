@@ -52,6 +52,25 @@ func belongs(t *testing.T, server string) {
 	}
 }
 
+// kept makes the folder belong to the cluster at server as a login that kept the scheme and the port would leave it.
+func kept(t *testing.T, server, scheme, port string) {
+	t.Helper()
+	c := kube.Choice{Server: server, Certificate: "sha256:" + strings.Repeat("a", 64), How: kube.ByAdmin,
+		Chosen: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Scheme: scheme, Port: port}
+	if err := kube.WriteChoice(c); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// scheme is what the program has of PLOCEUS_SCHEME: named, so set even when that is empty, or not named at all.
+func scheme(t *testing.T, given string, named bool) {
+	t.Helper()
+	t.Setenv("PLOCEUS_SCHEME", given)
+	if !named {
+		os.Unsetenv("PLOCEUS_SCHEME")
+	}
+}
+
 // Catches: the port of the local cluster in the address of a service in a folder that belongs to a cluster elsewhere,
 // that port gone where it means something, and no address for a service an Ingress leads to.
 func TestAnAddressHasNoPortOfThisMachineElsewhere(t *testing.T) {
@@ -85,6 +104,46 @@ esac`
 		t.Setenv("KUBERNETES_SERVICE_HOST", "")
 		belongs(t, c.server)
 		httpPort(t, c.port, c.named)
+		got, err := Read(kube.Cluster{})
+		if err != nil || len(got.Workloads) != 1 || got.Workloads[0].URL != c.want {
+			t.Errorf("%s: %v %+v", name, err, got.Workloads)
+		}
+	}
+}
+
+// Catches: the view keeping http:// before every host whatever the scheme is, and the scheme and the port of the
+// settings or of the record of the folder left out of the address.
+func TestTheAddressFollowsTheSchemeAndPort(t *testing.T) {
+	const (
+		ingress = `{"kind":"Ingress","metadata":{"name":"web"},"spec":{"rules":[{"host":"web-alpha.test","http":{"paths":[{"path":"/","backend":{"service":{"name":"web"}}}]}}]}}`
+		serving = `{"kind":"Deployment","metadata":{"name":"web","uid":"d1"},"status":{"readyReplicas":1}}`
+	)
+	for name, c := range map[string]struct {
+		server, scheme, port, keptScheme, keptPort string
+		schemeNamed, portNamed                     bool
+		want                                       string
+	}{
+		"a scheme and a port named":      {scheme: "https", schemeNamed: true, port: ":8443", portNamed: true, want: "https://web-alpha.test:8443"},
+		"a record that kept both":        {server: kubetest.ThereServer, keptScheme: "https", keptPort: ":8443", want: "https://web-alpha.test:8443"},
+		"a scheme named beside a record": {server: kubetest.ThereServer, keptScheme: "https", keptPort: ":8443", scheme: "http", schemeNamed: true, want: "http://web-alpha.test:8443"},
+	} {
+		dir := t.TempDir()
+		script := `#!/bin/sh
+case "$*" in
+  *"get -o json configmaps"*) echo '{"items":[]}';;
+  *) echo '{"items":[` + ingress + `,` + serving + `]}';;
+esac`
+		if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		t.Setenv("PLOCEUS_HOME", dir)
+		t.Setenv("KUBERNETES_SERVICE_HOST", "")
+		if c.server != "" {
+			kept(t, c.server, c.keptScheme, c.keptPort)
+		}
+		httpPort(t, c.port, c.portNamed)
+		scheme(t, c.scheme, c.schemeNamed)
 		got, err := Read(kube.Cluster{})
 		if err != nil || len(got.Workloads) != 1 || got.Workloads[0].URL != c.want {
 			t.Errorf("%s: %v %+v", name, err, got.Workloads)

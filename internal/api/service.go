@@ -37,9 +37,9 @@ type Service struct {
 	// Of the server, which answers nobody without both: who may sign in, and how that is proved.
 	People *people.Cache
 	Login  func() (login.Settings, error)
-	// Cluster gives the address of the API server for laptops and the certificate of its authority, for a command line
-	// that signs in.
-	Cluster func() (address, authority string, err error)
+	// Cluster gives the address of the API server for laptops, the certificate of its authority, and the scheme and
+	// the port of the addresses the server shows, for a command line that signs in.
+	Cluster func() (address, authority, scheme, port string, err error)
 	// Copies says whether the pod of the copies runs here, as the values of the chart say. Without it nothing is read of
 	// the note they write, and the page is told nothing.
 	Copies bool

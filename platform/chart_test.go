@@ -164,6 +164,9 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"port without colon":                   {[]string{"--set-string", "port=80"}, `\bport\b`},
 		"a port of nothing":                    {[]string{"--set-string", "port=:0"}, `\bport\b`},
 		"a port above the last":                {[]string{"--set-string", "port=:65536"}, `\bport\b`},
+		"a scheme that is no scheme":           {[]string{"--set", "scheme=ftp"}, `\bscheme\b`},
+		"a scheme with big letters":            {[]string{"--set", "scheme=HTTPS"}, `\bscheme\b`},
+		"an empty scheme":                      {[]string{"--set-string", "scheme="}, `\bscheme\b`},
 		"no storage class":                     {[]string{"--set", "storage.class="}, `storage[./]class`},
 		"a provisioner with an underscore":     {[]string{"--set", "storage.provisioner=local_path"}, `storage[./]provisioner`},
 		"a provisioner with too many names":    {[]string{"--set", "storage.provisioner=a/b/c"}, `storage[./]provisioner`},
@@ -304,6 +307,8 @@ func TestWhatWorksIsLetThrough(t *testing.T) {
 		"the first port":                    {"--set-string", "port=:1"},
 		"the port of the ingress":           {"--set-string", "port=:80"},
 		"the last port":                     {"--set-string", "port=:65535"},
+		"the scheme of plain http":          {"--set", "scheme=http"},
+		"the scheme of https":               {"--set", "scheme=https"},
 		"a class that exists":               {"--set", "storage.provisioner="},
 		"a provisioner of one word":         {"--set", "storage.provisioner=local-path"},
 		"a provisioner with a domain":       {"--set", "storage.provisioner=rancher.io/local-path"},
@@ -318,6 +323,23 @@ func TestWhatWorksIsLetThrough(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			render(t, flags...)
 		})
+	}
+}
+
+// Catches: the scheme of the values not reaching the server, and the default of the chart not being http.
+func TestTheSchemeReachesTheServer(t *testing.T) {
+	envs := func(flags ...string) string {
+		return text(t, at(render(t, flags...)["StatefulSet ploceus-system/server"], "spec", "template", "spec", "containers", 0, "env"))
+	}
+	if got := envs(); !strings.Contains(got, `{"name":"PLOCEUS_SCHEME","value":"http"}`) {
+		t.Errorf("the default: %s", got)
+	}
+	// Catches: values of before the setting, as an upgrade can reuse them, giving the server an empty scheme.
+	if got := envs("--set", "scheme=null"); !strings.Contains(got, `{"name":"PLOCEUS_SCHEME","value":"http"}`) {
+		t.Errorf("left out: %s", got)
+	}
+	if got := envs("--set", "scheme=https"); !strings.Contains(got, `{"name":"PLOCEUS_SCHEME","value":"https"}`) {
+		t.Errorf("https: %s", got)
 	}
 }
 
@@ -443,6 +465,7 @@ clusterPage:
 	}{
 		{"server", server, []string{`"image":` + newImage, `{"name":"PLOCEUS_JOB_IMAGE","value":` + newImage + `}`,
 			`{"name":"PLOCEUS_DOMAIN","value":"apps.example"}`, `{"name":"PLOCEUS_HTTP_PORT","value":""}`,
+			`{"name":"PLOCEUS_SCHEME","value":"http"}`,
 			`{"name":"PLOCEUS_REGISTRY","value":"images.example:443"}`, `{"name":"PLOCEUS_PLAIN_HTTP","value":"false"}`,
 			`{"name":"PLOCEUS_PODS","value":"198.51.100.0/24"}`,
 			`{"name":"PLOCEUS_INSIDE","value":"10.0.0.0/8,203.0.113.0/24,FD00:5::/64,::ffff:10.0.0.0/112,192.0.2.10/32"}`, `{"name":"PLOCEUS_CLUSTER_ADDRESS","value":"https://k8s.example:6443"}`, `"readinessProbe":{"httpGet":{"path":"/healthz","port":8081}`}},

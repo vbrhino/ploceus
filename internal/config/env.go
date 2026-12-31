@@ -9,6 +9,8 @@ var (
 	Domain = Env("PLOCEUS_DOMAIN", "ploceus.localhost")
 	// Empty is a setting of its own: the ingress controller listens on port 80.
 	HTTPPort = set("PLOCEUS_HTTP_PORT", ":18088")
+	// http or https; what the command makes of anything else is said where the addresses are shown.
+	Scheme = Env("PLOCEUS_SCHEME", "http")
 )
 
 func Env(key, fallback string) string {

@@ -164,6 +164,64 @@ func TestATypedAddressChoosesTheClusterElsewhere(t *testing.T) {
 	}
 }
 
+// Catches: the scheme and the port that the server tells at a sign-in not kept in the record, a wrong one kept, or a
+// login stopped by them; and a server of before that tells none, whose sign-in stays as it was.
+func TestTheSignInKeepsWhatTheServerTells(t *testing.T) {
+	for name, c := range map[string]struct{ scheme, port, wantScheme, wantPort string }{
+		"both":                  {"https", ":8443", "https", ":8443"},
+		"a scheme alone":        {"https", "", "https", ""},
+		"a port alone":          {"", ":8443", "", ":8443"},
+		"a wrong scheme":        {"javascript", ":8443", "", ":8443"},
+		"a scheme of nothing":   {"", "", "", ""},
+		"a port of nothing":     {"https", ":99999", "https", ""},
+		"a port that is a path": {"https", "/x", "https", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, _, _ := serverAway(t)
+			server.set(func() { server.scheme, server.port = c.scheme, c.port })
+			if said, err := signIn(t, server, serverElsewhere, ""); err != nil {
+				t.Fatal(err, said)
+			}
+			if rec, _ := record(t); rec.Scheme != c.wantScheme || rec.Port != c.wantPort {
+				t.Errorf("%+v", rec)
+			}
+		})
+	}
+}
+
+// Catches: a folder that already has a record, of cluster use or of an earlier sign-in whose address isn't typed again,
+// keeping nothing of what the server tells now, or losing what else its record says.
+func TestEverySignInBringsTheSchemeAndPortUpToDate(t *testing.T) {
+	for name, c := range map[string]struct{ how, typed, had, hadPort, scheme, port string }{
+		"after cluster use":        {how: kube.ByAdmin, typed: serverElsewhere, scheme: "https", port: ":8443"},
+		"a kept address":           {how: kube.ByLoginAt, scheme: "https", port: ":8443"},
+		"the server changed":       {how: kube.ByLoginAt, had: "https", hadPort: ":8443", scheme: "http"},
+		"the server tells nothing": {how: kube.ByAdmin, typed: serverElsewhere, had: "https", hadPort: ":8443"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, dir, _ := serverAway(t)
+			want := recorded(t, c.how)
+			want.Scheme, want.Port = c.had, c.hadPort
+			if err := kube.WriteChoice(want); err != nil {
+				t.Fatal(err)
+			}
+			if c.typed == "" {
+				if err := writeLogin(dir, signedIn{Server: serverElsewhere}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			server.set(func() { server.scheme, server.port = c.scheme, c.port })
+			if said, err := signIn(t, server, c.typed, ""); err != nil {
+				t.Fatal(err, said)
+			}
+			want.Scheme, want.Port = c.scheme, c.port
+			if got, _ := record(t); got != want {
+				t.Errorf("%+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 // Catches: an address that was kept taken as a choice, or refused without saying how to choose it.
 func TestAKeptAddressChoosesNothing(t *testing.T) {
 	server, dir, _ := serverAway(t)

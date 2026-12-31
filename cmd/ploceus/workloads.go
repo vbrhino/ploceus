@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"text/tabwriter"
 	"time"
@@ -43,7 +44,7 @@ func status(out io.Writer, ns string) error {
 	if err != nil {
 		return err
 	}
-	port, err := kube.ShownPort() // asked once for the whole view, not for every address
+	shown, err := kube.Shown() // asked once for the whole view, not for every address
 	if err != nil {
 		return err
 	}
@@ -83,8 +84,12 @@ func status(out io.Writer, ns string) error {
 	if err := showRuns(out, runs.From(jobs, pods)); err != nil {
 		return err
 	}
-	hosts, err := k.Run(nil, "get", "ingress", "-o", `jsonpath={range .items[*].spec.rules[*]}http://{.host}`+port+`{"\n"}{end}`)
-	fmt.Fprint(out, hosts)
+	hosts, err := k.Run(nil, "get", "ingress", "-o", `jsonpath={range .items[*].spec.rules[*]}{.host}{"\n"}{end}`)
+	for host := range strings.SplitSeq(hosts, "\n") {
+		if host = strings.TrimSpace(host); host != "" {
+			fmt.Fprintln(out, shown.At(host))
+		}
+	}
 	return err
 }
 

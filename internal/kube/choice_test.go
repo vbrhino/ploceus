@@ -70,11 +70,17 @@ esac`
 
 func choose(t *testing.T, server string) {
 	t.Helper()
+	chooseShown(t, server, "", "")
+}
+
+// chooseShown makes the record of the folder as a login at a server that told scheme and port would leave it.
+func chooseShown(t *testing.T, server, scheme, port string) {
+	t.Helper()
 	certificate, err := Fingerprint(authority("chosen"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteChoice(Choice{Server: server, Certificate: certificate, How: ByAdmin, Chosen: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}); err != nil {
+	if err := WriteChoice(Choice{Server: server, Certificate: certificate, How: ByAdmin, Chosen: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Scheme: scheme, Port: port}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -151,27 +157,47 @@ func httpPort(t *testing.T, port string, named bool) {
 	t.Cleanup(func() { config.HTTPPort = was })
 }
 
+// scheme is what the program has of PLOCEUS_SCHEME: named, so set even when that is empty, or not named at all.
+func scheme(t *testing.T, given string, named bool) {
+	t.Helper()
+	t.Setenv("PLOCEUS_SCHEME", given)
+	if !named {
+		os.Unsetenv("PLOCEUS_SCHEME")
+	}
+}
+
 // Catches: the port of the local cluster in a folder that belongs elsewhere, that port gone where it does mean
-// something, a port that is named taken for none, and a record that can't be read passed over for none.
-func TestShownPortNamesAPortOnlyWhereItMeansSomething(t *testing.T) {
+// something, a setting that is named taken for none, a scheme that is neither http nor https taken for http, a scheme
+// or a port of the record passed over for one that is named, and a record that can't be read passed over for none.
+func TestShownTakesEachSettingForItself(t *testing.T) {
 	for name, c := range map[string]struct {
-		server, port  string // server: the record of the folder, port: PLOCEUS_HTTP_PORT
-		named, broken bool
-		want, fails   string
+		server, port, scheme, keptScheme, keptPort string // server: the record of the folder; kept: what the login kept
+		named, schemeNamed, broken                 bool
+		wantScheme, wantPort, fails                string
 	}{
-		"nothing named, no record":          {want: ":18088"},
-		"nothing named, this machine":       {server: "https://127.0.0.1:6443", want: ":18088"},
-		"nothing named, elsewhere":          {server: chosenURL, want: ""},
-		"a port named, elsewhere":           {server: chosenURL, port: ":2", named: true, want: ":2"},
-		"a port named empty, elsewhere":     {server: chosenURL, named: true, want: ""},
-		"a port named empty, no record":     {named: true, want: ""},
-		"a port named, a broken record":     {port: ":2", named: true, broken: true, want: ":2"},
-		"a port named empty, broken record": {named: true, broken: true, want: ""},
-		"nothing named, a broken record":    {broken: true, fails: "can't read which cluster"},
+		"nothing named, no record":        {wantScheme: "http", wantPort: ":18088"},
+		"nothing named, this machine":     {server: "https://127.0.0.1:6443", wantScheme: "http", wantPort: ":18088"},
+		"nothing named, elsewhere":        {server: chosenURL, wantScheme: "http"},
+		"a port named, elsewhere":         {server: chosenURL, port: ":2", named: true, wantScheme: "http", wantPort: ":2"},
+		"a port named empty, elsewhere":   {server: chosenURL, named: true, wantScheme: "http"},
+		"a port named empty, no record":   {named: true, wantScheme: "http"},
+		"both named, a broken record":     {scheme: "https", schemeNamed: true, port: ":2", named: true, broken: true, wantScheme: "https", wantPort: ":2"},
+		"a port named, a broken record":   {port: ":2", named: true, broken: true, fails: "can't read which cluster"},
+		"a scheme named, a broken record": {scheme: "https", schemeNamed: true, broken: true, fails: "can't read which cluster"},
+		"nothing named, a broken record":  {broken: true, fails: "can't read which cluster"},
+		"a scheme named https":            {scheme: "https", schemeNamed: true, wantScheme: "https", wantPort: ":18088"},
+		"a scheme named empty":            {schemeNamed: true, fails: "PLOCEUS_SCHEME"},
+		"a scheme that is ftp":            {scheme: "ftp", schemeNamed: true, fails: "ftp"},
+		"a scheme with big letters":       {scheme: "HTTPS", schemeNamed: true, fails: "HTTPS"},
+		"a record that kept both":         {server: chosenURL, keptScheme: "https", keptPort: ":8443", wantScheme: "https", wantPort: ":8443"},
+		"a record that kept a scheme":     {server: "https://127.0.0.1:6443", keptScheme: "https", wantScheme: "https"},
+		"a record that kept nothing":      {server: chosenURL, wantScheme: "http"},
+		"a scheme named beside a record":  {server: chosenURL, keptScheme: "https", keptPort: ":8443", scheme: "http", schemeNamed: true, wantScheme: "http", wantPort: ":8443"},
+		"a port named beside a record":    {server: chosenURL, keptScheme: "https", keptPort: ":8443", port: ":3", named: true, wantScheme: "https", wantPort: ":3"},
 	} {
 		folder(t, nil)
 		if c.server != "" {
-			choose(t, c.server)
+			chooseShown(t, c.server, c.keptScheme, c.keptPort)
 		}
 		if c.broken {
 			if err := os.WriteFile(ChoiceFile(), []byte("{"), 0o600); err != nil {
@@ -179,15 +205,16 @@ func TestShownPortNamesAPortOnlyWhereItMeansSomething(t *testing.T) {
 			}
 		}
 		httpPort(t, c.port, c.named)
-		got, err := ShownPort()
+		scheme(t, c.scheme, c.schemeNamed)
+		got, err := Shown()
 		if c.fails != "" {
-			if err == nil || !strings.Contains(err.Error(), c.fails) || got != "" {
-				t.Errorf("%s: %q %v", name, got, err)
+			if err == nil || !strings.Contains(err.Error(), c.fails) || got != (Address{}) {
+				t.Errorf("%s: %+v %v", name, got, err)
 			}
 			continue
 		}
-		if err != nil || got != c.want {
-			t.Errorf("%s: %q %v, want %q", name, got, err, c.want)
+		if err != nil || got.Scheme != c.wantScheme || got.Port != c.wantPort {
+			t.Errorf("%s: %+v %v, want %s%s", name, got, err, c.wantScheme, c.wantPort)
 		}
 	}
 }
@@ -287,7 +314,15 @@ func TestADamagedRecordIsAnError(t *testing.T) {
 		"newer": change(`"version":1`, `"version":2`), "no server": change(chosenURL, ""),
 		"no certificate": change("sha256:", ""), "another way": change(`"how":"admin"`, `"how":"variable"`),
 		"login without address": change(`"how":"admin"`, `"how":"login"`), "no time": change("2026-01-02T03:04:05Z", "0001-01-01T00:00:00Z"),
-		"a folder": "", "a link to nothing": "",
+		// Catches: a scheme or a port in the record that is neither http nor https nor a colon and a number from 1
+		// to 65535, which no server may make a command show.
+		"a scheme of javascript":    change(`"how":"admin"`, `"how":"admin","scheme":"javascript"`),
+		"a scheme with big letters": change(`"how":"admin"`, `"how":"admin","scheme":"HTTPS"`),
+		"a port of nothing":         change(`"how":"admin"`, `"how":"admin","port":":0"`),
+		"a port above the last":     change(`"how":"admin"`, `"how":"admin","port":":99999"`),
+		"a port that is a path":     change(`"how":"admin"`, `"how":"admin","port":"/x"`),
+		"a port without a colon":    change(`"how":"admin"`, `"how":"admin","port":"8443"`),
+		"a folder":                  "", "a link to nothing": "",
 	} {
 		// The files of this machine that a folder without a record takes.
 		folder(t, map[string]string{"alpha.yaml": "", LoginFile + ".yaml": ""})

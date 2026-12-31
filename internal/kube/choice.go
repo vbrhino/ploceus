@@ -30,6 +30,10 @@ type Choice struct {
 	// Login is the address of the server that was signed in to.
 	Login  string    `json:"login,omitempty"`
 	Chosen time.Time `json:"chosen"`
+	// The scheme and the port that the server told at the last sign-in, for the addresses that are shown. Optional: a
+	// record of before, or of cluster use, has none, and an older command line passes them over.
+	Scheme string `json:"scheme,omitempty"`
+	Port   string `json:"port,omitempty"`
 }
 
 const (
@@ -39,7 +43,10 @@ const (
 
 const choiceForm = 1
 
-var fingerprint = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+var (
+	fingerprint = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	port        = regexp.MustCompile(`^:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})$`)
+)
 
 // ChoiceFile is where the record of the folder is.
 func ChoiceFile() string { return filepath.Join(config.Home(), "cluster.json") }
@@ -80,6 +87,10 @@ func (c Choice) check() error {
 		return errors.New("no address of the sign-in")
 	case c.Chosen.IsZero():
 		return errors.New("no time of the choice")
+	case c.Scheme != "" && c.Scheme != "http" && c.Scheme != "https":
+		return fmt.Errorf("scheme %q, neither http nor https", c.Scheme)
+	case c.Port != "" && !port.MatchString(c.Port):
+		return fmt.Errorf("port %q, not empty nor a colon and a number from 1 to 65535", c.Port)
 	}
 	return nil
 }
@@ -146,19 +157,79 @@ func OnlyHere(command string) error {
 	return fmt.Errorf("%s works with a cluster on this machine only; this folder belongs to %s: %s", command, c.Server, page)
 }
 
-// ShownPort is the port to put behind the address of a service. The one of this machine means nothing in a folder that
-// belongs to a cluster elsewhere, so there only a port that is named comes with the address.
-func ShownPort() (string, error) {
+// Address is what stands before and after the host of the addresses of the services that are shown.
+type Address struct {
+	Scheme string // http or https
+	Port   string // empty, or a colon and a number
+}
+
+// At is the address of one host.
+func (a Address) At(host string) string { return a.Scheme + "://" + host + a.Port }
+
+// Shown is what stands before and after the host in the addresses that are shown. A setting that is named
+// (PLOCEUS_SCHEME, PLOCEUS_HTTP_PORT) wins, each for itself; else the scheme and the port that a sign-in of this
+// folder kept, also no port; else, in a folder of a cluster elsewhere, http and no port, because the ones of this machine mean
+// nothing there; else the ones of the local cluster. A PLOCEUS_SCHEME that is neither http nor https is said, never
+// taken for http; a record that can't be read is an error too.
+func Shown() (Address, error) {
+	scheme, err := shownScheme()
+	if err != nil {
+		return Address{}, err
+	}
+	p, err := shownPort()
+	if err != nil {
+		return Address{}, err
+	}
+	return Address{Scheme: scheme, Port: p}, nil
+}
+
+func shownScheme() (string, error) {
+	if given, named := os.LookupEnv("PLOCEUS_SCHEME"); named {
+		if given != "http" && given != "https" {
+			return "", fmt.Errorf("PLOCEUS_SCHEME, the setting scheme of the chart, is %q and neither http nor https", given)
+		}
+		return given, nil
+	}
+	c, chosen, err := ReadChoice()
+	if err != nil {
+		return "", err
+	}
+	if chosen && c.Scheme != "" {
+		return c.Scheme, nil
+	}
+	return config.Scheme, nil
+}
+
+func shownPort() (string, error) {
 	// The server of a cluster names its port, so it needn't read the record of a folder; and a port set to empty is
 	// a setting of its own.
 	if _, named := os.LookupEnv("PLOCEUS_HTTP_PORT"); named {
 		return config.HTTPPort, nil
 	}
-	elsewhere, err := Elsewhere()
-	if err != nil || elsewhere {
+	c, chosen, err := ReadChoice()
+	if err != nil {
 		return "", err
 	}
+	switch {
+	// With a scheme the server told its settings, so an empty port is what it told.
+	case chosen && (c.Port != "" || c.Scheme != ""):
+		return c.Port, nil
+	case chosen && !Local(c.Server):
+		return "", nil
+	}
 	return config.HTTPPort, nil
+}
+
+// Fit gives the scheme and the port that a server told at a sign-in, as the record of a folder can keep them: a
+// wrong one is dropped, and the login goes on.
+func Fit(scheme, givenPort string) (string, string) {
+	if scheme != "http" && scheme != "https" {
+		scheme = ""
+	}
+	if givenPort != "" && !port.MatchString(givenPort) {
+		givenPort = ""
+	}
+	return scheme, givenPort
 }
 
 // Fingerprint is the SHA-256 of every certificate of an authority in PEM, so that one more isn't the same authority.

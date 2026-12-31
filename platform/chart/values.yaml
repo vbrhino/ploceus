@@ -3,7 +3,8 @@
 
 image: ""  # the image of Ploceus, by digest: registry/name@sha256:...
 domain: "" # services get <name>-<namespace>.<domain>
-port: ""   # of the ingress controller, such as ":8080", for the addresses that are shown; empty for port 80
+scheme: http # http, or https where the ingress controller serves the environments with TLS itself
+port: ""   # of the ingress controller, such as ":8080", for the addresses that are shown; empty for port 80, or 443 with https
 
 storage:
   class: ""       # storage class of all volumes. It can't change after the installation

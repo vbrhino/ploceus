@@ -117,9 +117,9 @@ func installed(t *testing.T, c func(issuer string) people.FakeCluster) *installa
 	log := &ringed{Log: audit.New(&locked{w: in.out})}
 	in.ring = log
 	in.service = func() *api.Service {
-		return &api.Service{Audit: log, People: &people.Cache{K: k}, Cluster: func() (string, string, error) {
+		return &api.Service{Audit: log, People: &people.Cache{K: k}, Cluster: func() (string, string, string, string, error) {
 			if in.missing != nil {
-				return "", "", in.missing
+				return "", "", "", "", in.missing
 			}
 			return ownCluster()
 		}, Login: func() (login.Settings, error) {
@@ -653,4 +653,6 @@ func TestAnAskThatCantBeWritten(t *testing.T) {
 }
 
 // ownCluster is what the server tells a command line of its cluster.
-func ownCluster() (string, string, error) { return "https://127.0.0.1:16443", "CA", nil }
+func ownCluster() (string, string, string, string, error) {
+	return "https://127.0.0.1:16443", "CA", "http", ":18088", nil
+}

@@ -76,6 +76,15 @@ func httpPort(t *testing.T, port string, named bool) {
 	t.Cleanup(func() { config.HTTPPort = was })
 }
 
+// scheme is what the program has of PLOCEUS_SCHEME: named, so set even when that is empty, or not named at all.
+func scheme(t *testing.T, given string, named bool) {
+	t.Helper()
+	t.Setenv("PLOCEUS_SCHEME", given)
+	if !named {
+		os.Unsetenv("PLOCEUS_SCHEME")
+	}
+}
+
 // Catches: status saying something about runs when the environment has none, saying nothing of one it has, a control
 // character of a command reaching the terminal, and the question about runs asked more than once.
 func TestStatusShowsTheRunsOfAnEnvironment(t *testing.T) {
@@ -114,25 +123,38 @@ func TestStatusShowsTheRunsOfAnEnvironment(t *testing.T) {
 	}
 }
 
-// Catches: the port of the local cluster in the address of a service, in a folder that belongs to a cluster elsewhere;
-// that port gone where it means something; and a port that is named left out of the address.
+// Catches: status keeping http:// before a host whatever the scheme is, the port of the local cluster in the address
+// of a service in a folder that belongs to a cluster elsewhere, that port gone where it means something, and a setting
+// that is named left out of the address.
 func TestStatusShowsAnAddressWithAPortOnlyWhereItMeansSomething(t *testing.T) {
-	const ask = `get ingress -o jsonpath={range .items[*].spec.rules[*]}http://{.host}`
+	const ask = `get ingress -o jsonpath={range .items[*].spec.rules[*]}{.host}`
 	for name, c := range map[string]struct {
-		server, port string // server: the record of the folder, port: PLOCEUS_HTTP_PORT
-		named        bool
-		shown        string // the port that belongs in the address
+		server, port, scheme, keptScheme, keptPort string // server: the record of the folder; kept: what the login kept
+		named, schemeNamed                         bool
+		want                                       string
 	}{
-		"without a record":        {shown: ":18088"},
-		"of this machine":         {server: kubetest.HereServer, shown: ":18088"},
-		"elsewhere":               {server: kubetest.ThereServer, shown: ""},
-		"elsewhere, a port named": {server: kubetest.ThereServer, port: ":2", named: true, shown: ":2"},
+		"without a record":          {want: "http://web-alpha.test:18088"},
+		"of this machine":           {server: kubetest.HereServer, want: "http://web-alpha.test:18088"},
+		"elsewhere":                 {server: kubetest.ThereServer, want: "http://web-alpha.test"},
+		"elsewhere, a port named":   {server: kubetest.ThereServer, port: ":2", named: true, want: "http://web-alpha.test:2"},
+		"a scheme and a port named": {scheme: "https", schemeNamed: true, port: ":8443", named: true, want: "https://web-alpha.test:8443"},
+		"a record that kept both":   {server: kubetest.ThereServer, keptScheme: "https", keptPort: ":8443", want: "https://web-alpha.test:8443"},
 	} {
-		calls := belonging(t, c.server)
+		calls := belonging(t, c.server, `*"get ingress -o jsonpath="*) printf 'web-alpha.test\n'`)
+		if c.keptScheme != "" || c.keptPort != "" {
+			record, chosen, err := kube.ReadChoice()
+			if err != nil || !chosen {
+				t.Fatal(err)
+			}
+			record.Scheme, record.Port = c.keptScheme, c.keptPort
+			if err := kube.WriteChoice(record); err != nil {
+				t.Fatal(err)
+			}
+		}
 		httpPort(t, c.port, c.named)
+		scheme(t, c.scheme, c.schemeNamed)
 		said, err := ploceus("status", "-n", "alpha")
-		want := ask + c.shown + `{"\n"}{end}`
-		if err != nil || !strings.Contains(calls(), want) {
+		if err != nil || !strings.Contains(said, c.want+"\n") || !strings.Contains(calls(), ask+`{"\n"}{end}`) || strings.Contains(calls(), "http://") {
 			t.Errorf("%s: %q %v, called %s", name, said, err, calls())
 		}
 	}

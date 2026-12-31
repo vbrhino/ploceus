@@ -383,7 +383,7 @@ containers:
 | `PLOCEUS_GIT_COMMIT` | the commit |
 | `PLOCEUS_ENV` | a file; `NAME=value` lines in it reach the next commands |
 
-An Ingress with the annotation `ploceus.dev/generate-host: "true"` gets the address `http://<name>-<namespace>.<domain>`.
+An Ingress with the annotation `ploceus.dev/generate-host: "true"` gets the host `<name>-<namespace>.<domain>`; `ploceus status` shows its address as [the settings say](#open-the-server-for-a-team).
 
 ## Compare two environments
 
@@ -640,12 +640,14 @@ For a cluster that isn't local, after [the chart is installed](#install-with-the
 cluster: {address: "https://api.example.test:6443"}
 ```
 
-**2. The domain of the environments.** A service is at `<name>-<namespace>.<domain>`: point `*.dev.example.test` at the ingress controller. `port` is its port in the addresses that are shown, with its colon, such as `":8443"`; empty for 80. On a laptop the same setting is `PLOCEUS_DOMAIN`, which [`compare`](#compare-two-environments) uses to read the hosts of two environments as the same; signing in doesn't need it.
+**2. The domain of the environments.** A service is at `<name>-<namespace>.<domain>`: point `*.dev.example.test` at the ingress controller. `scheme` is `http` or `https`, what stands before those hosts in the addresses that are shown; `port` is the port of the ingress controller in the same addresses, with its colon, such as `":8443"`; empty for port 80, and empty for port 443 with `https`. On a laptop the same setting is `PLOCEUS_DOMAIN`, which [`compare`](#compare-two-environments) uses to read the hosts of two environments as the same; signing in doesn't need it.
 
 ```yaml
 domain: dev.example.test
 network: {pods: 10.244.0.0/16}   # the address range of the pods of this cluster
 ```
+
+With `scheme: https`, the ingress controller serves the hosts of the environments itself on `websecure`: a wildcard certificate for `*.dev.example.test` as the default certificate of Traefik (a `TLSStore` named `default`), TLS on by default at that entry point (the chart of Traefik does so), and best a redirect from `web`. An Ingress of an application needs no `tls`. Ploceus doesn't check whether it is so, and this isn't tried on a cluster in a cloud.
 
 Where pods reach the ingress controller by way of the machine that the cluster runs on, also set `network.machine`, as [the chart](#install-with-the-chart) says it: the check names nothing while it is empty.
 
@@ -1885,7 +1887,7 @@ Most other agents take a configuration like this, with the full path of the prog
 
 - A list of `status`, `environments` or `check` holds at most 50 entries, and `more` says how many are left out. `ploceus status`, `ploceus env list` and `ploceus check` show the rest.
 - `ploceus status` shows what was run in the environment under `Runs`, and the tool `status` in `runs`: Jobs with the label `ploceus.dev/run`. `ploceus status` leaves out the other jobs: `kubectl get jobs -n <namespace>` shows those, with `KUBECONFIG` set to the [key of the environment](#with-which-key).
-- In a folder that belongs to [a cluster elsewhere](#install-with-the-chart), `ploceus status` and these tools show the address of a service without a port, unless `PLOCEUS_HTTP_PORT` names one.
+- In a folder that belongs to [a cluster elsewhere](#install-with-the-chart), `ploceus status` and these tools show the address of a service with the scheme and the port that the server told at the last sign-in; when the record of the folder has none, as after `ploceus cluster use` alone, with `http://` and without a port. `PLOCEUS_SCHEME` and `PLOCEUS_HTTP_PORT` each override their own part.
 - `explain` reads the log of the first three containers that crashed, and leaves logs and whole problems out once its answer is past 12 KB. `ploceus explain -n <namespace>` shows every problem, each crash with the telling lines of its log, also with `--json`.
 - `wake` and `restart` count as use: the idle time of the environment starts again and an announced deletion is called off.
 
