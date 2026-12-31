@@ -467,6 +467,7 @@ func logout(out io.Writer, wait time.Duration) error {
 			defer forward.close()
 			err = post(ctx, forward.address, "signout", session, struct{}{}, &answer)
 		}
+		err = late(ctx, err)
 		if err := os.Remove(file); err != nil {
 			return err
 		}
@@ -474,6 +475,14 @@ func logout(out io.Writer, wait time.Duration) error {
 		defer func() { result = errors.Join(result, forgetChoice()) }()
 		return serverSaid(out, s, session, answer.Left, err)
 	})
+}
+
+// late is err, and that the time was up when it was. That ends the forward too, and what breaks by it can come first.
+func late(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.Join(err, ctx.Err())
 }
 
 // serverSaid is what a logout says of how the server took the end of the session: err, and left of it.

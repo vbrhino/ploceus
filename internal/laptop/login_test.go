@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -787,6 +788,21 @@ func TestALogoutWithoutAnAnswerSaysHowToEndTheKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	says(keyWait, "the server couldn't be reached")
+}
+
+// Catches: a logout whose time was up told as a server that couldn't be reached, because the forward broke first.
+func TestWhatBreaksWhenTheTimeIsUpIsNoAnswerInTime(t *testing.T) {
+	s := signedIn{Until: time.Now().Add(time.Hour)}
+	over, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	for want, ctx := range map[string]context.Context{"didn't answer in time": over, "couldn't be reached": t.Context()} {
+		if got := fmt.Sprint(serverSaid(io.Discard, s, "x", nil, late(ctx, io.EOF))); !strings.Contains(got, want) {
+			t.Errorf("no %q in %q", want, got)
+		}
+	}
+	if err := late(over, nil); err != nil {
+		t.Error("an answer that came is no answer", err)
+	}
 }
 
 // Catches: a session that others can read, also in a file or folder that was there with more.
