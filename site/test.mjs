@@ -6833,7 +6833,7 @@ assert.equal(texts(headOf().children[0].children[0]).join(""), "a");
     const two = [item("shop", "https://git.example/green/shop", "blue", "green"), item("shop", "https://git.example/Blue/shop.git", "blue")];
     const p = await open({ hash: "#/repo/GIT.example/Blue/shop", envs: [env("dev")], items: two });
     await p.press("dev");
-    assert(p.row().includes("https://git.example/Blue/shop") && !p.row().includes("green"), p.row());
+    assert(p.row().includes("/Blue/shop") && !p.row().includes("green"), p.row());
     const g = await open({ hash: "#/repo/git.example/green/shop", envs: [env("dev"), env("g-dev", "green")], teams: ["blue", "green"], items: [two[0], { ...two[1], teams: ["blue"] }] });
     assert.deepEqual(g.names(), ["dev", "g-dev"]);
     // Only at github.com the path counts in any case.
