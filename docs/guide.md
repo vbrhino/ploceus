@@ -1361,6 +1361,12 @@ Build arguments can be read in the image, on a laptop too: give a secret to the 
 
 The chart gives the server what its Jobs need: the ConfigMap `server-deploys` in `ploceus-system`, and the settings as `ploceus-config` in `ploceus-builds`. Change them in the values file and upgrade.
 
+### Open in Ploceus
+
+On the server, a link in the README of a repository leads to it: `[Open in Ploceus](https://<server>/#/repo/github.com/example/shop)`, the address of the repository without `https://` and `.git`. "Copy link" in the open row of the repository in the panel "Workspace" gives it as it is. The host counts in any case, at github.com the path too.
+
+The link deploys nothing by itself. Its page lists the environments that the repository can go into, your own first; choosing one opens the panel there on the row of the repository, and only "Deploy" deploys. Where none of yours fits, it says why or offers "New environment". Who may not see the repository learns nothing: the page says the same for a repository that isn't in the catalog as for one of other teams.
+
 ## Sleep, wake and delete
 
 | Goal | Command |

@@ -1012,6 +1012,17 @@ function readAgain(then) {
 const takesHere = (ns, i) => works(ns) && takes(ns, i) && !i.blocker && !state.noDeploys;
 // Two repositories of the catalog can share a name; the address is what a deploy sends, so that is the row.
 const sameRepo = (a, b) => a.name === b.name && a.repository === b.repository;
+const whoNames = "A cluster admin names the teams of a repository in ploceus-catalog, or an organisation in the values of the chart. An admin of the team can choose others on the page of the teams.";
+// An address of a repository as a link to the page writes it, and as two of them are compared: the host, and at
+// github.com the path, count in any case.
+const bare = address => (address || "").replace(/^https?:\/\//i, "").replace(/\/+$/, "").replace(/\.git$/i, "");
+function written(address) {
+  const [host, ...path] = bare(address).split("/"), at = host.toLowerCase(), rest = path.join("/");
+  return at && rest ? `${at}/${at === "github.com" ? rest.toLowerCase() : rest}` : "";
+}
+// Markdown ends an address at a bracket that "encodeURIComponent" leaves.
+const linkPart = part => encodeURIComponent(part).replace(/[()]/g, c => c === "(" ? "%28" : "%29");
+const readmeLink = address => `[Open in Ploceus](${location.origin}${location.pathname}#/repo/${bare(address).split("/").map(linkPart).join("/")})`;
 // Why nothing at all can be deployed here, said once above the list rather than at every row.
 function nothingToDeploy(ns) {
   if (shut(ns)) return "It is closed.";
@@ -1020,12 +1031,12 @@ function nothingToDeploy(ns) {
   if (!state.cluster) return "";
   if (!teamOf(ns)) return `The server deploys only into environments of a team, which ${ns} isn't. On your own machine: ploceus deploy <folder> -n ${ns}`;
   return state.items.some(i => !i.blocker && takes(ns, i)) ? ""
-    : `No repository can be deployed here: the catalog has none ready for team ${teamOf(ns)}. A cluster admin names the teams of a repository in ploceus-catalog, or an organisation in the values of the chart. An admin of the team can choose others on the page of the teams.`;
+    : `No repository can be deployed here: the catalog has none ready for team ${teamOf(ns)}. ${whoNames}`;
 }
 // The panel keeps the environment it was opened for: what comes on screen meanwhile changes nothing of what is sent.
 let workspace = null; // of the panel that stands: its environment, the row that is open, and what to draw again
-function openWorkspace(ns, repo = "", ref = "") {
-  workspace = { ns, repo, ref };
+function openWorkspace(ns, repo = "", ref = "", address) {
+  workspace = { ns, repo, ref, address }; // address: which of two with one name, where the opener knows
   openPanel("workspace");
   // A row that "Deploy again" opens is brought into sight and has the focus, also when the catalog only brings it later.
   if (repo) workspace.wanted?.();
@@ -1747,7 +1758,7 @@ async function shareForm(ns, { stands, close, learned, answered, reopen, why: no
 }
 const rule = { required: true, pattern: "[a-z0-9]([a-z0-9\\-]{0,38}[a-z0-9])?", title: "Lowercase letters, digits and hyphens", autocomplete: "off" };
 // On the server an environment belongs to who signed in and to one of their teams; on a laptop its owner is typed.
-async function newDialog() {
+async function newDialog(made = go) {
   // Asked again: the teams of who is here can have changed since the page was opened.
   if (state.cluster) try { state.me = await api("me"); } catch (e) { return fail(e); }
   const teams = state.cluster && state.me.teams || [];
@@ -1773,7 +1784,7 @@ async function newDialog() {
         return fail(e); // closed meanwhile
       }
       if (!state.cluster) localStorage.setItem("owner", owner); // the server's page knows who you are
-      go(name);
+      made(name);
       $("dialog").close();
       await refresh().catch(fail);
     },
@@ -1810,7 +1821,16 @@ function showPanel(name) {
 }
 const panelHead = title => el("div", { className: "top" }, el("h1", { textContent: title }), button("", "close", closePanel, { className: "round", "aria-label": "Close" }));
 // The environment on screen: Admin and the question of a terminal have other things in their address.
-const shownEnv = () => ["admin", "environments", "terminal"].includes(route().page) ? undefined : route().ns;
+const shownEnv = () => ["admin", "environments", "terminal", "repo"].includes(route().page) ? undefined : route().ns;
+// Copies what "node" shows and says so on the button and in "said". Without a clipboard, over plain http, the text is selected.
+async function copyText(text, node, at, said) {
+  const words = at.words ??= at.textContent; // a second click reads "Copied" there
+  let done = true;
+  try { await navigator.clipboard.writeText(text); } catch { done = false; node.hidden = false; getSelection().selectAllChildren(node); }
+  at.textContent = done ? "Copied" : "Selected";
+  said.textContent = done ? "Copied" : "The browser gives no clipboard: the text is selected, copy it yourself.";
+  setTimeout(() => { at.textContent = words; }, 1500);
+}
 const panels = {
   workspace() {
     // What the server answers comes later, when "workspace" can be nothing or that of another panel: this one holds its own.
@@ -1882,9 +1902,21 @@ const panels = {
     // "Deploy again" names a row before the catalog is read: it opens when the answer brings it, unless another was chosen.
     const wanted = () => {
       if (!mine.repo || open) return false;
-      const i = state.items.find(x => x.name === mine.repo && takesHere(ns, x));
+      const i = state.items.find(x => x.name === mine.repo && (mine.address === undefined || x.repository === mine.address) && takesHere(ns, x));
       if (i) choose(i);
       return !!i;
+    };
+    const copied = el("p", { className: "soft", role: "status" });
+    // Only on the server: a link to the page of your own machine leads nobody else anywhere.
+    const copyLink = i => {
+      if (!state.cluster || !written(i.repository)) return "";
+      copied.textContent = "";
+      const shownText = el("pre", { hidden: true }); // shows the link where the browser gives no clipboard, to be selected
+      const at = button("Copy link", "", () => {
+        shownText.textContent = readmeLink(i.repository);
+        return copyText(shownText.textContent, shownText, at, copied);
+      }, { title: "Markdown for the README of this repository", "aria-label": "Copy link for " + i.name });
+      return el("div", {}, at, shownText, copied);
     };
     // Choosing a row is what opens it: the version comes into sight and has the focus, as it does for "Deploy again".
     const deploy = i => button("Deploy", "", () => { choose(i); mine.wanted(); }, { "aria-label": "Deploy " + i.name, disabled: onItsWay(i) });
@@ -1896,7 +1928,7 @@ const panels = {
           ...[state.me?.admin && i.teams && "Teams: " + i.teams.join(", "), i.needs.length && "Infra: " + i.needs.join(", "), state.cluster && i.repository, i.branch && "Branch: " + i.branch,
             state.cluster && !!teamOf(ns) && !takes(ns, i) && `Not for team ${teamOf(ns)}.`].filter(Boolean).map(t => el("span", { textContent: t }))),
         shown ? el("form", { className: "chosen", onsubmit: send }, el("div", { className: "version" }, el("label", {}, "Branch or commit", open.at), open.main),
-          i.needs.length ? el("p", { className: "soft", textContent: "Prepared first: " + i.needs.join(", ") + (i.version ? ` (${i.version})` : "") }) : "", open.said,
+          i.needs.length ? el("p", { className: "soft", textContent: "Prepared first: " + i.needs.join(", ") + (i.version ? ` (${i.version})` : "") }) : "", open.said, copyLink(i),
           el("div", { className: "buttons" }, button("Cancel", "", () => { open = null; mine.repo = ""; mine.wanted = null; draw(); }), // a catalog that comes later opens no row the user just closed
           el("button", { type: "submit", className: "primary", textContent: "Deploy", disabled: onItsWay(i) })))
           : takesHere(ns, i) && deploy(i));
@@ -1996,13 +2028,7 @@ const panels = {
         at.shape = shape;
         at.parts = list.map((r, i) => {
           const note = el("p", { className: "soft" }), pre = r.command ? el("pre") : null;
-          const copy = pre && button("Copy", "", async () => {
-            let done = true;
-            try { await navigator.clipboard.writeText(pre.textContent); } catch { done = false; getSelection().selectAllChildren(pre); } // no clipboard over plain http
-            copy.textContent = done ? "Copied" : "Selected";
-            said.textContent = done ? "Copied" : "The browser gives no clipboard: the text is selected, copy it yourself.";
-            setTimeout(() => { copy.textContent = "Copy"; }, 1500);
-          }, { "aria-label": "Copy: " + r.title });
+          const copy = pre && button("Copy", "", () => copyText(pre.textContent, pre, copy, said), { "aria-label": "Copy: " + r.title });
           const link = r.link && el("a", { href: r.link[1], target: "_blank", rel: "noopener", textContent: r.link[0] });
           const head = el("div", { className: "want" }, el("h3", { textContent: (numbered ? `${i + 1}. ` : "") + r.title }), copy);
           return { note, pre, node: el("div", { className: "cmd" }, ...[head, note, link, pre].filter(Boolean)) };
@@ -2509,7 +2535,7 @@ function emptyPage() {
   if ($("drawer").dataset.panel === "workspace") closePanel();
   const others = state.envs.length > 0; // none of them is theirs, or one would be on screen
   drawPage("", el("main", { className: "page", "data-others": String(others) }, el("div", { className: "empty" }, el("h2", { textContent: "You have no environment yet" }),
-    el("p", { textContent: "An environment is your own place to run repos together." }), button("New environment", "", newDialog, { className: "primary" }),
+    el("p", { textContent: "An environment is your own place to run repos together." }), button("New environment", "", () => newDialog(), { className: "primary" }),
     others ? el("a", { href: toFound(), textContent: "All environments" }) : "")));
 }
 
@@ -2835,6 +2861,64 @@ function terminalQuestion() {
   document.title = "ploceus login - Ploceus";
 }
 
+/* "Open in Ploceus": the page behind the link of a README, on the server. What the link says is only compared and shown. */
+let opening = null; // the page that stands: its address, its nodes, and how reading the catalog went
+function repoPage() {
+  if (!opening || opening.hash !== location.hash || $("app").children[0] !== opening.node) {
+    const { ns: host, key } = route(), address = [host, key].filter(Boolean).join("/");
+    const at = { hash: location.hash, address, title: el("h2"), body: el("div", { className: "stack", tabIndex: -1 }) };
+    at.node = el("main", { className: "page" }, el("div", { className: "empty" }, at.title, el("p", { textContent: [...address].slice(0, 200).join("") }), at.body));
+    opening = at;
+    closePanel();
+    environmentBar(false); // "Workspace" is of an environment
+    for (const id of ["nshead", "actions"]) { $(id).replaceChildren(); delete $(id).dataset.stamp; }
+    drawPage("", at.node);
+    readRepo(at);
+  }
+  drawRepo();
+}
+function readRepo(at) {
+  at.reading = true;
+  at.why = "";
+  api("catalog").then(items => { state.items = items; }, e => { at.why = e.message; }).then(() => {
+    at.reading = false;
+    if (opening === at) drawRepo();
+  });
+}
+// The button of an environment: the panel opens on the row once the view of that environment is there.
+function openThere(ns, item) {
+  state.toPanel = { ns, repo: item.name, address: item.repository };
+  go(ns);
+}
+// Drawn in place, and only when it says something else: a poll takes no button away and moves no focus.
+function drawRepo() {
+  const at = opening;
+  if (!at || $("app").children[0] !== at.node) return;
+  const want = written(at.address), teams = state.me?.teams || [];
+  const allows = (i, team) => !!i.teams?.some(t => t === "all" || t === team);
+  const found = state.items.filter(i => want && written(i.repository) === want && i.teams?.some(t => t === "all" || teams.includes(t)));
+  const name = found[0]?.name || "Open in Ploceus";
+  const envs = [...state.envs.filter(mine), ...state.envs.filter(e => !mine(e))].map(e => [e.name, found.find(i => takesHere(e.name, i))]).filter(([, i]) => i);
+  const blocker = found.length && found.every(i => i.blocker) ? found[0].blocker : state.noDeploys ? "Deploys can't be started from this page." : "";
+  const canMake = teams.some(t => found.some(i => allows(i, t)));
+  if (at.title.textContent !== name) at.title.textContent = name;
+  document.title = name + " - Ploceus";
+  const stamp = JSON.stringify([!!found.length, at.reading, at.why, envs.map(([ns, i]) => [ns, i.name, i.repository]), blocker, canMake]);
+  if (at.stamp === stamp) return;
+  at.stamp = stamp;
+  const say = text => el("p", { textContent: text });
+  const parts = !found.length ? want && at.reading ? [say("Reading the catalog ...")]
+      : want && at.why ? [el("p", { className: "why", role: "alert", textContent: at.why }), button("Try again", "", () => { readRepo(at); drawRepo(); }, { className: "primary" })]
+      : [say("This repository can't be deployed here by you."), say(whoNames)]
+    : envs.length ? [say("Choose an environment. Nothing is deployed until you press \"Deploy\" there."),
+        el("div", { className: "buttons" }, envs.map(([ns, i]) => button(ns, "", () => openThere(ns, i))))]
+    : blocker ? [say(blocker)]
+    : [say("None of your environments can get it."), canMake ? button("New environment", "", () => newDialog(() => {}), { className: "primary" }) : ""];
+  const was = held(at.body);
+  at.body.replaceChildren(...parts.filter(Boolean));
+  focusAgain(at.body, was);
+}
+
 /* Routing and polling */
 let turn = 0, drawnPage = "";
 // The environments whose list this tab sent, to open once they are clean. In memory only: another tab, or this one
@@ -2866,6 +2950,7 @@ async function refresh() {
   if (state.signedOut || state.waiting || state.nowhere) return;
   requests().catch(fail);
   const mine = ++turn, { page, ns } = route();
+  if (state.toPanel && !(page === "ns" && ns === state.toPanel.ns)) state.toPanel = null; // who went elsewhere gets no panel there
   if (page === "terminal" && state.cluster) {
     drawnPage = page; // whatever comes after it is drawn again
     terminalQuestion();
@@ -2891,6 +2976,12 @@ async function refresh() {
     document.title = "Environments - Ploceus";
     return fresh();
   }
+  if (page === "repo" && state.cluster) {
+    drawnPage = page;
+    repoPage();
+    redrawConnect();
+    return fresh();
+  }
   if (page !== "ns" || !envs.some(e => e.name === ns)) {
     if (last()) { history.replaceState(null, "", "#/ns/" + encodeURIComponent(last())); return refresh(); }
     history.replaceState(null, "", "#/");
@@ -2901,13 +2992,16 @@ async function refresh() {
     let view;
     try { view = await api(nsPath(at.ns)); } catch (e) {
       if (e.status !== 403) throw e;
-      if (mine === turn) { closedPage(at.ns, e.message); redrawConnect(); fresh(); }
+      if (mine === turn) { state.toPanel = null; closedPage(at.ns, e.message); redrawConnect(); fresh(); }
       return;
     }
     if (mine !== turn) return;
     Object.assign(state, { view, viewOf: at.ns });
     localStorage.setItem("ns", at.ns);
     namespacePage(at.ns);
+    const to = state.toPanel;
+    state.toPanel = null;
+    if (to) openWorkspace(to.ns, to.repo, "", to.address);
   } else {
     // The page that says there is none of one's own leads to the others only while there are any.
     const said = $("app").children?.[0]?.getAttribute?.("data-others");
@@ -2974,7 +3068,8 @@ async function start() {
     document.body.classList.toggle("server", !!state.cluster); // for the style: what a narrow screen of the server hides
     if (!state.cluster) drawWho(); // nobody signs in there
     else if (!await signedIn()) return;
-    state.items = await api("catalog").catch(e => { fail(e); return []; }); // the environments show without it
+    // The page of a link reads the catalog itself, and says that it does.
+    if (!(state.cluster && route().page === "repo")) state.items = await api("catalog").catch(e => { fail(e); return []; }); // the environments show without it
     await poll(); // the first answer counts as one that came, the first failure is taken as any other
   } finally { state.starting = false; } // "Try again" runs this again: a poll must go on either way
 }

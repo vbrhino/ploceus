@@ -213,7 +213,7 @@ Off by default. The UI shows what each option costs and saves. When a node gets 
 | 4.6.2 | Compare two environments: commits, infra and which variables differ | | ✓ |
 | 4.6.3 | A message in a chat for a deletion, a failed deploy or a request | 1.2.1 | – |
 | 4.6.4 | What sleeping saves, per team and over time | | – |
-| 4.6.5 | A button "Open in Ploceus" for the README of a repository | 2.1.3 | – |
+| 4.6.5 | A button "Open in Ploceus" for the README of a repository | 2.1.3 | ✓ |
 | 4.6.6 | Variables per person and per team | 3.2.1 | – |
 | 4.6.7 | A page for global admins: how full the machines are, and what uses them | 2.3.3, 3.3.6 | ✓ Runs from the laptop come with 4.7 |
 

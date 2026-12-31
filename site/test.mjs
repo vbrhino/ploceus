@@ -5915,6 +5915,11 @@ for (const clipboard of [{ writeText: async t => { c.copied = t; } }, { writeTex
   assert.equal(c.said().includes("the text is selected"), !works);
   c.later.forEach(f => f());
   assert.equal(copy.textContent, "Copy");
+  // Catches: a second click before "Copy" is back, which leaves "Copied" on the button for good.
+  await copy.onclick();
+  await copy.onclick();
+  c.later.forEach(f => f());
+  assert.equal(copy.textContent, "Copy");
 }
 
 // Catches: arrows, Home or End that do nothing, a tab that isn't the one in the order of Tab, and a tab forgotten when the
@@ -6752,6 +6757,238 @@ assert.equal(texts(headOf().children[0].children[0]).join(""), "a");
   assert.match(stopped.output, new RegExp("run " + going.id + " is being stopped"));
   const afterStop = await env("sam-dev");
   assert.deepEqual([afterStop.runs.find(r => r.id === going.id).state, afterStop.runs.find(r => r.id === going.id).exit], ["ended", 143]);
+}
+
+// "Open in Ploceus", by all of app.js: a page of its own with the elements of index.html and answers given here.
+{
+  const soon = () => new Promise(r => setTimeout(r, 10));
+  const open = async ({ hash = "", search = "", envs = [], items = [], teams = ["blue"], answers = {}, session = "s", tab = new Map(), local, clipboard } = {}) => {
+    const sent = [], roots = [], doc = { activeElement: null, title: "", hidden: false };
+    const make = tag => {
+      const e = element(tag), kept = e.setAttribute;
+      let own;
+      Object.defineProperties(e, {
+        textContent: { get: () => own ?? e.children.map(c => typeof c === "string" ? c : c.textContent).join(""), set: v => { own = undefined; e.children = v === "" ? [] : [String(v)]; } },
+        childNodes: { get: () => e.children }, firstChild: { get: () => e.children[0] || null },
+        isConnected: { get: () => { let at = e; for (; at.parent; at = at.parent) if (!at.parent.children.includes(at)) return false; return roots.includes(at); } },
+      });
+      Object.assign(e, { tagName: tag, dataset: {}, classList: { toggle() {} }, scrollIntoView() {}, focus: () => { if (!e.disabled) doc.activeElement = e; },
+        setAttribute: (k, v) => { kept(k, v); if (k.startsWith("data-")) e.dataset[k.slice(5)] = v; } });
+      return e;
+    };
+    const fixed = Object.fromEntries(["here", "nshead", "actions", "connecting", "who", "stale", "app", "scrim", "drawer", "error", "dialog"].map(id => [id, Object.assign(make("div"), { id })]));
+    roots.push(...Object.values(fixed));
+    Object.assign(fixed.dialog, { showModal() { this.open = true; }, close() { this.open = false; this.heard?.close?.(); this.heard = {}; } });
+    let at = hash, page, tick;
+    const location = { origin: "https://ploceus.example", pathname: "/", search, assign: () => {}, get hash() { return at; }, set hash(v) { if (v === at) return; at = v; setTimeout(() => page.onhashchange?.(), 0); } };
+    const kept = map => ({ getItem: k => map.get(k) ?? null, setItem: (k, v) => map.set(k, String(v)), removeItem: k => map.delete(k) });
+    local ||= new Map(session ? [["session", session]] : []);
+    Object.assign(doc, { createElement: make, createElementNS: (_, tag) => make(tag), addEventListener() {}, querySelector: () => null, querySelectorAll: () => [], body: make("body"),
+      getElementById: id => roots.flatMap(beneath).find(e => e.id === id) || null });
+    const view = { workloads: [], repos: {}, deploys: {}, runs: [], times: {}, closed: false, infra: { version: "", components: [], shared: [] } };
+    const given = { place: { cluster: true, deploys: true }, me: { login: "ada", teams }, jobs: [], environments: envs, catalog: items, "catalog/organisations": [], teams: [], session: { session: "s" }, login: { url: "https://gh.test", key: "k" }, ...answers };
+    page = vm.createContext({
+      document: doc, location, localStorage: kept(local), sessionStorage: kept(tab), navigator: { clipboard }, getSelection: () => ({ selectAllChildren: e => { page.selected = e; } }),
+      history: { replaceState: (_, __, url) => { at = url.includes("#") ? url.slice(url.indexOf("#")) : ""; } },
+      fetch: async (path, init) => {
+        const name = path.slice(5);
+        sent.push([init.method || "GET", name]);
+        let body = name in given ? given[name] : name.startsWith("environments/") ? view : {};
+        if (typeof body === "function") body = await body(init.body && JSON.parse(init.body));
+        const status = body instanceof Error ? 500 : 200;
+        return { ok: status === 200, status, json: async () => structuredClone(body), text: async () => body.message };
+      },
+      setInterval: f => { tick = f; }, setTimeout: () => 0, clearTimeout() {}, AbortSignal: { timeout: () => undefined }, URLSearchParams, innerWidth: 800, innerHeight: 600,
+    });
+    page.window = page;
+    vm.runInContext(app, page);
+    await soon();
+    const all = id => beneath(fixed[id]).filter(e => typeof e === "object");
+    const buttons = (id = "app") => all(id).filter(e => e.tag === "button");
+    return {
+      sent, local, tab, given, fixed, doc, location, get page() { return page; },
+      // What the page itself says: the bar is another matter.
+      text: () => all("app").flatMap(e => [...(e.children.filter(c => typeof c === "string"))]).join("|"),
+      all, buttons, names: () => buttons().map(b => b.textContent), press: async (name, id) => { const b = buttons(id).find(b => (b["aria-label"] || b.textContent) === name); assert(b, `no button "${name}": ${buttons(id).map(b => b["aria-label"] || b.textContent)}`); await b.onclick({ currentTarget: b }); await soon(); },
+      poll: async () => { tick(); await soon(); },
+      // The row of the panel that stands open, and what has the focus.
+      row: () => all("drawer").filter(e => (e.className || "").split(" ").includes("open") && e.className.startsWith("item")).map(e => e.textContent).join("|"),
+    };
+  };
+  const env = (name, team = "blue", more) => ({ name, team, may: ["change"], ...more });
+  const item = (name, repository, ...teams) => ({ name, repository, teams: teams.length ? teams : ["blue"], needs: [], description: "", owner: "", version: "", branch: "main", blocker: "" });
+  const shop = item("shop", "https://github.com/example/shop"), link = "#/repo/github.com/example/shop";
+  const onlyReads = p => assert.deepEqual(p.sent.filter(([method]) => method !== "GET"), []);
+
+  // Catches: a link that deploys or makes something by itself, or that sends somebody with one environment on.
+  for (const envs of [[env("dev")], [env("dev"), env("test")]]) {
+    const p = await open({ hash: link, envs, items: [shop] });
+    await p.poll();
+    assert.deepEqual([p.names(), p.location.hash, p.fixed.drawer.dataset.panel, p.doc.title], [envs.map(e => e.name), link, undefined, "shop - Ploceus"]);
+    assert(p.text().includes("github.com/example/shop"), p.text());
+    onlyReads(p);
+  }
+  // Catches: the other repository of two with one name, on the page or in the row that opens.
+  {
+    const two = [item("shop", "https://git.example/green/shop", "blue", "green"), item("shop", "https://git.example/Blue/shop.git", "blue")];
+    const p = await open({ hash: "#/repo/GIT.example/Blue/shop", envs: [env("dev")], items: two });
+    await p.press("dev");
+    assert(p.row().includes("https://git.example/Blue/shop") && !p.row().includes("green"), p.row());
+    const g = await open({ hash: "#/repo/git.example/green/shop", envs: [env("dev"), env("g-dev", "green")], teams: ["blue", "green"], items: [two[0], { ...two[1], teams: ["blue"] }] });
+    assert.deepEqual(g.names(), ["dev", "g-dev"]);
+    // Only at github.com the path counts in any case.
+    const c = await open({ hash: "#/repo/git.example/blue/shop", envs: [env("dev")], items: two });
+    assert.deepEqual(c.names(), []);
+    const hub = await open({ hash: "#/repo/GitHub.com/Example/SHOP", envs: [env("dev")], items: [shop] });
+    assert.deepEqual(hub.names(), ["dev"]);
+  }
+  // Catches: an environment that can't get it: closed, of another team, only to look at, not of a team.
+  {
+    // Catches: your own among those of others, for who may change them all.
+    const all = await open({ hash: link, items: [shop], answers: { me: { login: "ada", admin: true, teams: ["blue"] } }, envs: [env("ann", "blue", { owner: "ann" }), env("zoe", "blue", { owner: "ada" })] });
+    assert.deepEqual(all.names(), ["zoe", "ann"]);
+    const p = await open({ hash: link, items: [shop], teams: ["blue", "green"], envs: [env("fine"), env("shut", "blue", { closed: true }), env("green-dev", "green"), env("look", "blue", { may: [] }), env("loose", "")] });
+    assert.deepEqual(p.names(), ["fine"]);
+  }
+  // Catches: a button that leads elsewhere: another environment, a panel on another row, or no focus on the version.
+  {
+    const p = await open({ hash: link, envs: [env("dev"), env("test")], items: [item("orders", "https://github.com/example/orders"), shop] });
+    await p.press("test");
+    assert.deepEqual([p.location.hash, p.fixed.drawer.dataset.panel], ["#/ns/test", "workspace"]);
+    assert(p.fixed.drawer.textContent.includes("Workspace: test") && p.row().includes("github.com/example/shop"), p.row());
+    assert.equal(p.doc.activeElement.className, "branch");
+    await p.poll();
+    assert.deepEqual([p.fixed.drawer.dataset.panel, p.doc.activeElement.className], ["workspace", "branch"]);
+    onlyReads(p);
+    // Catches: the panel that opens again, or on another environment, after it was closed.
+    p.page.closePanel();
+    p.location.hash = "#/ns/dev";
+    await soon();
+    await p.poll();
+    assert.equal(p.fixed.drawer.dataset.panel, undefined);
+    // Catches: leaving the page and finding it still standing, or its link drawing nothing the second time.
+    p.location.hash = link;
+    await soon();
+    assert.deepEqual(p.names(), ["dev", "test"]);
+  }
+  // Catches: a page that tells apart what isn't in the catalog from what another team has.
+  {
+    const absent = await open({ hash: link, envs: [env("dev")] });
+    const theirs = await open({ hash: link, envs: [env("dev")], items: [{ ...shop, teams: ["green"] }] });
+    assert.equal(theirs.text(), absent.text());
+    assert.deepEqual([theirs.names(), absent.names(), theirs.doc.title], [[], [], absent.doc.title]);
+    assert(absent.text().includes("This repository can't be deployed here by you") && absent.text().includes("ploceus-catalog"), absent.text());
+  }
+  // Catches: text of a link that becomes markup, an address or a request, or that stretches the page.
+  for (const hash of ["#/repo/<img src=x onerror=alert(1)>", "#/repo/javascript:alert(1)", "#/repo/%/%E0%A4%A", "#/repo/github.com/" + "a".repeat(5000), "#/repo/", "#/repo"]) {
+    const p = await open({ hash, envs: [env("dev")], items: [shop] });
+    assert(p.text().includes("This repository can't be deployed here by you"), hash + ": " + p.text());
+    const [shown] = p.all("app").filter(e => e.tag === "p");
+    assert(shown.textContent.length <= 200 && hash.replace("#/repo/", "").replace("#/repo", "").startsWith(shown.textContent), shown.textContent);
+    assert(!p.all("app").some(e => e.tag === "img" || e.tag === "a" || "href" in e || "innerHTML" in e), hash);
+    assert.deepEqual([...new Set(p.sent.map(s => s[1]))].sort(), ["catalog", "environments", "jobs", "me", "place"], hash);
+    onlyReads(p);
+  }
+  // Catches: a poll that takes a button or the focus away, and a list that doesn't follow the environments.
+  {
+    const p = await open({ hash: link, envs: [env("dev"), env("test")], items: [shop] });
+    const second = p.buttons()[1];
+    second.focus();
+    await p.poll();
+    await p.poll();
+    assert(p.buttons()[1] === second && p.doc.activeElement === second, "a poll drew the buttons anew");
+    p.given.environments = [env("dev"), env("new"), env("test")];
+    await p.poll();
+    assert.deepEqual([p.names(), p.doc.activeElement.textContent, p.doc.activeElement.isConnected], [["dev", "new", "test"], "test", true]);
+    p.given.environments = [env("dev")];
+    await p.poll();
+    assert.deepEqual([p.names(), p.doc.activeElement.className], [["dev"], "stack"]);
+  }
+  // Catches: the link lost by signing in.
+  {
+    const out = await open({ hash: link, envs: [env("dev")], items: [shop], session: "" });
+    await out.press("Sign in");
+    const back = await open({ search: "?code=c&state=s", hash: "", envs: [env("dev")], items: [shop], session: "", tab: out.tab });
+    assert.deepEqual([back.location.hash, back.names()], [link, ["dev"]]);
+  }
+  // Catches: "Copy link" giving a link that doesn't come back to the same row, for names that need care; none where
+  // there is no address; and "Copied" where nothing was.
+  {
+    const items = [item("one", "https://github.com/Example/my.shop.git"), item("two", "https://git.example:8443/team/my%20repo(2)"), item("three", "")];
+    let copied;
+    const p = await open({ hash: "#/ns/dev", envs: [env("dev")], items, clipboard: { writeText: async t => { copied = t; } } });
+    p.page.openWorkspace("dev");
+    await soon();
+    const links = () => p.buttons("drawer").filter(b => b.textContent === "Copy link").map(b => [b["aria-label"], b.title]);
+    assert.deepEqual(links(), [], "a button in a row that isn't open");
+    await p.press("Deploy three", "drawer");
+    assert.deepEqual(links(), []);
+    for (const i of items.slice(0, 2)) {
+      await p.press("Deploy " + i.name, "drawer");
+      assert.deepEqual(links(), [["Copy link for " + i.name, "Markdown for the README of this repository"]]);
+      assert(!p.fixed.drawer.textContent.includes("Copied"), "a row says what another one did");
+      await p.press("Copy link for " + i.name, "drawer");
+      assert(p.fixed.drawer.textContent.includes("Copied"), "nothing says it was copied");
+      const [, address] = copied.match(/^\[Open in Ploceus\]\((https:\/\/ploceus\.example\/#\/repo\/[^()\s]+)\)$/) || [];
+      assert(address, copied);
+      const there = await open({ hash: address.slice(address.indexOf("#")), envs: [env("dev")], items });
+      await there.press("dev");
+      assert(there.row().startsWith(i.name) && there.row().includes(i.repository), `${copied}: ${there.row()}`);
+    }
+    const none = await open({ hash: "#/ns/dev", envs: [env("dev")], items });
+    none.page.openWorkspace("dev");
+    await soon();
+    await none.press("Deploy one", "drawer");
+    await none.press("Copy link for one", "drawer");
+    assert.equal(none.page.selected.textContent, "[Open in Ploceus](https://ploceus.example/#/repo/github.com/Example/my.shop)");
+    assert(!none.page.selected.hidden && none.fixed.drawer.textContent.includes("the text is selected"), "what is selected can't be seen");
+    // Catches: the page or the button on your own machine, where a link leads nobody else anywhere.
+    const own = await open({ hash: "#/repo/github.com/Example/my.shop", envs: [env("dev")], items, answers: { place: { cluster: false, deploys: true } } });
+    assert.equal(own.location.hash, "#/ns/dev");
+    own.page.openWorkspace("dev");
+    await soon();
+    await own.press("Deploy one", "drawer");
+    assert(!own.buttons("drawer").some(b => b.textContent === "Copy link"), "a link to your own machine");
+  }
+  // Catches: no way on where no environment fits, and a new one that leads away or isn't listed.
+  {
+    const made = [];
+    const p = await open({ hash: link, items: [shop], answers: { "environments/new": body => { made.push(body); p.given.environments = [env("new")]; return {}; } } });
+    assert.deepEqual(p.names(), ["New environment"]);
+    await p.press("New environment");
+    const form = p.all("dialog").find(e => e.tag === "form");
+    p.all("dialog").find(e => e.name === "name").value = "new";
+    p.all("dialog").find(e => e.tag === "select").value = "blue";
+    await form.onsubmit({ preventDefault() {} });
+    await soon();
+    assert.deepEqual([made, p.location.hash, p.names()], [[{ action: "create", team: "blue" }], link, ["new"]]);
+    // Who is in no team that may get it is offered none.
+    const no = await open({ hash: link, items: [{ ...shop, teams: ["all"] }], teams: [] });
+    assert.deepEqual(no.names(), []);
+    assert(no.text().includes("None of your environments can get it."), no.text());
+  }
+  // Catches: "New environment" where a new one wouldn't help either.
+  {
+    const p = await open({ hash: link, envs: [env("dev")], items: [{ ...shop, blocker: "the address can't be read" }] });
+    assert(p.text().includes("the address can't be read"), p.text());
+    assert.deepEqual(p.names(), []);
+    const off = await open({ hash: link, envs: [env("dev")], items: [shop], answers: { place: { cluster: true, deploys: false } } });
+    assert(off.text().includes("Deploys can't be started from this page."), off.text());
+    assert.deepEqual(off.names(), []);
+  }
+  // Catches: "can't be deployed" while the catalog isn't read, and a failure to read it that says nothing or stays.
+  {
+    let release;
+    const p = await open({ hash: link, envs: [env("dev")], answers: { catalog: () => new Promise(r => { release = r; }) } });
+    assert(p.text().includes("Reading the catalog") && !p.text().includes("can't be deployed"), p.text());
+    release(new Error("the catalog is away"));
+    await soon();
+    assert(p.text().includes("the catalog is away") && !p.text().includes("can't be deployed"), p.text());
+    assert.deepEqual(p.names(), ["Try again"]);
+    p.given.catalog = [shop];
+    await p.press("Try again");
+    assert.deepEqual(p.names(), ["dev"]);
+  }
 }
 
 console.log(`ok: ${calls} calls, ${actions.size} actions (${[...actions].join(", ")})`);
