@@ -992,7 +992,8 @@ exec_() {
   rc=$?
   is "the pod has no key of the cluster" "$rc$(cat "$out")" 0none
   run_one --timeout 5s -- sh -c "trap 'echo stopped; exit 0' TERM; sleep 600 & wait \$!"
-  is "a command that ends with TERM gets it" "$(cat "$out")" stopped
+  # Its shell can write "Terminated" too, about the sleep.
+  is "a command that ends with TERM gets it" "$(grep -cx stopped "$out")" 1
   shown_runs() {
     local rows
     rows=$(timeout 60 $P status -n "$ns")
