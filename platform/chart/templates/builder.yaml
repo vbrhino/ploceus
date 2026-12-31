@@ -9,6 +9,9 @@
 {{- if and .Values.registry.insecure .Values.registry.login -}}
 {{- fail "registry.insecure is plain http, over which anybody on the network reads the login: leave out registry.insecure or registry.login" -}}
 {{- end -}}
+{{- if and .Values.registry.insecure (not (contains ":" (toString .Values.registry.address))) -}}
+{{- fail "registry.insecure needs the port in registry.address" -}}
+{{- end -}}
 [registry."{{ .Values.registry.address }}"]
 {{- if .Values.registry.insecure }}
   http = true

@@ -142,7 +142,7 @@ helm -n ploceus-system test ploceus --filter name=builds-check
 kubectl -n ploceus-builds logs pod/builds-check    # "builds: in order": the policy "builds" holds
 ```
 
-For a registry that asks for a login, builds need it in a Secret in `ploceus-builds` too, which `registry.login` in the values names. `registry.json` is in the form of Docker's `config.json`: `{"auths": {"registry.example:443": {"auth": "<base64 of name:password>"}}}`.
+For a registry that asks for a login, builds need it in a Secret in `ploceus-builds` too, which `registry.login` in the values names. `registry.json` is in the form of Docker's `config.json`: the name in `auths` is exactly `registry.address`, with the port when that has one: `{"auths": {"registry.example:443": {"auth": "<base64 of name:password>"}}}`.
 
 ```bash
 kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=registry.json
@@ -150,7 +150,7 @@ kubectl -n ploceus-builds create secret generic registry-login --type=kubernetes
 
 The registry is asked over TLS. For one with a certificate of an authority of its own, give the authority to the chart as `registry.ca`. The builder, deploys, removals and the server's deploys then check the registry against it. A registry that shows a certificate that this authority didn't sign gets no login, and the deploy says so. The chart gives the nodes nothing: they need the authority in their own settings. A deploy from a laptop gets nothing from the chart either: it needs the authority in `.state/registry-ca.pem`, or in the file that `PLOCEUS_REGISTRY_CA` names, and the login in `.state/registry.json` or `PLOCEUS_REGISTRY_LOGIN`. Another authority, or another setting of the builder, restarts the builder, which ends the builds that run.
 
-`registry: {insecure: true}` asks over plain http, only for a registry without a login: together with `registry.login` or `registry.ca` it is refused. A deploy from a laptop to a registry of your own over plain http needs `PLOCEUS_PLAIN_HTTP=true`.
+`registry: {insecure: true}` asks over plain http, only for a registry without a login: together with `registry.login` or `registry.ca`, or without the port in `registry.address`, it is refused. A deploy from a laptop to a registry of your own over plain http needs `PLOCEUS_PLAIN_HTTP=true`.
 
 - The two `ca` values are certificates as text; `--set-file certificates.webhook.ca=webhook-ca.pem` and `--set-file registry.ca=registry-ca.pem` do the same from a file.
 - The piece for the values is printed once. The certificate is in the Secret too: `kubectl -n ploceus-system get secret webhook-tls -o jsonpath='{.data.tls\.crt}' | base64 -d`.
@@ -187,7 +187,7 @@ The registry is asked over TLS. For one with a certificate of an authority of it
 - `network.dns` lists the addresses of a DNS server on the node, such as `169.254.10.11`. Set it where the `nameserver` in `/etc/resolv.conf` of a pod of the cluster starts with `169.254`: everything that people run is [kept from that range](#closed-for-other-environments), so it finds no names. Environments, `ploceus-shared`, the builder and the pods of `ploceus-builds` may then ask those addresses on port 53, over UDP and TCP, and nothing else there. `helm test` shows whether it works, as some network engines count an address of the node in another way. Without it, nothing of this is installed. An upgrade that adds an address in `169.254.0.0/16` can be refused at the NetworkPolicy `ploceus-machine` of `ploceus-shared`, as the webhook still runs with the old list: run it again.
 - `storage.class` can't change after the installation.
 - `page.open` makes the address of the page, with the certificate of the Secret that `page.tls` names. It is off: [Open the server for a team](#open-the-server-for-a-team) says when to set it.
-- Without `environments.infraChart` the chart is `oci://registry.local:5000/demo/demo-infra`, that of the local registry.
+- Without `environments.infraChart` the chart is `oci://registry.local:5000/demo/demo-infra`, that of the local registry. For a chart in the registry of `registry.address`, write the address the same in both, with or without the port: only then do `registry.ca` and plain http count for it.
 - A server whose image didn't start stays stuck, also after a good upgrade: `kubectl -n ploceus-system delete pod server-0`.
 
 ### Which Secrets are missing
@@ -331,13 +331,7 @@ az aks update --resource-group <group> --name <cluster> --attach-acr <registry>
 
 The builder and the deploys: a token of the registry in the Secret of [`registry.login`](#which-secrets-are-missing), with a scope map that may read and write `*`; then a push makes a repository that isn't there. Such a token doesn't end by itself: note when to renew it. Its certificate is of a public authority: no `registry.ca`.
 
-The login of the nodes covers images named without a port, such as `image` below. The images that Ploceus builds are named with the port of `registry.address`, which the chart demands, so without more their pods stay in `ImagePullBackOff`. In every environment they take a pull Secret for `example.azurecr.io:443`, in the [form of the registry's Secret](#install-with-the-chart), with another token that may only read, of the repositories of that environment: whoever is admin there can read it.
-
-```bash
-kubectl -n <environment> create secret generic registry-pull --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=pull.json
-```
-
-The pod templates of the application name it: `imagePullSecrets: [{name: registry-pull}]`.
+The login of the nodes covers images named without a port, such as `image` below, so leave it out of `registry.address` too.
 
 **The kubeconfig** of a [cluster admin](#a-cluster-elsewhere), before `ploceus cluster check`:
 
@@ -351,12 +345,12 @@ A file that signs in with `kubelogin` works.
 **The values**, as `values.yaml` for the [`helm upgrade`](#install-with-the-chart). Names and public addresses are examples.
 
 ```yaml
-image: example.azurecr.io/ploceus@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  # no port: see "The registry"
+image: example.azurecr.io/ploceus@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 domain: dev.example.test
 scheme: https                                    # Traefik needs a wildcard certificate: see "Traefik" above
 storage: {class: managed-csi}                    # a class of AKS, so no provisioner; it waits for the first pod and deletes along
 registry:
-  address: "example.azurecr.io:443"              # the chart asks for the port
+  address: example.azurecr.io
   login: registry-login                          # the Secret of "The registry" above
 network:
   pods: 10.244.0.0/16                            # the pods, by default in overlay mode

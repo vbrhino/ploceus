@@ -20,7 +20,11 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "address": {"type": "string", "pattern": "^[A-Za-z0-9.-]+:[0-9]{1,5}$"},
+        "address": {
+          "type": "string",
+          "$comment": "host:port, or a name with at least one dot and no port; Kubernetes compares the port, so the address stays as the nodes know it",
+          "pattern": "^([A-Za-z0-9.-]+:[0-9]{1,5}|[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+)$"
+        },
         "insecure": {"type": "boolean"},
         "ca": {
           "type": "string",

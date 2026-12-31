@@ -184,6 +184,13 @@ func TestWrongSettingsAreRefused(t *testing.T) {
 		"a builder Secret name too long":       {[]string{"--set-string", "certificates.builder.secret=" + strings.Repeat("a", 254)}, `certificates[./]builder[./]secret`},
 		"no registry":                          {[]string{"--set", "registry.address="}, `registry[./]address`},
 		"registry with scheme":                 {[]string{"--set", "registry.address=http://registry.local:5000"}, `registry[./]address`},
+		"a name without a dot or a port":       {[]string{"--set", "registry.address=registry"}, `registry[./]address`},
+		"a name with a scheme":                 {[]string{"--set", "registry.address=https://registry.example"}, `registry[./]address`},
+		"a name with a path":                   {[]string{"--set", "registry.address=registry.example/ploceus"}, `registry[./]address`},
+		"a name that begins with a dot":        {[]string{"--set", "registry.address=.registry.example"}, `registry[./]address`},
+		"a name that ends with a dot":          {[]string{"--set", "registry.address=registry.example."}, `registry[./]address`},
+		"a name with two dots in a row":        {[]string{"--set", "registry.address=registry..example"}, `registry[./]address`},
+		"plain http without a port":            {[]string{"--set", "registry.address=images.example", "--set", "registry.insecure=true", "--set", "registry.login="}, `registry[./]insecure needs the port in registry[./]address`},
 		"no pod network":                       {[]string{"--set", "network.pods="}, `network[./]pods`},
 		"a range inside without a list":        {[]string{"--set", "network.inside=10.0.0.0/8"}, `(?s)network[./]inside.*array`},
 		"an address inside without a mask":     {[]string{"--set", "network.inside={10.0.0.1}"}, `network[./]inside`},
@@ -317,6 +324,9 @@ func TestWhatWorksIsLetThrough(t *testing.T) {
 		"a provisioner name at its longest": {"--set-string", "storage.provisioner=" + strings.Repeat("a", 63)},
 		"the longest name after a domain":   {"--set", "storage.provisioner=rancher.io/" + strings.Repeat("a", 63)},
 		"the Secrets of the chart":          {"--set", "certificates.webhook.secret=webhook-tls,certificates.builder.secret=buildkit-tls"},
+		"a registry name without a port":    {"--set", "registry.address=registry.example"},
+		"localhost with a port":             {"--set", "registry.address=localhost:5000"},
+		"registry with a port":              {"--set", "registry.address=registry:5000"},
 		"a Secret name with dots":           {"--set", "certificates.webhook.secret=a.b9,certificates.builder.secret=9-c.d"},
 		"a Secret name at its longest":      {"--set-string", "certificates.builder.secret=" + strings.Repeat("a", 253)},
 	} {
@@ -859,6 +869,19 @@ func TestTheAuthorityOfTheRegistryArrives(t *testing.T) {
 	}
 	if got := text(t, render(t)); strings.Contains(got, "registry-ca") || strings.Contains(got, "PLOCEUS_REGISTRY_CA") || strings.Contains(got, `ca = [`) {
 		t.Error("an authority that nobody named")
+	}
+}
+
+// Catches: a registry address that the chart takes apart or writes back with a port, where Kubernetes would
+// compare another address than the one the nodes know.
+func TestTheRegistryAddressArrivesAsWritten(t *testing.T) {
+	all := render(t, "--set", "registry.address=images.example")
+	toml, _ := at(all["ConfigMap ploceus-system/buildkit"], "data", "buildkitd.toml").(string)
+	if !strings.Contains(toml, "[registry.\"images.example\"]\n") {
+		t.Errorf("the builder:\n%s", toml)
+	}
+	if got := text(t, all["StatefulSet ploceus-system/server"]); !strings.Contains(got, `{"name":"PLOCEUS_REGISTRY","value":"images.example"}`) {
+		t.Errorf("the server: %s", got)
 	}
 }
 

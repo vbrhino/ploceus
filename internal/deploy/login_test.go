@@ -245,6 +245,38 @@ func TestALoginFileThatHoldsNoLoginIsSaid(t *testing.T) {
 	}
 }
 
+// Catches: an address that anything takes apart at the colon or writes back with a port, so that the login and the
+// image name go to an address the registry doesn't answer under.
+func TestAnAddressWithoutAPort(t *testing.T) {
+	was := registry
+	registry = "registry.example"
+	t.Cleanup(func() { registry = was })
+	file := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(file, []byte(`{"auths":{"registry.example":{"auth":"`+secret+`"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PLOCEUS_REGISTRY_LOGIN", file)
+	if got, err := curlLogin(); err != nil || got != header+"\n" {
+		t.Errorf("%q %v", got, err)
+	}
+	if err := os.WriteFile(file, []byte(`{"auths":{"registry.example:443":{"auth":"`+secret+`"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := curlLogin(); got != "" || err == nil || !strings.Contains(err.Error(), "holds no login for registry.example") {
+		t.Errorf("%q %v", got, err)
+	}
+
+	f := fakeCluster(t)
+	dir := running(t, f)
+	deployed(t, f, dir, Source{})
+	if built := f.read("buildx"); !strings.Contains(built, "name=registry.example/") || strings.Contains(built, "registry.example:") {
+		t.Errorf("the builder pushes %s", built)
+	}
+	if said := f.read("laptop-stdin"); !strings.Contains(said, "PLOCEUS_BUILD_SERVICE_IMAGE=registry.example/") || strings.Contains(said, "registry.example:") {
+		t.Errorf("the commands read %q", said)
+	}
+}
+
 // Catches: a record that a developer wrote, which makes a removal print a file of its container, such as the login.
 func TestARemovalDeletesNamesOfResourcesOnly(t *testing.T) {
 	f := fakeCluster(t)

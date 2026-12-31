@@ -32,7 +32,7 @@ func TestTheExampleForAKSRenders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the example doesn't render: %v\n%s", err, out)
 	}
-	var ingress, class, inside any
+	var ingress, class, inside, registry any
 	for _, doc := range strings.Split(out, "\n---\n") {
 		var o object
 		if err := yaml.Unmarshal([]byte(doc), &o); err != nil {
@@ -48,8 +48,11 @@ func TestTheExampleForAKSRenders(t *testing.T) {
 		case "StatefulSet server":
 			env, _ := at(o, "spec", "template", "spec", "containers", 0, "env").([]any)
 			for _, variable := range env {
-				if at(variable, "name") == "PLOCEUS_INSIDE" {
+				switch at(variable, "name") {
+				case "PLOCEUS_INSIDE":
 					inside = at(variable, "value")
+				case "PLOCEUS_REGISTRY":
+					registry = at(variable, "value")
 				}
 			}
 		}
@@ -62,5 +65,8 @@ func TestTheExampleForAKSRenders(t *testing.T) {
 	}
 	if inside != "10.224.0.0/16,192.0.2.10/32" {
 		t.Errorf("network.inside of the example is the nodes and the public address, the render says %v", inside)
+	}
+	if registry != "example.azurecr.io" {
+		t.Errorf("registry.address of the example is a name without a port, the render says %v", registry)
 	}
 }
