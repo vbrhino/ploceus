@@ -256,10 +256,18 @@ func (f Folders) Receive(batch io.Reader) error {
 	}
 	z.Multistream(false)
 	if err := Receive(f.Chunks, z); err != nil {
-		return err
+		return noRoomForSent(err)
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(z, 1)) // up to the end, so that nothing is left on the way
 	return nil
+}
+
+// noRoomForSent adds to a full volume what a person can do about it.
+func noRoomForSent(err error) error {
+	if full(err) {
+		return fmt.Errorf("no room is left for what is sent: send fewer files, or clean up the environment, which removes the volume of the repository: %w", err)
+	}
+	return err
 }
 
 type signing struct {

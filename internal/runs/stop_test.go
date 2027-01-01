@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/runs"
@@ -27,6 +28,13 @@ const (
 		`"status":{"containerStatuses":[{"name":"io","state":{"running":{}}},{"name":"run","state":{"terminated":{"exitCode":1}}}]}}`
 	ending = `{"metadata":{"name":"run-1-own","uid":"p-own","deletionTimestamp":"2030-01-01T12:00:00Z","ownerReferences":[{"kind":"Job","name":"run-1","uid":"abcd1234-1"}]}}`
 )
+
+// dying is the pod of a command that goes on, being deleted with a grace that ends now.
+var dying = `{"metadata":{"name":"run-1-own","uid":"p-own","deletionTimestamp":"` + time.Now().UTC().Format(time.RFC3339) +
+	`","ownerReferences":[{"kind":"Job","name":"run-1","uid":"abcd1234-1"}]},"status":{"containerStatuses":[{"name":"run","state":{"running":{}}}]}}`
+
+// gone is the pod of a command that says it goes on, long past the end of its grace: its machine is away.
+var gone = strings.Replace(dying, `"deletionTimestamp":"`, `"deletionTimestamp":"2020-01-01T00:00:00Z","was":"`, 1)
 
 // cluster fakes one that answers the reads with these lists, the second time with those of later when there are any, and
 // the first delete with refusal, or every one when it starts with "always". deletes gives each delete with its options.
@@ -84,6 +92,9 @@ func TestStop(t *testing.T) {
 		"runs":                   {jobs: active, pods: own + "," + other, deletes: []string{podGone}, said: "run abcd1234 is being stopped"},
 		"released while we look": {jobs: waiting, refusal: conflict, later: [2]string{active, own}, deletes: []string{jobGone, podGone}, said: "run abcd1234 is being stopped"},
 		"ended":                  {jobs: ended, pods: own, said: "run abcd1234 has ended already"},
+		"over, the command goes": {jobs: ended, pods: dying, said: "run abcd1234 is being stopped already"},
+		"over, its machine gone": {jobs: ended, pods: gone, said: "run abcd1234 has ended already"},
+		"over, not yet deleted":  {jobs: ended, pods: strings.Replace(dying, "deletionTimestamp", "was", 1), said: "run abcd1234 is being stopped already"},
 		"the pod is going":       {jobs: active, pods: ending, said: "run abcd1234 is being stopped already"},
 		"the status is behind":   {jobs: active, said: "run abcd1234 is being stopped already"},
 		"the pod went":           {jobs: active, pods: own, refusal: "Error from server (NotFound): pods not found", deletes: []string{podGone}, said: "run abcd1234 is being stopped already"},

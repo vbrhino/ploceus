@@ -508,7 +508,7 @@ func (f *following) stateOf() (string, bool, error) {
 			mine = append(mine, j)
 		}
 	}
-	for _, r := range runs.From(mine, pods.Items) {
+	for _, r := range runs.From(mine, pods.Items, time.Now()) {
 		if r.ID == f.run.ID {
 			return r.State, true, nil
 		}
@@ -570,7 +570,7 @@ func (f *following) noRun(deadline time.Time) (bool, error) {
 			mine = append(mine, j)
 		}
 	}
-	unfinished, _ := runs.Open(mine, pods.Items)
+	unfinished, _ := runs.Open(mine, pods.Items, time.Now())
 	return len(unfinished) == 0, nil
 }
 
@@ -658,7 +658,7 @@ func Look(ctx context.Context, k kube.Cluster, id string) (Found, error) {
 }
 
 func found(job runs.Job, more foundJob, pods []kube.Pod) Found {
-	r := runs.From([]runs.Job{job}, pods)[0]
+	r := runs.From([]runs.Job{job}, pods, time.Now())[0]
 	f := Found{Run: Started{Job: job.Metadata.Name, UID: job.Metadata.UID, ID: r.ID}, By: r.By, State: r.State, Exit: r.Exit}
 	for _, c := range more.Spec.Template.Spec.Containers {
 		if c.Name != kube.RunContainer {

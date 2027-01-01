@@ -21,11 +21,31 @@ func TestTheJobOfARun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := json.MarshalIndent(jobOf(s, "exec-shop-abc123-1", "shop-abc123", "ploceus:1", "nonce"), "", "  ")
+	got, err := json.MarshalIndent(jobOf(s, "exec-shop-abc123-1", "shop-abc123", "ploceus:1", "", "nonce"), "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want, err := os.ReadFile(filepath.Join("testdata", "job.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got)+"\n" != string(want) {
+		t.Errorf("the Job changed:\n%s", got)
+	}
+}
+
+// Catches: a volume that the command can write or sees more of than the chunks, and a start that walks over all files.
+func TestTheJobOfARunWithAVolume(t *testing.T) {
+	s, err := Settings{Repo: "Shop", Image: "golang:1", Dir: "api", Who: "ada",
+		Command: []string{"sh", "-c", "echo $(HOME) $$\ngo test ./..."}}.checked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.MarshalIndent(jobOf(s, "exec-shop-abc123-1", "shop-abc123", "ploceus:1", "exec-shop-abc123-2", "nonce"), "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(filepath.Join("testdata", "job-volume.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +61,7 @@ func TestTheJobOfARunCarriesItsReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := jobOf(s, "exec-shop-abc123-1", "shop-abc123", "ploceus:1", "nonce")
+	job := jobOf(s, "exec-shop-abc123-1", "shop-abc123", "ploceus:1", "", "nonce")
 	pod := job["spec"].(object)["template"].(object)["spec"].(object)
 	run := pod["containers"].([]object)[0]
 	got := run["args"].([]string)
@@ -54,7 +74,7 @@ func TestTheJobOfARunCarriesItsReports(t *testing.T) {
 // Catches: a request above the limit, which the API server refuses.
 func TestASmallCPUIsAskedAsItIs(t *testing.T) {
 	for limit, asked := range map[string]string{"50m": "50m", "0.05": "0.05", "100m": "100m", "4": "100m"} {
-		raw, err := json.Marshal(jobOf(Settings{CPU: limit, Memory: "1Gi"}, "n", "s", "i", "x"))
+		raw, err := json.Marshal(jobOf(Settings{CPU: limit, Memory: "1Gi"}, "n", "s", "i", "", "x"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -130,7 +150,7 @@ func TestTheChartSaysThatItRunsThese(t *testing.T) {
 
 // Catches: a deadline that ends a run within its own timeout.
 func TestTheDeadlineCoversTheWaitAndTheEnd(t *testing.T) {
-	if beside < ioTotal+ioAfter || jobOf(Settings{Timeout: 6 * time.Hour}, "n", "s", "i", "x")["spec"].(object)["activeDeadlineSeconds"] != int((beside+6*time.Hour).Seconds()) {
+	if beside < ioTotal+ioAfter || jobOf(Settings{Timeout: 6 * time.Hour}, "n", "s", "i", "", "x")["spec"].(object)["activeDeadlineSeconds"] != int((beside+6*time.Hour).Seconds()) {
 		t.Error("the deadline is too short")
 	}
 }

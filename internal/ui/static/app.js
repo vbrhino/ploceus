@@ -1556,7 +1556,7 @@ function cleanDialog(ns, view = state.view, heard, branch = false, unread = "", 
     const shown = known(without), hidden = without.length - shown.length;
     const typed = el("input", { autocomplete: "off", required: true });
     form.replaceChildren(el("h2", { textContent: `Redeploy ${ns}?` }),
-      line(`Everything in ${ns} stops, and all keys of before end. Volumes stay.`),
+      line(`Everything in ${ns} stops, and all keys of before end. Volumes stay, except those of runs.`),
       line(chosen.length ? `Deployed again once it is clean: ${chosen.map(r => `${r.name} (${r.ref})`).join(", ")}.` : "Nothing is deployed again."),
       without.length ? line(`Not deployed again: ${[...shown, hidden ? `${hidden} that the catalog doesn't show` : ""].filter(Boolean).join(", ")}.`) : "",
       chosen.length ? line("Keep this page in sight until it is clean, then it goes on by itself; or press \"Go on\" later.", { className: "soft" }) : "",
@@ -1582,7 +1582,7 @@ function cleanDialog(ns, view = state.view, heard, branch = false, unread = "", 
     await refresh().catch(fail);
   });
   form.replaceChildren(el("h2", { textContent: `Redeploy ${ns}?` }),
-    line(`Everything in ${ns} stops, and all keys of before end. Volumes stay. Then it opens, and the repositories that you tick are deployed again.`),
+    line(`Everything in ${ns} stops, and all keys of before end. Volumes stay, except those of runs. Then it opens, and the repositories that you tick are deployed again.`),
     line("Its Services, network policies, ConfigMaps and Secrets stay too. Who doesn't trust those makes a new environment."),
     choice(false, "The same commit"), choice(true, "The branch as it is now"),
     line("Somebody you don't trust could change this environment? Take the branch. After the same commit, \"Deploy again\" fills in that commit.", { className: "soft" }),
@@ -1638,7 +1638,7 @@ const giveDialog = guarded(async ns => {
       line("Anything else that runs there, such as a CronJob, a DaemonSet or a pod of its own, isn't named here and is deleted too."),
       view.infra.components.length ? line(`Infra, installed again with a deploy: ${view.infra.components.join(", ")}.`) : ""],
     again(known(repos)), others ? line(`And ${others} to deploy again that ${others > 1 ? "aren't" : "isn't"} in the catalog.`) : "",
-    line(`Volumes stay with what is in them, and the new owner can read that${volumes.length ? `: ${named(volumes)}` : ""}.`),
+    line(`Volumes stay with what is in them, except those of runs, and the new owner can read that${volumes.length ? `: ${named(volumes)}` : ""}.`),
     line("Services, network policies, ConfigMaps and Secrets stay too."),
     open.length ? [el("label", {}, "Team", team), el("label", {}, "Person", person), el("label", {}, `Type ${ns} to confirm`, typed)] : line("No team has anybody who can get it."));
 });
@@ -1680,7 +1680,7 @@ const amid = (name, number) => named(name, number) + (number === undefined ? "" 
 // know. reached says whether the change ends their place there.
 function closing(key, reached = () => true, you) {
   const names = state.envs.filter(e => e.person === key && !e.closed && reached(e)).map(e => e.name);
-  return el("p", { textContent: names.length ? `Cleaned up at once, with everything that runs there: ${names.join(", ")}. Volumes stay. What the server can't tell for sure it leaves running, and the answer names it.` : `This page knows of no environment of ${you ? "yours" : "theirs"} that would be cleaned up.` });
+  return el("p", { textContent: names.length ? `Cleaned up at once, with everything that runs there: ${names.join(", ")}. Volumes stay, except those of runs. What the server can't tell for sure it leaves running, and the answer names it.` : `This page knows of no environment of ${you ? "yours" : "theirs"} that would be cleaned up.` });
 }
 // The window "Share": who may change it besides its owner and the team admins. What taking that back
 // doesn't reach stays in the form.

@@ -256,7 +256,7 @@ func Read(k kube.Cluster) (Environment, error) {
 		}
 	}
 	explain(k, e.Workloads, e.full, e.pods)
-	e.Runs = runs.From(e.runJobs, e.runPods)
+	e.Runs = runs.From(e.runJobs, e.runPods, time.Now())
 	recoveries(k, &e)
 	slices.SortFunc(e.Workloads, func(a, b Workload) int { return strings.Compare(a.Name, b.Name) })
 	return e, nil
@@ -314,9 +314,14 @@ func (e *Environment) read(raw json.RawMessage, urls map[string]string, shown ku
 	if json.Unmarshal(raw, &o) != nil || o.Metadata.Labels[kube.DevLabel] != "" {
 		return
 	}
-	if o.Metadata.Labels[kube.RunLabel] != "" && (o.Kind == "Job" || o.Kind == "Pod") {
-		e.takeRun(raw, o.Kind)
-		return
+	if o.Metadata.Labels[kube.RunLabel] != "" {
+		switch o.Kind {
+		case "Job", "Pod":
+			e.takeRun(raw, o.Kind)
+			return
+		case "PersistentVolumeClaim": // what the runs of a repository keep, not what an application uses
+			return
+		}
 	}
 	switch o.Kind {
 	case "Pod":

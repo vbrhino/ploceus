@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
 )
@@ -15,6 +16,10 @@ const keptEnds = 5
 
 // whyLimit is the longest reason for waiting that is shown, in bytes.
 const whyLimit = 300
+
+// goneAfter is how long past the end of its grace a pod is believed when it says that its command runs: one on a
+// machine that is gone says so for ever.
+const goneAfter = 5 * time.Minute
 
 // The states of a run.
 const (
@@ -52,7 +57,7 @@ type Run struct {
 
 // From says what these Jobs are and how each of them stands: newest first, everything that hasn't ended and at most
 // keptEnds of what has. pods holds the pods of the environment, those of runs among them.
-func From(jobs []Job, pods []kube.Pod) []Run {
+func From(jobs []Job, pods []kube.Pod, now time.Time) []Run {
 	jobs = slices.Clone(jobs)
 	slices.SortFunc(jobs, func(a, b Job) int { // newest first, and of the same moment in name order
 		if by := strings.Compare(b.Metadata.CreationTimestamp, a.Metadata.CreationTimestamp); by != 0 {
@@ -64,7 +69,7 @@ func From(jobs []Job, pods []kube.Pod) []Run {
 	for _, j := range jobs {
 		r := Run{ID: id(j), Job: j.Metadata.Name,
 			Repo: j.Metadata.Annotations[kube.RunRepoKey], Command: j.Metadata.Annotations[kube.RunCommandKey], By: j.Metadata.Annotations[kube.RunByKey]}
-		r.State, r.Exit, r.Started, r.Ended = stand(j, newest(j.Metadata.UID, pods))
+		r.State, r.Exit, r.Started, r.Ended = stand(j, newest(j.Metadata.UID, pods), now)
 		if r.State == Queued {
 			r.Why = kube.OneLine(j.Metadata.Annotations[kube.MessageKey], whyLimit)
 		}
@@ -79,21 +84,33 @@ func From(jobs []Job, pods []kube.Pod) []Run {
 	return list
 }
 
-// Open are all runs that have a pod to come or one that still is there: those that go on, and those whose command
-// ended while the pod holds its log.
-func Open(jobs []Job, pods []kube.Pod) (unfinished, held []Run) {
+// Open are the runs that go on, and those held: their command ended while the pod holds its log and the Job isn't
+// over. A run whose Job is over goes on for as long as its command still runs.
+func Open(jobs []Job, pods []kube.Pod, now time.Time) (unfinished, held []Run) {
 	for _, j := range jobs {
-		if j.Over() {
+		state, _, _, _ := stand(j, newest(j.Metadata.UID, pods), now)
+		if j.Over() && state != Running {
 			continue
 		}
 		r := Run{ID: id(j), Job: j.Metadata.Name, Repo: j.Metadata.Annotations[kube.RunRepoKey], By: j.Metadata.Annotations[kube.RunByKey]}
-		if r.State, _, _, _ = stand(j, newest(j.Metadata.UID, pods)); over(r.State) {
+		if r.State = state; over(state) {
 			held = append(held, r)
 		} else {
 			unfinished = append(unfinished, r)
 		}
 	}
 	return unfinished, held
+}
+
+// lingers says whether a pod of a Job that is over can still run the command it says it runs. Kubernetes calls a Job
+// failed as soon as its pod is being deleted or its deadline passes, while the command has its grace to end. A time that
+// can't be read counts as not past.
+func lingers(pod *kube.Pod, now time.Time) bool {
+	if pod.Metadata.DeletionTimestamp == nil {
+		return true
+	}
+	end, err := time.Parse(time.RFC3339, *pod.Metadata.DeletionTimestamp)
+	return err != nil || now.Sub(end) <= goneAfter
 }
 
 // Find is the Job of the run with this id.
@@ -132,7 +149,7 @@ func over(state string) bool {
 	return state == Ended || state == OutOfMemory || state == Lost
 }
 
-// Over says whether nothing of the Job runs any more.
+// Over says whether Kubernetes has the Job down as over. Its command can still go on, see Open.
 func (j Job) Over() bool { return j.Status.Over() }
 
 // newest is the pod of the Job, of several the last one made. A pod's owner names the Job by UID, its name doesn't:
@@ -152,8 +169,9 @@ func newest(uid string, pods []kube.Pod) *kube.Pod {
 
 // stand is how a run stands, from its container and not from its Job: another container of the pod goes on after the
 // command, so the Job can still run while the command ended long ago. A pod that is being deleted still runs what it
-// runs. Without a container that ran, the Job says how far it is.
-func stand(j Job, pod *kube.Pod) (state string, exit *int, started, ended string) {
+// runs, but not for ever: long past its grace it says nothing any more. Without a container that ran, the Job says how
+// far it is.
+func stand(j Job, pod *kube.Pod, now time.Time) (state string, exit *int, started, ended string) {
 	if c := command(pod); c != nil {
 		if t := c.State.Terminated; t != nil {
 			if t.Reason == "OOMKilled" {
@@ -161,7 +179,7 @@ func stand(j Job, pod *kube.Pod) (state string, exit *int, started, ended string
 			}
 			return Ended, &t.ExitCode, t.StartedAt, t.FinishedAt
 		}
-		if c.State.Running != nil {
+		if c.State.Running != nil && (!j.Over() || lingers(pod, now)) {
 			return Running, nil, c.State.Running.StartedAt, ""
 		}
 	}

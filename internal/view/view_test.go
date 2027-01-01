@@ -364,8 +364,9 @@ func TestARunIsNoWorkloadOfTheEnvironment(t *testing.T) {
 	for name, c := range map[string]struct{ objects, want string }{
 		"a run beside an application": {strings.Join([]string{web, serving, run, runPod, seed, seeds}, ","), `"runs":[{"id":"j9","job":"run-1"`},
 		"without one":                 {web + "," + serving, `"runs":[]`},
-		// Only a Job is a run: a volume that a run keeps is a volume of the environment.
-		"a volume with its label": {`{"kind":"PersistentVolumeClaim","metadata":{"name":"cache","labels":{"` + kube.RunLabel + `":"shop"}},"status":{"phase":"Bound"}}`, `"name":"cache"`},
+		// The volume of the runs of a repository is no workload; one of an application is.
+		"the volume of runs": {`{"kind":"PersistentVolumeClaim","metadata":{"name":"cache","labels":{"` + kube.RunLabel + `":"shop"}},"status":{"phase":"Bound"}},` +
+			`{"kind":"PersistentVolumeClaim","metadata":{"name":"data-db-0"},"status":{"phase":"Bound"}}`, `"workloads":[{"name":"data-db-0"`},
 	} {
 		dir := t.TempDir()
 		script := `#!/bin/sh

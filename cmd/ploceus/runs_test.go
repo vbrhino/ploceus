@@ -52,7 +52,7 @@ func TestExecListPrintsRunsWithoutTheHeading(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := showRuns(&want, runs.From(jobs, pods)); err != nil {
+	if err := showRuns(&want, runs.From(jobs, pods, time.Now())); err != nil {
 		t.Fatal(err)
 	}
 	expected := strings.TrimPrefix(want.String(), "Runs\n")

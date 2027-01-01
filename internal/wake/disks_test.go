@@ -45,7 +45,7 @@ func diskCluster(t *testing.T, nodes []diskNode, replace map[string]string, work
 	}
 	items := func(of []string) string { return `{"items":[` + strings.Join(of, ",") + `]}` }
 	answers := map[string]string{"namespaces": `{"items":[{"metadata":{"name":"env0"}}]}`, "workloads": items(workloads), "nodes": items(machines),
-		"metrics": items(usage), "storageclasses": classes, "csinodes": items(carriers), "volumeattachments": items(attachments)}
+		"metrics": items(usage), "jobs": items(nil), "storageclasses": classes, "csinodes": items(carriers), "volumeattachments": items(attachments)}
 	for resource, answer := range replace {
 		answers[resource] = answer
 	}
@@ -56,7 +56,7 @@ func diskCluster(t *testing.T, nodes []diskNode, replace map[string]string, work
 		}
 	}
 	script := "#!/bin/sh\nd='" + dir + "'\necho \"$*\" >> $d/calls\nsay() { if [ \"$(cat $d/$1)\" = " + refused + " ]; then echo \"$1 is forbidden\" >&2; exit 1; fi; cat $d/$1; }\ncase \"$*\" in\n" +
-		"*' patch '*) echo \"$*\" >> $d/patches;;\n*' namespaces '*) say namespaces;;\n*deployments,statefulsets*) say workloads;;\n*' jobs '*) echo '{\"items\":[]}';;\n" +
+		"*' patch '*) echo \"$*\" >> $d/patches;;\n*' namespaces '*) say namespaces;;\n*deployments,statefulsets*) say workloads;;\n*' jobs '*) say jobs;;\n" +
 		"*'--raw '*) say metrics;;\n*' nodes') say nodes;;\n*' storageclasses') say storageclasses;;\n*' csinodes') say csinodes;;\n*' volumeattachments') say volumeattachments;;\n" +
 		"*) echo unknown call >&2; exit 1;;\nesac\n"
 	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700); err != nil {
@@ -140,6 +140,28 @@ func TestTheDisksOfTheNodesCount(t *testing.T) {
 	round(t, 4)
 	if got := letGo(patched()); !slices.Equal(got, []string{"db"}) {
 		t.Errorf("no CSINode: %v", got)
+	}
+}
+
+// Catches: a queued run whose volume isn't counted, so that it is let go on a node that carries no more.
+func TestTheVolumeOfAQueuedRunCounts(t *testing.T) {
+	run := `{"items":[{"kind":"Job","metadata":{"name":"exec-shop-1","namespace":"env0","uid":"u1","resourceVersion":"5","creationTimestamp":"2030-01-01T08:00:00Z"},
+		"spec":{"suspend":true,"template":{"spec":{"volumes":[{"name":"cache","persistentVolumeClaim":{"claimName":"exec-shop-1"}}],
+		"containers":[{"name":"run","resources":{"requests":{"memory":"100Mi"}}}]}}}}]}`
+	for name, c := range map[string]struct {
+		node    diskNode
+		started bool
+		said    string
+	}{
+		"no disk left": {full("a"), false, "exec-shop-1 needs 1, the nodes carry 0 more"},
+		"a disk free":  {diskNode{"a", 10000, 2, 1}, true, ""},
+	} {
+		_, patched := diskCluster(t, []diskNode{c.node}, map[string]string{"jobs": run})
+		round(t, 4)
+		got := strings.Join(patched(), "\n")
+		if strings.Contains(got, `"suspend":false`) != c.started || !strings.Contains(got, c.said) {
+			t.Errorf("%s: %q", name, got)
+		}
 	}
 }
 

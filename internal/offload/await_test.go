@@ -255,7 +255,7 @@ func TestAFailedPrepareKeepsItsReason(t *testing.T) {
 	})
 	_, err := start(t, context.Background(), aStart("shop"), &heard{})
 	c.Before(nil)
-	want := "the program of Ploceus couldn't be put into the pod: out of memory"
+	want := "the pod couldn't be prepared: out of memory"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("%v, want %q", err, want)
 	}

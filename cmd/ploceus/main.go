@@ -258,6 +258,9 @@ func dispatch(args []string, out io.Writer) error {
 	fs.StringVar(&folders.Work, "work", folders.Work, "")
 	fs.StringVar(&folders.Out, "out", folders.Out, "")
 	tools := fs.String("tools", offload.ToolsDir, "")
+	volume := fs.String("volume", "", "")
+	var keep []string
+	fs.Func("keep", "", func(s string) error { keep = append(keep, s); return nil })
 	dir := fs.String("dir", "", "")
 	timeout := fs.Duration("timeout", 0, "")
 	image := fs.String("image", "", "")
@@ -340,7 +343,7 @@ func dispatch(args []string, out io.Writer) error {
 	}
 	// The pod of a run, in an image that Ploceus doesn't know: before any config.
 	if len(pos) > 0 && pos[0] == "offload" {
-		return offloadInPod(out, folders, *tools, pos[1:], offload.Command{Args: command, Reports: reports, Dir: *dir, Timeout: *timeout}, *from)
+		return offloadInPod(out, folders, *tools, *volume, keep, pos[1:], offload.Command{Args: command, Reports: reports, Dir: *dir, Timeout: *timeout}, *from)
 	}
 	if len(pos) > 0 && pos[0] == "version" { // a broken config doesn't stop it
 		return printVersion(out)
@@ -566,7 +569,7 @@ func dispatch(args []string, out io.Writer) error {
 
 // offloadInPod is what runs in the containers of the pod of a run, and what
 // kubectl exec asks in "io".
-func offloadInPod(out io.Writer, folders offload.Folders, tools string, pos []string, command offload.Command, from int64) error {
+func offloadInPod(out io.Writer, folders offload.Folders, tools, volume string, keep, pos []string, command offload.Command, from int64) error {
 	verb := strings.Join(pos, " ")
 	switch verb {
 	case "run":
@@ -585,7 +588,13 @@ func offloadInPod(out io.Writer, folders offload.Folders, tools string, pos []st
 		}
 		return err
 	case "prepare":
-		return offload.Prepare(tools)
+		if volume == "" && len(keep) > 0 {
+			return errors.New("offload prepare --keep needs --volume")
+		}
+		if err := offload.Prepare(tools); err != nil || volume == "" {
+			return err
+		}
+		return offload.PrepareVolume(volume, keep)
 	case "io":
 		return folders.Hold()
 	case "missing", "receive", "start":

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
 )
@@ -21,11 +22,12 @@ type deletion struct {
 }
 
 // decide says what stops the run with this id, and what to tell who asked; without a deletion nothing is to be done.
-// jobs are those with the label kube.RunLabel, pods those of the environment ns.
+// jobs are those with the label kube.RunLabel, pods those of the environment ns. Of a Job that is over while its command
+// still runs, Kubernetes takes the pod itself.
 //
 // A run that never got a pod loses its Job. One with a pod loses that alone, so the Job stays as failed and the run in
 // the list. With held, a run whose command ended loses the pod that only holds its log.
-func decide(ns, run string, held bool, jobs []Job, pods []kube.Pod) (*deletion, string, error) {
+func decide(ns, run string, held bool, jobs []Job, pods []kube.Pod, now time.Time) (*deletion, string, error) {
 	found := withID(jobs, run)
 	switch {
 	case len(found) == 0:
@@ -36,7 +38,11 @@ func decide(ns, run string, held bool, jobs []Job, pods []kube.Pod) (*deletion, 
 	j := found[0]
 	p := newest(j.Metadata.UID, pods)
 	// The command can have ended long before the Job: its pod still holds the log and the results.
-	if state, _, _, _ := stand(j, p); j.Over() || over(state) && !held {
+	state, _, _, _ := stand(j, p, now)
+	switch {
+	case j.Over() && state == Running:
+		return nil, "run " + run + " is being stopped already", nil
+	case j.Over() || over(state) && !held:
 		return nil, "run " + run + " has ended already", nil
 	}
 	suspended := j.Spec.Suspend != nil && *j.Spec.Suspend
@@ -69,7 +75,7 @@ func stop(k kube.Cluster, run string, held bool) (string, error) {
 		if err := k.Get(&pods, "pods"); err != nil {
 			return "", err
 		}
-		d, said, err := decide(k.NS, run, held, jobs.Items, pods.Items)
+		d, said, err := decide(k.NS, run, held, jobs.Items, pods.Items, time.Now())
 		if err != nil || d == nil {
 			return said, err
 		}

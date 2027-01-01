@@ -73,7 +73,7 @@ The waker notes on every workload, in the annotation `ploceus.dev/wakes`, how lo
 A driver of storage can name how many volumes a node carries. A pod whose volume finds no place waits for ever, so the waker counts that too:
 
 - A node carries the limit of its `CSINode` for the driver of the storage class of the environments, less the volumes of that driver that are attached to it. A node without a `CSINode`, or whose `CSINode` names no limit for that driver, counts by memory alone.
-- A pod brings one volume for each claim template of its StatefulSet and each ephemeral volume of its pod template. A claim that the pod template names is shared by the replicas, and counts once on each node. A run brings none.
+- A pod brings one volume for each claim template of its StatefulSet and each ephemeral volume of its pod template. A claim that the pod template names is shared by the replicas, and counts once on each node. A run brings one, the volume of its repository.
 - When the pods would have no place even with every disk free, such as one pod with more volumes than any node carries, the workload goes by memory alone, and Kubernetes says why its pods wait.
 - It counts whether there is room now, so a workload waits for a disk like it waits for memory, in the same line, and asks for [another node](#a-full-cluster) by its memory. What fits no node goes by memory alone.
 - A volume stays attached for up to a minute after its workload fell asleep. One of a start can count twice, attached and reserved, until the start ends, at most ten minutes. Others wait a little longer.
@@ -324,7 +324,7 @@ A clean-up is the label `ploceus.dev/closed` with a value that the server writes
 | 1 | the label `cleaning`, with when and by whom. From here the API server refuses whatever is made there |
 | 2 | the server checks that it does, and notes the account `default`, the repositories that ran and the chart of the infra. The activity record is made anew |
 | 3 | its Jobs in `ploceus-builds`, then workloads, leaving what they own, then pods, then ExternalSecrets, PushSecrets, bindings and accounts. Each object by its UID |
-| 4 | nothing is left: the records are deleted and made anew, and the label says `settling` |
+| 4 | nothing is left: the records are deleted and made anew, and the label says `settling`. The volumes of runs, which `ploceus-repos` owns, go with it |
 | 5 | 15 seconds later, as the API server keeps a token for 10, everything is read once more: `clean`, or `cleaning` again |
 | 6 | opening reads it all once more, makes the environment from its template while it is still closed, and takes the label off last |
 | 7 | of a Redeploy: a Job for each noted repository, one after the other |

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/kubetest"
+	"github.com/vbrhino/ploceus/internal/offload"
 )
 
 // Catches: a question of kubectl exec that isn't wired to its answer, a flag
@@ -77,6 +79,17 @@ func TestARunThroughTheHiddenCommands(t *testing.T) {
 	ploceus("", 0, "prepare", "--tools", tools)
 	if _, err := os.Stat(filepath.Join(tools, "ploceus")); err != nil {
 		t.Error("prepare:", err)
+	}
+	if made, err := os.ReadDir(tools); err != nil || len(made) != 1 {
+		t.Error("prepare made", made, err)
+	}
+	volume := t.TempDir()
+	ploceus("", 1, "prepare", "--tools", tools, "--volume", volume, "--keep=..")
+	ploceus("", 0, "prepare", "--tools", tools, "--volume", volume, "--keep=go", "--keep", "npm")
+	for _, name := range []string{"chunks", "paths/go", "paths/npm"} {
+		if _, err := os.Stat(filepath.Join(volume, name)); err != nil {
+			t.Error("prepare:", err)
+		}
 	}
 	ploceus("", 3, "end")
 	ploceus("", 3, "reports", "--from", "0")
@@ -324,4 +337,16 @@ func TestACommandAfterTerm(*testing.T) {
 	}
 	fmt.Println("after")
 	os.Exit(0)
+}
+
+// Catches: names of caches that are taken without a volume and then ignored.
+func TestKeepWantsAVolume(t *testing.T) {
+	tools := t.TempDir()
+	err := offloadInPod(io.Discard, offload.InPod, tools, "", []string{"go"}, []string{"prepare"}, offload.Command{}, 0)
+	if err == nil || !strings.Contains(err.Error(), "--volume") {
+		t.Error(err)
+	}
+	if made, _ := filepath.Glob(filepath.Join(tools, "*")); len(made) > 0 {
+		t.Error("made", made)
+	}
 }

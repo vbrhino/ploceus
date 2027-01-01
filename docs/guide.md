@@ -311,6 +311,7 @@ What this section says comes from the documentation of Azure and from reading th
 - Network policies aren't on by themselves: choose them when the cluster is made, with the Cilium data plane (`--network-dataplane cilium`, `--network-plugin azure --network-plugin-mode overlay`).
 - With Cilium an address range in a policy never counts a pod or a node. The policies of Ploceus let out to pods by a selector, which goes on working. What runs on the network of a node isn't reached from an environment there.
 - A node carries few disks: 4 for a D2s_v5, 8 for a D4s_v5. The [queue](#with-a-node-autoscaler) counts them: every volume of an environment is a disk.
+- The volume of the [runs](#run-a-build-in-the-cluster) of a repository is such a disk. It hangs on one node at a time, and a disk of one zone holds the pod of the run in that zone. Attaching it makes a run take longer to start.
 - LocalDNS gives pods a name server on the node, `169.254.10.11`. Whether it is on: the `nameserver` in `/etc/resolv.conf` of a pod starts with `169.254`. Then [set `network.dns`](#install-with-the-chart).
 - Azure has a lock of its own for the address where it answers machines, in preview (`--enable-imds-restriction`). It comes on top of the policy of Ploceus, and some add-ons don't go with it.
 
@@ -741,9 +742,11 @@ With `--json`, of `exec` and `exec follow`, all of `--quiet` holds and stdout ha
 
 Of the runs of an environment the folders of five stay: a new run or a follow removes the older ones, except one that another `ploceus exec` or `exec follow` still writes in, and one that holds something else than `log` and `reports`. A folder of `--out` is yours and is never removed.
 
-**The run.** Each environment has one run at a time per repository, and at most three in all. It has 1 hour unless `--timeout` or `exec.timeout` says otherwise, up to 6 hours. `--memory` (4Gi by default) is both its request and its limit, and `--cpu` (2 by default) is its CPU limit, requested as 100m or less. The Job is made suspended and waits in the queue of the waker like every workload. `exec` does not wake a sleeping environment: the command runs, but its services don't answer. `--wake` wakes the environment first and waits for it. The command gets the variables that the settings name under `environments.variables`.
+**The run.** Each environment has one run at a time per repository, and at most three in all. A run that was stopped counts until its command has ended. It has 1 hour unless `--timeout` or `exec.timeout` says otherwise, up to 6 hours. `--memory` (4Gi by default) is both its request and its limit, and `--cpu` (2 by default) is its CPU limit, requested as 100m or less. The Job is made suspended and waits in the queue of the waker like every workload. `exec` does not wake a sleeping environment: the command runs, but its services don't answer. `--wake` wakes the environment first and waits for it. The command gets the variables that the settings name under `environments.variables`.
 
-**What isn't there.** Ploceus gives the pod no Docker daemon or socket, so Docker and Testcontainers aren't there; use the services of the environment. `.git` is not sent. The work folder is empty for every run, and nothing is kept in the cluster between two runs.
+**What isn't there.** Ploceus gives the pod no Docker daemon or socket, so Docker and Testcontainers aren't there; use the services of the environment. `.git` is not sent. The work folder is empty for every run: nothing that the command writes stays for the next one.
+
+**What is kept.** What was sent stays on a volume of the repository in that environment, `exec-<repository>-<n>` of 10Gi, so that the next run sends only what the volume lacks. It holds your source, also what isn't committed. A part that no run asked for in 7 days goes at the next run. The command reads it and can't change it. The volume goes with a [clean-up](#redeploy) of the environment and with the environment; sleep, a deploy and `destroy` leave it. It counts among the 20 volumes of an environment and in the size of its volumes on the [page Cluster](#what-uses-the-cluster), and it isn't listed with the workloads. Without room for it, or with no volume left, the start says what to do; when it is full, send less or clean up the environment. A cluster with an older Ploceus keeps nothing, and `exec` says so.
 
 **Where it shows.** `ploceus status -n <ns>` lists runs under `Runs`, newest first, with all that go on and at most five that ended: id, state and exit code or why it waits, time, command and who started it. The page lists runs under `Runs` in their environment too, with the command, its duration and its state. A run opens with its log, which follows it while it goes on and is read once more after it ends, with its id, repository, who started it (not checked), start, time taken, and why it waits. Whoever may change the environment can stop a run that waits or runs, also in a closed environment; the page asks first and says that what the run wrote stays in the log as long as its pod is there. The page starts no run. `ploceus restart` refuses a run with `a run can't be restarted`. `kubectl -n <ns> get jobs -l ploceus.dev/run` names the Jobs of the runs; `ploceus logs -n <ns> <id>` shows the log of the command of a run, not the containers of Ploceus, while its pod is there.
 
@@ -1714,6 +1717,7 @@ Not deployed again, with the reason in the window: a working copy (deploy it fro
 | every ExternalSecret and PushSecret | Services, Ingresses, network policies, ConfigMaps and Secrets of yours |
 | every binding but that of the server, every ServiceAccount, and with them every key and token of before | the environment, whom it is shared with, and whether it is persistent |
 | the records of what was deployed, the times of wakes and the history of the infra | the chart and version of the infra |
+| the volumes of [runs](#run-a-build-in-the-cluster) | |
 
 **What stays can have been changed by whoever had rights there.** If you don't trust the Services, network policies, ConfigMaps or Secrets, make a new environment instead.
 
@@ -1743,7 +1747,7 @@ The question first names the Deployments, StatefulSets and Jobs that run there, 
 2. It gets the person, the team and the owner's name of the new one, and is shared with nobody.
 3. Once it is clean, the new owner or an admin of the team chooses "Open" and deploys again. Nothing is deployed for them: what was noted to deploy again is forgotten.
 
-- **Volumes stay with what is in them, and the new owner can read that.** So do Services, network policies, ConfigMaps and Secrets.
+- **Volumes stay with what is in them, and the new owner can read that.** So do Services, network policies, ConfigMaps and Secrets. The volumes of [runs](#run-a-build-in-the-cluster) go.
 - An announced deletion is off and the idle time starts again, also when it was clean already.
 - Whether it is persistent, whether it sleeps and times of its own stay as they are.
 - A team at [its limit](#the-number-of-environments) is given none from another team; to somebody else within its team it can be given. Refused, nothing is closed.

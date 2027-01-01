@@ -36,8 +36,9 @@ const (
 	longestCommand = 100 << 10 // it stands in the Job, which has a limit
 	runsPerRepo    = 1
 	runsPerEnv     = 3
-	// runsVersion is what the chart writes for a cluster whose Ploceus can bring reports back.
-	runsVersion = "2"
+	volumeVersion  = 3 // of runsVersion, from which a run keeps its chunks on a volume
+	// runsVersion is what the chart writes for a cluster whose Ploceus can bring reports back and keep a volume.
+	runsVersion = "3"
 )
 
 var errTooOld = errors.New("this cluster can't run builds and tests yet: upgrade Ploceus there")
@@ -139,7 +140,7 @@ func Start(ctx context.Context, k kube.Cluster, s Settings, say func(string)) (_
 		}
 		last = line
 	}
-	image, err := imageOfRuns(k, len(s.Reports) > 0)
+	image, version, err := imageOfRuns(k, len(s.Reports) > 0)
 	if err != nil {
 		return Started{}, err
 	}
@@ -151,7 +152,10 @@ func Start(ctx context.Context, k kube.Cluster, s Settings, say func(string)) (_
 	} else if err != nil {
 		return Started{}, clean{err}
 	}
-	run, held, err := makeRun(ctx, k, s, image)
+	if version < volumeVersion {
+		once("this cluster keeps nothing between two runs yet: upgrade Ploceus there")
+	}
+	run, held, old, err := makeRun(ctx, k, s, image, version >= volumeVersion)
 	if err != nil {
 		return Started{}, err
 	}
@@ -161,6 +165,7 @@ func Start(ctx context.Context, k kube.Cluster, s Settings, say func(string)) (_
 	if err := releaseHeld(k, held, once); err != nil {
 		return Started{}, discard(k, run, err)
 	}
+	dropClaims(k, old, once)
 	run.Pod, err = await(ctx, k, run, shortRepo(s.Repo), once)
 	if err != nil {
 		return Started{}, discard(k, run, err)
@@ -168,15 +173,16 @@ func Start(ctx context.Context, k kube.Cluster, s Settings, say func(string)) (_
 	return run, nil
 }
 
-// imageOfRuns is the image of Ploceus, of a cluster that can run these and, with reports, bring them back.
-func imageOfRuns(k kube.Cluster, reports bool) (string, error) {
+// imageOfRuns is the image of Ploceus, of a cluster that can run these and, with reports, bring them back, and what that
+// cluster can do.
+func imageOfRuns(k kube.Cluster, reports bool) (string, int, error) {
 	var cm struct{ Data map[string]string }
 	err := k.In(kube.SharedNS).Get(&cm, "configmap", kube.RelayState)
 	switch {
 	case err != nil && !strings.Contains(err.Error(), "(NotFound)"):
-		return "", fmt.Errorf("the image of Ploceus: %w", clean{err})
+		return "", 0, fmt.Errorf("the image of Ploceus: %w", clean{err})
 	case cm.Data["image"] == "":
-		return "", errTooOld
+		return "", 0, errTooOld
 	}
 	version, err := strconv.Atoi(cm.Data["runs"])
 	if err != nil {
@@ -184,36 +190,45 @@ func imageOfRuns(k kube.Cluster, reports bool) (string, error) {
 	}
 	if reports {
 		if version < 2 {
-			return "", errReportsTooOld
+			return "", 0, errReportsTooOld
 		}
 	} else if version < 1 {
-		return "", errTooOld
+		return "", 0, errTooOld
 	}
-	return cm.Data["image"], nil
+	return cm.Data["image"], version, nil
 }
 
 // makeRun makes the Job when the environment has room for it, and returns the ended runs of the repository that room
-// found to release later. Two that start at once take the same name, so one of them is refused and reads again.
-func makeRun(ctx context.Context, k kube.Cluster, s Settings, image string) (Started, []runs.Run, error) {
+// found to release later. With keep, the Job has the volume of the repository, which is chosen only when there is room,
+// and the other usable claims of the repository are returned too. Two that start at once take the same name, so one of
+// them is refused and reads again.
+func makeRun(ctx context.Context, k kube.Cluster, s Settings, image string, keep bool) (Started, []runs.Run, []claim, error) {
 	short := shortRepo(s.Repo)
 	var failed error
+	var volume string
+	var old []claim
 	for range 5 {
 		n, held, err := room(k, s.Repo, short)
 		if err != nil {
-			return Started{}, nil, err
+			return Started{}, nil, nil, err
+		}
+		if keep && volume == "" {
+			if volume, old, err = claimOf(k, short); err != nil {
+				return Started{}, nil, nil, err
+			}
 		}
 		nonce := make([]byte, 8)
 		if _, err := rand.Read(nonce); err != nil {
-			return Started{}, nil, err
+			return Started{}, nil, nil, err
 		}
 		start := hex.EncodeToString(nonce)
 		name := jobName(short, n)
-		raw, err := json.Marshal(jobOf(s, name, short, image, start))
+		raw, err := json.Marshal(jobOf(s, name, short, image, volume, start))
 		if err != nil {
-			return Started{}, nil, err
+			return Started{}, nil, nil, err
 		}
 		if err := ctx.Err(); err != nil {
-			return Started{}, nil, err
+			return Started{}, nil, nil, err
 		}
 		var made struct{ Metadata struct{ UID string } }
 		// Not ended with ctx: a Job can have been made while its answer never came.
@@ -224,7 +239,7 @@ func makeRun(ctx context.Context, k kube.Cluster, s Settings, image string) (Sta
 			err = json.Unmarshal([]byte(out), &made)
 		}
 		if err == nil && made.Metadata.UID != "" {
-			return Started{Job: name, UID: made.Metadata.UID, ID: runs.ID(made.Metadata.UID)}, held, nil
+			return Started{Job: name, UID: made.Metadata.UID, ID: runs.ID(made.Metadata.UID)}, held, old, nil
 		}
 		if err == nil {
 			err = errors.New("the answer names no Job")
@@ -232,13 +247,13 @@ func makeRun(ctx context.Context, k kube.Cluster, s Settings, image string) (Sta
 		taken := strings.Contains(err.Error(), "(AlreadyExists)")
 		failed = fmt.Errorf("the run couldn't be made: %w", clean{err})
 		if err := discardOwn(create, name, start, failed); err != nil {
-			return Started{}, nil, err
+			return Started{}, nil, nil, err
 		}
 		if !taken {
-			return Started{}, nil, failed
+			return Started{}, nil, nil, failed
 		}
 	}
-	return Started{}, nil, failed
+	return Started{}, nil, nil, failed
 }
 
 // releaseHeld stops the ended runs that room found, after the new Job has passed the second count, so that a start
@@ -296,7 +311,7 @@ func countAgain(k kube.Cluster, repo string, run Started) error {
 		return fmt.Errorf("the runs couldn't be counted again: %w", clean{err})
 	}
 	jobs = slices.DeleteFunc(jobs, func(j runs.Job) bool { return j.Metadata.UID == run.UID })
-	unfinished, _ := runs.Open(jobs, pods)
+	unfinished, _ := runs.Open(jobs, pods, time.Now())
 	return refusal(k.NS, repo, unfinished)
 }
 
@@ -339,7 +354,7 @@ func room(k kube.Cluster, repo, short string) (int, []runs.Run, error) {
 	if err != nil {
 		return 0, nil, clean{err}
 	}
-	unfinished, held := runs.Open(jobs, pods)
+	unfinished, held := runs.Open(jobs, pods, time.Now())
 	if err := refusal(k.NS, repo, unfinished); err != nil {
 		return 0, nil, err
 	}

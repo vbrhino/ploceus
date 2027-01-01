@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -29,7 +30,8 @@ func aCluster(t *testing.T) *kubetest.Cluster {
 	t.Cleanup(func() { startLook, unplacedLimit, pullLimit, unreadLimit = was[0], was[1], was[2], was[3] })
 	c := kubetest.Fake(t)
 	c.Environment(envNS, time.Hour, map[string]string{"last": kube.Now()})
-	c.Put(kube.SharedNS, kube.RelayState, map[string]string{"image": "ploceus:1", "runs": "1"})
+	c.Put(kube.SharedNS, kube.RelayState, map[string]string{"image": "ploceus:1", "runs": "3"})
+	c.Put(envNS, kube.ReposState, nil)
 	return c
 }
 
@@ -224,7 +226,7 @@ func TestARunThatCantStartSaysWhyAndLeavesNothing(t *testing.T) {
 		}, want: []string{"can't be pulled: ErrImagePull: manifest unknown"}},
 		{name: "prepare", act: func(t *testing.T, c *kubetest.Cluster, job, _ string, _ int) {
 			released(t, c, job, status{"phase": "Pending", "initContainerStatuses": []status{stopped("prepare", "Error", 1, "read-only file system")}})
-		}, want: []string{"couldn't be put into the pod: exit code 1: read-only file system"}},
+		}, want: []string{"couldn't be prepared: exit code 1: read-only file system"}},
 		{name: "memory", act: func(t *testing.T, c *kubetest.Cluster, job, _ string, _ int) {
 			released(t, c, job, containers(stopped("run", "OOMKilled", 137, ""), running("io")))
 		}, want: []string{"the command couldn't start: out of memory"}},
@@ -381,7 +383,7 @@ func TestReadsThatFail(t *testing.T) {
 func TestWhatCantBeTakenAwayIsNamed(t *testing.T) {
 	c := aCluster(t)
 	c.After(func(args string) string {
-		if strings.Contains(args, "create -f -") {
+		if strings.Contains(args, "create -f - -o json") {
 			return "error: unexpected EOF"
 		}
 		return ""
@@ -425,7 +427,7 @@ func TestTwoStartsAtOnceMakeOneRun(t *testing.T) {
 	creates := 0
 	stuck := false
 	c.Before(func(args string) string {
-		if strings.Contains(args, "create -f -") {
+		if strings.Contains(args, "create -f - -o json") {
 			mu.Lock()
 			creates++
 			first := creates <= 2
@@ -501,6 +503,82 @@ func aRun(t *testing.T, c *kubetest.Cluster, name, repo, state string) {
 	}
 }
 
+// dying has Kubernetes give up on the Job of a run while its command goes on in a pod that is being deleted, and gives
+// the id of the run.
+func dying(t *testing.T, c *kubetest.Cluster, job string) (id string) {
+	t.Helper()
+	all := jobs(t)
+	for _, j := range all {
+		if meta(j)["name"] == job {
+			j["status"] = status{"conditions": []status{{"type": "Failed", "status": "True"}}}
+			id = runs.ID(meta(j)["uid"].(string))
+		}
+	}
+	c.Jobs(envNS, all...)
+	c.Pod(envNS, job, func(pod map[string]any) {
+		meta(pod)["deletionTimestamp"] = time.Now().UTC().Add(30 * time.Second).Format(time.RFC3339)
+		pod["status"] = containers(running("run"), running("io"))
+	})
+	return id
+}
+
+// Catches: a start beside a command that still goes on as its Job is over already, at the first count and at the second.
+func TestAStartIsRefusedWhileTheCommandOfAJobThatIsOverRuns(t *testing.T) {
+	for _, between := range []bool{false, true} {
+		t.Run(fmt.Sprintf("between the counts %t", between), func(t *testing.T) {
+			c := aCluster(t)
+			old := jobName(shortRepo("shop"), 7)
+			aRun(t, c, old, "shop", "running")
+			var id string
+			since := len(c.Calls())
+			if between {
+				// Over with its command ended, so the first count finds room.
+				aRunEnds(t, c, old)
+				added := false
+				c.After(func(args string) string {
+					if strings.Contains(args, "create -f - -o json") && !added {
+						added = true
+						id = dying(t, c, old)
+					}
+					return ""
+				})
+			} else {
+				id = dying(t, c, old)
+			}
+			getsReady(t, c)
+			_, err := start(t, context.Background(), aStart("shop"), &heard{})
+			c.Before(nil)
+			c.After(nil)
+			if err == nil || !strings.Contains(err.Error(), "shop has a run already: "+id+", started by bob") {
+				t.Fatal(err)
+			}
+			want := 0
+			if between {
+				want = 1
+			}
+			if n := made(c, since); n != want {
+				t.Error("made", n, "Jobs")
+			}
+			if name, _ := onlyJob(t); name != old {
+				t.Error("left", name)
+			}
+		})
+	}
+}
+
+// aRunEnds makes the run of this Job over, its command ended and its pod still there.
+func aRunEnds(t *testing.T, c *kubetest.Cluster, job string) {
+	t.Helper()
+	all := jobs(t)
+	for _, j := range all {
+		if meta(j)["name"] == job {
+			j["status"] = status{"succeeded": 1}
+		}
+	}
+	c.Jobs(envNS, all...)
+	podIs(c, job, containers(stopped("run", "Completed", 0, ""), running("io")))
+}
+
 func pods(t *testing.T) (names []string) {
 	t.Helper()
 	var l struct{ Items []kube.Pod }
@@ -516,7 +594,7 @@ func pods(t *testing.T) (names []string) {
 func made(c *kubetest.Cluster, since int) int {
 	n := 0
 	for _, call := range c.Calls()[since:] {
-		if strings.Contains(call, "create -f") {
+		if strings.Contains(call, "create -f - -o json") {
 			n++
 		}
 	}
@@ -590,7 +668,7 @@ func TestAnEndedRunWhoseJobIsBehindDoesNotRefuseTheStart(t *testing.T) {
 	aRun(t, c, old, "shop", "ended")
 	getsReady(t, c)
 	c.After(func(args string) string {
-		if strings.Contains(args, "create -f -") {
+		if strings.Contains(args, "create -f - -o json") {
 			all := jobs(t)
 			for _, j := range all {
 				if meta(j)["name"] == old {
@@ -626,7 +704,7 @@ func TestSecondRefusalKeepsTheLogOfAnEndedRun(t *testing.T) {
 	c.Before(ready)
 	added := false
 	c.After(func(args string) string {
-		if !strings.Contains(args, "create -f -") || added {
+		if !strings.Contains(args, "create -f - -o json") || added {
 			return ""
 		}
 		added = true
@@ -686,7 +764,7 @@ func TestWhenTheSecondCountFailsTheLogStays(t *testing.T) {
 	aRun(t, c, old, "shop", "ended")
 	created := false
 	c.Before(func(args string) string {
-		if strings.Contains(args, "create -f -") {
+		if strings.Contains(args, "create -f - -o json") {
 			created = true
 		}
 		if created && strings.Contains(args, "get -o json jobs -l") {
@@ -870,7 +948,7 @@ func TestGivingWayTakesAwayOnlyItsOwnJob(t *testing.T) {
 	aRun(t, c, "b", "b", "queued")
 	name := jobName(shortRepo("shop"), 1)
 	c.After(func(args string) string {
-		if strings.Contains(args, "create -f -") {
+		if strings.Contains(args, "create -f - -o json") {
 			all := jobs(t)
 			for _, j := range all {
 				if meta(j)["name"] == name {
@@ -910,7 +988,7 @@ func unfinished(t *testing.T) int {
 	if err := env().Get(&pl, "pods"); err != nil {
 		t.Fatal(err)
 	}
-	open, _ := runs.Open(jl.Items, pl.Items)
+	open, _ := runs.Open(jl.Items, pl.Items, time.Now())
 	return len(open)
 }
 
@@ -941,7 +1019,7 @@ func TestTwoStartsAtOnceKeepTheEnvironmentWithinItsRuns(t *testing.T) {
 	}
 	ready := readyHook(t, c)
 	c.Before(func(args string) string {
-		if strings.Contains(args, "create -f -") {
+		if strings.Contains(args, "create -f - -o json") {
 			mu.Lock()
 			preN++
 			n := preN
@@ -954,7 +1032,7 @@ func TestTwoStartsAtOnceKeepTheEnvironmentWithinItsRuns(t *testing.T) {
 		return ready(args)
 	})
 	c.After(func(args string) string {
-		if strings.Contains(args, "create -f -") {
+		if strings.Contains(args, "create -f - -o json") {
 			mu.Lock()
 			postN++
 			n := postN
@@ -1116,7 +1194,7 @@ func TestNothingIsMade(t *testing.T) {
 func TestAnErrorOfTheClusterIsOneLine(t *testing.T) {
 	c := aCluster(t)
 	c.Before(func(args string) string {
-		if strings.Contains(args, "create -f -") {
+		if strings.Contains(args, "create -f - -o json") {
 			return "Error from server (Forbidden): denied:\n\x1b[31mpolicy"
 		}
 		return ""

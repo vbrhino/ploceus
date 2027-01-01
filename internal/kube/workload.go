@@ -197,8 +197,9 @@ type JobStatus struct {
 	Conditions                       []struct{ Type, Status string }
 }
 
-// Over says whether nothing of the Job runs any more. One that never got a pod, as a quota refused it, counts none that
-// failed: only its condition tells. One with a pod still active goes on, whatever the pods before it did.
+// Over says whether the Job is over; the command of a pod that is being deleted can still go on then. A Job that never
+// got a pod, as a quota refused it, counts none that failed: only its condition tells. One with a pod still active goes
+// on, whatever the pods before it did.
 func (s JobStatus) Over() bool {
 	return s.Active == 0 && s.Succeeded+s.Failed > 0 || slices.ContainsFunc(s.Conditions, func(c struct{ Type, Status string }) bool {
 		return (c.Type == "Failed" || c.Type == "Complete") && c.Status == "True"

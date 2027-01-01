@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
 )
@@ -102,7 +103,7 @@ func TestARunStandsAsItsContainerSays(t *testing.T) {
 		for _, p := range c.pods {
 			pods = append(pods, p.at(t))
 		}
-		got := From(jobs, pods)
+		got := From(jobs, pods, time.Now())
 		if len(got) != 1 {
 			t.Fatalf("%s: %+v", name, got)
 		}
@@ -133,7 +134,7 @@ func TestTheListIsNewestFirstAndKeepsFiveRunsThatEnded(t *testing.T) {
 		}
 		jobs = append(jobs, jobOf(t, fmt.Sprintf("run-%02d", i+1), uid, "2030-01-01T"+at+":00Z", "", status))
 	}
-	list := From(jobs, pods)
+	list := From(jobs, pods, time.Now())
 	want := []string{"run-09", "run-08", "run-06", "run-07", "run-05", "run-04", "run-03"}
 	var got []string
 	for _, r := range list {
@@ -154,6 +155,52 @@ func TestTheListIsNewestFirstAndKeepsFiveRunsThatEnded(t *testing.T) {
 
 func ptr(n int) *int { return &n }
 
+// Catches: a run of a Job that is over forgotten while its command goes on, one counted for ever when its machine is
+// gone, one counted without a command that runs, and any of them taken for a run that only holds its log.
+func TestAJobThatIsOverCountsWhileItsCommandRuns(t *testing.T) {
+	const (
+		running = `"containerStatuses":[{"name":"run","state":{"running":{}}}]`
+		ended   = `"containerStatuses":[{"name":"run","state":{"terminated":{"exitCode":0}}},{"name":"io","state":{"running":{}}}]`
+	)
+	grace := time.Date(2030, 1, 1, 10, 0, 30, 0, time.UTC) // the deletionTimestamp of going
+	unreadable := going(running).at(t)
+	unreadable.Metadata.DeletionTimestamp = new(string)
+	*unreadable.Metadata.DeletionTimestamp = "soon"
+	for name, c := range map[string]struct {
+		pods  []kube.Pod
+		after time.Duration // of the end of the grace
+		want  bool
+	}{
+		"being deleted":                   {pods: []kube.Pod{going(running).at(t)}, after: -20 * time.Second, want: true},
+		"not yet being deleted":           {pods: []kube.Pod{owned(running).at(t)}, after: time.Hour, want: true},
+		"4m59s past its grace":            {pods: []kube.Pod{going(running).at(t)}, after: 4*time.Minute + 59*time.Second, want: true},
+		"5m1s past its grace":             {pods: []kube.Pod{going(running).at(t)}, after: 5*time.Minute + time.Second},
+		"a time that can't be read":       {pods: []kube.Pod{unreadable}, after: time.Hour, want: true},
+		"the command ended":               {pods: []kube.Pod{going(ended).at(t)}},
+		"no pod":                          {},
+		"a pod of another Job, same name": {pods: []kube.Pod{podSpec{name: "run-1-x9", uid: "other0000000", status: running}.at(t)}},
+	} {
+		now := grace.Add(c.after)
+		job := jobOf(t, "run-1", jobUID, "2030-01-01T09:00:00Z", "", `"conditions":[{"type":"Failed","status":"True"}]`)
+		unfinished, held := Open([]Job{job}, c.pods, now)
+		if len(held) != 0 || (len(unfinished) == 1) != c.want || c.want && (unfinished[0].ID != "abcd1234" || unfinished[0].State != Running) {
+			t.Errorf("%s: unfinished %+v, held %+v", name, unfinished, held)
+		}
+	}
+}
+
+// Catches: a run that is said to run while its machine is gone, which a new start and "exec stop" have as over.
+func TestARunLongPastItsGraceIsLost(t *testing.T) {
+	grace := time.Date(2030, 1, 1, 10, 0, 30, 0, time.UTC) // the deletionTimestamp of going
+	pods := []kube.Pod{going(`"containerStatuses":[{"name":"run","state":{"running":{}}}]`).at(t)}
+	job := jobOf(t, "run-1", jobUID, "2030-01-01T09:00:00Z", "", `"conditions":[{"type":"Failed","status":"True"}]`)
+	for after, want := range map[time.Duration]string{4 * time.Minute: Running, 6 * time.Minute: Lost} {
+		if got := From([]Job{job}, pods, grace.Add(after)); got[0].State != want {
+			t.Errorf("%s past its grace: %s, want %s", after, got[0].State, want)
+		}
+	}
+}
+
 // Catches: a queued run that doesn't say why it waits, control characters or lines of the message kept, and a message
 // that was left on a run that no longer waits.
 func TestAQueuedRunSaysWhyItWaits(t *testing.T) {
@@ -164,7 +211,7 @@ func TestAQueuedRunSaysWhyItWaits(t *testing.T) {
 	} {
 		j := jobOf(t, "run-1", jobUID, "2030-01-01T09:00:00Z", c.spec, c.status)
 		j.Metadata.Annotations[kube.MessageKey] = "no node \x1b[31mhas\nroom"
-		if got := From([]Job{j}, nil); got[0].Why != c.want {
+		if got := From([]Job{j}, nil, time.Now()); got[0].Why != c.want {
 			t.Errorf("%s: %q", name, got[0].Why)
 		}
 	}

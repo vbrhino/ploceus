@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/checkout"
 	"github.com/vbrhino/ploceus/internal/kube"
@@ -66,7 +67,7 @@ func listRuns(out io.Writer, ns string) error {
 	if err != nil {
 		return err
 	}
-	list := runs.From(jobs, pods)
+	list := runs.From(jobs, pods, time.Now())
 	if len(list) == 0 {
 		_, err = fmt.Fprintf(out, "no runs in %s\n", ns)
 		return err

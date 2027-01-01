@@ -5,6 +5,7 @@ package offload
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -25,9 +26,9 @@ const (
 
 type object = map[string]any
 
-// jobOf is the Job of a run. name is that of the Job, short that of the repository, image that of Ploceus, and start
-// tells this call from another.
-func jobOf(s Settings, name, short, image, start string) object {
+// jobOf is the Job of a run. name is that of the Job, short that of the repository, image that of Ploceus, claim the
+// volume of the repository, empty where the cluster keeps none, and start tells this call from another.
+func jobOf(s Settings, name, short, image, claim, start string) object {
 	labels := map[string]string{kube.RunLabel: short}
 	cpu := cpuAsked
 	if kube.Quantity(s.CPU) < kube.Quantity(cpuAsked) {
@@ -47,21 +48,31 @@ func jobOf(s Settings, name, short, image, start string) object {
 			"securityContext": object{"allowPrivilegeEscalation": false, "runAsUser": ioUser, "runAsNonRoot": true,
 				"readOnlyRootFilesystem": true, "capabilities": object{"drop": []string{"ALL"}}}}
 	}
+	prepare := own("prepare", "prepare", mount("tools", ToolsDir))
+	chunks := chunkVolume(claim)
+	fsGroup := object{"fsGroup": ioUser, "seccompProfile": object{"type": "RuntimeDefault"}}
+	if claim != "" {
+		prepare["args"] = []string{"offload", "prepare", "--volume=" + cacheDir}
+		prepare["volumeMounts"] = []object{mount("tools", ToolsDir), mount("cache", cacheDir)}
+		// Its error is what a person reads: without this there is only an exit code.
+		prepare["terminationMessagePolicy"] = "FallbackToLogsOnError"
+		fsGroup["fsGroupChangePolicy"] = "OnRootMismatch" // or every start walks over all files
+	}
 	run := object{"name": kube.RunContainer, "image": s.Image, "command": []string{program}, "args": command,
 		"resources": object{"requests": object{"memory": s.Memory, "cpu": cpu}, "limits": object{"memory": s.Memory, "cpu": s.CPU}},
 		"envFrom":   []object{{"secretRef": object{"name": "ploceus-variables", "optional": true}}},
 		"securityContext": object{"allowPrivilegeEscalation": false,
 			"capabilities": object{"drop": []string{"NET_RAW"}}},
-		"volumeMounts": []object{readOnly("tools", ToolsDir), readOnly("chunks", InPod.Chunks), readOnly("ctl", InPod.Ctl),
+		"volumeMounts": []object{readOnly("tools", ToolsDir), chunks.mount(true), readOnly("ctl", InPod.Ctl),
 			mount("work", InPod.Work), mount("out", InPod.Out)}}
 	pod := object{
 		"restartPolicy": "Never", "automountServiceAccountToken": false, "enableServiceLinks": false,
 		"terminationGracePeriodSeconds": int((stopGrace + 15*time.Second).Seconds()),
-		"securityContext":               object{"fsGroup": ioUser, "seccompProfile": object{"type": "RuntimeDefault"}},
-		"initContainers":                []object{own("prepare", "prepare", mount("tools", ToolsDir))},
+		"securityContext":               fsGroup,
+		"initContainers":                []object{prepare},
 		// "run" first: "io" counts its idle time from its own start, so the image of "run" is there by then.
-		"containers": []object{run, own("io", "io", mount("chunks", InPod.Chunks), mount("ctl", InPod.Ctl), readOnly("out", InPod.Out))},
-		"volumes": []object{volume("tools", ""), volume("chunks", "1Gi"), volume("ctl", ""), volume("work", "10Gi"),
+		"containers": []object{run, own("io", "io", chunks.mount(false), mount("ctl", InPod.Ctl), readOnly("out", InPod.Out))},
+		"volumes": []object{volume("tools", ""), chunks.volume, volume("ctl", ""), volume("work", "10Gi"),
 			volume("out", "2Gi")},
 	}
 	return object{"apiVersion": "batch/v1", "kind": "Job",
@@ -71,6 +82,33 @@ func jobOf(s Settings, name, short, image, start string) object {
 		"spec": object{"suspend": true, "backoffLimit": 0, "ttlSecondsAfterFinished": int(keepEnded.Seconds()),
 			"activeDeadlineSeconds": int((beside + s.Timeout).Seconds()),
 			"template":              object{"metadata": object{"labels": labels}, "spec": pod}}}
+}
+
+// cacheDir is where "prepare" has the volume of the repository.
+const cacheDir = "/cache"
+
+// chunkStore is where the chunks of the working copy are kept: a folder of the volume of the repository, or else a
+// volume of the pod's own. Nothing else of the volume is seen outside "prepare".
+type chunkStore struct {
+	volume object
+	at     object // what its mounts have beside the path
+}
+
+func chunkVolume(claim string) chunkStore {
+	if claim == "" {
+		return chunkStore{volume: volume("chunks", "1Gi"), at: object{"name": "chunks"}}
+	}
+	return chunkStore{volume: object{"name": "cache", "persistentVolumeClaim": object{"claimName": claim}},
+		at: object{"name": "cache", "subPath": "chunks"}}
+}
+
+func (c chunkStore) mount(readonly bool) object {
+	m := maps.Clone(c.at)
+	m["mountPath"] = InPod.Chunks
+	if readonly {
+		m["readOnly"] = true
+	}
+	return m
 }
 
 // literal keeps Kubernetes from reading "$(NAME)" in a command as a variable.

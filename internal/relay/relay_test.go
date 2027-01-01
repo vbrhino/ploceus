@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -146,7 +147,11 @@ func TestRelaySurvivesATunnelRestart(t *testing.T) {
 }
 
 func TestABrokenTunnelIsNotACompleteAnswer(t *testing.T) {
-	r := newRig(t, func(c *net.TCPConn) { fmt.Fprint(c, "half an ans"); time.Sleep(time.Minute) })
+	r := newRig(t, func(c *net.TCPConn) {
+		fmt.Fprint(c, "half an ans")
+		time.Sleep(time.Minute)
+		runtime.KeepAlive(c) // a connection that nothing uses any more can be closed, which ends the answer
+	})
 	c := r.dial(t)
 	if _, err := io.ReadFull(c, make([]byte, 11)); err != nil {
 		t.Fatal(err)

@@ -81,7 +81,7 @@ func status(out io.Writer, ns string) error {
 		}
 		fmt.Fprintf(out, "%s/%s %d/%d%s\n", w.Kind, w.Metadata.Name, w.Status.ReadyReplicas, w.Replicas(), asleep)
 	}
-	if err := showRuns(out, runs.From(jobs, pods)); err != nil {
+	if err := showRuns(out, runs.From(jobs, pods, time.Now())); err != nil {
 		return err
 	}
 	hosts, err := k.Run(nil, "get", "ingress", "-o", `jsonpath={range .items[*].spec.rules[*]}{.host}{"\n"}{end}`)

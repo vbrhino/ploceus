@@ -388,7 +388,7 @@ func notMade(all []waitedContainer) string {
 
 // ended says why a container that ended before the pod was ready did so.
 func ended(container string, exit int, reason, message string) string {
-	what := map[string]string{"prepare": "the program of Ploceus couldn't be put into the pod", "io": "the part that takes the source ended",
+	what := map[string]string{"prepare": "the pod couldn't be prepared", "io": "the part that takes the source ended",
 		kube.RunContainer: "the command couldn't start"}[container]
 	why := fmt.Sprintf("exit code %d", exit)
 	switch {

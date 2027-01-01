@@ -398,7 +398,7 @@ func TestJSONTellsAJobThatMayBeLeft(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			cluster := jsonRepo(t, offload.End{Why: offload.Ended}, func(args string) string {
-				if c.signal && strings.Contains(args, "create -f -") {
+				if c.signal && strings.Contains(args, "create -f - -o json") {
 					cancel()
 				}
 				if strings.Contains(args, "get -o json job ") {
@@ -407,7 +407,7 @@ func TestJSONTellsAJobThatMayBeLeft(t *testing.T) {
 				return ""
 			})
 			cluster.After(func(args string) string {
-				if strings.Contains(args, "create -f -") {
+				if strings.Contains(args, "create -f - -o json") {
 					return "the answer got lost"
 				}
 				return ""

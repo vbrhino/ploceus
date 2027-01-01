@@ -14,6 +14,7 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | API | `internal/api`: every path of [the API](api.md) and what it does; MCP describes its tools with it. The API and MCP read an environment with `internal/view` |
 | | runs | `internal/runs`: what an environment has of runs, the Jobs with the label `ploceus.dev/run`, how each stands, stopping one, the limits of a run (memory, cpu, timeout) and the check of the patterns of its reports; `internal/view`, `ploceus status` and `ploceus exec list` show them, and the janitor counts one that goes on as use |
 | | the start of a run, with the key of the person: the Job of it, made suspended, and the wait until its pod takes the source | `internal/offload` (`job.go`, `start.go`, `await.go`) |
+| | the volume of a repository in an environment, where its runs keep the chunks of the working copy: a PersistentVolumeClaim owned by the ConfigMap `ploceus-repos`; only one whose owner has the UID of that object is used, and only such a one is deleted | `internal/offload` (`claim.go`) |
 | | sending the working copy to that pod over `kubectl exec`, taken up again where the line broke, and then starting the run; following its log until its end, and waiting until its pod no longer runs the command; finding a run by its id and waiting until its pod holds its log, for `exec follow`; how a run ended, as a code, a line and a state; whether the environment sleeps, and waking it when asked | `internal/offload` (`send.go`, `follow.go`, `outcome.go`) |
 | | unpacking the tar.gz of a run into an empty folder: local regular files only, within the limits of bytes, files, entries and folders made; one name rule shared with packing | `internal/offload` (`unpack.go`) |
 | | connection to the cluster | `internal/laptop` (connect, run, replace), with its helper processes guard and reaper |
@@ -43,13 +44,13 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | the folder of each run on a machine that started or followed it, with its log and reports, which older ones go, what its reports say of failed tests, and writing the object that `--json` gives of a run | `cmd/ploceus/results.go` |
 | | that object, which `cmd/ploceus` writes and the MCP server reads | `internal/offload` (`report.go`) |
 | | fetching the reports of a run after its end and whole log: the archive beside the folder, asked again from the byte that came, checked by size and sha256, and unpacked through `os.Root` into a new folder beside it, which gets its name when it is whole; a failure leaves no folder and no archive | `internal/offload` (`fetch.go`) |
-| | the containers of the pod of a run (`offload prepare`, `offload run`, `offload io` and what `kubectl exec` asks there, including `offload reports --from` in the range of `end.json`), hidden commands that only that pod calls | `internal/offload` (`runner.go`, `io.go`) |
+| | the containers of the pod of a run (`offload prepare`, `offload run`, `offload io` and what `kubectl exec` asks there, including `offload reports --from` in the range of `end.json`), hidden commands that only that pod calls. With `--volume`, which a run with a volume gives, `offload prepare` also makes the folders of a volume that stays, `chunks` and `paths/<name>` of each `--keep`, through `os.Root` and following no link, and removes chunks that nobody asked for in 7 days | `internal/offload` (`runner.go`, `io.go`, `volume.go`) |
 | | job, the containers that build and deploy, and what the server does with their Jobs | `internal/jobs` |
 | | relay, one per replaced service | `internal/relay` (both ends of its protocol) |
 
 `io`, the container of a run that holds its pod, takes `SIGTERM` itself: it ends at once before the run starts, and otherwise when the run is over and `done` is there or it has been over for ten seconds, so what the command writes after TERM still reaches the log.
 
-The start of a run reads `runs` from the ConfigMap `ploceus-relay` as a whole number: 1 runs commands, 2 also brings their reports back. A run without report patterns needs 1, one with patterns needs 2; what isn't a number counts as too old.
+The start of a run reads `runs` from the ConfigMap `ploceus-relay` as a whole number: 1 runs commands, 2 also brings their reports back, 3 also keeps the chunks on a volume of the repository; below 3 they are on a volume of the pod, and the start says so. A run without report patterns needs 1, one with patterns needs 2; what isn't a number counts as too old.
 
 In `internal/deploy`: what is read from a repository (manifest), the infra chart (infra, shared infra), when a deploy is ready, how the last deploy ended, where its time went, and whether a source was built before. Which infra a service waits for: `internal/wake`.
 
@@ -75,7 +76,7 @@ What runs a deploy is behind `Tools`:
 | Files of the repository | any path | through `os.Root`: nothing outside the source |
 | Output | all of it | cut after 5 MiB; lines that name a step go on |
 
-Shared by all of these: `internal/config` (settings), `internal/kube` (calling `kubectl`, what it reads, annotation keys, the state in ConfigMaps), `internal/lease` (the plan of both sides of a replaced service), `internal/stop` (a command was asked to stop). Shared by tests: `internal/kubetest` (a fake `kubectl` that keeps state — namespaces, ConfigMaps, Jobs and their pods, events — and answers `logs`, `exec` and port-forward; and `EndsWithin`, which ends a helper process that lost its test).
+Shared by all of these: `internal/config` (settings), `internal/kube` (calling `kubectl`, what it reads, annotation keys, the state in ConfigMaps), `internal/lease` (the plan of both sides of a replaced service), `internal/stop` (a command was asked to stop). Shared by tests: `internal/kubetest` (a fake `kubectl` that keeps state — namespaces, ConfigMaps, Jobs and their pods, volume claims with what goes with their owner, events — and answers `logs`, `exec` and port-forward; and `EndsWithin`, which ends a helper process that lost its test).
 
 ## Rules
 

@@ -29,11 +29,11 @@ people backup     16 alone
 people teams      38 turn
 server operate    52 turn
 rights rights     20 turn
-rights leaving    13 turn
+rights leaving    14 turn
 server giving     3  turn
 server machine   18  beside
 jobs   jobs       49 turn
-jobs   exec       19 beside
+jobs   exec       23 beside
 jobs   openid      6 alone
 jobs   switching  10 alone
 apps   room        7 alone
@@ -1000,6 +1000,16 @@ exec_() {
   is "the exit code of the command comes back" "$rc" 7
   is "every word of Ploceus is on stderr" \
     "$(grep -cE "^run [0-9a-f]{8} in $ns\$" <<<"$first_err")$(grep -cE '^run [0-9a-f]{8} in ' <<<"$first_out")" 10
+  run_one -- ./build.sh
+  rc=$?
+  is "of an unchanged copy all is there already, on the volume of the repository" \
+    "$rc$(grep -cE '^sends [0-9]+ files, ([0-9]+ [KMi]*B); \1 is there already$' "$err")" 01
+  is "the volume belongs to the record of the repositories, by its UID" \
+    "$(kubectl -n "$ns" get pvc -l ploceus.dev/run -o json | jq -r '[.items[].metadata.ownerReferences[].uid]|join(" ")')" \
+    "$(kubectl -n "$ns" get configmap ploceus-repos -o jsonpath='{.metadata.uid}')"
+  run_one -- sh -c 'touch /chunks/new 2>/dev/null && echo wrote || echo not'
+  rc=$?
+  is "the command can't write in the chunks" "$rc$(cat "$out")" 0not
   (cd "$at" && exec "$pl" exec -n "$ns" --image busybox:1.37 --memory 128Mi --cpu 500m -- \
     sh -c "trap 'echo stopped; exit 0' TERM; echo ready; sleep 600 & wait \$!") > "$out" 2> "$err" &
   bg=$!
@@ -1090,6 +1100,22 @@ exec_() {
     "$rc $(timeout 60 "$P" exec list -n "$ns" | grep -cE "^$id +running ")" "130 1"
   timeout 60 "$P" exec stop "$id" -n "$ns" >/dev/null
   # A repository has one run at a time: nothing runs any more before the next one.
+  for _ in $(seq 90); do
+    [ -z "$(timeout 60 "$P" exec list -n "$ns" | grep -E "^$id +running ")" ] && break
+    sleep 1
+  done
+  # The command takes its time to end after TERM: until then the run counts.
+  (cd "$at" && exec "$pl" exec -n "$ns" --image busybox:1.37 --memory 128Mi --cpu 500m -- \
+    sh -c "trap 'sleep 25; exit 0' TERM; echo ready; sleep 600 & wait \$!") > "$out" 2> "$err" &
+  bg=$!
+  line_in "$out" ready "$bg"
+  id=$(sed -n 's/^run \([0-9a-f]\{8\}\) in .*/\1/p' "$err" | head -n 1)
+  timeout 60 "$P" exec stop "$id" -n "$ns" >/dev/null
+  (cd "$at" && timeout 180 "$pl" exec -n "$ns" --image busybox:1.37 --memory 128Mi --cpu 500m -- echo soon) > "$out.soon" 2> "$err.soon"
+  rc=$?
+  is "a start while the command of a stopped run still has its grace is refused" \
+    "$rc $(grep -cF 'has a run already' "$err.soon")" "125 1"
+  wait "$bg"
   for _ in $(seq 90); do
     [ -z "$(timeout 60 "$P" exec list -n "$ns" | grep -E "^$id +running ")" ] && break
     sleep 1
@@ -2613,6 +2639,16 @@ Y
   refused() { kubectl --kubeconfig "$home/nobody.yaml" --token "$stolen" -n "$cl" get pods 2>&1 | grep -cE '(You must be logged in|provide credentials|Unauthorized)'; }
   reads=$(refused)
   volume=$(kubectl -n "$cl" get pvc data-db-0 -o jsonpath='{.metadata.uid}')
+  # Beside it the volume of the runs of a repository, as a start of a run makes it.
+  kubectl -n "$cl" apply -f - >/dev/null <<Y
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: exec-shop-1
+  labels: {ploceus.dev/run: shop}
+  ownerReferences: [{apiVersion: v1, kind: ConfigMap, name: ploceus-repos, uid: $(kubectl -n "$cl" get configmap ploceus-repos -o jsonpath='{.metadata.uid}')}]
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 10Gi}}}
+Y
   [ "$(post '{"action":"persist"}' "$cl")" = 200 ] || bad "$cl is kept"
   announced "$cl" "$(jq -nr 'now | todate')" "$(jq -nr 'now + 86400 | todate')"
   # running: what runs or would start again, and the accounts and bindings that aren't of before.
@@ -2620,7 +2656,7 @@ Y
   note_of() { kubectl get ns "$cl" -o json | jq -r --arg n "$1" '.metadata.annotations[$n] // ""'; }
   closed_as() { kubectl get ns "$cl" -o jsonpath='{.metadata.labels.ploceus\.dev/closed}'; }
   # What isn't there proves nothing when it is gone.
-  kubectl -n "$cl" get pod/bare pod/held pod/db-0 pvc/data-db-0 cronjob/nightly daemonset/agent deployment/awake statefulset/db serviceaccount/owned rolebinding/owned >/dev/null || bad "all of it is in $cl before the clean-up"
+  kubectl -n "$cl" get pod/bare pod/held pod/db-0 pvc/data-db-0 pvc/exec-shop-1 cronjob/nightly daemonset/agent deployment/awake statefulset/db serviceaccount/owned rolebinding/owned >/dev/null || bad "all of it is in $cl before the clean-up"
   [ "$(post "$sweep" "$cl")" = 200 ] || bad "the clean-up of $cl: $(cat "$T/server-$R.reply")"
   kubectl -n ploceus-system delete pod server-0 >/dev/null; kubectl -n ploceus-system rollout status statefulset/server --timeout=90s >/dev/null
   page_answers
@@ -2636,6 +2672,8 @@ Y
   is "only the binding of the server is left, and a token read from a pod before is refused" \
     "$(kubectl -n "$cl" get rolebindings -o name)|$reads $(refused)" "rolebinding.rbac.authorization.k8s.io/ploceus-server|0 1"
   is "the volume is the same" "$(kubectl -n "$cl" get pvc data-db-0 -o jsonpath='{.metadata.uid}')" "$volume"
+  until_is "the volume of the runs goes with the record that a clean-up makes anew" \
+    "kubectl -n $cl get pvc -o name" persistentvolumeclaim/data-db-0 60
   is "a kept one stays kept, and an announced deletion is off" "$(kubectl get ns "$cl" -o jsonpath='{.metadata.labels.ploceus\.dev/persistent}')|$(delete_at "$cl")" "true|"
   local opened; opened=$(post "$open_it" "$cl")
   sleep 30

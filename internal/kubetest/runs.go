@@ -1,6 +1,6 @@
 package kubetest
 
-// Jobs and the pods they get: what the start of a run needs. Both are kept as they came, as maps, with what
+// Jobs, the pods they get and the volume claims: what the start of a run needs. All are kept as they came, as maps, with what
 // the API server adds around them, so that a test can read and change them the way kubectl shows them.
 
 import (
@@ -172,6 +172,60 @@ func (c *Cluster) Pod(ns, job string, edit func(pod map[string]any)) {
 	}
 }
 
+// Claims are the volume claims of a namespace, as kubectl gives them. One without a UID gets one.
+func (c *Cluster) Claims(ns string, claims ...map[string]any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.claims.clear(ns)
+	for _, claim := range claims {
+		meta := above(claim, "metadata")
+		if meta["uid"] == nil {
+			meta["uid"] = "v" + c.next()
+		}
+		meta["namespace"] = ns
+		c.claims.put(ns, said(claim, "metadata", "name"), claim)
+	}
+}
+
+// dropClaim takes a volume claim away.
+func (c *Cluster) dropClaim(ns, name string, stdin []byte) answer {
+	claim := c.claims.of(ns, name)
+	if claim == nil {
+		return notFound("persistentvolumeclaims", name)
+	}
+	if why := prechecked(stdin, said(claim, "metadata", "uid"), said(claim, "metadata", "resourceVersion")); why != "" {
+		return answer{Err: why}
+	}
+	c.claims.drop(ns, name)
+	return answer{}
+}
+
+// orphans takes the claims that the object of this UID owned, which is gone: the cluster's garbage collection.
+func (c *Cluster) orphans(ns, uid string) {
+	for _, claim := range c.claims.in(ns) {
+		if owned(claim, uid) {
+			c.claims.drop(ns, said(claim, "metadata", "name"))
+		}
+	}
+}
+
+// claimed answers a get of volume claims, by name or as a list.
+func (c *Cluster) claimed(ns string, args []string) answer {
+	if args[0] == "persistentvolumeclaim" {
+		if one := c.claims.of(ns, named(args)); one != nil {
+			return encode(one)
+		}
+		return notFound("persistentvolumeclaims", named(args))
+	}
+	all := []any{}
+	for _, claim := range c.claims.in(ns) {
+		if holds(claim, wanted(args[1:])) {
+			all = append(all, claim)
+		}
+	}
+	return items(all)
+}
+
 // RefusePods makes the fake make no pod for a Job, as a quota does: `active` of the Job stays 0. `why` is what
 // the API server answers when a pod is asked for by hand.
 func (c *Cluster) RefusePods(why string) {
@@ -191,12 +245,12 @@ func (c *Cluster) Log(ns, pod, container, text string) {
 func (c *Cluster) read(ns string, args []string) answer {
 	kinds, sel := args[0], wanted(args[1:])
 	if kinds == "job" || kinds == "pod" {
-		one, kind := c.pods.of(ns, arg(args, 1)), "pods"
+		one, kind := c.pods.of(ns, named(args)), "pods"
 		if kinds == "job" {
-			one, kind = c.jobs.of(ns, arg(args, 1)), "jobs.batch"
+			one, kind = c.jobs.of(ns, named(args)), "jobs.batch"
 		}
 		if one == nil {
-			return notFound(kind, arg(args, 1))
+			return notFound(kind, named(args))
 		}
 		return encode(one)
 	}
@@ -230,10 +284,10 @@ func (c *Cluster) listed(ns, kinds, sel string) (all []any) {
 	return all
 }
 
-// arg is the n-th word of a call, empty when there are fewer.
-func arg(args []string, n int) string {
-	if n < len(args) {
-		return args[n]
+// named is the name in a get of one object, empty when it gives none.
+func named(args []string) string {
+	if len(args) > 1 {
+		return args[1]
 	}
 	return ""
 }
@@ -273,6 +327,12 @@ func (c *Cluster) make(ns string, apply bool, stdin []byte, back bool) answer {
 			return answer{Err: c.refused}
 		}
 		return c.stamp(ns, apply, o, c.pods, "pods", "p")
+	case "PersistentVolumeClaim":
+		a := c.stamp(ns, apply, o, c.claims, "persistentvolumeclaims", "v")
+		if a.Err == "" && back {
+			return encode(o)
+		}
+		return a
 	}
 	return answer{}
 }

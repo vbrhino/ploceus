@@ -76,6 +76,7 @@ type Cluster struct {
 	records    map[string]*Object // by "<namespace>/<name>"
 	workloads  string
 	jobs, pods shelf             // Jobs and their pods, by namespace and name
+	claims     shelf             // volume claims, by namespace and name
 	logs       map[string]string // by "<namespace>/<pod>/<container>"
 	refused    string            // why pods are refused, as with a quota
 	handler    func(e Exec) int  // what kubectl exec asks of a pod
@@ -89,7 +90,7 @@ type Cluster struct {
 func Fake(t *testing.T) *Cluster {
 	t.Helper()
 	c := &Cluster{namespaces: map[string]*Object{}, records: map[string]*Object{},
-		jobs: shelf{}, pods: shelf{}, events: map[string][]any{}, logs: map[string]string{}, conns: map[net.Conn]struct{}{}}
+		jobs: shelf{}, pods: shelf{}, claims: shelf{}, events: map[string][]any{}, logs: map[string]string{}, conns: map[net.Conn]struct{}{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in call
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -320,6 +321,8 @@ func (c *Cluster) get(ns string, args []string) answer {
 	switch args[0] {
 	case "job", "jobs", "pod", "pods", "jobs,pods":
 		return c.read(ns, args)
+	case "persistentvolumeclaim", "persistentvolumeclaims":
+		return c.claimed(ns, args)
 	case "events":
 		return items(slices.Concat([]any{}, c.events[ns]))
 	case "namespaces":
@@ -432,10 +435,12 @@ func (c *Cluster) delete(path string, stdin []byte) answer {
 		return c.dropJob(ns, name, stdin)
 	case "pods":
 		return c.dropPod(ns, name, stdin)
+	case "persistentvolumeclaims":
+		return c.dropClaim(ns, name, stdin)
 	case "namespaces":
 		return c.dropNamespace(ns, stdin)
 	case "configmaps":
-		return c.dropRecord(ns+"/"+name, name, stdin)
+		return c.dropRecord(ns, name, stdin)
 	}
 	return notFound(kind, name)
 }
@@ -453,11 +458,13 @@ func (c *Cluster) dropNamespace(ns string, stdin []byte) answer {
 	maps.DeleteFunc(c.records, func(k string, _ *Object) bool { return strings.HasPrefix(k, ns+"/") })
 	c.jobs.clear(ns)
 	c.pods.clear(ns)
+	c.claims.clear(ns)
 	return answer{}
 }
 
-// dropRecord takes a ConfigMap away.
-func (c *Cluster) dropRecord(key, name string, stdin []byte) answer {
+// dropRecord takes a ConfigMap away, and what it owned.
+func (c *Cluster) dropRecord(ns, name string, stdin []byte) answer {
+	key := ns + "/" + name
 	o := c.records[key]
 	if o == nil {
 		return notFound("configmaps", name)
@@ -466,6 +473,7 @@ func (c *Cluster) dropRecord(key, name string, stdin []byte) answer {
 		return answer{Err: why}
 	}
 	delete(c.records, key)
+	c.orphans(ns, o.UID)
 	return answer{}
 }
 

@@ -1462,7 +1462,7 @@ func TestExecNamesAJobThatMayGoOnFromALostCreate(t *testing.T) {
 	defer cancel()
 	pod := newExecPod(t, "", &offload.End{Why: offload.Ended, Exit: 0})
 	c := execCluster(t, pod, "", func(args string) string {
-		if strings.Contains(args, "create -f -") {
+		if strings.Contains(args, "create -f - -o json") {
 			cancel()
 		}
 		if strings.Contains(args, "get -o json job ") {
@@ -1471,7 +1471,7 @@ func TestExecNamesAJobThatMayGoOnFromALostCreate(t *testing.T) {
 		return ""
 	})
 	c.After(func(args string) string {
-		if strings.Contains(args, "create -f -") {
+		if strings.Contains(args, "create -f - -o json") {
 			return "the answer got lost"
 		}
 		return ""

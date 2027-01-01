@@ -433,3 +433,74 @@ func TestWhatAStartReadsBack(t *testing.T) {
 		t.Error(all, err)
 	}
 }
+
+func aClaim(name, owner string) map[string]any {
+	return map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": map[string]any{"name": name,
+		"labels":          map[string]any{kube.RunLabel: "shop"},
+		"ownerReferences": []any{map[string]any{"kind": "ConfigMap", "name": kube.ReposState, "uid": owner}}}}
+}
+
+func claimNames(t *testing.T, selector ...string) string {
+	t.Helper()
+	var l struct {
+		Items []struct{ Metadata struct{ Name string } }
+	}
+	if err := at("alpha").Get(&l, append([]string{"persistentvolumeclaims"}, selector...)...); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, i := range l.Items {
+		names = append(names, i.Metadata.Name)
+	}
+	return strings.Join(names, " ")
+}
+
+// Catches: a volume claim that isn't made, read, listed by label or deleted as the API server does it.
+func TestAClaimIsMadeReadListedAndDeleted(t *testing.T) {
+	c := Fake(t)
+	c.Environment("alpha", time.Hour, nil)
+	raw, err := json.Marshal(aClaim("exec-shop-1", "u1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := at("alpha").Run(raw, "create", "-f", "-", "-o", "json")
+	var made struct{ Metadata struct{ UID string } }
+	if err != nil || json.Unmarshal([]byte(out), &made) != nil || made.Metadata.UID == "" {
+		t.Fatal(out, err)
+	}
+	if _, err := at("alpha").Run(raw, "create", "-f", "-"); err == nil || !strings.Contains(err.Error(), "(AlreadyExists)") {
+		t.Error("twice:", err)
+	}
+	c.Claims("beta", aClaim("elsewhere", "u1"))
+	if got := claimNames(t, "-l", kube.RunLabel+"=shop"); got != "exec-shop-1" {
+		t.Error("listed:", got)
+	}
+	if got := claimNames(t, "-l", kube.RunLabel+"=other"); got != "" {
+		t.Error("another label:", got)
+	}
+	var one struct{ Metadata struct{ UID string } }
+	if err := at("alpha").Get(&one, "persistentvolumeclaim", "exec-shop-1"); err != nil || one.Metadata.UID != made.Metadata.UID {
+		t.Error(one, err)
+	}
+	path := "/api/v1/namespaces/alpha/persistentvolumeclaims/exec-shop-1"
+	if err := remove(t, "alpha", path, "another"); err == nil || claimNames(t) != "exec-shop-1" {
+		t.Error("deleted with another UID:", err)
+	}
+	if err := remove(t, "alpha", path, made.Metadata.UID); err != nil || claimNames(t) != "" {
+		t.Error("not deleted:", err)
+	}
+}
+
+// Catches: a claim that stays when its owner is gone, and one that goes although another object has the name.
+func TestAClaimGoesWithItsOwner(t *testing.T) {
+	c := Fake(t)
+	c.Environment("alpha", time.Hour, nil)
+	c.Put("alpha", kube.ReposState, nil)
+	c.Claims("alpha", aClaim("mine", c.ConfigMap("alpha", kube.ReposState).UID), aClaim("foreign", "u9"))
+	if err := at("alpha").Drop(kube.ReposState); err != nil {
+		t.Fatal(err)
+	}
+	if got := claimNames(t); got != "foreign" {
+		t.Error("left:", got)
+	}
+}

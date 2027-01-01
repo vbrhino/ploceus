@@ -222,7 +222,7 @@ Off by default. The UI shows what each option costs and saves. When a node gets 
 | Step | What | Needs | Now |
 |:---|:---|:---|:---|
 | 4.7.1 | One command sends the working copy, also what isn't committed, and runs a build or its tests in an environment: the log as it goes, the exit code, and the reports back | 2.3.3, 3.2, 4.2 | ✓ `ploceus exec` |
-| 4.7.2 | Follow and stop a run in the UI, in its environment; an agent starts and follows one through MCP | 4.7.1 | ◐ The page lists runs in their environment, follows the log and stops a run; an agent sees and stops one over MCP, and doesn't start one yet |
+| 4.7.2 | Follow and stop a run in the UI, in its environment; an agent starts and follows one through MCP | 4.7.1 | ✓ The page lists runs in their environment, follows the log and stops a run; an agent starts, follows and stops one over MCP |
 
 ### 5. Automation
 
