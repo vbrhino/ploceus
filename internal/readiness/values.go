@@ -20,6 +20,7 @@ const valuesLimit = 1 << 20
 // settings are those of the values that this command looks at. The rest the chart judges.
 type settings struct {
 	class, provisioner string
+	domain, scheme     string
 	pods               netip.Prefix // not valid when network.pods is empty
 	secretStore        string
 	ingress            ingresscontroller.Controller
@@ -63,6 +64,12 @@ func parseValues(raw []byte) (settings, error) {
 	v := values{}
 	storage := v.section(top, "storage", "storage")
 	s := settings{class: v.text(storage, "class", "storage.class"), provisioner: v.text(storage, "provisioner", "storage.provisioner")}
+	s.domain = v.text(top, "domain", "domain")
+	// Left out or null, the scheme is the default of the chart.
+	s.scheme = v.text(top, "scheme", "scheme")
+	if s.scheme == "" {
+		s.scheme = "http"
+	}
 	pods := v.text(v.section(top, "network", "network"), "pods", "network.pods")
 	s.secretStore = v.text(v.section(top, "environments", "environments"), "secretStore", "environments.secretStore")
 	s.ingress = v.ingress(top)

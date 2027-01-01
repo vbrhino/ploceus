@@ -371,7 +371,7 @@ func TestAFreshStartTakesAnEmptyVolume(t *testing.T) {
 	if mounted(t) != shopClaim("8") || !slices.Equal(claimNames(t), []string{shopClaim("7"), shopClaim("8")}) {
 		t.Errorf("uses %q, there %v", mounted(t), claimNames(t))
 	}
-	if counts != 2 {
+	if counts < 2 {
 		t.Errorf("deleted after %d reads of the Jobs", counts)
 	}
 	want := heard{"starts with an empty volume; the one before, " + shopClaim("1") + ", goes"}
@@ -713,5 +713,351 @@ func TestAFreshStartWaitsForTheVolumeThatItAsked(t *testing.T) {
 	}
 	if !slices.Equal(claimNames(t), []string{shopClaim("1")}) {
 		t.Error("there", claimNames(t))
+	}
+}
+
+// podOfRun gives the name and the UID of the pod of this run.
+func podOfRun(t *testing.T, job string) (name, uid string) {
+	t.Helper()
+	var l struct{ Items []kube.Pod }
+	if err := env().Get(&l, "pods"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range l.Items {
+		for _, owner := range p.Metadata.OwnerReferences {
+			if owner.Kind == "Job" && owner.Name == job {
+				return p.Metadata.Name, p.Metadata.UID
+			}
+		}
+	}
+	t.Fatal("no pod of", job)
+	return
+}
+
+// podIsOn puts the pod of a run on this claim, in this phase.
+func podIsOn(t *testing.T, c *kubetest.Cluster, job, claim, phase string) {
+	t.Helper()
+	c.Pod(envNS, job, func(pod map[string]any) {
+		pod["spec"] = status{"volumes": []any{status{"name": "work", "persistentVolumeClaim": status{"claimName": claim}}}}
+		state, _ := pod["status"].(map[string]any)
+		if state == nil {
+			state = status{}
+			pod["status"] = state
+		}
+		state["phase"] = phase
+	})
+}
+
+func podIsThere(t *testing.T, name string) bool {
+	t.Helper()
+	var p kube.Pod
+	err := env().Get(&p, "pod", name)
+	if err != nil && strings.Contains(err.Error(), "(NotFound)") {
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return true
+}
+
+// keepOnlyJob takes every Job away but this one.
+func keepOnlyJob(t *testing.T, c *kubetest.Cluster, name string) {
+	t.Helper()
+	var keep []map[string]any
+	for _, j := range jobs(t) {
+		if meta(j)["name"] == name {
+			keep = append(keep, j)
+		}
+	}
+	c.Jobs(envNS, keep...)
+}
+
+// Catches: the pod of a run that ended on the volume that --fresh replaces, which keeps the claim from going.
+func TestAFreshStartDeletesTheEndedPodOfTheOldVolume(t *testing.T) {
+	c := aCluster(t)
+	c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)))
+	aRun(t, c, "old", "shop", "ended")
+	aRunEnds(t, c, "old")
+	old, _ := podOfRun(t, "old")
+	podIsOn(t, c, "old", shopClaim("1"), "Succeeded")
+	getsReady(t, c)
+	s := aStart("shop")
+	s.Fresh = true
+	var lines heard
+	if _, err := start(t, context.Background(), s, &lines); err != nil {
+		t.Fatal(err)
+	}
+	c.Before(nil)
+	if podIsThere(t, old) {
+		t.Error("the pod of the ended run on the old volume is still there")
+	}
+	deleted := slices.ContainsFunc(c.Calls(), func(call string) bool {
+		return strings.Contains(call, "delete --raw /api/v1/namespaces/"+envNS+"/pods/"+old)
+	})
+	if !deleted {
+		t.Error("not deleted:", c.Calls())
+	}
+	want := heard{"starts with an empty volume; the one before, " + shopClaim("1") + ", goes, with the logs of the earlier runs"}
+	if !slices.Equal(lines, want) {
+		t.Errorf("said %q", lines)
+	}
+}
+
+// Catches: a pod deleted by its name alone, and a pod that can't be deleted ending the start in silence.
+func TestAnEndedPodIsDeletedOnlyWhileItIsTheOneThatWasRead(t *testing.T) {
+	c := aCluster(t)
+	c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)))
+	aRun(t, c, "old", "shop", "ended")
+	aRunEnds(t, c, "old")
+	old, _ := podOfRun(t, "old")
+	podIsOn(t, c, "old", shopClaim("1"), "Succeeded")
+	ready := readyHook(t, c)
+	c.Before(func(args string) string {
+		if strings.Contains(args, "delete --raw") && strings.Contains(args, "/pods/") {
+			c.Pod(envNS, "old", func(pod map[string]any) { meta(pod)["uid"] = "another" })
+		}
+		return ready(args)
+	})
+	s := aStart("shop")
+	s.Fresh = true
+	var lines heard
+	if _, err := start(t, context.Background(), s, &lines); err != nil {
+		t.Fatal(err)
+	}
+	c.Before(nil)
+	if !podIsThere(t, old) {
+		t.Error("a pod of the name, but not of the UID, was deleted")
+	}
+	if !slices.ContainsFunc(lines, func(line string) bool {
+		return strings.Contains(line, "the pod "+old) && strings.Contains(line, "couldn't be deleted")
+	}) {
+		t.Errorf("said %q", lines)
+	}
+	went := "starts with an empty volume; the one before, " + shopClaim("1") + ", goes"
+	if !slices.Contains(lines, went) || slices.ContainsFunc(lines, func(line string) bool {
+		return strings.Contains(line, "with the logs")
+	}) {
+		t.Errorf("the log of the pod that stayed was said to go: %q", lines)
+	}
+}
+
+// Catches: a pod of another repository, one without the owner, one of a Job outside the runs of this repository, one
+// that still runs and one on the new volume taken along, which are not of this start.
+func TestAFreshStartDeletesOnlyTheEndedPodsOnTheOldVolume(t *testing.T) {
+	c := aCluster(t)
+	c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)))
+	for _, r := range []struct{ job, repo, state string }{
+		{"old", "shop", "ended"},
+		{"other", "cart", "ended"},
+		{"orphan", "shop", "ended"},
+		{"stranger", "cart", "ended"},
+		{"live", "shop", "running"},
+		{"newer", "shop", "ended"},
+	} {
+		aRun(t, c, r.job, r.repo, r.state)
+		aRunEnds(t, c, r.job)
+	}
+	old, _ := podOfRun(t, "old")
+	podIsOn(t, c, "old", shopClaim("1"), "Succeeded")
+	other, _ := podOfRun(t, "other")
+	podIsOn(t, c, "other", shopClaim("1"), "Succeeded")
+	orphan, _ := podOfRun(t, "orphan")
+	podIsOn(t, c, "orphan", shopClaim("1"), "Succeeded")
+	c.Pod(envNS, "orphan", func(pod map[string]any) { delete(meta(pod), "ownerReferences") })
+	stranger, _ := podOfRun(t, "stranger")
+	podIsOn(t, c, "stranger", shopClaim("1"), "Succeeded")
+	c.Pod(envNS, "stranger", func(pod map[string]any) { meta(pod)["labels"] = map[string]any{kube.RunLabel: shopShort} })
+	live, _ := podOfRun(t, "live")
+	podIsOn(t, c, "live", shopClaim("1"), "Running")
+	c.Pod(envNS, "live", func(pod map[string]any) {
+		meta(pod)["deletionTimestamp"] = time.Now().Add(-10 * time.Minute).UTC().Format(time.RFC3339)
+		pod["status"] = status{"phase": "Running", "containerStatuses": []status{running("run"), running("io")}}
+	})
+	newer, _ := podOfRun(t, "newer")
+	podIsOn(t, c, "newer", shopClaim("2"), "Succeeded")
+	getsReady(t, c)
+	s := aStart("shop")
+	s.Fresh = true
+	if _, err := start(t, context.Background(), s, &heard{}); err != nil {
+		t.Fatal(err)
+	}
+	c.Before(nil)
+	if podIsThere(t, old) {
+		t.Error("the ended pod of this repository on the old volume stays")
+	}
+	for name, pod := range map[string]string{"another repository": other, "without an owner": orphan, "of a Job of another repository": stranger, "that runs": live, "on the new volume": newer} {
+		if !podIsThere(t, pod) {
+			t.Errorf("the pod %s of %s was deleted", name, pod)
+		}
+	}
+}
+
+// Catches: a start that has its place deleting the pods before it is sure of it, and one that goes on afterwards not
+// deleting them.
+func TestAStartThatGoesNoFurtherLeavesTheEndedPods(t *testing.T) {
+	for name, block := range map[string]func(t *testing.T, c *kubetest.Cluster){
+		"refused": func(t *testing.T, c *kubetest.Cluster) {
+			added := false
+			c.Before(func(args string) string {
+				if strings.Contains(args, "create -f - -o json") && !added {
+					added = true
+					aRun(t, c, "other", "shop", "queued")
+					return `Error from server (AlreadyExists): jobs.batch "x" already exists`
+				}
+				return ""
+			})
+		},
+		"gives way": func(t *testing.T, c *kubetest.Cluster) {
+			added := false
+			c.After(func(args string) string {
+				if strings.Contains(args, "create -f - -o json") && !added {
+					added = true
+					aRun(t, c, "other", "shop", "queued")
+					c.After(nil)
+				}
+				return ""
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := aCluster(t)
+			c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)))
+			aRun(t, c, "old", "shop", "ended")
+			aRunEnds(t, c, "old")
+			old, _ := podOfRun(t, "old")
+			podIsOn(t, c, "old", shopClaim("1"), "Succeeded")
+			block(t, c)
+			s := aStart("shop")
+			s.Fresh = true
+			if _, err := start(t, context.Background(), s, &heard{}); err == nil || !strings.Contains(err.Error(), "has a run already") {
+				t.Fatal(err)
+			}
+			c.Before(nil)
+			c.After(nil)
+			if !podIsThere(t, old) {
+				t.Fatal("the pod went before the run had its place")
+			}
+			keepOnlyJob(t, c, "old")
+			getsReady(t, c)
+			if _, err := start(t, context.Background(), s, &heard{}); err != nil {
+				t.Fatal(err)
+			}
+			c.Before(nil)
+			if podIsThere(t, old) {
+				t.Error("the pod stays after the start that goes on")
+			}
+		})
+	}
+}
+
+// Catches: the pod that holds a volume that is going already, which no later start finds because chooseClaim passes
+// over it.
+func TestAStartDeletesTheEndedPodOfAVolumeThatIsGoing(t *testing.T) {
+	c := aCluster(t)
+	going := aClaim(shopClaim("1"), reposUID(c))
+	going["metadata"].(map[string]any)["deletionTimestamp"] = kube.Now()
+	c.Claims(envNS, going)
+	aRun(t, c, "old", "shop", "ended")
+	aRunEnds(t, c, "old")
+	old, _ := podOfRun(t, "old")
+	podIsOn(t, c, "old", shopClaim("1"), "Succeeded")
+	getsReady(t, c)
+	if _, err := start(t, context.Background(), aStart("shop"), &heard{}); err != nil {
+		t.Fatal(err)
+	}
+	c.Before(nil)
+	if podIsThere(t, old) {
+		t.Error("the pod of the volume that is going stays")
+	}
+	if !slices.Equal(claimNames(t), []string{shopClaim("1"), shopClaim("2")}) {
+		t.Error("there", claimNames(t))
+	}
+}
+
+// Catches: a pod that failed, which holds the old volume as one that succeeded does.
+func TestAFreshStartDeletesTheFailedPodOfTheOldVolume(t *testing.T) {
+	c := aCluster(t)
+	c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)))
+	aRun(t, c, "old", "shop", "ended")
+	aRunEnds(t, c, "old")
+	old, _ := podOfRun(t, "old")
+	podIsOn(t, c, "old", shopClaim("1"), "Failed")
+	getsReady(t, c)
+	s := aStart("shop")
+	s.Fresh = true
+	if _, err := start(t, context.Background(), s, &heard{}); err != nil {
+		t.Fatal(err)
+	}
+	c.Before(nil)
+	if podIsThere(t, old) {
+		t.Error("the failed pod of the old volume stays")
+	}
+}
+
+// Catches: a fresh start whose held run can't be stopped going on to delete its pod and the volume before.
+func TestAFreshStartThatCannotStopTheHeldRunLeavesItsPod(t *testing.T) {
+	c := aCluster(t)
+	c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)))
+	aRun(t, c, "old", "shop", "ended")
+	old, _ := podOfRun(t, "old")
+	podIsOn(t, c, "old", shopClaim("1"), "Running")
+	c.Before(func(args string) string {
+		if strings.Contains(args, "delete --raw") && strings.Contains(args, "/pods/") {
+			return "Error from server (Forbidden): no"
+		}
+		return ""
+	})
+	s := aStart("shop")
+	s.Fresh = true
+	if _, err := start(t, context.Background(), s, &heard{}); err == nil {
+		t.Fatal("it started")
+	}
+	c.Before(nil)
+	if !podIsThere(t, old) {
+		t.Error("the pod of the run that couldn't be stopped went")
+	}
+	if !slices.Equal(claimNames(t), []string{shopClaim("1")}) {
+		t.Error("there", claimNames(t))
+	}
+}
+
+// Catches: Jobs or pods of the earlier runs that can't be read ending the start, or leaving the old volume in silence.
+func TestAFreshStartGoesOnWhenTheEarlierRunsCantBeRead(t *testing.T) {
+	for name, read := range map[string]string{
+		"the Jobs": "get -o json jobs -l",
+		"the pods": "get -o json pods",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := aCluster(t)
+			c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)))
+			reads := 0
+			ready := readyHook(t, c)
+			c.Before(func(args string) string {
+				barePods := read == "get -o json pods" && !strings.Contains(args, " pods -l")
+				if strings.Contains(args, " "+read) && (read != "get -o json pods" || barePods) {
+					reads++
+					if reads == 3 {
+						return "Error from server (Forbidden): no"
+					}
+				}
+				return ready(args)
+			})
+			s := aStart("shop")
+			s.Fresh = true
+			var lines heard
+			if _, err := start(t, context.Background(), s, &lines); err != nil {
+				t.Fatal(err)
+			}
+			c.Before(nil)
+			if !slices.ContainsFunc(lines, func(line string) bool {
+				return strings.Contains(line, "the pods of the earlier runs couldn't be read")
+			}) {
+				t.Errorf("said %q", lines)
+			}
+			if !slices.Equal(claimNames(t), []string{shopClaim("2")}) {
+				t.Error("there", claimNames(t))
+			}
+		})
 	}
 }

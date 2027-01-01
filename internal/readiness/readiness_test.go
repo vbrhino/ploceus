@@ -146,6 +146,7 @@ func TestEachThingThatIsLookedAt(t *testing.T) {
 	}
 	const notOurs = "StorageClass fast: is there, not made by the release ploceus"
 	provisioned := strings.Replace(inOrder, "class: fast", "class: fast, provisioner: x", 1)
+	dev := strings.Replace(inOrder, "domain: dev.example", "domain: x.example.dev", 1)
 	for name, row := range map[string]struct {
 		values       string
 		read, answer string
@@ -186,6 +187,13 @@ func TestEachThingThatIsLookedAt(t *testing.T) {
 		"no metrics":     {read: readMetrics, answer: items(), want: []string{"remark: metrics.k8s.io isn't served"}, remark: true},
 		"metrics down": {read: readMetrics, answer: strings.Replace(metricsUp, `"True"`, `"False"`, 1),
 			want: []string{"remark: metrics.k8s.io isn't served"}, remark: true},
+		"browser tld":      {values: dev, want: []string{"remark: domain x.example.dev: browsers open names under .dev over https alone, so nobody can open an environment: set scheme to https"}, remark: true},
+		"browser tld caps": {values: strings.Replace(inOrder, "domain: dev.example", "domain: X.Example.APP.", 1) + "scheme: http\n", want: []string{"remark: domain X.Example.APP.: browsers open names under .app over https alone, so nobody can open an environment: set scheme to https"}, remark: true},
+		"only a tld":       {values: strings.Replace(inOrder, "domain: dev.example", "domain: dev", 1), want: []string{"remark: domain dev: browsers open names under .dev over https alone, so nobody can open an environment: set scheme to https"}, remark: true},
+		"https under tld":  {values: dev + "scheme: https\n"},
+		"dev in the name":  {values: strings.Replace(inOrder, "domain: dev.example", "domain: dev.example.test", 1) + "scheme: http\n"},
+		"devs":             {values: strings.Replace(inOrder, "domain: dev.example", "domain: example.devs", 1) + "scheme: http\n"},
+		"no domain":        {values: strings.Replace(inOrder, "domain: dev.example\n", "", 1) + "scheme: http\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := clean()
@@ -298,6 +306,8 @@ func TestNothingElseOfTheFileIsShown(t *testing.T) {
 		"twice":        values + mark + ": 1\n" + mark + ": [\n",
 		"anchor":       values + "other: *" + mark + "\n",
 		"wrong kind":   values + "network: {pods: [" + mark + "]}\n",
+		"wrong domain": values + "domain: [" + mark + "]\n",
+		"wrong scheme": values + "scheme: [" + mark + "]\n",
 		"no range":     values + "network: {pods: " + mark + "}\n",
 		"not a map":    "- " + mark + "\n",
 		"only a text":  mark,
@@ -321,6 +331,8 @@ func TestASettingOfTheWrongKindIsNamed(t *testing.T) {
 		"storage: {provisioner: 1}":       "storage.provisioner",
 		"network: {pods: true}":           "network.pods",
 		"environments: {secretStore: {}}": "environments.secretStore",
+		"domain: 5":                       "domain",
+		"scheme: [http]":                  "scheme",
 		"ingress: text":                   "ingress",
 		"ingress: {namespace: [a]}":       "ingress.namespace",
 		"ingress: {labels: {app: [a]}}":   "ingress.labels.app",

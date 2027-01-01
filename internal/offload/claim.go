@@ -38,6 +38,7 @@ type claim struct {
 type claimed struct {
 	name     string
 	others   []claim // the usable ones that go
+	going    []claim // the usable ones that are going away already
 	size     string  // asked by a claim that was there, empty of one that was made
 	replaced string  // of a fresh one: the claim that was used until now
 	start    string  // of a fresh one: marks it as that of this start
@@ -64,10 +65,11 @@ func claimOf(k kube.Cluster, short string, fresh bool, size string) (claimed, er
 			return claimed{}, noClaim(k.NS, "read", err)
 		}
 		use, others, next := chooseClaim(all.Items, short, owner.Metadata.UID)
+		going := goingClaims(all.Items, short, owner.Metadata.UID)
 		name, had := use.Metadata.Name, use.Spec.Resources.Requests.Storage
 		if name != "" {
 			if !fresh {
-				return claimed{name: name, others: others, size: had}, nil
+				return claimed{name: name, others: others, going: going, size: had}, nil
 			}
 			others = append(others, use)
 		}
@@ -80,7 +82,7 @@ func claimOf(k kube.Cluster, short string, fresh bool, size string) (claimed, er
 		}
 		err := makeClaim(create, made, short, owner.Metadata.UID, cmp.Or(size, claimSize), start)
 		if err == nil {
-			return claimed{name: made, others: others, replaced: name, start: start}, nil
+			return claimed{name: made, others: others, going: going, replaced: name, start: start}, nil
 		}
 		failed = noClaim(k.NS, "made", err)
 		if !strings.Contains(err.Error(), "(AlreadyExists)") {
@@ -95,17 +97,15 @@ func claimOf(k kube.Cluster, short string, fresh bool, size string) (claimed, er
 func chooseClaim(all []claim, short, owner string) (use claim, others []claim, next int) {
 	highest, best := 0, 0
 	for _, c := range all {
-		number, ok := strings.CutPrefix(c.Metadata.Name, "exec-"+short+"-")
-		n, err := strconv.Atoi(number)
-		if !ok || err != nil || n < 1 {
+		n, ofRepo := claimNumber(c, short)
+		if !ofRepo {
 			continue
 		}
 		// A name that somebody left with the largest number there is would make the next one negative.
 		if n < math.MaxInt32 {
 			highest = max(highest, n)
 		}
-		if c.Metadata.Labels[kube.RunLabel] != short || c.Metadata.DeletionTimestamp != nil ||
-			!slices.ContainsFunc(c.Metadata.OwnerReferences, func(o struct{ UID string }) bool { return o.UID == owner }) {
+		if c.Metadata.Labels[kube.RunLabel] != short || c.Metadata.DeletionTimestamp != nil || !ownedBy(c, owner) {
 			continue
 		}
 		others = append(others, c)
@@ -114,6 +114,30 @@ func chooseClaim(all []claim, short, owner string) (use claim, others []claim, n
 		}
 	}
 	return use, slices.DeleteFunc(others, func(c claim) bool { return c.Metadata.Name == use.Metadata.Name }), highest + 1
+}
+
+// goingClaims are the usable claims of the repository that are going away. chooseClaim passes over them, so a start
+// finds them here to take the pods of the runs that ended on them along with the volume.
+func goingClaims(all []claim, short, owner string) (going []claim) {
+	for _, c := range all {
+		if _, ofRepo := claimNumber(c, short); !ofRepo || c.Metadata.Labels[kube.RunLabel] != short ||
+			c.Metadata.DeletionTimestamp == nil || !ownedBy(c, owner) {
+			continue
+		}
+		going = append(going, c)
+	}
+	return going
+}
+
+// claimNumber is the number of a claim of the repository, false for anything else.
+func claimNumber(c claim, short string) (int, bool) {
+	number, ok := strings.CutPrefix(c.Metadata.Name, "exec-"+short+"-")
+	n, err := strconv.Atoi(number)
+	return n, ok && err == nil && n >= 1
+}
+
+func ownedBy(c claim, owner string) bool {
+	return slices.ContainsFunc(c.Metadata.OwnerReferences, func(o struct{ UID string }) bool { return o.UID == owner })
 }
 
 func makeClaim(k kube.Cluster, name, short, owner, size, start string) error {
@@ -146,14 +170,104 @@ func noClaim(ns, did string, err error) error {
 	return fmt.Errorf("%s: %w", what, clean{err})
 }
 
-// dropClaims deletes claims of the repository that no run uses any more, each while it has its UID. What can't be
-// deleted is said and stops nothing.
-func dropClaims(k kube.Cluster, old []claim, say func(string)) {
+// dropClaims deletes claims of the repository that no run uses any more, and the pods of runs that ended on them, each
+// while it has its UID. The pod goes first: a claim waits for it, and its log with it. What can't be deleted is said and
+// stops nothing. It says whether such pods went.
+func dropClaims(k kube.Cluster, short string, old, going []claim, say func(string)) bool {
+	names := map[string]bool{}
+	for _, c := range slices.Concat(old, going) {
+		names[c.Metadata.Name] = true
+	}
+	gone := dropEndedPods(k, short, names, say)
 	for _, c := range old {
 		if err := dropClaim(k, c); err != nil {
 			say("the volume " + c.Metadata.Name + ", which no run uses any more, couldn't be deleted: " + clean{err}.Error())
 		}
 	}
+	return gone
+}
+
+// spentPod is a pod of a run that is over, with what names the volume it held.
+type spentPod struct {
+	Metadata struct {
+		Name, UID       string
+		Labels          map[string]string
+		OwnerReferences []struct{ Kind, Name, UID string }
+	}
+	Spec struct {
+		Volumes []struct{ PersistentVolumeClaim *struct{ ClaimName string } }
+	}
+	Status struct{ Phase string }
+}
+
+// dropEndedPods deletes the pods that ended and name one of these claims, each while it has its UID. Only a pod of this
+// repository, owned by a Job of its runs, is one: a pod that somebody else left there is not touched. What can't be read
+// or deleted is said and stops nothing. It says whether such a pod went.
+func dropEndedPods(k kube.Cluster, short string, claims map[string]bool, say func(string)) (found bool) {
+	if len(claims) == 0 {
+		return false
+	}
+	var jobs struct {
+		Items []struct {
+			Metadata struct {
+				UID    string
+				Labels map[string]string
+			}
+		}
+	}
+	if err := k.Get(&jobs, "jobs", "-l", kube.RunLabel); err != nil {
+		say("the pods of the earlier runs couldn't be read: " + clean{err}.Error())
+		return false
+	}
+	runs := map[string]bool{}
+	for _, j := range jobs.Items {
+		if j.Metadata.Labels[kube.RunLabel] == short {
+			runs[j.Metadata.UID] = true
+		}
+	}
+	var pods struct{ Items []spentPod }
+	if err := k.Get(&pods, "pods"); err != nil {
+		say("the pods of the earlier runs couldn't be read: " + clean{err}.Error())
+		return false
+	}
+	for _, p := range pods.Items {
+		if p.Status.Phase != "Succeeded" && p.Status.Phase != "Failed" || p.Metadata.Labels[kube.RunLabel] != short {
+			continue
+		}
+		if !slices.ContainsFunc(p.Metadata.OwnerReferences, func(o struct{ Kind, Name, UID string }) bool {
+			return o.Kind == "Job" && runs[o.UID]
+		}) {
+			continue
+		}
+		var claimName string
+		for _, v := range p.Spec.Volumes {
+			if v.PersistentVolumeClaim != nil && claims[v.PersistentVolumeClaim.ClaimName] {
+				claimName = v.PersistentVolumeClaim.ClaimName
+				break
+			}
+		}
+		if claimName == "" {
+			continue
+		}
+		if err := dropPod(k, p); err != nil {
+			say("the pod " + p.Metadata.Name + ", which held the log of an earlier run on " + claimName + ", couldn't be deleted: " + clean{err}.Error())
+			continue
+		}
+		found = true
+	}
+	return found
+}
+
+// dropPod deletes the pod while it has its UID. One that is gone is no error.
+func dropPod(k kube.Cluster, p spentPod) error {
+	options, err := kube.DeleteOptions(map[string]string{"uid": p.Metadata.UID})
+	if err == nil {
+		_, err = k.Run(options, "delete", "--raw", "/api/v1/namespaces/"+k.NS+"/pods/"+p.Metadata.Name, "-f", "-")
+	}
+	if err != nil && strings.Contains(err.Error(), "(NotFound)") {
+		return nil
+	}
+	return err
 }
 
 // dropClaim deletes the claim while it has its UID. One that is gone is no error.

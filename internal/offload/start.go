@@ -176,13 +176,17 @@ func Start(ctx context.Context, k kube.Cluster, s Settings, say func(string)) (_
 	if err := releaseHeld(k, held, once); err != nil {
 		return Started{}, dropFresh(k, volume, discard(k, run, err))
 	}
+	logged := dropClaims(k, shortRepo(s.Repo), volume.others, volume.going, once)
 	switch {
 	case volume.replaced != "":
-		once("starts with an empty volume; the one before, " + volume.replaced + ", goes")
+		line := "starts with an empty volume; the one before, " + volume.replaced + ", goes"
+		if logged {
+			line += ", with the logs of the earlier runs"
+		}
+		once(line)
 	case s.CacheSize != "" && volume.size != "" && kube.Quantity(volume.size) != kube.Quantity(s.CacheSize):
 		once("the volume of this repository is " + volume.size + "; --fresh makes a new one of " + s.CacheSize)
 	}
-	dropClaims(k, volume.others, once)
 	run.Pod, err = await(ctx, k, run, shortRepo(s.Repo), once)
 	if err != nil {
 		return Started{}, discard(k, run, err)

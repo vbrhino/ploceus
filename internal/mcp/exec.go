@@ -53,7 +53,7 @@ type inExec struct {
 	Timeout   string   `json:"timeout,omitempty" doc:"such as 30m or 2h"`
 	Reports   []string `json:"reports,omitempty" doc:"patterns of the files to bring back, such as **/target/surefire-reports"`
 	Cache     []string `json:"cache,omitempty" doc:"folders that stay for the next run, written out in full, such as /root/.m2/repository"`
-	Fresh     bool     `json:"fresh,omitempty" doc:"start with an empty volume; the caches of this repository in the environment go"`
+	Fresh     bool     `json:"fresh,omitempty" doc:"start with an empty volume; the caches of this repository in the environment go, and the logs of its ended runs"`
 	Wake      bool     `json:"wake,omitempty" doc:"wake a sleeping environment first"`
 }
 

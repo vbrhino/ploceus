@@ -33,7 +33,7 @@ rights leaving    14 turn
 server giving     3  turn
 server machine   18  beside
 jobs   jobs       49 turn
-jobs   exec       29 beside
+jobs   exec       30 beside
 jobs   openid      6 alone
 jobs   switching  10 alone
 apps   room        7 alone
@@ -1029,12 +1029,17 @@ exec_() {
   run_one -- sh -c '[ -e /root/.kept ] && echo there || echo not'
   rc=$?
   is "a run that doesn't name the cache doesn't see it" "$rc$(cat "$out")" 0not
+  # Kubernetes keeps a volume while a pod names it, also a pod that ended: the volume of the run before can go only after
+  # its pod has.
+  until_is "the pod of the run before has ended" \
+    "kubectl -n $ns get pods -l ploceus.dev/run -o json | jq -r '.items | sort_by(.metadata.creationTimestamp) | last | .status.phase'" \
+    Succeeded 90
   run_one --fresh --cache-size 1Gi --cache /root/.kept -- sh -c '[ -e /root/.kept/file ] && echo there || echo not'
   rc=$?
   is "a run with --fresh finds nothing of the caches" "$rc$(cat "$out")" 0not
   # The one before goes when its pod has ended.
   until_is "the environment has one volume of the runs, of the size that was asked" \
-    "kubectl -n $ns get pvc -l ploceus.dev/run -o jsonpath='{.items[*].spec.resources.requests.storage}'" 1Gi 90
+    "kubectl -n $ns get pvc -l ploceus.dev/run -o jsonpath='{.items[*].spec.resources.requests.storage}'" 1Gi 60
   (cd "$at" && exec "$pl" exec -n "$ns" --image busybox:1.37 --memory 128Mi --cpu 500m -- \
     sh -c "trap 'echo stopped; exit 0' TERM; echo ready; sleep 600 & wait \$!") > "$out" 2> "$err" &
   bg=$!

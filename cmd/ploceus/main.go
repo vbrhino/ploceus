@@ -63,7 +63,8 @@ const usage = `ploceus <command> [args] [flags]
                                         run a command or the tests of a build in the environment, from the working copy;
                                         --report brings files back, a pattern from the root of the repository;
                                         --cache keeps a folder, written out in full, for the next run;
-                                        --fresh starts with an empty volume: the caches of the repository go;
+                                        --fresh starts with an empty volume: the caches of the repository go,
+                                        and the logs of its ended runs;
                                         --cache-size is the size of a volume that is made, 1Gi to 100Gi;
                                         --detach prints the id of the run once it started, and leaves it;
                                         --quiet keeps the log in its file and prints none of it;

@@ -83,6 +83,7 @@ func Check(out io.Writer, valuesFile string) error {
 	fmt.Fprintln(out, "API server:", kube.OneLine(server, 300))
 
 	var all report
+	all.add(browsers(s))
 	all.add(askVersion(k))
 	all.add(askStorage(k, s))
 	all.add(askPods(k, s.pods))
@@ -111,6 +112,24 @@ not seen here: which Secrets are missing: ploceus server secrets
 		return errors.New("not all of the cluster could be read")
 	}
 	return nil
+}
+
+// httpsOnly are the top-level domains whose names browsers open over https alone, on any port, whatever the scheme says.
+var httpsOnly = []string{"dev", "app"}
+
+// browsers gives a remark when the environments under the domain can't be opened: with a scheme other than https and a
+// domain whose last label is one of those, browsers refuse http. Capitals and a dot at the end don't matter.
+func browsers(s settings) report {
+	if s.scheme == "https" {
+		return report{}
+	}
+	name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s.domain)), ".")
+	i := strings.LastIndexByte(name, '.')
+	last := name[i+1:]
+	if !slices.Contains(httpsOnly, last) {
+		return report{}
+	}
+	return report{remarks: line("domain %s: browsers open names under .%s over https alone, so nobody can open an environment: set scheme to https", s.domain, last)}
 }
 
 func unread(what string, err error) report {
