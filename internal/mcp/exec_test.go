@@ -24,10 +24,11 @@ type started struct {
 	Args               []string
 	Dir                string
 	OwnGroup, HasInput bool
+	Home, Config       string
 }
 
 // fakeExec says what the file "said" holds, and on an interrupt notes it. Once the file "go" is there, it prints the
-// file "object" and notes that it got that far.
+// file "object" and notes that it got that far. Once the file "die" is there, it dies of an interrupt of its own.
 func fakeExec() {
 	kubetest.EndsWithin(2 * time.Minute)
 	interrupts := make(chan os.Signal, 4)
@@ -38,7 +39,8 @@ func fakeExec() {
 	said, _ := os.ReadFile(filepath.Join(home, "said"))
 	_, _ = os.Stderr.Write(said)
 	note := filepath.Join(home, fmt.Sprint("note-", os.Getpid()))
-	_ = os.WriteFile(note, []byte(mustJSON(started{os.Args[1:], dir, syscall.Getpgrp() == os.Getpid(), err != nil || input.Mode()&os.ModeCharDevice == 0})), 0o600)
+	_ = os.WriteFile(note, []byte(mustJSON(started{os.Args[1:], dir, syscall.Getpgrp() == os.Getpid(), err != nil || input.Mode()&os.ModeCharDevice == 0,
+		home, os.Getenv("PLOCEUS_CONFIG")})), 0o600)
 	_ = os.Rename(note, filepath.Join(home, fmt.Sprint("exec-", os.Getpid())))
 	for until := time.Now().Add(2 * time.Minute); time.Now().Before(until); {
 		select {
@@ -47,6 +49,11 @@ func fakeExec() {
 			_, _ = f.WriteString("x")
 			_ = f.Close()
 		case <-time.After(5 * time.Millisecond):
+		}
+		if _, err := os.Stat(filepath.Join(home, "die")); err == nil {
+			signal.Reset(os.Interrupt)
+			_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+			time.Sleep(time.Minute)
 		}
 		if _, err := os.Stat(filepath.Join(home, "go")); err == nil {
 			object, _ := os.ReadFile(filepath.Join(home, "object"))
@@ -333,6 +340,132 @@ func TestExecStopCancelsTheStart(t *testing.T) {
 	}
 }
 
+// Catches: a run that may be left, told as one that never was.
+func TestExecStopAfterAnEndWithoutAnID(t *testing.T) {
+	const left, none = "which may go on; status lists the runs of alpha", "it had ended before there was a run"
+	for object, want := range map[string]string{
+		`{"environment":"alpha","state":"goes_on","exit":125,"reason":""}`: left,
+		`{"environment":"alpha","state":"unknown","exit":125,"reason":""}`: left,
+		"": left,
+		`{"environment":"alpha","state":"not_started","exit":125,"reason":""}`: none,
+	} {
+		cluster(t)
+		allow(t)
+		put(t, "object", object)
+		c := connect(t, false)
+		id := execShop(c)
+		data[execAnswer](c, "exec_follow", `{"id":"`+id+`","wait":45}`)
+		if a := data[stopAnswer](c, "exec_stop", `{"namespace":"alpha","run":"`+id+`"}`); !strings.Contains(a.Said, want) {
+			t.Errorf("%q: %+v", object, a)
+		}
+	}
+}
+
+// Catches: an exec that the cancel killed before it listened, told as a run that may go on; and a death by an
+// interrupt that nobody here sent, told as one that made nothing.
+func TestAnInterruptBeforeExecListensStartsNothing(t *testing.T) {
+	// A shell ignores the interrupt for a job in the background, and the stand-in would inherit that.
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	t.Cleanup(func() { signal.Stop(interrupts) })
+	for _, stopped := range []bool{true, false} {
+		cluster(t)
+		c := connect(t, false)
+		id := execShop(c)
+		startedIn(t, 1)
+		stop := `{"namespace":"alpha","run":"` + id + `"}`
+		want := "unknown"
+		if stopped {
+			want = "not_started"
+			data[stopAnswer](c, "exec_stop", stop)
+			kubetest.Eventually(t, "the interrupt", func() bool {
+				_, err := os.Stat(filepath.Join(os.Getenv("PLOCEUS_HOME"), "interrupted"))
+				return err == nil
+			})
+		}
+		put(t, "die", "")
+		if a := data[execAnswer](c, "exec_follow", `{"id":"`+id+`","wait":45}`); a.State != want || a.Result != nil {
+			t.Errorf("stopped %t: %+v", stopped, a)
+		}
+		if a := data[stopAnswer](c, "exec_stop", stop); stopped != strings.Contains(a.Said, "before there was a run") {
+			t.Errorf("stopped %t: %+v", stopped, a)
+		}
+	}
+}
+
+// Catches: follows without a limit, a limit that refuses a run that has its follow, and follows that take the place
+// of a run of exec.
+func TestFollowsHaveALimitOfTheirOwn(t *testing.T) {
+	cluster(t)
+	c := connect(t, false)
+	ask := func(i int) string { return fmt.Sprintf(`{"id":"abcd000%d","namespace":"alpha","wait":0}`, i) }
+	for i := range followsAtOnce {
+		data[execAnswer](c, "exec_follow", ask(i))
+	}
+	refused(t, c, "exec_follow", ask(followsAtOnce), "8 follows go on already; wait until one has ended")
+	data[execAnswer](c, "exec_follow", ask(0))
+	execShop(c)
+}
+
+// Catches: a long text of the pod given whole.
+func TestExecFollowShortensWhatThePodSays(t *testing.T) {
+	cluster(t)
+	allow(t)
+	long := strings.Repeat("a", 400)
+	put(t, "object", mustJSON(map[string]any{"environment": "alpha", "state": "failed", "exit": 1, "reason": long,
+		"tests": map[string]any{"ran": 1, "failed": 1, "skipped": 0,
+			"failures": []map[string]string{{"suite": long, "name": long, "why": long}}, "remarks": []string{long}}}))
+	c := connect(t, false)
+	r := data[struct {
+		Result struct {
+			Reason map[string]string
+			Tests  struct {
+				Failures []struct{ Suite, Name, Why map[string]string }
+				Remarks  []map[string]string
+			}
+		}
+	}](c, "exec_follow", `{"id":"`+execShop(c)+`","wait":45}`).Result
+	if len(r.Tests.Failures) != 1 || len(r.Tests.Remarks) != 1 {
+		t.Fatalf("%+v", r)
+	}
+	f := r.Tests.Failures[0]
+	want := strings.Repeat("a", 300) + "..."
+	for name, text := range map[string]map[string]string{"reason": r.Reason, "suite": f.Suite, "name": f.Name, "why": f.Why,
+		"remark": r.Tests.Remarks[0]} {
+		if text["outside_text"] != want {
+			t.Errorf("%s: %d bytes", name, len(text["outside_text"]))
+		}
+	}
+}
+
+// Catches: relative paths of the settings handed to a process that runs in another folder.
+func TestExecGetsTheSettingsWithFullPaths(t *testing.T) {
+	cluster(t)
+	home := os.Getenv("PLOCEUS_HOME")
+	t.Chdir(filepath.Dir(home))
+	t.Setenv("PLOCEUS_HOME", filepath.Base(home))
+	t.Setenv("PLOCEUS_CONFIG", filepath.Join(filepath.Base(home), "config.yaml"))
+	c := connect(t, false)
+	data[execStarted](c, "exec", `{"dir":`+mustJSON(filepath.Join(home, "shop"))+`,"namespace":"alpha","command":["make"]}`)
+	got := startedIn(t, 1)[0]
+	// Not compared as text: the folder that the test is in can be behind a link.
+	for path, want := range map[string]string{got.Home: home, got.Config: filepath.Join(home, "config.yaml")} {
+		real, err := filepath.EvalSymlinks(filepath.Dir(path))
+		wanted, wrong := filepath.EvalSymlinks(filepath.Dir(want))
+		if !filepath.IsAbs(path) || err != nil || wrong != nil || real != wanted || filepath.Base(path) != filepath.Base(want) {
+			t.Errorf("%q, want %q", path, want)
+		}
+	}
+}
+
+// Catches: the id of exec followed as if it were in another namespace.
+func TestExecFollowRefusesAnotherNamespace(t *testing.T) {
+	cluster(t)
+	c := connect(t, false)
+	id := execShop(c)
+	refused(t, c, "exec_follow", `{"id":"`+id+`","namespace":"gamma","wait":0}`, "run "+id+" is in alpha")
+}
+
 // Catches: a known run that gets an interrupt instead of a stop, or isn't stopped by the id of exec.
 func TestExecStopStopsTheRunOfExec(t *testing.T) {
 	calls := cluster(t)
@@ -352,7 +485,8 @@ func TestExecStopStopsTheRunOfExec(t *testing.T) {
 	}
 }
 
-// Catches: a result that can't be read because the answer with it is too large.
+// Catches: a result that can't be read because the answer with it is too large, and failures and remarks that are gone
+// without a word.
 func TestALargeEndOfARunIsStillGiven(t *testing.T) {
 	cluster(t)
 	allow(t)
@@ -365,11 +499,59 @@ func TestALargeEndOfARunIsStillGiven(t *testing.T) {
 	}
 	put(t, "said", strings.Repeat("a line of output\n", 3000))
 	put(t, "object", mustJSON(map[string]any{"environment": "alpha", "state": "failed", "exit": 1, "reason": long,
-		"tests": map[string]any{"ran": 20, "failed": 20, "skipped": 0, "failures": failures, "remarks": remarks}}))
+		"reports": "/some/folder", "tests": map[string]any{"ran": 20, "failed": 20, "skipped": 0, "failures": failures, "remarks": remarks}}))
 	c := connect(t, false)
-	a := data[execAnswer](c, "exec_follow", `{"id":"`+execShop(c)+`","wait":45}`)
-	if a.State != "failed" || a.Result == nil || a.Result.Tests.Failed != 20 {
-		t.Errorf("%+v", a)
+	r := c.call("exec_follow", `{"id":"`+execShop(c)+`","wait":45}`)
+	var a struct {
+		State, Cut string
+		Result     struct {
+			Tests struct {
+				Failed            int
+				Failures, Remarks []any
+			}
+		}
+	}
+	if r.Result.IsError || json.Unmarshal([]byte(r.Result.Content[0].Text), &a) != nil {
+		t.Fatalf("%+v", r)
+	}
+	if size := len(r.Result.Content[0].Text); a.State != "failed" || a.Result.Tests.Failed != 20 || size > maxAnswer {
+		t.Errorf("%s, %d failed, %d bytes", a.State, a.Result.Tests.Failed, size)
+	}
+	var goneFailures, goneRemarks int
+	_, err := fmt.Sscanf(a.Cut, "%d failures and %d remarks left out; reports has every failure", &goneFailures, &goneRemarks)
+	if err != nil || goneFailures+len(a.Result.Tests.Failures) != 20 || goneRemarks+len(a.Result.Tests.Remarks) != 20 {
+		t.Errorf("cut %q, %d failures and %d remarks there", a.Cut, len(a.Result.Tests.Failures), len(a.Result.Tests.Remarks))
+	}
+}
+
+// Catches: a cut that isn't within the limit with its own words, wrong words for one, and a folder of reports that
+// the answer doesn't have.
+func TestWhatWasCutIsSaid(t *testing.T) {
+	answer := func() execAnswer {
+		return execAnswer{State: "failed", Result: &offload.RunReport[outside]{State: "failed", Tests: &offload.RunTests[outside]{
+			Failures: []offload.RunFailure[outside]{{Why: outside(strings.Repeat("w", 200))}}, Remarks: []outside{}}}}
+	}
+	whole := len(encode(answer()))
+	if a := fitRun(answer(), whole); a.Cut != "" || strings.Contains(string(encode(a)), `"cut"`) {
+		t.Errorf("nothing to cut: %q", a.Cut)
+	}
+	a := fitRun(answer(), whole-1)
+	if a.Cut != "1 failure left out" || len(encode(a)) > whole-1 {
+		t.Errorf("%q, %d bytes", a.Cut, len(encode(a)))
+	}
+	// The remark alone would be enough, but not with the words that say it is gone.
+	withRemark := answer()
+	withRemark.Result.Tests.Remarks = []outside{"r"}
+	if a := fitRun(withRemark, whole+1); len(encode(a)) > whole+1 || a.Cut != "1 failure and 1 remark left out" {
+		t.Errorf("%q, %d bytes", a.Cut, len(encode(a)))
+	}
+	// The reports hold no remarks.
+	onlyRemark := answer()
+	onlyRemark.Result.Reports = "/reports"
+	room := len(encode(onlyRemark)) + 100
+	onlyRemark.Result.Tests.Remarks = []outside{outside(strings.Repeat("r", 200))}
+	if a := fitRun(onlyRemark, room); a.Cut != "1 remark left out" {
+		t.Errorf("%q", a.Cut)
 	}
 }
 

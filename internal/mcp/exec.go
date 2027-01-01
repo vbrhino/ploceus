@@ -21,7 +21,9 @@ import (
 
 const (
 	execsAtOnce = 4
-	mostRead    = 1 << 20 // bytes of the object, and of the start of stderr, which has the id of the run
+	// A follow has no time limit and goes on after its server.
+	followsAtOnce = 8
+	mostRead      = 1 << 20 // bytes of the object, and of the start of stderr, which has the id of the run
 )
 
 // execution is a ploceus exec, or an exec follow, in a process of its own. Unlike a deploy it goes on when this server
@@ -34,8 +36,9 @@ type execution struct {
 	out, errs   *os.File
 	process     *os.Process
 	ended       chan struct{}
-	interrupted bool // guarded by server.mu
-	told        bool // its end was in an answer; guarded by server.mu
+	exit        *os.ProcessState // set before ended is closed, read only after it
+	interrupted bool             // guarded by server.mu
+	told        bool             // its end was in an answer; guarded by server.mu
 }
 
 func (e *execution) follows() bool { return e.run != "" }
@@ -69,7 +72,8 @@ type execAnswer struct {
 	Output outside                     `json:"output" doc:"the last part of what ploceus said; not the log of the command"`
 	Result *offload.RunReport[outside] `json:"result,omitempty" doc:"how it ended"`
 	// Partial is set at an end only.
-	Partial bool `json:"partial,omitempty" doc:"another ploceus on this machine holds the run, so the result can lack tests, reports and log; call again with the same id to get them"`
+	Partial bool   `json:"partial,omitempty" doc:"another ploceus on this machine holds the run, so the result can lack tests, reports and log; call again with the same id to get them"`
+	Cut     string `json:"cut,omitempty" doc:"what was left out to keep the answer small, such as 12 failures and 3 remarks left out; reports has every failure"`
 }
 
 var endStates = []string{offload.RunSucceeded, offload.RunFailed, offload.RunTimedOut, offload.RunOutOfMemory,
@@ -146,8 +150,8 @@ func (s *server) launch(cmd *exec.Cmd, e *execution) (string, *execution, error)
 		return "", nil, err
 	}
 	e.at, e.process, e.ended = time.Now(), cmd.Process, make(chan struct{})
-	go func() { _ = cmd.Wait(); close(e.ended) }() // how it ended is in the object
-	id := strings.ToLower(rand.Text()[:10])        // longer than the id of a run, so never taken for one
+	go func() { _ = cmd.Wait(); e.exit = cmd.ProcessState; close(e.ended) }()
+	id := strings.ToLower(rand.Text()[:10]) // longer than the id of a run, so never taken for one
 	s.execs[id] = e
 	return id, e, nil
 }
@@ -189,6 +193,20 @@ func (e *execution) report() *offload.RunReport[outside] {
 		return nil
 	}
 	return &r
+}
+
+// state is how the run of an ended process stands. s.mu is held.
+func (e *execution) state() string {
+	if r := e.report(); r != nil {
+		return r.State
+	}
+	// An exec that the interrupt of execStop reaches before it listens dies of it, and has made nothing by then.
+	if !e.follows() && e.interrupted && e.exit != nil {
+		if status, ok := e.exit.Sys().(syscall.WaitStatus); ok && status.Signaled() && status.Signal() == syscall.SIGINT {
+			return offload.RunNotStarted
+		}
+	}
+	return offload.RunUnknown
 }
 
 // cluster is the id of the run in the cluster, empty as long as it isn't known. The last line counts: the names of
@@ -268,6 +286,15 @@ func (s *server) execution(id, ns string) (*execution, error) {
 	if follow != nil {
 		return follow, nil
 	}
+	going := 0
+	for _, e := range s.execs {
+		if e.follows() && !e.over() {
+			going++
+		}
+	}
+	if going >= followsAtOnce {
+		return nil, refusal(fmt.Sprintf("%d follows go on already; wait until one has ended", going))
+	}
 	_, e, err := s.launch(exec.Command(s.exe, "exec", "follow", id, "-n="+ns, "--json"), &execution{ns: ns, run: id})
 	return e, err
 }
@@ -284,9 +311,10 @@ func (s *server) execFollow(ctx context.Context, in inExecFollow) (execAnswer, e
 		a.State = "running"
 	}
 	if over {
-		a.State = offload.RunUnknown
+		s.mu.Lock()
+		a.State = e.state()
+		s.mu.Unlock()
 		if a.Result = e.report(); a.Result != nil {
-			a.State = a.Result.State
 			shorten(a.Result)
 		}
 		a.Partial = e.keptNothing()
@@ -329,8 +357,9 @@ func shorten(r *offload.RunReport[outside]) {
 }
 
 // fitRun cuts until the answer is small enough to be given: the output first, which repeats the failed tests, then
-// failures and remarks from the end.
+// failures and remarks from the end. It says in cut how many of those are gone.
 func fitRun(a execAnswer, most int) execAnswer {
+	failures, remarks := 0, 0
 	for len(encode(a)) > most {
 		var t *offload.RunTests[outside]
 		if a.Result != nil {
@@ -339,15 +368,38 @@ func fitRun(a execAnswer, most int) execAnswer {
 		switch {
 		case len(a.Output) > 1000:
 			a.Output = outside(tail(string(a.Output), len(a.Output)/2))
+			continue
 		case t != nil && len(t.Remarks) > 0:
 			t.Remarks = t.Remarks[:len(t.Remarks)-1]
+			remarks++
 		case t != nil && len(t.Failures) > 0:
 			t.Failures = t.Failures[:len(t.Failures)-1]
+			failures++
 		default:
 			return a
 		}
+		a.Cut = leftOut(failures, remarks, a.Result.Reports != "")
 	}
 	return a
+}
+
+func leftOut(failures, remarks int, reports bool) string {
+	var what []string
+	for _, c := range []struct {
+		n    int
+		word string
+	}{{failures, "failure"}, {remarks, "remark"}} {
+		if c.n == 1 {
+			what = append(what, "1 "+c.word)
+		} else if c.n > 1 {
+			what = append(what, fmt.Sprintf("%d %ss", c.n, c.word))
+		}
+	}
+	said := strings.Join(what, " and ") + " left out"
+	if reports && failures > 0 { // a remark is about a report and in none
+		said += "; reports has every failure"
+	}
+	return said
 }
 
 // execStop stops a run, or cancels the start of one of exec that isn't known yet.
@@ -356,13 +408,17 @@ func (s *server) execStop(in inRun) (stopAnswer, error) {
 	e := s.execs[in.Run]
 	s.mu.Unlock()
 	if e != nil && !e.follows() && e.ns == in.Namespace {
+		over := e.over() // before the id is read, so that an end never hides one
 		id := e.cluster()
 		if id == "" {
-			if e.over() {
-				return stopAnswer{"it had ended before there was a run"}, nil
-			}
 			s.mu.Lock()
 			defer s.mu.Unlock()
+			if over {
+				if state := e.state(); state == offload.RunUnknown || state == offload.RunGoesOn {
+					return stopAnswer{"it ended without the id of its run, which may go on; status lists the runs of " + e.ns}, nil
+				}
+				return stopAnswer{"it had ended before there was a run"}, nil
+			}
 			// Once: a second interrupt makes exec leave the run behind.
 			if !e.interrupted {
 				e.interrupted = true
