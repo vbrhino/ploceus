@@ -52,6 +52,7 @@ type ContainerStatus struct {
 type Ended struct {
 	Reason, StartedAt, FinishedAt string
 	ExitCode                      int
+	Message                       string // the termination message, which the container wrote itself
 }
 
 // Trouble says why something does not run. Without a state there is none, or it is simply still starting.

@@ -23,11 +23,11 @@ import (
 )
 
 // Folders are the folders that the two containers of a run share. "io" writes in
-// Chunks and Ctl, "run" in Work and Out.
-type Folders struct{ Chunks, Ctl, Work, Out string }
+// Chunks and Ctl, "run" in Work and Out. Termination is the file of the termination message of "run".
+type Folders struct{ Chunks, Ctl, Work, Out, Termination string }
 
 // InPod are the folders as the pod of a run mounts them.
-var InPod = Folders{Chunks: "/chunks", Ctl: "/ctl", Work: "/work", Out: "/out"}
+var InPod = Folders{Chunks: "/chunks", Ctl: "/ctl", Work: "/work", Out: "/out", Termination: "/dev/termination-log"}
 
 // The times of a run and the limit of its log. Variables, so that a test can lower them.
 var (
@@ -158,8 +158,9 @@ func Run(f Folders, c Command, stdout io.Writer) (End, error) {
 	if log.err != nil && end.Message == "" {
 		end.Message = fmt.Sprintf("the log couldn't be written: %v", log.err)
 	}
+	var packed []string
 	if len(c.Reports) > 0 && !stopped && (end.Why == Ended || end.Why == TimedOut) {
-		packReports(f, c.Reports, &end, stops)
+		packed = packReports(f, c.Reports, &end, stops)
 	}
 	stopAlive()
 	end.End = time.Now()
@@ -167,6 +168,10 @@ func Run(f Folders, c Command, stdout io.Writer) (End, error) {
 	if err == nil {
 		// The command can have put anything in its place, such as a folder.
 		err = errors.Join(os.RemoveAll(filepath.Join(f.Out, endName)), keep(f.Out, endName, data))
+	}
+	// After end.json, so that the log and the reports don't wait for it.
+	if len(packed) > 0 {
+		tellTests(f, packed, end.Reports.Incomplete || end.Reports.Skipped > 0, stops)
 	}
 	return end, err
 }
@@ -179,11 +184,12 @@ func (e End) failed(format string, args ...any) End {
 var errPackStopped = errors.New("the stop ended the packing of the reports")
 
 // packReports writes the archive of the reports of a run before end.json. A
-// stop ends the packing and leaves no archive, without changing the end.
-func packReports(f Folders, patterns []string, end *End, stops <-chan os.Signal) {
+// stop ends the packing and leaves no archive, without changing the end. It gives
+// the paths of the files in the archive, none without one.
+func packReports(f Folders, patterns []string, end *End, stops <-chan os.Signal) []string {
 	select {
 	case <-stops:
-		return
+		return nil
 	default:
 	}
 	path := filepath.Join(f.Out, reportsName)
@@ -195,23 +201,23 @@ func packReports(f Folders, patterns []string, end *End, stops <-chan os.Signal)
 	}
 	if err := os.RemoveAll(path); err != nil {
 		fail(err)
-		return
+		return nil
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		fail(err)
-		return
+		return nil
 	}
 	if err := file.Chmod(0o644); err != nil {
 		_ = file.Close()
 		fail(err)
-		return
+		return nil
 	}
 	work, err := os.OpenRoot(f.Work)
 	if err != nil {
 		_ = file.Close()
 		fail(err)
-		return
+		return nil
 	}
 	var closeOnce sync.Once
 	closeFile := func() error {
@@ -224,6 +230,7 @@ func packReports(f Folders, patterns []string, end *End, stops <-chan os.Signal)
 	stopPacking := func() { abortOnce.Do(func() { close(abort) }) }
 	type packed struct {
 		collected Collected
+		paths     []string
 		size      int64
 		sum       string
 		err       error
@@ -233,7 +240,7 @@ func packReports(f Folders, patterns []string, end *End, stops <-chan os.Signal)
 		defer func() { _ = work.Close() }()
 		h := sha256.New()
 		w := &reportWriter{w: file, sum: h, abort: abort}
-		collected, err := Collect(work, patterns, w)
+		collected, paths, err := collect(work, patterns, w)
 		if err == nil {
 			err = closeFile()
 		} else {
@@ -243,25 +250,27 @@ func packReports(f Folders, patterns []string, end *End, stops <-chan os.Signal)
 			done <- packed{err: err}
 			return
 		}
-		done <- packed{collected: collected, size: w.n, sum: hex.EncodeToString(h.Sum(nil))}
+		done <- packed{collected: collected, paths: paths, size: w.n, sum: hex.EncodeToString(h.Sum(nil))}
 	}()
 	select {
 	case r := <-done:
 		if r.err != nil {
 			fail(r.err)
-			return
+			return nil
 		}
 		select {
 		case <-stops:
 			_ = os.RemoveAll(path)
-			return
+			return nil
 		default:
 		}
 		end.Reports = &Reports{Size: r.size, Sum: r.sum, Files: r.collected.Files, Skipped: r.collected.Skipped, Incomplete: r.collected.Incomplete}
+		return r.paths
 	case <-stops:
 		stopPacking()
 		_ = closeFile()
 		_ = os.RemoveAll(path)
+		return nil
 	}
 }
 

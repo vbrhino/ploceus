@@ -55,7 +55,7 @@ func Tests(root *os.Root) Results {
 			r.remark(p, fmt.Sprintf("more than %d *.xml files, so this one and what follows isn't read", maxReports))
 			break
 		}
-		r.read(root, p)
+		r.read(root, p, maxReportSize)
 	}
 	if more := len(r.Remarks) - maxRemarks; more > 0 {
 		r.Remarks = append(r.Remarks[:maxRemarks], fmt.Sprintf("%d remarks more", more))
@@ -95,8 +95,8 @@ func (r *Results) reports(root *os.Root) []string {
 	return all
 }
 
-// read takes one report. What isn't a regular file is passed over in silence.
-func (r *Results) read(root *os.Root, p string) {
+// read takes one report of at most limit bytes. What isn't a regular file is passed over in silence.
+func (r *Results) read(root *os.Root, p string, limit int64) {
 	info, err := lstat(root, p)
 	switch {
 	case err != nil:
@@ -104,8 +104,8 @@ func (r *Results) read(root *os.Root, p string) {
 		return
 	case !info.Mode().IsRegular(): // a link or a pipe that took the place of the file
 		return
-	case info.Size() > maxReportSize:
-		r.remark(p, fmt.Sprintf("%d bytes, more than %d", info.Size(), maxReportSize))
+	case info.Size() > limit:
+		r.remark(p, fmt.Sprintf("%d bytes, more than %d", info.Size(), limit))
 		return
 	}
 	f, err := open(root, p, info)
@@ -115,7 +115,7 @@ func (r *Results) read(root *os.Root, p string) {
 	}
 	defer f.Close()
 	// The limit again: the size that lstat gave can be a lie.
-	r.decode(io.LimitReader(f, maxReportSize), p)
+	r.decode(io.LimitReader(f, limit), p)
 }
 
 // decode reads one report as a stream, so that a large one isn't in memory as a whole.

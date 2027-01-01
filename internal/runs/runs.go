@@ -54,6 +54,7 @@ type Run struct {
 	Started string `json:"started" doc:"when the command began; empty when that isn't known"`
 	Ended   string `json:"ended" doc:"when the command ended; empty while it goes on, or when that isn't known"`
 	Why     string `json:"why" doc:"why it waits; empty when it doesn't"`
+	Tests   *Tests `json:"tests,omitempty" doc:"what the reports of the run say of its tests; left out while it goes on, and when no test was read"`
 }
 
 // From says what these Jobs are and how each of them stands: newest first, everything that hasn't ended and at most
@@ -71,6 +72,9 @@ func From(jobs []Job, pods []kube.Pod, now time.Time) []Run {
 		r := Run{ID: id(j), Job: j.Metadata.Name,
 			Repo: j.Metadata.Annotations[kube.RunRepoKey], Command: j.Metadata.Annotations[kube.RunCommandKey], By: j.Metadata.Annotations[kube.RunByKey], Agent: agent(j)}
 		r.State, r.Exit, r.Started, r.Ended = stand(j, newest(j.Metadata.UID, pods), now)
+		if r.Exit != nil { // its command ended, so the pod has the container that says so
+			r.Tests = testsOf(command(newest(j.Metadata.UID, pods)).State.Terminated.Message)
+		}
 		if r.State == Queued {
 			r.Why = kube.OneLine(j.Metadata.Annotations[kube.MessageKey], whyLimit)
 		}

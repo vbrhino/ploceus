@@ -58,7 +58,7 @@ flowchart LR
 
 ## The stages in steps
 
-Every step works by itself and leaves the end-to-end checks green. In stages 2 to 4, "Now" says what is true: ✓ it works and is checked, ◐ a part does, – not begun.
+Every step works by itself and leaves the end-to-end checks green. In stages 2 to 4, and in 5.2, "Now" says what is true: ✓ it works and is checked, ◐ a part does, – not begun.
 
 ### 1. Solid ground
 
@@ -226,9 +226,9 @@ Off by default. The UI shows what each option costs and saves. When a node gets 
 
 ### 5. Automation
 
-| Step | What | Needs |
-|:---|:---|:---|
-| 5.2 · [#19](https://github.com/vbrhino/ploceus/issues/19) | The test report of a run on the page | 4.7 |
+| Step | What | Needs | Now |
+|:---|:---|:---|:---|
+| 5.2 · [#19](https://github.com/vbrhino/ploceus/issues/19) | The test report of a run on the page | 4.7 | ✓ The panel of a run says how its tests went and which failed |
 
 **5.3 Agents anywhere** · [#20](https://github.com/vbrhino/ploceus/issues/20)
 

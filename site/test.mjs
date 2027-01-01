@@ -170,6 +170,30 @@ for (const [id, says] of [["7d4f6a8b", "sam, through an agent (not checked)"], [
   assert(texts(box).join("|").includes(`Started by|${says}`), texts(box).join("|"));
 }
 Object.assign(model, { route });
+// Catches: the panel of a run not saying how its tests went, counting what it doesn't show wrong, or reading a name as HTML.
+const testsShown = tests => {
+  state.view.runs = [{ id: "0a1b2c3d", job: "run-probe", command: "make", state: "ended", started: "", ended: "", why: "", by: "sam", tests }];
+  model.route = () => ({ key: "run/0a1b2c3d" });
+  model.detail.shown = "";
+  model.detail("sam-dev");
+  const at = box.children.findIndex(c => c?.className === "why" || c?.className === "why ok");
+  assert(at < 0 || at < box.children.findIndex(c => c?.className === "tabs"), "not above the log");
+  return at < 0 ? "" : texts(box.children[at]).join("|");
+};
+const img = "<img src=x onerror=alert(1)>", failure = { suite: "cart", name: img, why: "boom" };
+assert.equal(testsShown({ ran: 120, failed: 1, skipped: 1, failures: [failure] }), `120 tests, 1 failed, 1 skipped|cart ${img}|\nboom`);
+assert.equal(testsShown({ ran: 120, failed: 3, skipped: 0, failures: [failure] }), `120 tests, 3 failed, 0 skipped|cart ${img}|\nboom|and 2 more; the reports say which`);
+assert.equal(testsShown({ ran: 1, failed: 0, skipped: 0, failures: [] }), "1 test, 0 failed, 0 skipped");
+assert(box.children.some(c => c?.className === "why ok"));
+assert.equal(testsShown({ ran: 1, failed: 0, skipped: 0, partial: true, failures: [] }), "1 test, 0 failed, 0 skipped|Not every report was read, so more tests can have failed.");
+assert(!box.children.some(c => c?.className === "why ok"), "a part of the reports shown as good");
+assert.equal(testsShown(undefined), "");
+// The run of the demo that failed says which test did.
+state.view.runs = runs;
+model.route = () => ({ key: "run/7d4f6a8b" });
+model.detail.shown = "";
+model.detail("sam-dev");
+assert(texts(box).join("|").includes("12 tests, 1 failed, 1 skipped|cart adds an item"), texts(box).join("|"));
 // Catches: a running deploy without a button to cancel it, one that is offered twice, and a question whose answer doesn't
 // cancel the job on the page.
 const buttons = [], asks = [];

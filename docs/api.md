@@ -527,6 +527,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `started` | string | when the command began; empty when that isn't known |
 | `ended` | string | when the command ended; empty while it goes on, or when that isn't known |
 | `why` | string | why it waits; empty when it doesn't |
+| `tests` | [Tests](#tests) | may be left out; what the reports of the run say of its tests; left out while it goes on, and when no test was read |
 
 ### Repo
 
@@ -595,6 +596,16 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `state` | string |  |
 | `reason` | string |  |
 
+### Tests
+
+| Field | Type | |
+|---|---|---|
+| `ran` | integer | the tests that were read in the reports |
+| `failed` | integer | how many of them failed, also those that failures leaves out |
+| `skipped` | integer | how many of them were skipped |
+| `partial` | boolean | may be left out; true when not every report was packed or could be read, so more tests can have failed |
+| `failures` | list of [FailedTest](#failedtest) | failed tests, at most 20 |
+
 ### Build
 
 | Field | Type | |
@@ -609,5 +620,13 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 |---|---|---|
 | `name` | string |  |
 | `ms` | integer |  |
+
+### FailedTest
+
+| Field | Type | |
+|---|---|---|
+| `suite` | string | the suite or class of the test |
+| `name` | string | the name of the test |
+| `why` | string | the first line of what it says |
 
 <!-- end of the generated part -->

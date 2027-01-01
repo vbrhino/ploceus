@@ -33,7 +33,7 @@ rights leaving    14 turn
 server giving     3  turn
 server machine   18  beside
 jobs   jobs       49 turn
-jobs   exec       28 beside
+jobs   exec       29 beside
 jobs   openid      6 alone
 jobs   switching  10 alone
 apps   room        7 alone
@@ -985,7 +985,7 @@ Y
 
 exec_() {
   G="exec"; local ns=exec-$R d=$T/exec-$R out=$T/exec-$R.out err=$T/exec-$R.err
-  local at pl=$PWD/ploceus rc first_out first_err bg
+  local at pl=$PWD/ploceus rc first_out first_err bg id job
   command -v timeout >/dev/null || { bad "timeout is missing on this machine"; return; }
   timeout 120 "$P" env create "$ns" --owner alice >/dev/null || bad "env create"
   mkdir -p "$d/sub"
@@ -1079,7 +1079,6 @@ exec_() {
   is "the log of a long run comes whole" "$rc $(wc -l < "$out" | tr -d ' ') $(tail -n 1 "$out")" "0 200000 200000"
   (cd "$at" && exec "$pl" exec -n "$ns" --image busybox:1.37 --memory 128Mi --cpu 500m -- sleep 601) > "$out" 2> "$err" &
   bg=$!
-  local id job
   for _ in $(seq 90); do
     id=$(timeout 60 "$P" exec list -n "$ns" | awk '/ running .*sleep 601/ {print $1; exit}')
     [ -n "$id" ] && break
@@ -1100,6 +1099,11 @@ exec_() {
   rc=$?
   is "a folder of --out that is there is refused, and nothing in it changes" \
     "$rc $(find "$to" -type f | wc -l | tr -d ' ') $(cat "$to/sub/target/surefire-reports/TEST-a.xml")" "125 1 from-the-pod"
+  run_one --report '**/surefire-reports' --out "$to-tests" -- sh -c 'mkdir -p target/surefire-reports && echo "<testsuite name=\"s\"><testcase name=\"passes\"/><testcase name=\"breaks\"><failure message=\"boom\"/></testcase></testsuite>" > target/surefire-reports/TEST-s.xml; exit 1'
+  id=$(sed -n 's/^run \([0-9a-f]\{8\}\) in .*/\1/p' "$err" | head -n 1)
+  job=$(kubectl -n "$ns" get jobs -l ploceus.dev/run -o json | jq -r --arg id "${id:-none}" '.items[]|select(.metadata.uid|startswith($id))|.metadata.name')
+  until_is "the status of the pod of a run has how many of its tests failed, and which" \
+    "kubectl -n $ns get pods -l job-name=$job -o json | jq -r '.items[0].status.containerStatuses[]|select(.name==\"run\").state.terminated.message|fromjson.tests|\"\(.ran) \(.failed) \(.failures[0].name)\"'" "2 1 breaks" 60
   # The command goes on until it finds the file, so the id comes while it runs.
   run_one --report '**/surefire-reports' --detach -- sh -c 'mkdir -p target/surefire-reports && echo later > target/surefire-reports/TEST-b.xml; echo ready; until [ -e /tmp/go ]; do sleep 1; done; exit 3'
   rc=$? id=$(cat "$out")

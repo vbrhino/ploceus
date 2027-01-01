@@ -114,8 +114,14 @@ func statesPossible(states matchStates) bool {
 // Collect packs the regular files that the patterns take from work into one
 // tar.gz written to w.
 func Collect(work *os.Root, patterns []string, w io.Writer) (Collected, error) {
+	c, _, err := collect(work, patterns, w)
+	return c, err
+}
+
+// collect is Collect, and also gives the paths of the files that it packed.
+func collect(work *os.Root, patterns []string, w io.Writer) (Collected, []string, error) {
 	if err := runs.Reports(patterns); err != nil {
-		return Collected{}, err
+		return Collected{}, nil, err
 	}
 	compiled := compileReports(patterns)
 	c := &collector{
@@ -127,15 +133,15 @@ func Collect(work *os.Root, patterns []string, w io.Writer) (Collected, error) {
 	states := initialStates(compiled)
 	covered := statesSelected(compiled, states)
 	if err := c.walk("", states, covered); err != nil {
-		return c.c, err
+		return c.c, nil, err
 	}
 	if err := c.tw.Close(); err != nil {
-		return c.c, fmt.Errorf("write reports: %w", err)
+		return c.c, nil, fmt.Errorf("write reports: %w", err)
 	}
 	if err := c.zw.Close(); err != nil {
-		return c.c, fmt.Errorf("write reports: %w", err)
+		return c.c, nil, fmt.Errorf("write reports: %w", err)
 	}
-	return c.c, nil
+	return c.c, c.paths, nil
 }
 
 type collector struct {
@@ -144,6 +150,7 @@ type collector struct {
 	tw       *tar.Writer
 	zw       *gzip.Writer
 	c        Collected
+	paths    []string // of the files that are packed
 	stop     bool
 	buf      []byte
 	zeros    []byte
@@ -269,6 +276,7 @@ func (c *collector) addFile(name string, seen fs.FileInfo) error {
 		}
 	}
 	c.c.Files++
+	c.paths = append(c.paths, name)
 	c.c.Bytes += size
 	if seen.Size() != size || short || failed || grew {
 		c.c.Skipped++

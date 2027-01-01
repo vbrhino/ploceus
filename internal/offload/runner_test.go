@@ -76,7 +76,7 @@ func asRunner(args []string) {
 			continue
 		}
 		*map[string]*time.Duration{"look": &look, "aliveEvery": &aliveEvery, "stopGrace": &stopGrace,
-			"leftGrace": &leftGrace, "drainGrace": &drainGrace, "sourceWait": &sourceWait}[name] = time.Duration(n)
+			"leftGrace": &leftGrace, "drainGrace": &drainGrace, "sourceWait": &sourceWait, "summaryTime": &summaryTime}[name] = time.Duration(n)
 	}
 	syscall.Umask(0o077)
 	timeout, _ := time.ParseDuration(args[2])
@@ -99,6 +99,14 @@ func asRunner(args []string) {
 				_ = os.WriteFile(marker, nil, 0o644)
 			}
 			time.Sleep(d)
+		}
+	}
+	if hold := os.Getenv("OFFLOAD_TEST_SUMMARY_HOLD"); hold != "" {
+		beforeSummary = func() { // until the file of that name is there
+			_ = os.WriteFile(hold+".held", nil, 0o644)
+			for !exists(hold) {
+				time.Sleep(10 * time.Millisecond)
+			}
 		}
 	}
 	end, err := Run(under(args[0]), Command{Args: args[5:], Reports: reports, Dir: args[1], Timeout: timeout}, os.Stdout)
@@ -256,7 +264,7 @@ func writeReport(name string, content []byte) {
 
 func under(base string) Folders {
 	return Folders{Chunks: filepath.Join(base, "chunks"), Ctl: filepath.Join(base, "ctl"),
-		Work: filepath.Join(base, "work"), Out: filepath.Join(base, "out")}
+		Work: filepath.Join(base, "work"), Out: filepath.Join(base, "out"), Termination: filepath.Join(base, "termination-log")}
 }
 
 func folders1(t *testing.T) (Folders, string) {
@@ -344,6 +352,7 @@ type how struct {
 	reports      []string
 	reportHold   time.Duration
 	reportMarker string
+	summaryHold  string // a file that the reading of the tests waits for
 }
 
 // run starts a runner with a command of this binary.
@@ -383,6 +392,9 @@ func runProgram(t *testing.T, f Folders, h how, command ...string) *runner {
 	}
 	if h.reportHold > 0 {
 		env = append(env, "OFFLOAD_TEST_REPORT_HOLD="+h.reportHold.String(), "OFFLOAD_TEST_REPORT_MARKER="+h.reportMarker)
+	}
+	if h.summaryHold != "" {
+		env = append(env, "OFFLOAD_TEST_SUMMARY_HOLD="+h.summaryHold)
 	}
 	r.cmd.Env = env
 	r.cmd.Stdout, r.cmd.Stderr = &r.stdout, &r.stderr

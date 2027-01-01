@@ -846,6 +846,7 @@ function detail(ns) {
     started ? el("p", { className: node.job.running ? "soft" : "why", textContent: started }) : "",
     ...news.map(text => el("p", { className: recovered && text === told ? "why ok" : "why", textContent: text })),
     el("dl", { className: "facts" }, facts.map(([t, d]) => el("div", {}, el("dt", { textContent: t }), el("dd", {}, d)))),
+    run?.tests ? testsNews(run.tests) : "",
     tabs.length ? el("div", { className: "tabs", role: "tablist" }, tabs.map(t => button({ logs: "Logs", times: "Times", yaml: "YAML" }[t], "", () => { state.tab = t; detail(ns); }, { role: "tab", "aria-selected": String(t === tab) }))) : "",
     tabs.length ? pane : "");
   focusAgain(box, was);
@@ -855,6 +856,15 @@ function detail(ns) {
   const load = tab === "yaml" ? env ? showText(pane, async () => node.record?.manifest || "") : showText(pane, async () => (await api(nsPath(ns, `/yaml/${w.kind}/${encodeURIComponent(w.name)}`))).output)
     : run ? runLogs(pane, ns, run, live) : env ? deployLogs(pane, ns, node, live) : workloadLogs(pane, ns, w, live);
   load.catch(e => { if (live()) pane.replaceChildren(el("div", { className: "empty", textContent: e.message })); });
+}
+
+// What the reports of a run that ended say of its tests, and each failed one.
+function testsNews({ ran, failed, skipped, partial, failures }) {
+  return el("div", { className: failed || partial ? "why" : "why ok" },
+    el("p", { textContent: `${ran} ${ran === 1 ? "test" : "tests"}, ${failed} failed, ${skipped} skipped` }),
+    failures.map(f => el("p", {}, el("b", { textContent: [f.suite, f.name].filter(Boolean).join(" ") }), el("span", { className: "soft", textContent: "\n" + f.why }))),
+    failed > failures.length && el("p", { textContent: `and ${failed - failures.length} more; the reports say which` }),
+    partial && el("p", { textContent: "Not every report was read, so more tests can have failed." }));
 }
 
 // Where the time of the last deploys or wakes went: a row per step, a column per time, the latest first.
