@@ -302,11 +302,12 @@ func TestExecRefusesReportsBeforeTheCluster(t *testing.T) {
 	}
 }
 
-// Catches: list or stop taking the flags of reports.
+// Catches: list or stop taking the flags of reports or of the volume.
 func TestExecListAndStopTakeNoReportFlags(t *testing.T) {
 	execHome(t)
 	execCluster(t, nil, "", nil)
-	for _, args := range [][]string{{"exec", "list", "--report", "a"}, {"exec", "stop", "0a0a0a0a", "--out", "x"}} {
+	for _, args := range [][]string{{"exec", "list", "--report", "a"}, {"exec", "stop", "0a0a0a0a", "--out", "x"},
+		{"exec", "list", "--cache-size", "2Gi"}, {"exec", "--fresh", "list"}} {
 		_, _, err := execDispatch(t, append(args, "-n", execNS)...)
 		if err == nil || !strings.Contains(err.Error(), "takes no "+args[len(args)-2]) {
 			t.Errorf("%v: %v", args, err)

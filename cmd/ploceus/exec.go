@@ -35,12 +35,15 @@ type execOptions struct {
 	Include []string
 	Reports []string
 	Cache   []string
-	Out     string
-	Wake    bool
-	Detach  bool
-	Quiet   bool // the log goes to its file alone
-	JSON    bool // Quiet, and one object on stdout
-	Command []string
+	Fresh   bool // an empty volume for the repository
+	// CacheSize is of a volume that is made.
+	CacheSize string
+	Out       string
+	Wake      bool
+	Detach    bool
+	Quiet     bool // the log goes to its file alone
+	JSON      bool // Quiet, and one object on stdout
+	Command   []string
 
 	signals <-chan os.Signal
 }
@@ -227,6 +230,9 @@ func execCommand(ctx context.Context, out, errs io.Writer, o execOptions) (err e
 		Who:     userName(),
 		Reports: cfg.Reports,
 		Cache:   cfg.Cache,
+
+		Fresh:     o.Fresh,
+		CacheSize: cfg.CacheSize,
 	}
 	first, code, stop, err := beforeLaunch(ctx, k, errs, o)
 	if stop {
@@ -1044,6 +1050,15 @@ func mergeExec(file deploy.Exec, o execOptions) (deploy.Exec, error) {
 			return cfg, fmt.Errorf("--cache: %w", err)
 		}
 		cfg.Cache = o.Cache
+	}
+	if o.Given["cache-size"] {
+		if o.CacheSize == "" {
+			return cfg, errors.New("--cache-size needs a value")
+		}
+		if err := runs.CacheSize(o.CacheSize); err != nil {
+			return cfg, fmt.Errorf("--cache-size: %w", err)
+		}
+		cfg.CacheSize = o.CacheSize
 	}
 	return cfg, nil
 }

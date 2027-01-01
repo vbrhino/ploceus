@@ -59,10 +59,12 @@ const usage = `ploceus <command> [args] [flags]
       [--port 8080:9090]                with --replace: your program listens on 9090 instead of 8080
   exec [-n <ns>] [--image <image>] [--memory 4Gi] [--cpu 2] [--timeout 1h]
       [--include <path>]... [--wake] [--report <pattern>]... [--cache <path>]... [--out <folder>]
-      [--detach] [--quiet] [--json] -- <command>
+      [--cache-size 10Gi] [--fresh] [--detach] [--quiet] [--json] -- <command>
                                         run a command or the tests of a build in the environment, from the working copy;
                                         --report brings files back, a pattern from the root of the repository;
                                         --cache keeps a folder, written out in full, for the next run;
+                                        --fresh starts with an empty volume: the caches of the repository go;
+                                        --cache-size is the size of a volume that is made, 1Gi to 100Gi;
                                         --detach prints the id of the run once it started, and leaves it;
                                         --quiet keeps the log in its file and prints none of it;
                                         --json does that and prints how the run ended as one JSON object
@@ -276,6 +278,8 @@ func dispatch(args []string, out io.Writer) error {
 	fs.Func("report", "", func(s string) error { reports = append(reports, s); return nil })
 	var cache []string
 	fs.Func("cache", "", func(s string) error { cache = append(cache, s); return nil })
+	fresh := fs.Bool("fresh", false, "")
+	cacheSize := fs.String("cache-size", "", "")
 	from := fs.Int64("from", 0, "")
 	ports := map[int]int{}
 	fs.Func("port", "", func(s string) error { return laptop.AddPort(ports, s) })
@@ -481,7 +485,7 @@ func dispatch(args []string, out io.Writer) error {
 			return laptop.Run(out, env, arg(1), *envFile, command, *replace, ports)
 		}
 		if err := runExec(out, os.Stderr, execOptions{NS: env, Image: *image, Memory: *memory, CPU: *cpu, Timeout: *timeout,
-			Given: given, Include: include, Reports: reports, Cache: cache, Out: folders.Out, Wake: *wakeFlag, Detach: *detach, Quiet: *quiet, JSON: *asJSON, Command: command}); err != nil {
+			Given: given, Include: include, Reports: reports, Cache: cache, Fresh: *fresh, CacheSize: *cacheSize, Out: folders.Out, Wake: *wakeFlag, Detach: *detach, Quiet: *quiet, JSON: *asJSON, Command: command}); err != nil {
 			var code exitCode
 			if errors.As(err, &code) {
 				return err

@@ -126,9 +126,9 @@ func full(err error) bool { return errors.Is(err, syscall.ENOSPC) || errors.Is(e
 func volumeError(err error) error {
 	switch {
 	case full(err):
-		return fmt.Errorf("no room is left on the volume of the repository: a clean-up of the environment removes it, and the next run makes a new one: %w", err)
+		return fmt.Errorf("no room is left on the volume of the repository: start again with --fresh, which costs only this repository its caches, and with --cache-size for a larger volume: %w", err)
 	case errors.Is(err, fs.ErrPermission):
 		return fmt.Errorf("not allowed to write on the volume of the repository: its storage may ignore fsGroup, so ask who runs the cluster for a storage class that honours it: %w", err)
 	}
-	return fmt.Errorf("the volume of the repository can't be used; a clean-up of the environment removes it, and the next run makes a new one: %w", err)
+	return fmt.Errorf("the volume of the repository can't be used; start again with --fresh, which costs only this repository its caches: %w", err)
 }

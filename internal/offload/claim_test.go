@@ -3,10 +3,12 @@ package offload
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
@@ -335,5 +337,381 @@ func TestTheNextRunSendsNothingThatIsThere(t *testing.T) {
 	}
 	if second := send(); second != 0 {
 		t.Error("the second run sent", second)
+	}
+}
+
+// readsJobs says whether a call reads the Jobs of the runs, which the counts do.
+func readsJobs(call string) bool { return strings.Contains(call, "json jobs -l "+kube.RunLabel) }
+
+// Catches: --fresh taking the volume that is there, deleting it before the second count, or another one by its name.
+func TestAFreshStartTakesAnEmptyVolume(t *testing.T) {
+	c := aCluster(t)
+	c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)), aClaim(shopClaim("7"), "somebody"))
+	var deleted []string // the calls up to the deletion of claim 1
+	ready := readyHook(t, c)
+	c.Before(func(args string) string {
+		if strings.Contains(args, "delete --raw") && strings.Contains(args, "persistentvolumeclaims/"+shopClaim("1")) {
+			deleted = c.Calls()
+		}
+		return ready(args)
+	})
+	s := aStart("shop")
+	s.Fresh = true
+	var lines heard
+	if _, err := start(t, context.Background(), s, &lines); err != nil {
+		t.Fatal(err)
+	}
+	c.Before(nil)
+	counts := 0
+	for _, call := range deleted {
+		if readsJobs(call) {
+			counts++
+		}
+	}
+	if mounted(t) != shopClaim("8") || !slices.Equal(claimNames(t), []string{shopClaim("7"), shopClaim("8")}) {
+		t.Errorf("uses %q, there %v", mounted(t), claimNames(t))
+	}
+	if counts != 2 {
+		t.Errorf("deleted after %d reads of the Jobs", counts)
+	}
+	want := heard{"starts with an empty volume; the one before, " + shopClaim("1") + ", goes"}
+	if !slices.Equal(lines, want) {
+		t.Errorf("said %q", lines)
+	}
+}
+
+// Catches: a line about a volume that goes where there was none.
+func TestAFirstRunWithFreshSaysNothing(t *testing.T) {
+	c := aCluster(t)
+	getsReady(t, c)
+	s := aStart("shop")
+	s.Fresh = true
+	var lines heard
+	if _, err := start(t, context.Background(), s, &lines); err != nil {
+		t.Fatal(err)
+	}
+	c.Before(nil)
+	if mounted(t) != shopClaim("1") || len(lines) != 0 {
+		t.Errorf("uses %q, said %q", mounted(t), lines)
+	}
+}
+
+// Catches: a volume made or taken away by a start that has no room, and one taken away by a start that gives way.
+func TestAFreshStartTakesNothingBeforeItGoesOn(t *testing.T) {
+	c := aCluster(t)
+	c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)))
+	aRun(t, c, "busy", "shop", "running")
+	s := aStart("shop")
+	s.Fresh = true
+	var lines heard
+	if _, err := start(t, context.Background(), s, &lines); err == nil || !strings.Contains(err.Error(), "has a run already") {
+		t.Fatal(err)
+	}
+	if !slices.Equal(claimNames(t), []string{shopClaim("1")}) {
+		t.Error("without room, there", claimNames(t))
+	}
+
+	c = aCluster(t)
+	c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)))
+	c.After(func(args string) string {
+		if strings.Contains(args, "create -f - -o json") {
+			c.After(nil)
+			all := jobs(t)
+			c.Jobs(envNS, all[0], map[string]any{"metadata": map[string]any{"name": "other", "labels": map[string]any{kube.RunLabel: shopShort},
+				"annotations": map[string]any{kube.RunRepoKey: "shop"}}, "spec": map[string]any{"suspend": true}})
+		}
+		return ""
+	})
+	lines = nil
+	if _, err := start(t, context.Background(), s, &lines); err == nil || !strings.Contains(err.Error(), "has a run already") {
+		t.Fatal(err)
+	}
+	if !slices.Equal(claimNames(t), []string{shopClaim("1")}) || len(lines) != 0 {
+		t.Errorf("giving way, there %v, said %q", claimNames(t), lines)
+	}
+}
+
+// Catches: a second new volume when the name of the Job is taken at the first try.
+func TestAFreshStartMakesOneVolume(t *testing.T) {
+	c := aCluster(t)
+	c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)))
+	ready := readyHook(t, c)
+	taken := false
+	c.Before(func(args string) string {
+		if !taken && strings.Contains(args, "create -f - -o json") {
+			taken = true
+			return `Error from server (AlreadyExists): jobs.batch "x" already exists`
+		}
+		return ready(args)
+	})
+	s := aStart("shop")
+	s.Fresh = true
+	var lines heard
+	if _, err := start(t, context.Background(), s, &lines); err != nil {
+		t.Fatal(err)
+	}
+	c.Before(nil)
+	if !taken || mounted(t) != shopClaim("2") || !slices.Equal(claimNames(t), []string{shopClaim("2")}) {
+		t.Errorf("taken %v, uses %q of %v", taken, mounted(t), claimNames(t))
+	}
+}
+
+// Catches: a fresh start that deletes by name alone, and so a claim that has that name by now.
+func TestAFreshStartDeletesOnlyTheVolumeThatWasRead(t *testing.T) {
+	c := aCluster(t)
+	c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)))
+	ready := readyHook(t, c)
+	c.Before(func(args string) string {
+		if strings.Contains(args, "delete --raw") && strings.Contains(args, "persistentvolumeclaims/") {
+			other := aClaim(shopClaim("1"), "somebody")
+			other["metadata"].(map[string]any)["uid"] = "another"
+			c.Claims(envNS, other, aClaim(shopClaim("2"), reposUID(c)))
+		}
+		return ready(args)
+	})
+	s := aStart("shop")
+	s.Fresh = true
+	var lines heard
+	if _, err := start(t, context.Background(), s, &lines); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(claimNames(t), []string{shopClaim("1"), shopClaim("2")}) {
+		t.Error("there", claimNames(t))
+	}
+}
+
+// ofSize is a claim of the repository "shop" that asks for size.
+func ofSize(name, owner, size string) map[string]any {
+	c := aClaim(name, owner)
+	c["spec"] = map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": size}}}
+	return c
+}
+
+// Catches: a size that doesn't reach the claim, another size kept in silence, the same size written otherwise taken for
+// another, and a line about a size that nobody asked for.
+func TestTheSizeOfTheVolume(t *testing.T) {
+	for name, row := range map[string]struct {
+		there, asked, want string
+		fresh              bool
+		says               heard
+	}{
+		"the default":       {"", "", "10Gi", false, nil},
+		"asked":             {"", "20Gi", "20Gi", false, nil},
+		"another":           {"10Gi", "20Gi", "10Gi", false, heard{"the volume of this repository is 10Gi; --fresh makes a new one of 20Gi"}},
+		"written otherwise": {"10Gi", "10240Mi", "10Gi", false, nil},
+		"not asked":         {"20Gi", "", "20Gi", false, nil},
+		"fresh":             {"10Gi", "20Gi", "20Gi", true, heard{"starts with an empty volume; the one before, " + shopClaim("1") + ", goes"}},
+		"fresh, no size":    {"20Gi", "", "10Gi", true, heard{"starts with an empty volume; the one before, " + shopClaim("1") + ", goes"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := aCluster(t)
+			if row.there != "" {
+				c.Claims(envNS, ofSize(shopClaim("1"), reposUID(c), row.there))
+			}
+			getsReady(t, c)
+			s := aStart("shop")
+			s.Fresh, s.CacheSize = row.fresh, row.asked
+			var lines heard
+			if _, err := start(t, context.Background(), s, &lines); err != nil {
+				t.Fatal(err)
+			}
+			c.Before(nil)
+			var used claim
+			if err := env().Get(&used, "persistentvolumeclaim", mounted(t)); err != nil {
+				t.Fatal(err)
+			}
+			if got := used.Spec.Resources.Requests.Storage; got != row.want || !slices.Equal(lines, row.says) {
+				t.Errorf("of %q, said %q", got, lines)
+			}
+		})
+	}
+}
+
+// Catches: --fresh or a size doing something on a cluster that keeps no volume.
+func TestAnOlderClusterHasNoVolumeToReplace(t *testing.T) {
+	c := aCluster(t)
+	c.Put(kube.SharedNS, kube.RelayState, map[string]string{"image": "ploceus:1", "runs": "2"})
+	getsReady(t, c)
+	s := aStart("shop")
+	s.Fresh, s.CacheSize = true, "20Gi"
+	var lines heard
+	if _, err := start(t, context.Background(), s, &lines); err != nil {
+		t.Fatal(err)
+	}
+	c.Before(nil)
+	if mounted(t) != "" || len(claimNames(t)) != 0 || len(lines) != 1 || !strings.Contains(lines[0], "keeps nothing") {
+		t.Errorf("uses %q of %v, said %q", mounted(t), claimNames(t), lines)
+	}
+}
+
+// Catches: a fresh start that ends before its run has its place and leaves its empty volume, which the next start would
+// take, deleting the one with the caches.
+func TestAFreshStartThatEndsTakesNothingFromTheNextOne(t *testing.T) {
+	refusedJob := func(c *kubetest.Cluster, _ func()) {
+		c.Before(func(args string) string {
+			if strings.Contains(args, "create -f - -o json") {
+				return `Error from server (Forbidden): jobs.batch "x" is forbidden: exceeded quota: ceiling`
+			}
+			return ""
+		})
+	}
+	for name, row := range map[string]func(c *kubetest.Cluster, stop func()){
+		"the Job is refused": refusedJob,
+		"another start was first": func(c *kubetest.Cluster, _ func()) {
+			first := true
+			c.Before(func(args string) string {
+				if first && strings.Contains(args, "create -f - -o json") {
+					first = false
+					aRun(t, c, "other", "shop", "queued")
+					return `Error from server (AlreadyExists): jobs.batch "x" already exists`
+				}
+				return ""
+			})
+		},
+		"interrupted": func(c *kubetest.Cluster, stop func()) {
+			c.After(func(args string) string {
+				if strings.HasSuffix(args, "create -f -") {
+					stop()
+				}
+				return ""
+			})
+		},
+		"the answer of the volume is lost": func(c *kubetest.Cluster, _ func()) {
+			c.After(func(args string) string {
+				if strings.HasSuffix(args, "create -f -") {
+					return "the connection to the server was lost"
+				}
+				return ""
+			})
+		},
+		"an ended run can't be stopped": func(c *kubetest.Cluster, _ func()) {
+			aRun(t, c, jobName(shopShort, 7), "shop", "ended")
+			c.Before(func(args string) string {
+				if strings.Contains(args, "delete --raw") && strings.Contains(args, "/pods/") {
+					return "Error from server (Forbidden): no"
+				}
+				return ""
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := aCluster(t)
+			c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)))
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			row(c, stop)
+			s := aStart("shop")
+			s.Fresh = true
+			var lines heard
+			if _, err := start(t, ctx, s, &lines); err == nil {
+				t.Fatal("it started")
+			}
+			c.Before(nil)
+			c.After(nil)
+			if !slices.Equal(claimNames(t), []string{shopClaim("1")}) {
+				t.Error("there", claimNames(t))
+			}
+		})
+	}
+}
+
+// Catches: a claim of somebody else that has the name deleted, one that a Job names taken away under its run, and an
+// empty volume that stays without a word.
+func TestWhatAFreshStartThatEndsLeaves(t *testing.T) {
+	const refused = `Error from server (Forbidden): jobs.batch "x" is forbidden`
+	for name, row := range map[string]struct {
+		before func(c *kubetest.Cluster, args string) string
+		says   string
+		unmade bool // the new claim was never there
+	}{
+		"the volume is refused": {before: func(_ *kubetest.Cluster, args string) string {
+			if strings.HasSuffix(args, "create -f -") {
+				return "the server is busy"
+			}
+			return ""
+		}, unmade: true},
+		"another claim of the name": {before: func(c *kubetest.Cluster, args string) string {
+			if strings.HasSuffix(args, "create -f -") {
+				c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)), aClaim(shopClaim("2"), "somebody"))
+				return "the server is busy"
+			}
+			return ""
+		}},
+		"a Job names it": {before: func(c *kubetest.Cluster, args string) string {
+			if strings.Contains(args, "create -f - -o json") {
+				c.Jobs(envNS, map[string]any{"metadata": map[string]any{"name": "other", "labels": map[string]any{kube.RunLabel: shopShort}},
+					"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"volumes": []any{
+						map[string]any{"name": "kept", "persistentVolumeClaim": map[string]any{"claimName": shopClaim("2")}}}}}}})
+				return refused
+			}
+			return ""
+		}},
+		"it can't be deleted": {before: func(c *kubetest.Cluster, args string) string {
+			if strings.Contains(args, "create -f - -o json") {
+				return refused
+			}
+			if strings.Contains(args, "delete --raw") && strings.Contains(args, "persistentvolumeclaims") {
+				return "the server is busy"
+			}
+			return ""
+		}, says: "the new, empty volume " + shopClaim("2") + " couldn't be taken away (kubectl delete: the server is busy), so the next run may start with it and remove the one before, " +
+			shopClaim("1") + ", with its caches; to keep those: kubectl -n "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := aCluster(t)
+			c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)))
+			c.Before(func(args string) string { return row.before(c, args) })
+			s := aStart("shop")
+			s.Fresh = true
+			var lines heard
+			_, err := start(t, context.Background(), s, &lines)
+			c.Before(nil)
+			if err == nil || !strings.Contains(err.Error(), row.says) || row.says == "" && strings.Contains(err.Error(), "empty volume") {
+				t.Error(err)
+			}
+			want := []string{shopClaim("1"), shopClaim("2")}
+			if row.unmade {
+				want = want[:1]
+			}
+			if !slices.Equal(claimNames(t), want) {
+				t.Error("there", claimNames(t))
+			}
+		})
+	}
+}
+
+// Catches: an interrupt that ends the call that makes the volume, which the cluster then makes after the start is over.
+func TestAFreshStartWaitsForTheVolumeThatItAsked(t *testing.T) {
+	c := aCluster(t)
+	c.Claims(envNS, aClaim(shopClaim("1"), reposUID(c)))
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	made := make(chan struct{})
+	c.Before(func(args string) string {
+		if strings.HasSuffix(args, "create -f -") {
+			stop()
+			time.Sleep(2 * time.Second) // the cluster is slow
+		}
+		return ""
+	})
+	c.After(func(args string) string {
+		if strings.HasSuffix(args, "create -f -") {
+			close(made)
+		}
+		return ""
+	})
+	s := aStart("shop")
+	s.Fresh = true
+	var lines heard
+	if _, err := start(t, ctx, s, &lines); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	select {
+	case <-made:
+	case <-time.After(30 * time.Second):
+		t.Fatal("no volume was asked for")
+	}
+	if !slices.Equal(claimNames(t), []string{shopClaim("1")}) {
+		t.Error("there", claimNames(t))
 	}
 }

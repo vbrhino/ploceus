@@ -42,6 +42,7 @@ type Exec struct {
 	Timeout            time.Duration
 	Reports            []string // patterns, relative to the root of the repository
 	Cache              []string // folders of the run that stay for the next one, written out in full
+	CacheSize          string   // of the volume of the repository when it is made
 }
 
 type buildSpec struct {
@@ -374,12 +375,19 @@ func (m *manifest) parseExec(value any) {
 			m.parseExecReports(v)
 		case "cache":
 			m.parseExecCache(v)
+		case "cacheSize":
+			if s, ok := m.wantText("exec.cacheSize", v); ok {
+				m.exec.CacheSize = s
+			}
 		default:
 			m.issue("exec.%s is not supported", key)
 		}
 	}
 	if err := runs.MemoryLimit(m.exec.Memory); err != nil {
 		m.issue("exec: %v", err)
+	}
+	if err := runs.CacheSize(m.exec.CacheSize); err != nil {
+		m.issue("exec.cacheSize: %v", err)
 	}
 	if err := runs.CPULimit(m.exec.CPU); err != nil {
 		m.issue("exec: %v", err)

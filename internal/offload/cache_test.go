@@ -124,7 +124,8 @@ func TestChooseClaim(t *testing.T) {
 		"another repository": {all: []claim{of("exec-cart-abc123-5", shopShort, "uid", false)}, next: 1},
 		"the largest number": {all: []claim{of(shopClaim("9223372036854775807"), shopShort, "x", false)}, next: 1},
 	} {
-		got, others, next := chooseClaim(row.all, shopShort, "uid")
+		use, others, next := chooseClaim(row.all, shopShort, "uid")
+		got := use.Metadata.Name
 		want := ""
 		if row.name != "" {
 			want = shopClaim(row.name)

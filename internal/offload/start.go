@@ -59,12 +59,15 @@ type Settings struct {
 	Command []string
 	Reports []string
 	Cache   []string // folders of the run that stay for the next one
-	Dir     string   // the folder of the source the command runs in
-	Image   string
-	Memory  string // 4Gi when empty
-	CPU     string // 2 when empty
-	Timeout time.Duration
-	Who     string
+	Fresh   bool     // an empty volume for the repository, in place of the one it has
+	// CacheSize is the size of a volume that is made, 10Gi when empty; another size of one that is there is said.
+	CacheSize string
+	Dir       string // the folder of the source the command runs in
+	Image     string
+	Memory    string // 4Gi when empty
+	CPU       string // 2 when empty
+	Timeout   time.Duration
+	Who       string
 }
 
 // Started is a run whose pod takes the source.
@@ -99,6 +102,9 @@ func (s Settings) checked() (Settings, error) {
 	}
 	if err := runs.Cache(s.Cache); err != nil {
 		return s, err
+	}
+	if err := runs.CacheSize(s.CacheSize); err != nil {
+		return s, fmt.Errorf("the size of the volume: %w", err)
 	}
 	if err := runs.Limits(s.Memory, s.CPU, s.Timeout); err != nil {
 		return s, err
@@ -159,17 +165,23 @@ func Start(ctx context.Context, k kube.Cluster, s Settings, say func(string)) (_
 	if version < volumeVersion {
 		once("this cluster keeps nothing between two runs yet, no caches either: upgrade Ploceus there")
 	}
-	run, held, old, err := makeRun(ctx, k, s, image, version >= volumeVersion)
+	run, held, volume, err := makeRun(ctx, k, s, image, version >= volumeVersion)
 	if err != nil {
-		return Started{}, err
+		return Started{}, dropFresh(k, volume, err)
 	}
 	if err := countAgain(k, s.Repo, run); err != nil {
-		return Started{}, discard(k, run, err)
+		return Started{}, dropFresh(k, volume, discard(k, run, err))
 	}
 	if err := releaseHeld(k, held, once); err != nil {
-		return Started{}, discard(k, run, err)
+		return Started{}, dropFresh(k, volume, discard(k, run, err))
 	}
-	dropClaims(k, old, once)
+	switch {
+	case volume.replaced != "":
+		once("starts with an empty volume; the one before, " + volume.replaced + ", goes")
+	case s.CacheSize != "" && volume.size != "" && kube.Quantity(volume.size) != kube.Quantity(s.CacheSize):
+		once("the volume of this repository is " + volume.size + "; --fresh makes a new one of " + s.CacheSize)
+	}
+	dropClaims(k, volume.others, once)
 	run.Pod, err = await(ctx, k, run, shortRepo(s.Repo), once)
 	if err != nil {
 		return Started{}, discard(k, run, err)
@@ -204,35 +216,34 @@ func imageOfRuns(k kube.Cluster, reports bool) (string, int, error) {
 
 // makeRun makes the Job when the environment has room for it, and returns the ended runs of the repository that room
 // found to release later. With keep, the Job has the volume of the repository, which is chosen only when there is room,
-// and the other usable claims of the repository are returned too. Two that start at once take the same name, so one of
-// them is refused and reads again.
-func makeRun(ctx context.Context, k kube.Cluster, s Settings, image string, keep bool) (Started, []runs.Run, []claim, error) {
+// returned with the other usable claims of the repository, and with an error too once it is chosen. Two that start at
+// once take the same name, so one of them is refused and reads again.
+func makeRun(ctx context.Context, k kube.Cluster, s Settings, image string, keep bool) (Started, []runs.Run, claimed, error) {
 	short := shortRepo(s.Repo)
 	var failed error
-	var volume string
-	var old []claim
+	var volume claimed
 	for range 5 {
 		n, held, err := room(k, s.Repo, short)
 		if err != nil {
-			return Started{}, nil, nil, err
+			return Started{}, nil, volume, err
 		}
-		if keep && volume == "" {
-			if volume, old, err = claimOf(k, short); err != nil {
-				return Started{}, nil, nil, err
+		if keep && volume.name == "" {
+			if volume, err = claimOf(k, short, s.Fresh, s.CacheSize); err != nil {
+				return Started{}, nil, volume, err
 			}
 		}
 		nonce := make([]byte, 8)
 		if _, err := rand.Read(nonce); err != nil {
-			return Started{}, nil, nil, err
+			return Started{}, nil, volume, err
 		}
 		start := hex.EncodeToString(nonce)
 		name := jobName(short, n)
-		raw, err := json.Marshal(jobOf(s, name, short, image, volume, start))
+		raw, err := json.Marshal(jobOf(s, name, short, image, volume.name, start))
 		if err != nil {
-			return Started{}, nil, nil, err
+			return Started{}, nil, volume, err
 		}
 		if err := ctx.Err(); err != nil {
-			return Started{}, nil, nil, err
+			return Started{}, nil, volume, err
 		}
 		var made struct{ Metadata struct{ UID string } }
 		// Not ended with ctx: a Job can have been made while its answer never came.
@@ -243,7 +254,7 @@ func makeRun(ctx context.Context, k kube.Cluster, s Settings, image string, keep
 			err = json.Unmarshal([]byte(out), &made)
 		}
 		if err == nil && made.Metadata.UID != "" {
-			return Started{Job: name, UID: made.Metadata.UID, ID: runs.ID(made.Metadata.UID)}, held, old, nil
+			return Started{Job: name, UID: made.Metadata.UID, ID: runs.ID(made.Metadata.UID)}, held, volume, nil
 		}
 		if err == nil {
 			err = errors.New("the answer names no Job")
@@ -251,13 +262,13 @@ func makeRun(ctx context.Context, k kube.Cluster, s Settings, image string, keep
 		taken := strings.Contains(err.Error(), "(AlreadyExists)")
 		failed = fmt.Errorf("the run couldn't be made: %w", clean{err})
 		if err := discardOwn(create, name, start, failed); err != nil {
-			return Started{}, nil, nil, err
+			return Started{}, nil, volume, err
 		}
 		if !taken {
-			return Started{}, nil, nil, failed
+			return Started{}, nil, volume, failed
 		}
 	}
-	return Started{}, nil, nil, failed
+	return Started{}, nil, volume, failed
 }
 
 // releaseHeld stops the ended runs that room found, after the new Job has passed the second count, so that a start

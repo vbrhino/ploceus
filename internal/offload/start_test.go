@@ -1160,6 +1160,7 @@ func TestNothingIsMade(t *testing.T) {
 		"no repository": {change: func(s *Settings) { s.Repo = "" }, want: "repository"},
 		"long command":  {change: func(s *Settings) { s.Command = []string{"echo", strings.Repeat("x", 100<<10)} }, want: "longer than 100 KiB"},
 		"bad report":    {change: func(s *Settings) { s.Reports = []string{"../x"} }, want: ".."},
+		"little volume": {change: func(s *Settings) { s.CacheSize = "500Mi" }, want: "the size of the volume"},
 		"little memory": {change: func(s *Settings) { s.Memory = "127Mi" }, want: "at least 128Mi"},
 		"no quantity":   {change: func(s *Settings) { s.Memory = "infG" }, want: "memory"},
 		"no cpu":        {change: func(s *Settings) { s.CPU = "0" }, want: "cpu"},

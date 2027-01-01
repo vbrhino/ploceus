@@ -53,6 +53,7 @@ type inExec struct {
 	Timeout   string   `json:"timeout,omitempty" doc:"such as 30m or 2h"`
 	Reports   []string `json:"reports,omitempty" doc:"patterns of the files to bring back, such as **/target/surefire-reports"`
 	Cache     []string `json:"cache,omitempty" doc:"folders that stay for the next run, written out in full, such as /root/.m2/repository"`
+	Fresh     bool     `json:"fresh,omitempty" doc:"start with an empty volume; the caches of this repository in the environment go"`
 	Wake      bool     `json:"wake,omitempty" doc:"wake a sleeping environment first"`
 }
 
@@ -106,6 +107,9 @@ func (s *server) exec(in inExec) (execStarted, error) {
 	}
 	for _, path := range in.Cache {
 		args = append(args, "--cache="+path)
+	}
+	if in.Fresh {
+		args = append(args, "--fresh")
 	}
 	if in.Wake {
 		args = append(args, "--wake")

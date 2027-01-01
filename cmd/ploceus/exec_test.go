@@ -227,6 +227,26 @@ func releaseExecJobs(t *testing.T, c *kubetest.Cluster) {
 	}
 }
 
+// answers makes pod answer the kubectl exec of the runs of c.
+func answers(t *testing.T, c *kubetest.Cluster, pod *execPod) {
+	t.Helper()
+	c.OnExec(func(e kubetest.Exec) int {
+		code := pod.answer(e)
+		if len(e.Args) >= 3 && e.Args[2] == "done" {
+			for _, j := range execJobs(t) {
+				name, _ := j["metadata"].(map[string]any)["name"].(string)
+				c.Pod(execNS, name, func(pod map[string]any) {
+					pod["status"] = map[string]any{"phase": "Running", "containerStatuses": []any{
+						map[string]any{"name": "run", "state": map[string]any{"terminated": map[string]any{"reason": "Completed", "exitCode": 0}}},
+						map[string]any{"name": "io", "state": map[string]any{"running": map[string]any{}}},
+					}}
+				})
+			}
+		}
+		return code
+	})
+}
+
 // execCluster has an environment and a Ploceus that runs builds. before runs ahead of every call of kubectl.
 func execCluster(t *testing.T, pod *execPod, workloads string, before func(args string) string) *kubetest.Cluster {
 	t.Helper()
@@ -237,21 +257,7 @@ func execCluster(t *testing.T, pod *execPod, workloads string, before func(args 
 		c.Workloads(workloads)
 	}
 	if pod != nil {
-		c.OnExec(func(e kubetest.Exec) int {
-			code := pod.answer(e)
-			if len(e.Args) >= 3 && e.Args[2] == "done" {
-				for _, j := range execJobs(t) {
-					name, _ := j["metadata"].(map[string]any)["name"].(string)
-					c.Pod(execNS, name, func(pod map[string]any) {
-						pod["status"] = map[string]any{"phase": "Running", "containerStatuses": []any{
-							map[string]any{"name": "run", "state": map[string]any{"terminated": map[string]any{"reason": "Completed", "exitCode": 0}}},
-							map[string]any{"name": "io", "state": map[string]any{"running": map[string]any{}}},
-						}}
-					})
-				}
-			}
-			return code
-		})
+		answers(t, c, pod)
 	}
 	c.Before(func(args string) string {
 		if strings.Contains(args, "get -o json pods -l") {

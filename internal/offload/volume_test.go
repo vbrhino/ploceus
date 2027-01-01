@@ -217,10 +217,10 @@ func TestAChunkThatCantBeRemovedIsNoError(t *testing.T) {
 // Catches: an error of the volume that doesn't say what to do.
 func TestAnErrorOfTheVolumeSaysWhatToDo(t *testing.T) {
 	full := volumeError(&fs.PathError{Op: "mkdirat", Path: "paths", Err: syscall.ENOSPC}).Error()
-	if !strings.Contains(full, "no room") || !strings.Contains(full, "clean-up of the environment") {
+	if !strings.Contains(full, "no room") || !strings.Contains(full, "--fresh") || !strings.Contains(full, "--cache-size") {
 		t.Error(full)
 	}
-	if other := volumeError(syscall.EROFS).Error(); !strings.Contains(other, syscall.EROFS.Error()) {
+	if other := volumeError(syscall.EROFS).Error(); !strings.Contains(other, syscall.EROFS.Error()) || !strings.Contains(other, "--fresh") {
 		t.Error(other)
 	}
 	if os.Getuid() == 0 {
@@ -289,7 +289,7 @@ func TestNoPathsWithoutACache(t *testing.T) {
 // Catches: a full volume while the source comes, of which the person reads no more than that.
 func TestNoRoomForWhatIsSentSaysWhatToDo(t *testing.T) {
 	got := noRoomForSent(&fs.PathError{Op: "open", Path: "/chunks/ab/.new-1", Err: syscall.ENOSPC})
-	if at := strings.Index(got.Error(), "clean up the environment"); !errors.Is(got, syscall.ENOSPC) || at < 0 || at > whyLimit/2 {
+	if at := strings.Index(got.Error(), "--fresh"); !errors.Is(got, syscall.ENOSPC) || at < 0 || at > whyLimit/2 {
 		t.Error(got)
 	}
 	if other := noRoomForSent(syscall.EROFS); other.Error() != syscall.EROFS.Error() {

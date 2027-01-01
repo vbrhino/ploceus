@@ -11,6 +11,8 @@ import (
 const (
 	leastMemory    = "128Mi"
 	longestTimeout = 6 * time.Hour
+	leastCacheSize = "1Gi"
+	mostCacheSize  = "100Gi"
 )
 
 // quantity is a number that Kubernetes reads, without the ones only Go reads.
@@ -21,6 +23,14 @@ var quantity = regexp.MustCompile(`^([0-9]+(\.[0-9]*)?|\.[0-9]+)(Ki|Mi|Gi|Ti|Pi|
 func MemoryLimit(memory string) error {
 	if memory != "" && (!quantity.MatchString(memory) || kube.Quantity(memory) < kube.Quantity(leastMemory)) {
 		return fmt.Errorf("memory %q: give at least %s, such as 2Gi", memory, leastMemory)
+	}
+	return nil
+}
+
+// CacheSize checks the size of the volume of a repository. An empty size is not checked: nobody asked for one.
+func CacheSize(size string) error {
+	if size != "" && (!quantity.MatchString(size) || kube.Quantity(size) < kube.Quantity(leastCacheSize) || kube.Quantity(size) > kube.Quantity(mostCacheSize)) {
+		return fmt.Errorf("%q: give a size from %s to %s, such as 20Gi", size, leastCacheSize, mostCacheSize)
 	}
 	return nil
 }

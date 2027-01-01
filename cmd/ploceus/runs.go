@@ -13,7 +13,7 @@ import (
 )
 
 // runFlags are the flags that belong to a command after --, never to list or stop; follow takes --out, --quiet and --json of them.
-var runFlags = []string{"image", "memory", "cpu", "timeout", "include", "wake", "report", "cache", "out", "detach", "quiet", "json"}
+var runFlags = []string{"image", "memory", "cpu", "timeout", "include", "wake", "report", "cache", "cache-size", "fresh", "out", "detach", "quiet", "json"}
 
 // refuseRunFlags says which flag of a run was given to list, stop or follow.
 func refuseRunFlags(verb string, given map[string]bool) error {
