@@ -260,11 +260,16 @@ func (m *manifest) apply(k kube.Cluster, vars map[string]string, a *attempt, p P
 		return err
 	}
 	a.applied = true
-	after, same := alreadyRuns(k, state.Workloads, resources)
+	after, same, note := alreadyRuns(k, state.Workloads, resources)
 	warnUnprobed(output, after, resources)
-	if !stopAsked() && same {
-		fmt.Fprintln(output, "no deployment or statefulset changed, and they already run")
-		return nil
+	if !stopAsked() {
+		if same {
+			fmt.Fprintln(output, "no deployment or statefulset changed, and they already run")
+			return nil
+		}
+		if note != "" { // a deploy that watches a moment without a word leaves a slow or failed test without a trace
+			fmt.Fprintln(output, note)
+		}
 	}
 	return awaitReady(k, output, resources)
 }

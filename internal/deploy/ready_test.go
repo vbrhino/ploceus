@@ -26,6 +26,7 @@ func TestUndisturbedOnlyWhenNothingRestarts(t *testing.T) {
 		idle    = `{"kind":"StatefulSet","metadata":{"name":"db","uid":"u2","generation":2},"spec":{"replicas":0},"status":{"observedGeneration":2}}`
 		applied = app + "," + db
 		pods    = appPod + "," + dbPod
+		leaving = `{"metadata":{"name":"app-1","deletionTimestamp":"2030-01-01T11:59:59Z"},"status":{"containerStatuses":[` + running + `]}},` + dbPod
 	)
 	with := func(s, old, new string) string {
 		if !strings.Contains(s, old) {
@@ -42,35 +43,40 @@ func TestUndisturbedOnlyWhenNothingRestarts(t *testing.T) {
 	for name, c := range map[string]struct {
 		before, after, pods string
 		want                bool
+		why                 string // of the wait after an unchanged apply; empty when it needs no explanation
 	}{
-		"nothing changed":           {applied, applied, pods, true},
-		"finished pod beside it":    {applied, applied, pods + `,{"metadata":{"name":"app-migrate"},"status":{"phase":"Succeeded"}}`, true},
-		"finished init container":   {applied, applied, with(pods, `"containerStatuses"`, `"initContainerStatuses":[{"state":{"terminated":{"exitCode":0}}}],"containerStatuses"`), true},
-		"just over steadyFor":       {applied, applied, with(pods, "T11:00:00", "T11:59:54"), true},
-		"not yet over steadyFor":    {applied, applied, with(pods, "T11:00:00", "T11:59:55"), false},
-		"zero replicas beside it":   {app + "," + idle, app + "," + idle, appPod, true},
-		"scaled to zero":            {applied, app + "," + idle, appPod, false},
-		"second replica has no pod": {twice + "," + db, twice + "," + db, pods, false},
+		"nothing changed":           {applied, applied, pods, true, ""},
+		"finished pod beside it":    {applied, applied, pods + `,{"metadata":{"name":"app-migrate"},"status":{"phase":"Succeeded"}}`, true, ""},
+		"finished init container":   {applied, applied, with(pods, `"containerStatuses"`, `"initContainerStatuses":[{"state":{"terminated":{"exitCode":0}}}],"containerStatuses"`), true, ""},
+		"just over steadyFor":       {applied, applied, with(pods, "T11:00:00", "T11:59:54"), true, ""},
+		"not yet over steadyFor":    {applied, applied, with(pods, "T11:00:00", "T11:59:55"), false, "pod app-1 started less than 5 s ago"},
+		"zero replicas beside it":   {app + "," + idle, app + "," + idle, appPod, true, ""},
+		"scaled to zero":            {applied, app + "," + idle, appPod, false, ""},
+		"second replica has no pod": {twice + "," + db, twice + "," + db, pods, false, "app has 1 of 2 pods"},
 		"crash looper up for 6 s": {applied, applied, with(pods, running,
-			`{"ready":true,"restartCount":4,"state":{"running":{"startedAt":"2030-01-01T11:59:54Z"}},"lastState":{"terminated":{"exitCode":1}}}`), false},
-		"one of two changed":         {applied, with(applied, `"generation":1},"status":{"observedGeneration":1`, `"generation":2},"status":{"observedGeneration":2`), pods, false},
-		"recreated":                  {applied, with(applied, `"u1"`, `"u9"`), pods, false},
-		"new workload":               {app, applied, pods, false},
-		"workload gone":              {applied, app, pods, false},
-		"was not settled":            {with(applied, `"readyReplicas":1`, `"readyReplicas":0`), applied, pods, false},
-		"is not settled":             {applied, with(applied, `"readyReplicas":1`, `"readyReplicas":0`), pods, false},
-		"crashes without a probe":    {applied, applied, with(pods, running, fresh), false},
-		"second container restarted": {applied, applied, with(pods, running, running+","+fresh), false},
-		"sidecar restarted":          {applied, applied, with(pods, `"containerStatuses"`, `"initContainerStatuses":[`+fresh+`],"containerStatuses"`), false},
-		"waiting to restart":         {applied, applied, with(pods, running, `{"ready":true,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}`), false},
-		"not ready":                  {applied, applied, with(pods, `"ready":true`, `"ready":false`), false},
-		"clock in the future":        {applied, applied, with(pods, "T11:00", "T13:00"), false},
-		"being deleted":              {applied, applied, with(pods, `"name":"app-1"`, `"name":"app-1","deletionTimestamp":"2030-01-01T11:59:59Z"`), false},
-		"beside a run that failed":   {applied, applied, pods + `,{"metadata":{"name":"app-test-x9","labels":{"` + kube.RunLabel + `":"shop"}},"status":{"phase":"Failed"}}`, true},
-		"no containers yet":          {applied, applied, with(pods, running, ""), false},
-		"no pod":                     {applied, applied, dbPod, false},
+			`{"ready":true,"restartCount":4,"state":{"running":{"startedAt":"2030-01-01T11:59:54Z"}},"lastState":{"terminated":{"exitCode":1}}}`), false, "pod app-1 restarted before"},
+		"one of two changed":         {applied, with(applied, `"generation":1},"status":{"observedGeneration":1`, `"generation":2},"status":{"observedGeneration":2`), pods, false, ""},
+		"recreated":                  {applied, with(applied, `"u1"`, `"u9"`), pods, false, ""},
+		"new workload":               {app, applied, pods, false, ""},
+		"workload gone":              {applied, app, pods, false, ""},
+		"was not settled":            {with(applied, `"readyReplicas":1`, `"readyReplicas":0`), applied, pods, false, "app isn't ready yet"},
+		"is not settled":             {applied, with(applied, `"readyReplicas":1`, `"readyReplicas":0`), pods, false, "app isn't ready yet"},
+		"crashes without a probe":    {applied, applied, with(pods, running, fresh), false, "pod app-1 started less than 5 s ago"},
+		"second container restarted": {applied, applied, with(pods, running, running+","+fresh), false, "pod app-1 started less than 5 s ago"},
+		"sidecar restarted":          {applied, applied, with(pods, `"containerStatuses"`, `"initContainerStatuses":[`+fresh+`],"containerStatuses"`), false, "pod app-1 started less than 5 s ago"},
+		"waiting to restart":         {applied, applied, with(pods, running, `{"ready":true,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}`), false, "pod app-1 isn't ready"},
+		"not ready":                  {applied, applied, with(pods, `"ready":true`, `"ready":false`), false, "pod app-1 isn't ready"},
+		"clock in the future":        {applied, applied, with(pods, "T11:00", "T13:00"), false, "pod app-1 started less than 5 s ago"},
+		"being deleted":              {applied, applied, with(pods, `"name":"app-1"`, `"name":"app-1","deletionTimestamp":"2030-01-01T11:59:59Z"`), false, "pod app-1 is stopping"},
+		"beside a run that failed":   {applied, applied, pods + `,{"metadata":{"name":"app-test-x9","labels":{"` + kube.RunLabel + `":"shop"}},"status":{"phase":"Failed"}}`, true, ""},
+		"no containers yet":          {applied, applied, with(pods, running, ""), false, "pod app-1 has no containers yet"},
+		"no pod":                     {applied, applied, dbPod, false, ""},
+		"stopping before a change":   {applied, with(applied, `"generation":1},"status":{"observedGeneration":1`, `"generation":2},"status":{"observedGeneration":2`), leaving, false, ""},
+		"unready before a new one":   {with(app, `"readyReplicas":1`, `"readyReplicas":0`), applied, pods, false, ""},
+		"1 of 2 before a recreated":  {twice + "," + db, with(twice+","+db, `"u2"`, `"u9"`), pods, false, ""},
+		"unready before a gone one":  {with(applied, `"readyReplicas":1`, `"readyReplicas":0`), app, pods, false, ""},
 		"nothing that runs": {strings.ReplaceAll(applied, `"status"`, `"spec":{"replicas":0},"status"`),
-			strings.ReplaceAll(applied, `"status"`, `"spec":{"replicas":0},"status"`), "", false},
+			strings.ReplaceAll(applied, `"status"`, `"spec":{"replicas":0},"status"`), "", false, ""},
 	} {
 		var before, after []kube.Workload
 		var found []kube.Pod
@@ -78,8 +84,8 @@ func TestUndisturbedOnlyWhenNothingRestarts(t *testing.T) {
 		decode(c.after, &after)
 		decode(c.pods, &found)
 		resources := []string{"service/app", "deployment.apps/app", "statefulset.apps/db"}
-		if got := undisturbed(before, after, found, resources, now); got != c.want {
-			t.Errorf("%s: %v", name, got)
+		if got, why := undisturbed(before, after, found, resources, now); got != c.want || why != c.why {
+			t.Errorf("%s: %v %q", name, got, why)
 		}
 	}
 }

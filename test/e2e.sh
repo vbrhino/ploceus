@@ -251,7 +251,10 @@ Y
   is "a changed redeploy succeeds and waits" "$?$(grep -c 'already run' "$T/deploy2-$R.log")" 00
   until_is "new code is served" "curl -s -m 2 $url" "v2 dummy-token-from-mock-vault"
   $P deploy "$src" -n "$ns" > "$T/deploy3-$R.log" 2>&1
-  is "an unchanged deploy succeeds without waiting" "$?$(grep -c 'no deployment or statefulset changed, and they already run' "$T/deploy3-$R.log")" 01
+  unchanged=$?$(grep -c 'no deployment or statefulset changed, and they already run' "$T/deploy3-$R.log")
+  is "an unchanged deploy succeeds without waiting" "$unchanged" 01
+  # Catches: a failure of this check without a trace; the log of the deploy says what it watched a moment, and why.
+  [ "$unchanged" = 01 ] || { echo "the log of the deploy says why it waited:"; tail -20 "$T/deploy3-$R.log"; }
   is "a deploy says what took the time, its commands included, and it adds up" "$(awk '/^took /{t=$2} /^ +[0-9.]+ s  /{s+=$1} / s  Fill in the image/{n++} END{d=s-t; print n, (t>0 && d<0.05 && d>-0.05)}' "$T/deploy3-$R.log")" "1 1"
 
   # The last digit: the registry was asked and has it. Without it every deploy would build again and nobody would notice.

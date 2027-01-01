@@ -76,6 +76,74 @@ func TestAnUnchangedDeployStartsFewProcesses(t *testing.T) {
 	}
 }
 
+// Catches: a deploy that skips "they already run" but watches the workloads a moment without saying why, which leaves
+// a failing cluster test without a trace; and the same line for a workload that changed, where the wait has its own word.
+func TestADeployThatWatchesSaysWhy(t *testing.T) {
+	lookFast(t)
+	const settled = `"replicas":1,"readyReplicas":1,"updatedReplicas":1`
+	shop := func(generation string) string {
+		return `{"kind":"Deployment","metadata":{"name":"shop","uid":"1","generation":` + generation + `},"spec":{"replicas":1},"status":{"observedGeneration":` + generation + `,` + settled + `}}`
+	}
+	stopping := `{"metadata":{"name":"shop-1","deletionTimestamp":"2030-01-01T00:00:00Z"},"status":{"containerStatuses":[{"ready":true,"state":{"running":{"startedAt":"2026-01-01T00:00:00Z"}}}]}}`
+	t.Run("a pod that is stopping", func(t *testing.T) {
+		f := fakeCluster(t)
+		dir := commands(t, f, `echo "deployment.apps/shop configured"`)
+		f.write(t, "workloads", shop("1")) // settled at generation 1
+		f.write(t, "pods", stopping)
+		_, said := deployed(t, f, dir, Source{}) // Run must succeed: the workload is settled
+		if !strings.Contains(said, "no deployment or statefulset changed; watching them a moment: pod shop-1 is stopping") {
+			t.Errorf("said:\n%s", said)
+		}
+	})
+	t.Run("a changed workload", func(t *testing.T) {
+		f := fakeCluster(t)
+		// The deploy commands answer a workload of another generation than the one the deploy started with.
+		dir := commands(t, f, `printf '%s' '`+shop("2")+`' > "`+f.path("workloads")+`"; echo "deployment.apps/shop configured"`)
+		f.write(t, "workloads", shop("1"))
+		_, said := deployed(t, f, dir, Source{})
+		if strings.Contains(said, "watching them a moment") || strings.Contains(said, "already run") {
+			t.Errorf("said:\n%s", said)
+		}
+	})
+}
+
+// Catches: a wait after a failed reading without a word, or a line that says nothing changed when something did or when
+// the workloads couldn't be read.
+func TestADeployThatCantReadSaysSo(t *testing.T) {
+	lookFast(t)
+	const unchanged = "no deployment or statefulset changed; watching them a moment: couldn't read the cluster: "
+	for name, c := range map[string]struct {
+		file, generation, replicas, applied, says string // what the deploy commands break and leave behind, and the start of the line
+	}{
+		"pods":                                  {"pods", "1", "1", "deployment.apps/shop", unchanged},
+		"pods, after a change":                  {"pods", "2", "1", "deployment.apps/shop", ""},
+		"pods, only a service":                  {"pods", "1", "1", "service/shop", ""},
+		"pods, no replicas":                     {"pods", "1", "0", "deployment.apps/shop", ""},
+		"workloads, so no claim about a change": {"workloads", "1", "1", "deployment.apps/shop", "watching the workloads a moment: couldn't read the cluster: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := fakeCluster(t)
+			shop := func(generation string) string {
+				n := c.replicas
+				return `{"kind":"Deployment","metadata":{"name":"shop","uid":"1","generation":` + generation + `},"spec":{"replicas":` + n + `},"status":{"observedGeneration":` + generation + `,"replicas":` + n + `,"readyReplicas":` + n + `,"updatedReplicas":` + n + `}}`
+			}
+			dir := commands(t, f, `printf '%s' '`+shop(c.generation)+`' > "`+f.path("workloads")+`"; echo broken > "`+f.path(c.file)+`"; echo "`+c.applied+` configured"`)
+			f.write(t, "workloads", shop("1"))
+			err := Run(Source{Dir: dir}, "alpha") // fails only when awaitReady can't read the workloads either
+			if (err != nil) != (c.file == "workloads") {
+				t.Fatal(err)
+			}
+			log, err := os.ReadFile(LogFile("alpha", "shop"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.says == "" && strings.Contains(string(log), "a moment") || !strings.Contains(string(log), c.says) {
+				t.Errorf("said:\n%s", log)
+			}
+		})
+	}
+}
+
 // Catches: pods read beside the clock, so that a slow answer makes them look older and the deploy skips the wait too early.
 func TestThePodsAreReadAfterTheClock(t *testing.T) {
 	f := fakeCluster(t)

@@ -1,7 +1,6 @@
 package deploy
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -33,52 +32,86 @@ func Settled(w kube.Workload) bool {
 	return s.UpdatedReplicas >= wanted && s.Replicas <= wanted
 }
 
-// steady means every container of a pod is ready, never restarted and has been running longer than steadyFor.
-func steady(p kube.Pod, now time.Time) bool {
-	if p.Metadata.DeletionTimestamp != nil || len(p.Status.ContainerStatuses) == 0 {
-		return false
+// steady means every container of a pod is ready, never restarted and has been running longer than steadyFor. With
+// false it says why, in the words that follow "pod <name>", and "" when the pod is steady.
+func steady(p kube.Pod, now time.Time) string {
+	if p.Metadata.DeletionTimestamp != nil {
+		return "is stopping"
+	}
+	if len(p.Status.ContainerStatuses) == 0 {
+		return "has no containers yet"
 	}
 	for _, c := range p.Status.InitContainerStatuses { // a sidecar keeps running, the others have finished
 		if t := c.State.Terminated; t != nil && t.ExitCode == 0 {
 			continue
 		}
-		if !containerSteady(c, now) {
-			return false
+		if why := containerSteady(c, now); why != "" {
+			return why
 		}
 	}
-	return !slices.ContainsFunc(p.Status.ContainerStatuses, func(c kube.ContainerStatus) bool { return !containerSteady(c, now) })
+	for _, c := range p.Status.ContainerStatuses {
+		if why := containerSteady(c, now); why != "" {
+			return why
+		}
+	}
+	return ""
 }
 
-func containerSteady(c kube.ContainerStatus, now time.Time) bool {
+// containerSteady gives why a container isn't steady, "" when it is. A start time that can't be read counts as
+// not ready.
+func containerSteady(c kube.ContainerStatus, now time.Time) string {
+	if !c.Ready || c.State.Running == nil {
+		return "isn't ready"
+	}
 	// One that restarted before may be crash looping, and only watching tells.
-	if !c.Ready || c.RestartCount > 0 || c.State.Running == nil {
-		return false
+	if c.RestartCount > 0 {
+		return "restarted before"
 	}
 	started, err := time.Parse(time.RFC3339, c.State.Running.StartedAt)
-	return err == nil && now.Sub(started) > steadyFor
+	if err != nil {
+		return "isn't ready"
+	}
+	if now.Sub(started) <= steadyFor {
+		return fmt.Sprintf("started less than %d s ago", int(steadyFor.Seconds()))
+	}
+	return ""
 }
 
-// undisturbed means a deploy changed no workload it applied, and all of them already ran steadily.
-func undisturbed(before, after []kube.Workload, pods []kube.Pod, resources []string, now time.Time) bool {
-	found := false
+// untouched means every workload a deploy applied is there as it was: none changed, new, made again or gone.
+func untouched(before, after []kube.Workload, resources []string) bool {
 	for _, r := range resources {
 		if waitsFor(r) == "" {
 			continue
 		}
 		same := func(w kube.Workload) bool { return kube.ResourceName(w.Kind, w.Metadata.Name) == r }
 		i, j := slices.IndexFunc(before, same), slices.IndexFunc(after, same)
-		if i < 0 || j < 0 {
+		if i < 0 || j < 0 || after[j].Metadata.UID != before[i].Metadata.UID || after[j].Metadata.Generation != before[i].Metadata.Generation {
 			return false
 		}
-		was, w := before[i], after[j]
-		if w.Metadata.UID != was.Metadata.UID || w.Metadata.Generation != was.Metadata.Generation {
-			return false
+	}
+	return true
+}
+
+// undisturbed means a deploy changed no workload it applied, and all of them already ran steadily. With false it gives
+// why the deploy watches them a moment anyway: the reason of the first workload that isn't there yet, that a pod of it
+// isn't steady, or that has fewer pods than replicas. Empty when a workload changed, is new, made again or gone, or
+// none of a workload's pods runs.
+func undisturbed(before, after []kube.Workload, pods []kube.Pod, resources []string, now time.Time) (bool, string) {
+	if !untouched(before, after, resources) { // all of them first: a reason says that none changed
+		return false, ""
+	}
+	found := false
+	for _, r := range resources {
+		if waitsFor(r) == "" {
+			continue
 		}
+		same := func(w kube.Workload) bool { return kube.ResourceName(w.Kind, w.Metadata.Name) == r }
+		was, w := before[slices.IndexFunc(before, same)], after[slices.IndexFunc(after, same)]
 		if w.Replicas() == 0 {
 			continue
 		}
 		if !Settled(was) || !Settled(w) {
-			return false
+			return false, w.Metadata.Name + " isn't ready yet"
 		}
 		running := 0
 		for _, p := range pods {
@@ -86,17 +119,20 @@ func undisturbed(before, after []kube.Workload, pods []kube.Pod, resources []str
 			if !strings.HasPrefix(p.Metadata.Name, w.Metadata.Name+"-") || p.Status.Phase == "Succeeded" || p.Metadata.Labels[kube.RunLabel] != "" {
 				continue
 			}
-			if !steady(p, now) {
-				return false
+			if why := steady(p, now); why != "" {
+				return false, "pod " + p.Metadata.Name + " " + why
 			}
 			running++
 		}
 		if running < w.Replicas() {
-			return false
+			if running == 0 { // none of it runs
+				return false, ""
+			}
+			return false, fmt.Sprintf("%s has %d of %d pods", w.Metadata.Name, running, w.Replicas())
 		}
 		found = true
 	}
-	return found
+	return found, ""
 }
 
 // warnUnprobed names the containers in this deploy that have no readiness probe.
@@ -111,9 +147,10 @@ func warnUnprobed(out io.Writer, all []kube.Workload, resources []string) {
 	}
 }
 
-// alreadyRuns reads the cluster for undisturbed, and returns the workloads it found. What can't be read is not skipped:
-// the deploy then waits.
-func alreadyRuns(k kube.Cluster, before []kube.Workload, resources []string) (after []kube.Workload, same bool) {
+// alreadyRuns reads the cluster for undisturbed, and returns the workloads it found and the line that says why the
+// deploy watches them a moment; empty when there is nothing to say. What can't be read is not skipped: the deploy then
+// waits, and says the reading failed, without a word about changes when the workloads are what can't be read.
+func alreadyRuns(k kube.Cluster, before []kube.Workload, resources []string) (after []kube.Workload, same bool, note string) {
 	var pods struct{ Items []kube.Pod }
 	var now time.Time
 	var failed [3]error
@@ -126,7 +163,34 @@ func alreadyRuns(k kube.Cluster, before []kube.Workload, resources []string) (af
 		}
 	})
 	reads.Wait()
-	return after, errors.Join(failed[:]...) == nil && undisturbed(before, after, pods.Items, resources, now)
+	const unchanged = "no deployment or statefulset changed; watching them a moment: "
+	for _, err := range failed {
+		if err == nil {
+			continue
+		}
+		// awaitReady returns at once without a deployment or statefulset that runs something.
+		watched := slices.ContainsFunc(resources, func(r string) bool { return waitsFor(r) != "" })
+		if failed[0] == nil {
+			watched = slices.ContainsFunc(after, func(w kube.Workload) bool {
+				return w.Replicas() > 0 && slices.Contains(resources, kube.ResourceName(w.Kind, w.Metadata.Name))
+			})
+		}
+		line, _, _ := strings.Cut(err.Error(), "\n")
+		why := "couldn't read the cluster: " + line
+		switch {
+		case !watched:
+		case failed[0] != nil: // nothing is known about a change
+			return after, false, "watching the workloads a moment: " + why
+		case untouched(before, after, resources):
+			return after, false, unchanged + why
+		}
+		return after, false, ""
+	}
+	same, why := undisturbed(before, after, pods.Items, resources, now)
+	if why != "" {
+		note = unchanged + why
+	}
+	return after, same, note
 }
 
 // awaitReady waits until what a deploy applied really runs. It gives up early when a pod of it keeps crashing, and when
