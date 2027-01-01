@@ -20,7 +20,7 @@ apps   runs        8 beside
 apps   laptop      9 beside
 apps   replace    22 beside
 apps   ui         36 beside
-apps   mcp        34 beside
+apps   mcp        40 beside
 apps   registry    9 beside
 apps   fetch       6 first
 people people     47 turn
@@ -466,7 +466,8 @@ Y
   $P env delete "$ns" --yes >/dev/null & $P env delete "$other" --yes >/dev/null & wait
 }
 
-# An MCP client on stdio. call <tool> [name value]... leaves the data in $A, or the error; numbers go as numbers.
+# An MCP client on stdio. call <tool> [name value]... leaves the data in $A, or the error; numbers and lists go as
+# they are.
 serve() { # serve <dir> [flag]: fd 3 is its stdin, fd 4 its stdout
   rm -f "$1/in" "$1/out"; mkfifo "$1/in" "$1/out"
   $P mcp ${2:+"$2"} < "$1/in" > "$1/out" 2>> "$1/err" & S=$!
@@ -485,7 +486,7 @@ ask() { # ask <method> <params>: the answer in $A
 call() {
   local tool=$1 args=(); shift
   while [ $# -gt 0 ]; do
-    case $2 in *[!0-9]*|"") args+=(--arg "$1" "$2");; *) args+=(--argjson "$1" "$2");; esac; shift 2
+    case $1=$2 in id=*|run=*) args+=(--arg "$1" "$2");; *="["*) args+=(--argjson "$1" "$2");; *=*[!0-9]*|*=) args+=(--arg "$1" "$2");; *) args+=(--argjson "$1" "$2");; esac; shift 2
   done
   ask tools/call "$(jq -nc --arg name "$tool" ${args[@]+"${args[@]}"} '{name: $name, arguments: ($ARGS.named | del(.name))}')"
   A=$(jq -c '.result | if .isError then {error: .content[0].text} else .structuredContent end' <<<"$A")
@@ -507,7 +508,7 @@ mcp() {
   export PLOCEUS_CONFIG=$d/config.yaml # only here: a group has a shell of its own
   serve "$d"
   ask tools/list '{}'
-  is "deleting is not offered" "$(get '.result.tools|map(.name)|join(" ")')" "catalog check environments status compare_environments explain events logs deploy follow cancel restart wake exec_stop sleep"
+  is "deleting is not offered" "$(get '.result.tools|map(.name)|join(" ")')" "catalog check environments status compare_environments explain events logs deploy follow cancel restart wake exec exec_follow exec_stop sleep"
   call catalog search hell; local dir; dir=$(get '.repositories[0].dir')
   is "an agent finds the checkout" "$dir" "$d/hello"
   call environments; is "and the environment" "$(get ".environments[]|select(.name==\"$ns\").owner")" alice
@@ -539,6 +540,29 @@ mcp() {
   call restart namespace "$ns" workload hello; until_call '.workloads[0].state' running status namespace "$ns"
   call events namespace "$ns" workload hello; is "events of one workload" "$(get '[.events[].object.outside_text|test("hello")]|all and length>0')" true
   call logs namespace "$ns" workload none; is "an error says what to do" "$(get .error | grep -c 'status lists')" 1
+  # words <script>: the command that runs it.
+  words() { jq -nc --arg script "$1" '["sh","-c",$script]'; }
+  local run job over='.state!="starting" and .state!="running"'
+  local junit='<testsuite name="s" tests="1" failures="1"><testcase classname="s" name="totals"><failure message="expected 3"/></testcase></testsuite>'
+  call exec dir "$dir" namespace "$ns" image busybox:1.37 memory 128Mi cpu 500m reports '["**/surefire-reports"]' \
+    command "$(words "mkdir -p target/surefire-reports && echo '$junit' > target/surefire-reports/TEST-s.xml; exit 1")"
+  is "exec answers at once" "$(get .state)" starting
+  id=$(get .id); until_call "$over" true exec_follow id "$id" wait 5
+  is "a run is followed to its end, with the test that failed" "$(get '"\(.state) \(.result.tests.failed) \(.result.tests.failures[0].name.outside_text)"')" "failed 1 totals"
+  call exec dir "$dir" namespace "$ns" image busybox:1.37 memory 128Mi cpu 500m reports '["**/surefire-reports"]' \
+    command "$(words "mkdir -p target/surefire-reports && echo '$junit' > target/surefire-reports/TEST-s.xml; until [ -e /tmp/go ]; do sleep 1; done; exit 3")"
+  id=$(get .id); until_call .state running exec_follow id "$id" wait 1; run=$(get .run)
+  kill -9 "$S"; wait "$S" 2>/dev/null; exec 3>&- 4<&-
+  serve "$d"; call status namespace "$ns"
+  is "a run goes on when its server is killed" "$(get ".runs[]|select(.id==\"$run\").state")" running
+  call exec_follow id "$run" namespace "$ns" wait 1; is "a new server takes it up by its id from status" "$(get '"\(.state) \(.run)"')" "running $run"
+  job=$(kubectl -n "$ns" get jobs -l ploceus.dev/run -o json | jq -r --arg id "${run:-none}" '.items[]|select(.metadata.uid|startswith($id))|.metadata.name')
+  kubectl -n "$ns" exec "job/$job" -c run -- touch /tmp/go >/dev/null
+  # The exec of the killed server still holds the folder of the run here, so a follow keeps nothing as long as it goes on.
+  until_call "$over" true exec_follow id "$run" namespace "$ns" wait 5
+  is "and tells how it ended" "$(get '"\(.state) \(.result.exit)"')" "failed 3"
+  until_call .result.tests.failed 1 exec_follow id "$run" namespace "$ns" wait 5
+  is "and then which test failed" "$(get .result.tests.failures[0].name.outside_text)" totals
   exec 3>&- 4<&-; wait "$S"; is "the server ends with its client" $? 0
   serve "$d" --read-only; ask tools/list '{}'
   is "read-only lists only tools that read" "$(get '.result.tools|map(select(.annotations.readOnlyHint|not))|length') $(get '.result.tools|length')" "0 8"

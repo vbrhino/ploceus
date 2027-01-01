@@ -166,16 +166,7 @@ func (s *server) follow(ctx context.Context, in inFollow) (followAnswer, error) 
 	if err != nil {
 		return followAnswer{}, err
 	}
-	wait := usualWait
-	if in.Wait != nil {
-		wait = min(max(*in.Wait, 0), longestWait)
-	}
-	select {
-	case <-r.ended:
-	case <-ctx.Done():
-	case <-s.left: // the server ends when its calls have, and only then do its deploys stop
-	case <-time.After(time.Duration(wait) * time.Second):
-	}
+	s.await(ctx, r.ended, in.Wait)
 	state := s.state(r) // before the output is read, so that an end never comes without its last lines
 	info, err := r.output.Stat()
 	if err != nil {
@@ -192,6 +183,24 @@ func (s *server) follow(ctx context.Context, in inFollow) (followAnswer, error) 
 		text = tail(text, maxText-1) // starts at a line
 	}
 	return followAnswer{State: state, Output: outside(text), Skipped: size - from - len(text), Next: size}, nil
+}
+
+// await waits until ended closes, for at most the seconds that were asked for.
+func (s *server) await(ctx context.Context, ended <-chan struct{}, asked *int) {
+	select {
+	case <-ended:
+	case <-ctx.Done():
+	case <-s.left: // the server ends when its calls have, and only then do its deploys stop
+	case <-time.After(waitFor(asked)):
+	}
+}
+
+func waitFor(asked *int) time.Duration {
+	wait := usualWait
+	if asked != nil {
+		wait = min(max(*asked, 0), longestWait)
+	}
+	return time.Duration(wait) * time.Second
 }
 
 func (s *server) cancel(in inCancel) (startedAnswer, error) {

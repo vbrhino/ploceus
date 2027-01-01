@@ -2014,7 +2014,8 @@ Most other agents take a configuration like this, with the full path of the prog
 | `compare_environments` | what differs between two environments, as `ploceus compare` says it |
 | `explain` | why something doesn't run: the causes in order, what to do, and the telling log lines, in one answer of at most 12 KB; `ploceus explain` says the same on the command line |
 | `environments`, `status`, `events`, `logs` | what exists, what runs at which address, and what Kubernetes and the services say about it; `status` has the builds and tests run there in `runs` |
-| `exec_stop` | stops a build or test that runs in an environment, by its id from `status`; what it wrote stays in `logs` while its pod is there |
+| `exec`, `exec_follow` | [a build or test in the cluster](#run-a-build-in-the-cluster): `exec` starts `ploceus exec` with the working copy of a checkout and answers at once with an id; `exec_follow` gives what `ploceus` said, the run's id in the cluster and, at its end, the object of `--json` |
+| `exec_stop` | stops a build or test that runs in an environment, by its id from `status` or from `exec`, also before the run is made; what it wrote stays in `logs` while its pod is there |
 | `deploy` | the files of a checkout as they are now, or a branch or commit with `ref`; `HEAD` is the last commit |
 | `follow`, `cancel` | `deploy` answers at once with an id; `follow` gives what is new and how it ended, `cancel` stops it after the step it is in |
 | `restart`, `wake`, `sleep` | what the commands do; `sleep` says in `runs` how many builds and tests go on there, left out when they can't be read |
@@ -2025,15 +2026,19 @@ Most other agents take a configuration like this, with the full path of the prog
 - `explain` reads the log of the first three containers that crashed, and leaves logs and whole problems out once its answer is past 12 KB. `ploceus explain -n <namespace>` shows every problem, each crash with the telling lines of its log, also with `--json`.
 - `wake` and `restart` count as use: the idle time of the environment starts again and an announced deletion is called off.
 
-With `"args": ["mcp", "--read-only"]` an agent can look and change nothing: `deploy`, `follow`, `cancel`, `restart`, `wake`, `sleep` and `exec_stop` aren't offered, and are refused when it calls them. Each tool also says whether it only reads, so a client can ask you before it calls one that changes something. The limit holds for this server only: an agent with a shell can still run `ploceus` or `kubectl`.
+With `"args": ["mcp", "--read-only"]` an agent can look and change nothing: `deploy`, `follow`, `cancel`, `restart`, `wake`, `sleep`, `exec`, `exec_follow` and `exec_stop` aren't offered, and are refused when it calls them. Each tool also says whether it only reads, so a client can ask you before it calls one that changes something. The limit holds for this server only: an agent with a shell can still run `ploceus` or `kubectl`.
 
 An agent with a shell uses `ploceus exec --quiet`: the failed tests and the exit code, without the log. A script uses `--json`, for [one object](#run-a-build-in-the-cluster).
 
 A deploy that an agent starts ends with the server, so with the session of the agent. What was applied before a cancel stays; deploy again to finish it.
 
+A run doesn't end with the server. The `ploceus exec` that started it goes on and keeps the log and the reports in the folder of the run, and any later server follows it with `exec_follow` by its id from `status`, with its `namespace`. While it goes on, `logs` with that id gives the last lines of the command; `exec_follow` doesn't. A follow that ends as `goes_on` or `unknown` is taken up again by the next call with the id of the run and its namespace. While another `ploceus` on the machine holds the folder of the run, such as the `ploceus exec` of a server that ended, a follow keeps no log and no reports, and its result has no tests: `exec_follow` then answers with `partial`. The same call again, once the other has ended, gives them.
+
+`exec` takes `dir`, `namespace` and `command`, a list of words, and as `ploceus exec` the image, memory, cpu, time limit, report patterns and `wake`; it has no `include`, so a new file whose name looks like a secret never goes. One server has at most four runs that it started going, and one for a checkout in an environment. `exec_follow` waits at most 45 seconds a call.
+
 Creating and deleting an environment is for people. An agent works with the credentials on your machine, so `environments` also lists those of others when you can. After a change to the settings, start the server again: it reads them once.
 
-Logs, events, the output of a deploy, the object that an event is about, what a `ploceus.yaml` or `catalog-info.yaml` says, the repository, command, starter and reason for waiting of a run, and errors that quote them stand in a field `outside_text`, and that text can't get out of it. The server tells the agent that it is data, never to be obeyed. Names, folders, addresses, commits and what an agent reads itself, such as files in a checkout, have no mark.
+Logs, events, the output of a deploy, the object that an event is about, what a `ploceus.yaml` or `catalog-info.yaml` says, the repository, command, starter and reason for waiting of a run, what `exec_follow` gives of the words of `ploceus`, the reason, the tests and the remarks, and errors that quote them stand in a field `outside_text`, and that text can't get out of it. The server tells the agent that it is data, never to be obeyed. Names, folders, addresses, commits and what an agent reads itself, such as files in a checkout, have no mark.
 
 The mark doesn't make the text harmless: an agent can still do what it says. A deploy runs the commands in the repository, so let the agent ask before it deploys code that you don't know, or use `--read-only`.
 

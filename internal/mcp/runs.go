@@ -10,7 +10,7 @@ import (
 )
 
 type runEntry struct {
-	ID         string  `json:"id" doc:"give it to logs or exec_stop"`
+	ID         string  `json:"id" doc:"give it to logs, exec_follow or exec_stop"`
 	State      string  `json:"state" enum:"queued,starting,running,ended,out of memory,lost"`
 	Exit       *int    `json:"exit,omitempty" doc:"the exit code of the command; left out as long as it has none"`
 	Repository outside `json:"repository" doc:"empty when its Job doesn't say"`
@@ -23,7 +23,7 @@ type runEntry struct {
 
 type inRun struct {
 	Namespace string `json:"namespace" doc:"name of the environment"`
-	Run       string `json:"run" doc:"the id of a run, from status"`
+	Run       string `json:"run" doc:"the id of a run from status, or that of exec"`
 }
 
 type stopAnswer struct {
@@ -40,7 +40,7 @@ func runEntries(list []runs.Run) []runEntry {
 	return entries
 }
 
-func execStop(in inRun) (stopAnswer, error) {
+func stopRun(in inRun) (stopAnswer, error) {
 	none := refusal(fmt.Sprintf("no run %q here; status lists them", in.Run))
 	if !runID.MatchString(in.Run) {
 		return stopAnswer{}, none

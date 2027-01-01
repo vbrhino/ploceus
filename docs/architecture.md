@@ -40,7 +40,8 @@ For who changes the code. [How it works](how-it-works.md) explains the behaviour
 | | fetch, the first container of a pod that builds: one commit of one repository | `internal/fetch` |
 | | a working copy in chunks, between a folder here and one there: the manifest, which chunks are missing, a batch of them, building the folder; and what the JUnit XML reports in a folder say about the tests that ran there | `internal/offload` |
 | | packing the reports of a run into `reports.tar.gz` after its command ended, with the size and sha256 of what is written: patterns, regular files only, within limits; a stop leaves no reports | `internal/offload` (`collect.go`, `runner.go`) |
-| | the folder of each run on a machine that started or followed it, with its log and reports, which older ones go, what its reports say of failed tests, and the object that `--json` gives of a run | `cmd/ploceus/results.go` |
+| | the folder of each run on a machine that started or followed it, with its log and reports, which older ones go, what its reports say of failed tests, and writing the object that `--json` gives of a run | `cmd/ploceus/results.go` |
+| | that object, which `cmd/ploceus` writes and the MCP server reads | `internal/offload` (`report.go`) |
 | | fetching the reports of a run after its end and whole log: the archive beside the folder, asked again from the byte that came, checked by size and sha256, and unpacked through `os.Root` into a new folder beside it, which gets its name when it is whole; a failure leaves no folder and no archive | `internal/offload` (`fetch.go`) |
 | | the containers of the pod of a run (`offload prepare`, `offload run`, `offload io` and what `kubectl exec` asks there, including `offload reports --from` in the range of `end.json`), hidden commands that only that pod calls | `internal/offload` (`runner.go`, `io.go`) |
 | | job, the containers that build and deploy, and what the server does with their Jobs | `internal/jobs` |
@@ -55,6 +56,8 @@ In `internal/deploy`: what is read from a repository (manifest), the infra chart
 `ploceus compare` and its MCP tool read and compare two environments with `internal/compare`, which only reads and lets no value of a variable out.
 
 `ploceus explain` and its MCP tool say why something doesn't run with `internal/explain`, which only reads and knows nothing of MCP or of a terminal: it gives the causes in the order of the chain, each with what to do, in the words that the caller gives it, and reads as many logs as the caller asks for. `internal/mcp` keeps its own answer, its mark for text that others wrote and its limits of 3 logs and 12 KB; the command line shows every problem, each crash with the telling lines of its log.
+
+The MCP tools `exec` and `exec_follow` run `ploceus exec --json` and `ploceus exec follow --json` as processes of their own (`internal/mcp/exec.go`), in a session of their own and with no pipe to the server, so that a run outlives it; a deploy is a process that ends with it.
 
 A deploy is two halves, prepare (infra and builds) and apply (deploy commands, record, wait), with `Prepared` between them; it holds no values of variables. A laptop calls them after another. `PrepareJob` and `ApplyJob` are the same halves in a pod, where they share the entry in `ploceus-deploys` that carries the name of their Job; the server claims it, and `internal/jobs` looks after it until the pod does.
 

@@ -21,12 +21,14 @@ import (
 	"github.com/vbrhino/ploceus/internal/view"
 )
 
-// The test binary also plays the deploy that a server starts, and a server that is killed.
+// The test binary also plays the deploy and the exec that a server starts, and a server that is killed.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "deploy":
 			fakeDeploy()
+		case "exec":
+			fakeExec()
 		case "serve":
 			kubetest.EndsWithin(2 * time.Minute)
 			if err := Serve(os.Stdin, os.Stdout, false); err != nil {
@@ -40,7 +42,7 @@ func TestMain(m *testing.M) {
 
 // Catches: a helper mode of the test program that runs on without an end.
 func TestHelperModesEnd(t *testing.T) {
-	for _, mode := range []string{"deploy", "serve"} {
+	for _, mode := range []string{"deploy", "exec", "serve"} {
 		t.Run(mode, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], mode)
 			cmd.Env = append(os.Environ(), "PLOCEUS_TEST_HELPER_END=200ms", "GORACE=atexit_sleep_ms=0", "PLOCEUS_HOME="+t.TempDir())
@@ -224,9 +226,14 @@ func connect(t *testing.T, readOnly bool) *client {
 		_, _ = io.Copy(io.Discard, fromServer)
 		s.mu.Lock()
 		runs := slices.Collect(maps.Values(s.runs))
+		execs := slices.Collect(maps.Values(s.execs))
 		s.mu.Unlock()
 		for _, r := range runs {
 			_ = r.hold.Close()
+		}
+		for _, e := range execs {
+			_ = e.process.Kill()
+			<-e.ended
 		}
 		// A deploy is a process of its own that writes in the TempDir of cluster, which is removed after this cleanup.
 		deadline := time.After(30 * time.Second)
@@ -323,12 +330,20 @@ func examples() map[string][]string {
 		"events":               {`{"namespace":"alpha"}`, `{"namespace":"alpha","workload":"none"}`}, "logs": {`{"namespace":"alpha","workload":"shop","lines":5}`},
 		"restart": {`{"namespace":"alpha","workload":"shop"}`}, "wake": {`{"namespace":"alpha"}`}, "sleep": {`{"namespace":"alpha"}`},
 		"deploy":    {`{"dir":"` + home + `/shop","namespace":"alpha"}`},
+		"exec":      {`{"dir":"` + home + `/shop","namespace":"alpha","command":["make"]}`},
 		"exec_stop": {`{"namespace":"alpha","run":"beef5678"}`},
 	}
 }
 
-// UnmarshalJSON reads an answer back into the types of the server, for data.
+// UnmarshalJSON reads an answer back into the types of the server, for data. A plain string stays one, as the server
+// reads the object of exec.
 func (o *outside) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '"' {
+		var text string
+		err := json.Unmarshal(b, &text)
+		*o = outside(text)
+		return err
+	}
 	var field struct {
 		Text string `json:"outside_text"`
 	}
@@ -368,15 +383,17 @@ func parts(v any) (marked, rest string) {
 func TestEveryAnswerFitsItsSchemaAndMarksOutsideText(t *testing.T) {
 	cluster(t)
 	allow(t)
+	put(t, "said", hostile+"\n")
+	put(t, "object", `{"environment":"alpha","state":"failed","exit":1,"reason":`+mustJSON(hostile)+`}`)
 	c := connect(t, false)
 	c.send(`{"jsonrpc":"2.0","id":"list","method":"tools/list"}`)
 	listed := c.read().Result.Tools
 	arguments := examples()
-	if len(listed) != len(arguments)+2 {
-		t.Errorf("%d tools listed, %d with an example", len(listed), len(arguments)+2)
+	if len(listed) != len(arguments)+3 {
+		t.Errorf("%d tools listed, %d with an example", len(listed), len(arguments)+3)
 	}
 	hasOutside := map[string]bool{}
-	for _, tool := range listed { // deploy comes before follow and cancel, and gives their id
+	for _, tool := range listed { // deploy and exec come before the tools that take their id
 		if tool.InputSchema["type"] != "object" || tool.OutputSchema["type"] != "object" {
 			t.Errorf("%s: no schema: %v %v", tool.Name, tool.InputSchema, tool.OutputSchema)
 			continue
@@ -409,13 +426,16 @@ func TestEveryAnswerFitsItsSchemaAndMarksOutsideText(t *testing.T) {
 			if json.Unmarshal([]byte(r.Result.Content[0].Text), &same) != nil || mustJSON(same) != mustJSON(r.Result.StructuredContent) {
 				t.Errorf("%s: text and data differ", tool.Name)
 			}
+			if tool.Name == "exec" {
+				arguments["exec_follow"] = []string{`{"id":"` + r.Result.StructuredContent.(map[string]any)["id"].(string) + `","wait":45}`}
+			}
 			if tool.Name == "deploy" {
 				id := r.Result.StructuredContent.(map[string]any)["id"].(string)
 				arguments["follow"], arguments["cancel"] = []string{`{"id":"` + id + `","wait":45}`}, []string{`{"id":"` + id + `"}`}
 			}
 		}
 	}
-	for _, name := range strings.Fields("catalog check status compare_environments explain events logs follow") {
+	for _, name := range strings.Fields("catalog check status compare_environments explain events logs follow exec_follow") {
 		if !hasOutside[name] {
 			t.Errorf("%s: its answer holds no outside text, so this test says nothing about it", name)
 		}
@@ -445,6 +465,7 @@ func TestReadOnlyChangesNothing(t *testing.T) {
 	}
 	arguments := examples()
 	arguments["follow"], arguments["cancel"] = []string{`{"id":"x"}`}, []string{`{"id":"x"}`}
+	arguments["exec_follow"] = []string{`{"id":"abcd1234","namespace":"alpha"}`}
 	for name, all := range arguments {
 		for _, a := range all {
 			r := c.call(name, a)
@@ -460,6 +481,9 @@ func TestReadOnlyChangesNothing(t *testing.T) {
 	}
 	if locks() != 0 {
 		t.Error("a deploy ran")
+	}
+	if len(noted(t)) != 0 {
+		t.Error("a run started")
 	}
 }
 
@@ -495,7 +519,7 @@ func TestEveryToolSaysWhatItChanges(t *testing.T) {
 		"catalog": read, "check": read, "environments": read, "status": read, "compare_environments": read, "explain": read, "events": read, "logs": read,
 		"follow": read, "cancel": change(true, true),
 		"wake": change(false, true), "deploy": change(true, false), "restart": change(true, false), "sleep": change(true, true),
-		"exec_stop": change(true, true),
+		"exec": change(true, false), "exec_follow": change(false, true), "exec_stop": change(true, true),
 	}
 	got := map[string]map[string]bool{}
 	for _, l := range c.read().Result.Tools {

@@ -861,7 +861,7 @@ func (f *follower) held(ctx context.Context, run offload.Found, say func(string)
 	there := ""
 	switch {
 	case folder.busy:
-		say("another ploceus on this machine follows run " + run.Run.ID + ": this follow keeps nothing")
+		say(offload.KeptNothing(run.Run.ID))
 		reports, opts.KeepPod = "", true
 	case f.reportsTo == "" && isFolder(reports):
 		reports, there = "", reports

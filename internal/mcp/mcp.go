@@ -32,7 +32,7 @@ const (
 	versionKey = "io.modelcontextprotocol/protocolVersion"
 )
 
-const instructions = "Development environments on Kubernetes. Find a repository with catalog and an environment with environments; deploy; follow it until it ends; then status. When something doesn't run, ask explain." + aboutOutside
+const instructions = "Development environments on Kubernetes. Find a repository with catalog and an environment with environments; deploy; follow it until it ends; then status. To build or test in the cluster, exec and then exec_follow. When something doesn't run, ask explain." + aboutOutside
 
 const readOnlyInstructions = "Development environments on Kubernetes, to look at only. Find a repository with catalog and an environment with environments; then status. When something doesn't run, ask explain." + aboutOutside
 
@@ -44,12 +44,13 @@ type server struct {
 	exe      string
 	readOnly bool
 	tools    []tool
-	mu       sync.Mutex // guards out, running and runs
+	mu       sync.Mutex // guards out, running, runs and execs
 	out      *json.Encoder
 	running  map[string]context.CancelFunc // by request id
 	slots    chan struct{}
-	runs     map[string]*run // by id: every deploy this server started
-	left     chan struct{}   // closed when the client sends no more
+	runs     map[string]*run       // by id: every deploy this server started
+	execs    map[string]*execution // by id: every exec and exec follow this server started
+	left     chan struct{}         // closed when the client sends no more
 }
 
 type request struct {
@@ -79,7 +80,7 @@ func newServer(readOnly bool) (*server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &server{exe: exe, readOnly: readOnly, running: map[string]context.CancelFunc{}, slots: make(chan struct{}, callsAtOnce), runs: map[string]*run{}, left: make(chan struct{})}
+	s := &server{exe: exe, readOnly: readOnly, running: map[string]context.CancelFunc{}, slots: make(chan struct{}, callsAtOnce), runs: map[string]*run{}, execs: map[string]*execution{}, left: make(chan struct{})}
 	s.tools = s.allTools()
 	return s, nil
 }

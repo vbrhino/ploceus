@@ -24,31 +24,11 @@ import (
 )
 
 // runReport is what --json gives of a run. It is filled where the lines for stderr are made.
-type runReport struct {
-	ID          string    `json:"id,omitempty"`
-	Environment string    `json:"environment"`
-	State       string    `json:"state"`
-	Exit        int       `json:"exit"`
-	Reason      string    `json:"reason"`
-	Seconds     *int64    `json:"seconds,omitempty"`
-	Tests       *runTests `json:"tests,omitempty"`
-	Reports     string    `json:"reports,omitempty"`
-	Log         string    `json:"log,omitempty"`
-}
+type runReport offload.RunReport[string]
 
-type runTests struct {
-	Ran      int          `json:"ran"`
-	Failed   int          `json:"failed"`
-	Skipped  int          `json:"skipped"`
-	Failures []runFailure `json:"failures"`
-	Remarks  []string     `json:"remarks"`
-}
+type runTests = offload.RunTests[string]
 
-type runFailure struct {
-	Suite string `json:"suite"`
-	Name  string `json:"name"`
-	Why   string `json:"why"`
-}
+type runFailure = offload.RunFailure[string]
 
 // say prints the line that tells how a run stands, and keeps it.
 func (r *runReport) say(errs io.Writer, state, line string) {
@@ -276,7 +256,7 @@ func sayTests(errs io.Writer, report *runReport, folder string) {
 		t := &runTests{Ran: res.Total, Failed: len(res.Failed) + res.More, Skipped: res.Skipped,
 			Failures: []runFailure{}, Remarks: append([]string{}, res.Remarks...)}
 		for _, f := range res.Failed {
-			t.Failures = append(t.Failures, runFailure{f.Suite, f.Name, f.Why})
+			t.Failures = append(t.Failures, runFailure{Suite: f.Suite, Name: f.Name, Why: f.Why})
 		}
 		report.Tests = t
 	}
