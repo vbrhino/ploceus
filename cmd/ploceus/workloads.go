@@ -132,7 +132,7 @@ func showRuns(out io.Writer, list []runs.Run) error {
 func runRows(out io.Writer, list []runs.Run) error {
 	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	for _, r := range list {
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", r.ID, stateOf(r), howLong(r), kube.OneLine(r.Command, 60), kube.OneLine(r.By, 40))
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", r.ID, stateOf(r), howLong(r), kube.OneLine(r.Command, 60), runs.Starter(r, 40))
 	}
 	return table.Flush()
 }

@@ -68,6 +68,7 @@ type Settings struct {
 	CPU       string // 2 when empty
 	Timeout   time.Duration
 	Who       string
+	Agent     bool // a coding agent started it
 }
 
 // Started is a run whose pod takes the source.
@@ -336,7 +337,7 @@ func refusal(ns, repo string, unfinished []runs.Run) error {
 	for _, r := range unfinished {
 		all = append(all, r.ID)
 		if r.Repo == repo {
-			mine = append(mine, r.ID+", started by "+kube.OneLine(cmp.Or(r.By, "somebody"), 200))
+			mine = append(mine, r.ID+", started by "+cmp.Or(runs.Starter(r, 200), "somebody"))
 		}
 	}
 	switch {

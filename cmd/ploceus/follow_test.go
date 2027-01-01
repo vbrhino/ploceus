@@ -553,14 +553,21 @@ func TestASignalAfterTheEndSaysNothingOfARunThatGoesOn(t *testing.T) {
 	}
 }
 
-// Catches: a follow taking the pod from who started the run.
+// Catches: a follow taking the pod from who started the run, or a run of its own kept because an agent started it.
 func TestFollowSaysDoneOnlyForItsOwnRun(t *testing.T) {
-	for by, done := range map[string]int{"": 1, "somebody else": 0} {
-		t.Run(by, func(t *testing.T) {
+	for name, c := range map[string]struct {
+		key, value string
+		done       int
+	}{
+		"its own":                   {done: 1},
+		"somebody else":             {kube.RunByKey, "somebody else", 0},
+		"its own, through an agent": {kube.RunAgentKey, "true", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
 			s := detached(t)
-			if by != "" {
+			if c.key != "" {
 				k := kube.Cluster{NS: execNS}
-				patch := `{"metadata":{"annotations":{"` + kube.RunByKey + `":"` + by + `"}}}`
+				patch := `{"metadata":{"annotations":{"` + c.key + `":"` + c.value + `"}}}`
 				if _, err := k.Run(nil, "patch", "job", s.job, "--type=merge", "-p", patch); err != nil {
 					t.Fatal(err)
 				}
@@ -568,8 +575,8 @@ func TestFollowSaysDoneOnlyForItsOwnRun(t *testing.T) {
 			if _, stderr, code := s.follow(t); code != 3 {
 				t.Fatalf("exit code %d; stderr:\n%s", code, stderr)
 			}
-			if got := s.pod.asked("done"); got != done {
-				t.Errorf("done asked %d times, want %d", got, done)
+			if got := s.pod.asked("done"); got != c.done {
+				t.Errorf("done asked %d times, want %d", got, c.done)
 			}
 		})
 	}
@@ -834,5 +841,19 @@ func TestDetachTakesNoQuiet(t *testing.T) {
 	}
 	if calls := c.Calls(); len(calls) != 0 {
 		t.Errorf("asked %v", calls)
+	}
+}
+
+// Catches: exec not reading that an agent starts it, or taking any value for that.
+func TestExecMarksARunThatAnAgentStarts(t *testing.T) {
+	for value, marked := range map[string]bool{"1": true, "": false, "0": false} {
+		t.Run("PLOCEUS_AGENT="+value, func(t *testing.T) {
+			t.Setenv("PLOCEUS_AGENT", value)
+			s := detached(t)
+			got, ok := execJobs(t)[0]["metadata"].(map[string]any)["annotations"].(map[string]any)[kube.RunAgentKey]
+			if s.job == "" || ok != marked || marked && got != "true" {
+				t.Errorf("marked %t with %v, want %t", ok, got, marked)
+			}
+		})
 	}
 }

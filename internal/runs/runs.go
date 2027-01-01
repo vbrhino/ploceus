@@ -48,6 +48,7 @@ type Run struct {
 	Repo    string `json:"repo" doc:"the repository it belongs to; empty when its Job doesn't say"`
 	Command string `json:"command" doc:"what it runs; empty when its Job doesn't say"`
 	By      string `json:"by" doc:"who started it; empty when its Job doesn't say"`
+	Agent   bool   `json:"agent,omitempty" doc:"started through a coding agent, not checked"`
 	State   string `json:"state" enum:"queued,starting,running,ended,out of memory,lost"`
 	Exit    *int   `json:"exit,omitempty" doc:"the exit code of the command; left out as long as it has none"`
 	Started string `json:"started" doc:"when the command began; empty when that isn't known"`
@@ -68,7 +69,7 @@ func From(jobs []Job, pods []kube.Pod, now time.Time) []Run {
 	list, ends := []Run{}, 0
 	for _, j := range jobs {
 		r := Run{ID: id(j), Job: j.Metadata.Name,
-			Repo: j.Metadata.Annotations[kube.RunRepoKey], Command: j.Metadata.Annotations[kube.RunCommandKey], By: j.Metadata.Annotations[kube.RunByKey]}
+			Repo: j.Metadata.Annotations[kube.RunRepoKey], Command: j.Metadata.Annotations[kube.RunCommandKey], By: j.Metadata.Annotations[kube.RunByKey], Agent: agent(j)}
 		r.State, r.Exit, r.Started, r.Ended = stand(j, newest(j.Metadata.UID, pods), now)
 		if r.State == Queued {
 			r.Why = kube.OneLine(j.Metadata.Annotations[kube.MessageKey], whyLimit)
@@ -92,7 +93,7 @@ func Open(jobs []Job, pods []kube.Pod, now time.Time) (unfinished, held []Run) {
 		if j.Over() && state != Running {
 			continue
 		}
-		r := Run{ID: id(j), Job: j.Metadata.Name, Repo: j.Metadata.Annotations[kube.RunRepoKey], By: j.Metadata.Annotations[kube.RunByKey]}
+		r := Run{ID: id(j), Job: j.Metadata.Name, Repo: j.Metadata.Annotations[kube.RunRepoKey], By: j.Metadata.Annotations[kube.RunByKey], Agent: agent(j)}
 		if r.State = state; over(state) {
 			held = append(held, r)
 		} else {
@@ -100,6 +101,22 @@ func Open(jobs []Job, pods []kube.Pod, now time.Time) (unfinished, held []Run) {
 		}
 	}
 	return unfinished, held
+}
+
+// agent says whether a coding agent started the run of this Job.
+func agent(j Job) bool { return j.Metadata.Annotations[kube.RunAgentKey] == "true" }
+
+// Starter is who started a run, in words: the name, cut to limit bytes, and that it was through an agent. Empty for a
+// run of a person that names nobody.
+func Starter(r Run, limit int) string {
+	by := kube.OneLine(r.By, limit)
+	switch {
+	case !r.Agent:
+		return by
+	case by == "":
+		return "an agent"
+	}
+	return by + ", through an agent"
 }
 
 // lingers says whether a pod of a Job that is over can still run the command it says it runs. Kubernetes calls a Job

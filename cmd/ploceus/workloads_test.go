@@ -93,19 +93,26 @@ func TestStatusShowsTheRunsOfAnEnvironment(t *testing.T) {
 		{"name":"run","state":{"terminated":{"exitCode":1,"startedAt":"2030-01-01T10:00:00Z","finishedAt":"2030-01-01T10:01:00Z"}}},
 		{"name":"io","state":{"running":{"startedAt":"2030-01-01T10:01:30Z"}}}]}}`
 	// runsCase answers the one question status asks about runs.
-	runsCase := func(command string) string {
+	runsCase := func(command string, annotations ...string) string {
+		by := `"` + kube.RunByKey + `":"sam"`
+		if len(annotations) > 0 {
+			by = annotations[0]
+		}
 		return `*"get -o json jobs,pods"*) echo '{"items":[
 			{"kind":"Job","metadata":{"name":"run-1","uid":"abcd1234ef","creationTimestamp":"2030-01-01T09:59:00Z","labels":{"` + kube.RunLabel + `":"shop"},
-			"annotations":{"` + kube.RunCommandKey + `":"` + command + `","` + kube.RunByKey + `":"sam","` + kube.RunRepoKey + `":"shop"}},"status":{"failed":1}},` + pod + `]}'`
+			"annotations":{"` + kube.RunCommandKey + `":"` + command + `",` + by + `,"` + kube.RunRepoKey + `":"shop"}},"status":{"failed":1}},` + pod + `]}'`
 	}
 	for name, c := range map[string]struct {
 		answer   string
 		has, not []string
 	}{
-		"without a run":        {"", nil, []string{"Runs"}},
-		"one that ended":       {runsCase("npm test"), []string{"Runs", "abcd1234", "ended, exit 1", "1m0s", "npm test", "sam"}, nil},
-		"one that waits":       {`*"get -o json jobs,pods"*) echo '{"items":[{"kind":"Job","metadata":{"name":"run-2","uid":"ffff0000aa","annotations":{"` + kube.MessageKey + `":"waits for its turn"}},"spec":{"suspend":true}}]}'`, []string{"queued: waits for its turn"}, nil},
-		"a command with color": {runsCase(`make \u001b[31mred`), []string{"make [31mred"}, []string{"\x1b"}},
+		"without a run":  {"", nil, []string{"Runs"}},
+		"one that ended": {runsCase("npm test"), []string{"Runs", "abcd1234", "ended, exit 1", "1m0s", "npm test", "sam"}, nil},
+		"one that waits": {`*"get -o json jobs,pods"*) echo '{"items":[{"kind":"Job","metadata":{"name":"run-2","uid":"ffff0000aa","annotations":{"` + kube.MessageKey + `":"waits for its turn"}},"spec":{"suspend":true}}]}'`, []string{"queued: waits for its turn"}, nil},
+		"one of an agent with a long name": {runsCase("make", `"`+kube.RunByKey+`":"`+strings.Repeat("n", 60)+`","`+kube.RunAgentKey+`":"true"`),
+			[]string{" " + strings.Repeat("n", 37) + "…, through an agent\n"}, []string{strings.Repeat("n", 38)}},
+		"one of an agent without a name": {runsCase("make", `"`+kube.RunAgentKey+`":"true"`), []string{"  an agent\n"}, []string{"through"}},
+		"a command with color":           {runsCase(`make \u001b[31mred`), []string{"make [31mred"}, []string{"\x1b"}},
 	} {
 		calls := belonging(t, "", c.answer)
 		said, err := ploceus("status", "-n", "alpha")

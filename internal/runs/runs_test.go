@@ -216,3 +216,21 @@ func TestAQueuedRunSaysWhyItWaits(t *testing.T) {
 		}
 	}
 }
+
+// Catches: the mark of an agent not read back, by the list or by the runs that are counted, or another value taken for it.
+func TestARunSaysThatAnAgentStartedIt(t *testing.T) {
+	for value, want := range map[string]bool{"true": true, "1": false, "": false} {
+		job := jobOf(t, "run-1", jobUID, "2030-01-01T09:00:00Z", `"suspend":true`, "")
+		if value != "" {
+			job.Metadata.Annotations[kube.RunAgentKey] = value
+		}
+		now := time.Date(2030, 1, 1, 10, 0, 0, 0, time.UTC)
+		if got := From([]Job{job}, nil, now)[0].Agent; got != want {
+			t.Errorf("From with %q: %t", value, got)
+		}
+		unfinished, _ := Open([]Job{job}, nil, now)
+		if got := unfinished[0].Agent; got != want {
+			t.Errorf("Open with %q: %t", value, got)
+		}
+	}
+}

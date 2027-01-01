@@ -360,7 +360,7 @@ dev.logs.payments = dev.logs.payments.replace(/==> (\S+) Done\n+$/, `error: ${de
 const runStart = Date.now() - 4 * minute, failedStart = Date.now() - 25 * minute;
 dev.runs = [
   { id: "5a1e2b3c", job: "run-shop-5a1e2b3c", repo: "shop", command: "go test ./...", by: "sam", state: "running", started: iso(runStart), ended: "", why: "" },
-  { id: "7d4f6a8b", job: "run-shop-7d4f6a8b", repo: "shop", command: "npm test", by: "sam", state: "ended", exit: 1, started: iso(failedStart), ended: iso(Date.now() - 18 * minute), why: "" },
+  { id: "7d4f6a8b", job: "run-shop-7d4f6a8b", repo: "shop", command: "npm test", by: "sam", agent: true, state: "ended", exit: 1, started: iso(failedStart), ended: iso(Date.now() - 18 * minute), why: "" },
 ];
 dev.runLogs = {
   "run-shop-5a1e2b3c": `${iso(runStart)} === RUN   TestCart\n${iso(runStart + 15e3)} --- PASS: TestCart (0.02s)\n${iso(runStart + 45e3)} === RUN   TestCheckout\n`,

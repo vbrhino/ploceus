@@ -20,7 +20,7 @@ apps   runs        8 beside
 apps   laptop      9 beside
 apps   replace    22 beside
 apps   ui         36 beside
-apps   mcp        40 beside
+apps   mcp        41 beside
 apps   registry    9 beside
 apps   fetch       6 first
 people people     47 turn
@@ -558,6 +558,7 @@ mcp() {
   is "exec answers at once" "$(get .state)" starting
   id=$(get .id); until_call "$over" true exec_follow id "$id" wait 5
   is "a run is followed to its end, with the test that failed" "$(get '"\(.state) \(.result.tests.failed) \(.result.tests.failures[0].name.outside_text)"')" "failed 1 totals"
+  is "status says that an agent started it" "$($P status -n "$ns" | grep -c 'through an agent')" 1
   call exec dir "$dir" namespace "$ns" image busybox:1.37 memory 128Mi cpu 500m reports '["**/surefire-reports"]' \
     command "$(words "mkdir -p target/surefire-reports && echo '$junit' > target/surefire-reports/TEST-s.xml; until [ -e /tmp/go ]; do sleep 1; done; exit 3")"
   id=$(get .id); until_call .state running exec_follow id "$id" wait 1; run=$(get .run)

@@ -826,7 +826,7 @@ function detail(ns) {
   const facts = run ? [
     ["Run", [run.id]],
     run.repo && ["Repository", [run.repo]],
-    run.by && ["Started by", [`${run.by} (not checked)`]],
+    (run.by || run.agent) && ["Started by", [`${run.by && run.agent ? `${run.by}, through an agent` : run.by || "an agent"} (not checked)`]],
     run.started && ["Started", [began]],
     run.started && ["Took", [lasted]],
     run.why && ["Waits", [run.why]],

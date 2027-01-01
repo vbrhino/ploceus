@@ -86,10 +86,14 @@ func jobOf(s Settings, name, short, image, claim, start string) object {
 		"volumes": []object{volume("tools", ""), chunks.volume, volume("ctl", ""), volume("work", "10Gi"),
 			volume("out", "2Gi")},
 	}
+	annotations := map[string]string{
+		kube.RunCommandKey: kube.OneLine(strings.Join(s.Command, " "), 1000), kube.RunByKey: kube.OneLine(s.Who, 200),
+		kube.RunRepoKey: s.Repo, kube.RunStartKey: start}
+	if s.Agent {
+		annotations[kube.RunAgentKey] = "true"
+	}
 	return object{"apiVersion": "batch/v1", "kind": "Job",
-		"metadata": object{"name": name, "labels": labels, "annotations": map[string]string{
-			kube.RunCommandKey: kube.OneLine(strings.Join(s.Command, " "), 1000), kube.RunByKey: kube.OneLine(s.Who, 200),
-			kube.RunRepoKey: s.Repo, kube.RunStartKey: start}},
+		"metadata": object{"name": name, "labels": labels, "annotations": annotations},
 		"spec": object{"suspend": true, "backoffLimit": 0, "ttlSecondsAfterFinished": int(keepEnded.Seconds()),
 			"activeDeadlineSeconds": int((beside + s.Timeout).Seconds()),
 			"template":              object{"metadata": object{"labels": labels}, "spec": pod}}}

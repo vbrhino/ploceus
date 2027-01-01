@@ -164,9 +164,10 @@ func (s *server) launch(cmd *exec.Cmd, e *execution) (string, *execution, error)
 	return id, e, nil
 }
 
-// childEnv is the environment of this server with full paths, as exec runs in the folder of the checkout.
+// childEnv is the environment of this server with full paths, as exec runs in the folder of the checkout, and with
+// the word to exec that an agent starts its run.
 func childEnv() []string {
-	env := os.Environ()
+	env := append(os.Environ(), "PLOCEUS_AGENT=1") // the last one counts
 	for name, path := range map[string]string{"PLOCEUS_HOME": config.Home(), "PLOCEUS_CONFIG": os.Getenv("PLOCEUS_CONFIG")} {
 		if full, err := filepath.Abs(path); err == nil && path != "" {
 			env = append(env, name+"="+full) // the last one counts

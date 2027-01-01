@@ -73,6 +73,20 @@ func TestStatusListsTheRuns(t *testing.T) {
 	}
 }
 
+// Catches: status not saying that an agent started a run, saying it of a run of a person, or putting it into the name.
+func TestStatusSaysThatAnAgentStartedARun(t *testing.T) {
+	cluster(t)
+	put(t, "all", `{"items":[`+
+		strings.Replace(aRunAndItsPod("aaaaaaaa", "make", `{"running":{}}`), `"ploceus.dev/run-by":"sam"`, `"ploceus.dev/run-by":"sam","ploceus.dev/run-agent":"true"`, 1)+`,`+
+		aRunAndItsPod("bbbbbbbb", "make", `{"running":{}}`)+`]}`)
+	_, got := statusRuns(t, connect(t, false))
+	for id, want := range map[string]any{"aaaaaaaa": true, "bbbbbbbb": nil} {
+		if got[id]["agent"] != want || mustJSON(got[id]["by"]) != `{"outside_text":"sam"}` {
+			t.Errorf("%s: %s", id, mustJSON(got[id]))
+		}
+	}
+}
+
 // Catches: what whoever made the Job wrote, given without a mark or at any length.
 func TestARunOfStatusMarksWhatItsJobSays(t *testing.T) {
 	cluster(t)

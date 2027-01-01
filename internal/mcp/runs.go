@@ -16,6 +16,7 @@ type runEntry struct {
 	Repository outside `json:"repository" doc:"empty when its Job doesn't say"`
 	Command    outside `json:"command" doc:"empty when its Job doesn't say"`
 	By         outside `json:"by" doc:"who started it, not checked; empty when its Job doesn't say"`
+	Agent      bool    `json:"agent,omitempty" doc:"started through a coding agent, not checked"`
 	Started    string  `json:"started" doc:"when the command began; empty when that isn't known"`
 	Ended      string  `json:"ended" doc:"when the command ended; empty while it goes on, or when that isn't known"`
 	Why        outside `json:"why" doc:"why it waits; empty when it doesn't"`
@@ -35,7 +36,7 @@ var runID = regexp.MustCompile(fmt.Sprintf("^[0-9a-f]{%d}$", kube.RunIDLength))
 func runEntries(list []runs.Run) []runEntry {
 	entries := []runEntry{}
 	for _, r := range list {
-		entries = append(entries, runEntry{r.ID, r.State, r.Exit, short(r.Repo), short(r.Command), short(r.By), r.Started, r.Ended, short(r.Why)})
+		entries = append(entries, runEntry{r.ID, r.State, r.Exit, short(r.Repo), short(r.Command), short(r.By), r.Agent, r.Started, r.Ended, short(r.Why)})
 	}
 	return entries
 }

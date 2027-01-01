@@ -1222,3 +1222,13 @@ func TestAnErrorOfTheClusterIsOneLine(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// Catches: the refusal of a second run not saying that an agent started the first.
+func TestTheRefusalNamesAnAgent(t *testing.T) {
+	for by, want := range map[string]string{"bob": "started by bob, through an agent;", "": "started by an agent;"} {
+		err := refusal("ns", "shop", []runs.Run{{ID: "abcd1234", Repo: "shop", By: by, Agent: true}})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", by, err, want)
+		}
+	}
+}

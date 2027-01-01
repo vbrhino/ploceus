@@ -228,6 +228,7 @@ func execCommand(ctx context.Context, out, errs io.Writer, o execOptions) (err e
 		CPU:     cfg.CPU,
 		Timeout: cfg.Timeout,
 		Who:     userName(),
+		Agent:   os.Getenv("PLOCEUS_AGENT") == "1",
 		Reports: cfg.Reports,
 		Cache:   cfg.Cache,
 

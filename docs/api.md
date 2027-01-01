@@ -521,6 +521,7 @@ On the server, the marks of a row name who has the right that it takes, as [the 
 | `repo` | string | the repository it belongs to; empty when its Job doesn't say |
 | `command` | string | what it runs; empty when its Job doesn't say |
 | `by` | string | who started it; empty when its Job doesn't say |
+| `agent` | boolean | may be left out; started through a coding agent, not checked |
 | `state` | string | one of queued, starting, running, ended, out of memory, lost |
 | `exit` | integer | may be left out; the exit code of the command; left out as long as it has none |
 | `started` | string | when the command began; empty when that isn't known |

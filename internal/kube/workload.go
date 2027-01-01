@@ -29,6 +29,7 @@ const (
 	RunLabel      = "ploceus.dev/run"
 	RunCommandKey = "ploceus.dev/run-command" // on the Job: what it runs
 	RunByKey      = "ploceus.dev/run-by"      // on the Job: who started it
+	RunAgentKey   = "ploceus.dev/run-agent"   // on the Job: "true" when a coding agent started it; left out for a person
 	RunRepoKey    = "ploceus.dev/run-repo"    // on the Job: which repository it belongs to
 	RunStartKey   = "ploceus.dev/run-start"   // on the Job and a fresh claim: tells the call that made it from another of the same name
 	// RunContainer is the container of a run's pod that runs the command. Another one goes on after it, so the pod

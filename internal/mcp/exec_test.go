@@ -25,6 +25,7 @@ type started struct {
 	Dir                string
 	OwnGroup, HasInput bool
 	Home, Config       string
+	Agent              string
 }
 
 // fakeExec says what the file "said" holds, and on an interrupt notes it. Once the file "go" is there, it prints the
@@ -40,7 +41,7 @@ func fakeExec() {
 	_, _ = os.Stderr.Write(said)
 	note := filepath.Join(home, fmt.Sprint("note-", os.Getpid()))
 	_ = os.WriteFile(note, []byte(mustJSON(started{os.Args[1:], dir, syscall.Getpgrp() == os.Getpid(), err != nil || input.Mode()&os.ModeCharDevice == 0,
-		home, os.Getenv("PLOCEUS_CONFIG")})), 0o600)
+		home, os.Getenv("PLOCEUS_CONFIG"), os.Getenv("PLOCEUS_AGENT")})), 0o600)
 	_ = os.Rename(note, filepath.Join(home, fmt.Sprint("exec-", os.Getpid())))
 	for until := time.Now().Add(2 * time.Minute); time.Now().Before(until); {
 		select {
@@ -455,6 +456,16 @@ func TestExecGetsTheSettingsWithFullPaths(t *testing.T) {
 		if !filepath.IsAbs(path) || err != nil || wrong != nil || real != wanted || filepath.Base(path) != filepath.Base(want) {
 			t.Errorf("%q, want %q", path, want)
 		}
+	}
+}
+
+// Catches: exec not told that an agent starts it, also when the server was told otherwise.
+func TestExecIsToldThatAnAgentStartsIt(t *testing.T) {
+	cluster(t)
+	t.Setenv("PLOCEUS_AGENT", "0")
+	execShop(connect(t, false))
+	if got := startedIn(t, 1)[0].Agent; got != "1" {
+		t.Errorf("PLOCEUS_AGENT=%q", got)
 	}
 }
 

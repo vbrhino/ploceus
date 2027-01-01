@@ -183,3 +183,14 @@ func TestTheDeadlineCoversTheWaitAndTheEnd(t *testing.T) {
 		t.Error("the deadline is too short")
 	}
 }
+
+// Catches: the mark of an agent missing on the Job, or a Job of a person that has one.
+func TestTheJobSaysThatAnAgentStartedTheRun(t *testing.T) {
+	for _, agent := range []bool{true, false} {
+		job := jobOf(Settings{CPU: "1", Memory: "1Gi", Who: "ada", Agent: agent}, "n", "s", "i", "", "x")
+		got, marked := job["metadata"].(object)["annotations"].(map[string]string)[kube.RunAgentKey]
+		if marked != agent || agent && got != "true" {
+			t.Errorf("agent %t: marked %t with %q", agent, marked, got)
+		}
+	}
+}

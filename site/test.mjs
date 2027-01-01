@@ -150,6 +150,26 @@ for (const [name, marked] of [["orders-worker", true], ["redis", false]]) {
   assert.equal(page.includes("Readiness"), marked, page);
   assert.equal(page.includes(`Readiness|No readiness probe on container ${name}: `) && page.includes("Add a readinessProbe."), marked, page);
 }
+// Catches: the panel of a run not saying that an agent started it, or saying so of a run of a person.
+const { route } = model, { runs } = state.view;
+model.runLogs = async () => {};
+for (const [who, says] of [[{ by: "sam" }, "sam (not checked)"], [{ by: "sam", agent: true }, "sam, through an agent (not checked)"], [{ by: "", agent: true }, "an agent (not checked)"]]) {
+  const run = { id: "0a1b2c3d", job: "run-probe", command: "make", state: "ended", started: "", ended: "", why: "", ...who };
+  state.view.runs = [run];
+  model.route = () => ({ key: "run/0a1b2c3d" });
+  model.detail.shown = "";
+  model.detail("sam-dev");
+  assert(texts(box).join("|").includes(`Started by|${says}`), texts(box).join("|"));
+}
+// The two runs of the demo: one of them through an agent.
+state.view.runs = runs;
+for (const [id, says] of [["7d4f6a8b", "sam, through an agent (not checked)"], ["5a1e2b3c", "sam (not checked)"]]) {
+  model.route = () => ({ key: "run/" + id });
+  model.detail.shown = "";
+  model.detail("sam-dev");
+  assert(texts(box).join("|").includes(`Started by|${says}`), texts(box).join("|"));
+}
+Object.assign(model, { route });
 // Catches: a running deploy without a button to cancel it, one that is offered twice, and a question whose answer doesn't
 // cancel the job on the page.
 const buttons = [], asks = [];
