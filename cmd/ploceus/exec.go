@@ -34,6 +34,7 @@ type execOptions struct {
 	Given   map[string]bool
 	Include []string
 	Reports []string
+	Cache   []string
 	Out     string
 	Wake    bool
 	Detach  bool
@@ -225,6 +226,7 @@ func execCommand(ctx context.Context, out, errs io.Writer, o execOptions) (err e
 		Timeout: cfg.Timeout,
 		Who:     userName(),
 		Reports: cfg.Reports,
+		Cache:   cfg.Cache,
 	}
 	first, code, stop, err := beforeLaunch(ctx, k, errs, o)
 	if stop {
@@ -1036,6 +1038,12 @@ func mergeExec(file deploy.Exec, o execOptions) (deploy.Exec, error) {
 			return cfg, fmt.Errorf("--report: %w", err)
 		}
 		cfg.Reports = o.Reports
+	}
+	if o.Given["cache"] {
+		if err := runs.Cache(o.Cache); err != nil {
+			return cfg, fmt.Errorf("--cache: %w", err)
+		}
+		cfg.Cache = o.Cache
 	}
 	return cfg, nil
 }

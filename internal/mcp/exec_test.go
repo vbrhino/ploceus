@@ -115,13 +115,13 @@ func TestExecGivesEachValueAsOneWord(t *testing.T) {
 	c := connect(t, false)
 	dir := filepath.Join(os.Getenv("PLOCEUS_HOME"), "shop")
 	a := data[execStarted](c, "exec", `{"dir":`+mustJSON(dir)+`,"namespace":"alpha","command":["--wake","a b","--","--json"],`+
-		`"image":"--include=.env","memory":"--detach","cpu":"2","timeout":"5m","reports":["--out=x","**/r"],"wake":true}`)
+		`"image":"--include=.env","memory":"--detach","cpu":"2","timeout":"5m","reports":["--out=x","**/r"],"cache":["--quiet","/a b"],"wake":true}`)
 	if a.State != "starting" || len(a.ID) == 8 {
 		t.Errorf("%+v", a)
 	}
 	got := startedIn(t, 1)[0]
 	want := []string{"exec", "-n=alpha", "--json", "--image=--include=.env", "--memory=--detach", "--cpu=2", "--timeout=5m",
-		"--report=--out=x", "--report=**/r", "--wake", "--", "--wake", "a b", "--", "--json"}
+		"--report=--out=x", "--report=**/r", "--cache=--quiet", "--cache=/a b", "--wake", "--", "--wake", "a b", "--", "--json"}
 	if !slices.Equal(got.Args, want) {
 		t.Errorf("%q", got.Args)
 	}

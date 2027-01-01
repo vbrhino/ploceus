@@ -401,6 +401,7 @@ exec:
   cpu: "2"
   timeout: 1h     # at most 6h
   reports: ["**/target/surefire-reports"]   # files that come back
+  cache: [/root/.m2/repository]             # folders that the next run finds again
 infra:
   needs: [postgres, redis]     # components of the infra chart
   version: ~1.4                # optional; without it the latest release
@@ -416,8 +417,10 @@ deploy:
 The `exec` section holds the settings of builds and tests in the cluster; a flag of `ploceus exec` replaces a
 setting. An empty `image` is refused; an empty `memory` or `cpu` is left out, as is `timeout:` with nothing after it,
 while `timeout: ""` is refused. `reports` is a list of patterns of the files that come back from a run, relative to the
-root of the repository; `ploceus check` names a wrong one, and `--report` replaces the whole list. A server of an older version refuses a `ploceus.yaml` with it, so upgrade the server
-first.
+root of the repository; `ploceus check` names a wrong one, and `--report` replaces the whole list. `cache` is a list of
+[folders that the next run finds again](#caches), written out in full; `ploceus check` names a wrong
+one, and `--cache` replaces the whole list. A server with an older Ploceus refuses a `ploceus.yaml` with a setting of
+`exec` that it doesn't know, such as `cache`, so upgrade the server first.
 
 `ploceus check <dir>...` reads the `ploceus.yaml` of every folder it is given and says what stands in the way of a deploy, each time naming the place that is wrong: something of another type than what goes at a place of the file, such as `build: hello`, `infra takes a map with needs` or `infra.version takes text`; a key it doesn't know, such as `infra.extra is not supported` or `deploy command 1: nmae is not supported`; a command that is no text, named by its number, such as `deploy command 2 takes text or a map with command`; a name that says more than a name; a build argument that tells the builder what to do; a section it doesn't know; a file with no deploy section. Given no folder it prints nothing and says to name one. `build`, `dev`, a key of a build or a build argument with nothing behind it is left out: `build:` alone is no problem. A command is text too: `yes` or a number is refused. `name` is taken as written. Elsewhere, where text goes, an unquoted number or `yes` is what YAML makes of it: `1.20` becomes `1.2`, `yes` becomes `true` and a long number can come out with an exponent. Put quotes around it to keep it as written.
 
@@ -688,7 +691,7 @@ Leave out the command and name a file:
 ploceus exec -n demo --image maven:3-eclipse-temurin-21 -- mvn verify
 ```
 
-`-n <environment>` names the environment; it can be left out only when the folder of the credentials has a file of `ploceus env create`: then the command uses the one remembered for the folder or the only one there is, from those files. `exec` sends the working copy of the repository to a pod of that environment, runs the command in the image where you stand in the repository, prints its log as it goes and ends with its exit code. With `--report` it brings files back too. Put `image`, `memory`, `cpu`, `timeout` and `reports` under `exec:` in `ploceus.yaml` instead of the flags; [Describe a repository](#describe-a-repository) shows the section.
+`-n <environment>` names the environment; it can be left out only when the folder of the credentials has a file of `ploceus env create`: then the command uses the one remembered for the folder or the only one there is, from those files. `exec` sends the working copy of the repository to a pod of that environment, runs the command in the image where you stand in the repository, prints its log as it goes and ends with its exit code. With `--report` it brings files back too, and with `--cache` it keeps folders for the next run. Put `image`, `memory`, `cpu`, `timeout`, `reports` and `cache` under `exec:` in `ploceus.yaml` instead of the flags; [Describe a repository](#describe-a-repository) shows the section.
 
 **What goes along.** What git tracks and what is new and not ignored, as it is on disk now, including initialised submodules up to 10 deep. `.git` never goes, and neither does a new file whose name looks like a secret; a tracked and committed file goes, whatever its name. `--include <path>` (relative to where you stand) sends one file that stays behind only because it looks like a secret; a path that git ignores, a folder or another reason is an error. Links that leave the repository, other repositories, special files and uninitialised submodules stay behind. The limits are 20,000 entries (files and links), 200 MiB of file content and 20,000 folders, with paths of at most 4096 bytes and 50 folders deep. The names in `not sent:` are printed before the run is made, and again if something changes while it is sent, at most 20 and then how many more each time.
 
@@ -744,11 +747,29 @@ Of the runs of an environment the folders of five stay: a new run or a follow re
 
 **The run.** Each environment has one run at a time per repository, and at most three in all. A run that was stopped counts until its command has ended. It has 1 hour unless `--timeout` or `exec.timeout` says otherwise, up to 6 hours. `--memory` (4Gi by default) is both its request and its limit, and `--cpu` (2 by default) is its CPU limit, requested as 100m or less. The Job is made suspended and waits in the queue of the waker like every workload. `exec` does not wake a sleeping environment: the command runs, but its services don't answer. `--wake` wakes the environment first and waits for it. The command gets the variables that the settings name under `environments.variables`.
 
-**What isn't there.** Ploceus gives the pod no Docker daemon or socket, so Docker and Testcontainers aren't there; use the services of the environment. `.git` is not sent. The work folder is empty for every run: nothing that the command writes stays for the next one.
+**What isn't there.** Ploceus gives the pod no Docker daemon or socket, so Docker and Testcontainers aren't there; use the services of the environment. `.git` is not sent. The work folder is empty for every run: of what the command writes, only its [caches](#caches) stay for the next one.
 
-**What is kept.** What was sent stays on a volume of the repository in that environment, `exec-<repository>-<n>` of 10Gi, so that the next run sends only what the volume lacks. It holds your source, also what isn't committed. A part that no run asked for in 7 days goes at the next run. The command reads it and can't change it. The volume goes with a [clean-up](#redeploy) of the environment and with the environment; sleep, a deploy and `destroy` leave it. It counts among the 20 volumes of an environment and in the size of its volumes on the [page Cluster](#what-uses-the-cluster), and it isn't listed with the workloads. Without room for it, or with no volume left, the start says what to do; when it is full, send less or clean up the environment. A cluster with an older Ploceus keeps nothing, and `exec` says so.
+**What is kept.** What was sent stays on a volume of the repository in that environment, `exec-<repository>-<n>` of 10Gi, so that the next run sends only what the volume lacks. It holds your source, also what isn't committed. A part that no run asked for in 7 days goes at the next run. The command reads it and can't change it. The [caches](#caches) are on the same volume. The volume goes with a [clean-up](#redeploy) of the environment and with the environment; sleep, a deploy and `destroy` leave it. It counts among the 20 volumes of an environment and in the size of its volumes on the [page Cluster](#what-uses-the-cluster), and it isn't listed with the workloads. Without room for it, or with no volume left, the start says what to do; when it is full, send less or clean up the environment. A cluster with an older Ploceus keeps nothing, neither source nor caches, and `exec` says so.
 
 **Where it shows.** `ploceus status -n <ns>` lists runs under `Runs`, newest first, with all that go on and at most five that ended: id, state and exit code or why it waits, time, command and who started it. The page lists runs under `Runs` in their environment too, with the command, its duration and its state. A run opens with its log, which follows it while it goes on and is read once more after it ends, with its id, repository, who started it (not checked), start, time taken, and why it waits. Whoever may change the environment can stop a run that waits or runs, also in a closed environment; the page asks first and says that what the run wrote stays in the log as long as its pod is there. The page starts no run. `ploceus restart` refuses a run with `a run can't be restarted`. `kubectl -n <ns> get jobs -l ploceus.dev/run` names the Jobs of the runs; `ploceus logs -n <ns> <id>` shows the log of the command of a run, not the containers of Ploceus, while its pod is there.
+
+### Caches
+
+`--cache <path>`, more than once, or `exec.cache`, names folders of the run that the next run of the repository in that environment finds again, such as the downloads of a build tool. The flag replaces the whole list of the setting.
+
+```bash
+ploceus exec -n demo --image maven:3-eclipse-temurin-21 --cache /root/.m2/repository -- mvn verify
+ploceus exec -n demo --image node:22 --cache /root/.npm -- sh -c 'npm ci && npm test'
+```
+
+A path is written out in full: `~` and `$HOME` are not read. There are at most 10, of at most 512 bytes, without `:` or control characters, and none equal to or inside another. `/`, and what is, holds or lies in `/work`, `/out`, `/ctl`, `/tools`, `/chunks`, `/cache`, `/proc`, `/sys`, `/dev`, `/etc`, `/var/run/secrets` or `/run/secrets`, can't be one. Nor can a folder that is or holds one of the programs of the image, such as `/usr` or `/usr/bin`; one in it can, such as `/usr/local/cargo/registry`.
+
+- The cache hides what the image has at that path: name a folder that the tool fills, not one that the image filled.
+- Parent folders that the image lacks are made for the mount and belong to root, so a command that isn't root can't write beside the cache in them. Name a folder whose parent the image has.
+- A cache goes by its path, so another image finds it at the same path. One that a run doesn't name stays as it is.
+- A repository has one run at a time in an environment, so two runs never write a cache at once, also that of a tool that locks it badly. A command that is stopped halfway can leave half a file in it.
+- Nothing in a cache goes by age. Caches share the room of the volume with the source: a [clean-up](#redeploy) of the environment empties them.
+- A command that runs as root can give its cache another owner and a narrower mode. It stays so, and an image that runs as somebody else may not be able to use it.
 
 ### Leave a run and take it up again
 
@@ -2038,7 +2059,7 @@ A deploy that an agent starts ends with the server, so with the session of the a
 
 A run doesn't end with the server. The `ploceus exec` that started it goes on and keeps the log and the reports in the folder of the run, and any later server follows it with `exec_follow` by its id from `status`, with its `namespace`. While it goes on, `logs` with that id gives the last lines of the command; `exec_follow` doesn't. A follow that ends as `goes_on` or `unknown` is taken up again by the next call with the id of the run and its namespace. While another `ploceus` on the machine holds the folder of the run, such as the `ploceus exec` of a server that ended, a follow keeps no log and no reports, and its result has no tests: `exec_follow` then answers with `partial`. The same call again, once the other has ended, gives them.
 
-`exec` takes `dir`, `namespace` and `command`, a list of words, and as `ploceus exec` the image, memory, cpu, time limit, report patterns and `wake`; it has no `include`, so a new file whose name looks like a secret never goes. One server has at most four runs that it started going, and one for a checkout in an environment; beside those it follows at most eight runs at a time. `exec_follow` waits at most 45 seconds a call.
+`exec` takes `dir`, `namespace` and `command`, a list of words, and as `ploceus exec` the image, memory, cpu, time limit, report patterns, caches and `wake`; it has no `include`, so a new file whose name looks like a secret never goes. One server has at most four runs that it started going, and one for a checkout in an environment; beside those it follows at most eight runs at a time. `exec_follow` waits at most 45 seconds a call.
 
 Creating and deleting an environment is for people. An agent works with the credentials on your machine, so `environments` also lists those of others when you can. After a change to the settings, start the server again: it reads them once.
 

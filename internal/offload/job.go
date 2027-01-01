@@ -52,7 +52,11 @@ func jobOf(s Settings, name, short, image, claim, start string) object {
 	chunks := chunkVolume(claim)
 	fsGroup := object{"fsGroup": ioUser, "seccompProfile": object{"type": "RuntimeDefault"}}
 	if claim != "" {
-		prepare["args"] = []string{"offload", "prepare", "--volume=" + cacheDir}
+		args := []string{"offload", "prepare", "--volume=" + cacheDir}
+		for _, path := range s.Cache {
+			args = append(args, "--keep="+cacheName(path))
+		}
+		prepare["args"] = args
 		prepare["volumeMounts"] = []object{mount("tools", ToolsDir), mount("cache", cacheDir)}
 		// Its error is what a person reads: without this there is only an exit code.
 		prepare["terminationMessagePolicy"] = "FallbackToLogsOnError"
@@ -65,6 +69,13 @@ func jobOf(s Settings, name, short, image, claim, start string) object {
 			"capabilities": object{"drop": []string{"NET_RAW"}}},
 		"volumeMounts": []object{readOnly("tools", ToolsDir), chunks.mount(true), readOnly("ctl", InPod.Ctl),
 			mount("work", InPod.Work), mount("out", InPod.Out)}}
+	if claim != "" {
+		for _, path := range s.Cache {
+			// Not literal: Kubernetes reads no variables in the path of a mount.
+			run["volumeMounts"] = append(run["volumeMounts"].([]object),
+				object{"name": "cache", "mountPath": path, "subPath": "paths/" + cacheName(path)})
+		}
+	}
 	pod := object{
 		"restartPolicy": "Never", "automountServiceAccountToken": false, "enableServiceLinks": false,
 		"terminationGracePeriodSeconds": int((stopGrace + 15*time.Second).Seconds()),
@@ -87,8 +98,11 @@ func jobOf(s Settings, name, short, image, claim, start string) object {
 // cacheDir is where "prepare" has the volume of the repository.
 const cacheDir = "/cache"
 
+// cacheName is the folder in paths/ of the volume that holds the cache of a path.
+func cacheName(path string) string { return sum([]byte(path))[:12] }
+
 // chunkStore is where the chunks of the working copy are kept: a folder of the volume of the repository, or else a
-// volume of the pod's own. Nothing else of the volume is seen outside "prepare".
+// volume of the pod's own. Outside "prepare", only "chunks" and the caches that a run asks for are seen of the volume.
 type chunkStore struct {
 	volume object
 	at     object // what its mounts have beside the path

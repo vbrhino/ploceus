@@ -41,6 +41,7 @@ type Exec struct {
 	Image, Memory, CPU string
 	Timeout            time.Duration
 	Reports            []string // patterns, relative to the root of the repository
+	Cache              []string // folders of the run that stay for the next one, written out in full
 }
 
 type buildSpec struct {
@@ -371,6 +372,8 @@ func (m *manifest) parseExec(value any) {
 			hasTimeout, m.exec.Timeout = true, d
 		case "reports":
 			m.parseExecReports(v)
+		case "cache":
+			m.parseExecCache(v)
 		default:
 			m.issue("exec.%s is not supported", key)
 		}
@@ -403,6 +406,24 @@ func (m *manifest) parseExecReports(v any) {
 	}
 	if err := runs.Reports(m.exec.Reports); err != nil {
 		m.issue("exec.reports: %v", err)
+	}
+}
+
+func (m *manifest) parseExecCache(v any) {
+	if v == nil {
+		return
+	}
+	if !isList(v) {
+		m.issue("exec.cache takes a list of folders")
+		return
+	}
+	for _, item := range list(v) {
+		if s, ok := m.wantText("exec.cache", item); ok {
+			m.exec.Cache = append(m.exec.Cache, s)
+		}
+	}
+	if err := runs.Cache(m.exec.Cache); err != nil {
+		m.issue("exec.cache: %v", err)
 	}
 }
 

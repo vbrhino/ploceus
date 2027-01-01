@@ -128,7 +128,7 @@ func TestExecListAndStopRefuseTheFlagsOfARun(t *testing.T) {
 			name, value string
 		}{
 			{"--image", "maven:3"}, {"--memory", "4Gi"}, {"--cpu", "2"},
-			{"--timeout", "1h"}, {"--include", ".env"}, {"--wake", ""}, {"--quiet", ""},
+			{"--timeout", "1h"}, {"--cache", "/root/.m2"}, {"--include", ".env"}, {"--wake", ""}, {"--quiet", ""},
 		} {
 			t.Run(verb+" "+flag.name, func(t *testing.T) {
 				c := runsCluster(t)

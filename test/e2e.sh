@@ -33,7 +33,7 @@ rights leaving    14 turn
 server giving     3  turn
 server machine   18  beside
 jobs   jobs       49 turn
-jobs   exec       23 beside
+jobs   exec       26 beside
 jobs   openid      6 alone
 jobs   switching  10 alone
 apps   room        7 alone
@@ -123,9 +123,15 @@ janitors_ended() {
   local job
   for job in $(kubectl -n ploceus-system get jobs -o json | jq -r '.items[]|select((.status.succeeded//0)+(.status.failed//0)==0).metadata.name'); do job_ended "$job"; done
 }
+# start_janitor <name>: a run of its own. Without the owner, as the CronJob keeps one finished run that it owns, and would
+# remove this one before it is read when a planned one ends after it.
+start_janitor() {
+  kubectl -n ploceus-system create job "$1" --from=cronjob/janitor --dry-run=client -o json |
+    jq 'del(.metadata.ownerReferences) | .spec.ttlSecondsAfterFinished = 900' | kubectl -n ploceus-system create -f - >/dev/null
+}
 # A run counts when it finished and handled this namespace; another group's broken environment may fail the job.
 run_janitor() {
-  kubectl -n ploceus-system create job "$1" --from=cronjob/janitor >/dev/null
+  start_janitor "$1"
   job_ended "$1"
   local log; log=$(kubectl -n ploceus-system logs "job/$1" 2>&1)
   if grep -qE "^(error: )?($2: |(kubectl [a-z]+: )?Error from server)|panic" <<<"$log"; then bad "janitor $1: $log"; fi
@@ -723,7 +729,7 @@ expiry() {
   run_janitor "garbled-$R" nobody; is "unreadable announcement never deletes" "$(kubectl get ns "$old" -o jsonpath='{.status.phase}')$(delete_at "$old")" Activenonsense
   aged "$old" 125 # a warning that is over began after the environment was made
   announced "$old" "$(long_ago "$old")" "$(jq -nr 'now - 1 | todate')"
-  kubectl -n ploceus-system create job "expire-$R" --from=cronjob/janitor >/dev/null
+  start_janitor "expire-$R"
   until_is "expired environment is deleted once its warning period is over" "kubectl get ns $old --no-headers 2>&1 | grep -c NotFound" 1 60
   is "persistent environment is never deleted" "$(kubectl get ns "kept-$R" -o jsonpath='{.status.phase}')" Active
   is "unreadable activity never deletes" "$(kubectl get ns "$broken" -o jsonpath='{.status.phase}')" Active
@@ -1010,6 +1016,15 @@ exec_() {
   run_one -- sh -c 'touch /chunks/new 2>/dev/null && echo wrote || echo not'
   rc=$?
   is "the command can't write in the chunks" "$rc$(cat "$out")" 0not
+  run_one --cache /root/.kept -- sh -c 'echo kept > /root/.kept/file && chown 0:0 /root/.kept && chmod 700 /root/.kept'
+  rc=$?
+  is "a run writes in its cache, and gives it another owner and a narrower mode" "$rc" 0
+  run_one --cache /root/.kept -- cat /root/.kept/file
+  rc=$?
+  is "the next run finds what it wrote" "$rc$(cat "$out")" 0kept
+  run_one -- sh -c '[ -e /root/.kept ] && echo there || echo not'
+  rc=$?
+  is "a run that doesn't name the cache doesn't see it" "$rc$(cat "$out")" 0not
   (cd "$at" && exec "$pl" exec -n "$ns" --image busybox:1.37 --memory 128Mi --cpu 500m -- \
     sh -c "trap 'echo stopped; exit 0' TERM; echo ready; sleep 600 & wait \$!") > "$out" 2> "$err" &
   bg=$!

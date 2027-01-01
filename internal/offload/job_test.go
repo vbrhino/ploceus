@@ -54,6 +54,35 @@ func TestTheJobOfARunWithAVolume(t *testing.T) {
 	}
 }
 
+// Catches: a cache that "prepare" doesn't make, that is mounted elsewhere or out of order, or that "io" sees.
+func TestTheJobOfARunWithCaches(t *testing.T) {
+	s, err := Settings{Repo: "Shop", Image: "golang:1", Dir: "api", Who: "ada",
+		Cache:   []string{"/root/.m2/repository", "/home/$node/.npm"},
+		Command: []string{"sh", "-c", "echo $(HOME) $$\ngo test ./..."}}.checked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.MarshalIndent(jobOf(s, "exec-shop-abc123-1", "shop-abc123", "ploceus:1", "exec-shop-abc123-2", "nonce"), "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(filepath.Join("testdata", "job-caches.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got)+"\n" != string(want) {
+		t.Errorf("the Job changed:\n%s", got)
+	}
+}
+
+// Catches: a mount of a cache, or a folder asked of "prepare", where there is no volume to keep it on.
+func TestTheJobOfARunWithoutAVolumeHasNoCaches(t *testing.T) {
+	raw, err := json.Marshal(jobOf(Settings{CPU: "1", Memory: "1Gi", Cache: []string{"/root/.kept"}}, "n", "s", "i", "", "x"))
+	if err != nil || strings.Contains(string(raw), "/root/.kept") || strings.Contains(string(raw), "--keep") {
+		t.Errorf("%v: %s", err, raw)
+	}
+}
+
 // Catches: report patterns not given to the command before --, or not kept literal.
 func TestTheJobOfARunCarriesItsReports(t *testing.T) {
 	s, err := Settings{Repo: "Shop", Image: "golang:1", Dir: "api", Who: "ada",

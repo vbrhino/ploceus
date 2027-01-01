@@ -50,11 +50,16 @@ func PrepareVolume(dir string, keep []string) error {
 	return nil
 }
 
-// openFolder makes the folder, or takes the one that is there, with mode 0777.
+// A variable, so that a test can refuse it as for a folder of another user.
+var chmod = (*os.Root).Chmod
+
+// openFolder makes the folder, or takes the one that is there, with mode 0777. A cache that is there and may not be
+// changed stays as it is.
 func openFolder(root *os.Root, name string) error {
 	// os.Root follows a link that stays inside it, so each level is looked at.
-	if err := root.Mkdir(name, 0o777); err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
+	made := root.Mkdir(name, 0o777)
+	if made != nil && !errors.Is(made, fs.ErrExist) {
+		return made
 	}
 	info, err := root.Lstat(name)
 	if err != nil {
@@ -67,7 +72,13 @@ func openFolder(root *os.Root, name string) error {
 	if info.Mode().Perm() == 0o777 {
 		return nil
 	}
-	return root.Chmod(name, 0o777)
+	err = chmod(root, name, 0o777)
+	// A command that runs as root can give its cache another owner and a narrower mode: the image that did so can still
+	// use it, and an error would stop every later run.
+	if errors.Is(err, fs.ErrPermission) && made != nil && filepath.Dir(name) == "paths" {
+		return nil
+	}
+	return err
 }
 
 func isFolder(root *os.Root, name string, info fs.FileInfo) error {

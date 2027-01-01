@@ -52,6 +52,7 @@ type inExec struct {
 	CPU       string   `json:"cpu,omitempty" doc:"such as 2"`
 	Timeout   string   `json:"timeout,omitempty" doc:"such as 30m or 2h"`
 	Reports   []string `json:"reports,omitempty" doc:"patterns of the files to bring back, such as **/target/surefire-reports"`
+	Cache     []string `json:"cache,omitempty" doc:"folders that stay for the next run, written out in full, such as /root/.m2/repository"`
 	Wake      bool     `json:"wake,omitempty" doc:"wake a sleeping environment first"`
 }
 
@@ -102,6 +103,9 @@ func (s *server) exec(in inExec) (execStarted, error) {
 	}
 	for _, pattern := range in.Reports {
 		args = append(args, "--report="+pattern)
+	}
+	for _, path := range in.Cache {
+		args = append(args, "--cache="+path)
 	}
 	if in.Wake {
 		args = append(args, "--wake")

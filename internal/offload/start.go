@@ -36,7 +36,7 @@ const (
 	longestCommand = 100 << 10 // it stands in the Job, which has a limit
 	runsPerRepo    = 1
 	runsPerEnv     = 3
-	volumeVersion  = 3 // of runsVersion, from which a run keeps its chunks on a volume
+	volumeVersion  = 3 // of runsVersion, from which a run keeps its chunks and caches on a volume
 	// runsVersion is what the chart writes for a cluster whose Ploceus can bring reports back and keep a volume.
 	runsVersion = "3"
 )
@@ -58,7 +58,8 @@ type Settings struct {
 	Repo    string
 	Command []string
 	Reports []string
-	Dir     string // the folder of the source the command runs in
+	Cache   []string // folders of the run that stay for the next one
+	Dir     string   // the folder of the source the command runs in
 	Image   string
 	Memory  string // 4Gi when empty
 	CPU     string // 2 when empty
@@ -94,6 +95,9 @@ func (s Settings) checked() (Settings, error) {
 		return s, fmt.Errorf("the command is longer than %d KiB: put it in a script of the repository", longestCommand>>10)
 	}
 	if err := runs.Reports(s.Reports); err != nil {
+		return s, err
+	}
+	if err := runs.Cache(s.Cache); err != nil {
 		return s, err
 	}
 	if err := runs.Limits(s.Memory, s.CPU, s.Timeout); err != nil {
@@ -153,7 +157,7 @@ func Start(ctx context.Context, k kube.Cluster, s Settings, say func(string)) (_
 		return Started{}, clean{err}
 	}
 	if version < volumeVersion {
-		once("this cluster keeps nothing between two runs yet: upgrade Ploceus there")
+		once("this cluster keeps nothing between two runs yet, no caches either: upgrade Ploceus there")
 	}
 	run, held, old, err := makeRun(ctx, k, s, image, version >= volumeVersion)
 	if err != nil {

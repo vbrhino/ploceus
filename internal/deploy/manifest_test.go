@@ -167,7 +167,10 @@ func TestAnotherTypeIsAnIssue(t *testing.T) {
 		"exec: {memory: {a: b}}":                  {"exec.memory takes text"},
 		"exec: {cpu: [2]}":                        {"exec.cpu takes text"},
 		"exec: {imagee: x}":                       {"exec.imagee is not supported"},
-		"exec: {cache: x}":                        {"exec.cache is not supported"},
+		"exec: {caches: x}":                       {"exec.caches is not supported"},
+		"exec: {cache: /a}":                       {"exec.cache takes a list of folders"},
+		"exec: {cache: [[/a]]}":                   {"exec.cache takes text"},
+		"exec: {cache: [/root, /root/.m2]}":       {`exec.cache: "/root" and "/root/.m2": one is the other or lies in it`},
 		"exec: {reports: x}":                      {"exec.reports takes a list of patterns"},
 		"exec: {reports: [[a]]}":                  {"exec.reports takes text"},
 		"exec: {reports: [../x]}":                 {`exec.reports: "../x": a pattern with a .. part`},
@@ -447,8 +450,8 @@ func TestTheExecSection(t *testing.T) {
 		},
 		"exec: {memory: \"\", cpu: \"\", timeout: }\n": nil,
 		"exec: {imagee: x}\n":                          {"exec.imagee is not supported"},
-		"exec: {cache: x}\n":                           {"exec.cache is not supported"},
-		"exec: {reports: x, cache: y}\n":               {"exec.cache is not supported", "exec.reports takes a list of patterns"},
+		"exec: {caches: x}\n":                          {"exec.caches is not supported"},
+		"exec: {reports: x, caches: y}\n":              {"exec.caches is not supported", "exec.reports takes a list of patterns"},
 	} {
 		if got := manifestOf(t, text).issues; !slices.Equal(got, want) {
 			t.Errorf("%s: want %v, got %v", text, want, got)
@@ -496,9 +499,9 @@ func TestExecOf(t *testing.T) {
 	})
 	t.Run("exec issues", func(t *testing.T) {
 		dir := t.TempDir()
-		put(t, dir, "build: hello\nname: [a]\nexec: {imagee: x, cache: y}\n")
+		put(t, dir, "build: hello\nname: [a]\nexec: {imagee: x, caches: y}\n")
 		_, err := ExecOf(dir)
-		want := "ploceus.yaml: exec.cache is not supported; exec.imagee is not supported"
+		want := "ploceus.yaml: exec.caches is not supported; exec.imagee is not supported"
 		if err == nil || err.Error() != want {
 			t.Errorf("%v, want %q", err, want)
 		}
@@ -519,6 +522,30 @@ func TestExecOf(t *testing.T) {
 // Catches: an exec section making a repository undeployable, changing the deploy commands, or standing in for a
 // missing deploy section.
 func TestExecDoesNotChangeADeploy(t *testing.T) {
+	// A build of a folder below the root: ploceus.yaml itself counts for one whose context is the root.
+	planned := func(exec string) string {
+		t.Helper()
+		dir := t.TempDir()
+		put(t, dir, exec+"build: {app: {context: app}}\ndeploy: [echo]\n")
+		if err := os.Mkdir(filepath.Join(dir, "app"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "app", "Dockerfile"), []byte("FROM scratch\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m, err := load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source, err := fingerprint(m.src, m.build["app"], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintln(source, m.deploy, m.deployNames, m.build, m.infra, m.dev, m.cantDeploy(), m.issues)
+	}
+	if got, want := planned("exec: {cache: [/root/.m2/repository]}\n"), planned(""); got != want {
+		t.Errorf("with a cache %s, without %s", got, want)
+	}
 	without := manifestOf(t, "deploy: [echo]\n")
 	with := manifestOf(t, "exec: {image: maven:3, memory: 4Gi, cpu: \"2\", timeout: 1h}\ndeploy: [echo]\n")
 	if len(with.issues) > 0 || !reflect.DeepEqual(with.exec, Exec{Image: "maven:3", Memory: "4Gi", CPU: "2", Timeout: time.Hour}) {

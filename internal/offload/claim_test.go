@@ -299,7 +299,7 @@ func TestAnOlderClusterKeepsNothing(t *testing.T) {
 	c := aCluster(t)
 	c.Put(kube.SharedNS, kube.RelayState, map[string]string{"image": "ploceus:1", "runs": "2"})
 	got, lines := ran(t, c)
-	if got != "" || !slices.Equal(lines, heard{"this cluster keeps nothing between two runs yet: upgrade Ploceus there"}) {
+	if got != "" || !slices.Equal(lines, heard{"this cluster keeps nothing between two runs yet, no caches either: upgrade Ploceus there"}) {
 		t.Errorf("claim %q, said %q", got, lines)
 	}
 	for _, call := range c.Calls() {

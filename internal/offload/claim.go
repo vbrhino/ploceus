@@ -1,7 +1,8 @@
 package offload
 
-// The volume of a repository in an environment: its runs keep the chunks of the working copy there. It belongs to the
-// ConfigMap ploceus-repos, which a clean-up makes anew, so that a clean-up takes it along.
+// The volume of a repository in an environment: its runs keep the chunks of the working copy and
+// their caches there. It belongs to the ConfigMap ploceus-repos, which a clean-up makes anew, so that a clean-up takes it
+// along.
 
 import (
 	"encoding/json"
@@ -43,31 +44,11 @@ func claimOf(k kube.Cluster, short string) (name string, others []claim, err err
 		if err := k.Get(&all, "persistentvolumeclaims"); err != nil {
 			return "", nil, noClaim(k.NS, "read", err)
 		}
-		highest, best := 0, 0
-		var usable []claim
-		for _, c := range all.Items {
-			number, ok := strings.CutPrefix(c.Metadata.Name, "exec-"+short+"-")
-			n, err := strconv.Atoi(number)
-			if !ok || err != nil || n < 1 {
-				continue
-			}
-			// A name that somebody left with the largest number there is would make the next one negative.
-			if n < math.MaxInt32 {
-				highest = max(highest, n)
-			}
-			if c.Metadata.Labels[kube.RunLabel] != short || c.Metadata.DeletionTimestamp != nil ||
-				!slices.ContainsFunc(c.Metadata.OwnerReferences, func(o struct{ UID string }) bool { return o.UID == owner.Metadata.UID }) {
-				continue
-			}
-			usable = append(usable, c)
-			if n > best {
-				best, name = n, c.Metadata.Name
-			}
-		}
+		name, others, next := chooseClaim(all.Items, short, owner.Metadata.UID)
 		if name != "" {
-			return name, slices.DeleteFunc(usable, func(c claim) bool { return c.Metadata.Name == name }), nil
+			return name, others, nil
 		}
-		made := "exec-" + short + "-" + strconv.Itoa(highest+1)
+		made := "exec-" + short + "-" + strconv.Itoa(next)
 		err := makeClaim(k, made, short, owner.Metadata.UID)
 		if err == nil {
 			return made, nil, nil
@@ -78,6 +59,32 @@ func claimOf(k kube.Cluster, short string) (name string, others []claim, err err
 		}
 	}
 	return "", nil, failed
+}
+
+// chooseClaim gives the usable claim of the repository with the highest number, empty when there is none, the other
+// usable ones, and the number that a claim to be made gets.
+func chooseClaim(all []claim, short, owner string) (name string, others []claim, next int) {
+	highest, best := 0, 0
+	for _, c := range all {
+		number, ok := strings.CutPrefix(c.Metadata.Name, "exec-"+short+"-")
+		n, err := strconv.Atoi(number)
+		if !ok || err != nil || n < 1 {
+			continue
+		}
+		// A name that somebody left with the largest number there is would make the next one negative.
+		if n < math.MaxInt32 {
+			highest = max(highest, n)
+		}
+		if c.Metadata.Labels[kube.RunLabel] != short || c.Metadata.DeletionTimestamp != nil ||
+			!slices.ContainsFunc(c.Metadata.OwnerReferences, func(o struct{ UID string }) bool { return o.UID == owner }) {
+			continue
+		}
+		others = append(others, c)
+		if n > best {
+			best, name = n, c.Metadata.Name
+		}
+	}
+	return name, slices.DeleteFunc(others, func(c claim) bool { return c.Metadata.Name == name }), highest + 1
 }
 
 func makeClaim(k kube.Cluster, name, short, owner string) error {

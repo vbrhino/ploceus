@@ -864,7 +864,7 @@ func TestExecReadsTheSectionFromTheRoot(t *testing.T) {
 func TestExecWrongSectionStopsEvenWithAllFlags(t *testing.T) {
 	execHome(t)
 	dir := execRepo(t, "shop", map[string]string{
-		"ploceus.yaml": "name: shop\nexec: {imagee: x, cache: y}\ndeploy: [echo]\n",
+		"ploceus.yaml": "name: shop\nexec: {imagee: x, caches: y}\ndeploy: [echo]\n",
 		"a.txt":        "a",
 	})
 	t.Chdir(dir)
@@ -875,7 +875,7 @@ func TestExecWrongSectionStopsEvenWithAllFlags(t *testing.T) {
 	if got := exitCodeOf(t, err); got != 125 {
 		t.Fatalf("exit code %d, want 125; stderr:\n%s", got, stderr)
 	}
-	for _, want := range []string{"error: ", "exec.cache is not supported", "exec.imagee is not supported"} {
+	for _, want := range []string{"error: ", "exec.caches is not supported", "exec.imagee is not supported"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, stderr)
 		}
