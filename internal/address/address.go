@@ -302,6 +302,7 @@ func (l *look) ingressNamespace() {
 }
 
 // letsOut names the NetworkPolicies of environments and of the shared infra that the webhook would refuse now.
+// It passes over ploceus-machine: machine names that one, with the advice that fits who writes it.
 func (l *look) letsOut() {
 	if l.way == nil {
 		return
@@ -310,6 +311,9 @@ func (l *look) letsOut() {
 		var p struct{ Metadata meta }
 		if err := json.Unmarshal(raw, &p); err != nil {
 			l.missed("a NetworkPolicy", err)
+			continue
+		}
+		if p.Metadata.Name == machine.Name {
 			continue
 		}
 		if ns := p.Metadata.Namespace; !l.guarded(ns) || l.going[ns] {

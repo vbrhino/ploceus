@@ -236,7 +236,7 @@ Without an address it takes `login.address` when that has a name for a host, els
 | the same Deployment or DaemonSet | it has `ingress.labels` and the pods of its template don't: no environment lets them in, so no address works |
 | an admission policy of Ploceus, or its binding | it isn't there or doesn't deny |
 | an environment or `ploceus-shared` | it has no NetworkPolicy [`ploceus-machine`](#closed-for-other-environments), or one that isn't the server's |
-| a NetworkPolicy of an environment or of `ploceus-shared` | it lets out to a [closed address](#closed-for-other-environments), so it would be refused now; the line names the rule |
+| a NetworkPolicy of an environment or of `ploceus-shared` | it lets out to a [closed address](#closed-for-other-environments), so it would be refused now; the line names the rule. Not `ploceus-machine`: the row above names that one, by its namespace |
 | the Service of Traefik: in `ingress.namespace` of the chart, with a selector that matches the pods of that Deployment or DaemonSet | its `externalTrafficPolicy` isn't `Local`, so the server can't tell who asks |
 | the namespace of `ingress.namespace` | it is an environment |
 | an environment | its NetworkPolicy `ploceus-environment` doesn't let in the pods of [`ingress`](#install-with-the-chart): make it again, on the page or for one without a person with `ploceus env create`. One without that policy isn't named |

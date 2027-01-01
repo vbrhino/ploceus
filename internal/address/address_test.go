@@ -858,3 +858,33 @@ func TestAPolicyThatWouldBeRefusedNowIsNamed(t *testing.T) {
 	lines, _, _ = check(t, "", cluster)
 	expect(t, lines, "ValidatingAdmissionPolicyBinding ploceus-machine-shared")
 }
+
+// Catches: ploceus-machine named twice, once as a policy to change or delete and once as the namespace of which it
+// is wrong; and a policy of one's own beside it passed over with it.
+func TestTheServerOwnsItsPolicy(t *testing.T) {
+	const (
+		all      = "get -o json networkpolicies --all-namespaces"
+		machines = "get -o json networkpolicies --all-namespaces --field-selector metadata.name=ploceus-machine"
+	)
+	// A ploceus-machine that goes out to everywhere, in an environment and in the shared infra, and one of one's own.
+	wide := func(ns, name string) string {
+		return object("NetworkPolicy", ns, name, `{"podSelector":{},"egress":[{"to":[{"ipBlock":{"cidr":"0.0.0.0/0"}}]}]}`)
+	}
+	cluster := clean()
+	cluster[all] = items(wide("demo", machine.Name), wide("ploceus-shared", machine.Name), wide("demo", "mine"))
+	cluster[machines] = items(wide("demo", machine.Name), wide("ploceus-shared", machine.Name))
+	lines, _, err := check(t, "", cluster)
+	if err == nil {
+		t.Error("it passes")
+	}
+	expect(t, lines, "Namespace demo", "Namespace ploceus-shared", "NetworkPolicy demo/mine")
+	for object, advice := range map[string]string{
+		"Namespace demo":           "the server writes it within a minute",
+		"Namespace ploceus-shared": "install the platform again",
+		"NetworkPolicy demo/mine":  "change it, or delete it",
+	} {
+		if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, object+":") && strings.Contains(l, advice) }) {
+			t.Errorf("%s: not told: %s\n%s", object, advice, strings.Join(lines, "\n"))
+		}
+	}
+}

@@ -26,11 +26,13 @@ type judged struct {
 	}
 }
 
+type ipBlock struct {
+	CIDR   string
+	Except []string
+}
+
 type peer struct {
-	IPBlock *struct {
-		CIDR   string
-		Except []string
-	}
+	IPBlock                        *ipBlock
 	PodSelector, NamespaceSelector *struct{}
 }
 
@@ -113,14 +115,7 @@ func refusal(rule int, address string, cidr netip.Prefix, family []any) error {
 	return fmt.Errorf("spec.egress[%d] lets out to %s, which is closed to every pod here; %s: Ploceus lets out what isn't closed", rule, address, todo)
 }
 
-func block(cidr string) *peer {
-	p := &peer{}
-	p.IPBlock = &struct {
-		CIDR   string
-		Except []string
-	}{CIDR: cidr}
-	return p
-}
+func block(cidr string) *peer { return &peer{IPBlock: &ipBlock{CIDR: cidr}} }
 
 // prefix reads a range. An IPv4 one that is written as IPv6 counts as IPv4, which netip would never match it with.
 func prefix(text string) (netip.Prefix, error) {
