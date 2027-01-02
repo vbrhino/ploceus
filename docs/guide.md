@@ -1697,7 +1697,7 @@ With `wake: {onVisit: true}` in the [values of the chart](#install-with-the-char
 
 Switching it on runs one more pod, `door`, in `ploceus-system`: it asks for 64 MiB of memory and may take 512 MiB. A visit wakes the whole environment, so it also takes the memory of its services and infra from the cluster until they sleep again.
 
-One visit counts as use once, so it also calls off an announced deletion. Requests to a service that is awake don't count as use.
+One visit counts as use once, so it also calls off an announced deletion. Requests to a service that is awake don't count as use. A new Ingress, and a door changed by hand, can take half a minute to show: the waker looks at the Ingresses again on a turn 30 seconds after its last full pass. Closing an environment is in the next snapshot and shows on the next pass.
 
 The page wakes nothing without a script: a request without it, a page of another site, a tab in the background and an address of a closed environment all leave the environment as it is. Only an address that an Ingress names can be woken, with Traefik as the only ingress controller that is tested; a port-forward or another way to the Service doesn't reach the door.
 

@@ -3,14 +3,52 @@ package visit
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/kubetest"
+	"github.com/vbrhino/ploceus/internal/lease"
+	"github.com/vbrhino/ploceus/internal/wake"
 )
+
+// pass is one full pass from what the fake cluster holds, for the tests that don't watch snapshots themselves.
+func pass(k kube.Cluster, s settings, now time.Time) []string {
+	envs, err := k.Environments()
+	if err != nil {
+		return []string{err.Error()}
+	}
+	var l struct{ Items []kube.Workload }
+	if err := k.Get(&l, "deployments,statefulsets", "--all-namespaces"); err != nil {
+		return []string{err.Error()}
+	}
+	return (&loop{}).pass(k, s, now, wake.Snapshot{At: now, Environments: envs, Workloads: l.Items})
+}
+
+// snapshotFrom is what a round would hand over of these environments and workloads at this time.
+func snapshotFrom(t *testing.T, c *kubetest.Cluster, at time.Time, names []string, workloads ...kube.Workload) wake.Snapshot {
+	t.Helper()
+	snap := wake.Snapshot{At: at, Workloads: workloads}
+	for _, name := range names {
+		o := c.Namespace(name)
+		if o == nil {
+			t.Fatalf("no namespace %s", name)
+		}
+		var n kube.Namespace
+		n.Metadata.Name, n.Metadata.Labels, n.Metadata.Annotations = name, o.Labels, o.Annotations
+		n.Metadata.ResourceVersion, n.Metadata.CreationTimestamp = o.Version, o.Created
+		if o.Deleting {
+			at := time.Now().Format(time.RFC3339)
+			n.Metadata.DeletionTimestamp = &at
+		}
+		snap.Environments = append(snap.Environments, n)
+	}
+	return snap
+}
 
 func newCluster(t *testing.T, activity map[string]string) (*kubetest.Cluster, kube.Cluster) {
 	t.Helper()
@@ -324,6 +362,76 @@ func TestAnAskOfWhatIsClosedGoingOrAwakeDoesNothing(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("not an environment", func(t *testing.T) {
+		fake, k := newCluster(t, nil)
+		fake.Environment("plain", 0, map[string]string{"last": "2030-01-01T09:00:00Z"})
+		fake.Change("plain", "", func(o *kubetest.Object) { delete(o.Labels, kube.EnvLabel) })
+		fake.Workloads(workloadList(t, sleepingIn("web", "plain")))
+		fake.Put(system, AsksMap, map[string]string{"plain": testNow.Format(time.RFC3339)})
+		if lines := pass(k, settings{"example.test", "http"}, testNow); len(lines) != 0 {
+			t.Fatalf("%v", lines)
+		}
+		if got := fake.ConfigMap(system, AsksMap); got == nil || got.Data["plain"] != "" {
+			t.Errorf("the ask stayed: %+v", got)
+		}
+		if got := fake.Record("plain"); got == nil || got.Data["last"] != "2030-01-01T09:00:00Z" {
+			t.Errorf("a record of use for a namespace that is no environment: %+v", got)
+		}
+		if n := wakeRequests(fake); n != 0 {
+			t.Errorf("%d wakes", n)
+		}
+	})
+
+	t.Run("a record that can't be read", func(t *testing.T) {
+		fake, k := newCluster(t, map[string]string{"last": "2030-01-01T09:00:00Z"})
+		fake.Workloads(workloadList(t, sleepingIn("web", "demo")))
+		fake.Put(system, AsksMap, map[string]string{"demo": testNow.Format(time.RFC3339)})
+		fake.Before(func(said string) string {
+			if strings.Contains(said, "get -o json configmap "+kube.Activity) {
+				return "the record of demo can't be read"
+			}
+			return ""
+		})
+		if lines := pass(k, settings{"example.test", "http"}, testNow); len(lines) == 0 {
+			t.Error("the doubt wasn't said")
+		}
+		if got := fake.ConfigMap(system, AsksMap); got == nil || got.Data["demo"] != "" {
+			t.Errorf("the ask stayed: %+v", got)
+		}
+		if got := fake.Record("demo"); got == nil || got.Data["last"] != "2030-01-01T09:00:00Z" {
+			t.Errorf("a record of use in doubt: %+v", got)
+		}
+		if n := wakeRequests(fake); n != 0 {
+			t.Errorf("%d wakes", n)
+		}
+	})
+}
+
+// Catches: an ask carried out long after the visit that wrote it, or one whose value can't be read.
+func TestAnOldOrUnreadableAskIsTakenAwayWithoutAWake(t *testing.T) {
+	for name, asked := range map[string]string{
+		"old":        testNow.Add(-askWithin - time.Second).Format(time.RFC3339),
+		"unreadable": "not a time",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, k := newCluster(t, map[string]string{"last": "2030-01-01T09:00:00Z"})
+			c.Workloads(workloadList(t, sleepingIn("web", "demo")))
+			c.Put(system, AsksMap, map[string]string{"demo": asked})
+			if lines := pass(k, settings{"example.test", "http"}, testNow); len(lines) != 0 {
+				t.Fatalf("%v", lines)
+			}
+			if got := c.ConfigMap(system, AsksMap); got == nil || got.Data["demo"] != "" {
+				t.Errorf("the ask stayed: %+v", got)
+			}
+			if got := c.Record("demo"); got == nil || got.Data["last"] != "2030-01-01T09:00:00Z" {
+				t.Errorf("a record of use: %+v", got)
+			}
+			if n := wakeRequests(c); n != 0 {
+				t.Errorf("%d wakes", n)
+			}
+		})
+	}
 }
 
 // Catches: no write at all when only the Services can't be read, and a host whose workload is ready kept.
@@ -380,7 +488,7 @@ func TestOffRemovesTheOldDoorAndReadsNothing(t *testing.T) {
 	c.Environment(system, 0, nil)
 	c.Ingress(system, ingressMap(system, "web-demo.example.test", "door"))
 	var log strings.Builder
-	Tend(context.Background(), &log)
+	Tend(context.Background(), &log, nil)
 	if c.IngressObject(system, doorName) != nil {
 		t.Error("the old door stayed")
 	}
@@ -410,7 +518,7 @@ func TestOffTriesAgainUntilTheDoorIsGone(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	Tend(ctx, &strings.Builder{})
+	Tend(ctx, &strings.Builder{}, nil)
 	if c.IngressObject(system, doorName) != nil {
 		t.Error("the old door stayed")
 	}
@@ -421,8 +529,11 @@ func TestOffTriesAgainUntilTheDoorIsGone(t *testing.T) {
 func TestARecordThatCantBeReadKeepsNoReadyHost(t *testing.T) {
 	c, k := newCluster(t, nil)
 	c.Environment("other", 0, nil)
-	putHosts(t, c, wanted("web-demo.example.test", "demo", Asleep))
-	c.Ingress(system, doorMap("web-demo.example.test"))
+	putHosts(t, c, map[string]Host{
+		"web-demo.example.test":  {Environment: "demo", State: Asleep},
+		"web-other.example.test": {Environment: "other", State: Asleep},
+	})
+	c.Ingress(system, doorMap("web-demo.example.test", "web-other.example.test"))
 	c.Ingress("demo", ingressMap("demo", "web-demo.example.test", "web"))
 	c.Service("demo", serviceMap("demo", "web", "web"))
 	c.Workloads(workloadList(t, ready(sleepingIn("web", "demo"))))
@@ -689,11 +800,13 @@ func TestTheWakerCountsOnItsOwnClock(t *testing.T) {
 		return ""
 	})
 
+	latest := &wake.Latest{}
+	latest.Put(snapshotFrom(t, c, time.Now(), []string{system, "demo"}, sleepingIn("web", "demo")))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
-		Tend(ctx, &strings.Builder{})
+		Tend(ctx, &strings.Builder{}, latest)
 		close(done)
 	}()
 	deadline := time.Now().Add(20 * time.Second)
@@ -720,6 +833,65 @@ func TestTheWakerCountsOnItsOwnClock(t *testing.T) {
 	}
 }
 
+// Catches: a tick without a snapshot forgetting what the last pass said, so the same line comes again at every round.
+func TestATickWithoutASnapshotKeepsWhatWasSaid(t *testing.T) {
+	t.Setenv("PLOCEUS_DOOR", "on")
+	domain, scheme := config.Domain, config.Scheme
+	config.Domain, config.Scheme = "example.test", "http"
+	t.Cleanup(func() { config.Domain, config.Scheme = domain, scheme })
+
+	c, _ := newCluster(t, nil)
+	c.Workloads(workloadList(t, sleepingIn("web", "demo")))
+	passed := make(chan struct{})
+	var once sync.Once
+	c.Before(func(said string) string {
+		if strings.Contains(said, "configmap "+AsksMap) {
+			once.Do(func() { close(passed) }) // the last read of a full pass
+		}
+		if strings.Contains(said, "get -o json ingresses") {
+			return "the Ingresses can't be read"
+		}
+		return ""
+	})
+	latest := &wake.Latest{}
+	var log strings.Builder
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		Tend(ctx, &log, latest)
+		close(done)
+	}()
+	snap := snapshotFrom(t, c, time.Now(), []string{system, "demo"}, sleepingIn("web", "demo"))
+	latest.Put(snap)
+	select {
+	case <-passed:
+	case <-time.After(15 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("the first pass didn't run")
+	}
+	time.Sleep(4 * every) // a round slower than the loop leaves ticks with no snapshot
+	before := len(c.Calls())
+	snap = snapshotFrom(t, c, time.Now(), []string{system, "demo"}, sleepingIn("web", "demo"))
+	latest.Put(snap)
+	deadline := time.Now().Add(15 * time.Second)
+	for !strings.Contains(strings.Join(c.Calls()[before:], "\n"), "get -o json ingresses") {
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatal("the pass after the tick with no snapshot didn't run")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	<-done
+	if got := strings.Count(log.String(), "the Ingresses can't be read"); got != 1 {
+		t.Errorf("the same line was written %d times: %q", got, log.String())
+	}
+}
+
 // Catches: PLOCEUS_DOOR=on not being the setting that starts the loop.
 func TestTendWithTheSettingOnBuildsTheDoor(t *testing.T) {
 	t.Setenv("PLOCEUS_DOOR", "on")
@@ -732,11 +904,13 @@ func TestTendWithTheSettingOnBuildsTheDoor(t *testing.T) {
 	c.Ingress("demo", ingressMap("demo", "web-demo.example.test", "web"))
 	c.Service("demo", serviceMap("demo", "web", "web"))
 
+	latest := &wake.Latest{}
+	latest.Put(snapshotFrom(t, c, time.Now(), []string{system, "demo"}, sleepingIn("web", "demo")))
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
-		Tend(ctx, &strings.Builder{})
+		Tend(ctx, &strings.Builder{}, latest)
 		close(done)
 	}()
 	deadline := time.Now().Add(30 * time.Second)
@@ -752,5 +926,473 @@ func TestTendWithTheSettingOnBuildsTheDoor(t *testing.T) {
 	case <-done:
 	case <-time.After(30 * time.Second):
 		t.Fatal("Tend did not end when its context did")
+	}
+}
+
+// Catches: a pass that reads the cluster although nothing sleeps, waits or starts and the last full pass left no door.
+func TestNothingSleepsAsksNothing(t *testing.T) {
+	c, k := newCluster(t, nil)
+	work := ready(sleepingIn("web", "demo"))
+	c.Workloads(workloadList(t, work))
+	l, at := &loop{}, testNow
+	snap := snapshotFrom(t, c, at, []string{system, "demo"}, work)
+	if lines := l.pass(k, settings{"example.test", "http"}, at, snap); len(lines) != 0 {
+		t.Fatalf("%v", lines)
+	}
+	if l.door {
+		t.Fatal("a door for a service that runs")
+	}
+	for i := 1; i <= 3; i++ {
+		at = at.Add(time.Second)
+		snap = snapshotFrom(t, c, at, []string{system, "demo"}, work)
+		before := len(c.Calls())
+		if lines := l.pass(k, settings{"example.test", "http"}, at, snap); len(lines) != 0 {
+			t.Fatalf("%v", lines)
+		}
+		if got := c.Calls()[before:]; len(got) != 0 {
+			t.Errorf("pass %d asked %d times: %q", i, len(got), got)
+		}
+	}
+	at = at.Add(31 * time.Second)
+	snap = snapshotFrom(t, c, at, []string{system, "demo"}, work)
+	before := len(c.Calls())
+	if lines := l.pass(k, settings{"example.test", "http"}, at, snap); len(lines) != 0 {
+		t.Fatalf("%v", lines)
+	}
+	if got := c.Calls()[before:]; len(got) != 0 {
+		t.Errorf("a pass after thirty seconds asked %d times although nothing sleeps: %q", len(got), got)
+	}
+}
+
+// Catches: a difference in a workload that neither sleeps, waits nor starts making a full pass while there is no door.
+func TestADifferenceWhileNothingSleepsAsksNothing(t *testing.T) {
+	c, k := newCluster(t, nil)
+	running := ready(sleepingIn("web", "demo"))
+	c.Workloads(workloadList(t, running))
+	l, at := &loop{}, testNow
+	if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, running)); len(lines) != 0 {
+		t.Fatalf("%v", lines)
+	}
+	if l.door || l.wrote || l.failed {
+		t.Fatalf("the first pass ended with door=%t wrote=%t failed=%t", l.door, l.wrote, l.failed)
+	}
+	stopped := running
+	stopped.Status.ReadyReplicas = 0
+	at = at.Add(2 * time.Second)
+	before := len(c.Calls())
+	if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, stopped)); len(lines) != 0 {
+		t.Fatalf("%v", lines)
+	}
+	if got := c.Calls()[before:]; len(got) != 0 {
+		t.Errorf("a difference that nothing asleep makes asked %d times: %q", len(got), got)
+	}
+}
+
+// Catches: a pass whose calls grow with the environments it holds, although nothing changed.
+func TestCallsDoNotGrowWithTheEnvironments(t *testing.T) {
+	c, k := newCluster(t, nil)
+	names := []string{system}
+	var works []kube.Workload
+	for i := range 20 {
+		ns := fmt.Sprintf("env%d", i)
+		c.Environment(ns, 0, nil)
+		names = append(names, ns)
+		host := "web-" + ns + ".example.test"
+		c.Ingress(ns, ingressMap(ns, host, "web"))
+		c.Service(ns, serviceMap(ns, "web", "web"))
+		works = append(works, sleepingIn("web", ns))
+	}
+	c.Workloads(workloadList(t, works...))
+	l, at := &loop{}, testNow
+	for i := range 2 { // the first pass writes the doors, the second confirms them
+		at = at.Add(2 * time.Second)
+		if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, names, works...)); len(lines) != 0 {
+			t.Fatalf("pass %d: %v", i, lines)
+		}
+	}
+	at = at.Add(2 * time.Second)
+	before := len(c.Calls())
+	if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, names, works...)); len(lines) != 0 {
+		t.Fatalf("%v", lines)
+	}
+	if got := c.Calls()[before:]; len(got) != 1 || !strings.Contains(got[0], "configmap "+AsksMap) {
+		t.Errorf("a steady pass asked %d times: %q", len(got), got)
+	}
+}
+
+// Catches: a snapshot that says a service is ready leaving its door until the next full pass, or for ever.
+func TestASnapshotThatSaysReadyTakesTheHostOut(t *testing.T) {
+	c, k := newCluster(t, nil)
+	sleeping := sleepingIn("web", "demo")
+	c.Workloads(workloadList(t, sleeping))
+	c.Ingress("demo", ingressMap("demo", "web-demo.example.test", "web"))
+	c.Service("demo", serviceMap("demo", "web", "web"))
+	l, at := &loop{}, testNow
+	snap := snapshotFrom(t, c, at, []string{system, "demo"}, sleeping)
+	if lines := l.pass(k, settings{"example.test", "http"}, at, snap); len(lines) != 0 {
+		t.Fatalf("%v", lines)
+	}
+	if got := ingressHosts(t, c); len(got) != 1 {
+		t.Fatalf("no door: %v", got)
+	}
+	at = at.Add(2 * time.Second)
+	if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, sleeping)); len(lines) != 0 {
+		t.Fatalf("the pass after the write: %v", lines)
+	}
+	at = at.Add(2 * time.Second)
+	if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, ready(sleepingIn("web", "demo")))); len(lines) != 0 {
+		t.Fatalf("%v", lines)
+	}
+	if got := ingressHosts(t, c); len(got) != 0 {
+		t.Errorf("the door of a ready service stayed: %v", got)
+	}
+}
+
+// Catches: a comparison that misses what plan reads, or one that counts a resourceVersion or a note.
+func TestDiffSeesWhatPlanLooksAt(t *testing.T) {
+	plain := func() kube.Workload { return workload("web", "demo", map[string]string{"app": "web"}) }
+	base := wake.Snapshot{Environments: []kube.Namespace{environment("demo").Namespace}, Workloads: []kube.Workload{plain()}}
+	before := readSnapshot(testNow, base)
+	for name, change := range map[string]func(*kube.Workload){
+		"waits":       func(w *kube.Workload) { *w = queued(*w, testNow) },
+		"starts":      func(w *kube.Workload) { *w = waking(*w, testNow) },
+		"is ready":    func(w *kube.Workload) { *w = ready(*w) },
+		"is replaced": func(w *kube.Workload) { w.Metadata.Annotations[kube.ReplacedKey] = "session" },
+		"stands in": func(w *kube.Workload) {
+			w.Metadata.Labels = map[string]string{kube.DevLabel: "web"}
+		},
+		"pod labels":   func(w *kube.Workload) { w.Spec.Template.Metadata.Labels["app"] = "api" },
+		"wakes since":  func(w *kube.Workload) { *w = waking(*w, testNow.Add(-time.Minute)) },
+		"has replicas": func(w *kube.Workload) { one := 1; w.Spec.Replicas = &one },
+	} {
+		w := plain()
+		change(&w)
+		if !differs(before, readSnapshot(testNow, wake.Snapshot{Environments: base.Environments, Workloads: []kube.Workload{w}})) {
+			t.Errorf("a workload that %s read the same", name)
+		}
+	}
+	for name, change := range map[string]func(*kube.Namespace){
+		"has another name": func(n *kube.Namespace) { n.Metadata.Name = "other" },
+		"is closed":        func(n *kube.Namespace) { n.Metadata.Labels[kube.ClosedLabel] = kube.Cleaning },
+		"is going":         func(n *kube.Namespace) { at := testNow.Format(time.RFC3339); n.Metadata.DeletionTimestamp = &at },
+	} {
+		n := environment("demo").Namespace
+		change(&n)
+		if !differs(before, readSnapshot(testNow, wake.Snapshot{Environments: []kube.Namespace{n}, Workloads: base.Workloads})) {
+			t.Errorf("an environment that %s read the same", name)
+		}
+	}
+	w := plain()
+	w.Metadata.ResourceVersion = "99"
+	w.Metadata.Annotations["note"] = "another"
+	n := environment("demo").Namespace
+	n.Metadata.ResourceVersion = "99"
+	n.Metadata.Annotations = map[string]string{"note": "another"}
+	if differs(before, readSnapshot(testNow, wake.Snapshot{Environments: []kube.Namespace{n}, Workloads: []kube.Workload{w}})) {
+		t.Error("a new resourceVersion or note counts as a change")
+	}
+	slow := plain()
+	slow = waking(slow, testNow)
+	snap := wake.Snapshot{Environments: base.Environments, Workloads: []kube.Workload{slow}}
+	if !differs(readSnapshot(testNow, snap), readSnapshot(testNow.Add(wake.StuckAfter+time.Second), snap)) {
+		t.Error("a start that became slow by time alone read the same")
+	}
+}
+
+// Catches: a new Ingress or a door changed by hand put right before the thirty seconds that look again.
+func TestWhatTheSnapshotDoesNotShowWaitsForTheFullPass(t *testing.T) {
+	t.Run("a new Ingress", func(t *testing.T) {
+		c, k := newCluster(t, nil)
+		work := sleepingIn("web", "demo")
+		c.Workloads(workloadList(t, work))
+		l, at := &loop{}, testNow
+		if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, work)); len(lines) != 0 {
+			t.Fatalf("%v", lines)
+		}
+		c.Ingress("demo", ingressMap("demo", "web-demo.example.test", "web"))
+		c.Service("demo", serviceMap("demo", "web", "web"))
+		at = at.Add(2 * time.Second)
+		before := len(c.Calls())
+		if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, work)); len(lines) != 0 {
+			t.Fatalf("%v", lines)
+		}
+		if got := c.Calls()[before:]; len(got) != 0 {
+			t.Errorf("the pass before thirty seconds asked %q", got)
+		}
+		if got := ingressHosts(t, c); len(got) != 0 {
+			t.Errorf("the new Ingress made a door at once: %v", got)
+		}
+		at = at.Add(30 * time.Second)
+		if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, work)); len(lines) != 0 {
+			t.Fatalf("%v", lines)
+		}
+		if got := ingressHosts(t, c); len(got) != 1 || got[0] != "web-demo.example.test" {
+			t.Errorf("after thirty seconds: %v", got)
+		}
+	})
+
+	t.Run("a door changed by hand", func(t *testing.T) {
+		c, k := newCluster(t, nil)
+		work := sleepingIn("web", "demo")
+		c.Workloads(workloadList(t, work))
+		c.Ingress("demo", ingressMap("demo", "web-demo.example.test", "web"))
+		c.Service("demo", serviceMap("demo", "web", "web"))
+		l, at := &loop{}, testNow
+		if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, work)); len(lines) != 0 {
+			t.Fatalf("%v", lines)
+		}
+		at = at.Add(2 * time.Second)
+		if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, work)); len(lines) != 0 {
+			t.Fatalf("the pass after the write: %v", lines)
+		}
+		o := c.IngressObject(system, doorName)
+		if o == nil {
+			t.Fatal("no door")
+		}
+		o["metadata"].(map[string]any)["annotations"].(map[string]any)["traefik.ingress.kubernetes.io/router.entrypoints"] = "websecure"
+		at = at.Add(2 * time.Second)
+		if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, work)); len(lines) != 0 {
+			t.Fatalf("%v", lines)
+		}
+		if got := c.IngressObject(system, doorName)["metadata"].(map[string]any)["annotations"].(map[string]any)["traefik.ingress.kubernetes.io/router.entrypoints"]; got != "websecure" {
+			t.Errorf("the door was put right before thirty seconds: %v", got)
+		}
+		at = at.Add(30 * time.Second)
+		if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, work)); len(lines) != 0 {
+			t.Fatalf("%v", lines)
+		}
+		if got := c.IngressObject(system, doorName)["metadata"].(map[string]any)["annotations"].(map[string]any)["traefik.ingress.kubernetes.io/router.entrypoints"]; got != "web" {
+			t.Errorf("the door after thirty seconds: %v", got)
+		}
+	})
+}
+
+// Catches: a pass after one that wrote not looking at the Ingresses, so a write that half arrived is not made whole at once.
+func TestAPassAfterAWriteIsFull(t *testing.T) {
+	c, k := newCluster(t, nil)
+	work := sleepingIn("web", "demo")
+	c.Workloads(workloadList(t, work))
+	c.Ingress("demo", ingressMap("demo", "web-demo.example.test", "web"))
+	c.Service("demo", serviceMap("demo", "web", "web"))
+	l, at := &loop{}, testNow
+	if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, work)); len(lines) != 0 {
+		t.Fatalf("%v", lines)
+	}
+	if !l.wrote {
+		t.Fatal("the first pass wrote nothing")
+	}
+	at = at.Add(2 * time.Second)
+	before := len(c.Calls())
+	if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, work)); len(lines) != 0 {
+		t.Fatalf("%v", lines)
+	}
+	if got := strings.Join(c.Calls()[before:], "\n"); !strings.Contains(got, "get -o json ingresses") {
+		t.Errorf("the pass after a write was not full: %q", got)
+	}
+}
+
+// Catches: a full pass that failed at one of its calls and is not made whole by the next pass.
+func TestAFailedFullPassComesAgain(t *testing.T) {
+	for name, broken := range map[string]string{
+		"the Ingresses":   "get -o json ingresses",
+		"the Services":    "get -o json services",
+		"the hosts":       "configmap " + HostsMap,
+		"the asks":        "configmap " + AsksMap,
+		"a record of use": "configmap " + kube.Activity,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, k := newCluster(t, nil)
+			work := sleepingIn("web", "demo")
+			c.Workloads(workloadList(t, work))
+			if name != "the asks" { // without a door, only the failure can bring the next full pass
+				c.Ingress("demo", ingressMap("demo", "web-demo.example.test", "web"))
+				c.Service("demo", serviceMap("demo", "web", "web"))
+			}
+			fail := true
+			c.Before(func(said string) string {
+				if fail && strings.Contains(said, broken) {
+					fail = false
+					return "the call failed"
+				}
+				return ""
+			})
+			l, at := &loop{}, testNow
+			snap := snapshotFrom(t, c, at, []string{system, "demo"}, work)
+			if lines := l.pass(k, settings{"example.test", "http"}, at, snap); len(lines) == 0 {
+				t.Fatal("the failure was not said")
+			}
+			at = at.Add(2 * time.Second)
+			before := len(c.Calls())
+			l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, work))
+			calls := strings.Join(c.Calls()[before:], "\n")
+			if !strings.Contains(calls, "get -o json ingresses") {
+				t.Errorf("the pass after a failure was not full: %q", calls)
+			}
+			if broken != "get -o json ingresses" && !strings.Contains(calls, broken) {
+				t.Errorf("the failed call was not made again: %q", calls)
+			}
+		})
+	}
+}
+
+// Catches: a snapshot older than ten seconds or one that was used already changing the cluster.
+func TestAnOldOrUsedSnapshotWritesNothing(t *testing.T) {
+	c, k := newCluster(t, nil)
+	work := sleepingIn("web", "demo")
+	c.Workloads(workloadList(t, work))
+	c.Ingress("demo", ingressMap("demo", "web-demo.example.test", "web"))
+	c.Service("demo", serviceMap("demo", "web", "web"))
+	snap := snapshotFrom(t, c, testNow, []string{system, "demo"}, work)
+	before := len(c.Calls())
+	if lines := (&loop{}).pass(k, settings{"example.test", "http"}, testNow.Add(wake.SnapshotAge+time.Second), snap); len(lines) == 0 {
+		t.Error("an old snapshot was used without a word")
+	}
+	if got := c.Calls()[before:]; len(got) != 0 {
+		t.Errorf("an old snapshot asked %q", got)
+	}
+	latest := &wake.Latest{}
+	latest.Put(snap)
+	if _, ok := latest.Take(); !ok {
+		t.Fatal("the first take gave nothing")
+	}
+	if _, ok := latest.Take(); ok {
+		t.Error("a used snapshot was taken again")
+	}
+}
+
+// Catches: an ask that wakes an environment it saw open, although it has been closed before the key was taken.
+func TestAnAskForAnEnvironmentClosedInTheMeantimeDoesNothing(t *testing.T) {
+	c, k := newCluster(t, nil)
+	work := sleepingIn("web", "demo")
+	c.Workloads(workloadList(t, work))
+	c.Ingress("demo", ingressMap("demo", "web-demo.example.test", "web"))
+	c.Service("demo", serviceMap("demo", "web", "web"))
+	l, at := &loop{}, testNow
+	snap := snapshotFrom(t, c, at, []string{system, "demo"}, work)
+	if lines := l.pass(k, settings{"example.test", "http"}, at, snap); len(lines) != 0 {
+		t.Fatalf("%v", lines)
+	}
+	at = at.Add(2 * time.Second)
+	if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, work)); len(lines) != 0 {
+		t.Fatalf("the pass after the write: %v", lines)
+	}
+	c.Change("demo", "", func(o *kubetest.Object) { o.Labels[kube.ClosedLabel] = kube.Cleaning })
+	c.Put(system, AsksMap, map[string]string{"demo": at.Format(time.RFC3339)})
+	at = at.Add(2 * time.Second)
+	if lines := l.pass(k, settings{"example.test", "http"}, at, snap); len(lines) != 0 {
+		t.Errorf("%v", lines)
+	}
+	if got := c.ConfigMap(system, AsksMap); got == nil || got.Data["demo"] != "" {
+		t.Errorf("the ask stayed: %+v", got)
+	}
+	if got := c.Record("demo"); got != nil && got.Data["last"] != "" {
+		t.Errorf("a closed environment was touched: %+v", got)
+	}
+	if n := wakeRequests(c); n != 0 {
+		t.Errorf("%d wakes after the environment was closed", n)
+	}
+}
+
+// Catches: a round that hands over only what it keeps, or nothing at all.
+func TestRoundHandsOverAllThatItRead(t *testing.T) {
+	c, k := newCluster(t, nil)
+	c.Environment("other", 0, nil)
+	c.Change("other", "", func(o *kubetest.Object) { o.Deleting = true })
+	c.Workloads(workloadList(t, sleepingIn("web", "demo"), sleepingIn("api", "other")))
+	latest := &wake.Latest{}
+	if err := wake.Round(k, 4, testNow, lease.Sightings{}, nil, latest); err != nil {
+		t.Fatal(err)
+	}
+	snap, ok := latest.Take()
+	if !ok {
+		t.Fatal("the round handed over nothing")
+	}
+	if !snap.At.Equal(testNow) {
+		t.Errorf("the time is %v", snap.At)
+	}
+	if len(snap.Environments) != 3 {
+		t.Errorf("environments: %v", snap.Environments)
+	}
+	if len(snap.Workloads) != 2 {
+		t.Fatalf("the workloads of a deleting environment were dropped before they were handed over: %v", snap.Workloads)
+	}
+}
+
+// Catches: a read that failed still handing over what the read before it found.
+func TestAFailedRoundHandsOverNothing(t *testing.T) {
+	c, k := newCluster(t, nil)
+	c.Workloads(workloadList(t, sleepingIn("web", "demo")))
+	c.Before(func(said string) string {
+		if strings.Contains(said, "deployments,statefulsets") {
+			return "the workloads can't be read"
+		}
+		return ""
+	})
+	latest := &wake.Latest{}
+	if err := wake.Round(k, 4, testNow, lease.Sightings{}, nil, latest); err == nil {
+		t.Fatal("the failed read was not said")
+	}
+	if _, ok := latest.Take(); ok {
+		t.Error("a failed round handed over a snapshot")
+	}
+}
+
+// Catches: a snapshot shared between the round and the loop that one of them changes under the other.
+func TestRoundAndTheLoopShareSnapshots(t *testing.T) {
+	c, k := newCluster(t, nil)
+	c.Workloads(workloadList(t, sleepingIn("web", "demo")))
+	c.Ingress("demo", ingressMap("demo", "web-demo.example.test", "web"))
+	c.Service("demo", serviceMap("demo", "web", "web"))
+	latest, l := &wake.Latest{}, &loop{}
+	stop := make(chan struct{})
+	var wait sync.WaitGroup
+	wait.Add(1)
+	go func() {
+		defer wait.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = wake.Round(k, 4, testNow.Add(time.Duration(i)*time.Second), lease.Sightings{}, nil, latest)
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
+	taken := 0
+	deadline := time.Now().Add(10 * time.Second)
+	for taken == 0 {
+		if snap, ok := latest.Take(); ok {
+			taken++
+			l.pass(k, settings{"example.test", "http"}, snap.At, snap)
+			break
+		}
+		if time.Now().After(deadline) {
+			close(stop)
+			wait.Wait()
+			t.Fatal("no snapshot reached the loop")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	for i := range 3 {
+		if i%2 == 0 {
+			c.Workloads(workloadList(t, ready(sleepingIn("web", "demo"))))
+		} else {
+			c.Workloads(workloadList(t, sleepingIn("web", "demo")))
+		}
+		if snap, ok := latest.Take(); ok {
+			taken++
+			l.pass(k, settings{"example.test", "http"}, snap.At, snap)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(stop)
+	wait.Wait()
+	if taken == 0 || !l.ran {
+		t.Errorf("%d snapshots reached the loop, ran=%t", taken, l.ran)
 	}
 }

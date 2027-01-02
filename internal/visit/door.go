@@ -312,7 +312,9 @@ func visitor(r *http.Request) bool {
 func (d *Door) ask(w http.ResponseWriter, r *http.Request) {
 	ctx, end := context.WithTimeout(context.WithoutCancel(r.Context()), d.answer)
 	defer end()
-	all, ok := d.hostsNow(r.Context(), ctx)
+	// A visitor who leaves after asking still gets its ask written once it has a place: the read and the write go on
+	// without its request. The wait for a place still ends when the visitor leaves.
+	all, ok := d.hostsNow(ctx, ctx)
 	if !ok {
 		d.unavailable(w, r)
 		return

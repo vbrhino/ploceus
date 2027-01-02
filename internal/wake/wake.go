@@ -400,8 +400,9 @@ func readNodes(k kube.Cluster) ([]node, []string, error) {
 	return found, hosts, nil
 }
 
-// Round releases what may start now. With room it also tends the request for another node; nil asks for none.
-func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings, room *NodeRequest) error {
+// Round releases what may start now. With room it also tends the request for another node; nil asks for none. A latest,
+// when one is given, gets what the two reads found before the round changes either list; a failed read hands over nothing.
+func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings, room *NodeRequest, latest ...*Latest) error {
 	envs, err := k.Environments()
 	if err != nil {
 		return err
@@ -413,6 +414,19 @@ func Round(k kube.Cluster, slots int, now time.Time, seen lease.Sightings, room 
 	var l struct{ Items []kube.Workload }
 	if err := k.Get(&l, "deployments,statefulsets", "-A"); err != nil {
 		return err
+	}
+	if len(latest) > 0 && latest[0] != nil {
+		names := make(map[string]bool, len(envs))
+		for _, n := range envs {
+			names[n.Metadata.Name] = true
+		}
+		works := make([]kube.Workload, 0, len(l.Items))
+		for _, w := range l.Items {
+			if names[w.Metadata.Namespace] {
+				works = append(works, w)
+			}
+		}
+		latest[0].Put(Snapshot{At: now, Environments: slices.Clone(envs), Workloads: works})
 	}
 	placeholder := findPlaceholder(l.Items) // now: the next line drops it from the list
 	all := slices.DeleteFunc(l.Items, func(w kube.Workload) bool { return !managed[w.Metadata.Namespace] })
@@ -489,7 +503,7 @@ func release(k kube.Cluster, log io.Writer, w kube.Workload, now time.Time) erro
 	return err
 }
 
-func Run() error {
+func Run(latest *Latest) error {
 	k, err := kube.Admin()
 	if err != nil {
 		return err
@@ -507,7 +521,7 @@ func Run() error {
 	go keepMeasuring(k)
 	seen := lease.Sightings{}
 	for {
-		if err := Round(k, slots, time.Now(), seen, room); err != nil {
+		if err := Round(k, slots, time.Now(), seen, room, latest); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
 		}
 		time.Sleep(wakeTick)

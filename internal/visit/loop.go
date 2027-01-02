@@ -20,32 +20,55 @@ import (
 )
 
 const (
-	every    = 2 * time.Second
-	system   = "ploceus-system"
-	doorName = "door"
+	every     = 2 * time.Second
+	fullEvery = 30 * time.Second
+	askWithin = time.Minute // a visit whose ask waited longer than this is no visit now
+	system    = "ploceus-system"
+	doorName  = "door"
 )
 
 type settings struct{ domain, scheme string }
 
+// loop remembers what its last full pass read, so that a pass that has nothing to see asks the cluster nothing.
+type loop struct {
+	ran    bool
+	at     time.Time
+	seen   reading
+	failed bool // it ended with a line that says what went wrong, or was cut
+	wrote  bool // it wrote something, so the next pass looks again
+	door   bool // it ended with a door
+}
+
 // Tend runs the loop of the waker until ctx ends. Without PLOCEUS_DOOR=on it only removes a door that an earlier
-// setting left, and then ends. What goes wrong is said once, not again in the next pass.
-func Tend(ctx context.Context, log io.Writer) {
+// setting left, and then ends. What goes wrong is said once, not again in the next pass. The snapshots come from the
+// round that runs beside it; one that was used already, or is older than ten seconds, changes nothing. A turn without
+// a new snapshot reads nothing and keeps what was last said.
+func Tend(ctx context.Context, log io.Writer, latest *wake.Latest) {
 	said := map[string]bool{}
+	l := &loop{}
 	for {
 		k, err := kube.Admin()
 		k.Limit = kube.RunLimit
 		k.OwnClock = true // asking the cluster for the time takes a create that the janitor may not
 		var lines []string
-		done := false
+		done, spoke := false, true
 		switch {
 		case err != nil:
 			lines = []string{err.Error()}
 		case config.Env("PLOCEUS_DOOR", "") != "on":
 			lines, done = forget(k)
+		case latest == nil:
+			lines = []string{"no snapshot from the waker: it isn't running beside this loop"}
 		default:
-			lines = pass(k, settings{domain: config.Domain, scheme: config.Scheme}, time.Now())
+			if snap, ok := latest.Take(); ok {
+				lines = l.pass(k, settings{domain: config.Domain, scheme: config.Scheme}, time.Now(), snap)
+			} else {
+				spoke = false // no pass ran, so what was said still holds
+			}
 		}
-		said = say(log, said, lines)
+		if spoke {
+			said = say(log, said, lines)
+		}
 		if done {
 			return
 		}
@@ -78,15 +101,45 @@ func forget(k kube.Cluster) ([]string, bool) {
 }
 
 // pass is one turn of the loop. The hosts go first, so that an ask that waits for the API server cannot keep the
-// door over a service that has just become ready.
-func pass(k kube.Cluster, s settings, now time.Time) []string {
-	envs, lines, err := readEnvironments(k)
-	if err != nil {
-		return append(lines, err.Error())
+// door over a service that has just become ready. A full pass reads the Ingresses, the Services, the two ConfigMaps,
+// and the record of use of each environment that would get a door or has an ask. The others only read the asks.
+func (l *loop) pass(k kube.Cluster, s settings, now time.Time, snap wake.Snapshot) []string {
+	if snap.At.IsZero() || now.Sub(snap.At) > wake.SnapshotAge {
+		return []string{"the snapshot of the waker is older than ten seconds: nothing is read"}
 	}
-	lines = append(lines, hosts(k, envs, s, now)...)
-	lines = append(lines, asks(k, envs, now)...)
+	seen := readSnapshot(now, snap)
+	changed := differs(l.seen, seen)
+	if l.ran && !l.failed && !l.wrote && !l.door {
+		// A clean pass without a door only looks again when this snapshot has something to put behind one.
+		changed = changed && someSleep(snap.Workloads)
+	}
+	full := !l.ran || l.failed || l.wrote || changed ||
+		(now.Sub(l.at) >= fullEvery && (l.door || someSleep(snap.Workloads)))
+	if !full {
+		if !l.door {
+			return nil
+		}
+		lines, _ := asks(k, now)
+		return lines
+	}
+
+	envs := make([]Environment, 0, len(snap.Environments))
+	for _, n := range snap.Environments {
+		if n.Metadata.Name != system {
+			envs = append(envs, Environment{Namespace: n})
+		}
+	}
+	lines, wrote, door := hosts(k, envs, snap.Workloads, s, now)
+	asked, askWrote := asks(k, now)
+	lines = append(lines, asked...)
+	l.ran, l.at, l.seen = true, now, seen
+	l.failed, l.wrote, l.door = len(lines) > 0, wrote || askWrote, door
 	return lines
+}
+
+// someSleep says whether the snapshot holds anything that sleeps, waits or starts.
+func someSleep(workloads []kube.Workload) bool {
+	return slices.ContainsFunc(workloads, func(w kube.Workload) bool { return w.Asleep() || w.Waking() })
 }
 
 type configMap struct {
@@ -106,51 +159,54 @@ func readConfigMap(k kube.Cluster, name string) (cm configMap, found bool, err e
 	return cm, true, nil
 }
 
-// readEnvironments reads the environments and the record of the use of each, which says whether it is claimed for
-// deletion. A record that isn't there claims nothing; one that can't be read is doubt about that environment alone,
-// so the other environments still get their door. Only a list of environments that can't be read stops the pass.
-func readEnvironments(k kube.Cluster) ([]Environment, []string, error) {
-	all, err := k.Environments()
-	if err != nil {
-		return nil, nil, err
+// readEnvironment reads one environment and the record of its use, which says whether it is claimed for deletion.
+// Only an environment is woken: a namespace without the label, or the page's own, is none. A record that isn't there
+// claims nothing; one that can't be read is doubt, and no wake. A namespace that can't be read is doubt too.
+func readEnvironment(k kube.Cluster, name string) (Environment, bool, []string) {
+	var n kube.Namespace
+	if err := k.Get(&n, "namespace", name); err != nil {
+		return Environment{}, false, []string{name + ": " + err.Error()}
 	}
-	envs := make([]Environment, 0, len(all))
-	var lines []string
-	for _, n := range all {
-		if n.Metadata.Name == system {
-			continue
-		}
-		env := Environment{Namespace: n}
-		var cm struct{ Data map[string]string }
-		switch err := k.In(n.Metadata.Name).Get(&cm, "configmap", kube.Activity); {
-		case err == nil:
-			env.Record = cm.Data
-		case strings.Contains(err.Error(), "(NotFound)"):
-		default:
-			env.recordUnread = true
-			lines = append(lines, fmt.Sprintf("%s: %v", n.Metadata.Name, err))
-		}
-		envs = append(envs, env)
+	if !n.Managed() || name == system {
+		return Environment{}, false, nil
 	}
-	return envs, lines, nil
+	e := Environment{Namespace: n}
+	record, unread, line := readRecord(k, name)
+	e.Record, e.recordUnread = record, unread
+	if line != "" {
+		return e, true, []string{line}
+	}
+	return e, true, nil
+}
+
+// readRecord reads the record of use of one environment. A record that isn't there claims nothing; one that can't be
+// read is doubt, said as a line.
+func readRecord(k kube.Cluster, name string) (record map[string]string, unread bool, line string) {
+	var cm struct{ Data map[string]string }
+	switch err := k.In(name).Get(&cm, "configmap", kube.Activity); {
+	case err == nil:
+		return cm.Data, false, ""
+	case strings.Contains(err.Error(), "(NotFound)"):
+		return nil, false, ""
+	default:
+		return nil, true, name + ": " + err.Error()
+	}
 }
 
 // asks carries out every ask once: the key goes before the wake, so that a slow or a failed wake can't repeat it.
-// An ask for an environment whose record can't be read is taken away and not carried out: that doubt must not reach
-// Touch, and the visitor can ask again.
-func asks(k kube.Cluster, envs []Environment, now time.Time) (lines []string) {
+// After the key is taken, it reads the namespace and its record anew: one that is closed, going, or can't be read by
+// now is not woken, and the visitor can ask again. An ask whose time can't be read, or is older than a minute, is taken
+// away without a wake: it is no visit now.
+func asks(k kube.Cluster, now time.Time) (lines []string, wrote bool) {
 	cm, found, err := readConfigMap(k, AsksMap)
 	if err != nil {
-		return []string{err.Error()}
+		return []string{err.Error()}, false
 	}
 	if !found {
-		return nil
-	}
-	byName := map[string]Environment{}
-	for _, e := range envs {
-		byName[e.Metadata.Name] = e
+		return nil, false
 	}
 	for _, name := range slices.Sorted(maps.Keys(cm.Data)) {
+		asked := cm.Data[name]
 		version, err := takeAsk(k, cm.Metadata.ResourceVersion, name)
 		if err != nil {
 			lines = append(lines, name+": "+err.Error())
@@ -159,10 +215,16 @@ func asks(k kube.Cluster, envs []Environment, now time.Time) (lines []string) {
 			}
 			continue
 		}
+		wrote = true
 		if version != "" {
 			cm.Metadata.ResourceVersion = version
 		}
-		e, isEnv := byName[name]
+		at, err := time.Parse(time.RFC3339, asked)
+		if err != nil || now.Sub(at) > askWithin {
+			continue // the key is gone, but no visit is carried out long after it
+		}
+		e, isEnv, readLines := readEnvironment(k, name)
+		lines = append(lines, readLines...)
 		if !isEnv || !e.sure() || e.Closed() || e.going(now) {
 			continue
 		}
@@ -174,11 +236,12 @@ func asks(k kube.Cluster, envs []Environment, now time.Time) (lines []string) {
 		if !slices.ContainsFunc(all, func(w kube.Workload) bool { return w.Asleep() }) {
 			continue // nothing there sleeps: a record of use would only keep it from sleeping
 		}
+		wrote = true
 		if err := wakeOne(k, name); err != nil {
 			lines = append(lines, name+": "+err.Error())
 		}
 	}
-	return lines
+	return lines, wrote
 }
 
 // takeAsk removes one key and gives the resourceVersion that the next write is based on.
@@ -234,10 +297,39 @@ func readServices(k kube.Cluster) ([]Service, error) {
 	return l.Items, err
 }
 
-func readWorkloads(k kube.Cluster) ([]kube.Workload, error) {
-	var l struct{ Items []kube.Workload }
-	err := k.Get(&l, "deployments,statefulsets", "--all-namespaces")
-	return l.Items, err
+// withRecords reads the record of use of the environments that would get a door, or already have one. The others
+// change nothing, so their records are not read. A record that can't be read is doubt about that environment alone. The
+// environments are changed in place; they belong to one pass and to nobody else.
+func withRecords(k kube.Cluster, envs []Environment, workloads []kube.Workload, ingresses []Ingress, services []Service, servicesErr error, state hostsState, d door, s settings, now time.Time) ([]Environment, []string) {
+	need := map[string]bool{}
+	for _, h := range state.values {
+		need[h.Environment] = true
+	}
+	for host := range d.hosts {
+		for _, e := range envs {
+			if own(host, e.Metadata.Name, s.domain) {
+				need[e.Metadata.Name] = true
+			}
+		}
+	}
+	if servicesErr == nil {
+		for _, h := range plan(envs, ingresses, services, workloads, s.domain, now) {
+			need[h.Environment] = true
+		}
+	}
+	var lines []string
+	for i := range envs {
+		name := envs[i].Metadata.Name
+		if !need[name] {
+			continue
+		}
+		record, unread, line := readRecord(k, name)
+		envs[i].Record, envs[i].recordUnread = record, unread
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return envs, lines
 }
 
 // hostsState is what was read of ploceus-door-hosts.
@@ -253,23 +345,22 @@ type hostsState struct {
 // hosts reads what the hosts are, plans and writes what differs. What can't be read changes nothing in that pass,
 // except that a host with a ready workload goes even when the Services or the ConfigMap of the hosts can't be read:
 // that is one door too many, never one too few.
-func hosts(k kube.Cluster, envs []Environment, s settings, now time.Time) (lines []string) {
+func hosts(k kube.Cluster, envs []Environment, workloads []kube.Workload, s settings, now time.Time) (lines []string, wrote, hasDoor bool) {
 	ingresses, err := readIngresses(k)
 	if err != nil {
-		return []string{err.Error()}
+		return []string{err.Error()}, false, false
 	}
 	door := findDoor(ingresses)
 	services, servicesErr := readServices(k)
-	workloads, workloadsErr := readWorkloads(k)
 	state := readHosts(k)
-	for _, err := range []error{servicesErr, workloadsErr, state.err} {
+	for _, err := range []error{servicesErr, state.err} {
 		if err != nil {
 			lines = append(lines, err.Error())
 		}
 	}
-	if workloadsErr != nil {
-		return lines
-	}
+	var records []string
+	envs, records = withRecords(k, envs, workloads, ingresses, services, servicesErr, state, door, s, now)
+	lines = append(lines, records...)
 
 	ready := readyHosts(ingresses, workloads, envs, s.domain, now)
 	desired := map[string]Host{}
@@ -304,7 +395,9 @@ func hosts(k kube.Cluster, envs []Environment, s settings, now time.Time) (lines
 	if state.unknown || !state.found {
 		current = nil
 	}
-	return append(lines, writeDoor(k, desired, current, state, door, s.scheme, writeHostsAllowed)...)
+	written, wrote := writeDoor(k, desired, current, state, door, s.scheme, writeHostsAllowed)
+	lines = append(lines, written...)
+	return lines, wrote, len(desired) > 0
 }
 
 // inDoubt says whether the record of use of this host's environment can't be read.
@@ -429,7 +522,7 @@ func sameTraefik(got, want map[string]string) bool {
 // writeDoor writes the two objects in the order that the door can always see: a host comes into the ConfigMap
 // before the Ingress, and leaves the Ingress before the ConfigMap. Without a ConfigMap that can be written, only
 // hosts leave the Ingress: none is added that the door wouldn't know.
-func writeDoor(k kube.Cluster, desired map[string]Host, current map[string]Host, state hostsState, d door, scheme string, mayWriteHosts bool) (lines []string) {
+func writeDoor(k kube.Cluster, desired map[string]Host, current map[string]Host, state hostsState, d door, scheme string, mayWriteHosts bool) (lines []string, wrote bool) {
 	extra := false
 	for host := range d.hosts {
 		if _, keep := desired[host]; !keep {
@@ -446,23 +539,26 @@ func writeDoor(k kube.Cluster, desired map[string]Host, current map[string]Host,
 		}
 		slices.Sort(keep)
 		if err := d.write(k, keep, scheme); err != nil {
-			return []string{err.Error()}
+			return []string{err.Error()}, true
 		}
+		wrote = true
 	}
 	if mayWriteHosts && (state.broken || !maps.Equal(current, desired)) {
 		if err := writeHosts(k, desired, state.version); err != nil {
-			return append(lines, err.Error())
+			return append(lines, err.Error()), true
 		}
+		wrote = true
 	}
 	if !mayWriteHosts {
 		// The ConfigMap can't be written, but a door whose rules or annotations differ is still corrected for
 		// the hosts it already has. A host that is missing stays missing until the ConfigMap is repaired.
 		if !extra && d.exists && !d.matches(slices.Sorted(maps.Keys(d.hosts)), scheme) {
 			if err := d.write(k, slices.Sorted(maps.Keys(d.hosts)), scheme); err != nil {
-				return append(lines, err.Error())
+				return append(lines, err.Error()), true
 			}
+			wrote = true
 		}
-		return lines
+		return lines, wrote
 	}
 	missing := false
 	hosts := make([]string, 0, len(desired))
@@ -474,11 +570,13 @@ func writeDoor(k kube.Cluster, desired map[string]Host, current map[string]Host,
 	}
 	slices.Sort(hosts)
 	if missing || !d.matches(hosts, scheme) {
+		mayWrite := d.exists || len(hosts) > 0
 		if err := d.write(k, hosts, scheme); err != nil {
-			return append(lines, err.Error())
+			return append(lines, err.Error()), mayWrite
 		}
+		wrote = mayWrite
 	}
-	return lines
+	return lines, wrote
 }
 
 // write makes the Ingress with these hosts, replaces it, or deletes it when there is none.

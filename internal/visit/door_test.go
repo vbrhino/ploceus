@@ -537,6 +537,103 @@ func TestAnAskEndsAtOneDeadline(t *testing.T) {
 	})
 }
 
+// Catches: a read for a POST that ends when the visitor who waits for it closes the tab, so that the ask is lost.
+func TestAPostGoesOnWhenItsVisitorLeaves(t *testing.T) {
+	hosts := map[string]Host{"service.example": {Environment: "demo", State: Asleep}}
+	c := &clock{beginning}
+	started, release := make(chan struct{}), make(chan struct{})
+	d := newDoor()
+	d.now, d.answer = c.now, 5*time.Second
+	d.log = func(string, bool) {}
+	d.warn = func(error) {}
+	d.readHosts = func(ctx context.Context) (map[string]Host, error) {
+		close(started)
+		select {
+		case <-release:
+			return hosts, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	var writes atomic.Int32
+	d.writeAsk = func(context.Context, string, string) error { writes.Add(1); return nil }
+
+	// Another visitor starts the read, and holds it.
+	go func() { _ = call(d, request{method: http.MethodGet, path: "/", host: "service.example"}) }()
+	<-started
+
+	ctx, cancel := context.WithCancel(context.Background())
+	begun := make(chan struct{})
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, statePath, nil).WithContext(ctx)
+		req.Host = "service.example"
+		req.Header.Set(visitHead, "1")
+		close(begun)
+		d.ServeHTTP(rec, req)
+		done <- rec
+	}()
+	<-begun
+	cancel()
+	close(release)
+
+	select {
+	case rec := <-done:
+		if rec.Code != http.StatusAccepted || writes.Load() != 1 {
+			t.Errorf("the ask of a visitor who left: %d, wrote %d", rec.Code, writes.Load())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the POST stayed waiting after its visitor left")
+	}
+}
+
+// Catches: a write of an ask that ends with the visitor who asked it, so that opening a service and leaving quickly
+// wakes nothing.
+func TestAnAskIsWrittenWhenItsVisitorLeaves(t *testing.T) {
+	hosts := map[string]Host{"service.example": {Environment: "demo", State: Asleep}}
+	c := &clock{beginning}
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	d := withHosts(hosts, c)
+	d.writeAsk = func(ctx context.Context, _, _ string) error {
+		close(entered)
+		<-release
+		if err := ctx.Err(); err != nil {
+			t.Errorf("the write ended with its visitor: %v", err)
+		}
+		close(finished)
+		return nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, statePath, nil).WithContext(ctx)
+		req.Host = "service.example"
+		req.Header.Set(visitHead, "1")
+		d.ServeHTTP(rec, req)
+		done <- rec
+	}()
+	<-entered
+	cancel()
+	close(release)
+
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the write stayed waiting after its visitor left")
+	}
+	select {
+	case rec := <-done:
+		if rec.Code != http.StatusAccepted {
+			t.Errorf("the ask: %d", rec.Code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the POST stayed waiting after its visitor left")
+	}
+}
+
 // Catches: a 200 or a 503 that a cache keeps, and a Retry-After on an answer that is no 503.
 func TestNothingIsKept(t *testing.T) {
 	c := &clock{beginning}

@@ -570,8 +570,9 @@ func dispatch(args []string, out io.Writer) error {
 	case "janitor":
 		return lifetime.Janitor(out)
 	case "waker":
-		go visit.Tend(context.Background(), os.Stderr)
-		return wake.Run()
+		latest := &wake.Latest{}
+		go visit.Tend(context.Background(), os.Stderr, latest)
+		return wake.Run(latest)
 	case "webhook":
 		return webhook.Serve()
 	case "door":

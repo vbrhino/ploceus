@@ -7039,7 +7039,9 @@ assert.equal(texts(headOf().children[0].children[0]).join(""), "a");
 // early or too late, and never offering another try.
 {
   const page = read("../internal/visit/door.html");
-  const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const scriptAt = page.indexOf("<script>"), scriptEnd = page.indexOf("</script>", scriptAt);
+  assert(scriptAt >= 0 && scriptEnd > scriptAt, "door.html has no script");
+  const script = page.slice(scriptAt + "<script>".length, scriptEnd);
   assert(page.includes("It didn't wake.") && page.includes(">Try again<"), "the page has no way to try again");
   const flush = () => new Promise(resolve => setTimeout(resolve, 0));
   const answer = (body, { status = 200, door = true } = {}) => ({

@@ -2,6 +2,7 @@ package visit
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -9,6 +10,54 @@ import (
 	"github.com/vbrhino/ploceus/internal/kube"
 	"github.com/vbrhino/ploceus/internal/wake"
 )
+
+// reading is what plan reads of a snapshot: a workload's sleep, wait, start, readiness, what it replaces or what
+// stands in, the labels of its pods and since when it wakes, and an environment's name, whether it is closed and whether
+// it is going. Two readings differ when one of those changed; another resourceVersion, another order or another note
+// doesn't count. Starting that has lasted longer than a start reads as slow, by the time alone.
+type reading struct {
+	environments []environmentReading
+	workloads    []workloadReading
+}
+
+type environmentReading struct {
+	name          string
+	closed, going bool
+}
+
+type workloadReading struct {
+	namespace, kind, name               string
+	replicas                            int
+	asleep, queued, waking, ready, slow bool
+	replaced, stands, wakingAt          string
+	labels                              map[string]string
+}
+
+// readSnapshot turns a snapshot into what plan reads of it at that time.
+func readSnapshot(now time.Time, snap wake.Snapshot) reading {
+	var r reading
+	for _, n := range snap.Environments {
+		r.environments = append(r.environments, environmentReading{n.Metadata.Name, n.Closed(), n.Metadata.DeletionTimestamp != nil})
+	}
+	slices.SortFunc(r.environments, func(a, b environmentReading) int { return strings.Compare(a.name, b.name) })
+	for _, w := range snap.Workloads {
+		at, err := time.Parse(time.RFC3339, w.Metadata.Annotations[kube.WakingKey])
+		slow := w.Waking() && w.Replicas() > 0 && (err != nil || now.Sub(at) > wake.StuckAfter)
+		r.workloads = append(r.workloads, workloadReading{
+			namespace: w.Metadata.Namespace, kind: w.Kind, name: w.Metadata.Name, replicas: w.Replicas(),
+			asleep: w.Asleep(), queued: w.Queued(), waking: w.Waking(), ready: wake.IsReady(w), slow: slow,
+			replaced: w.ReplacedBy(), stands: w.Stands(), labels: maps.Clone(w.Spec.Template.Metadata.Labels),
+			wakingAt: w.Metadata.Annotations[kube.WakingKey],
+		})
+	}
+	slices.SortFunc(r.workloads, func(a, b workloadReading) int {
+		return strings.Compare(a.namespace+"/"+a.kind+"/"+a.name, b.namespace+"/"+b.kind+"/"+b.name)
+	})
+	return r
+}
+
+// differs says whether what plan reads changed between two readings. It has no side effects.
+func differs(before, after reading) bool { return !reflect.DeepEqual(before, after) }
 
 // Environment is an environment and the record of its use, which says whether it is claimed for deletion.
 type Environment struct {
