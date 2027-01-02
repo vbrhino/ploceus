@@ -130,6 +130,53 @@ func TestRepositoriesAndInfra(t *testing.T) {
 	}
 }
 
+// Catches: an applied deploy that failed called failed, a destroy that left part of one called nothing, and a half
+// removed deploy that ended well passed over.
+func TestWhatTheLastDeployIs(t *testing.T) {
+	for _, c := range []struct {
+		why     string
+		a       kube.Attempt
+		state   string
+		inRepos bool
+		want    string
+	}{
+		{"failed and applied, still in the records", kube.Attempt{Applied: true}, "failed", true, "not ready"},
+		{"failed and applied, gone from the records", kube.Attempt{Applied: true}, "failed", false, "half removed"},
+		{"failed before it applied, still in the records", kube.Attempt{}, "failed", true, "failed"},
+		{"failed before it applied, gone from the records", kube.Attempt{}, "failed", false, "failed"},
+		{"unfinished, still in the records", kube.Attempt{}, "unfinished", true, "unfinished"},
+		{"unfinished, gone from the records", kube.Attempt{}, "unfinished", false, "unfinished"},
+		{"running and applied, gone from the records", kube.Attempt{Applied: true}, "running", false, "running"},
+		{"unreadable", kube.Attempt{}, "unreadable", false, "unreadable"},
+		{"done, still in the records", kube.Attempt{}, "done", true, ""},
+		{"done and applied, still in the records", kube.Attempt{Applied: true}, "done", true, ""},
+		{"done and applied, gone from the records", kube.Attempt{Applied: true}, "done", false, "half removed"},
+	} {
+		if got := lastOf(c.a, c.state, c.inRepos); got != c.want {
+			t.Errorf("%s: %q, want %q", c.why, got, c.want)
+		}
+	}
+}
+
+// Catches: an applied deploy that failed told as failed, and a done one that was half removed left out.
+func TestReadWhatBecameOfTheLastDeploy(t *testing.T) {
+	a, _ := read(t, map[string]string{
+		"demo.records": records(map[string]string{"ready": `{"commit":"c1","ref":"main"}`},
+			map[string]string{
+				"ready": `{"ended":"x","reason":"s3cr3t-in-reason","applied":true}`,
+				"gone":  `{"ended":"x","applied":true}`,
+			}, nil),
+		"test.records":   records(nil, nil, nil),
+		"demo.workloads": list(), "test.workloads": list(),
+	})
+	if got := a.repos["ready"].Last; got != "not ready" {
+		t.Errorf("ready: %q, want not ready", got)
+	}
+	if got := a.repos["gone"]; got.Last != "half removed" || got.Deployed {
+		t.Errorf("gone: %+v", got)
+	}
+}
+
 // Catches: a workload or container that only one has passed over in silence, "nothing differs" said of it, and its
 // variables listed as if the two had it.
 func TestWhatOnlyOneHas(t *testing.T) {

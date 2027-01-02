@@ -22,7 +22,7 @@ import (
 const (
 	every     = 2 * time.Second
 	fullEvery = 30 * time.Second
-	askWithin = time.Minute // a visit whose ask waited longer than this is no visit now
+	askWithin = time.Minute // a visit whose ask lies further than this from now is no visit now
 	system    = "ploceus-system"
 	doorName  = "door"
 )
@@ -31,6 +31,7 @@ type settings struct{ domain, scheme string }
 
 // loop remembers what its last full pass read, so that a pass that has nothing to see asks the cluster nothing.
 type loop struct {
+	clock  func() time.Time // when the asks are read; nil is the time of the pass
 	ran    bool
 	at     time.Time
 	seen   reading
@@ -45,7 +46,7 @@ type loop struct {
 // a new snapshot reads nothing and keeps what was last said.
 func Tend(ctx context.Context, log io.Writer, latest *wake.Latest) {
 	said := map[string]bool{}
-	l := &loop{}
+	l := &loop{clock: time.Now}
 	for {
 		k, err := kube.Admin()
 		k.Limit = kube.RunLimit
@@ -119,7 +120,7 @@ func (l *loop) pass(k kube.Cluster, s settings, now time.Time, snap wake.Snapsho
 		if !l.door {
 			return nil
 		}
-		lines, _ := asks(k, now)
+		lines, _ := asks(k, l.asksClock(now))
 		return lines
 	}
 
@@ -130,11 +131,20 @@ func (l *loop) pass(k kube.Cluster, s settings, now time.Time, snap wake.Snapsho
 		}
 	}
 	lines, wrote, door := hosts(k, envs, snap.Workloads, s, now)
-	asked, askWrote := asks(k, now)
+	asked, askWrote := asks(k, l.asksClock(now))
 	lines = append(lines, asked...)
 	l.ran, l.at, l.seen = true, now, seen
 	l.failed, l.wrote, l.door = len(lines) > 0, wrote || askWrote, door
 	return lines
+}
+
+// asksClock is the clock that judges the age of an ask: the waker's own in the loop, the pass's time in a test that
+// doesn't watch a slow pass.
+func (l *loop) asksClock(now time.Time) func() time.Time {
+	if l.clock != nil {
+		return l.clock
+	}
+	return func() time.Time { return now }
 }
 
 // someSleep says whether the snapshot holds anything that sleeps, waits or starts.
@@ -195,9 +205,11 @@ func readRecord(k kube.Cluster, name string) (record map[string]string, unread b
 
 // asks carries out every ask once: the key goes before the wake, so that a slow or a failed wake can't repeat it.
 // After the key is taken, it reads the namespace and its record anew: one that is closed, going, or can't be read by
-// now is not woken, and the visitor can ask again. An ask whose time can't be read, or is older than a minute, is taken
-// away without a wake: it is no visit now.
-func asks(k kube.Cluster, now time.Time) (lines []string, wrote bool) {
+// now is not woken, and the visitor can ask again. An ask whose time can't be read, or lies more than a minute from
+// the clock when the asks were read either way, is taken away without a wake and says why: it is no visit now, and a
+// clock that differs is the likely cause. The time of the pass is not that clock: the hosts of a full pass can take
+// longer than the minute an ask may lie from the waker's clock.
+func asks(k kube.Cluster, clock func() time.Time) (lines []string, wrote bool) {
 	cm, found, err := readConfigMap(k, AsksMap)
 	if err != nil {
 		return []string{err.Error()}, false
@@ -205,6 +217,7 @@ func asks(k kube.Cluster, now time.Time) (lines []string, wrote bool) {
 	if !found {
 		return nil, false
 	}
+	now := clock()
 	for _, name := range slices.Sorted(maps.Keys(cm.Data)) {
 		asked := cm.Data[name]
 		version, err := takeAsk(k, cm.Metadata.ResourceVersion, name)
@@ -220,8 +233,19 @@ func asks(k kube.Cluster, now time.Time) (lines []string, wrote bool) {
 			cm.Metadata.ResourceVersion = version
 		}
 		at, err := time.Parse(time.RFC3339, asked)
-		if err != nil || now.Sub(at) > askWithin {
-			continue // the key is gone, but no visit is carried out long after it
+		if err != nil {
+			lines = append(lines, kube.OneLine(name, 100)+": a visit woke nothing: its time can't be read")
+			continue // the key is gone, but no visit is carried out without a time
+		}
+		if age := now.Sub(at); age.Abs() > askWithin {
+			direction := "ago"
+			if age < 0 {
+				direction = "ahead"
+			}
+			seconds := int64(age.Abs().Round(time.Second) / time.Second)
+			lines = append(lines, fmt.Sprintf("%s: a visit of %ds %s woke nothing: the door and the waker may have clocks that differ",
+				kube.OneLine(name, 100), seconds, direction))
+			continue // the key is gone, but no visit is carried out far from its time
 		}
 		e, isEnv, readLines := readEnvironment(k, name)
 		lines = append(lines, readLines...)

@@ -74,7 +74,9 @@ type workload struct {
 // Read gets of one environment what Of compares. It changes nothing, and wakes nothing.
 func Read(k kube.Cluster) (Environment, error) {
 	e := Environment{Name: k.NS, workloads: map[string]map[string]container{}}
-	records, err := objects(k, "configmaps", kube.InfraState, kube.ReposState, kube.DeploysState)
+	// The deploys first: a first deploy that ends between this read and the one of the repositories must not look
+	// half removed, and RepoStatus reads its attempts first for the same reason.
+	records, err := objects(k, "configmaps", kube.DeploysState, kube.InfraState, kube.ReposState)
 	if err != nil {
 		return e, err
 	}
@@ -150,17 +152,29 @@ func (e *Environment) records(k kube.Cluster, found map[string]map[string]string
 	attempts := kube.ReadAttempts(found[kube.DeploysState])
 	states := deploy.States(k, attempts)
 	for name := range found[kube.DeploysState] {
-		last := "unreadable"
-		if _, ok := attempts[name]; ok {
-			last = states[name]
-			if last == "done" {
-				continue
-			}
-		}
 		side := e.repos[name]
-		side.Last = last
-		e.repos[name] = side
+		if a, ok := attempts[name]; ok {
+			side.Last = lastOf(a, states[name], side.Deployed)
+		} else {
+			side.Last = "unreadable"
+		}
+		if side.Last != "" {
+			e.repos[name] = side
+		}
 	}
+}
+
+// lastOf says how the last deploy stands, also when what it applied is no longer named by ploceus-repos.
+func lastOf(a kube.Attempt, state string, inRepos bool) string {
+	switch {
+	case a.Applied && !inRepos && state != "running": // a destroy took the record, perhaps after the deploy ended well
+		return "half removed"
+	case state == "failed" && a.Applied:
+		return "not ready"
+	case state == "done":
+		return ""
+	}
+	return state
 }
 
 // sources are the ConfigMaps and Secrets that containers refer to. One that is nil couldn't be read.

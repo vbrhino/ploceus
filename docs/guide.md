@@ -488,7 +488,7 @@ An Ingress with the annotation `ploceus.dev/generate-host: "true"` gets the host
 
 | | What it says |
 |---|---|
-| Repositories | the commit and ref in each, or that it is only in one. The same commit under another ref is the same. A last deploy that failed, goes on or never ended is named, and so is a deploy of a working copy: then the commit doesn't say what runs |
+| Repositories | the commit and ref in each, or that it is only in one; the same commit under another ref is the same. A last deploy that was applied and failed after that is named, and then the commit does say what runs; one that failed earlier, goes on or never ended, or a working copy, is named too, and then it doesn't; one that is not fully removed says so, and for one that failed or never ended it says when nothing of it is on record there |
 | Infra | the chart version, the components, and which run centrally |
 | Workloads | a Deployment or StatefulSet, or a container, that only one of the two has |
 | Variables | of every container, init containers too, of each Deployment and StatefulSet that is in both: `differs`, `only in demo` or `can't be read in demo` |
@@ -1697,7 +1697,7 @@ With `wake: {onVisit: true}` in the [values of the chart](#install-with-the-char
 
 Switching it on runs one more pod, `door`, in `ploceus-system`: it asks for 64 MiB of memory and may take 512 MiB. A visit wakes the whole environment, so it also takes the memory of its services and infra from the cluster until they sleep again.
 
-One visit counts as use once, so it also calls off an announced deletion. Requests to a service that is awake don't count as use. A new Ingress, and a door changed by hand, can take half a minute to show: the waker looks at the Ingresses again on a turn 30 seconds after its last full pass. Closing an environment is in the next snapshot and shows on the next pass.
+One visit counts as use once, so it also calls off an announced deletion. Requests to a service that is awake don't count as use. What an admin sees: a service that is ready loses the page at once; closing an environment shows within seconds; a new Ingress, and a door changed by hand, within half a minute. A visit whose time is more than a minute from the waker's clock, either way, or can't be read, is dropped, and `kubectl -n ploceus-system logs deployment/waker` says why.
 
 The page wakes nothing without a script: a request without it, a page of another site, a tab in the background and an address of a closed environment all leave the environment as it is. Only an address that an Ingress names can be woken, with Traefik as the only ingress controller that is tested; a port-forward or another way to the Service doesn't reach the door.
 

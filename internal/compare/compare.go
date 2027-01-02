@@ -32,7 +32,7 @@ type Repo struct {
 type Side struct {
 	Deployed    bool
 	Commit, Ref string
-	Last        string // of the last deploy: failed, running, unfinished or unreadable; empty when it ended well
+	Last        string // of the last deploy: not ready, half removed, failed, running, unfinished or unreadable; empty when it ended well and all of it is still on record
 	Unread      bool   // its record can't be read
 }
 

@@ -32,7 +32,7 @@ type comparedSide struct {
 	Deployed   bool    `json:"deployed"`
 	Commit     string  `json:"commit"`
 	Ref        outside `json:"ref,omitempty" doc:"missing for a working copy: then the commit doesn't say what runs"`
-	LastDeploy string  `json:"last_deploy" doc:"failed, running, unfinished or unreadable: then the commit doesn't say what runs; empty when it ended well"`
+	LastDeploy string  `json:"last_deploy" doc:"of the last deploy: not ready (applied, then failed after that, so the commit says what runs), half removed (destroy didn't finish), failed, running or unfinished (so the commit doesn't say what runs), or unreadable (its record can't be read); empty when it ended well and all of it is still on record"`
 	Unread     bool    `json:"unread" doc:"its record can't be read"`
 }
 

@@ -44,7 +44,7 @@ func printCompared(out io.Writer, r compare.Result) {
 	}
 	fmt.Fprintln(out, "repositories")
 	for _, env := range r.ReposUnread {
-		fmt.Fprintf(out, "  can't be read in %s\n", env)
+		fmt.Fprintf(out, "  the record of the repositories can't be read in %s\n", env)
 	}
 	for _, repo := range r.Repos {
 		fmt.Fprintf(out, "  %s: %s\n", plain(repo.Name), ofRepo(r, repo))
@@ -78,7 +78,7 @@ func printInfra(out io.Writer, r compare.Result) {
 		fmt.Fprintln(out, "  the same")
 	}
 	for _, env := range i.Unread {
-		fmt.Fprintf(out, "  can't be read in %s\n", env)
+		fmt.Fprintf(out, "  the record of the infra can't be read in %s\n", env)
 	}
 	if i.VersionA != i.VersionB {
 		version := func(v string) string {
@@ -139,12 +139,28 @@ func ofRepo(r compare.Result, repo compare.Repo) string {
 			said = append(said, "the record of its last deploy can't be read in "+side.env)
 		case "running":
 			said = append(said, "a deploy goes on in "+side.env+", so the commit doesn't say what runs there")
+		case "not ready":
+			said = append(said, "the last deploy was applied in "+side.env+" but failed after that")
+		case "half removed":
+			said = append(said, "not fully removed in "+side.env)
+		case "failed":
+			said = append(said, "the last deploy failed in "+side.env+", "+onRecord(side.s.Deployed))
+		case "unfinished":
+			said = append(said, "the last deploy never ended in "+side.env+", "+onRecord(side.s.Deployed))
 		default:
-			said = append(said, "the last deploy "+map[string]string{"failed": "failed", "unfinished": "never ended"}[side.s.Last]+
-				" in "+side.env+", so the commit doesn't say what runs there")
+			said = append(said, "the last deploy "+plain(side.s.Last)+" in "+side.env+
+				", so the commit doesn't say what runs there")
 		}
 	}
 	return strings.Join(said, "; ")
+}
+
+// onRecord says the rest of a sentence about a deploy that failed or never ended.
+func onRecord(inRepos bool) string {
+	if inRepos {
+		return "so the commit doesn't say what runs there"
+	}
+	return "and nothing of it is on record there"
 }
 
 // plain keeps a name from the cluster from acting on a terminal.

@@ -537,45 +537,79 @@ func TestAnAskEndsAtOneDeadline(t *testing.T) {
 	})
 }
 
-// Catches: a read for a POST that ends when the visitor who waits for it closes the tab, so that the ask is lost.
+// asksVisitor is a visitor's context that says when something asks whether the visitor left.
+type asksVisitor struct {
+	context.Context
+	once  sync.Once
+	asked chan struct{}
+}
+
+func (c *asksVisitor) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.asked) })
+	return c.Context.Done()
+}
+
+// Catches: a wait for the read of a POST that ends when the visitor who waits for it closes the tab, so that the ask is
+// lost. The clock is held inside hostsNow, so the POST is in its wait before the read is let go. Whether that wait asks
+// the visitor whether it left is the fault: no sleep and no field in the code for it.
 func TestAPostGoesOnWhenItsVisitorLeaves(t *testing.T) {
 	hosts := map[string]Host{"service.example": {Environment: "demo", State: Asleep}}
 	c := &clock{beginning}
-	started, release := make(chan struct{}), make(chan struct{})
+	readStarted, entered, proceed, release := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	d := newDoor()
-	d.now, d.answer = c.now, 5*time.Second
 	d.log = func(string, bool) {}
 	d.warn = func(error) {}
+	var reads atomic.Int32
 	d.readHosts = func(ctx context.Context) (map[string]Host, error) {
-		close(started)
-		select {
-		case <-release:
-			return hosts, nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		if reads.Add(1) == 1 {
+			return nil, errors.New("the read can't be done")
 		}
+		close(readStarted)
+		<-release
+		return hosts, nil
+	}
+	// The clock is the sign: a call after the read started and before it ended is the waiting visitor's, and it holds
+	// that visitor at the start of its wait.
+	var held sync.Once
+	d.now = func() time.Time {
+		select {
+		case <-readStarted:
+			select {
+			case <-release:
+			default:
+				held.Do(func() { close(entered); <-proceed })
+			}
+		default:
+		}
+		return c.at
 	}
 	var writes atomic.Int32
 	d.writeAsk = func(context.Context, string, string) error { writes.Add(1); return nil }
 
+	// A read that fails leaves the door without an answer and with its clock set, so that the next visitor reads the
+	// clock before it waits.
+	if rec := call(d, request{method: http.MethodGet, path: "/", host: "service.example"}); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the first read: %d", rec.Code)
+	}
+	c.at = beginning.Add(readEvery)
 	// Another visitor starts the read, and holds it.
 	go func() { _ = call(d, request{method: http.MethodGet, path: "/", host: "service.example"}) }()
-	<-started
+	<-readStarted
 
 	ctx, cancel := context.WithCancel(context.Background())
-	begun := make(chan struct{})
+	visitor := &asksVisitor{Context: ctx, asked: make(chan struct{})}
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, statePath, nil).WithContext(ctx)
+		req := httptest.NewRequest(http.MethodPost, statePath, nil).WithContext(visitor)
 		req.Host = "service.example"
 		req.Header.Set(visitHead, "1")
-		close(begun)
 		d.ServeHTTP(rec, req)
 		done <- rec
 	}()
-	<-begun
-	cancel()
+	<-entered
+	cancel() // the visitor leaves while its ask waits for the read
+	close(proceed)
 	close(release)
 
 	select {
@@ -585,6 +619,11 @@ func TestAPostGoesOnWhenItsVisitorLeaves(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the POST stayed waiting after its visitor left")
+	}
+	select {
+	case <-visitor.asked:
+		t.Error("the wait of the ask ended with its visitor")
+	default:
 	}
 }
 

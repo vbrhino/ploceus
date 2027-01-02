@@ -1158,6 +1158,43 @@ func TestComparingEnvironments(t *testing.T) {
 	}
 }
 
+// Catches: an applied deploy that failed given no state of its own, its reason in the answer, and a description that
+// forgets a state or what it means for the commit.
+func TestComparingEnvironmentsSaysWhatBecameOfTheLastDeploy(t *testing.T) {
+	cluster(t)
+	put(t, "zeta.records", `{"items":[`+
+		`{"metadata":{"name":"ploceus-repos"},"data":{"shop":`+mustJSON(`{"commit":"c2","ref":"main"}`)+`}},`+
+		`{"metadata":{"name":"ploceus-deploys"},"data":{"shop":`+mustJSON(`{"ended":"x","reason":"s3cr3t-in-reason","applied":true}`)+`}}]}`)
+	c := connect(t, true)
+	r := c.call("compare_environments", `{"namespace":"alpha","other":"zeta"}`)
+	if r.Result.IsError || strings.Contains(r.Result.Content[0].Text, "s3cr3t-in-reason") {
+		t.Fatalf("%+v", r)
+	}
+	var a compareAnswer
+	if err := json.Unmarshal([]byte(r.Result.Content[0].Text), &a); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Repositories) != 1 || a.Repositories[0].Name != "shop" || a.Repositories[0].Other.LastDeploy != "not ready" {
+		t.Errorf("%+v", a.Repositories)
+	}
+	c.send(`{"jsonrpc":"2.0","id":"l","method":"tools/list"}`)
+	for _, tool := range c.read().Result.Tools {
+		if tool.Name != "compare_environments" {
+			continue
+		}
+		says := mustJSON(tool.OutputSchema)
+		for _, want := range []string{"not ready", "half removed", "failed", "running", "unfinished", "unreadable",
+			"so the commit says what runs", "half removed (destroy didn't finish)", "so the commit doesn't say what runs",
+			"or unreadable (its record can't be read)", "empty when it ended well and all of it is still on record"} {
+			if !strings.Contains(says, want) {
+				t.Errorf("the description forgets %q: %s", want, says)
+			}
+		}
+		return
+	}
+	t.Error("no compare_environments tool")
+}
+
 // Catches: a list that shows an agent an environment that is never deleted as any other.
 func TestTheListSaysThatAnEnvironmentCantExpire(t *testing.T) {
 	kubetest.Expiring(t, kubetest.Aged(nil, nil), "true", map[string]string{"last": "nonsense"})

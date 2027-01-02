@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -408,29 +409,134 @@ func TestAnAskOfWhatIsClosedGoingOrAwakeDoesNothing(t *testing.T) {
 	})
 }
 
-// Catches: an ask carried out long after the visit that wrote it, or one whose value can't be read.
+// Catches: an ask carried out long after the visit that wrote it or long before its own clock, one whose value can't
+// be read, and a dropped ask that doesn't say why without the value that the door wrote.
 func TestAnOldOrUnreadableAskIsTakenAwayWithoutAWake(t *testing.T) {
-	for name, asked := range map[string]string{
-		"old":        testNow.Add(-askWithin - time.Second).Format(time.RFC3339),
-		"unreadable": "not a time",
+	const last = "2030-01-01T09:00:00Z"
+	fake, k := newCluster(t, map[string]string{"last": last})
+	for name, c := range map[string]struct {
+		asked string
+		line  string
+		wakes bool
+	}{
+		"old": {
+			asked: testNow.Add(-61 * time.Second).Format(time.RFC3339),
+			line:  "demo: a visit of 61s ago woke nothing: the door and the waker may have clocks that differ",
+		},
+		"ahead": {
+			asked: testNow.Add(61 * time.Second).Format(time.RFC3339),
+			line:  "demo: a visit of 61s ahead woke nothing: the door and the waker may have clocks that differ",
+		},
+		"unreadable": {
+			asked: "not a time",
+			line:  "demo: a visit woke nothing: its time can't be read",
+		},
+		"ahead within the minute": {
+			asked: testNow.Add(59 * time.Second).Format(time.RFC3339),
+			wakes: true,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, k := newCluster(t, map[string]string{"last": "2030-01-01T09:00:00Z"})
-			c.Workloads(workloadList(t, sleepingIn("web", "demo")))
-			c.Put(system, AsksMap, map[string]string{"demo": asked})
-			if lines := pass(k, settings{"example.test", "http"}, testNow); len(lines) != 0 {
-				t.Fatalf("%v", lines)
+			fake.Environment("demo", 0, map[string]string{"last": last})
+			fake.Workloads(workloadList(t, sleepingIn("web", "demo")))
+			fake.Put(system, AsksMap, map[string]string{"demo": c.asked})
+			before := wakeRequests(fake)
+			lines := pass(k, settings{"example.test", "http"}, testNow)
+			if c.wakes {
+				if len(lines) != 0 {
+					t.Fatalf("%v", lines)
+				}
+			} else if len(lines) != 1 || lines[0] != c.line {
+				t.Fatalf("said %q, want %q", lines, c.line)
 			}
-			if got := c.ConfigMap(system, AsksMap); got == nil || got.Data["demo"] != "" {
+			if got := fake.ConfigMap(system, AsksMap); got == nil || got.Data["demo"] != "" {
 				t.Errorf("the ask stayed: %+v", got)
 			}
-			if got := c.Record("demo"); got == nil || got.Data["last"] != "2030-01-01T09:00:00Z" {
+			got, wakes := fake.Record("demo"), wakeRequests(fake)-before
+			if c.wakes {
+				if got == nil || got.Data["last"] == last || wakes == 0 {
+					t.Errorf("the ask did not wake the environment: record %+v, %d wakes", got, wakes)
+				}
+				return
+			}
+			if got == nil || got.Data["last"] != last {
 				t.Errorf("a record of use: %+v", got)
 			}
-			if n := wakeRequests(c); n != 0 {
-				t.Errorf("%d wakes", n)
+			if wakes != 0 {
+				t.Errorf("%d wakes", wakes)
 			}
 		})
+	}
+}
+
+// Catches: an ask judged by the time the pass began rather than by the clock when the asks were read, so that a full
+// pass whose reads took longer than a minute drops a visit although the clocks agree.
+func TestAnAskIsJudgedByTheTimeTheAsksWereRead(t *testing.T) {
+	const last = "2030-01-01T09:00:00Z"
+	c, k := newCluster(t, map[string]string{"last": last})
+	work := sleepingIn("web", "demo")
+	c.Workloads(workloadList(t, work))
+	c.Put(system, AsksMap, map[string]string{"demo": testNow.Add(61 * time.Second).Format(time.RFC3339)})
+	var at atomic.Int64
+	at.Store(testNow.UnixNano())
+	c.Before(func(said string) string {
+		if strings.Contains(said, "get -o json configmap "+AsksMap) {
+			// The reads of the full pass before the asks took more than a minute.
+			at.Store(testNow.Add(61 * time.Second).UnixNano())
+		}
+		return ""
+	})
+	l := &loop{clock: func() time.Time { return time.Unix(0, at.Load()).UTC() }}
+	if lines := l.pass(k, settings{"example.test", "http"}, testNow, snapshotFrom(t, c, testNow, []string{system, "demo"}, work)); len(lines) != 0 {
+		t.Fatalf("%v", lines)
+	}
+	if got, wakes := c.Record("demo"), wakeRequests(c); got == nil || got.Data["last"] == last || wakes == 0 {
+		t.Errorf("the ask did not wake the environment: record %+v, %d wakes", got, wakes)
+	}
+}
+
+// Catches: a dropped ask whose line comes again, and a line that doesn't make the next pass full.
+func TestADroppedAskIsSaidOnce(t *testing.T) {
+	c, k := newCluster(t, nil)
+	work := sleepingIn("web", "demo")
+	c.Workloads(workloadList(t, work))
+	c.Put(system, AsksMap, map[string]string{"demo": testNow.Add(-61 * time.Second).Format(time.RFC3339)})
+	l, at := &loop{}, testNow
+	line := "demo: a visit of 61s ago woke nothing: the door and the waker may have clocks that differ"
+	if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, work)); len(lines) != 1 || lines[0] != line {
+		t.Fatalf("said %q", lines)
+	}
+	if !l.wrote {
+		t.Fatal("the dropped ask did not make the next pass full")
+	}
+	at = at.Add(2 * time.Second)
+	before := len(c.Calls())
+	if lines := l.pass(k, settings{"example.test", "http"}, at, snapshotFrom(t, c, at, []string{system, "demo"}, work)); len(lines) != 0 {
+		t.Fatalf("the same ask was said again: %q", lines)
+	}
+	if calls := strings.Join(c.Calls()[before:], "\n"); !strings.Contains(calls, "get -o json ingresses") {
+		t.Errorf("the pass after the line was not full: %q", calls)
+	}
+}
+
+// Catches: an ask for ploceus-system, labelled as an environment with something asleep there, touching its record or
+// waking its waker.
+func TestAnAskForPloceusSystemDoesNothing(t *testing.T) {
+	c, k := newCluster(t, nil)
+	c.Environment(system, 0, map[string]string{"last": "2030-01-01T09:00:00Z"})
+	c.Workloads(workloadList(t, sleepingIn("waker", system)))
+	c.Put(system, AsksMap, map[string]string{system: testNow.Format(time.RFC3339)})
+	if lines := pass(k, settings{"example.test", "http"}, testNow); len(lines) != 0 {
+		t.Fatalf("%v", lines)
+	}
+	if got := c.ConfigMap(system, AsksMap); got == nil || got.Data[system] != "" {
+		t.Errorf("the ask stayed: %+v", got)
+	}
+	if got := c.Record(system); got == nil || got.Data["last"] != "2030-01-01T09:00:00Z" {
+		t.Errorf("a record of use: %+v", got)
+	}
+	if n := wakeRequests(c); n != 0 {
+		t.Errorf("%d wakes", n)
 	}
 }
 
