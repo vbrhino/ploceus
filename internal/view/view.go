@@ -387,6 +387,10 @@ func workloadOf(o clusterObject, full kube.Workload) Workload {
 	if o.Spec.Replicas != nil {
 		wanted = *o.Spec.Replicas
 	}
+	ready := o.Status.ReadyReplicas
+	if o.Kind == "Deployment" || o.Kind == "StatefulSet" {
+		ready = full.Ready()
+	}
 	wakes := full.Wakes()
 	if wakes == nil {
 		wakes = []kube.Took{}
@@ -395,7 +399,7 @@ func workloadOf(o clusterObject, full kube.Workload) Workload {
 	if by := o.Metadata.Annotations[kube.ReplacedKey]; by != "" {
 		laptop = lease.DescribeSession(by)
 	}
-	return Workload{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: o.Status.ReadyReplicas, Wanted: wanted, Memory: memory, Wakes: wakes,
+	return Workload{Name: o.Metadata.Name, Kind: o.Kind, Phase: phase, Created: o.Metadata.CreationTimestamp, Updated: updated, Ready: ready, Wanted: wanted, Memory: memory, Wakes: wakes,
 		Queued: queuedReason(o.Metadata.Annotations), Waking: o.Metadata.Annotations[kube.WakingKey] != "",
 		Laptop: laptop, Asleep: o.Metadata.Annotations[kube.ReplicasKey] != "" && laptop == "", Infra: o.Metadata.Annotations["meta.helm.sh/release-name"] == kube.InfraRelease}
 }

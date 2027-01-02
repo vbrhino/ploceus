@@ -79,7 +79,7 @@ func status(out io.Writer, ns string) error {
 				asleep = " queued: " + w.Metadata.Annotations[kube.MessageKey]
 			}
 		}
-		fmt.Fprintf(out, "%s/%s %d/%d%s\n", w.Kind, w.Metadata.Name, w.Status.ReadyReplicas, w.Replicas(), asleep)
+		fmt.Fprintf(out, "%s/%s %d/%d%s\n", w.Kind, w.Metadata.Name, w.Ready(), w.Replicas(), asleep)
 	}
 	if err := showRuns(out, runs.From(jobs, pods, time.Now())); err != nil {
 		return err

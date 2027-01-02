@@ -453,3 +453,46 @@ esac`
 		}
 	}
 }
+
+// Catches: a status of before shown as ready right after a wake, a service that runs dropping to 0 when the waker writes
+// an annotation, and a wake that never gets ready.
+func TestAWorkloadThatWakesShowsOnlyWhatServesNow(t *testing.T) {
+	for name, c := range map[string]struct {
+		kind                 string
+		generation, observed int
+		waking               bool
+		want                 int
+	}{
+		"waking, a status of before":     {"Deployment", 3, 2, true, 0},
+		"not waking, a status of before": {"Deployment", 3, 2, false, 1},
+		"waking, its status seen":        {"Deployment", 3, 3, true, 1},
+		"a StatefulSet that wakes":       {"StatefulSet", 3, 2, true, 0},
+	} {
+		annotations := ""
+		if c.waking {
+			annotations = `,"annotations":{"` + kube.WakingKey + `":"2030-01-01T09:00:00Z"}`
+		}
+		workload := fmt.Sprintf(`{"kind":"%s","metadata":{"name":"web","uid":"d1","generation":%d%s},`+
+			`"spec":{"replicas":1},"status":{"observedGeneration":%d,"readyReplicas":1}}`, c.kind, c.generation, annotations, c.observed)
+		dir := t.TempDir()
+		script := `#!/bin/sh
+case "$*" in
+  *jsonpath=*server*) printf https://127.0.0.1:1;;
+  *"get -o json configmaps"*) echo '{"items":[]}';;
+  *"get -o json events"*) echo '{"items":[]}';;
+  *) echo '{"items":[` + workload + `]}';;
+esac`
+		for file, text := range map[string]string{"kubectl": script, "alpha.yaml": ""} {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		t.Setenv("PLOCEUS_HOME", dir)
+		t.Setenv("KUBERNETES_SERVICE_HOST", "")
+		got, err := read()
+		if err != nil || len(got.Workloads) != 1 || got.Workloads[0].Ready != c.want {
+			t.Errorf("%s: %v %+v", name, err, got.Workloads)
+		}
+	}
+}

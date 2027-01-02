@@ -95,6 +95,16 @@ func (w Workload) Replicas() int {
 	return *w.Spec.Replicas
 }
 
+// Ready is how many pods serve now. A wake has a status of before it: the old pods are gone and the new one doesn't exist
+// yet, while the status still counts the old ones. Only a waking workload is read that way: a write of the waker raises
+// the generation of a Deployment too, and a service that runs would drop to 0 for a moment each time it writes one.
+func (w Workload) Ready() int {
+	if w.Waking() && w.Status.ObservedGeneration < w.Metadata.Generation {
+		return 0
+	}
+	return w.Status.ReadyReplicas
+}
+
 // Unprobed names the containers without a readiness probe. Kubernetes calls those ready as soon as they start. A sidecar
 // among the init containers doesn't count: the app it serves says when it can work. A job is never ready, it ends.
 func (w Workload) Unprobed() (names []string) {

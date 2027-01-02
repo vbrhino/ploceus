@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -86,7 +87,8 @@ func scheme(t *testing.T, given string, named bool) {
 }
 
 // Catches: status saying something about runs when the environment has none, saying nothing of one it has, a control
-// character of a command reaching the terminal, and the question about runs asked more than once.
+// character of a command reaching the terminal, the question about runs asked more than once, and the number of before
+// shown right after a wake.
 func TestStatusShowsTheRunsOfAnEnvironment(t *testing.T) {
 	const pod = `{"kind":"Pod","metadata":{"name":"run-1-x9","creationTimestamp":"2030-01-01T10:00:00Z","labels":{"` + kube.RunLabel + `":"shop"},
 		"ownerReferences":[{"kind":"Job","name":"run-1","uid":"abcd1234ef"}]},"status":{"containerStatuses":[
@@ -102,6 +104,16 @@ func TestStatusShowsTheRunsOfAnEnvironment(t *testing.T) {
 			{"kind":"Job","metadata":{"name":"run-1","uid":"abcd1234ef","creationTimestamp":"2030-01-01T09:59:00Z","labels":{"` + kube.RunLabel + `":"shop"},
 			"annotations":{"` + kube.RunCommandKey + `":"` + command + `",` + by + `,"` + kube.RunRepoKey + `":"shop"}},"status":{"failed":1}},` + pod + `]}'`
 	}
+	// workloadCase answers the question status asks about the Deployments and StatefulSets.
+	workloadCase := func(generation, observed int, waking bool) string {
+		annotations := ""
+		if waking {
+			annotations = `,"annotations":{"` + kube.WakingKey + `":"2030-01-01T09:00:00Z"}`
+		}
+		return `*"get -o json deployments,statefulsets"*) echo '{"items":[{"kind":"Deployment","metadata":{"name":"web","generation":` +
+			strconv.Itoa(generation) + annotations + `},"spec":{"replicas":1},"status":{"observedGeneration":` +
+			strconv.Itoa(observed) + `,"readyReplicas":1}}]}'`
+	}
 	for name, c := range map[string]struct {
 		answer   string
 		has, not []string
@@ -113,6 +125,9 @@ func TestStatusShowsTheRunsOfAnEnvironment(t *testing.T) {
 			[]string{" " + strings.Repeat("n", 37) + "…, through an agent\n"}, []string{strings.Repeat("n", 38)}},
 		"one of an agent without a name": {runsCase("make", `"`+kube.RunAgentKey+`":"true"`), []string{"  an agent\n"}, []string{"through"}},
 		"a command with color":           {runsCase(`make \u001b[31mred`), []string{"make [31mred"}, []string{"\x1b"}},
+		"a workload that wakes":          {workloadCase(3, 2, true), []string{"Deployment/web 0/1"}, nil},
+		"a workload that runs":           {workloadCase(3, 2, false), []string{"Deployment/web 1/1"}, nil},
+		"a wake that is seen":            {workloadCase(3, 3, true), []string{"Deployment/web 1/1"}, nil},
 	} {
 		calls := belonging(t, "", c.answer)
 		said, err := ploceus("status", "-n", "alpha")
