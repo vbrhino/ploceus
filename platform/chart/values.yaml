@@ -30,6 +30,7 @@ builder:
 
 wake:
   maxNodes: 0 # with a node autoscaler: a full cluster asks for nodes up to this many; 0: it asks for none
+  onVisit: false # opening the address of a sleeping service wakes it; needs ingress.namespace and ingress.labels
 
 # open: true makes the address of the page: an Ingress for the host of login.address, which has to be https:// and a name,
 # served with tls, and a NetworkPolicy that lets the ingress controller of ingress alone reach the server. tls is a Secret

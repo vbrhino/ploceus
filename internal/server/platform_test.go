@@ -269,18 +269,29 @@ func TestTheLocalClusterSignsInThroughTheStandIn(t *testing.T) {
 	}
 }
 
-// pageFile opens the address of the page with page.open. It holds a way in, never rights; the tests of the chart compare
-// what it renders as a whole.
-const pageFile = templates + "page.yaml"
+// pageFile opens the address of the page with page.open. doorFile opens the page of a service that sleeps with
+// wake.onVisit. Both hold a way in, never rights; the tests of the chart compare what they render as a whole.
+const (
+	pageFile = templates + "page.yaml"
+	doorFile = templates + "door.yaml"
+)
 
 var rightsWords = regexp.MustCompile(`rbac\.authorization\.k8s\.io|admissionregistration|kind: *ServiceAccount\b`)
 
+// doorWords are what the door's file may never hold: rights, or an Ingress of its own. Its NetworkPolicy is read by
+// the chart tests as a whole.
+var doorWords = regexp.MustCompile(`rbac\.authorization\.k8s\.io|admissionregistration|kind: *(ServiceAccount|Ingress)\b`)
+
 // unread gives the word of rights, or of a way in, in a file that no test reads as objects; nothing for a file that one
-// reads, or compares as a whole. For the file of the page it gives the words of rights alone.
+// reads, or compares as a whole. For the file of the page it gives the words of rights alone; for the door, rights or an
+// Ingress.
 func unread(file string, raw []byte) []byte {
 	file = filepath.Clean(file)
 	if file == filepath.Clean(pageFile) {
 		return rightsWords.Find(raw)
+	}
+	if file == filepath.Clean(doorFile) {
+		return doorWords.Find(raw)
 	}
 	for _, read := range []string{standInFile, addressFile} {
 		if file == filepath.Clean(read) {
@@ -307,13 +318,18 @@ func TestAnotherFileOfTheChartCannotOpenTheServer(t *testing.T) {
 	if found := unread(pageFile, []byte(way)); found != nil {
 		t.Errorf("the file of the page: %q", found)
 	}
+	if found := unread(doorFile, []byte(way)); found == nil {
+		t.Error("the file of the door takes an Ingress")
+	}
 	for _, rights := range []string{
 		"apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding",
 		"apiVersion: v1\nkind: ServiceAccount",
 		"apiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingWebhookConfiguration",
 	} {
-		if unread(pageFile, []byte(rights)) == nil {
-			t.Errorf("the file of the page passes with %q", rights)
+		for _, file := range []string{pageFile, doorFile} {
+			if unread(file, []byte(rights)) == nil {
+				t.Errorf("%s passes with %q", file, rights)
+			}
 		}
 	}
 }
@@ -507,16 +523,21 @@ func TestTheServerHasNoOtherRights(t *testing.T) {
 // deployments or to change nodes.
 func TestTheJanitorHasNoOtherRights(t *testing.T) {
 	bound, rules := rightsOf(t, "janitor")
-	if want := []binding{{"ClusterRoleBinding", "", "ploceus-janitor"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
+	if want := []binding{{"RoleBinding", "ploceus-system", "door"}, {"ClusterRoleBinding", "", "ploceus-janitor"}, {"RoleBinding", "ploceus-system", "policy"}, {"RoleBinding", "ploceus-shared", "shared-state"}}; !slices.Equal(bound, want) {
 		t.Errorf("bindings %v", bound)
 	}
 	want := []string{
+		"door: networking.k8s.io|ingresses|door|get,update,patch,delete",
+		"door: networking.k8s.io|ingresses||create",
+		"door: |configmaps|ploceus-door-hosts,ploceus-door-asks|get,patch",
 		"ploceus-janitor: apps|deployments,statefulsets||get,list,patch",
 		"ploceus-janitor: batch|jobs||list,patch",
 		"ploceus-janitor: metrics.k8s.io|pods||list",
+		"ploceus-janitor: networking.k8s.io|ingresses||list",
 		"ploceus-janitor: storage.k8s.io|storageclasses,csinodes,volumeattachments||list",
 		"ploceus-janitor: |configmaps|ploceus-activity|get,patch",
 		"ploceus-janitor: |namespaces||get,list,delete",
+		"ploceus-janitor: |services||list",
 		"ploceus-janitor: ,metrics.k8s.io|nodes||get,list",
 		"policy: |configmaps|ploceus-policy,ploceus-defaults|get",
 		"shared-state: |configmaps|ploceus-shared,ploceus-relay|get",

@@ -39,6 +39,10 @@ const PodKubeconfig = "PLOCEUS_KUBECONFIG"
 // for the page end with their request.
 const RunLimit = 30 * time.Second
 
+// DoorLimit is the longest that one call of the door may take. All calls of one answer share a deadline below the
+// 10 s after which the server stops writing.
+const DoorLimit = 8 * time.Second
+
 // Cluster talks to the API server with one identity: a developer (namespace) or the admin.
 type Cluster struct {
 	Config, NS string

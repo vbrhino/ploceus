@@ -75,8 +75,10 @@ type Cluster struct {
 	namespaces map[string]*Object
 	records    map[string]*Object // by "<namespace>/<name>"
 	workloads  string
-	jobs, pods shelf             // Jobs and their pods, by namespace and name
-	claims     shelf             // volume claims, by namespace and name
+	jobs, pods shelf // Jobs and their pods, by namespace and name
+	claims     shelf // volume claims, by namespace and name
+	ingresses  shelf // Ingresses and Services, by namespace and name
+	services   shelf
 	logs       map[string]string // by "<namespace>/<pod>/<container>"
 	refused    string            // why pods are refused, as with a quota
 	handler    func(e Exec) int  // what kubectl exec asks of a pod
@@ -90,7 +92,8 @@ type Cluster struct {
 func Fake(t *testing.T) *Cluster {
 	t.Helper()
 	c := &Cluster{namespaces: map[string]*Object{}, records: map[string]*Object{},
-		jobs: shelf{}, pods: shelf{}, claims: shelf{}, events: map[string][]any{}, logs: map[string]string{}, conns: map[net.Conn]struct{}{}}
+		jobs: shelf{}, pods: shelf{}, claims: shelf{}, ingresses: shelf{}, services: shelf{},
+		events: map[string][]any{}, logs: map[string]string{}, conns: map[net.Conn]struct{}{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in call
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -180,6 +183,45 @@ func (c *Cluster) Workloads(list string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.workloads = list
+}
+
+// Ingress is one as a test writes it, with the name, UID and resourceVersion that the fake adds where they are missing.
+func (c *Cluster) Ingress(ns string, o map[string]any) { c.putObject(ns, o, c.ingresses, "i") }
+
+// Service is one as a test writes it.
+func (c *Cluster) Service(ns string, o map[string]any) { c.putObject(ns, o, c.services, "s") }
+
+func (c *Cluster) putObject(ns string, o map[string]any, to shelf, uid string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	meta := above(o, "metadata")
+	name := said(o, "metadata", "name")
+	if name == "" {
+		name = c.next()
+		meta["name"] = name
+	}
+	meta["namespace"] = ns
+	if meta["uid"] == nil {
+		meta["uid"] = uid + c.next()
+	}
+	if meta["resourceVersion"] == nil {
+		meta["resourceVersion"] = c.next()
+	}
+	to.put(ns, name, o)
+}
+
+// IngressObject is one as the cluster has it, nil when there is none.
+func (c *Cluster) IngressObject(ns, name string) map[string]any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ingresses.of(ns, name)
+}
+
+// ServiceObject is one as the cluster has it, nil when there is none.
+func (c *Cluster) ServiceObject(ns, name string) map[string]any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.services.of(ns, name)
 }
 
 // Namespace is a copy, nil when there is none.
@@ -303,10 +345,10 @@ func (c *Cluster) answered(in call) answer {
 		return c.get(ns, args[3:])
 	case len(args) > 4 && args[0] == "patch":
 		return c.patched(ns, args[1:], in.Stdin)
-	case len(args) > 2 && args[0] == "delete" && args[1] == "--raw":
-		return c.delete(args[2], in.Stdin)
-	case len(args) > 2 && args[0] == "delete" && args[1] == "namespace":
-		return c.delete("/api/v1/namespaces/"+args[2], nil)
+	case len(args) > 2 && args[0] == "replace" && args[1] == "-f":
+		return c.replace(ns, in.Stdin)
+	case len(args) > 1 && args[0] == "delete":
+		return c.deleted(ns, args, in.Stdin)
 	case len(args) > 2 && args[0] == "create" && args[1] == "configmap":
 		return c.create(ns, args[2], args[3:])
 	case len(args) > 2 && (args[0] == "create" || args[0] == "apply") && args[1] == "-f":
@@ -315,6 +357,40 @@ func (c *Cluster) answered(in call) answer {
 		return c.log(ns, args)
 	}
 	return answer{}
+}
+
+// deleted answers what kubectl delete asks, by a path or by a kind and a name.
+func (c *Cluster) deleted(ns string, args []string, stdin []byte) answer {
+	switch {
+	case len(args) > 2 && args[1] == "--raw":
+		return c.delete(args[2], stdin)
+	case len(args) > 2 && args[1] == "namespace":
+		return c.delete("/api/v1/namespaces/"+args[2], nil)
+	case len(args) > 2 && (args[1] == "ingress" || args[1] == "ingresses"):
+		return c.dropIngress(ns, args[2], slices.Contains(args, "--ignore-not-found"))
+	}
+	return answer{}
+}
+
+// objects answers a get of Ingresses or Services: one by name, or every one of the namespaces asked for.
+func (c *Cluster) objects(ns string, args []string, all shelf, kind string) answer {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		if o := all.of(ns, args[0]); o != nil {
+			return encode(o)
+		}
+		return notFound(kind, args[0])
+	}
+	from := []string{ns}
+	if ns == "" || slices.Contains(args, "-A") || slices.Contains(args, "--all-namespaces") {
+		from = slices.Sorted(maps.Keys(c.namespaces))
+	}
+	found := []any{}
+	for _, name := range from {
+		for _, o := range all.in(name) {
+			found = append(found, o)
+		}
+	}
+	return items(found)
 }
 
 func (c *Cluster) get(ns string, args []string) answer {
@@ -328,7 +404,10 @@ func (c *Cluster) get(ns string, args []string) answer {
 	case "namespaces":
 		all := []any{}
 		for _, name := range slices.Sorted(maps.Keys(c.namespaces)) {
-			all = append(all, object(name, "", c.namespaces[name]))
+			o := object(name, "", c.namespaces[name])
+			if holds(o, wanted(args[1:])) {
+				all = append(all, o)
+			}
 		}
 		return items(all)
 	case "namespace":
@@ -348,6 +427,10 @@ func (c *Cluster) get(ns string, args []string) answer {
 			all = append(all, object(name, of, c.records[key]))
 		}
 		return items(all)
+	case "ingress", "ingresses", "ingresses.networking.k8s.io":
+		return c.objects(ns, args[1:], c.ingresses, "ingresses")
+	case "service", "services":
+		return c.objects(ns, args[1:], c.services, "services")
 	case "deployments,statefulsets":
 		if c.workloads != "" {
 			return answer{Out: c.workloads}
@@ -441,6 +524,8 @@ func (c *Cluster) delete(path string, stdin []byte) answer {
 		return c.dropNamespace(ns, stdin)
 	case "configmaps":
 		return c.dropRecord(ns, name, stdin)
+	case "ingresses":
+		return c.dropIngress(ns, name, false)
 	}
 	return notFound(kind, name)
 }

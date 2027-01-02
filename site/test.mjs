@@ -7035,4 +7035,156 @@ assert.equal(texts(headOf().children[0].children[0]).join(""), "a");
   }
 }
 
+// Catches: the page of a sleeping service asking while it is hidden, asking by itself again and again, reloading too
+// early or too late, and never offering another try.
+{
+  const page = read("../internal/visit/door.html");
+  const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
+  assert(page.includes("It didn't wake.") && page.includes(">Try again<"), "the page has no way to try again");
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+  const answer = (body, { status = 200, door = true } = {}) => ({
+    status,
+    headers: { get: name => door && name === "X-Ploceus-Door" ? "1" : null },
+    json: async () => body,
+  });
+  const open = (visibility, reply) => {
+    const calls = [], timers = [], listeners = {};
+    const document = {
+      visibilityState: visibility,
+      elements: {
+        state: { textContent: "" },
+        late: { hidden: true },
+        again: { hidden: true, addEventListener(type, fn) { this.click = fn; } },
+      },
+      getElementById(id) { return this.elements[id]; },
+      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+    };
+    const context = {
+      document, location: { reload: () => context.reloaded++ }, reloaded: 0,
+      Date: { now: () => context.now }, now: Date.now(),
+      setInterval: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+      clearInterval: () => {},
+      fetch: async (url, init) => { calls.push([url, init]); return reply(calls.length, url, init); },
+    };
+    vm.createContext(context);
+    vm.runInContext(script, context);
+    return {
+      context, calls, timers, listeners, document, elements: document.elements,
+      tick: async (ms = 0) => { context.now += ms; for (const one of timers) one.fn(); await flush(); },
+    };
+  };
+  const posts = (p, calls = p.calls) => calls.filter(([, init]) => init?.method === "POST").length;
+
+  // A page that is loaded ahead wakes nothing; a visible one sends one POST and then only asks.
+  {
+    const p = open("hidden", () => answer({ state: "asleep" }));
+    await flush();
+    assert.deepEqual([p.calls.length, p.timers.length], [0, 0], "a hidden page asked");
+    p.document.visibilityState = "visible";
+    for (const one of p.listeners.visibilitychange) one();
+    await flush();
+    assert.deepEqual([posts(p), p.timers.length], [1, 1], "a visible page didn't send one POST");
+    assert.equal(p.calls.find(([, init]) => init?.method === "POST")[1].headers["X-Ploceus-Visit"], "1");
+    for (let i = 0; i < 4; i++) await p.tick(2000);
+    assert.equal(posts(p), 1, "a poll sent another POST");
+    assert(p.calls.every(([, init]) => init?.redirect === "manual"), "a fetch follows a redirect");
+  }
+
+  // Catches: a page that doesn't show how far it is, a poll of a hidden tab, and a POST when the tab comes back.
+  {
+    const lines = {
+      asleep: "Waking it up.",
+      queued: "In the queue: it starts once there is room and what it needs runs.",
+      starting: "Starting.",
+      slow: "It takes longer than usual. Whoever deployed it sees why in Ploceus.",
+    };
+    let state = "asleep";
+    const p = open("visible", (n, url, init) => init?.method === "POST" ? answer(null, { status: 202 }) : answer({ state }));
+    await flush();
+    assert.equal(p.elements.state.textContent, lines.asleep, "the page doesn't show how far it is");
+    for (const name of ["queued", "starting", "slow"]) {
+      state = name;
+      await p.tick(2000);
+      assert.equal(p.elements.state.textContent, lines[name], "the page doesn't show " + name);
+    }
+    p.document.visibilityState = "hidden";
+    const asked = p.calls.length;
+    await p.tick(2000);
+    assert.equal(p.calls.length, asked, "a hidden tab asked");
+    p.document.visibilityState = "visible";
+    for (const one of p.listeners.visibilitychange) one();
+    await flush();
+    assert.equal(posts(p), 1, "coming back sent another POST");
+  }
+
+  // Thirty seconds of asleep give the message and the button, and still no POST by itself.
+  {
+    const p = open("visible", (n, url, init) => init?.method === "POST" ? answer(null, { status: 202 }) : answer({ state: "asleep" }));
+    await flush();
+    assert.deepEqual([p.elements.late.hidden, p.elements.again.hidden], [true, true], "the button came at once");
+    for (let i = 0; i < 14; i++) await p.tick(2000);
+    assert.deepEqual([p.elements.late.hidden, p.elements.again.hidden], [true, true], "the button came too early");
+    await p.tick(2000);
+    assert.deepEqual([p.elements.late.hidden, p.elements.again.hidden], [false, false], "30 s asleep gave no button");
+    assert.equal(posts(p), 1, "it asked again by itself");
+    p.elements.again.click();
+    await flush();
+    assert.equal(posts(p), 2, "Try again sent no POST");
+    assert.deepEqual([p.elements.late.hidden, p.elements.again.hidden], [true, true], "Try again kept the message");
+  }
+
+  // An answer without the door header is the service again: a 200 reloads now, a 502, 503 or 504 after thirty
+  // seconds at most, and a redirect that the door's policy blocks at once.
+  for (const status of [502, 503, 504]) {
+    const p = open("visible", (n, url, init) => init?.method === "POST" ? answer(null, { status: 202 }) : answer(null, { status, door: false }));
+    await flush();
+    assert.equal(p.context.reloaded, 0, "reloaded on the first " + status);
+    for (let i = 0; i < 14; i++) await p.tick(2000);
+    assert.equal(p.context.reloaded, 0, "reloaded before 30 s on " + status);
+    await p.tick(2000);
+    assert.equal(p.context.reloaded, 1, "didn't reload after 30 s on " + status);
+  }
+  {
+    const p = open("visible", (n, url, init) => init?.method === "POST" ? answer(null, { status: 202 }) : answer(null, { status: 0, door: false }));
+    await flush();
+    assert.equal(p.context.reloaded, 1, "a redirect that the policy blocks didn't reload");
+  }
+  {
+    // Catches: two waits short of 30 s counted as one long one.
+    let away = true;
+    const p = open("visible", (n, url, init) => {
+      if (init?.method === "POST") return answer(null, { status: 202 });
+      return away ? answer(null, { status: 503, door: false }) : answer({ state: "queued" });
+    });
+    await flush();
+    for (let i = 0; i < 5; i++) await p.tick(2000);
+    away = false;
+    await p.tick(2000);
+    away = true;
+    for (let i = 0; i < 5; i++) await p.tick(2000);
+    assert.equal(p.context.reloaded, 0, "reloaded before 30 s");
+    for (let i = 0; i < 5; i++) await p.tick(2000);
+    assert.equal(p.context.reloaded, 0, "two short waits were counted as one long");
+    for (let i = 0; i < 6; i++) await p.tick(2000);
+    assert.equal(p.context.reloaded, 1, "didn't reload 30 s after the door answered");
+  }
+  {
+    const p = open("visible", (n, url, init) => init?.method === "POST" ? answer(null, { status: 202 }) : answer({ state: "asleep" }, { door: false }));
+    await flush();
+    assert.equal(p.context.reloaded, 1, "a 200 without the door header didn't reload");
+  }
+
+  // A network error is no answer: it asks on, and reloads nothing.
+  {
+    const p = open("visible", (n, url, init) => {
+      if (init?.method === "POST") return answer(null, { status: 202 });
+      throw new Error("away");
+    });
+    await flush();
+    const asked = p.calls.length;
+    await p.tick(2000);
+    assert.deepEqual([p.calls.length, p.context.reloaded], [asked + 1, 0], "a network error stopped the questions");
+  }
+}
+
 console.log(`ok: ${calls} calls, ${actions.size} actions (${[...actions].join(", ")})`);

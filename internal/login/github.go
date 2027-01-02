@@ -71,22 +71,29 @@ func (g github) exchange(ctx context.Context, code, key string) (string, error) 
 }
 
 // member keeps out who is in none of the organisations, when some are set. An invitation that isn't accepted is none.
+// A 403 is no membership either, and it says that an admin has to let the app look, not that the account is elsewhere.
 func (g github) member(ctx context.Context, token string) error {
+	forbidden := false
 	for _, org := range g.Organisations {
 		var m struct{ State string }
 		status, err := g.ask(ctx, g.API+"/user/memberships/orgs/"+url.PathEscape(org), token, &m)
 		switch {
 		case err == nil && status == http.StatusOK && m.State == "active":
 			return nil
-		case err == nil && (status == http.StatusOK || status == http.StatusNotFound || status == http.StatusForbidden):
+		case err == nil && status == http.StatusForbidden:
+			forbidden = true
+		case err == nil && (status == http.StatusOK || status == http.StatusNotFound):
 		default:
 			return failed(status, err)
 		}
 	}
-	if len(g.Organisations) > 0 {
-		return Refused("your account is in none of the organisations that may sign in here")
+	if len(g.Organisations) == 0 {
+		return nil
 	}
-	return nil
+	if forbidden {
+		return Refused("the provider doesn't let this server see the members of every organisation that may sign in here; an admin installs the GitHub App there, with the permission to read members")
+	}
+	return Refused("your account is in none of the organisations that may sign in here")
 }
 
 func (g github) ask(ctx context.Context, address, token string, into any) (int, error) {

@@ -96,7 +96,25 @@ func TestACancelledCallIsNotOverItsLimit(t *testing.T) {
 
 // Catches: a loop, the waker or the janitor that loses its limit, and a limit on what may take longer, such as a deploy.
 func TestWhoLimitsItsCalls(t *testing.T) {
-	var found []string
+	found := limitUsers(t, "RunLimit")
+	slices.Sort(found)
+	want := []string{"audit.New", "backup.newCopier", "catalog.Tend", "clean.Tend", "jobs.Tend", "lifetime.Janitor", "limits.Tend", "machine.Tend", "offload.Follow", "offload.Look", "offload.Send", "offload.Start", "offload.endOnce", "readiness.Check", "rights.Tend", "server.service", "visit.Tend", "wake.Run"}
+	if kube.RunLimit != 30*time.Second || !slices.Equal(found, want) {
+		t.Error(found, kube.RunLimit)
+	}
+}
+
+// Catches: a door whose calls get the 30 s of a loop, so that the visitor waits past the 10 s of the answer.
+func TestTheDoorHasItsOwnLimit(t *testing.T) {
+	found := limitUsers(t, "DoorLimit")
+	if kube.DoorLimit != 8*time.Second || !slices.Equal(found, []string{"visit.Run"}) {
+		t.Error(found, kube.DoorLimit)
+	}
+}
+
+// limitUsers are the functions that name one of the limits of a call, as "package.Function".
+func limitUsers(t *testing.T, name string) (found []string) {
+	t.Helper()
 	err := filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return err
@@ -111,7 +129,7 @@ func TestWhoLimitsItsCalls(t *testing.T) {
 				continue
 			}
 			ast.Inspect(fn, func(n ast.Node) bool {
-				if s, ok := n.(*ast.SelectorExpr); ok && s.Sel.Name == "RunLimit" {
+				if s, ok := n.(*ast.SelectorExpr); ok && s.Sel.Name == name {
 					found = append(found, file.Name.Name+"."+fn.Name.Name)
 				}
 				return true
@@ -119,9 +137,8 @@ func TestWhoLimitsItsCalls(t *testing.T) {
 		}
 		return nil
 	})
-	slices.Sort(found)
-	want := []string{"audit.New", "backup.newCopier", "catalog.Tend", "clean.Tend", "jobs.Tend", "lifetime.Janitor", "limits.Tend", "machine.Tend", "offload.Follow", "offload.Look", "offload.Send", "offload.Start", "offload.endOnce", "readiness.Check", "rights.Tend", "server.service", "wake.Run"}
-	if err != nil || !slices.Equal(found, want) || kube.RunLimit != 30*time.Second {
-		t.Error(found, kube.RunLimit, err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return found
 }

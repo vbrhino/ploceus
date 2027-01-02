@@ -110,6 +110,7 @@ environments:
   infraChart: oci://registry.example:443/infra/chart
 policy: {deleteAfter: 14d}   # optional: the times that git decides, see "Other times"
 teamLimits: {environments: 5}   # optional: the limits of every team, see "Standard limits"
+wake: {onVisit: true}   # optional: opening the address of a sleeping service wakes it, see "Wake by opening the address"
 catalog: {organisations: [example]}   # optional: their public repositories, see "Repositories of organisations"
 ```
 
@@ -187,6 +188,7 @@ The registry is asked over TLS. For one with a certificate of an authority of it
 - `network.machine` is an IPv4 address with a port, such as `192.168.65.254:18088` and not one that is [closed](#closed-for-other-environments), by which pods reach the page of the server around the ingress controller, as on Docker Desktop. No pod of an environment, of `ploceus-shared` or of `ploceus-builds` and no `RUN` step then reaches that port of it, and environments, `ploceus-shared` and `RUN` steps reach nothing outside the cluster over IPv6. It takes network policies that count a pod as an address, as those of k3s.
 - `network.dns` lists the addresses of a DNS server on the node, such as `169.254.10.11`. Set it where the `nameserver` in `/etc/resolv.conf` of a pod of the cluster starts with `169.254`: everything that people run is [kept from that range](#closed-for-other-environments), so it finds no names. Environments, `ploceus-shared`, the builder and the pods of `ploceus-builds` may then ask those addresses on port 53, over UDP and TCP, and nothing else there. `helm test` shows whether it works, as some network engines count an address of the node in another way. Without it, nothing of this is installed. An upgrade that adds an address in `169.254.0.0/16` can be refused at the NetworkPolicy `ploceus-machine` of `ploceus-shared`, as the webhook still runs with the old list: run it again.
 - `storage.class` can't change after the installation.
+- `wake.onVisit` is off. With it, opening the address of a sleeping service wakes it; it needs `ingress.namespace` and `ingress.labels`, and [Wake by opening the address](#wake-by-opening-the-address) says what a visit does and doesn't do.
 - `page.open` makes the address of the page, with the certificate of the Secret that `page.tls` names. It is off: [Open the server for a team](#open-the-server-for-a-team) says when to set it.
 - Without `environments.infraChart` the chart is `oci://registry.local:5000/demo/demo-infra`, that of the local registry. For a chart in the registry of `registry.address`, write the address the same in both, with or without the port: only then do `registry.ca` and plain http count for it.
 - A server whose image didn't start stays stuck, also after a good upgrade: `kubectl -n ploceus-system delete pod server-0`.
@@ -611,6 +613,8 @@ An Ingress in an environment, or in [shared infra](#shared-infra), names only ho
 - a path starts with `/` and holds only letters, digits and `. _ ~ / -`.
 
 One that was there before stays. It can be deleted, and changed where the `spec` and the annotations of Traefik stay as they are; another change has to meet all of this.
+
+While a service sleeps, the paths below `/.ploceus/` on its address are of the [door](#wake-by-opening-the-address): the page, its state and the one ask that it writes.
 
 ## What a pod may not do
 
@@ -1395,7 +1399,7 @@ read -rs secret && printf %s "$secret" | kubectl -n ploceus-system create secret
 
 - The server reads the settings each time it needs them. It takes a secret that starts with `stand-in-` only when the whole provider is over http, and any other one only when no address of the provider is: a real secret never goes to the stand-in, in whatever order the two are set.
 - A secret that `local/up.sh` or `local/sign-in.sh` made or saw is immutable. To replace it, delete it (`kubectl -n ploceus-system delete secret ploceus-login`), create it, and start the server again (`kubectl -n ploceus-system delete pod server-0`).
-- For `organisations`, the GitHub App needs to read the members of each organisation, and be installed there. An invitation that isn't accepted is no membership.
+- For `organisations`, the GitHub App needs to read the members of each organisation, and be installed there. An invitation that isn't accepted is no membership. When the app isn't installed there, or may not read the members, the sign-in says that the provider doesn't let the server see the members of every organisation that may sign in, and that an admin installs the GitHub App there, with the permission to read members.
 - `authorize`, `token` and `api` name a provider that speaks like GitHub, and `insecure: true` allows one over http. Over http only the client secret of the stand-in goes, so such a provider needs one that starts with `stand-in-`. The stand-in in `local/` uses all this. It checks nobody: whoever reaches it and has its word is whoever they say.
 - A setting that the server doesn't know turns sign-in off, as it can be a restriction. The message names it: the name is misspelt, or the chart is newer than the server.
 
@@ -1686,6 +1690,18 @@ A [run](api.md#run) that is made suspended waits in the same queue, after the wo
 An environment sleeps after 8 hours without use, and is deleted with its volumes after 7 days asleep. The date is announced 3 days ahead, in the UI and in `ploceus env list`. Any use of the environment calls it off.
 
 A run counts as use while it goes on, at most 24 hours after it was asked for, also one that waits for room. The janitor writes that use when the environment is due to sleep or to be deleted, and the idle time counts from then, not from the end of the run. `ploceus sleep` and "Sleep" do what they are asked, with a run too; `ploceus sleep` also says how many runs go on.
+
+### Wake by opening the address
+
+With `wake: {onVisit: true}` in the [values of the chart](#install-with-the-chart), opening the address of a service that sleeps wakes its whole environment. It needs `ingress.namespace` and `ingress.labels`, the same as [the address of the server](#open-the-server-for-a-team); without them the chart refuses the setting. The local cluster's [`local/values.yaml`](../local/values.yaml) sets it to `true`.
+
+Switching it on runs one more pod, `door`, in `ploceus-system`: it asks for 64 MiB of memory and may take 512 MiB. A visit wakes the whole environment, so it also takes the memory of its services and infra from the cluster until they sleep again.
+
+One visit counts as use once, so it also calls off an announced deletion. Requests to a service that is awake don't count as use.
+
+The page wakes nothing without a script: a request without it, a page of another site, a tab in the background and an address of a closed environment all leave the environment as it is. Only an address that an Ingress names can be woken, with Traefik as the only ingress controller that is tested; a port-forward or another way to the Service doesn't reach the door.
+
+**Whoever reaches the address can wake it, without signing in.** The page names no infrastructure and no environment. A service worker or an app that is already open gets the 503 of the door and wakes nothing: only the page's own script asks. A request for the page of a service that sleeps is answered with 503 and `X-Ploceus-Door: 1`; for `Accept: text/html` the body is the page itself, with the same 503 and the same header.
 
 ### Can't expire
 

@@ -7,6 +7,7 @@ registry:
   login: registry-login # local/up.sh makes the Secret
   hostAliases: [{ip: 172.30.77.10, hostnames: [registry.local]}]
 builder: {nodePort: 31234}
+wake: {onVisit: true}
 network: {pods: 10.42.0.0/16} # the pods of k3s
 cluster: {address: "https://127.0.0.1:16443"} # the API server, as local/up.sh publishes it
 environments:

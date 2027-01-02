@@ -17,8 +17,13 @@ spec:
           env:
             - {name: HOME, value: /tmp}
             - {name: PLOCEUS_MEASURED_REQUESTS, value: "on"}
+            - {name: PLOCEUS_DOMAIN, value: "{{ .Values.domain }}"}
+            - {name: PLOCEUS_SCHEME, value: "{{ .Values.scheme | default `http` }}"}
             - {name: PLOCEUS_STORAGE_CLASS, value: "{{ .Values.storage.class }}"}
             {{- if gt (int .Values.wake.maxNodes) 0 }}
             - {name: PLOCEUS_MAX_NODES, value: "{{ int .Values.wake.maxNodes }}"}
+            {{- end }}
+            {{- if .Values.wake.onVisit }}
+            - {name: PLOCEUS_DOOR, value: "on"}
             {{- end }}
           resources: {requests: {memory: 64Mi}, limits: {memory: 256Mi}}

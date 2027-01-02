@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>This service is asleep</title>
+<style>:root{color-scheme:dark;--ground:#171512;--raised:#211E19;--deep:#100E0C;--line:#3D372D;--text:#F3EEE4;--soft:#B8AE9C;--accent:#F5B83D;--hover:#2A261F}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;display:grid;place-items:center;padding:24px 16px;background:var(--ground);color:var(--text);font:400 16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{width:100%;max-width:520px;padding:28px 24px;background:var(--raised);border:1px solid var(--line);border-radius:16px}
+h1,h2,p{margin:0;overflow-wrap:anywhere}
+h1{margin-bottom:14px;font-size:clamp(20px,6vw,28px);font-weight:700;line-height:1.2}
+p{margin-bottom:14px}
+p:last-child{margin-bottom:0}
+#late{color:var(--soft)}
+button{font:550 14px/1 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:38px;padding:0 15px;border:1px solid var(--line);border-radius:19px;background:var(--deep);color:var(--text);cursor:pointer;white-space:nowrap}
+button:hover{background:var(--hover);border-color:var(--soft)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+noscript p{color:var(--soft)}
+@media(max-width:360px){body{padding:12px 8px}main{padding:22px 18px}h1{font-size:20px}}</style>
+</head>
+<body>
+<main>
+<h1>This service is asleep</h1>
+<p id="state" aria-live="polite">{{state}}</p>
+<p id="late" hidden>It didn't wake.</p>
+<button id="again" type="button" hidden>Try again</button>
+<noscript><p>Waking it takes a script: switch on JavaScript, or wake it in Ploceus.</p></noscript>
+</main>
+<script>(function () {
+  "use strict";
+  var state = document.getElementById("state");
+  var late = document.getElementById("late");
+  var again = document.getElementById("again");
+  var lines = {
+    asleep: "Waking it up.",
+    queued: "In the queue: it starts once there is room and what it needs runs.",
+    starting: "Starting.",
+    slow: "It takes longer than usual. Whoever deployed it sees why in Ploceus."
+  };
+  var sent = false, askedAt = 0, away = 0, timer = null;
+
+  function reload() {
+    location.reload();
+  }
+
+  function door(res) {
+    if (res.headers.get("X-Ploceus-Door") === "1") {
+      away = 0;
+      return true;
+    }
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      if (away === 0) away = Date.now();
+      if (Date.now() - away >= 30000) reload();
+      return false;
+    }
+    reload();
+    return false;
+  }
+
+  function show(name) {
+    if (lines[name] !== undefined) state.textContent = lines[name];
+    var waiting = name === "asleep" && sent && Date.now() - askedAt >= 30000;
+    late.hidden = !waiting;
+    again.hidden = !waiting;
+  }
+
+  function ask() {
+    askedAt = Date.now();
+    sent = true;
+    late.hidden = true;
+    again.hidden = true;
+    fetch("/.ploceus/door", { method: "POST", headers: { "X-Ploceus-Visit": "1" }, cache: "no-store", redirect: "manual" })
+      .then(function (res) { door(res); })
+      .catch(function () {});
+  }
+
+  function poll() {
+    if (document.visibilityState !== "visible") return;
+    fetch("/.ploceus/door", { cache: "no-store", redirect: "manual" })
+      .then(function (res) {
+        if (!door(res)) return;
+        return res.json().then(function (body) { show(body.state); });
+      })
+      .catch(function () {});
+  }
+
+  function start() {
+    if (timer === null) timer = setInterval(poll, 2000);
+  }
+
+  function visible() {
+    if (document.visibilityState !== "visible") return;
+    start();
+    if (!sent) ask();
+    poll();
+  }
+
+  again.addEventListener("click", function () {
+    ask();
+    poll();
+  });
+  document.addEventListener("visibilitychange", visible);
+  visible();
+})();</script>
+</body>
+</html>

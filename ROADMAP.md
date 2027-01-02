@@ -191,7 +191,7 @@ sign in with GitHub ──► waiting ──► approved ──► member of a t
 | 4.1 · [#14](https://github.com/vbrhino/ploceus/issues/14) | Replace a service from an IDE, with a debugger | 1.1 | ◐ A service that an IDE starts takes the traffic; not tried with a debugger |
 | 4.2 · [#15](https://github.com/vbrhino/ploceus/issues/15) | The queue asks an autoscaler for a node; a load test with fifty environments | 1.1 | ◐ It asks, up to a maximum, and the load test is there; it doesn't see by itself whether there is an autoscaler |
 | 4.3 · [#16](https://github.com/vbrhino/ploceus/issues/16) | Sync files to a container in the cluster, for what can't run on a laptop | 4.1 | – |
-| 4.4 · [#17](https://github.com/vbrhino/ploceus/issues/17) | Opening the address of a sleeping service wakes it | 2.1 | – |
+| 4.4 · [#17](https://github.com/vbrhino/ploceus/issues/17) | Opening the address of a sleeping service wakes it | 2.1 | ✓ Through an Ingress, with Traefik tested; a visit wakes the whole environment |
 
 **4.5 Faster, for a price that an admin sets** · [#24](https://github.com/vbrhino/ploceus/issues/24)
 

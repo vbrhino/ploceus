@@ -77,7 +77,10 @@
     "wake": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {"maxNodes": {"type": "integer", "minimum": 0}}
+      "properties": {
+        "maxNodes": {"type": "integer", "minimum": 0},
+        "onVisit": {"type": "boolean"}
+      }
     },
     "page": {
       "type": "object",

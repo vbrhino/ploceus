@@ -20,6 +20,7 @@ import (
 
 	"github.com/vbrhino/ploceus/internal/config"
 	"github.com/vbrhino/ploceus/internal/ingresscontroller"
+	"github.com/vbrhino/ploceus/internal/visit"
 	"sigs.k8s.io/yaml"
 )
 
@@ -90,7 +91,13 @@ type object = map[string]any
 // render gives the objects of the chart by "kind namespace/name".
 func render(t *testing.T, flags ...string) map[string]object {
 	t.Helper()
-	out, err := helm(t, flags...)
+	return renderFrom(t, local, flags...)
+}
+
+// renderFrom gives them with the settings of a file.
+func renderFrom(t *testing.T, settings string, flags ...string) map[string]object {
+	t.Helper()
+	out, err := helmFrom(t, settings, flags...)
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
@@ -481,7 +488,7 @@ clusterPage:
 			`{"name":"PLOCEUS_INSIDE","value":"10.0.0.0/8,203.0.113.0/24,FD00:5::/64,::ffff:10.0.0.0/112,192.0.2.10/32"}`, `{"name":"PLOCEUS_CLUSTER_ADDRESS","value":"https://k8s.example:6443"}`, `"readinessProbe":{"httpGet":{"path":"/healthz","port":8081}`}},
 		{"webhook", webhook, []string{`"image":` + newImage, `{"name":"PLOCEUS_DOMAIN","value":"apps.example"}`,
 			`{"name":"PLOCEUS_STORAGE_CLASS","value":"fast"}`, `"secretName":"hook-cert"`}},
-		{"waker", all["Deployment ploceus-system/waker"], []string{`"image":` + newImage, `{"name":"PLOCEUS_MAX_NODES","value":"1000000"}`, `{"name":"PLOCEUS_STORAGE_CLASS","value":"fast"}`}},
+		{"waker", all["Deployment ploceus-system/waker"], []string{`"image":` + newImage, `{"name":"PLOCEUS_DOMAIN","value":"apps.example"}`, `{"name":"PLOCEUS_SCHEME","value":"http"}`, `{"name":"PLOCEUS_MAX_NODES","value":"1000000"}`, `{"name":"PLOCEUS_STORAGE_CLASS","value":"fast"}`}},
 		{"janitor", all["CronJob ploceus-system/janitor"], []string{`"image":` + newImage}},
 		{"relay", all["ConfigMap ploceus-shared/ploceus-relay"], []string{`"image":` + newImage, `"runs":"3"`}},
 		{"network check", all["Pod ploceus-system/network-check"], []string{`"image":` + newImage}},
@@ -1554,6 +1561,192 @@ func TestTheJanitorMayOnlyGetAndPatchTheRecordOfUse(t *testing.T) {
 	}
 }
 
+// Catches: a waker that may write an Ingress or a Service of an environment, or more of the door than it needs.
+func TestTheWakerMayOnlyWriteTheDoor(t *testing.T) {
+	all := render(t)
+	var clusterRules []string
+	for key, o := range all {
+		if o["kind"] != "ClusterRole" || !strings.HasSuffix(key, "/ploceus-janitor") {
+			continue
+		}
+		for _, rule := range at(o, "rules").([]any) {
+			if said := text(t, rule); strings.Contains(said, `"ingresses"`) || strings.Contains(said, `"services"`) {
+				clusterRules = append(clusterRules, said)
+			}
+		}
+	}
+	wantCluster := []string{
+		`{"apiGroups":["networking.k8s.io"],"resources":["ingresses"],"verbs":["list"]}`,
+		`{"apiGroups":[""],"resources":["services"],"verbs":["list"]}`,
+	}
+	if !slices.Equal(clusterRules, wantCluster) {
+		t.Errorf("the ClusterRole: %v", clusterRules)
+	}
+
+	role := all["Role ploceus-system/door"]
+	if role == nil {
+		t.Fatal("no Role door")
+	}
+	var rules []string
+	for _, rule := range at(role, "rules").([]any) {
+		rules = append(rules, text(t, rule))
+	}
+	want := []string{
+		`{"apiGroups":["networking.k8s.io"],"resources":["ingresses"],"verbs":["create"]}`,
+		`{"apiGroups":["networking.k8s.io"],"resourceNames":["door"],"resources":["ingresses"],"verbs":["get","update","patch","delete"]}`,
+		`{"apiGroups":[""],"resourceNames":["ploceus-door-hosts","ploceus-door-asks"],"resources":["configmaps"],"verbs":["get","patch"]}`,
+	}
+	if !slices.Equal(rules, want) {
+		t.Errorf("the Role: %v", rules)
+	}
+	binding := all["RoleBinding ploceus-system/door"]
+	if binding == nil || at(binding, "roleRef", "name") != "door" || at(binding, "subjects", 0, "name") != "janitor" || at(binding, "subjects", 0, "namespace") != "ploceus-system" {
+		t.Errorf("the binding: %v", binding)
+	}
+	for _, name := range []string{visit.HostsMap, visit.AsksMap} {
+		cm := all["ConfigMap ploceus-system/"+name]
+		if cm == nil {
+			t.Errorf("no ConfigMap %s", name)
+			continue
+		}
+		if data, there := cm["data"].(map[string]any); there && len(data) > 0 {
+			t.Errorf("ConfigMap %s has data", name)
+		}
+	}
+}
+
+// Catches: a door that is on without the setting, or one that is left off with it.
+func TestTheDoorIsThereOnlyWhenAsked(t *testing.T) {
+	// The local settings switch the door on. Without that line the chart's own default decides, which is off.
+	unasked := values(t, strings.Replace(read(t, local), "wake: {onVisit: true}", "", 1))
+	off := renderFrom(t, unasked)
+	if off["ServiceAccount ploceus-system/door"] == nil || off["Role ploceus-system/door-page"] == nil || off["RoleBinding ploceus-system/door-page"] == nil {
+		t.Error("the account of the door, or its Role, is not there without the setting")
+	}
+	for _, key := range []string{"Deployment ploceus-system/door", "Service ploceus-system/door", "NetworkPolicy ploceus-system/door"} {
+		if off[key] != nil {
+			t.Errorf("%s is there without the setting", key)
+		}
+	}
+	if got := text(t, off["Deployment ploceus-system/waker"]); strings.Contains(got, "PLOCEUS_DOOR") {
+		t.Errorf("the waker gets PLOCEUS_DOOR without the setting: %s", got)
+	}
+
+	on := renderFrom(t, unasked, "--set", "wake.onVisit=true")
+	for _, key := range []string{"Deployment ploceus-system/door", "Service ploceus-system/door", "NetworkPolicy ploceus-system/door"} {
+		if on[key] == nil {
+			t.Errorf("no %s with the setting", key)
+		}
+	}
+	if got := text(t, on["Deployment ploceus-system/waker"]); !strings.Contains(got, `{"name":"PLOCEUS_DOOR","value":"on"}`) {
+		t.Errorf("the waker doesn't get PLOCEUS_DOOR: %s", got)
+	}
+}
+
+// Catches: a Service of the door whose name or port differs from what DoorRules writes, and a pod that is not the one
+// that answers the door.
+func TestTheDoorServiceIsWhatTheRulesName(t *testing.T) {
+	all := render(t)
+	rules := visit.DoorRules([]string{"service.example"})
+	if len(rules) != 1 || rules[0].HTTP == nil || len(rules[0].HTTP.Paths) != 1 || rules[0].HTTP.Paths[0].Backend.Service == nil {
+		t.Fatalf("the rules: %v", rules)
+	}
+	backend := rules[0].HTTP.Paths[0].Backend.Service
+	if backend.Port == nil {
+		t.Fatal("the rules name no port")
+	}
+	service := all["Service ploceus-system/"+backend.Name]
+	if service == nil {
+		t.Fatalf("no Service %s", backend.Name)
+	}
+	if got := at(service, "spec", "ports", 0, "port"); got != float64(backend.Port.Number) {
+		t.Errorf("the Service port is %v, the rules say %d", got, backend.Port.Number)
+	}
+	deployment := all["Deployment ploceus-system/"+backend.Name]
+	if deployment == nil {
+		t.Fatalf("no Deployment %s", backend.Name)
+	}
+	if got := at(deployment, "spec", "replicas"); got != float64(1) {
+		t.Errorf("the Deployment has %v replicas", got)
+	}
+	if got := text(t, at(deployment, "spec", "template", "spec", "containers", 0, "args")); got != `["door"]` {
+		t.Errorf("the args are %s", got)
+	}
+	if got := at(deployment, "spec", "template", "spec", "containers", 0, "readinessProbe", "httpGet", "port"); got != float64(backend.Port.Number) {
+		t.Errorf("the readiness probe is on %v", got)
+	}
+	if got := at(deployment, "spec", "template", "spec", "containers", 0, "readinessProbe", "httpGet", "path"); got != "/healthz" {
+		t.Errorf("the readiness probe asks %v", got)
+	}
+	if got := text(t, at(deployment, "spec", "template", "spec", "containers", 0, "env")); !strings.Contains(got, `{"name":"HOME","value":"/tmp"}`) {
+		t.Errorf("the container has no HOME=/tmp: %s", got)
+	}
+	pod := at(deployment, "spec", "template", "spec")
+	if at(pod, "securityContext", "runAsNonRoot") != true || at(pod, "securityContext", "runAsUser") != float64(65534) ||
+		at(pod, "securityContext", "seccompProfile", "type") != "RuntimeDefault" ||
+		at(pod, "containers", 0, "securityContext", "allowPrivilegeEscalation") != false ||
+		at(pod, "containers", 0, "securityContext", "readOnlyRootFilesystem") != true ||
+		text(t, at(pod, "containers", 0, "securityContext", "capabilities", "drop")) != `["ALL"]` {
+		t.Errorf("the pod's security: %s", text(t, pod))
+	}
+}
+
+// Catches: a door that everybody reaches, or one that the chart opens without saying where the ingress controller is.
+func TestOnlyTheIngressControllerReachesTheDoor(t *testing.T) {
+	want := `{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"door","namespace":"ploceus-system"},"spec":{"ingress":[{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"traefik"}}}],"ports":[{"port":8080}]}],"podSelector":{"matchLabels":{"app":"door"}},"policyTypes":["Ingress"]}}`
+	if got := text(t, render(t)["NetworkPolicy ploceus-system/door"]); got != want {
+		t.Errorf("the policy:\n%s\nwant\n%s", got, want)
+	}
+	for name, c := range map[string]struct {
+		flags []string
+		named string
+	}{
+		"no ingress controller": {[]string{"--set", "ingress=null"}, `ingress[./]namespace`},
+		"no namespace":          {[]string{"--set", "ingress.namespace="}, `(?s)ingress.*namespace`},
+		"no labels":             {[]string{"--set", "ingress.labels=null"}, `(?s)ingress.*labels`},
+	} {
+		out, err := helm(t, append([]string{"--set", "wake.onVisit=true"}, c.flags...)...)
+		if err == nil || !regexp.MustCompile(c.named).MatchString(out) {
+			t.Errorf("%s: %v: %.600s", name, err, out)
+		}
+	}
+}
+
+// Catches: a Role for the account door with a right that the page does not need.
+func TestTheDoorAccountHasOnlyThePage(t *testing.T) {
+	all := render(t)
+	var bindings []string
+	for key, o := range all {
+		if o["kind"] != "RoleBinding" && o["kind"] != "ClusterRoleBinding" {
+			continue
+		}
+		for _, subject := range at(o, "subjects").([]any) {
+			if at(subject, "kind") == "ServiceAccount" && at(subject, "name") == "door" && at(subject, "namespace") == "ploceus-system" {
+				bindings = append(bindings, key+" -> "+fmt.Sprint(at(o, "roleRef", "kind"))+" "+fmt.Sprint(at(o, "roleRef", "name")))
+			}
+		}
+	}
+	slices.Sort(bindings)
+	if !slices.Equal(bindings, []string{"RoleBinding ploceus-system/door-page -> Role door-page"}) {
+		t.Errorf("the account door is bound by %v", bindings)
+	}
+	role := all["Role ploceus-system/door-page"]
+	if role == nil {
+		t.Fatal("no Role door-page")
+	}
+	var rules []string
+	for _, rule := range at(role, "rules").([]any) {
+		rules = append(rules, text(t, rule))
+	}
+	want := []string{
+		`{"apiGroups":[""],"resourceNames":["ploceus-door-hosts"],"resources":["configmaps"],"verbs":["get"]}`,
+		`{"apiGroups":[""],"resourceNames":["ploceus-door-asks"],"resources":["configmaps"],"verbs":["get","patch"]}`,
+	}
+	if !slices.Equal(rules, want) {
+		t.Errorf("the rules: %v", rules)
+	}
+}
+
 // Catches: a setting that doesn't reach the server, a default that is another one, and a value that the chart takes
 // although it lets in an environment or a whole namespace, or adds YAML.
 func TestTheIngressControllerArrives(t *testing.T) {
@@ -1565,7 +1758,7 @@ func TestTheIngressControllerArrives(t *testing.T) {
 		want  any
 	}{
 		"default":    {nil, `{"labels":{"app.kubernetes.io/name":"traefik"},"namespace":"kube-system"}`},
-		"taken away": {[]string{"--set", "ingress=null"}, nil},
+		"taken away": {[]string{"--set", "ingress=null", "--set", "wake.onVisit=false"}, nil},
 		"elsewhere": {[]string{"--set", `ingress.namespace=gateway,ingress.labels.app=door,ingress.labels.app\.kubernetes\.io/name=null`},
 			`{"labels":{"app":"door"},"namespace":"gateway"}`},
 		"added": {[]string{"--set", "ingress.labels.app=door"}, `{"labels":{"app":"door","app.kubernetes.io/name":"traefik"},"namespace":"kube-system"}`},

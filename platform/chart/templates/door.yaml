@@ -1,0 +1,50 @@
+# The page of the door. What it may do is in ploceus.yaml, a file that gives rights and so has no "if"; this file
+# only has the objects that are there with wake.onVisit.
+{{- if .Values.wake.onVisit }}
+{{- $from := .Values.ingress | default dict }}
+{{- if not (and $from.namespace $from.labels) }}
+{{- fail "wake.onVisit: ingress has to say where the ingress controller is, with ingress.namespace and ingress.labels" }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: door, namespace: ploceus-system}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: door}}
+  template:
+    metadata: {labels: {app: door}}
+    spec:
+      serviceAccountName: door
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: door
+          image: "{{ .Values.image }}"
+          args: [door]
+          env: [{name: HOME, value: /tmp}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 2}
+          # Five kubectl calls at once: one read of the hosts and four writes of an ask.
+          resources: {requests: {memory: 64Mi}, limits: {memory: 512Mi}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: door, namespace: ploceus-system}
+spec: {type: ClusterIP, selector: {app: door}, ports: [{port: 8080}]}
+---
+# The ingress controller alone reaches the door. Both selectors are in one entry, so that neither holds by itself.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: door, namespace: ploceus-system}
+spec:
+  podSelector: {matchLabels: {app: door}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $from.namespace | quote }}}}
+          podSelector: {matchLabels: {{ toJson $from.labels }}}
+      ports: [{port: 8080}]
+{{- end }}

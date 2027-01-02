@@ -60,6 +60,12 @@ func standsForOne(w kube.Workload, resources []string) bool {
 	return w.Stands() != "" && (slices.Contains(resources, kube.ResourceName("Deployment", w.Stands())) || slices.Contains(resources, kube.ResourceName("StatefulSet", w.Stands())))
 }
 
+// IsReady is isReady for who looks at a host from outside this package.
+func IsReady(w kube.Workload) bool { return isReady(w) }
+
+// StuckAfter is how long a start may take before it no longer holds a slot.
+const StuckAfter = stuckAfter
+
 // isReady wants a status of the latest change: right after a sleep and a wake it still counts the pods of before.
 func isReady(w kube.Workload) bool {
 	return w.Replicas() == 0 || w.Status.ObservedGeneration >= w.Metadata.Generation && w.Status.ReadyReplicas >= w.Replicas()

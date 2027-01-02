@@ -115,6 +115,7 @@ func TestEveryTypedCommandNeedsCredentialsInAPodToo(t *testing.T) {
 		"mcp": {args: []string{"mcp"}, says: "no credentials",
 			stdin: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{"namespace":"alpha"}}}` + "\n"},
 		"server": role("server"), "janitor": role("janitor"), "waker": role("waker"), "webhook": role("webhook"),
+		"door":  role("door"),
 		"relay": role("relay 1"), "fetch": role("fetch shop address main"), "job prepare": role("job prepare alpha shop main"),
 		"version": none("version"), "cluster": none("cluster"), "cluster forget": none("cluster forget"),
 		"cluster use": none("cluster use"), "cluster check": asks("cluster check -f " + backup),
@@ -164,7 +165,7 @@ func TestAFileOfAnotherHostIsRefusedInAPodToo(t *testing.T) {
 // Catches: a role that is taken out of the cluster. Only there a pod has a setting for its file, and a server starts.
 func TestARoleStaysInTheCluster(t *testing.T) {
 	gone := filepath.Join(t.TempDir(), "gone")
-	for _, role := range []string{"janitor", "waker"} {
+	for _, role := range []string{"janitor", "waker", "door"} {
 		said, _ := podShell(t).run(t, "", []string{role}, "PLOCEUS_KUBECONFIG="+gone)
 		if !strings.Contains(said, "no kubeconfig at "+gone) {
 			t.Errorf("%s said %s", role, said)

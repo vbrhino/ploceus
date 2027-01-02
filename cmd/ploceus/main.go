@@ -3,6 +3,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -30,6 +31,7 @@ import (
 	"github.com/vbrhino/ploceus/internal/secrets"
 	"github.com/vbrhino/ploceus/internal/server"
 	"github.com/vbrhino/ploceus/internal/stop"
+	"github.com/vbrhino/ploceus/internal/visit"
 	"github.com/vbrhino/ploceus/internal/wake"
 	"github.com/vbrhino/ploceus/internal/webhook"
 )
@@ -113,7 +115,7 @@ const usage = `ploceus <command> [args] [flags]
   restart <workload>  -n <ns>
   destroy <repo>  -n <ns>               remove a repo and the infra only it needed; volumes stay
   mcp [--read-only]                     MCP server on stdio; with --read-only an agent can look and change nothing
-  server | janitor | waker | webhook | relay | copies
+  server | janitor | waker | webhook | door | relay | copies
                                         run inside the cluster
   fetch <name> <address> <ref> [--insecure]
                                         run inside the cluster: the files of one commit in /source
@@ -191,7 +193,7 @@ func inAPod(pos []string) bool {
 	switch pos[0] {
 	case "server":
 		return len(pos) == 1 // "server check" and "server secrets" are typed
-	case "janitor", "waker", "webhook", "relay", "fetch", "credential", "job", "offload", "copies":
+	case "janitor", "waker", "webhook", "door", "relay", "fetch", "credential", "job", "offload", "copies":
 		return true
 	}
 	return false
@@ -568,9 +570,12 @@ func dispatch(args []string, out io.Writer) error {
 	case "janitor":
 		return lifetime.Janitor(out)
 	case "waker":
+		go visit.Tend(context.Background(), os.Stderr)
 		return wake.Run()
 	case "webhook":
 		return webhook.Serve()
+	case "door":
+		return visit.Run()
 	}
 	return fmt.Errorf("unknown command\n%s", usage)
 }

@@ -15,7 +15,8 @@ apps   expiry     38 beside
 apps   infra      15 beside
 apps   pins        8 beside
 apps   shared     21 beside
-apps   wake       13 beside
+apps   wake       29 beside
+apps   offon       4 alone
 apps   runs        8 beside
 apps   laptop      9 beside
 apps   replace    22 beside
@@ -909,10 +910,38 @@ shared() {
 }
 
 wake() {
-  G=wake; local ns=wake-$R
+  G=wake; local ns=wake-$R other=wakeo-$R closed=wakeclosed-$R
   probe() { kubectl -n "$ns" patch deploy "$1" -p "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"standin\",\"readinessProbe\":{\"tcpSocket\":{\"port\":$2}}}]}}}}" >/dev/null; }
   ready() { kubectl -n "$ns" get deploy "$1" -o jsonpath='{.status.readyReplicas}'; }
+  # hello <namespace> <host>: a service that answers at a host of that environment, and its Ingress.
+  hello() {
+    kubectl -n "$1" apply -f - >/dev/null <<Y
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: hello}
+spec:
+  selector: {matchLabels: {app: hello}}
+  template:
+    metadata: {labels: {app: hello}}
+    spec:
+      containers: [{name: web, image: "busybox:1.37", command: ["sh", "-c", "mkdir -p /tmp/site && echo hello > /tmp/site/index.html && exec httpd -f -p 8080 -h /tmp/site"]}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: hello}
+spec: {selector: {app: hello}, ports: [{port: 8080}]}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: hello}
+spec: {rules: [{host: "$2.ploceus.localhost", http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: hello, port: {number: 8080}}}}]}}]}
+Y
+  }
+  door_host() { kubectl -n ploceus-system get ingress door -o json 2>/dev/null | jq -r '.spec.rules[]?.host' | grep -cF "$1"; }
   $P env create "$ns" --owner alice >/dev/null
+  # Another environment that sleeps with its door, while the service of ns is awake.
+  $P env create "$other" --owner alice >/dev/null; hello "$other" "hello-$other"; $P sleep -n "$other" >/dev/null
+  until_is "another environment sleeps and has its door" "door_host hello-$other.ploceus.localhost" 1 120
   $P deploy local/demo/demo-api -n "$ns" >/dev/null 2>&1; $P deploy local/demo/demo-web -n "$ns" >/dev/null 2>&1; is "two repos deployed" $? 0
   until_is "the memory of a running workload is measured" "kubectl -n $ns get deploy demo-api -o json | jq '.metadata.annotations[\"ploceus.dev/measured-memory\"] // \"{}\" | fromjson | length'" 1 150
   local spec='{image, imagePullPolicy, name, ports, env, readinessProbe}' before given
@@ -932,8 +961,84 @@ wake() {
     "kubectl -n $ns get deploy demo-api -o json | jq -r '.metadata.annotations[\"ploceus.dev/wakes\"] | fromjson[0].steps | \"\(map(.name)|join(\",\")) \(.[0].ms >= 3000)\"'" "In the queue,Starting true"
   $P sleep -n "$ns" >/dev/null; probe rabbitmq 5672; probe postgres 1
   $P deploy local/demo/demo-web -n "$ns" > "$T/wake2-$R.log" 2>&1; is "deploy into a sleeping environment waits for the infra it needs" "$?$(grep -c '^==> .* Wake what this needs' "$T/wake2-$R.log")$(ready redis)$(ready rabbitmq)$(ready postgres) $(replicas "$ns")" "0111 demo-api=0 demo-web=1 postgres=1 rabbitmq=1 redis=1 "
+  until_is "an awake address answers while another environment sleeps with its door" \
+    "curl -s -m 3 http://demo-web-$ns.ploceus.localhost:18088/" "demo-web runs on Ploceus" 90
   $P wake -n "$ns" --no-wait >/dev/null; $P sleep -n "$ns" >/dev/null; sleep 5
   is "sleep cancels a queued wake" "$(replicas "$ns")" "demo-api=0 demo-web=0 postgres=0 rabbitmq=0 redis=0 "
+  probe postgres 5432 # the visit wakes the whole environment, and demo-api needs postgres
+
+  # The door of a sleeping service, through Traefik, never a port-forward.
+  local url=http://demo-api-$ns.ploceus.localhost:18088/ was
+  door_says() { curl -s -m 3 -D - -o /dev/null "$1" | tr -d '\r' | awk 'NR==1 {code=$2} tolower($1)=="x-ploceus-door:" {door=$2} END {printf "%s:%s", code, door}'; }
+  until_is "a sleeping service gets its door" "door_host demo-api-$ns.ploceus.localhost" 1 120
+  until_is "the door answers through its address" "door_says '$url'" "503:1" 120
+  was=$(kubectl -n "$ns" get cm ploceus-activity -o json | jq -r '.data.last // ""')
+  is "three plain GETs are 503 and say that this is the door" \
+    "$(for _ in 1 2 3; do curl -s -m 3 -D - -o /dev/null "$url" | tr -d '\r' | awk 'NR==1 {code=$2} tolower($1)=="x-ploceus-door:" {door=$2} END {printf "%s:%s ", code, door}'; done)" "503:1 503:1 503:1 "
+  is "a browser gets the page of the door" "$(curl -s -m 3 -H 'Accept: text/html' "$url" | grep -c '<title>This service is asleep</title>')" 1
+  is "plain GETs queue nothing and count as no use" \
+    "$(kubectl -n "$ns" get deploy demo-api -o json | jq -r '.metadata.annotations["ploceus.dev/wake-requested"] // ""') $(kubectl -n "$ns" get cm ploceus-activity -o json | jq -r '.data.last // ""')" " $was"
+  is "a POST without the visit header is refused and wakes nothing" \
+    "$(curl -s -m 3 -o /dev/null -w '%{http_code}' -X POST "${url}.ploceus/door") $(kubectl -n "$ns" get deploy demo-api -o json | jq -r '.metadata.annotations["ploceus.dev/wake-requested"] // ""')" "403 "
+  is "a POST from the page is taken" "$(curl -s -m 3 -o /dev/null -w '%{http_code}' -X POST -H 'X-Ploceus-Visit: 1' "${url}.ploceus/door")" 202
+  until_is "the visit wakes the whole environment" "replicas $ns" "demo-api=1 demo-web=1 postgres=1 rabbitmq=1 redis=1 " 180
+  until_is "and its address gives the service" "curl -s -m 3 $url" "demo-api runs on Ploceus" 180
+  until_is "its host leaves the Ingress door" "door_host demo-api-$ns.ploceus.localhost" 0 60
+
+  # A closed environment that sleeps has no door.
+  $P env create "$closed" --owner alice >/dev/null; hello "$closed" "hello-$closed"; $P sleep -n "$closed" >/dev/null
+  until_is "a sleeping environment has its door before it closes" "door_host hello-$closed.ploceus.localhost" 1 120
+  kubectl label namespace "$closed" ploceus.dev/closed=true >/dev/null
+  until_is "a closed environment that sleeps has no door" "door_host hello-$closed.ploceus.localhost" 0 120
+  $P env delete "$closed" --yes >/dev/null
+
+  door_can() { kubectl auth can-i "$1" "$2" -n ploceus-system --as=system:serviceaccount:ploceus-system:door 2>/dev/null; }
+  is "the account door reads the hosts and patches the asks" "$(door_can get configmaps/ploceus-door-hosts)$(door_can patch configmaps/ploceus-door-asks)" yesyes
+  is "the account door can't list Secrets or ConfigMaps, and can't patch the hosts" \
+    "$(door_can list secrets)$(door_can list configmaps)$(door_can patch configmaps/ploceus-door-hosts)" nonono
+
+  $P env delete "$other" --yes >/dev/null
+  $P env delete "$ns" --yes >/dev/null
+}
+
+# Off and on again, where no group beside this one needs the waker while it restarts.
+offon() {
+  G=offon; local ns=offon-$R
+  door_host() { kubectl -n ploceus-system get ingress door -o json 2>/dev/null | jq -r '.spec.rules[]?.host' | grep -cF "$1"; }
+  $P env create "$ns" --owner alice >/dev/null
+  kubectl -n "$ns" apply -f - >/dev/null <<Y
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers: [{name: web, image: "busybox:1.37", command: ["sh", "-c", "mkdir -p /tmp/site && echo hello > /tmp/site/index.html && exec httpd -f -p 8080 -h /tmp/site"]}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web}
+spec: {selector: {app: web}, ports: [{port: 8080}]}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: web}
+spec: {rules: [{host: "web-$ns.ploceus.localhost", http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: web, port: {number: 8080}}}}]}}]}
+Y
+  $P sleep -n "$ns" >/dev/null
+  until_is "a sleeping service has its door before the waker stops" "door_host web-$ns.ploceus.localhost" 1 120
+
+  local was
+  was=$(kubectl -n ploceus-system get deploy waker -o json | jq -r '.spec.template.spec.containers[0].env[]? | select(.name == "PLOCEUS_DOOR") | .value')
+  kubectl -n ploceus-system set env deployment/waker PLOCEUS_DOOR- >/dev/null
+  is "the waker has no PLOCEUS_DOOR" "$(kubectl -n ploceus-system get deploy waker -o json | jq -r '[.spec.template.spec.containers[0].env[]? | select(.name == "PLOCEUS_DOOR")] | length')" 0
+  until_is "without PLOCEUS_DOOR the Ingress door goes" "kubectl -n ploceus-system get ingress door --ignore-not-found -o name | wc -l | tr -d ' '" 0 120
+  kubectl -n ploceus-system set env deployment/waker PLOCEUS_DOOR="${was:-on}" >/dev/null
+  kubectl -n ploceus-system rollout status deployment/waker --timeout=180s >/dev/null
+  until_is "and with it again the door comes back" "door_host web-$ns.ploceus.localhost" 1 120
+
   $P env delete "$ns" --yes >/dev/null
 }
 

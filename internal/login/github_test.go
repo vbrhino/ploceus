@@ -186,22 +186,43 @@ func signIn(t *testing.T, s Settings) (Identity, error) {
 }
 
 // Catches: somebody let in who is only invited to the organisation, or in none; or a member who is kept out because the
-// first organisation says no.
+// first organisation says no; or a 403 read as no membership, so nobody learns that the app may not look; or the words
+// of the provider in the error.
 func TestOnlyActiveMembersOfAnOrganisation(t *testing.T) {
 	const first, second = "/user/memberships/orgs/acme", "/user/memberships/orgs/other"
+	const none = "your account is in none of the organisations that may sign in here"
+	const hidden = "the provider doesn't let this server see the members of every organisation that may sign in here; an admin installs the GitHub App there, with the permission to read members"
+	const marked = "MARK-member"
+	both := "organisations: [acme, other]\n"
 	for name, c := range map[string]struct {
-		first, second string
-		in            bool
+		orgs    string
+		replies map[string]string
+		in      bool
+		said    string
 	}{
-		"invited":              {`200 {"state":"pending"}`, "404 ", false},
-		"in none":              {"404 ", "403 ", false},
-		"member of the second": {"403 ", `200 {"state":"active"}`, true},
-		"member of the first":  {`200 {"state":"active"}`, "500 ", true},
+		"invited":             {both, map[string]string{first: `200 {"state":"pending"}`, second: "404 "}, false, none},
+		"in none":             {both, map[string]string{first: "404 ", second: "404 "}, false, none},
+		"404 alone":           {"organisations: [acme]\n", map[string]string{first: "404 "}, false, none},
+		"403 alone":           {"organisations: [acme]\n", map[string]string{first: `403 {"message":"` + marked + `"}`}, false, hidden},
+		"403 then 404":        {both, map[string]string{first: "403 ", second: "404 "}, false, hidden},
+		"404 then 403":        {both, map[string]string{first: "404 ", second: "403 "}, false, hidden},
+		"403 then active":     {both, map[string]string{first: "403 ", second: `200 {"state":"active"}`}, true, ""},
+		"active then 403":     {both, map[string]string{first: `200 {"state":"active"}`, second: "403 "}, true, ""},
+		"active then failing": {both, map[string]string{first: `200 {"state":"active"}`, second: "500 "}, true, ""},
 	} {
-		_, err := signIn(t, against(t, answers(map[string]string{first: c.first, second: c.second}), "organisations: [acme, other]\n"))
+		_, err := signIn(t, against(t, answers(c.replies), c.orgs))
 		var refused Refused
-		if (err == nil) != c.in || err != nil && !errors.As(err, &refused) {
+		if c.in {
+			if err != nil {
+				t.Errorf("%s: kept out: %v", name, err)
+			}
+			continue
+		}
+		if err == nil || !errors.As(err, &refused) || err.Error() != c.said {
 			t.Errorf("%s: %v", name, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "MARK") {
+			t.Errorf("%s: the words of the provider: %v", name, err)
 		}
 	}
 }

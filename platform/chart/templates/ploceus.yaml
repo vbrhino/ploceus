@@ -51,6 +51,9 @@ rules:
   - {apiGroups: [batch], resources: [jobs], verbs: [list, patch]}
   - {apiGroups: ["", metrics.k8s.io], resources: [nodes], verbs: [get, list]}
   - {apiGroups: [metrics.k8s.io], resources: [pods], verbs: [list]}
+  # the hosts that sleep, and the Services behind them
+  - {apiGroups: [networking.k8s.io], resources: [ingresses], verbs: [list]}
+  - {apiGroups: [""], resources: [services], verbs: [list]}
   # how many disks each node still carries, for the queue
   - {apiGroups: [storage.k8s.io], resources: [storageclasses, csinodes, volumeattachments], verbs: [list]}
 ---
@@ -59,6 +62,48 @@ kind: ClusterRoleBinding
 metadata: {name: ploceus-janitor}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: ploceus-janitor}
 subjects: [{kind: ServiceAccount, name: janitor, namespace: ploceus-system}]
+---
+# The door that the waker makes for the sleeping hosts. A name can't limit a create, so that one rule names the kind
+# alone; everything else is limited to the one Ingress and the two ConfigMaps with the door.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: door, namespace: ploceus-system}
+rules:
+  - {apiGroups: [networking.k8s.io], resources: [ingresses], verbs: [create]}
+  - {apiGroups: [networking.k8s.io], resources: [ingresses], resourceNames: [door], verbs: [get, update, patch, delete]}
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-door-hosts, ploceus-door-asks], verbs: [get, patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: door, namespace: ploceus-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: door}
+subjects: [{kind: ServiceAccount, name: janitor, namespace: ploceus-system}]
+---
+# The page of the door reads the hosts and writes the one ask. It has no other right and no Ingress.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: door, namespace: ploceus-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: door-page, namespace: ploceus-system}
+rules:
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-door-hosts], verbs: [get]}
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [ploceus-door-asks], verbs: [get, patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: door-page, namespace: ploceus-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: door-page}
+subjects: [{kind: ServiceAccount, name: door, namespace: ploceus-system}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-door-hosts, namespace: ploceus-system}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ploceus-door-asks, namespace: ploceus-system}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

@@ -327,6 +327,12 @@ func (c *Cluster) make(ns string, apply bool, stdin []byte, back bool) answer {
 			return answer{Err: c.refused}
 		}
 		return c.stamp(ns, apply, o, c.pods, "pods", "p")
+	case "Ingress":
+		a := c.stamp(ns, apply, o, c.ingresses, "ingresses", "i")
+		if a.Err == "" && back {
+			return encode(o)
+		}
+		return a
 	case "PersistentVolumeClaim":
 		a := c.stamp(ns, apply, o, c.claims, "persistentvolumeclaims", "v")
 		if a.Err == "" && back {
@@ -334,6 +340,42 @@ func (c *Cluster) make(ns string, apply bool, stdin []byte, back bool) answer {
 		}
 		return a
 	}
+	return answer{}
+}
+
+// replace takes an object over as it comes, only while it is still the one that was read.
+func (c *Cluster) replace(ns string, stdin []byte) answer {
+	var o map[string]any
+	if err := json.Unmarshal(stdin, &o); err != nil {
+		return answer{Err: err.Error()}
+	}
+	if o["kind"] != "Ingress" {
+		return answer{}
+	}
+	name := said(o, "metadata", "name")
+	there := c.ingresses.of(ns, name)
+	if there == nil {
+		return notFound("ingresses", name)
+	}
+	if want := said(o, "metadata", "resourceVersion"); want != "" && want != said(there, "metadata", "resourceVersion") {
+		return answer{Err: conflict}
+	}
+	meta := above(o, "metadata")
+	meta["namespace"], meta["uid"], meta["creationTimestamp"] = ns, said(there, "metadata", "uid"), said(there, "metadata", "creationTimestamp")
+	meta["resourceVersion"] = c.next()
+	c.ingresses.put(ns, name, o)
+	return encode(o)
+}
+
+// dropIngress takes one away; --ignore-not-found leaves no error for one that is gone.
+func (c *Cluster) dropIngress(ns, name string, ignore bool) answer {
+	if c.ingresses.of(ns, name) == nil {
+		if ignore {
+			return answer{}
+		}
+		return notFound("ingresses", name)
+	}
+	c.ingresses.drop(ns, name)
 	return answer{}
 }
 
